@@ -2170,8 +2170,7 @@ impl App {
         let scroll = f.scroll();
         let shown = f
             .text_h
-            .min(composer::LINE * composer::MAX_LINES)
-            .max(composer::LINE);
+            .clamp(composer::LINE, composer::LINE * composer::MAX_LINES);
         let on = (-composer::PAD..=f.width + composer::PAD).contains(&lx)
             && (scroll - composer::PAD..=scroll + shown + composer::PAD).contains(&ly);
         if !on || f.caret != f.anchor || !f.comp.is_empty() {

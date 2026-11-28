@@ -68,7 +68,7 @@ pub struct Composer {
     pub(crate) redo: Vec<Snapshot>,
     /// When the selection's toolbar was first drawn, for its entrance;
     /// `None` while it is hidden.
-    format_at: std::cell::Cell<Option<std::time::Instant>>,
+    pub(crate) format_at: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 pub(crate) struct Snapshot {
