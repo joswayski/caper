@@ -3003,51 +3003,41 @@ button.history-button {
 }
 
 /* The formatting toolbar over a composer's selection (`composing`), as
-   web's: muted Lucide icons, a gap before Quote, hover on the border
-   colour and pressed on the accent (brighter hovered). */
-popover.format-bar > contents {
-  background: @caper_surface;
-  border: 1px solid @caper_border;
-  border-radius: 8px;
-  padding: 0;
+   desktop's: inside the box above the text, one rounded wash holding
+   36px buttons with muted Lucide icons and a gap before Quote; hover on
+   the border colour and pressed on the accent (brighter hovered). */
+.format-bar {
+  background: @caper_surface_hover;
+  border-radius: 10px;
 }
 
-popover.format-bar button {
+.format-bar button {
   min-width: 36px;
   min-height: 36px;
   padding: 0;
-  border-radius: 0;
+  border-radius: 10px;
+  background: none;
+  box-shadow: none;
 }
 
-popover.format-bar button:first-child {
-  border-radius: 8px 0 0 8px;
-}
-
-popover.format-bar button:last-child {
-  border-radius: 0 8px 8px 0;
-}
-
-/* `.hovered` is `ui::track_hover`'s :hover, which X11 clears here. */
-popover.format-bar button:hover,
-popover.format-bar button.hovered {
+.format-bar button:hover {
   background: @caper_border;
 }
 
-popover.format-bar button:checked {
+.format-bar button:checked {
   background: alpha(@caper_terracotta, 0.28);
 }
 
-popover.format-bar button:checked:hover,
-popover.format-bar button:checked.hovered {
+.format-bar button:checked:hover {
   background: alpha(@caper_terracotta, 0.38);
 }
 
-popover.format-bar button:disabled {
+.format-bar button:disabled {
   opacity: 0.4;
 }
 
 /* A gap, not a rule, before Quote, as Discord's. */
-popover.format-bar separator.format-divider {
+.format-bar separator.format-divider {
   min-width: 12px;
   margin: 0;
   background: transparent;
@@ -3195,6 +3185,11 @@ window.viewer.arriving > :not(decoration) {
 /* The thread opens from the trailing edge. */
 .thread.arriving {
   animation: caper-panel-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* A selection's formatting toolbar rises into the composer. */
+.format-bar.arriving {
+  animation: caper-rise-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* Files pop into the composer. */

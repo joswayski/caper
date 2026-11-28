@@ -2816,9 +2816,11 @@ button.chat-mention-card-avatar {
   opacity: 0.35;
   cursor: default;
 }
+/* `translate`, not `transform`, which floating-ui positions it with. */
 @keyframes chat-format-arrive {
   from {
     opacity: 0;
+    translate: 0 4px;
   }
   to {
     opacity: 1;

@@ -34,7 +34,42 @@ pub fn focus_strength(elapsed: f64, motion: bool) -> f32 {
     }
 }
 
+/// The highlight's fill over the conversation background `bg`: `accent` at
+/// 35/255 × `strength`, as one opaque color. That wash spans only about a
+/// dozen 8-bit levels, so a plain fade visibly steps from one to the next.
+/// Each frame instead rounds the channels up or down by that frame's
+/// `dither` (0 to 1), and over a few frames the levels average to the exact
+/// fade, as a monitor's FRC shows colors between its levels.
+pub fn focus_fill(bg: u32, accent: u32, strength: f32, dither: f32) -> u32 {
+    let alpha = 35.0 / 255.0 * strength.clamp(0.0, 1.0);
+    [16, 8, 0].into_iter().fold(0, |fill, shift| {
+        let (b, a) = (
+            ((bg >> shift) & 0xff) as f32,
+            ((accent >> shift) & 0xff) as f32,
+        );
+        let exact = b + (a - b) * alpha;
+        fill | (((exact + dither).floor().clamp(0.0, 255.0) as u32) << shift)
+    })
+}
+
 impl App {
+    /// The jumped-to message's highlight fill for this frame (`focus_fill`):
+    /// dithered while it fades, steady while it holds.
+    pub fn focus_color(&self, strength: f32) -> u32 {
+        let fading = strength > 0.0 && strength < 1.0;
+        let dither = match self.focus_at.filter(|_| fading) {
+            // A new rounding every 60th of a second, spread evenly.
+            Some(at) => ((at.elapsed().as_secs_f64() * 60.0).floor() * 0.618_034).fract() as f32,
+            None => 0.5,
+        };
+        focus_fill(
+            crate::theme::surface_conversation(),
+            crate::theme::terracotta(),
+            strength,
+            dither,
+        )
+    }
+
     /// The head's height: shown above the first message of a live channel
     /// once that message is measured.
     pub fn head_h(&self) -> f32 {
@@ -444,3 +479,25 @@ impl App {
 const FOOT: &str = "Load newer messages";
 /// Below Load newer messages, as web's 68 px: the toast never covers it.
 const FOOT_PAD: f32 = 68.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Averaged over its frames, the dithered fill lands between 8-bit
+    /// levels on the exact fade; held, it stays one steady color.
+    #[test]
+    fn the_highlight_fade_dithers_between_levels() {
+        let (bg, accent) = (0x12_13_17, 0x4e_78_35);
+        let green = |c: u32| ((c >> 8) & 0xff) as f64;
+        let exact = 0x13 as f64 + (0x78 - 0x13) as f64 * 35.0 / 255.0 * 0.5;
+        let frames = 600;
+        let mean = (0..frames)
+            .map(|n| green(focus_fill(bg, accent, 0.5, (n as f32 * 0.618_034).fract())))
+            .sum::<f64>()
+            / frames as f64;
+        assert!((mean - exact).abs() < 0.02, "{mean} vs {exact}");
+        assert_eq!(focus_fill(bg, accent, 1.0, 0.5), 0x1a_21_1b);
+        assert_eq!(focus_fill(bg, accent, 0.0, 0.5), bg);
+    }
+}

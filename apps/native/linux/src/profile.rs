@@ -154,9 +154,12 @@ impl App {
         root.append(&details);
         // Built for anyone you could message; hidden while they're blocked.
         let composer = (!profile.me && profile.username.is_some()).then(|| {
+            // The box, with the selection's formatting toolbar above its line.
+            let shell = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            shell.add_css_class("composer");
+            shell.add_css_class("profile-composer");
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            line.add_css_class("composer");
-            line.add_css_class("profile-composer");
+            shell.append(&line);
             // Named by its placeholder, as web's field.
             let view: gtk::TextView = crate::app::named(
                 "GtkTextView",
@@ -168,7 +171,7 @@ impl App {
             view.set_wrap_mode(gtk::WrapMode::WordChar);
             view.set_accepts_tab(false);
             view.set_hexpand(true);
-            let rich = crate::composing::attach(&view, &line);
+            let rich = crate::composing::attach(&view, &shell);
             let placeholder = label(
                 &format!(
                     "Message @{}",
@@ -213,7 +216,7 @@ impl App {
             send.add_css_class("flat");
             send.add_css_class("send");
             line.append(&send);
-            root.append(&line);
+            root.append(&shell);
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             let app = self.clone();
