@@ -27,7 +27,7 @@ def drafted(answer, sha, platform):
         saved = json.loads(Path(answer).read_bytes())
         highlights = saved["result"]["highlights"] if saved["revision"] == sha else []
         return [
-            f"{item['title']}: {item['body']}"
+            (item["title"], item["body"])
             for item in highlights
             if platform in item["platforms"] and isinstance(item["title"], str) and isinstance(item["body"], str)
         ]
@@ -40,7 +40,7 @@ def recent(feed, sha):
     try:
         releases = json.loads(feed)["releases"]
         return [
-            f"{item['title']}: {item['body']}"
+            (item["title"], item["body"])
             for release in reversed(releases)
             if release["revision"] != sha
             for item in release["highlights"]
@@ -49,25 +49,37 @@ def recent(feed, sha):
         return []
 
 
-def fit(lines, limit):
-    """Whole lines only, so a store's length limit never cuts one off."""
+def fit(platform, highlights, limit):
+    """Whole highlights only, so a store's length limit never cuts one off.
+
+    TestFlight shows plain text but keeps line breaks, so iOS gets bulleted
+    titles with the body below and a blank line between them; Play's 500
+    characters stay one compact line each."""
+    if platform == "ios":
+        lines, sep = [f"• {title}\n{body}" for title, body in highlights], "\n\n"
+    else:
+        lines, sep = [f"{title}: {body}" for title, body in highlights], "\n"
     kept = []
     for line in lines:
-        if len("\n".join([*kept, line])) > limit:
+        if len(sep.join([*kept, line])) > limit:
             break
         kept.append(line)
-    return "\n".join(kept) or lines[0][:limit]
+    return sep.join(kept) or lines[0][:limit]
 
 
 def notes(platform, sha, highlights, subject, paths, limit, earlier=()):
     if highlights:
-        return fit(highlights, limit)
+        return fit(platform, highlights, limit)
     platforms = set().union(*(path_platforms(path) for path in paths if is_product_path(path)))
     if subject and (not platforms or platform in platforms):
         return subject[:limit]
-    heading = f"Nothing new for {NAMES.get(platform, platform)} in this build. Recent changes:"
-    if earlier and len(heading) < limit:
-        return f"{heading}\n{fit(earlier, limit - len(heading) - 1)}"
+    name = NAMES.get(platform, platform)
+    if platform == "ios":
+        heading, sep = f"Nothing new for {name} in this build.\n\nRecent changes", "\n\n"
+    else:
+        heading, sep = f"Nothing new for {name} in this build. Recent changes:", "\n"
+    if earlier and len(heading) + len(sep) < limit:
+        return f"{heading}{sep}{fit(platform, earlier, limit - len(heading) - len(sep))}"
     return f"Latest Caper build from {sha[:7]}."
 
 

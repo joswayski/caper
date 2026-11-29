@@ -146,10 +146,13 @@ class ChangelogTests(unittest.TestCase):
                 }
             )
         )
-        self.assertEqual(release_notes.drafted(answer, sha, "ios"), ["Faster: Body."])
+        self.assertEqual(release_notes.drafted(answer, sha, "ios"), [("Faster", "Body.")])
         self.assertEqual(release_notes.drafted(answer, "b" * 40, "ios"), [])
         self.assertEqual(release_notes.drafted(self.repo / "missing.json", sha, "ios"), [])
-        self.assertEqual(release_notes.notes("ios", sha, ["One: x", "Two: y"], None, [], 9), "One: x")
+        two = [("One", "x"), ("Two", "y")]
+        self.assertEqual(release_notes.notes("ios", sha, two, None, [], 15), "• One\nx")
+        self.assertEqual(release_notes.notes("ios", sha, two, None, [], 16), "• One\nx\n\n• Two\ny")
+        self.assertEqual(release_notes.notes("android", sha, two, None, [], 13), "One: x\nTwo: y")
         windows = ["apps/native/windows/src/tray.rs"]
         self.assertEqual(
             release_notes.notes("ios", sha, [], "Tray menu", windows, 4000), "Latest Caper build from aaaaaaa."
@@ -172,11 +175,11 @@ class ChangelogTests(unittest.TestCase):
             }
         ).encode()
         earlier = release_notes.recent(feed, sha)
-        self.assertEqual(earlier, ["Newer: Body.", "Old: Body."])
+        self.assertEqual(earlier, [("Newer", "Body."), ("Old", "Body.")])
         self.assertEqual(release_notes.recent(b"not json", sha), [])
         self.assertEqual(
             release_notes.notes("ios", sha, [], "Tray menu", windows, 4000, earlier),
-            "Nothing new for iPhone in this build. Recent changes:\nNewer: Body.\nOld: Body.",
+            "Nothing new for iPhone in this build.\n\nRecent changes\n\n• Newer\nBody.\n\n• Old\nBody.",
         )
         self.assertEqual(
             release_notes.notes("android", sha, [], "Tray menu", windows, 67, earlier),
