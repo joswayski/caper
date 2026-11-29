@@ -12,7 +12,17 @@ import {
   useInteractions,
   useRole,
 } from "@floating-ui/react";
-import { Check, ChevronDown, Copy, ExternalLink, Hash, Mail, TriangleAlert, X } from "lucide-react";
+import {
+  ChartNoAxesColumnIncreasing,
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Hash,
+  Mail,
+  TriangleAlert,
+  X,
+} from "lucide-react";
 import AccountNav from "../account/AccountNav";
 import type { Account } from "../account/client";
 import LiveWindow from "../components/LiveWindow";
@@ -107,6 +117,10 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
                 View source
               </a>
             </div>
+            <a className="stats-link" href="/stats">
+              <ChartNoAxesColumnIncreasing aria-hidden="true" />
+              Caper by the numbers
+            </a>
           </div>
           <p className="wip-alert" role="note">
             <TriangleAlert aria-hidden="true" />

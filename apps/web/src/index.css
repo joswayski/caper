@@ -323,6 +323,32 @@
   height: 18px;
   flex: none;
 }
+.stats-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: color var(--motion-fast) var(--ease-out);
+}
+.stats-link svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+@media (hover: hover) {
+  .stats-link:hover {
+    color: var(--text);
+  }
+}
+.stats-link:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 4px;
+}
 .app-downloads p {
   margin: 8px 0 0;
   color: var(--text-muted);
