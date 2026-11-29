@@ -191,6 +191,16 @@ impl Alert {
         }
     }
 
+    /// A message in a group DM is titled with the sender and the group, like a channel's.
+    pub(crate) fn in_group(mut self, title: Option<&str>) -> Self {
+        if let Some(title) = title
+            && self.kind == "direct.message"
+        {
+            self.title = format!("{} · {title}", self.sender);
+        }
+        self
+    }
+
     /// Replaces the notification of a deleted message: same title and
     /// conversation, no content.
     pub(crate) fn retraction(mut self) -> Self {

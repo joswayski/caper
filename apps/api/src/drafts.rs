@@ -27,7 +27,8 @@ const READABLE: &str = "c.deleted_at IS NULL AND (
     OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
         JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
         WHERE d.channel_id=c.id AND $1 IN (d.low_user_id,d.high_user_id)
-          AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL)))";
+          AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                OR (c.space_id IS NULL AND public.direct_group_member(c.id,$1)))";
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route("/api/drafts", get(list).put(save))

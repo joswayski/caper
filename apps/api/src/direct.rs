@@ -10,7 +10,7 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post, put},
 };
@@ -20,6 +20,7 @@ use sqlx::PgPool;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(groups::routes())
         .route("/api/dms", get(list).post(create))
         .route("/api/dms/lookup", post(lookup))
         .route("/api/dms/{conversation}/read", post(read))
@@ -52,14 +53,27 @@ fn pool(state: &AppState) -> Result<&PgPool, ApiError> {
 /// `status` is `accepted`, `outgoing` (you asked, they haven't accepted) or
 /// `incoming` (a request for you). Declined requests are hidden from the
 /// recipient only; the sender keeps seeing theirs as waiting.
-pub(crate) async fn conversations(pool: &PgPool, user: i64) -> Result<Vec<Value>, ApiError> {
-    listed(pool, user, None).await
+///
+/// Group DMs carry `group` instead of `peer`, so they are listed only for
+/// clients that ask (`groups`): earlier app builds require `peer` on every row.
+pub(crate) async fn conversations(
+    pool: &PgPool,
+    user: i64,
+    groups: bool,
+) -> Result<Vec<Value>, ApiError> {
+    listed(pool, user, None, groups).await
 }
 
 /// The account's DM list, or just the conversation `only` names.
-async fn listed(pool: &PgPool, user: i64, only: Option<&str>) -> Result<Vec<Value>, ApiError> {
+pub(super) async fn listed(
+    pool: &PgPool,
+    user: i64,
+    only: Option<&str>,
+    groups: bool,
+) -> Result<Vec<Value>, ApiError> {
     sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',c.external_id,'peer',jsonb_build_object('id',u.external_id,'username',u.username,'displayName',u.display_name,'avatarId',u.avatar_id,'avatarAsset',u.avatar_asset,'team',u.team_account,'admin',EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)),'lastSeq',c.last_seq::text,'readSeq',COALESCE(r.seq,0)::text,
+        "SELECT conversation FROM (
+         SELECT jsonb_build_object('id',c.external_id,'peer',jsonb_build_object('id',u.external_id,'username',u.username,'displayName',u.display_name,'avatarId',u.avatar_id,'avatarAsset',u.avatar_asset,'team',u.team_account,'admin',EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)),'lastSeq',c.last_seq::text,'readSeq',COALESCE(r.seq,0)::text,
                 'unreadCount',(SELECT count(*) FROM public.messages m
                   JOIN public.chat_sessions author ON author.id=m.session_id
                   WHERE m.channel_id=c.id AND m.channel_seq>COALESCE(r.seq,0)
@@ -69,19 +83,42 @@ async fn listed(pool: &PgPool, user: i64, only: Option<&str>) -> Result<Vec<Valu
                     AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
                     AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=u.id AND b.deleted_at IS NULL)),
                 'status',CASE WHEN d.accepted_at IS NOT NULL THEN 'accepted' WHEN d.requested_by=$1 THEN 'outgoing' ELSE 'incoming' END,
-                'blocked',EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=u.id AND b.deleted_at IS NULL))
+                'blocked',EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=u.id AND b.deleted_at IS NULL)) AS conversation,
+           COALESCE((SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id),d.created_at) AS active, c.id
          FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id
          JOIN public.users u ON u.id=CASE WHEN d.low_user_id=$1 THEN d.high_user_id ELSE d.low_user_id END
          LEFT JOIN public.direct_reads r ON r.channel_id=c.id AND r.user_id=$1
          WHERE $1 IN (d.low_user_id,d.high_user_id) AND c.deleted_at IS NULL AND u.deleted_at IS NULL
            AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL)
            AND ($2::text IS NULL OR c.external_id=$2)
-         ORDER BY COALESCE((SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id),d.created_at) DESC,c.id DESC",
-    ).bind(user).bind(only).fetch_all(pool).await.map_err(|_| chat::unavailable())
+         UNION ALL
+         -- Members in the order they joined, the caller included.
+         SELECT jsonb_build_object('id',c.external_id,
+                'group',jsonb_build_object('name',g.name,'title',public.direct_group_title(c.id,$1),'ownerId',owner.external_id,
+                  'members',(SELECT jsonb_agg(jsonb_build_object('id',u.external_id,'username',u.username,'displayName',u.display_name,'avatarId',u.avatar_id,'avatarAsset',u.avatar_asset,'admin',EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)) ORDER BY gm.id)
+                    FROM public.direct_group_members gm JOIN public.users u ON u.id=gm.user_id AND u.deleted_at IS NULL
+                    WHERE gm.channel_id=c.id AND gm.deleted_at IS NULL)),
+                'lastSeq',c.last_seq::text,'readSeq',COALESCE(r.seq,0)::text,
+                'unreadCount',(SELECT count(*) FROM public.messages m
+                  JOIN public.chat_sessions author ON author.id=m.session_id
+                  WHERE m.channel_id=c.id AND m.channel_seq>COALESCE(r.seq,0)
+                    AND m.deleted_at IS NULL AND author.user_id<>$1
+                    AND (m.thread_root_id IS NULL OR m.broadcast)
+                    AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
+                    AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=author.user_id AND b.deleted_at IS NULL)),
+                'status','accepted','blocked',false),
+           COALESCE((SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id),g.created_at), c.id
+         FROM public.direct_groups g JOIN public.channels c ON c.id=g.channel_id
+         JOIN public.users owner ON owner.id=g.owner_id
+         LEFT JOIN public.direct_reads r ON r.channel_id=c.id AND r.user_id=$1
+         WHERE $3 AND c.deleted_at IS NULL AND ($2::text IS NULL OR c.external_id=$2)
+           AND c.id IN (SELECT gm.channel_id FROM public.direct_group_members gm WHERE gm.user_id=$1 AND gm.deleted_at IS NULL)
+         ) listed ORDER BY active DESC, id DESC",
+    ).bind(user).bind(only).bind(groups).fetch_all(pool).await.map_err(|_| chat::unavailable())
 }
 
-/// People the account already knows: anyone sharing an active space or a DM
-/// they can see (declined requests stay hidden, as in the DM list).
+/// People the account already knows: anyone sharing an active space, a DM
+/// they can see (declined requests stay hidden, as in the DM list) or a group.
 /// Composers suggest them after `@` in DMs; it is not a directory search.
 pub(crate) async fn people(pool: &PgPool, user: i64) -> Result<Vec<Value>, ApiError> {
     sqlx::query_scalar(
@@ -94,7 +131,10 @@ pub(crate) async fn people(pool: &PgPool, user: i64) -> Result<Vec<Value>, ApiEr
                        WHERE mine.user_id=$1 AND mine.deleted_at IS NULL AND theirs.user_id=u.id)
              OR EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
                        WHERE ((d.low_user_id=$1 AND d.high_user_id=u.id) OR (d.high_user_id=$1 AND d.low_user_id=u.id))
-                         AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL)))
+                         AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL))
+             OR EXISTS(SELECT 1 FROM public.direct_group_members mine
+                       JOIN public.direct_group_members theirs ON theirs.channel_id=mine.channel_id AND theirs.deleted_at IS NULL
+                       WHERE mine.user_id=$1 AND mine.deleted_at IS NULL AND theirs.user_id=u.id))
          ORDER BY lower(u.username),u.id LIMIT 500",
     ).bind(user).fetch_all(pool).await.map_err(|_| chat::unavailable())
 }
@@ -108,20 +148,32 @@ async fn list_people(
     ))
 }
 
-async fn conversation(pool: &PgPool, user: i64, id: &str) -> Result<Json<Value>, ApiError> {
-    listed(pool, user, Some(id))
+pub(super) async fn conversation(
+    pool: &PgPool,
+    user: i64,
+    id: &str,
+) -> Result<Json<Value>, ApiError> {
+    listed(pool, user, Some(id), true)
         .await?
         .pop()
         .map(Json)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "conversation not found"))
 }
 
+#[derive(Deserialize)]
+struct ListQuery {
+    #[serde(default)]
+    groups: Option<String>,
+}
+
 async fn list(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
+    Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let groups = matches!(query.groups.as_deref(), Some("1" | "true"));
     Ok(Json(
-        json!({"conversations":conversations(pool(&state)?,principal.user.id).await?}),
+        json!({"conversations":conversations(pool(&state)?,principal.user.id,groups).await?}),
     ))
 }
 
@@ -604,8 +656,10 @@ async fn mark_read(
     let target: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT c.id,LEAST($3,c.last_seq),
                 (SELECT r.seq FROM public.direct_reads r WHERE r.channel_id=c.id AND r.user_id=$2 FOR UPDATE)
-         FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id
-         WHERE c.external_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)",
+         FROM public.channels c
+         WHERE c.external_id=$1 AND c.space_id IS NULL
+           AND (EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id))
+                OR public.direct_group_member(c.id,$2))",
     )
     .bind(conversation)
     .bind(user)
@@ -641,5 +695,6 @@ async fn mark_read(
     Ok(())
 }
 
+mod groups;
 #[cfg(test)]
 mod tests;

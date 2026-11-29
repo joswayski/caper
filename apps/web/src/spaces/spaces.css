@@ -3632,3 +3632,105 @@ html[data-resizing-sections] * {
   -webkit-touch-callout: none;
   user-select: none;
 }
+/* A group DM's two overlapping member avatars, inside any avatar box. */
+.group-avatar {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.group-avatar > span {
+  position: absolute;
+  width: 72%;
+  height: 72%;
+  border-radius: var(--radius-avatar);
+}
+.group-avatar-back {
+  top: 0;
+  left: 0;
+}
+.group-avatar-front {
+  right: 0;
+  bottom: 0;
+  /* Cuts the back avatar cleanly on whatever surface the row sits on. */
+  box-shadow: 0 0 0 1.5px var(--surface-sidebar, #0d0e11);
+}
+.group-avatar[data-single] > .group-avatar-front {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-shadow: none;
+}
+.start-direct-chosen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.start-direct-chosen li {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 3px 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  font-size: 0.78rem;
+}
+.start-direct-chosen .direct-avatar {
+  width: 20px;
+  height: 20px;
+  margin-inline: 2px 4px;
+  border-radius: var(--radius-avatar);
+}
+.start-direct-chosen button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: transparent;
+}
+.start-direct-chosen button:hover {
+  color: var(--text);
+  background: var(--surface-composer);
+}
+.start-direct-chosen button svg {
+  width: 13px;
+  height: 13px;
+}
+.start-direct-recipient .start-direct-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  color: var(--text);
+  background: none;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.start-direct-add svg {
+  width: 12px;
+  height: 12px;
+}
+.start-direct-existing p {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+.start-direct-existing div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.group-name-form {
+  margin: 0 22px 16px;
+}

@@ -452,6 +452,8 @@ interface CallProps {
     direct?: boolean;
     directPeerId?: string;
     directPeer?: AvatarPerson;
+    /** A group DM's members, for its header picture. */
+    directGroup?: { members: (AvatarPerson & { id: string; displayName: string })[] };
     /** A DM with the Caper account: messages go to the feedback team. */
     team?: boolean;
     joined?: boolean;
@@ -471,6 +473,8 @@ interface CallProps {
   channelActions?: ReactNode;
   /** Extra items for the phone header menu, where wide-header actions move. */
   headerMenuItems?: ReactNode;
+  /** Opens a group DM's settings from the wide header; phones use `headerMenuItems`. */
+  onGroupSettings?: () => void;
   membersPanel?: (onClose: () => void) => ReactNode;
   spaceRail?: ReactNode | ((connectedSpaceId: string | undefined) => ReactNode);
   /** Account-wide entries (Notifications, Feedback) atop the account bar, which grows upward. */
@@ -532,6 +536,7 @@ export default function Call({
   onMarkUnread,
   channelActions,
   headerMenuItems,
+  onGroupSettings,
   voiceChannels,
   spaceRail,
   accountShortcuts,
@@ -2400,6 +2405,7 @@ export default function Call({
               direct={channel?.direct}
               directPeerId={channel?.directPeerId}
               directPeer={channel?.directPeer}
+              directGroup={channel?.directGroup}
               team={!!channel?.team}
               onReadCursor={onReadCursor}
               onMarkUnread={onMarkUnread}
@@ -2483,6 +2489,19 @@ export default function Call({
                     </div>
                   )}
                   {channelJoined && channelActions}
+                  {onGroupSettings && (
+                    <Tooltip content="Group settings">
+                      <button
+                        type="button"
+                        className="member-list-toggle"
+                        aria-label="Group settings"
+                        aria-haspopup="dialog"
+                        onClick={onGroupSettings}
+                      >
+                        <Users aria-hidden="true" />
+                      </button>
+                    </Tooltip>
+                  )}
                   {membersPanel && (
                     <Tooltip content={membersVisible ? "Hide member list" : "Show member list"}>
                       <button

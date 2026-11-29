@@ -185,6 +185,7 @@ const REPORTS: &str = "SELECT r.id, jsonb_build_object(
                     'displayName', u.display_name, 'avatarId', u.avatar_id, 'avatarAsset', u.avatar_asset),
                 'channel', jsonb_build_object('id', c.external_id, 'direct', c.space_id IS NULL,
                     'name', CASE WHEN c.space_id IS NOT NULL THEN lower(c.name)
+                                 WHEN d.channel_id IS NULL THEN public.direct_group_title(c.id, NULL)
                                  WHEN d.low_user_id=d.high_user_id THEN lo.display_name
                                  WHEN lo.team_account THEN hi.display_name || ' → ' || lo.display_name
                                  WHEN hi.team_account THEN lo.display_name || ' → ' || hi.display_name

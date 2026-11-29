@@ -99,6 +99,7 @@ import type { VoiceComposer } from "./VoiceRecorder.tsx";
 import { editableKind, type CompressionSettings } from "./prepare.ts";
 import { appGateway, type PresenceStatus } from "../gateway/client.ts";
 import Avatar, { type AvatarPerson } from "../components/Avatar";
+import GroupAvatar from "../components/GroupAvatar";
 import DailyCaper from "../components/DailyCaper";
 import Composer, { type ComposerHandle } from "./Composer.tsx";
 import { useTimelineKeyboardDismiss } from "./useTimelineKeyboardDismiss.ts";
@@ -302,6 +303,7 @@ export default function Chat({
   direct = false,
   directPeerId,
   directPeer,
+  directGroup,
   team = false,
   onReadCursor,
   onMarkUnread,
@@ -343,6 +345,8 @@ export default function Chat({
   direct?: boolean;
   directPeerId?: string;
   directPeer?: AvatarPerson;
+  /** A group DM's members, for its header picture and empty state. */
+  directGroup?: { members: (AvatarPerson & { id: string; displayName: string })[] };
   /** A DM with the Caper account, which the feedback team answers. */
   team?: boolean;
   onReadCursor?: (seq: string) => void;
@@ -2180,10 +2184,17 @@ export default function Chat({
         <header className="chat-heading">
           {headerLeading}
           <h2 id="chat-heading" className={showTitle ? "chat-channel-title" : "sr-only"}>
-            {direct && directPeer && (
+            {direct && directGroup ? (
               <span className="chat-peer-avatar">
-                <Avatar person={directPeer} name={channelName} />
+                <GroupAvatar members={directGroup.members} accountId={viewerId} />
               </span>
+            ) : (
+              direct &&
+              directPeer && (
+                <span className="chat-peer-avatar">
+                  <Avatar person={directPeer} name={channelName} />
+                </span>
+              )
             )}
             <span className="chat-title-text">
               {direct ? "" : "# "}
@@ -2221,10 +2232,17 @@ export default function Chat({
             >
               <summary aria-label={`${direct ? "" : "#"}${channelName} options`}>
                 <span className="chat-title-name">
-                  {direct && directPeer && (
+                  {direct && directGroup ? (
                     <span className="chat-peer-avatar">
-                      <Avatar person={directPeer} name={channelName} />
+                      <GroupAvatar members={directGroup.members} accountId={viewerId} />
                     </span>
+                  ) : (
+                    direct &&
+                    directPeer && (
+                      <span className="chat-peer-avatar">
+                        <Avatar person={directPeer} name={channelName} />
+                      </span>
+                    )
                   )}
                   <span className="chat-title-text">
                     {direct ? "" : "# "}
@@ -2419,9 +2437,11 @@ export default function Chat({
                     <small>
                       {team
                         ? "Messages here go to the Caper team."
-                        : direct
-                          ? `Only you and ${channelName} can read this conversation.`
-                          : `Start the conversation in #${channelName}.`}
+                        : direct && directGroup
+                          ? "Only the people in this group can read it."
+                          : direct
+                            ? `Only you and ${channelName} can read this conversation.`
+                            : `Start the conversation in #${channelName}.`}
                     </small>
                   </>
                 )}

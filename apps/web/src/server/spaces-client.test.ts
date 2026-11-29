@@ -35,7 +35,7 @@ test("DM requests are global and unread comparisons preserve large sequence valu
   await createDirectConversation(" @Mira ");
   await readDirectConversation("direct000001", "9007199254740993");
   assert.deepEqual(calls, [
-    { path: "/api/dms", body: undefined },
+    { path: "/api/dms?groups=1", body: undefined },
     { path: "/api/dms", body: '{"username":"@Mira"}' },
     { path: "/api/dms/direct000001/read", body: '{"seq":"9007199254740993"}' },
   ]);

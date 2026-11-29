@@ -22,6 +22,8 @@ export const fixtureIDs = {
   selfDirect: "dm0000000002",
   request: "dm0000000003",
   memberDirect: "dm0000000004",
+  // Opt-in group DM (control `{ group: {} }`): the owner, Maya and Alex.
+  group: "dm0000000005",
   stranger: "stranger0001",
   // Opt-in feedback-team state (`{ feedbackTeam: true }`): a space the owner is
   // not in, whose #plans holds Maya's report, visited without joining.
@@ -323,6 +325,8 @@ function initialState(formatted = 0) {
     spaces: [{ space, channels, members: spaceMembers }],
     messages,
     directs: [],
+    // Group DMs, like apps/api/src/direct/groups.rs: members in join order.
+    groups: [],
     blocks: [],
     dmPolicy: "anyone",
     createdEvents: new Map(
@@ -618,18 +622,37 @@ export async function startFixture({
             /(?:^|;\s*)caper_fixture=other(?:;|$)/.test(request.headers.cookie ?? "")
           ? state.profileAccounts.get(ids.other)
           : undefined;
+  const groupTitle = (group, viewer) =>
+    group.name ??
+    (group.members
+      .filter((member) => member.id !== viewer)
+      .map((member) => member.displayName)
+      .join(", ") ||
+      "Empty group");
   const channelFor = (id) =>
     id === ids.demo
       ? demoChannel
-      : state.directs.some((conversation) => conversation.id === id)
+      : state.groups.some((group) => group.id === id)
         ? {
             id,
             spaceId: "",
-            name: state.directs.find((conversation) => conversation.id === id).peer.displayName,
+            name: groupTitle(
+              state.groups.find((group) => group.id === id),
+              ids.owner,
+            ),
             private: true,
             direct: true,
+            group: true,
           }
-        : state.spaces.flatMap((detail) => detail.channels).find((channel) => channel.id === id);
+        : state.directs.some((conversation) => conversation.id === id)
+          ? {
+              id,
+              spaceId: "",
+              name: state.directs.find((conversation) => conversation.id === id).peer.displayName,
+              private: true,
+              direct: true,
+            }
+          : state.spaces.flatMap((detail) => detail.channels).find((channel) => channel.id === id);
   const spaceFor = (id) =>
     id === ""
       ? { id: "", name: "Direct messages" }
@@ -642,16 +665,18 @@ export async function startFixture({
     channel?.id === ids.demo ||
     (visits && !!user?.feedbackTeam && channel?.spaceId === ids.visitSpace) ||
     (!!user &&
-      (channel?.direct
-        ? user.id === state.account.id && state.directs.some((conversation) => conversation.id === channel.id)
-        : state.spaces.some(
-            (detail) =>
-              detail.space.id === channel?.spaceId &&
-              detail.members.some((member) => member.id === user.id) &&
-              (!channel.private ||
-                detail.space.ownerId === user.id ||
-                (state.grants.get(channel.id) ?? []).includes(user.id)),
-          )));
+      (channel?.group
+        ? state.groups.some((group) => group.id === channel.id && group.members.some((member) => member.id === user.id))
+        : channel?.direct
+          ? user.id === state.account.id && state.directs.some((conversation) => conversation.id === channel.id)
+          : state.spaces.some(
+              (detail) =>
+                detail.space.id === channel?.spaceId &&
+                detail.members.some((member) => member.id === user.id) &&
+                (!channel.private ||
+                  detail.space.ownerId === user.id ||
+                  (state.grants.get(channel.id) ?? []).includes(user.id)),
+            )));
   // Rows are an owner-scoped snapshot of eligible activity, not a second SQL
   // source generator. Recheck live access for both listing and acknowledgement.
   const inboxFor = (user) =>
@@ -776,6 +801,27 @@ export async function startFixture({
       ...(state.attachmentEvents.get(channelId) ?? []),
     ].sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : 1));
   const channelHead = (channelId) => channelEvents(channelId).at(-1)?.seq ?? "0";
+  const groupDTO = (group, viewer) => ({
+    id: group.id,
+    group: {
+      name: group.name,
+      title: groupTitle(group, viewer),
+      ownerId: group.ownerId,
+      members: clone(group.members),
+    },
+    lastSeq: channelHead(group.id),
+    readSeq: group.readSeq,
+    status: "accepted",
+    blocked: false,
+    unreadCount: (state.messages.get(group.id) ?? []).filter(
+      (message) =>
+        !message.deletedAt &&
+        message.author.id !== viewer &&
+        !state.blocks.includes(message.author.id) &&
+        (!message.threadRootId || message.broadcast) &&
+        BigInt(message.seq) > BigInt(group.readSeq),
+    ).length,
+  });
   const directDTO = ({ declined: _declined, ...conversation }) => ({
     ...conversation,
     status: conversation.status ?? "accepted",
@@ -1526,6 +1572,32 @@ export async function startFixture({
             spaceId: invitation ? ids.invitedSpace : channel.spaceId,
             ...(invitation ? {} : { channelId: channel.id }),
           });
+        }
+        if (body.group && !state.groups.some((group) => group.id === ids.group)) {
+          // A group DM Maya started with the owner and Alex, with one message waiting.
+          const person = ({ id, username, displayName, avatarId }) => ({ id, username, displayName, avatarId });
+          state.groups.push({
+            id: ids.group,
+            name: body.group.name ?? null,
+            ownerId: ids.member,
+            members: [person(members[1]), person(state.account), person(members[2])],
+            readSeq: "0",
+          });
+          const first = {
+            id: `${ids.group}m01`,
+            channelId: ids.group,
+            seq: "1",
+            author: author(members[1]),
+            content: {
+              version: 1,
+              type: "text",
+              text: "TEST FIXTURE — Dinner on Friday? Started a group for the three of us.",
+            },
+            clientMessageId: "00000000-0000-4000-8000-000000000501",
+            createdAt: new Date().toISOString(),
+          };
+          state.messages.set(ids.group, [first]);
+          created(first);
         }
         if (body.messageRequest) {
           // Jordan, who shares no space with the owner, sends a request.
@@ -2420,12 +2492,93 @@ export async function startFixture({
           state.messages.set(id, []);
           return json(response, 200, directDTO(state.directs.find((conversation) => conversation.id === id)));
         }
+        const groups = ["1", "true"].includes(url.searchParams.get("groups") ?? "")
+          ? state.groups.filter((group) => group.members.some((member) => member.id === user.id))
+          : [];
         return json(response, 200, {
-          conversations:
-            user.id === state.account.id
+          conversations: [
+            ...groups.map((group) => groupDTO(group, user.id)),
+            ...(user.id === state.account.id
               ? state.directs.filter((conversation) => !conversation.declined).map(directDTO)
-              : [],
+              : []),
+          ],
         });
+      }
+      if (path === "/api/dms/groups" && method === "POST") {
+        if (!user) return reject(response, 401, "Sign in required.");
+        const names = [
+          ...new Set((body.usernames ?? []).map((name) => String(name).trim().replace(/^@/, "").toLowerCase())),
+        ];
+        const known = accounts.filter((account) => account.id !== user.id && names.includes(account.username));
+        if (known.length !== names.filter((name) => name !== user.username).length)
+          return json(response, 403, {
+            error: "you can add people you share a space or a DM with",
+            code: "group_not_allowed",
+          });
+        if (known.length < 2) return reject(response, 400, "add at least two people to start a group");
+        if (known.length + 1 > 10)
+          return json(response, 400, { error: "groups hold up to 10 people", code: "group_full" });
+        const wanted = [user.id, ...known.map((person) => person.id)].sort().join(",");
+        const existing = body.new
+          ? undefined
+          : state.groups.find(
+              (group) =>
+                group.members
+                  .map((member) => member.id)
+                  .sort()
+                  .join(",") === wanted,
+            );
+        if (existing) return json(response, 200, { ...groupDTO(existing, user.id), reused: true });
+        const id = state.groups.length ? `dm${String(5 + state.groups.length).padStart(10, "0")}` : ids.group;
+        const person = ({ id, username, displayName, avatarId }) => ({
+          id,
+          username,
+          displayName,
+          avatarId: avatarId ?? null,
+        });
+        const group = {
+          id,
+          name: body.name ?? null,
+          ownerId: user.id,
+          members: [person(user), ...known.map(person)],
+          readSeq: "0",
+        };
+        state.groups.push(group);
+        state.messages.set(id, []);
+        return json(response, 200, { ...groupDTO(group, user.id), reused: false });
+      }
+      const groupPath = /^\/api\/dms\/([^/]+)\/(group|members)(?:\/([^/]+))?$/.exec(path);
+      if (groupPath) {
+        if (!user) return reject(response, 401, "Sign in required.");
+        const group = state.groups.find(
+          (item) => item.id === groupPath[1] && item.members.some((member) => member.id === user.id),
+        );
+        if (!group) return reject(response, 404, "conversation not found");
+        if (groupPath[2] === "group" && method === "PATCH") {
+          group.name = String(body.name ?? "").trim() || null;
+          return json(response, 200, groupDTO(group, user.id));
+        }
+        if (groupPath[2] === "members" && method === "POST" && !groupPath[3]) {
+          for (const name of body.usernames ?? []) {
+            const account = accounts.find((item) => item.username === String(name).toLowerCase());
+            if (!account) return reject(response, 404, "account not found");
+            if (group.members.some((member) => member.id === account.id)) continue;
+            if (group.members.length >= 10)
+              return json(response, 400, { error: "groups hold up to 10 people", code: "group_full" });
+            const { id, username, displayName, avatarId } = account;
+            group.members.push({ id, username, displayName, avatarId: avatarId ?? null });
+          }
+          return json(response, 200, groupDTO(group, user.id));
+        }
+        if (groupPath[2] === "members" && method === "DELETE" && groupPath[3]) {
+          if (groupPath[3] !== user.id && group.ownerId !== user.id)
+            return json(response, 403, { error: "only the group's owner can remove people", code: "group_owner_only" });
+          if (!group.members.some((member) => member.id === groupPath[3]))
+            return reject(response, 404, "member not found");
+          group.members = group.members.filter((member) => member.id !== groupPath[3]);
+          if (group.ownerId === groupPath[3] && group.members.length) group.ownerId = group.members[0].id;
+          return json(response, 204);
+        }
       }
       const directAnswer = /^\/api\/dms\/([^/]+)\/(accept|decline)$/.exec(path);
       if (directAnswer && method === "POST") {
@@ -2476,7 +2629,11 @@ export async function startFixture({
       const directRead = /^\/api\/dms\/([^/]+)\/read$/.exec(path);
       if (directRead && method === "POST") {
         if (!user) return reject(response, 401, "Sign in required.");
-        const conversation = state.directs.find((item) => item.id === directRead[1]);
+        const conversation =
+          state.directs.find((item) => item.id === directRead[1]) ??
+          state.groups.find(
+            (item) => item.id === directRead[1] && item.members.some((member) => member.id === user.id),
+          );
         if (!conversation) return reject(response, 404, "Conversation not found.");
         if (!/^(0|[1-9]\d*)$/.test(body.seq)) return reject(response, 400, "Invalid cursor.");
         const head = BigInt(channelHead(conversation.id));

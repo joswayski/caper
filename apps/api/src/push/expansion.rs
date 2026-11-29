@@ -309,7 +309,7 @@ async fn resolve(
     presence_required: bool,
 ) -> Result<Vec<Recipient>, ()> {
     // DMs: the other participant of an accepted conversation (not personal
-    // notes) unless either blocked the other. Feedback team members visit
+    // notes) unless either blocked the other; in a group, every other member. Feedback team members visit
     // conversations that asked for them; they are also candidates there. Channels: every reader except
     // the author and anyone who blocked them; readers who haven't joined
     // hear only about messages that @mention them by name.
@@ -329,6 +329,16 @@ async fn resolve(
              JOIN public.users u ON u.id IN (d.low_user_id,d.high_user_id)
              WHERE $2::bigint IS NULL AND d.channel_id=$1 AND NOT $3 IN (d.low_user_id,d.high_user_id)
                AND d.accepted_at IS NOT NULL AND u.deleted_at IS NULL AND NOT u.team_account
+             UNION ALL
+             -- Group DMs: every other member, from a member or the team
+             -- visiting, unless they blocked the author.
+             SELECT u.id, true AS joined FROM public.direct_group_members gm
+             JOIN public.users u ON u.id=gm.user_id
+             WHERE $2::bigint IS NULL AND gm.channel_id=$1 AND gm.deleted_at IS NULL
+               AND u.id<>$3 AND u.deleted_at IS NULL
+               AND (public.direct_group_member($1,$3) OR public.feedback_access($1,$3))
+               AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
+                   WHERE b.blocker_id=u.id AND b.blocked_id=$3 AND b.deleted_at IS NULL)
              UNION ALL
              SELECT u.id, EXISTS(SELECT 1 FROM public.channel_joins cj
                  WHERE cj.channel_id=c.id AND cj.user_id=u.id AND cj.deleted_at IS NULL) AS joined

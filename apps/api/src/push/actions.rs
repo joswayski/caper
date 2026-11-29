@@ -55,6 +55,7 @@ async fn target(pool: &PgPool, user: i64, message: &str) -> Result<Target, ApiEr
                   WHERE cm.channel_id=c.id AND cm.user_id=$2 AND cm.deleted_at IS NULL)))
            OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                 WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND d.accepted_at IS NOT NULL))
+           OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2))
            -- The feedback team answers reports where they were filed.
            OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))",
     )

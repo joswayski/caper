@@ -90,7 +90,7 @@ pub(crate) async fn publish_space(state: &AppState, space: i64) -> Result<(), ()
 }
 
 /// Everyone who can already see this person: themselves, anyone sharing an
-/// active space, and DM peers.
+/// active space, DM peers and fellow group members.
 pub(crate) async fn account_audience(pool: &PgPool, user: i64) -> Result<Vec<i64>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT $1::bigint
@@ -100,7 +100,10 @@ pub(crate) async fn account_audience(pool: &PgPool, user: i64) -> Result<Vec<i64
            WHERE mine.user_id=$1 AND mine.deleted_at IS NULL
          UNION SELECT CASE WHEN d.low_user_id=$1 THEN d.high_user_id ELSE d.low_user_id END
            FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
-           WHERE $1 IN (d.low_user_id,d.high_user_id)",
+           WHERE $1 IN (d.low_user_id,d.high_user_id)
+         UNION SELECT theirs.user_id FROM public.direct_group_members mine
+           JOIN public.direct_group_members theirs ON theirs.channel_id=mine.channel_id AND theirs.deleted_at IS NULL
+           WHERE mine.user_id=$1 AND mine.deleted_at IS NULL",
     )
     .bind(user)
     .fetch_all(pool)

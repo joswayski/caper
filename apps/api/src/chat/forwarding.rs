@@ -52,6 +52,11 @@ async fn destinations(
          JOIN public.users u ON u.id=CASE WHEN d.low_user_id=$1 THEN d.high_user_id ELSE d.low_user_id END
          WHERE $1 IN(d.low_user_id,d.high_user_id) AND c.deleted_at IS NULL AND u.deleted_at IS NULL
            AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL)
+         UNION ALL
+         SELECT jsonb_build_object('id',c.external_id,'name',public.direct_group_title(c.id,$1),'spaceName','Direct messages','direct',true,'group',true),
+           (SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id), public.direct_group_title(c.id,$1)
+         FROM public.direct_groups g JOIN public.channels c ON c.id=g.channel_id
+         WHERE c.deleted_at IS NULL AND public.direct_group_member(c.id,$1)
          ) destinations ORDER BY latest DESC NULLS LAST, name",
     ).bind(user).fetch_all(&chat.pool).await.map_err(database_error)?;
     Ok(Json(json!({"destinations":rows})))
@@ -208,7 +213,7 @@ async fn persist_forward(
         .await
         .map_err(database_error)?;
     if destination.space_id.is_none() {
-        sqlx::query("INSERT INTO public.direct_reads(channel_id,user_id,seq) SELECT d.channel_id,$2,$3 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id) ON CONFLICT(channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
+        sqlx::query("INSERT INTO public.direct_reads(channel_id,user_id,seq) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)) OR public.direct_group_member($1,$2) ON CONFLICT(channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
             .bind(destination.id).bind(user).bind(seq).execute(&mut *tx).await.map_err(database_error)?;
     }
     tx.commit().await.map_err(database_error)?;

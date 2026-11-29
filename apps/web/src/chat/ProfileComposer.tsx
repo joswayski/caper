@@ -2,7 +2,12 @@ import { useEffect, useId, useLayoutEffect, useState, useSyncExternalStore, type
 import { Send } from "lucide-react";
 import AttachmentPicker from "./AttachmentPicker.tsx";
 import { getAccount, getRememberedAccount } from "../account/client.ts";
-import { createDirectConversation, directStatus, listDirectConversations } from "../spaces/client.ts";
+import {
+  createDirectConversation,
+  directStatus,
+  listDirectConversations,
+  type DirectConversation,
+} from "../spaces/client.ts";
 import { directMessageErrors } from "../spaces/direct-errors.ts";
 import { apiError, forgetAccountSession, sharedAccountSession } from "./client.ts";
 import { DraftAttachments, type DraftAttachment, type DraftEditing } from "./Attachments.tsx";
@@ -92,17 +97,17 @@ const subscribe = (listener: () => void) => {
 const notify = () => {
   for (const listener of listeners) listener();
 };
-const resolving = new Map<string, ReturnType<typeof createDirectConversation>>();
+const resolving = new Map<string, Promise<DirectConversation>>();
 function resolveConversation(personId: string, username: string) {
   const current = resolving.get(personId);
   if (current) return current;
   const request = (async () => {
-    const existing = (await listDirectConversations()).conversations.find((item) => item.peer.id === personId);
+    const existing = (await listDirectConversations()).conversations.find((item) => item.peer?.id === personId);
     // Creating an existing DM also accepts its request; inspect it first.
     if (existing && directStatus(existing) === "incoming")
       throw new Error("Open the conversation and accept this message request before replying.");
     const conversation = existing ?? (await createDirectConversation(username));
-    if (conversation.peer.id !== personId) throw new Error("This username has changed. Reopen the person’s profile.");
+    if (conversation.peer?.id !== personId) throw new Error("This username has changed. Reopen the person’s profile.");
     if (conversation.blocked) throw new Error("Unblock this person before messaging them.");
     if (directStatus(conversation) === "incoming")
       throw new Error("Open the conversation and accept this message request before replying.");

@@ -432,23 +432,26 @@ async fn signed_conversation_window(
                  AND (s.owner_id=$2 OR NOT c.private OR EXISTS(SELECT 1 FROM public.channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=$2 AND cm.deleted_at IS NULL)))
                 OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
-                    WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL)) AS member) a
+                    WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2)) AS member) a
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND (a.member OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
          FOR SHARE OF c")
         .bind(channel).bind(user).fetch_optional(&mut *tx).await.map_err(database_error)?;
     let (channel_id, head, space_id, member) =
         access.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    // A visited DM is named after both people in it (one for personal notes).
-    let (space, space_name, channel_name): (String, String, String) = sqlx::query_as(
-        "SELECT s.external_id,s.name,lower(c.name) FROM public.channels c JOIN public.spaces s ON s.id=c.space_id WHERE c.id=$1 AND s.id=$2 AND NOT s.demo AND c.deleted_at IS NULL AND s.deleted_at IS NULL
-         UNION ALL SELECT '', 'Direct messages',u.display_name FROM public.direct_conversations d JOIN public.users u ON u.id=CASE WHEN d.low_user_id=$3 THEN d.high_user_id ELSE d.low_user_id END WHERE d.channel_id=$1 AND $3 IN (d.low_user_id,d.high_user_id) AND u.deleted_at IS NULL
+    // A visited DM is named after both people in it (one for personal notes);
+    // a group by its name or its other members.
+    let (space, space_name, channel_name, group): (String, String, String, bool) = sqlx::query_as(
+        "SELECT s.external_id,s.name,lower(c.name),false FROM public.channels c JOIN public.spaces s ON s.id=c.space_id WHERE c.id=$1 AND s.id=$2 AND NOT s.demo AND c.deleted_at IS NULL AND s.deleted_at IS NULL
+         UNION ALL SELECT '', 'Direct messages',u.display_name,false FROM public.direct_conversations d JOIN public.users u ON u.id=CASE WHEN d.low_user_id=$3 THEN d.high_user_id ELSE d.low_user_id END WHERE d.channel_id=$1 AND $3 IN (d.low_user_id,d.high_user_id) AND u.deleted_at IS NULL
          UNION ALL SELECT '', 'Direct messages',CASE WHEN d.low_user_id=d.high_user_id THEN lo.display_name
              WHEN lo.team_account THEN hi.display_name || ' → ' || lo.display_name
              WHEN hi.team_account THEN lo.display_name || ' → ' || hi.display_name
-             ELSE lo.display_name || ' & ' || hi.display_name END
+             ELSE lo.display_name || ' & ' || hi.display_name END,false
            FROM public.direct_conversations d JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
-           WHERE d.channel_id=$1 AND NOT $3 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL",
+           WHERE d.channel_id=$1 AND NOT $3 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL
+         UNION ALL SELECT '', 'Direct messages',public.direct_group_title(g.channel_id,$3),true FROM public.direct_groups g WHERE g.channel_id=$1",
     )
     .bind(channel_id)
     .bind(space_id)
@@ -538,6 +541,9 @@ async fn signed_conversation_window(
     let mut channel_identity = json!({"id":channel,"name":channel_name});
     if space_id.is_none() {
         channel_identity["direct"] = json!(true);
+    }
+    if group {
+        channel_identity["group"] = json!(true);
     }
     let mut window = json!({"messages":rows,"pinnedMessages":pins,"cursor":head.to_string(),"hasMore":more,"hasNewer":newer,
         "space":{"id":space,"name":space_name},"channel":channel_identity});
@@ -1175,6 +1181,7 @@ pub(crate) async fn send_message_with_gif(
                 OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
                     WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2))
                 OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
          FOR UPDATE OF c",
     )
@@ -1383,8 +1390,8 @@ pub(crate) async fn send_message_with_gif(
     if let Some(user) = user_id
         && space_id.is_none()
     {
-        // Only for the two participants: a feedback-team visitor keeps no read marker.
-        sqlx::query("INSERT INTO public.direct_reads (channel_id,user_id,seq) SELECT d.channel_id,$2,$3 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id) ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
+        // Only for its members: a feedback-team visitor keeps no read marker.
+        sqlx::query("INSERT INTO public.direct_reads (channel_id,user_id,seq) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)) OR public.direct_group_member($1,$2) ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
                 .bind(channel_id).bind(user).bind(seq).execute(&mut *tx).await.map_err(database_error)?;
     }
     sqlx::query("INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)")
@@ -1489,6 +1496,7 @@ async fn persist_reaction(
                 OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
                     WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2))
                 OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
          FOR UPDATE OF c")
         .bind(channel).bind(user_id).fetch_optional(&mut *tx).await.map_err(database_error)?;
@@ -1645,6 +1653,7 @@ async fn persist_pin(
                 OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
                     WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2))
                 OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
          FOR UPDATE OF c")
         .bind(channel).bind(user_id).fetch_optional(&mut *tx).await.map_err(database_error)?;

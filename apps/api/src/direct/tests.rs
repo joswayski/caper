@@ -112,7 +112,7 @@ async fn unread_counts_messages_not_activity_or_own_messages(pool: PgPool) {
     assert_eq!(listed.1["conversations"][0]["unreadCount"], 2);
     mark_read(&pool, users[0], &id, 4, false).await.unwrap();
     assert_eq!(
-        conversations(&pool, users[0]).await.unwrap()[0]["unreadCount"],
+        conversations(&pool, users[0], false).await.unwrap()[0]["unreadCount"],
         1
     );
     sqlx::query("INSERT INTO user_blocks (blocker_id,blocked_id) VALUES ($1,$2)")
@@ -122,7 +122,7 @@ async fn unread_counts_messages_not_activity_or_own_messages(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        conversations(&pool, users[0]).await.unwrap()[0]["unreadCount"],
+        conversations(&pool, users[0], false).await.unwrap()[0]["unreadCount"],
         0
     );
     sqlx::query("UPDATE user_blocks SET deleted_at=now() WHERE blocker_id=$1")
@@ -132,7 +132,7 @@ async fn unread_counts_messages_not_activity_or_own_messages(pool: PgPool) {
         .unwrap();
     mark_read(&pool, users[0], &id, 9, false).await.unwrap();
     assert_eq!(
-        conversations(&pool, users[0]).await.unwrap()[0]["unreadCount"],
+        conversations(&pool, users[0], false).await.unwrap()[0]["unreadCount"],
         0
     );
 }
@@ -243,7 +243,7 @@ async fn two_person_privacy_durability_read_cursors_and_gateway_replay(pool: PgP
         reopened.unwrap(),
         "concurrent self creation is canonical"
     );
-    let listed = conversations(&pool, users[0]).await.unwrap();
+    let listed = conversations(&pool, users[0], false).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["peer"]["username"], "alice");
     let notes_path = format!("/api/chat/channels/{notes}/messages");
@@ -298,7 +298,7 @@ async fn two_person_privacy_durability_read_cursors_and_gateway_replay(pool: PgP
     mark_read(&pool, users[0], &notes, 99, false).await.unwrap();
     mark_read(&pool, users[0], &notes, 0, false).await.unwrap();
     assert_eq!(
-        conversations(&pool, users[0]).await.unwrap()[0]["readSeq"],
+        conversations(&pool, users[0], false).await.unwrap()[0]["readSeq"],
         "1"
     );
     assert!(mark_read(&pool, users[1], &notes, 1, false).await.is_err());
@@ -314,14 +314,19 @@ async fn two_person_privacy_durability_read_cursors_and_gateway_replay(pool: PgP
     let id = one.unwrap();
     assert_eq!(id, other.unwrap());
     assert_eq!(
-        conversations(&pool, users[0]).await.unwrap()[0]["peer"]["username"],
+        conversations(&pool, users[0], false).await.unwrap()[0]["peer"]["username"],
         "bob"
     );
     assert_eq!(
-        conversations(&pool, users[1]).await.unwrap()[0]["peer"]["username"],
+        conversations(&pool, users[1], false).await.unwrap()[0]["peer"]["username"],
         "alice"
     );
-    assert!(conversations(&pool, users[2]).await.unwrap().is_empty());
+    assert!(
+        conversations(&pool, users[2], false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         channel_access(&pool, &id, Some(users[0]))
             .await
@@ -425,7 +430,7 @@ async fn two_person_privacy_durability_read_cursors_and_gateway_replay(pool: PgP
     mark_read(&pool, users[1], &id, 999, false).await.unwrap();
     mark_read(&pool, users[1], &id, 0, false).await.unwrap();
     assert_eq!(
-        conversations(&pool, users[1]).await.unwrap()[0]["readSeq"],
+        conversations(&pool, users[1], false).await.unwrap()[0]["readSeq"],
         "1"
     );
     assert!(mark_read(&pool, users[2], &id, 1, false).await.is_err());
@@ -602,7 +607,7 @@ async fn message_requests_blocks_and_privacy(pool: PgPool) {
         let pool = pool.clone();
         let user = users[name];
         async move {
-            conversations(&pool, user)
+            conversations(&pool, user, false)
                 .await
                 .unwrap()
                 .into_iter()
@@ -1100,7 +1105,7 @@ async fn message_requests_blocks_and_privacy(pool: PgPool) {
     let (_, listed) = request(&app, "GET", "/api/blocks", Some("bob"), None, Value::Null).await;
     assert_eq!(listed["blocks"][0]["id"], alice.as_str());
     assert_eq!(listed["blocks"][0]["username"], "alice");
-    let bob_view = conversations(&pool, users["bob"]).await.unwrap();
+    let bob_view = conversations(&pool, users["bob"], false).await.unwrap();
     assert_eq!(
         bob_view
             .iter()
@@ -1109,7 +1114,7 @@ async fn message_requests_blocks_and_privacy(pool: PgPool) {
         true
     );
     assert_eq!(
-        conversations(&pool, users["alice"])
+        conversations(&pool, users["alice"], false)
             .await
             .unwrap()
             .iter()
@@ -1485,8 +1490,18 @@ async fn recipient_lookup_confirms_without_creating_and_shares_the_lookup_budget
     assert_eq!(person["username"], "recipient");
     assert_eq!(person["displayName"], "recipient");
     assert!(person["id"].is_string());
-    assert!(conversations(&pool, ids[0]).await.unwrap().is_empty());
-    assert!(conversations(&pool, ids[1]).await.unwrap().is_empty());
+    assert!(
+        conversations(&pool, ids[0], false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        conversations(&pool, ids[1], false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     for username in ["missing", "rec"] {
         assert_eq!(
             request(
@@ -1518,7 +1533,7 @@ async fn recipient_lookup_confirms_without_creating_and_shares_the_lookup_budget
         StatusCode::OK
     );
     assert_eq!(
-        conversations(&pool, ids[0]).await.unwrap()[0]["status"],
+        conversations(&pool, ids[0], false).await.unwrap()[0]["status"],
         "incoming"
     );
     assert_eq!(
@@ -1528,7 +1543,7 @@ async fn recipient_lookup_confirms_without_creating_and_shares_the_lookup_budget
         conversation
     );
     assert_eq!(
-        conversations(&pool, ids[0]).await.unwrap()[0]["status"],
+        conversations(&pool, ids[0], false).await.unwrap()[0]["status"],
         "accepted"
     );
     sqlx::query("UPDATE space_invite_limits SET direct_attempts=$2 WHERE user_id=$1")
@@ -1620,4 +1635,243 @@ async fn username_lookups_are_rate_limited_before_revealing_accounts(pool: PgPoo
         .await
         .unwrap();
     assert!(create_conversation(&pool, users[0], "other").await.is_ok());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable Postgres DATABASE_URL"]
+async fn groups_admit_known_people_reuse_matching_members_and_end_access_on_leave(pool: PgPool) {
+    let mut users = std::collections::HashMap::new();
+    let mut ids = std::collections::HashMap::new();
+    for name in [
+        "owner", "ann", "bo", "cy", "stranger", "blocker", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+    ] {
+        let external = random_id(12);
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO users (external_id,username,display_name) VALUES ($1,$2,$2) RETURNING id",
+        )
+        .bind(&external)
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO account_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 day')")
+            .bind(Sha256::digest(name.as_bytes()).to_vec()).bind(id).execute(&pool).await.unwrap();
+        users.insert(name, id);
+        ids.insert(name, external);
+    }
+    // Everyone but the stranger shares a space with the owner; cy is known
+    // only through an accepted DM.
+    let space: i64 = sqlx::query_scalar(
+        "INSERT INTO spaces (external_id,name,owner_id) VALUES ('shared','Shared',$1) RETURNING id",
+    )
+    .bind(users["owner"])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for name in [
+        "owner", "ann", "bo", "blocker", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+    ] {
+        sqlx::query("INSERT INTO space_members (space_id,user_id) VALUES ($1,$2)")
+            .bind(space)
+            .bind(users[name])
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE users SET dm_policy='anyone'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cy_dm = create_conversation(&pool, users["owner"], "cy")
+        .await
+        .unwrap();
+    accept_request(&mut pool.acquire().await.unwrap(), &cy_dm, users["cy"])
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO user_blocks (blocker_id,blocked_id) VALUES ($1,$2)")
+        .bind(users["blocker"])
+        .bind(users["owner"])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut config = Config::test(false);
+    config.auth_fixture = false;
+    let app = crate::app(AppState::with_database(
+        config,
+        Arc::new(Cloudflare::new()),
+        Some(pool.clone()),
+    ));
+    let create = |body: Value| request(&app, "POST", "/api/dms/groups", Some("owner"), None, body);
+
+    // One other person is a DM, not a group.
+    assert_eq!(
+        create(json!({"usernames":["ann","owner"]})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // No group requests: strangers and people who blocked you can't be added.
+    let (status, body) = create(json!({"usernames":["ann","stranger"]})).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("group_not_allowed"))
+    );
+    let (status, body) = create(json!({"usernames":["ann","blocker"]})).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("dm_not_accepted"))
+    );
+
+    let (status, group) = create(json!({"usernames":["ann","@CY"]})).await;
+    assert_eq!(status, StatusCode::OK, "{group}");
+    assert_eq!(group["reused"], false);
+    let id = group["id"].as_str().unwrap().to_owned();
+    assert!(group.get("peer").is_none());
+    let members: Vec<&str> = group["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["username"].as_str().unwrap())
+        .collect();
+    assert_eq!(members, ["owner", "ann", "cy"]);
+    assert_eq!(group["group"]["title"], "ann, cy");
+    assert_eq!(group["group"]["ownerId"], ids["owner"].as_str());
+
+    // The same people, in any order, reopen it; `new` starts a separate one.
+    let (_, again) = create(json!({"usernames":["cy","ann"]})).await;
+    assert_eq!(
+        (again["id"].as_str(), again["reused"].as_bool()),
+        (Some(id.as_str()), Some(true))
+    );
+    let (_, separate) = create(json!({"usernames":["cy","ann"],"new":true})).await;
+    assert_ne!(separate["id"].as_str(), Some(id.as_str()));
+    assert_eq!(separate["reused"], false);
+
+    // Older clients' list omits groups; clients that ask see both.
+    assert!(
+        conversations(&pool, users["ann"], false)
+            .await
+            .unwrap()
+            .iter()
+            .all(|c| c.get("group").is_none())
+    );
+    let listed = conversations(&pool, users["ann"], true).await.unwrap();
+    assert_eq!(
+        listed.iter().filter(|c| c.get("group").is_some()).count(),
+        2
+    );
+    let (_, list) = request(
+        &app,
+        "GET",
+        "/api/dms?groups=1",
+        Some("cy"),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list["conversations"].as_array().unwrap().len(), 3);
+    assert!(channel_access(&pool, &id, Some(users["cy"])).await.is_ok());
+    assert!(channel_access(&pool, &id, Some(users["bo"])).await.is_err());
+
+    // Anyone in the group renames it and adds people they know, up to ten.
+    let (status, renamed) = request(
+        &app,
+        "PATCH",
+        &format!("/api/dms/{id}/group"),
+        Some("ann"),
+        None,
+        json!({"name":"  Trip  "}),
+    )
+    .await;
+    assert_eq!(
+        (status, renamed["group"]["title"].as_str()),
+        (StatusCode::OK, Some("Trip"))
+    );
+    let (status, _) = request(
+        &app,
+        "POST",
+        &format!("/api/dms/{id}/members"),
+        Some("ann"),
+        None,
+        json!({"usernames":["bo"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // cy shares no space with the stranger or with x1.
+    let (status, _) = request(
+        &app,
+        "POST",
+        &format!("/api/dms/{id}/members"),
+        Some("cy"),
+        None,
+        json!({"usernames":["x1"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = request(
+        &app,
+        "POST",
+        &format!("/api/dms/{id}/members"),
+        Some("owner"),
+        None,
+        json!({"usernames":["x1","x2","x3","x4","x5","x6","x7"]}),
+    )
+    .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("group_full"))
+    );
+    let (status, full) = request(
+        &app,
+        "POST",
+        &format!("/api/dms/{id}/members"),
+        Some("owner"),
+        None,
+        json!({"usernames":["x1","x2","x3","x4","x5","x6"]}),
+    )
+    .await;
+    assert_eq!(
+        (status, full["group"]["members"].as_array().unwrap().len()),
+        (StatusCode::OK, 10)
+    );
+
+    // Only the owner removes others; anyone leaves, keeping the record.
+    let remove = |by: &'static str, who: &'static str| {
+        let path = format!("/api/dms/{id}/members/{}", ids[who]);
+        let app = app.clone();
+        async move {
+            request(&app, "DELETE", &path, Some(by), None, Value::Null)
+                .await
+                .0
+        }
+    };
+    assert_eq!(remove("ann", "bo").await, StatusCode::FORBIDDEN);
+    assert_eq!(remove("owner", "bo").await, StatusCode::NO_CONTENT);
+    assert!(channel_access(&pool, &id, Some(users["bo"])).await.is_err());
+    assert_eq!(remove("owner", "owner").await, StatusCode::NO_CONTENT);
+    // Ownership passes to the longest-standing member.
+    let (_, after) = request(
+        &app,
+        "GET",
+        "/api/dms?groups=1",
+        Some("ann"),
+        None,
+        Value::Null,
+    )
+    .await;
+    let trip = after["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(trip["group"]["ownerId"], ids["ann"].as_str());
+    assert!(
+        channel_access(&pool, &id, Some(users["owner"]))
+            .await
+            .is_err()
+    );
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM direct_group_members m JOIN channels c ON c.id=m.channel_id WHERE c.external_id=$1 AND m.deleted_at IS NOT NULL")
+        .bind(&id).fetch_one(&pool).await.unwrap();
+    assert_eq!(kept, 2);
+    assert_eq!(remove("ann", "cy").await, StatusCode::NO_CONTENT);
 }

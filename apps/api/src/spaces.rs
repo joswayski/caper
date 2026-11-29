@@ -141,6 +141,10 @@ macro_rules! channel_access_sql {
          WHERE c.external_id=$1 AND c.space_id IS NULL AND c.deleted_at IS NULL
            AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL
          UNION ALL
+         SELECT c.id,c.last_seq,NULL::bigint FROM public.channels c
+         WHERE c.external_id=$1 AND c.space_id IS NULL AND c.deleted_at IS NULL
+           AND public.direct_group_member(c.id,$2)
+         UNION ALL
          -- The feedback team takes part where it was asked to, like a joined
          -- member (voice, typing, pins), without being listed as one.
          SELECT c.id,c.last_seq,c.space_id FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id

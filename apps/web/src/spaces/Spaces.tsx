@@ -31,6 +31,7 @@ import {
   Search,
   Settings,
   Trash2,
+  Users,
   Volume2,
   X,
 } from "lucide-react";
@@ -66,6 +67,7 @@ import type { FocusTarget } from "../chat/Chat";
 import StatusPage from "../components/StatusPage";
 import Wordmark from "../components/Wordmark";
 import Avatar from "../components/Avatar";
+import GroupAvatar from "../components/GroupAvatar";
 import SpaceIcon from "../components/SpaceIcon";
 import { pictureSource, pictureUrl, withSpaceIcon } from "../account/pictures";
 import { usePeopleSuggestions } from "../components/PeopleSuggestions";
@@ -129,7 +131,15 @@ import {
   listSpaceVoiceActivity,
   readChannel,
   directStatus,
+  directTitle,
   directUnread,
+  isSelfDirect,
+  groupWith,
+  createGroupConversation,
+  renameGroup,
+  addGroupMembers,
+  removeGroupMember,
+  GROUP_MEMBER_LIMIT,
   deleteChannel,
   deleteSpace,
   declineChannelInvitation,
@@ -150,6 +160,7 @@ import {
   type BlockedAccount,
   type Channel,
   type DirectConversation,
+  type PairConversation,
   type FeedbackReport,
   type Person,
   type ChannelInvitation,
@@ -1327,13 +1338,22 @@ function ManageChannelDialog({
   );
 }
 
+/**
+ * Starts a DM with one person, or a group with several. Anyone can be found
+ * by exact username for a DM; groups take people you share a space or DM with,
+ * and the server refuses anyone else.
+ */
 function StartDirectDialog({
   people,
+  account,
+  directs,
   onClose,
   onCreated,
 }: {
   /** Known accounts (`GET /api/people`) the field suggests; undefined until loaded. */
   people?: Person[];
+  account: Account | undefined;
+  directs: DirectConversation[];
   onClose: () => void;
   onCreated: (conversation: DirectConversation) => void;
 }) {
@@ -1341,20 +1361,52 @@ function StartDirectDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [resolved, setResolved] = useState<Person>();
+  // People added so far; the field may hold one more.
+  const [chosen, setChosen] = useState<Person[]>([]);
+  // An existing group has exactly these people: open it, or start another.
+  const [existing, setExisting] = useState<DirectConversation>();
   const recipient = resolved ?? people?.find((person) => person.username === username);
+  const everyone = recipient && !chosen.some((person) => person.id === recipient.id) ? [...chosen, recipient] : chosen;
+  const group = everyone.length > 1;
+  const full = chosen.length >= GROUP_MEMBER_LIMIT - 1;
   const matches = usePeopleSuggestions({
     value: username,
-    people: pending ? undefined : people,
+    people: pending
+      ? undefined
+      : people?.filter((person) => person.id !== account?.id && !chosen.some((item) => item.id === person.id)),
     onChoose: (value) => {
       setUsername(value);
       setError(undefined);
       setResolved(undefined);
+      setExisting(undefined);
     },
   });
+  const addRecipient = () => {
+    if (!recipient || full) return;
+    setChosen(everyone);
+    setUsername("");
+    setResolved(undefined);
+    setExisting(undefined);
+  };
+  const start = (separate: boolean) => {
+    setPending(true);
+    setError(undefined);
+    const action =
+      everyone.length === 1
+        ? createDirectConversation(everyone[0].username)
+        : createGroupConversation(
+            everyone.map((person) => person.username),
+            separate,
+          );
+    void action
+      .then(onCreated)
+      .catch((reason) => setError(errorMessage(reason)))
+      .finally(() => setPending(false));
+  };
   return (
     <Dialog
-      title="New direct message"
-      description="Choose someone you know, or find another person by their exact username."
+      title="New message"
+      description="Message one person, or add more to start a group of up to 10."
       dismissOnBackdrop={!pending}
       closeDisabled={pending}
       onClose={onClose}
@@ -1363,33 +1415,61 @@ function StartDirectDialog({
         className="start-direct-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (pending || usernameError(username)) return;
-          setPending(true);
-          setError(undefined);
-          const action = recipient
-            ? createDirectConversation(recipient.username).then(onCreated)
-            : lookupDirectPerson(username).then(setResolved);
-          void action
-            .catch((reason) => {
-              setError(errorMessage(reason));
-            })
-            .finally(() => setPending(false));
+          if (pending) return;
+          if (!recipient && username) {
+            if (usernameError(username)) return;
+            setPending(true);
+            setError(undefined);
+            void lookupDirectPerson(username)
+              .then(setResolved)
+              .catch((reason) => setError(errorMessage(reason)))
+              .finally(() => setPending(false));
+            return;
+          }
+          if (!everyone.length) return;
+          const match = group && account ? groupWith(directs, [account.id, ...everyone.map((p) => p.id)]) : undefined;
+          if (match) return setExisting(match);
+          start(false);
         }}
       >
+        {chosen.length > 0 && (
+          <ul className="start-direct-chosen" aria-label="People in this conversation">
+            {chosen.map((person) => (
+              <li key={person.id}>
+                <span className="direct-avatar" aria-hidden="true">
+                  <Avatar person={person} name={person.displayName} />
+                </span>
+                <span>{person.displayName}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${person.displayName}`}
+                  disabled={pending}
+                  onClick={() => {
+                    setChosen((current) => current.filter((item) => item.id !== person.id));
+                    setExisting(undefined);
+                  }}
+                >
+                  <X aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         <label className="space-field">
-          Username
+          {chosen.length ? "Add someone else" : "Username"}
           <input
             autoFocus
             data-initial-focus
             autoComplete="off"
             value={username}
-            readOnly={pending}
-            placeholder="@username"
+            readOnly={pending || full}
+            placeholder={full ? "Groups hold up to 10 people" : "@username"}
             {...matches.input}
             onChange={(event) => {
               setUsername(normalizeUsername(event.target.value));
               setError(undefined);
               setResolved(undefined);
+              setExisting(undefined);
             }}
           />
         </label>
@@ -1397,19 +1477,244 @@ function StartDirectDialog({
         <div className="start-direct-error" aria-live="polite" aria-atomic="true">
           {error ? (
             <p className="space-form-error">{error}</p>
+          ) : existing ? (
+            <div className="start-direct-existing">
+              <p>You already have a group with these people.</p>
+              <div>
+                <button type="button" className="secondary" disabled={pending} onClick={() => onCreated(existing)}>
+                  Open {directTitle(existing)}
+                </button>
+                <button type="button" className="secondary" disabled={pending} onClick={() => start(true)}>
+                  Start a new group
+                </button>
+              </div>
+            </div>
           ) : recipient ? (
             <p className="start-direct-recipient">
               {recipient.displayName} (@{recipient.username})
+              {!full && recipient.id !== account?.id && (
+                <button type="button" className="start-direct-add" disabled={pending} onClick={addRecipient}>
+                  <Plus aria-hidden="true" />
+                  Add someone else
+                </button>
+              )}
             </p>
           ) : null}
         </div>
         <SubmitRow
           pending={pending}
-          label={recipient ? "Open conversation" : "Find person"}
-          pendingLabel={recipient ? "Opening…" : "Finding…"}
-          disabled={!!usernameError(username)}
+          label={username && !recipient ? "Find person" : group ? "Start group" : "Open conversation"}
+          pendingLabel={username && !recipient ? "Finding…" : "Opening…"}
+          disabled={username ? !!usernameError(username) : !everyone.length}
           onCancel={onClose}
         />
+      </form>
+    </Dialog>
+  );
+}
+
+/** A group's name, members and who joins or leaves. Any member renames and adds; only the owner removes. */
+function GroupSettingsDialog({
+  conversation,
+  account,
+  people,
+  onClose,
+  onChanged,
+  onLeave,
+}: {
+  conversation: DirectConversation;
+  account: Account;
+  people?: Person[];
+  onClose: () => void;
+  onChanged: (conversation: DirectConversation) => void;
+  onLeave: () => void;
+}) {
+  const group = conversation.group!;
+  const owner = group.ownerId === account.id;
+  const [name, setName] = useState(group.name ?? "");
+  const [username, setUsername] = useState("");
+  const [pending, setPending] = useState<"name" | "add" | string>();
+  const [error, setError] = useState<string>();
+  const full = group.members.length >= GROUP_MEMBER_LIMIT;
+  const matches = usePeopleSuggestions({
+    value: username,
+    people: people?.filter((person) => !group.members.some((member) => member.id === person.id)),
+    onChoose: (value) => {
+      setUsername(value);
+      setError(undefined);
+    },
+  });
+  const run = (key: string, task: () => Promise<DirectConversation | void>) => {
+    if (pending) return;
+    setPending(key);
+    setError(undefined);
+    void task()
+      .then((updated) => {
+        if (updated) onChanged(updated);
+        if (key === "add") setUsername("");
+      })
+      .catch((reason) => setError(errorMessage(reason)))
+      .finally(() => setPending(undefined));
+  };
+  return (
+    <Dialog title="Group settings" dismissOnBackdrop={!pending} onClose={onClose}>
+      <form
+        className="group-name-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (name.trim() === (group.name ?? "")) return;
+          run("name", () => renameGroup(conversation.id, name));
+        }}
+      >
+        <label className="space-field">
+          Group name
+          <input
+            value={name}
+            maxLength={80}
+            placeholder={group.name ? undefined : group.title}
+            disabled={!!pending}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <p className="channel-name-guidance">Leave it empty to show members’ names. Everyone in the group sees it.</p>
+        <div className="space-dialog-actions">
+          <button type="submit" className="primary" disabled={!!pending || name.trim() === (group.name ?? "")}>
+            {pending === "name" ? "Saving…" : "Save name"}
+          </button>
+        </div>
+      </form>
+      <section className="member-manager">
+        <div className="dialog-section-heading">
+          <h3>Members</h3>
+          <span>
+            {group.members.length} of {GROUP_MEMBER_LIMIT}
+          </span>
+        </div>
+        <form
+          className="member-add"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const invalid = usernameError(username);
+            if (invalid) return setError(invalid);
+            run("add", () => addGroupMembers(conversation.id, [username]));
+          }}
+        >
+          <label className="sr-only" htmlFor="group-username">
+            Exact username
+          </label>
+          <input
+            id="group-username"
+            value={username}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            disabled={!!pending || full}
+            placeholder={full ? "Groups hold up to 10 people" : "Add by username"}
+            {...matches.input}
+            onChange={(event) => {
+              setUsername(normalizeUsername(event.target.value));
+              setError(undefined);
+            }}
+          />
+          <button type="submit" disabled={!!pending || full || !username}>
+            {pending === "add" ? "Adding…" : "Add"}
+          </button>
+          {matches.list}
+        </form>
+        <p className="channel-name-guidance">You can add people you share a space or a DM with.</p>
+        {error && (
+          <p className="space-form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <ul>
+          {group.members.map((member) => (
+            <li key={member.id}>
+              <span className="member-avatar" aria-hidden="true">
+                <Avatar person={member} name={member.displayName} />
+              </span>
+              <span>
+                <strong>{member.displayName}</strong>
+                <small>
+                  @{member.username}
+                  {member.id === group.ownerId && " · Owner"}
+                  {member.id === account.id && " · You"}
+                </small>
+              </span>
+              {owner && member.id !== account.id && (
+                <button
+                  type="button"
+                  disabled={!!pending}
+                  aria-label={`Remove ${member.displayName} from the group`}
+                  onClick={() =>
+                    run(member.id, async () => {
+                      await removeGroupMember(conversation.id, member.id);
+                      const members = group.members.filter((item) => item.id !== member.id);
+                      const updated: DirectConversation = {
+                        ...conversation,
+                        peer: undefined,
+                        group: { ...group, members },
+                      };
+                      return updated;
+                    })
+                  }
+                >
+                  {pending === member.id ? "Removing…" : "Remove"}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="danger-zone">
+        <button type="button" className="danger-outline" disabled={!!pending} onClick={onLeave}>
+          Leave group
+        </button>
+      </section>
+    </Dialog>
+  );
+}
+
+/** Confirms leaving a group. Your messages stay; someone in it can add you back. */
+function LeaveGroupDialog({
+  conversation,
+  account,
+  onClose,
+  onLeft,
+}: {
+  conversation: DirectConversation;
+  account: Account;
+  onClose: () => void;
+  onLeft: () => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  return (
+    <Dialog
+      title={`Leave ${directTitle(conversation)}?`}
+      description="You’ll stop getting its messages and it leaves your list. Your messages stay, and anyone in the group can add you back."
+      dismissOnBackdrop={!pending}
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          setPending(true);
+          setError(undefined);
+          void removeGroupMember(conversation.id, account.id)
+            .then(onLeft)
+            .catch((reason) => {
+              setError(errorMessage(reason));
+              setPending(false);
+            });
+        }}
+      >
+        {error && (
+          <p className="space-form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <SubmitRow pending={pending} label="Leave group" pendingLabel="Leaving…" destructive onCancel={onClose} />
       </form>
     </Dialog>
   );
@@ -1479,7 +1784,7 @@ function RequestBar({
   onDecline,
   onBlock,
 }: {
-  conversation: DirectConversation;
+  conversation: PairConversation;
   onAccept: () => Promise<void>;
   onDecline: () => Promise<void>;
   onBlock: () => void;
@@ -1518,7 +1823,7 @@ function RequestBar({
   );
 }
 
-function BlockedBar({ conversation }: { conversation: DirectConversation }) {
+function BlockedBar({ conversation }: { conversation: PairConversation }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   return (
@@ -2044,6 +2349,7 @@ const DirectNavigation = memo(function DirectNavigation({
   onSaveNotifications,
   onDismissNotificationError,
   onRefreshDirects,
+  onLeaveGroup,
 }: {
   account: Account | undefined;
   directs: DirectConversation[];
@@ -2063,9 +2369,13 @@ const DirectNavigation = memo(function DirectNavigation({
   onSaveNotifications: (key: string, save: () => Promise<void>) => void;
   onDismissNotificationError: () => void;
   onRefreshDirects: () => void;
+  onLeaveGroup: (conversation: DirectConversation) => void;
 }) {
-  const selfDirect = directs.find((conversation) => conversation.peer.id === account?.id);
-  const incomingRequests = directs.filter((conversation) => directStatus(conversation) === "incoming");
+  const selfDirect = directs.find((conversation) => isSelfDirect(conversation, account?.id));
+  const incomingRequests = directs.filter(
+    (conversation): conversation is PairConversation =>
+      !!conversation.peer && directStatus(conversation) === "incoming",
+  );
   return (
     <section className="direct-section" aria-label="Direct messages">
       <div className="channel-section-heading">
@@ -2152,11 +2462,14 @@ const DirectNavigation = memo(function DirectNavigation({
           </li>
         )}
         {directs
-          .filter((conversation) => conversation.peer.id !== account?.id && directStatus(conversation) !== "incoming")
+          .filter(
+            (conversation) => !isSelfDirect(conversation, account?.id) && directStatus(conversation) !== "incoming",
+          )
           .map((conversation) => {
             const conversationNotifications = overrideFor(notifications, { conversationId: conversation.id });
             const muted = isMuted(conversationNotifications?.mutedUntil);
-            const blocked = blockedIds.has(conversation.peer.id);
+            const blocked = !!conversation.peer && blockedIds.has(conversation.peer.id);
+            const title = directTitle(conversation);
             const unread = !muted && !blocked && directUnread(conversation);
             const detail = blocked ? "Blocked" : directStatus(conversation) === "outgoing" ? "Request sent" : undefined;
             const errorKey = `dm:${conversation.id}`;
@@ -2169,16 +2482,24 @@ const DirectNavigation = memo(function DirectNavigation({
                     data-unread={unread ? "" : undefined}
                     data-detail={detail ? "" : undefined}
                     aria-current={conversation.id === activeDirectId ? "page" : undefined}
-                    title={`@${conversation.peer.username}`}
+                    title={
+                      conversation.group
+                        ? conversation.group.members.map((member) => `@${member.username}`).join(", ")
+                        : `@${conversation.peer.username}`
+                    }
                     aria-busy={pendingDirect === conversation.id}
                     onMouseEnter={() => onPrefetchDirect(conversation)}
                     onFocus={() => onPrefetchDirect(conversation)}
                     onClick={() => onOpenDirect(conversation)}
                   >
                     <span className="direct-avatar" aria-hidden="true">
-                      <Avatar person={conversation.peer} name={conversation.peer.displayName} />
+                      {conversation.group ? (
+                        <GroupAvatar members={conversation.group.members} accountId={account?.id} />
+                      ) : (
+                        <Avatar person={conversation.peer} name={title} />
+                      )}
                     </span>
-                    <span>{conversation.peer.displayName}</span>
+                    <span>{title}</span>
                     {detail && <small>{detail}</small>}
                     {/* Muted DMs keep their quiet presentation. */}
                     {muted ? (
@@ -2220,8 +2541,8 @@ const DirectNavigation = memo(function DirectNavigation({
                   >
                     <summary
                       className="channel-manage"
-                      aria-label={`Options for ${conversation.peer.displayName}`}
-                      title={`Conversation options for ${conversation.peer.displayName}`}
+                      aria-label={`Options for ${title}`}
+                      title={`Conversation options for ${title}`}
                     >
                       <MoreHorizontal aria-hidden="true" />
                     </summary>
@@ -2234,6 +2555,21 @@ const DirectNavigation = memo(function DirectNavigation({
                           onSaveNotifications(errorKey, () => changeDirectNotifications(conversation.id, change))
                         }
                       />
+                      {conversation.group && (
+                        <button
+                          type="button"
+                          aria-haspopup="dialog"
+                          onClick={(event) => {
+                            const menu = event.currentTarget.closest("details")!;
+                            menu.open = false;
+                            menu.querySelector("summary")?.focus();
+                            onLeaveGroup(conversation);
+                          }}
+                        >
+                          <LogOut aria-hidden="true" />
+                          Leave group
+                        </button>
+                      )}
                     </div>
                   </details>
                 </div>
@@ -2396,7 +2732,13 @@ export default function Spaces({
   const [directSnapshots, setDirects] = useState<DirectConversation[]>(initialDirects ?? []);
   const directs = useMemo(
     () =>
-      directSnapshots.map((conversation) => {
+      directSnapshots.map((conversation): DirectConversation => {
+        if (conversation.group) {
+          const members = conversation.group.members.map((member) => withLatestProfile(member, account, profiles));
+          return members.every((member, index) => member === conversation.group.members[index])
+            ? conversation
+            : { ...conversation, group: { ...conversation.group, members } };
+        }
         const peer = withLatestProfile(conversation.peer, account, profiles);
         return peer === conversation.peer ? conversation : { ...conversation, peer };
       }),
@@ -2407,6 +2749,8 @@ export default function Spaces({
   const [selfDirectPending, setSelfDirectPending] = useState(false);
   const [requestsOpen, setRequestsOpen] = useState<boolean>();
   const [blockTarget, setBlockTarget] = useState<BlockedAccount>();
+  const [groupSettings, setGroupSettings] = useState<DirectConversation>();
+  const [leavingGroup, setLeavingGroup] = useState<DirectConversation>();
   const blockedIds = useBlockedIds();
   const notifications = useNotificationSettings();
   // Shown under the row whose notification change failed; the store has already reverted it.
@@ -2794,7 +3138,7 @@ export default function Spaces({
     return true;
   };
 
-  const selfDirect = directs.find((conversation) => conversation.peer.id === account?.id);
+  const selfDirect = directs.find((conversation) => isSelfDirect(conversation, account?.id));
   const openSelfDirect = async () => {
     if (!account?.username || selfDirectPending) return;
     if (selfDirect) return openDirect(selfDirect);
@@ -3348,8 +3692,11 @@ export default function Spaces({
   const currentDirect = directView
     ? (directs.find((conversation) => conversation.id === directView.conversation.id) ?? directView.conversation)
     : undefined;
-  const directBlocked = !!currentDirect && blockedIds.has(currentDirect.peer.id);
-  const directCanBlock = !!currentDirect && !currentDirect.peer.admin && !currentDirect.peer.team;
+  // A two-person DM; groups have no single peer to block or accept.
+  const currentPair: PairConversation | undefined = currentDirect?.peer ? currentDirect : undefined;
+  const currentGroup = currentDirect?.group ? currentDirect : undefined;
+  const directBlocked = !!currentPair && blockedIds.has(currentPair.peer.id);
+  const directCanBlock = !!currentPair && !currentPair.peer.admin && !currentPair.peer.team;
   const directLocked = !!currentDirect && (directBlocked || directStatus(currentDirect) === "incoming");
   const acceptRequest = async (request: DirectConversation) => {
     const accepted = await acceptDirectRequest(request.id);
@@ -3359,29 +3706,39 @@ export default function Spaces({
     await declineDirectRequest(request.id);
     leaveRequest(request);
   };
-  const directPeer = (conversation: DirectConversation): BlockedAccount => ({ ...conversation.peer });
+  const directPeer = (conversation: PairConversation): BlockedAccount => ({ ...conversation.peer });
   // Keep blocking secondary: the name menu on phones and the profile menu elsewhere.
-  const directMenuItems =
-    currentDirect &&
-    currentDirect.peer.id !== account?.id &&
+  const directMenuItems = currentGroup ? (
+    <>
+      <button type="button" aria-haspopup="dialog" onClick={() => setGroupSettings(currentGroup)}>
+        <Users aria-hidden="true" />
+        Group settings
+      </button>
+      <button type="button" aria-haspopup="dialog" onClick={() => setLeavingGroup(currentGroup)}>
+        <LogOut aria-hidden="true" />
+        Leave group
+      </button>
+    </>
+  ) : currentPair &&
+    currentPair.peer.id !== account?.id &&
     !directBlocked &&
     directCanBlock &&
-    directStatus(currentDirect) !== "incoming" ? (
-      <button type="button" aria-haspopup="dialog" onClick={() => setBlockTarget(directPeer(currentDirect))}>
-        <Ban aria-hidden="true" />
-        Block @{currentDirect.peer.username}
-      </button>
-    ) : undefined;
+    directStatus(currentPair) !== "incoming" ? (
+    <button type="button" aria-haspopup="dialog" onClick={() => setBlockTarget(directPeer(currentPair))}>
+      <Ban aria-hidden="true" />
+      Block @{currentPair.peer.username}
+    </button>
+  ) : undefined;
   const directActions =
-    !currentDirect || currentDirect.peer.id === account?.id ? undefined : directBlocked ? (
-      <BlockedBar conversation={currentDirect} />
-    ) : directStatus(currentDirect) === "incoming" ? (
+    !currentPair || currentPair.peer.id === account?.id ? undefined : directBlocked ? (
+      <BlockedBar conversation={currentPair} />
+    ) : directStatus(currentPair) === "incoming" ? (
       <RequestBar
-        key={currentDirect.id}
-        conversation={currentDirect}
-        onAccept={() => acceptRequest(currentDirect)}
-        onDecline={() => declineRequest(currentDirect)}
-        onBlock={() => setBlockTarget(directPeer(currentDirect))}
+        key={currentPair.id}
+        conversation={currentPair}
+        onAccept={() => acceptRequest(currentPair)}
+        onDecline={() => declineRequest(currentPair)}
+        onBlock={() => setBlockTarget(directPeer(currentPair))}
       />
     ) : undefined;
   const visitHistory = visitView?.history;
@@ -3396,7 +3753,7 @@ export default function Spaces({
       ? // The listed copy carries the peer's latest name, as the sidebar shows it.
         {
           id: directView.conversation.id,
-          name: (currentDirect ?? directView.conversation).peer.displayName,
+          name: directTitle(currentDirect ?? directView.conversation),
           spaceId: "",
           private: true,
         }
@@ -3534,6 +3891,7 @@ export default function Spaces({
     openDirect: (conversation: DirectConversation) => openDirect(conversation),
     prefetchDirect: (conversation?: DirectConversation) => prefetchDirect(conversation),
     refreshDirects: () => void refreshDirects(),
+    leaveGroup: (conversation: DirectConversation) => setLeavingGroup(conversation),
   });
   sidebarActions.current = {
     chooseSpace: (spaceId: string) => choose(spaceId),
@@ -3546,6 +3904,7 @@ export default function Spaces({
     openDirect: (conversation: DirectConversation) => openDirect(conversation),
     prefetchDirect: (conversation?: DirectConversation) => prefetchDirect(conversation),
     refreshDirects: () => void refreshDirects(),
+    leaveGroup: (conversation: DirectConversation) => setLeavingGroup(conversation),
   };
   const onChooseSpace = useCallback((spaceId: string) => sidebarActions.current.chooseSpace(spaceId), []);
   const onPrefetchSpace = useCallback((spaceId: string) => sidebarActions.current.prefetchSpace(spaceId), []);
@@ -3563,6 +3922,10 @@ export default function Spaces({
     [],
   );
   const onRefreshDirects = useCallback(() => sidebarActions.current.refreshDirects(), []);
+  const onLeaveGroup = useCallback(
+    (conversation: DirectConversation) => sidebarActions.current.leaveGroup(conversation),
+    [],
+  );
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [shortcutHelp, setShortcutHelp] = useState(false);
   // Other spaces' channels for the quick switcher, read again each time it opens.
@@ -3609,6 +3972,7 @@ export default function Spaces({
       onSaveNotifications={saveNotifications}
       onDismissNotificationError={dismissNotificationError}
       onRefreshDirects={onRefreshDirects}
+      onLeaveGroup={onLeaveGroup}
     />
   );
   // Opened from messages, profiles and Members too, so they must not live in
@@ -3618,11 +3982,46 @@ export default function Spaces({
       {dialog === "direct" && (
         <StartDirectDialog
           people={people}
+          account={account}
+          directs={directs}
           onClose={() => setDialog(undefined)}
           onCreated={(conversation) => {
             setDirects((current) => [conversation, ...current.filter((item) => item.id !== conversation.id)]);
             setDialog(undefined);
             openDirect(conversation);
+          }}
+        />
+      )}
+      {groupSettings?.group && account && (
+        <GroupSettingsDialog
+          conversation={groupSettings}
+          account={account}
+          people={people}
+          onClose={() => setGroupSettings(undefined)}
+          onChanged={(conversation) => {
+            setGroupSettings(conversation);
+            setDirects((current) => current.map((item) => (item.id === conversation.id ? conversation : item)));
+          }}
+          onLeave={() => {
+            setLeavingGroup(groupSettings);
+            setGroupSettings(undefined);
+          }}
+        />
+      )}
+      {leavingGroup?.group && account && (
+        <LeaveGroupDialog
+          conversation={leavingGroup}
+          account={account}
+          onClose={() => setLeavingGroup(undefined)}
+          onLeft={() => {
+            const left = leavingGroup;
+            setLeavingGroup(undefined);
+            directCache.current.forget(left.id);
+            setDirects((current) => current.filter((item) => item.id !== left.id));
+            if (directView?.conversation.id === left.id) {
+              setDirectView(undefined);
+              choose(detail?.space.id || undefined);
+            }
           }}
         />
       )}
@@ -3632,7 +4031,7 @@ export default function Spaces({
           onClose={() => setBlockTarget(undefined)}
           onBlocked={() => {
             const request = directs.find(
-              (conversation) => conversation.peer.id === blockTarget.id && directStatus(conversation) === "incoming",
+              (conversation) => conversation.peer?.id === blockTarget.id && directStatus(conversation) === "incoming",
             );
             setBlockTarget(undefined);
             // The server declines their request, so it leaves the list now.
@@ -3825,7 +4224,7 @@ export default function Spaces({
     unreadSpaces.some((space) => space.id === spaceId && space.channels.some((entry) => entry.id === channelId));
   const directListed = (conversation: DirectConversation) =>
     !isMuted(overrideFor(notifications, { conversationId: conversation.id })?.mutedUntil) &&
-    !blockedIds.has(conversation.peer.id) &&
+    !(conversation.peer && blockedIds.has(conversation.peer.id)) &&
     directUnread(conversation);
   // The sidebar's conversations in its order: this space's channels, then your
   // notes and DMs (requests stay behind their toggle).
@@ -3904,6 +4303,18 @@ export default function Spaces({
     for (const space of spaces) if (switcherDetails[space.id]) spaceChannels(switcherDetails[space.id]);
     const directPeers = new Set<string>();
     for (const conversation of directs) {
+      if (conversation.group) {
+        switcherItems.push({
+          key: `dm:${conversation.id}`,
+          name: conversation.group.title,
+          alternates: conversation.group.members.map((member) => member.username),
+          detail: "Group",
+          unread: directListed(conversation),
+          icon: <GroupAvatar members={conversation.group.members} accountId={account?.id} />,
+          open: () => openDirect(conversation),
+        });
+        continue;
+      }
       directPeers.add(conversation.peer.id);
       const self = conversation.peer.id === account?.id;
       switcherItems.push({
@@ -4463,7 +4874,7 @@ export default function Spaces({
     // Creating an existing incoming DM accepts it. Opening a profile's
     // conversation should show the request, leaving acceptance explicit.
     const existing = (await listDirectConversations()).conversations.find(
-      (item) => item.peer.username.toLowerCase() === username.toLowerCase(),
+      (item) => item.peer?.username.toLowerCase() === username.toLowerCase(),
     );
     const conversation = existing ?? (await createDirectConversation(username));
     setDirects((current) => [conversation, ...current.filter((item) => item.id !== conversation.id)]);
@@ -4511,9 +4922,10 @@ export default function Spaces({
                 spaceId: detail.space.id,
                 demo: detail.space.demo,
                 direct: !!directView,
-                directPeerId: currentDirect?.peer.id,
-                directPeer: currentDirect?.peer,
-                team: currentDirect?.peer.team,
+                directPeerId: currentPair?.peer.id,
+                directPeer: currentPair?.peer,
+                directGroup: currentGroup?.group,
+                team: currentPair?.peer.team,
                 // An open request or a blocked DM replaces the composer.
                 joined: currentDirect ? !directLocked : channel.joined,
               }
@@ -4523,6 +4935,7 @@ export default function Spaces({
         voiceChannels={joinedChannels.map((item) => ({ id: item.id, name: item.name, private: item.private }))}
         onOpenChannel={(spaceId, channelId) => choose(spaceId ?? detail.space.id, channelId)}
         headerMenuItems={visitView ? undefined : directMenuItems}
+        onGroupSettings={!visitView && currentGroup ? () => setGroupSettings(currentGroup) : undefined}
         channelActions={
           visitView ? undefined : currentDirect ? (
             directActions
@@ -4553,7 +4966,7 @@ export default function Spaces({
         composerBanner={
           visitView ? undefined : currentDirect && directStatus(currentDirect) === "outgoing" && !directLocked ? (
             <p className="direct-waiting" role="status">
-              Waiting for @{currentDirect.peer.username} to accept. They’ll see your messages when they do.
+              Waiting for @{currentPair?.peer.username} to accept. They’ll see your messages when they do.
             </p>
           ) : undefined
         }
@@ -4586,7 +4999,9 @@ export default function Spaces({
               ? [visitView.target.reporter]
               : []
             : directView
-              ? (people ?? [directView.conversation.peer])
+              ? (currentGroup?.group.members.filter((member) => member.id !== account?.id) ??
+                people ??
+                (currentPair ? [currentPair.peer] : []))
               : view?.detail
                 ? detail.members
                 : undefined
@@ -4595,7 +5010,7 @@ export default function Spaces({
           ...(visitView?.target.reporter ? [visitView.target.reporter] : []),
           ...(directView || visitView ? [] : detail.members),
           ...(people ?? []),
-          ...directs.map((conversation) => conversation.peer),
+          ...directs.flatMap((conversation) => (conversation.group ? conversation.group.members : [conversation.peer])),
         ]}
         onMessagePerson={messagePerson}
         profileSpaces={profileSpaces}

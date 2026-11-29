@@ -36,17 +36,37 @@ export interface Member extends PersonPicture {
   admin?: boolean;
 }
 
-export interface DirectConversation {
+/** `team`: the Caper account, whose DM goes to the feedback team. */
+export type DirectPeer = PersonPicture & {
   id: string;
-  /** `team`: the Caper account, whose DM goes to the feedback team. */
-  peer: PersonPicture & {
-    id: string;
-    username: string;
-    displayName: string;
-    avatarId?: number;
-    team?: boolean;
-    admin?: boolean;
-  };
+  username: string;
+  displayName: string;
+  avatarId?: number;
+  team?: boolean;
+  admin?: boolean;
+};
+
+/** A group DM: up to ten people, listed in the order they joined. */
+export interface DirectGroup {
+  /** Null shows `title`, the other members' names. */
+  name: string | null;
+  title: string;
+  ownerId: string;
+  members: Person[];
+}
+
+/** Groups hold up to ten people, the caller included. */
+export const GROUP_MEMBER_LIMIT = 10;
+
+/** A two-person DM (or your notes) has `peer`; a group DM has `group`. */
+export type DirectConversation = DirectConversationBase &
+  ({ peer: DirectPeer; group?: undefined } | { group: DirectGroup; peer?: undefined });
+
+/** A two-person DM or your notes. */
+export type PairConversation = Extract<DirectConversation, { peer: DirectPeer }>;
+
+interface DirectConversationBase {
+  id: string;
   lastSeq: string;
   readSeq: string;
   /** Incoming main-timeline messages, not stream events. Older servers omit it. */
@@ -96,9 +116,62 @@ export function listPeople() {
 }
 
 export function listDirectConversations() {
-  return withPeople(request<{ conversations: DirectConversation[] }>("/api/dms"), (value) =>
-    value.conversations.map((conversation) => conversation.peer),
+  return withPeople(request<{ conversations: DirectConversation[] }>("/api/dms?groups=1"), (value) =>
+    value.conversations.flatMap((conversation) =>
+      conversation.group ? conversation.group.members : [conversation.peer],
+    ),
   );
+}
+
+/** Your personal notes: the pair whose other side is you. */
+export function isSelfDirect(conversation: DirectConversation, accountId: string | undefined) {
+  return !!accountId && conversation.peer?.id === accountId;
+}
+
+/** The existing group whose current members are exactly these accounts. */
+export function groupWith(conversations: DirectConversation[], accountIds: string[]) {
+  const wanted = [...new Set(accountIds)].sort().join(",");
+  return conversations.find(
+    (conversation) =>
+      conversation.group &&
+      conversation.group.members
+        .map((member) => member.id)
+        .sort()
+        .join(",") === wanted,
+  );
+}
+
+/** What a DM is called: the peer's name, or the group's. */
+export function directTitle(conversation: DirectConversation) {
+  return conversation.group ? conversation.group.title : conversation.peer.displayName;
+}
+
+/** Starts a group, or reopens one with exactly these people unless `separate`. */
+export function createGroupConversation(usernames: string[], separate = false) {
+  return request<DirectConversation & { reused?: boolean }>("/api/dms/groups", {
+    method: "POST",
+    body: JSON.stringify({ usernames, new: separate }),
+  });
+}
+
+/** An empty name shows the members' names again. */
+export function renameGroup(id: string, name: string) {
+  return request<DirectConversation>(`/api/dms/${pathId(id)}/group`, {
+    method: "PATCH",
+    body: JSON.stringify({ name: name.trim() || null }),
+  });
+}
+
+export function addGroupMembers(id: string, usernames: string[]) {
+  return request<DirectConversation>(`/api/dms/${pathId(id)}/members`, {
+    method: "POST",
+    body: JSON.stringify({ usernames }),
+  });
+}
+
+/** Your own account ID leaves the group; the owner may remove anyone else. */
+export function removeGroupMember(id: string, accountId: string) {
+  return request<void>(`/api/dms/${pathId(id)}/members/${pathId(accountId)}`, { method: "DELETE" });
 }
 
 export function lookupDirectPerson(username: string) {
@@ -112,7 +185,7 @@ export function lookupDirectPerson(username: string) {
 }
 
 export function createDirectConversation(username: string) {
-  return request<DirectConversation>("/api/dms", {
+  return request<PairConversation>("/api/dms", {
     method: "POST",
     body: JSON.stringify({ username: username.trim() }),
   });
@@ -275,7 +348,7 @@ export async function readChannel(spaceId: string, channelId: string, seq: strin
 }
 
 export function acceptDirectRequest(id: string) {
-  return request<DirectConversation>(`/api/dms/${pathId(id)}/accept`, { method: "POST" });
+  return request<PairConversation>(`/api/dms/${pathId(id)}/accept`, { method: "POST" });
 }
 
 export function declineDirectRequest(id: string) {

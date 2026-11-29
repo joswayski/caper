@@ -210,6 +210,13 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
         format!(
             "GRANT SELECT, INSERT, UPDATE, DELETE ON public.direct_conversations, public.direct_reads TO {role}"
         ),
+        // Leaving or being removed from a group sets deleted_at.
+        format!(
+            "GRANT SELECT, INSERT, UPDATE ON public.direct_groups, public.direct_group_members TO {role}"
+        ),
+        format!(
+            "GRANT EXECUTE ON FUNCTION public.direct_group_member(bigint, bigint), public.direct_group_title(bigint, bigint) TO {role}"
+        ),
         // Read positions are retained and only ever advanced in place.
         format!(
             "GRANT SELECT, INSERT, UPDATE ON public.channel_reads, public.thread_reads TO {role}"

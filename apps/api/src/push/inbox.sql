@@ -16,6 +16,7 @@ WITH visible AS (
                 AND d.accepted_at IS NOT NULL AND peer.deleted_at IS NULL
                 AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
                     AND ((b.blocker_id=$1 AND b.blocked_id=peer.id) OR (b.blocker_id=peer.id AND b.blocked_id=$1)))))
+        OR (c.space_id IS NULL AND public.direct_group_member(c.id,$1))
         OR (s.deleted_at IS NULL AND NOT s.demo
             AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$1 AND sm.deleted_at IS NULL)
             AND (NOT c.private OR s.owner_id=$1 OR EXISTS(SELECT 1 FROM public.channel_members cm

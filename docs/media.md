@@ -4434,7 +4434,7 @@ list appears below channels in every space, including for accounts with no space
 narrow web and mobile clients expose it in Browse. Leaving or deleting a space does
 not delete DMs, and space owners have no DM access. This is server-authorized
 privacy, not end-to-end encryption. DMs support attachments and deletion like
-channels; group DMs and DM voice calls are not implemented. Text limits, send
+channels; DM voice calls are not implemented. Text limits, send
 limits, typing, history pagination, idempotent sends, outbox and replay rules are
 the same as channels.
 
@@ -4465,6 +4465,52 @@ account (requests others start with you don't count) and require a completed
 profile (403 `complete profile required`). Each account may start at most 60 an
 hour by username, counting lookups that find no one or a person not accepting DMs
 (429 `too many conversations; try again later`).
+
+### Group DMs
+
+A group DM is one account-level conversation for 3 to 10 people (Discord's limit;
+Slack's is 9), outside any space. **New message** takes several people; the
+first person makes a one-to-one DM, and adding more makes it a group. Starting a
+group with exactly the members of one you're already in offers **Open** it or
+**Start a new group** (the API reopens the most recently active match unless the
+request says `new`). There are no group message requests: you can bring in only
+people you share an active space or an accepted DM with, and nobody who blocked
+you, you blocked, or chose **No one new**. The Caper team account can't be added.
+
+Any member renames the group (an empty name shows the other members' names in
+the order they joined) and adds people up to the limit. The owner, who started
+it, removes members; when the owner leaves, the longest-standing member becomes
+owner. Anyone can leave. Leaving or removal sets `deleted_at` on the membership
+row (history stays, and the person can be added again later); access, push
+and the inbox end at once, and open live subscriptions within seconds. Messages, threads, reactions,
+pins, attachments, forwarding, drafts, read positions, unread counts, mutes and
+notifications work as in one-to-one DMs; push titles read `Sender · Group`.
+Blocks hide a blocked member's messages as everywhere else and stop push from
+them, but don't lock the group. Like other DMs this is server-authorized privacy,
+not end-to-end encryption.
+
+API contracts (account authentication required):
+
+- `GET /api/dms?groups=1` also lists groups, as
+  `{id,group:{name,title,ownerId,members:[{id,username,displayName,avatarId,avatarAsset,admin}]},lastSeq,readSeq,unreadCount,status:"accepted",blocked:false}`
+  without `peer`. Without `groups=1` they are omitted, because earlier app builds
+  require `peer` on every row.
+- `POST /api/dms/groups` with `{usernames:[...],name?,new?}` (two or more other
+  people) returns the group plus `reused`. 403 `group_not_allowed` names someone
+  you don't know; `dm_not_accepted`/`dm_blocked` as for DMs; 400 `group_full`
+  past ten. At most 10 new groups a minute and 1,000 per account; each username
+  counts against the hourly lookup budget.
+- `PATCH /api/dms/{id}/group` with `{name}` (null or empty clears it, at most 80
+  characters).
+- `POST /api/dms/{id}/members` with `{usernames:[...]}` adds people (already
+  present ones are ignored).
+- `DELETE /api/dms/{id}/members/{accountId}` → 204: your own ID leaves; anyone
+  else's needs the owner (403 `group_owner_only`).
+- Read cursors, notification settings and every channel endpoint take the group
+  ID as for a DM. History sets `channel.direct=true` and `channel.group=true`.
+
+The parity fixture models groups: `POST /__fixture/control {"group":{}}` adds
+Maya's group with the owner and Alex, with one unread message.
 
 ### Message requests, blocking and DM privacy
 
