@@ -5313,3 +5313,8 @@ attachments count only live ones on counted messages; attachments exclude voice
 messages, so the two parts never overlap. Minutes in voice sum every
 `voice_sessions` stay, with open stays counted up to now. The response carries
 counts and `updatedAt` only, never names or per-space figures.
+
+The page's `og:title`, `og:description` and `description` tags are rendered on
+the server from the same totals, so link previews show the numbers (accounts
+and messages in the title, everything in the description). When the API is
+unavailable they fall back to static text.

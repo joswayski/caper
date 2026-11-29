@@ -20,15 +20,41 @@ const getStats = createServerFn({ method: "GET" }).handler(async (): Promise<Sta
   return stats;
 });
 
+const count = (value: number, noun: string) => `${value.toLocaleString("en-US")} ${noun}${value === 1 ? "" : "s"}`;
+
+// Link previews read only these tags, so they carry the numbers themselves:
+// the title for apps that show nothing else (iMessage), the rest in the description.
+function previewText(stats: Stats | null) {
+  if (!stats)
+    return { title: "Caper, by the numbers", description: "Accounts, spaces, channels and messages on Caper." };
+  const parts = [
+    count(stats.accounts, "account"),
+    count(stats.spaces, "space"),
+    count(stats.channels, "channel"),
+    count(stats.messages, "message"),
+    count(stats.reactions, "reaction"),
+  ];
+  if (stats.voiceMinutes > 0) parts.push(`${count(stats.voiceMinutes, "minute")} in voice`);
+  return {
+    title: `Caper by the numbers: ${count(stats.accounts, "account")}, ${count(stats.messages, "message")}`,
+    description: `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)} so far. Updated hourly.`,
+  };
+}
+
 export const Route = createFileRoute("/stats")({
   loader: () => getStats(),
-  head: () => ({
-    meta: [
-      { title: "Stats — Caper" },
-      { property: "og:title", content: "Caper, by the numbers" },
-      { property: "og:description", content: "Accounts, spaces, channels, messages, and time in voice on Caper." },
-    ],
-  }),
+  head: ({ loaderData }) => {
+    const { title, description } = previewText(loaderData ?? null);
+    return {
+      meta: [
+        { title: "Stats — Caper" },
+        { name: "description", content: description },
+        { property: "og:url", content: "https://caper.chat/stats" },
+        { property: "og:title", content: title },
+        { property: "og:description", content: description },
+      ],
+    };
+  },
   component: StatsRoute,
 });
 
