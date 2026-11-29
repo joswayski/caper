@@ -64,9 +64,15 @@ struct Atlas {
     next: u32,
 }
 
-const PAGE: u32 = 1024;
-const PER_PAGE: u32 = (PAGE / CELL) * (PAGE / CELL);
-/// 4 MiB of GPU memory per page: 512 emoji in all, several pickers' worth.
+/// Each cell sits inside a transparent gutter of this many pixels: drawing a
+/// cell well below its 128 px (the picker's 22 px category icons) samples
+/// beyond its source rectangle, which would otherwise pull in slivers of the
+/// neighbouring emoji.
+const GUTTER: u32 = 16;
+const SLOT: u32 = CELL + 2 * GUTTER;
+const PAGE: u32 = SLOT * 8;
+const PER_PAGE: u32 = (PAGE / SLOT) * (PAGE / SLOT);
+/// 6.25 MiB of GPU memory per page: 512 emoji in all, several pickers' worth.
 const MAX_PAGES: u32 = 8;
 
 thread_local! {
@@ -187,20 +193,25 @@ impl Atlas {
                 bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
                 colorContext: std::mem::ManuallyDrop::new(None),
             };
+            // Cleared, so the gutters are transparent rather than undefined.
+            let clear = vec![0u8; (PAGE * PAGE * 4) as usize];
             self.pages.push(unsafe {
                 dc.CreateBitmap(
                     D2D_SIZE_U {
                         width: PAGE,
                         height: PAGE,
                     },
-                    None,
-                    0,
+                    Some(clear.as_ptr().cast()),
+                    PAGE * 4,
                     &props,
                 )
                 .ok()?
             });
         }
-        let (x, y) = ((i % (PAGE / CELL)) * CELL, (i / (PAGE / CELL)) * CELL);
+        let (x, y) = (
+            (i % (PAGE / SLOT)) * SLOT + GUTTER,
+            (i / (PAGE / SLOT)) * SLOT + GUTTER,
+        );
         let dst = D2D_RECT_U {
             left: x,
             top: y,

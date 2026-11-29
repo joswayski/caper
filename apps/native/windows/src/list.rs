@@ -551,6 +551,8 @@ pub struct Rows {
     pub arrivals: crate::motion::Arrivals,
     /// The row whose quote panel is under the pointer: drawn lifted.
     pub quote_hover: Option<usize>,
+    /// The row whose Add reaction is under the pointer: drawn lit, as web.
+    pub add_hover: Option<usize>,
 }
 
 impl Rows {
@@ -565,6 +567,7 @@ impl Rows {
             pictures: HashMap::new(),
             arrivals: Default::default(),
             quote_hover: None,
+            add_hover: None,
         }
     }
 
@@ -1693,11 +1696,27 @@ pub fn draw_row(
     };
     let progress = rows.arrivals.progress(&m.id);
     let quote_lit = rows.quote_hover == Some(i);
+    let add_lit = rows.add_hover == Some(i);
     crate::motion::row(
         dc,
         rect(0.0, y, BODY_X + row.width + PAD_X, y + row.height),
         progress,
-        |rise| draw_content(g, dc, c, row, i, i, y + rise, sel, bitmap, files, quote_lit),
+        |rise| {
+            draw_content(
+                g,
+                dc,
+                c,
+                row,
+                i,
+                i,
+                y + rise,
+                sel,
+                bitmap,
+                files,
+                quote_lit,
+                add_lit,
+            )
+        },
     )
 }
 
@@ -1713,6 +1732,7 @@ fn draw_content(
     bitmap: Option<ID2D1Bitmap1>,
     mut files: Option<&mut crate::files::Ctx>,
     quote_lit: bool,
+    add_lit: bool,
 ) -> Result<()> {
     let m = &c.messages[i];
     let top = y + content_top(m.grouped);
@@ -1986,6 +2006,7 @@ fn draw_content(
                     None,
                     files.as_deref_mut(),
                     false,
+                    false,
                 );
                 dc.SetTransform(&transform);
                 dc.PopAxisAlignedClip();
@@ -2024,12 +2045,19 @@ fn draw_content(
         }
         for (action, r) in controls(row, top) {
             if action == Action::Add {
+                if add_lit {
+                    fill_round(dc, r, 7.0, &g.brushes.hover);
+                }
                 let i = rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
                 crate::icons::draw(
                     dc,
                     crate::icons::Icon::SmilePlus,
                     i,
-                    crate::theme::text_muted(),
+                    if add_lit {
+                        crate::theme::text()
+                    } else {
+                        crate::theme::text_muted()
+                    },
                     1.0,
                 );
                 continue;

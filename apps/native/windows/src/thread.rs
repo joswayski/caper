@@ -595,6 +595,10 @@ impl Pane {
             }
         }
         let active_row = self.bar.as_ref().map(|(row, _)| *row).or(self.hover_row);
+        self.rows.add_hover = match self.hover {
+            Some(Part::Add(i)) => Some(i),
+            _ => None,
+        };
         for (i, y) in rows {
             let h = self.rows.height(i);
             if y + off < HEADER_H + vh && y + h + off > HEADER_H {

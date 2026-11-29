@@ -415,6 +415,20 @@ impl App {
         }
     }
 
+    /// Lights the Add reaction under the pointer and settles the one it left.
+    pub fn track_add_hover(&mut self) {
+        let hover = self
+            .pointer
+            .and_then(|(x, y)| self.action_at(x, y))
+            .and_then(|(i, a)| (a == list::Action::Add).then_some(i));
+        if hover != self.rows.add_hover {
+            self.redraw.extend(self.rows.add_hover);
+            self.redraw.extend(hover);
+            self.rows.add_hover = hover;
+            self.need = true;
+        }
+    }
+
     /// Row `i`'s View original in client DIPs, while the row is laid out.
     pub fn quote_link_rect(&self, i: usize) -> Option<(f32, f32, f32, f32)> {
         if self.live.is_none() || i < self.rows.lo || i >= self.rows.len() {
