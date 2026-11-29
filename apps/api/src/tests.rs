@@ -3702,7 +3702,7 @@ async fn voice_sessions_record_each_stay_and_reconcile_lost_writes(pool: sqlx::P
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires disposable Postgres DATABASE_URL"]
-async fn stats_count_live_records_and_voice_time_inside_the_window(pool: sqlx::PgPool) {
+async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
     let fixture = |sql: &'static str| {
         let pool = pool.clone();
         async move {
@@ -3750,36 +3750,50 @@ async fn stats_count_live_records_and_voice_time_inside_the_window(pool: sqlx::P
     };
     let recent = message(channel, 1, false).await;
     message(channel, 40, false).await;
-    message(channel, 1, true).await;
+    let deleted = message(channel, 1, true).await;
     message(direct, 2, false).await;
-    message(demo_channel, 1, false).await;
-    for (age_days, removed, emoji) in [
-        (1, false, "🔥"),
-        (3, false, "🎉"),
-        (1, true, "👍"),
-        (45, false, "😂"),
+    let demo_message = message(demo_channel, 1, false).await;
+    // (message, emoji, removed): only live reactions on counted messages.
+    for (message, emoji, removed) in [
+        (recent, "🔥", false),
+        (recent, "🎉", false),
+        (recent, "👍", true),
+        (deleted, "🔥", false),
+        (demo_message, "🔥", false),
     ] {
-        sqlx::query("INSERT INTO public.message_reactions(message_id,emoji,user_id,created_at,deleted_at)
-                     VALUES ($1,$2,$3,now()-make_interval(days => $4::int),CASE WHEN $5 THEN now() END)")
-            .bind(recent).bind(emoji).bind(owner).bind(age_days).bind(removed).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO public.message_reactions(message_id,emoji,user_id,deleted_at)
+                     VALUES ($1,$2,$3,CASE WHEN $4 THEN now() END)",
+        )
+        .bind(message)
+        .bind(emoji)
+        .bind(owner)
+        .bind(removed)
+        .execute(&pool)
+        .await
+        .unwrap();
     }
-    for (external, voice, attached) in [
-        ("stats-voice", true, true),
-        ("stats-audio", false, true),
-        ("stats-draft", true, false),
+    // (name, voice message, on message, asset removed). Voice messages are
+    // audio assets too, but count apart from other attachments.
+    for (external, voice, message, removed) in [
+        ("stats-voice", true, Some(recent), false),
+        ("stats-audio", false, Some(recent), false),
+        ("stats-photo", false, Some(recent), false),
+        ("stats-removed", false, Some(recent), true),
+        ("stats-on-deleted", false, Some(deleted), false),
+        ("stats-on-demo", true, Some(demo_message), false),
+        ("stats-draft", true, None, false),
     ] {
-        sqlx::query("INSERT INTO public.assets(external_id,owner_id,purpose,channel_id,message_id,kind,content_type,filename,byte_size,uploaded_at,voice)
-                     VALUES ($1,$2,'attachment',$3,CASE WHEN $5::bool THEN $4::int8 END,'audio','audio/mp4','a.m4a',10,now(),$6)")
-            .bind(external).bind(owner).bind(channel).bind(recent).bind(attached).bind(voice).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO public.assets(external_id,owner_id,purpose,channel_id,message_id,kind,content_type,filename,byte_size,uploaded_at,voice,deleted_at)
+                     VALUES ($1,$2,'attachment',$3,$4,'audio','audio/mp4','a.m4a',10,now(),$5,CASE WHEN $6 THEN now() END)")
+            .bind(external).bind(owner).bind(channel).bind(message).bind(voice).bind(removed).execute(&pool).await.unwrap();
     }
-    // Inside the window: 1 day 15 s of a stay that began before it, 45 min,
-    // and an open stay of 10 min 15 s (the two edges move by the same amount
-    // between insert and query). Before the window: nothing.
+    // 60 + 45 minutes closed, and an open stay of 10 min 15 s (both edges move
+    // by the same amount between insert and query).
     for (joined, left) in [
-        ("40 days", Some("28 days 23 hours 59 minutes 45 seconds")),
+        ("40 days", Some("40 days -1 hour")),
         ("2 days", Some("2 days -45 minutes")),
         ("10 minutes 15 seconds", None),
-        ("50 days", Some("31 days")),
     ] {
         sqlx::query(
             "INSERT INTO public.voice_sessions(participant_id,channel_id,user_id,joined_at,left_at)
@@ -3818,7 +3832,10 @@ async fn stats_count_live_records_and_voice_time_inside_the_window(pool: sqlx::P
             "spaces": 1,
             "channels": 1,
             "messages": 3,
-            "last30Days": {"messages": 2, "reactions": 2, "voiceMessages": 1, "voiceMinutes": 1440 + 45 + 10},
+            "reactions": 2,
+            "voiceMessages": 1,
+            "attachments": 2,
+            "voiceMinutes": 60 + 45 + 10,
         })
     );
 }

@@ -5299,14 +5299,17 @@ The badge total is the inbox's unfiltered unread count, not a push count.
 
 ## Public stats
 
-`caper.chat/stats` shows all-time accounts, spaces, channels and messages, and
-messages, reactions, voice messages and minutes in voice for the last 30 days.
-The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN` while
-rendering, or the browser asks the same-origin API when that is unset. The API
-runs one aggregate query per pod at most once an hour (a failed query keeps the
-last totals and retries after a minute) and responds with `Cache-Control:
-public, max-age=300`. Totals exclude deleted rows and the retired demo space;
-channels count space channels only, while messages include direct messages.
-Minutes in voice sum each `voice_sessions` stay's overlap with the window, with
-open stays counted up to now. The response carries counts and `updatedAt` only,
-never names or per-space figures.
+`caper.chat/stats` shows all-time totals: accounts, spaces, channels, messages
+(with voice messages and other attachments as parts of it) and reactions, plus
+minutes in voice once that is above zero (voice history started in November
+2026). The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
+while rendering, or the browser asks the same-origin API when that is unset.
+The API runs one aggregate query per pod at most once an hour (a failed query
+keeps the last totals and retries after a minute) and responds with
+`Cache-Control: public, max-age=300`. Totals exclude deleted rows, the Caper
+team account and the retired demo space; channels count space channels only,
+while messages include direct messages. Reactions, voice messages and
+attachments count only live ones on counted messages; attachments exclude voice
+messages, so the two parts never overlap. Minutes in voice sum every
+`voice_sessions` stay, with open stays counted up to now. The response carries
+counts and `updatedAt` only, never names or per-space figures.

@@ -1,23 +1,23 @@
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 24px 28px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 32px 28px;
 }
 @media (max-width: 640px) {
   .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 20px;
+    gap: 24px 20px;
   }
 }
-.stats-value-large {
-  font-size: clamp(1.6rem, 4.2vw, 2.1rem);
+.stats-value {
+  font-size: clamp(1.6rem, 5vw, 2.4rem);
   line-height: 1.2;
   white-space: nowrap;
 }
-.stats-value {
-  font-size: clamp(1.25rem, 3vw, 1.6rem);
-  line-height: 1.25;
-  white-space: nowrap;
+/* Parts of a total hang off it on a hairline, so they read as included in it. */
+.stats-parts {
+  border-left: 1px solid var(--border);
+  padding-left: 10px;
 }
 
 /* Odometer: every digit is a 0–9 strip translated to its value. */
