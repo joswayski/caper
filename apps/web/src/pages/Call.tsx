@@ -2502,6 +2502,16 @@ export default function Call({
             />
           )}
         </div>
+        {/* Over the conversation peeking beside Browse: a tap returns to it. */}
+        {browsing && (
+          <button
+            type="button"
+            className="navigation-return"
+            aria-label="Close navigation"
+            tabIndex={-1}
+            onClick={onNavigationToggle}
+          />
+        )}
         {(membersVisible || members.closing) && membersPanel && (
           <>
             <button

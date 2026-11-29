@@ -2,17 +2,18 @@ import { useEffect, useRef, type MouseEvent as ReactMouseEvent, type PointerEven
 import { flushSync } from "react-dom";
 import { clampProgress, movesOf, settlesForward, SLOP, Velocity } from "../components/swipe";
 
-// Phones show the conversation or Browse (spaces, channels and the account
-// bar), never both. Moving between them slides the conversation, a layer above
-// the whole of Browse, fully over or off it, following a finger when swiped.
+// Phones show the conversation, or Browse (spaces, channels and the account
+// bar) with the conversation peeking beside it: a tap on the peek returns.
+// Moving between them slides the conversation, a layer above the whole of
+// Browse, over it or most of the way off it, following a finger when swiped.
 // Browse stays still beneath it. Both are live: the conversation moves as one
 // composited layer, so nothing is snapshotted, reflowed or clipped mid-slide.
 
 const NARROW = "(max-width: 760px)";
 const ROOM = ".call-room.spaces-room";
 const STAGE = ":scope > .stage";
-/** Extra travel past the screen edge, so the conversation's shadow leaves with it. */
-const SHADOW = 48;
+/** The share of the room Browse takes when open; the conversation peeks in the rest (spaces.css matches it). */
+const BROWSE_SHARE = 0.8;
 /** The longest a released slide takes, in milliseconds. */
 const SETTLE = 320;
 /**
@@ -47,9 +48,9 @@ function animatable() {
   );
 }
 
-/** How far the conversation moves to reveal Browse: off the screen's edge, so its shadow leaves too. */
+/** How far the conversation moves to reveal Browse, leaving it peeking at the room's edge. */
 export function browseTravel(room: Element) {
-  return Math.max(1, document.documentElement.clientWidth - room.getBoundingClientRect().left + SHADOW);
+  return Math.max(1, room.clientWidth * BROWSE_SHARE);
 }
 
 let current: Slide | undefined;
@@ -348,9 +349,9 @@ export function useBrowseSwipe(enabled: boolean, open: boolean, change: ((open: 
       if (drag)
         drag.release(
           released
-            ? // A thumb starting near the middle cannot drag half a screen plus
-              // the off-screen shadow. A quarter-screen is a deliberate swipe;
-              // short drags still cancel, and a reverse fling still turns back.
+            ? // A thumb starting near the middle cannot drag most of the way
+              // across. A quarter of the travel is a deliberate swipe; short
+              // drags still cancel, and a reverse fling still turns back.
               settlesForward(clampProgress(base + (dx - origin) / travel), velocity, dx, 0.25)
             : // Interrupted: back where it started, or on to where a caught slide was going.
               (caught?.heading ?? false),

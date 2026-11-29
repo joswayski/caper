@@ -738,7 +738,7 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                     CompositionLocalProvider(LocalBrowseDrawer provides drawer, LocalMembersDrawer provides members) {
                         Box(Modifier.fillMaxSize().clipToBounds().background(Blackout).browseDrag(drawer) { latestSetNavigationOpen(it) }) {
                             // Browse, account bar included, stays still beneath the conversation, which slides off to reveal it.
-                            if (navigationOpen || browseUncovered) Column(Modifier.fillMaxSize().then(if (navigationOpen) Modifier else Modifier.clearAndSetSemantics {})) {
+                            if (navigationOpen || browseUncovered) Column(Modifier.fillMaxHeight().fillMaxWidth(BROWSE_SHARE).then(if (navigationOpen) Modifier else Modifier.clearAndSetSemantics {})) {
                                 Row(Modifier.weight(1f).browseSwipeRegion(drawer, enabled = state.selectedChannel != null || state.selectedDirectId != null || state.feedbackShown)) {
                                     SpaceRail(state, voice, viewModel, show, browseChannels, Modifier.width(60.dp))
                                     ChannelSidebar(state, voice, viewModel, show,
@@ -776,6 +776,12 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                                             .then(if (membersShown) Modifier else Modifier.clearAndSetSemantics {}),
                                         close = { membersVisible = false })
                                 }
+                                // Over the conversation peeking beside Browse: a tap returns to it, and a swipe left starts here too.
+                                if (navigationOpen) Box(Modifier.fillMaxSize().browseSwipeRegion(drawer, enabled = true)
+                                    .clickable(
+                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                        indication = null,
+                                    ) { setNavigationOpen(false) })
                             }
                         }
                     }

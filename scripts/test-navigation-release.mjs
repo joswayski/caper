@@ -214,7 +214,7 @@ try {
       const region = document.querySelector(${JSON.stringify(region ?? (members && open ? ".space-member-presence" : !members && open ? ".channel-navigation" : ".chat-scroller"))}).getBoundingClientRect();
       return { x: ${direction} > 0 ? region.left + 4 : region.right - 4,
         y: region.bottom - 70,
-        travel: ${members} ? Math.min(280, r.width - 64) + 8 + 48 : document.documentElement.clientWidth - r.left + 48 };
+        travel: ${members} ? Math.min(280, r.width - 64) + 8 + 48 : room.clientWidth * 0.8 };
     })()`);
     const dx = direction * geometry.travel * fraction;
     await touch("touchStart", geometry.x, geometry.y);

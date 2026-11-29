@@ -35,8 +35,8 @@ private val TapEasing = CubicBezierEasing(0.33f, 1f, 0.68f, 1f)
 private fun releaseEasing(slope: Float) = CubicBezierEasing(0.2f, 0.2f * slope, 0.35f, 1f)
 
 /**
- * Phones show the conversation or Browse (spaces, channels and the account bar), never both, and
- * slide the member list over the conversation. Each slide is one of these: a finger moves it 1:1,
+ * Phones show the conversation, or Browse (spaces, channels and the account bar) with the
+ * conversation peeking beside it, and slide the member list over the conversation. Each slide is one of these: a finger moves it 1:1,
  * a release carries on at the finger's speed, and buttons, Back and channel choices animate the
  * same slide. A finger that lands on a moving slide grabs it where it is.
  *
@@ -99,15 +99,16 @@ internal val MEMBERS_MARGIN = MEMBERS_END + 24.dp
 /** The phone member list's widest. */
 internal val MEMBERS_MAX_WIDTH = 280.dp
 
-/** How far past the screen's edge the conversation travels, so its shadow leaves with it (web and Apple). */
-internal val BROWSE_SHADOW = 48.dp
+/** The share of the width Browse takes when open; the conversation peeks in the rest (web and Apple). */
+internal const val BROWSE_SHARE = 0.8f
 
-/** Browse's travel for the container's width: off the edge, shadow and all. */
-internal fun Density.browseTravel(containerWidth: Float): Float = containerWidth + BROWSE_SHADOW.toPx()
+/** Browse's travel for the container's width: 80% across, leaving the conversation peeking. */
+@Suppress("UnusedReceiverParameter")
+internal fun Density.browseTravel(containerWidth: Float): Float = containerWidth * BROWSE_SHARE
 
 /**
- * Moves the conversation, a layer above the whole of Browse (account bar included), fully over
- * or off it at its full height. Browse stays still beneath it.
+ * Moves the conversation, a layer above the whole of Browse (account bar included), over it or
+ * most of the way off it at its full height, leaving it peeking. Browse stays still beneath it.
  */
 internal fun Modifier.conversationLayer(drawer: SlideDrawer): Modifier = graphicsLayer {
     val uncovered = drawer.value

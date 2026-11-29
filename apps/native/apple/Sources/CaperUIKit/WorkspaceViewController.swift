@@ -2,8 +2,9 @@ import CaperCore
 import UIKit
 
 /// The workspace, as SwiftUI's WorkspaceView. Phones: Browse underneath, the
-/// conversation sliding fully over it; opening Browse slides the conversation
-/// off to the right, and a swipe right does the same. Wider than 760 points
+/// conversation sliding over it; opening Browse slides the conversation 80% of
+/// the way to the right, leaving it peeking, and a swipe right does the same.
+/// A tap on the peek (or a swipe left) returns to it. Wider than 760 points
 /// (iPad, a large phone in landscape, a wide split view): Browse beside the
 /// conversation, its sidebar resizable, and the member list tiled when it fits.
 final class WorkspaceViewController: UIViewController {
@@ -18,6 +19,17 @@ final class WorkspaceViewController: UIViewController {
     private var grab: CGFloat?
     private let toBrowse = DirectionalSwipe(direction: 1)
     private let back = DirectionalSwipe(direction: -1)
+    /// The share of the width Browse takes when open; the conversation peeks in the rest.
+    static let browseShare: CGFloat = 0.8
+    /// Over the conversation peeking beside Browse: a tap returns to it.
+    private lazy var peek: UIButton = {
+        let button = UIButton(type: .custom)
+        button.accessibilityLabel = "Close navigation"
+        button.accessibilityIdentifier = "navigation-return"
+        button.isHidden = true
+        button.addAction(UIAction { [weak self] _ in self?.slide(browsing: false) }, for: .primaryActionTriggered)
+        return button
+    }()
     /// The current geometry; nil until the first layout.
     private var layout: WideLayout?
     private var narrow: Bool { layout?.narrow ?? true }
@@ -78,6 +90,7 @@ final class WorkspaceViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = UIKitStyle.blackout
         embed(conversation)
+        view.addSubview(peek)
         // Browse sits under the conversation: build it after the first frame.
         // A main-queue block still runs before the first commit; a display
         // link first fires once that frame is on screen.
@@ -167,10 +180,13 @@ final class WorkspaceViewController: UIViewController {
         let sidebar = min(liveSidebarWidth, next.sidebarMaximum)
         sidebarHandle.accessibilityValue = "\(Int(sidebar)) points"
         if next.narrow {
+            // Browse takes the leading 80%; the conversation peeks over the rest.
             if browse.isViewLoaded {
-                browse.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                browse.view.frame = view.bounds
+                browse.view.autoresizingMask = [.flexibleHeight]
+                browse.view.frame = CGRect(x: 0, y: 0, width: travel, height: view.bounds.height)
             }
+            peek.frame = CGRect(x: travel, y: 0, width: view.bounds.width - travel, height: view.bounds.height)
+            if grab == nil { peek.isHidden = !browsing }
             // Coming from the wide layout; otherwise autoresizing keeps it full size.
             if changed { conversation.view.transform = .identity; conversation.view.frame = view.bounds }
             conversation.setLayout(narrow: true, membersTiled: false, membersMaximum: 0)
@@ -186,6 +202,7 @@ final class WorkspaceViewController: UIViewController {
             sidebarHandle.frame = CGRect(x: split - 4, y: 0, width: 8, height: view.bounds.height)
             view.bringSubviewToFront(sidebarHandle)
             browse.view.isUserInteractionEnabled = true
+            peek.isHidden = true
         }
     }
 
@@ -266,7 +283,8 @@ final class WorkspaceViewController: UIViewController {
             self.update(progress: min(1, max(0, grab - distance / self.travel)))
         }
         back.ended = { [weak self] lift in self?.release(lift, opening: -1) }
-        browse.view.addGestureRecognizer(back)
+        // On the workspace, so a swipe left from the peeking conversation returns too.
+        view.addGestureRecognizer(back)
         browse.view.isUserInteractionEnabled = browsing || !narrow
         browse.view.accessibilityElementsHidden = !browsing && narrow
         view.setNeedsLayout()
@@ -296,6 +314,7 @@ final class WorkspaceViewController: UIViewController {
         } else { apply() }
         browse.view.accessibilityElementsHidden = !browsing
         conversation.view.accessibilityElementsHidden = browsing
+        peek.isHidden = !browsing
         UIAccessibility.post(notification: .screenChanged, argument: nil)
     }
 
@@ -308,14 +327,14 @@ final class WorkspaceViewController: UIViewController {
         let position = catchSlide()
         let release = lift.map {
             DrawerRelease(open: browsing, position: position, velocity: opening * $0.velocity, distance: opening * $0.reach,
-                          travel: travel, shadow: travel - view.bounds.width, threshold: 0.25)
+                          travel: travel, threshold: 0.25)
         }
         slide(browsing: release.map { $0.commit != browsing } ?? browsing, release: release)
     }
 
-    /// How far the conversation slides to uncover Browse: a swipe moves it
-    /// exactly as far as the finger.
-    private var travel: CGFloat { max(1, view.bounds.width + 40) }
+    /// How far the conversation slides to uncover Browse, leaving it peeking:
+    /// a swipe moves it exactly as far as the finger.
+    private var travel: CGFloat { max(1, (view.bounds.width * Self.browseShare).rounded()) }
 
     /// Stops a slide still running where it is drawn and returns that
     /// position, as progress toward Browse.
