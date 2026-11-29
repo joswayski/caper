@@ -31,6 +31,9 @@ impl Timestamp {
     pub fn duration_since(self, earlier: Self) -> Duration {
         Duration::from_millis(self.0.saturating_sub(earlier.0))
     }
+    pub fn millis(self) -> i64 {
+        i64::try_from(self.0).unwrap_or(i64::MAX)
+    }
 }
 impl Add<Duration> for Timestamp {
     type Output = Self;
@@ -462,13 +465,16 @@ impl AppState {
         &self,
         update: impl Fn(&mut Registry) -> Result<T, ApiError>,
     ) -> Result<T, ApiError> {
+        // Shared transactions may rerun this closure; only the committed run's
+        // voice changes are returned and recorded.
         let update = |state: &mut Registry| {
             state.session_started_at = voice_session_started_at(state);
+            let stays = voice_log::stays(state);
             let result = update(state)?;
             state.session_started_at = voice_session_started_at(state);
-            Ok(result)
+            Ok((result, voice_log::Changes::between(&stays, state)))
         };
-        let (result, notify, cleanup_changed) = if let Some(store) = &self.store {
+        let ((result, voice), notify, cleanup_changed) = if let Some(store) = &self.store {
             tokio::time::timeout(
                 IO_TIMEOUT,
                 store.update(self.media_channel.as_deref(), update),
@@ -494,6 +500,7 @@ impl AppState {
             *state = next;
             (result, notify, cleanup_changed)
         };
+        self.record_voice(voice);
         if notify {
             self.events.send_replace(());
             self.notify_rooms(Some(&self.media_channel));

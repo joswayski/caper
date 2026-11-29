@@ -259,6 +259,24 @@ Elapsed time uses device clocks, so skew can offset the display; future starts
 clamp to `00:00`. Server roles that predate `joinStartedAt` reject unknown join
 fields, so keep server support while clients send it.
 
+#### Voice history
+
+`voice_sessions` keeps one row per account participant's continuous stay in a
+channel call: participant ID, channel, user, `joined_at` (the same bounded
+Join click as the timer) and `left_at` (`NULL` while in the call). The media
+state's `update` diffs non-monitor account participants on every committed room
+change, so explicit leaves, lease expiry, access revocation and removals are all
+recorded, in both in-memory and shared mode. Writes run after the room commits,
+never in the retryable transaction, and are idempotent upserts keyed by
+participant ID, so they may land in any order. A row is never reopened; a leave
+written after the reconciler closed it replaces the reconciler's estimate.
+
+Every API pod reconciles each minute: stays missing a row get one, and open rows
+whose participant is no longer in any room (an exited in-memory process, a lost
+leave write) close at the pass time. Rows that started in the 10 seconds before
+a pass stay open, since that pass may not have seen their join. A failed room
+read skips closing for the pass.
+
 #### Media control path
 
 Browser → same-origin `/api/chat/events` WebSocket → Rust gateway → authorized
@@ -5278,3 +5296,17 @@ The badge total is the inbox's unfiltered unread count, not a push count.
 - Rows offer inline Reply (quoted or in thread) and React. Inline sends use the
   shared rich-text composer, keep the inbox open, target the exact destination,
   keep stable retry IDs for uncertain sends, and isolate drafts per row.
+
+## Public stats
+
+`caper.chat/stats` shows all-time accounts, spaces, channels and messages, and
+messages, reactions, voice messages and minutes in voice for the last 30 days.
+The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN` while
+rendering, or the browser asks the same-origin API when that is unset. The API
+runs one aggregate query per pod at most once an hour (a failed query keeps the
+last totals and retries after a minute) and responds with `Cache-Control:
+public, max-age=300`. Totals exclude deleted rows and the retired demo space;
+channels count space channels only, while messages include direct messages.
+Minutes in voice sum each `voice_sessions` stay's overlap with the window, with
+open stays counted up to now. The response carries counts and `updatedAt` only,
+never names or per-space figures.

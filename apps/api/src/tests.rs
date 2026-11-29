@@ -3573,3 +3573,252 @@ async fn message_edits_get_their_own_body_limit() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable Postgres DATABASE_URL"]
+async fn voice_sessions_record_each_stay_and_reconcile_lost_writes(pool: sqlx::PgPool) {
+    let mut users = Vec::new();
+    for name in ["voice-talker", "voice-listener"] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO public.users(external_id,username,display_name) VALUES ($1,replace($1,'-','_'),$1) RETURNING id",
+        )
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO public.account_sessions(token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')")
+            .bind(Sha256::digest(name.as_bytes()).as_slice()).bind(id).execute(&pool).await.unwrap();
+        users.push(id);
+    }
+    let space: i64 = sqlx::query_scalar("INSERT INTO public.spaces(external_id,name,owner_id) VALUES ('voice-space','Voice',$1) RETURNING id")
+        .bind(users[0]).fetch_one(&pool).await.unwrap();
+    let channel: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name) VALUES ('voicechan001',$1,'lounge') RETURNING id")
+        .bind(space).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO public.space_members(space_id,user_id) SELECT $1, unnest($2::int8[])")
+        .bind(space)
+        .bind(&users)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO public.channel_joins(channel_id,user_id) SELECT $1, unnest($2::int8[])",
+    )
+    .bind(channel)
+    .bind(&users)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (mut s, _) = state();
+    s.database = Some(pool.clone());
+    s.auth = auth::AuthVerifier::new();
+    s.media_channel = Some("voicechan001".into());
+    let join = |token: &'static str, started: Timestamp| {
+        let mut s = s.clone();
+        s.media_session = Some(Sha256::digest(token.as_bytes()).to_vec());
+        async move {
+            let response = app(s)
+                .oneshot(
+                    Request::post("/api/media/join")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(
+                            json!({"name":token,"joinStartedAt":started}).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), BODY_LIMIT).await.unwrap())
+                    .unwrap();
+            body["id"].as_str().unwrap().parse::<Uuid>().unwrap()
+        }
+    };
+    // Writes run after the room commits, off the request path.
+    let row = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (i64, i64, Option<i64>)>(
+                "SELECT user_id, (extract(epoch FROM joined_at)*1000)::int8, (extract(epoch FROM left_at)*1000)::int8
+                 FROM public.voice_sessions WHERE participant_id=$1",
+            )
+            .bind(id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let settled = |id: Uuid, closed: bool| async move {
+        for _ in 0..100 {
+            if let Some(found) = row(id).await
+                && found.2.is_some() == closed
+            {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("voice session {id} never settled (closed: {closed})");
+    };
+
+    let clicked = Timestamp::now() - Duration::from_millis(4_321);
+    let talker = join("voice-talker", clicked).await;
+    let (user, joined_at, _) = settled(talker, false).await;
+    assert_eq!(user, users[0]);
+    // The stay starts when the person clicked join, like the call timer.
+    assert_eq!(joined_at, clicked.millis());
+    let left_before = Timestamp::now();
+    s.update(|r| {
+        remove_participant_locked(r, talker);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (_, _, left_at) = settled(talker, true).await;
+    assert!(left_at.unwrap() >= left_before.millis());
+
+    // A listener whose join write was lost, an orphan from an exited process,
+    // and a join too recent for this pass to have seen.
+    let listener = join("voice-listener", Timestamp::now()).await;
+    settled(listener, false).await;
+    sqlx::query("DELETE FROM public.voice_sessions WHERE participant_id=$1")
+        .bind(listener)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (orphan, recent) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, age) in [(orphan, "1 hour"), (recent, "1 second")] {
+        sqlx::query("INSERT INTO public.voice_sessions(participant_id,channel_id,user_id,joined_at)
+                     SELECT $1, id, $2, now()-$3::interval FROM public.channels WHERE external_id='voicechan001'")
+            .bind(id).bind(users[1]).bind(age).execute(&pool).await.unwrap();
+    }
+    voice_log::reconcile(&s, &pool).await.unwrap();
+    assert!(row(listener).await.unwrap().2.is_none());
+    assert!(row(orphan).await.unwrap().2.is_some());
+    assert!(row(recent).await.unwrap().2.is_none());
+    // A finished stay is never reopened.
+    assert!(row(talker).await.unwrap().2.is_some());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable Postgres DATABASE_URL"]
+async fn stats_count_live_records_and_voice_time_inside_the_window(pool: sqlx::PgPool) {
+    let fixture = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    // Migrations add the Caper team account, which is not a person.
+    let owner = fixture("INSERT INTO public.users(external_id,username,display_name) VALUES ('stats-owner','stats_owner','Owner') RETURNING id").await;
+    fixture("INSERT INTO public.users(external_id,username,display_name) VALUES ('stats-other','stats_other','Other') RETURNING id").await;
+    fixture("INSERT INTO public.users(external_id,username,display_name,deleted_at) VALUES ('stats-gone','stats_gone','Gone',now()) RETURNING id").await;
+    let bind = |sql: &'static str, ids: Vec<i64>| {
+        let pool = pool.clone();
+        async move {
+            let mut query = sqlx::query_scalar::<_, i64>(sql);
+            for id in ids {
+                query = query.bind(id);
+            }
+            query.fetch_one(&pool).await.unwrap()
+        }
+    };
+    let space = bind("INSERT INTO public.spaces(external_id,name,owner_id) VALUES ('stats-space','Stats',$1) RETURNING id", vec![owner]).await;
+    bind("INSERT INTO public.spaces(external_id,name,owner_id,deleted_at) VALUES ('stats-gone','Gone',$1,now()) RETURNING id", vec![owner]).await;
+    let demo = fixture("INSERT INTO public.spaces(external_id,name,demo) VALUES ('stats-demo','Demo',true) ON CONFLICT DO NOTHING RETURNING id").await;
+    let channel = bind("INSERT INTO public.channels(external_id,space_id,name) VALUES ('statschan001',$1,'general') RETURNING id", vec![space]).await;
+    bind("INSERT INTO public.channels(external_id,space_id,name,deleted_at) VALUES ('statschan002',$1,'old',now()) RETURNING id", vec![space]).await;
+    let demo_channel = bind("INSERT INTO public.channels(external_id,space_id,name) VALUES ('statschan003',$1,'general') RETURNING id", vec![demo]).await;
+    let direct = fixture("INSERT INTO public.channels(external_id,name,private) VALUES ('statsdirect1','dm',true) RETURNING id").await;
+    let session = bind("INSERT INTO public.chat_sessions(external_id,token_hash,name,user_id) VALUES ('stats-session','\\x00','Owner',$1) RETURNING id", vec![owner]).await;
+    let mut seq = 0_i64;
+    let mut message = |channel: i64, age_days: i64, deleted: bool| {
+        seq += 1;
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,created_at,deleted_at)
+                 VALUES ('stats-message-'||$4::int8,$1,$2,gen_random_uuid(),'\\x00',$4,'{}',now()-make_interval(days => $3::int),CASE WHEN $5 THEN now() END)
+                 RETURNING id",
+            )
+            .bind(channel).bind(session).bind(age_days as i32).bind(seq).bind(deleted)
+            .fetch_one(&pool).await.unwrap()
+        }
+    };
+    let recent = message(channel, 1, false).await;
+    message(channel, 40, false).await;
+    message(channel, 1, true).await;
+    message(direct, 2, false).await;
+    message(demo_channel, 1, false).await;
+    for (age_days, removed, emoji) in [
+        (1, false, "🔥"),
+        (3, false, "🎉"),
+        (1, true, "👍"),
+        (45, false, "😂"),
+    ] {
+        sqlx::query("INSERT INTO public.message_reactions(message_id,emoji,user_id,created_at,deleted_at)
+                     VALUES ($1,$2,$3,now()-make_interval(days => $4::int),CASE WHEN $5 THEN now() END)")
+            .bind(recent).bind(emoji).bind(owner).bind(age_days).bind(removed).execute(&pool).await.unwrap();
+    }
+    for (external, voice, attached) in [
+        ("stats-voice", true, true),
+        ("stats-audio", false, true),
+        ("stats-draft", true, false),
+    ] {
+        sqlx::query("INSERT INTO public.assets(external_id,owner_id,purpose,channel_id,message_id,kind,content_type,filename,byte_size,uploaded_at,voice)
+                     VALUES ($1,$2,'attachment',$3,CASE WHEN $5::bool THEN $4::int8 END,'audio','audio/mp4','a.m4a',10,now(),$6)")
+            .bind(external).bind(owner).bind(channel).bind(recent).bind(attached).bind(voice).execute(&pool).await.unwrap();
+    }
+    // Inside the window: 1 day 15 s of a stay that began before it, 45 min,
+    // and an open stay of 10 min 15 s (the two edges move by the same amount
+    // between insert and query). Before the window: nothing.
+    for (joined, left) in [
+        ("40 days", Some("28 days 23 hours 59 minutes 45 seconds")),
+        ("2 days", Some("2 days -45 minutes")),
+        ("10 minutes 15 seconds", None),
+        ("50 days", Some("31 days")),
+    ] {
+        sqlx::query(
+            "INSERT INTO public.voice_sessions(participant_id,channel_id,user_id,joined_at,left_at)
+                     VALUES (gen_random_uuid(),$1,$2,now()-$3::interval,now()-$4::interval)",
+        )
+        .bind(channel)
+        .bind(owner)
+        .bind(joined)
+        .bind(left)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let (mut state, _) = state();
+    state.database = Some(pool.clone());
+    let response = app(state)
+        .oneshot(Request::get("/api/stats").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "public, max-age=300");
+    let mut body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    assert!(
+        body.as_object_mut()
+            .unwrap()
+            .remove("updatedAt")
+            .unwrap()
+            .is_string()
+    );
+    assert_eq!(
+        body,
+        json!({
+            "accounts": 2,
+            "spaces": 1,
+            "channels": 1,
+            "messages": 3,
+            "last30Days": {"messages": 2, "reactions": 2, "voiceMessages": 1, "voiceMinutes": 1440 + 45 + 10},
+        })
+    );
+}

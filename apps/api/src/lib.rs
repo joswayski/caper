@@ -91,7 +91,9 @@ mod presence;
 mod profiles;
 mod push;
 mod spaces;
+mod stats;
 mod updates;
+mod voice_log;
 mod whats_new;
 use media_store::Timestamp;
 
@@ -776,6 +778,7 @@ pub struct AppState {
     whats_new: Arc<whats_new::WhatsNew>,
     push: push::Push,
     klipy: klipy::Klipy,
+    stats: Arc<stats::Stats>,
 }
 impl AppState {
     pub fn new(config: Config, provider: Arc<dyn Provider>) -> Self {
@@ -825,6 +828,7 @@ impl AppState {
             whats_new: Arc::new(whats_new::WhatsNew::new()),
             push: push::Push::default(),
             klipy: klipy::Klipy::default(),
+            stats: Arc::default(),
         }
     }
 
@@ -1183,6 +1187,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .route("/api/invites/{code}", get(spaces::preview_invite_link))
         .merge(updates::routes())
         .merge(whats_new::routes())
+        .merge(stats::routes())
         .merge(protected)
         .merge(channel_media::routes())
         .merge(chat::routes())
@@ -1241,11 +1246,14 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         )
         .layer(axum::middleware::from_fn(
             |request: axum::extract::Request, next: axum::middleware::Next| async move {
-                let update_metadata = request
+                let public_metadata = request
                     .extensions()
                     .get::<axum::extract::MatchedPath>()
                     .is_some_and(|path| {
-                        matches!(path.as_str(), "/api/updates/native" | "/api/whats-new")
+                        matches!(
+                            path.as_str(),
+                            "/api/updates/native" | "/api/whats-new" | "/api/stats"
+                        )
                     });
                 let mut response = if request
                     .headers()
@@ -1257,8 +1265,8 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
                     next.run(request).await
                 };
                 // Account/media responses (including SSE's default no-cache)
-                // must remain no-store. Only public update metadata opts in.
-                if !update_metadata || !response.status().is_success() {
+                // must remain no-store. Only public metadata opts in.
+                if !public_metadata || !response.status().is_success() {
                     response.headers_mut().insert(
                         "cache-control",
                         axum::http::HeaderValue::from_static("no-store"),
@@ -4253,6 +4261,7 @@ async fn expire_sessions(s: &AppState) -> Result<(), ApiError> {
     .await
 }
 pub fn spawn_cleanup(s: AppState) {
+    voice_log::spawn_reconciler(s.clone());
     let worker = s.clone();
     tokio::spawn(async move {
         let mut shutdown = worker.shutting_down.subscribe();

@@ -4,7 +4,7 @@ import Wordmark from "../components/Wordmark";
 
 // Mailbox that answers privacy and account-deletion requests.
 const CONTACT = "privacy@caper.chat";
-const UPDATED = "November 22, 2026";
+const UPDATED = "November 29, 2026";
 
 export const Route = createFileRoute("/privacy")({
   head: () => ({ meta: [{ title: "Privacy — Caper" }] }),
@@ -67,7 +67,9 @@ function Privacy() {
         <Section title="Voice">
           <p>
             Voice calls travel through Cloudflare’s real-time network to the other people in the call. We don’t record
-            calls. The microphone test in audio settings runs on your device and isn’t uploaded.
+            calls. We do keep a record of when you join and leave each voice channel, which we use to count time spent
+            in voice, including the totals on our public stats page; the stats page shows only totals, never who was in
+            a call. The microphone test in audio settings runs on your device and isn’t uploaded.
           </p>
         </Section>
 

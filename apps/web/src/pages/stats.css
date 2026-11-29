@@ -1,0 +1,53 @@
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px 28px;
+}
+@media (max-width: 640px) {
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+  }
+}
+.stats-value-large {
+  font-size: clamp(1.6rem, 4.2vw, 2.1rem);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.stats-value {
+  font-size: clamp(1.25rem, 3vw, 1.6rem);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+/* Odometer: every digit is a 0–9 strip translated to its value. */
+.stats-odometer {
+  display: inline-flex;
+  height: 1em;
+  line-height: 1em;
+  overflow: hidden;
+  vertical-align: -0.1em;
+}
+.stats-digit {
+  display: inline-block;
+  height: 1em;
+  overflow: hidden;
+}
+.stats-digit > span {
+  display: flex;
+  flex-direction: column;
+  transform: translateY(calc(var(--digit) * -1em));
+}
+.stats-digit > span > span {
+  height: 1em;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stats-digit > span {
+    animation: stats-roll calc(var(--motion-slow) * 3) var(--ease-out) backwards;
+  }
+}
+@keyframes stats-roll {
+  from {
+    transform: translateY(0);
+  }
+}

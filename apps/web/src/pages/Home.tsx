@@ -146,6 +146,9 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
           <a href="/privacy" className="text-content-muted no-underline hover:text-content hover:underline">
             Privacy
           </a>
+          <a href="/stats" className="text-content-muted no-underline hover:text-content hover:underline">
+            Stats
+          </a>
           <a
             href={desktopRelease}
             target="_blank"
