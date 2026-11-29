@@ -442,7 +442,7 @@ final class NotificationModelTests: XCTestCase {
         XCTAssertFalse(model.notificationsMuted(general))
     }
 
-    func testOverlappingSavesAreRejectedWithoutBlockingOtherFieldsAndScopes() async throws {
+    func testOverlappingSavesQueueAccountFieldsAndRejectScopesWithoutBlockingOthers() async throws {
         let model = AppModel(api: client())
         model.account = Account(id: "owner0000001", username: "owner", displayName: "Owner")
         var writes = 0
@@ -461,8 +461,9 @@ final class NotificationModelTests: XCTestCase {
         // Main-actor tasks enter their optimistic state before suspending for HTTP.
         let level = Task { await model.setAccountNotificationLevel(.nothing) }
         while !model.accountNotificationsSaving.contains("level") { await Task.yield() }
+        // A quick change back shows at once and waits for the save in flight.
         await model.setAccountNotificationLevel(.mentions)
-        XCTAssertEqual(model.notificationSettings?.level, .nothing)
+        XCTAssertEqual(model.notificationSettings?.level, .mentions)
         let mobile = Task { await model.setMobilePushPolicy(.always) }
         let mute = Task { await model.setMute(.forever, for: scope) }
         while !model.notificationScopesSaving.contains(scope) { await Task.yield() }
@@ -473,7 +474,7 @@ final class NotificationModelTests: XCTestCase {
         XCTAssertTrue(model.accountNotificationsSaving.contains("mobile"))
         for _ in 0..<4 { responses.signal() }
         await level.value; await mobile.value; await mute.value; await direct.value
-        XCTAssertEqual(writes, 4, "one request per independent field/scope, none for rejected edits")
+        XCTAssertEqual(writes, 4, "one request per independent field/scope; a change waiting behind a failed save is dropped")
         XCTAssertEqual(model.notificationSettings, before, "all failures restore confirmed values, not optimistic snapshots")
         XCTAssertTrue(model.accountNotificationsSaving.isEmpty)
         XCTAssertTrue(model.notificationScopesSaving.isEmpty)
