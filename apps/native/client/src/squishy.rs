@@ -1,0 +1,909 @@
+//! Shared spring-physics and malleable Bezier deformation engine for the
+//! interactive Squishy Caper loading screen (used by Windows Direct2D and
+//! Linux GTK4, mirroring web, Apple, and Android).
+//!
+//! Fast-load safety rules:
+//! - Frames 0..220ms keep the mascot calm at rest so fast loads never jump.
+//! - Idle hopping ramps smoothly over 220ms..570ms.
+//! - "psst — squish me" fades in only after 2.0s (and hides once poked).
+//! - Waiting quips begin at 2.6s while keeping the primary loading label intact.
+//! - Fixed-step spring integration with clamped `dt` prevents blow-ups after
+//!   stalled frames and behaves identically at 60Hz and 120Hz+.
+
+use std::f32::consts::PI;
+
+pub const FAST_LOAD_CALM_SEC: f32 = 0.22;
+pub const IDLE_RAMP_DURATION_SEC: f32 = 0.35;
+pub const HINT_DELAY_SEC: f32 = 2.0;
+pub const QUIP_DELAY_SEC: f32 = 2.6;
+
+pub const WAITING_QUIPS: [&str; 5] = [
+    "waking up the capers…",
+    "polishing the brine jar…",
+    "tuning the voice pipes…",
+    "rounding up your channels…",
+    "still going — squish away",
+];
+
+pub const POKE_CALLOUTS: [&str; 8] = [
+    "boing!",
+    "squish!",
+    "bloop!",
+    "plop!",
+    "wheee!",
+    "bonk!",
+    "giggle!",
+    "extra briny!",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cubic {
+    pub c1: Point,
+    pub c2: Point,
+    pub to: Point,
+}
+
+/// Authentic Caper silhouette from `apps/web/public/caper-face.svg`,
+/// normalized around (989.5, 170.5) / 70 into roughly [-1, 1].
+pub const BODY_START: Point = Point {
+    x: -0.1499,
+    y: -0.7697,
+};
+
+pub const BODY_SEGMENTS: [Cubic; 9] = [
+    Cubic {
+        c1: Point {
+            x: -0.2009,
+            y: -0.7586,
+        },
+        c2: Point {
+            x: -0.3038,
+            y: -0.7198,
+        },
+        to: Point {
+            x: -0.3785,
+            y: -0.6835,
+        },
+    },
+    Cubic {
+        c1: Point {
+            x: -0.4429,
+            y: -0.6529,
+        },
+        c2: Point {
+            x: -0.4629,
+            y: -0.5729,
+        },
+        to: Point {
+            x: -0.5300,
+            y: -0.5657,
+        },
+    },
+    Cubic {
+        c1: Point {
+            x: -0.5943,
+            y: -0.5586,
+        },
+        c2: Point {
+            x: -0.6186,
+            y: -0.5800,
+        },
+        to: Point {
+            x: -0.6957,
+            y: -0.5057,
+        },
+    },
+    Cubic {
+        c1: Point {
+            x: -0.9529,
+            y: -0.2800,
+        },
+        c2: Point {
+            x: -1.0100,
+            y: 0.0486,
+        },
+        to: Point {
+            x: -0.8514,
+            y: 0.3271,
+        },
+    },
+    Cubic {
+        c1: Point {
+            x: -0.7314,
+            y: 0.6329,
+        },
+        c2: Point {
+            x: -0.3957,
+            y: 0.8014,
+        },
+        to: Point {
+            x: 0.0200,
+            y: 0.7900,
+        },
+    },
+    Cubic {
+        c1: Point {
+            x: 0.3171,
+            y: 0.8014,
+        },
+        c2: Point {
+            x: 0.5709,
+            y: 0.6866,
+        },
+        to: Point {
+            x: 0.7647,
+            y: 0.4931,
+        },
+    },
+    Cubic {
+        c1: Point {
+            x: 0.9256,
+            y: 0.3325,
+        },
+        c2: Point {
+            x: 0.9923,
+            y: 0.1859,
+        },
+        to: Point {
+            x: 0.9927,
+            y: -0.0077,
+        },
+    },
+    Cubic {
+        c1: Point {
+            x: 0.9934,
+            y: -0.3826,
+        },
+        c2: Point {
+            x: 0.7260,
+            y: -0.6918,
+        },
+        to: Point {
+            x: 0.3327,
+            y: -0.7707,
+        },
+    },
+    Cubic {
+        c1: Point {
+            x: 0.1988,
+            y: -0.7976,
+        },
+        c2: Point {
+            x: -0.0243,
+            y: -0.7972,
+        },
+        to: BODY_START,
+    },
+];
+
+pub const LEFT_EYE: Point = Point {
+    x: -0.286,
+    y: 0.071,
+};
+pub const RIGHT_EYE: Point = Point {
+    x: 0.448,
+    y: -0.143,
+};
+pub const MOUTH: Point = Point { x: 0.095, y: 0.150 };
+pub const LEFT_CHEEK: Point = Point {
+    x: -0.450,
+    y: 0.250,
+};
+pub const RIGHT_CHEEK: Point = Point { x: 0.560, y: 0.050 };
+
+pub const SHINE_START: Point = Point { x: 0.803, y: 0.226 };
+pub const SHINE_CUBIC: Cubic = Cubic {
+    c1: Point { x: 0.759, y: 0.311 },
+    c2: Point { x: 0.674, y: 0.403 },
+    to: Point { x: 0.582, y: 0.467 },
+};
+
+pub const TOP_SHINE_START: Point = Point {
+    x: -0.340,
+    y: -0.560,
+};
+pub const TOP_SHINE_CUBIC: Cubic = Cubic {
+    c1: Point {
+        x: -0.120,
+        y: -0.660,
+    },
+    c2: Point {
+        x: 0.180,
+        y: -0.640,
+    },
+    to: Point {
+        x: 0.380,
+        y: -0.520,
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mood {
+    Idle,
+    Squished,
+    Stretched,
+    Happy,
+    Blep,
+    Dizzy,
+    Worried,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParticleKind {
+    Bubble,
+    Star,
+    Heart,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Particle {
+    pub kind: ParticleKind,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub size: f32,
+    pub age: f32,
+    pub max_age: f32,
+    pub rotation: f32,
+    pub spin: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Callout {
+    pub text: &'static str,
+    pub x: f32,
+    pub y: f32,
+    pub age: f32,
+    pub max_age: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct SquishyCaper {
+    pub elapsed: f32,
+    pub reduced_motion: bool,
+    pub error: bool,
+
+    pub pressed: bool,
+    pub hovering: bool,
+    drag_target_x: f32,
+    drag_target_y: f32,
+    drag_start_x: f32,
+    drag_start_y: f32,
+    drag_travel: f32,
+    hover_x: f32,
+    hover_y: f32,
+
+    pub pull_x: f32,
+    pub pull_y: f32,
+    pull_vx: f32,
+    pull_vy: f32,
+    pub squish: f32,
+    squish_v: f32,
+    pub spin: f32,
+    spin_v: f32,
+
+    hop_phase: f32,
+    pub hop_y: f32,
+    pub idle_squish: f32,
+    pub look_x: f32,
+    pub look_y: f32,
+    blink_timer: f32,
+    pub blink_progress: f32,
+
+    pub pokes: u32,
+    rapid_pokes: u32,
+    last_poke_elapsed: f32,
+    pub mood: Mood,
+    mood_timer: f32,
+    next_id: u32,
+    pub particles: Vec<Particle>,
+    pub callout: Option<Callout>,
+}
+
+impl Default for SquishyCaper {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl SquishyCaper {
+    pub fn new(reduced_motion: bool) -> Self {
+        Self {
+            elapsed: 0.0,
+            reduced_motion,
+            error: false,
+            pressed: false,
+            hovering: false,
+            drag_target_x: 0.0,
+            drag_target_y: 0.0,
+            drag_start_x: 0.0,
+            drag_start_y: 0.0,
+            drag_travel: 0.0,
+            hover_x: 0.0,
+            hover_y: 0.0,
+            pull_x: 0.0,
+            pull_y: 0.0,
+            pull_vx: 0.0,
+            pull_vy: 0.0,
+            squish: 0.0,
+            squish_v: 0.0,
+            spin: 0.0,
+            spin_v: 0.0,
+            hop_phase: 0.0,
+            hop_y: 0.0,
+            idle_squish: 0.0,
+            look_x: 0.0,
+            look_y: 0.0,
+            blink_timer: 2.2,
+            blink_progress: 0.0,
+            pokes: 0,
+            rapid_pokes: 0,
+            last_poke_elapsed: -10.0,
+            mood: Mood::Idle,
+            mood_timer: 0.0,
+            next_id: 1,
+            particles: Vec::new(),
+            callout: None,
+        }
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+        if reduced {
+            self.pull_x = 0.0;
+            self.pull_y = 0.0;
+            self.pull_vx = 0.0;
+            self.pull_vy = 0.0;
+            self.squish = 0.0;
+            self.squish_v = 0.0;
+            self.spin = 0.0;
+            self.spin_v = 0.0;
+            self.hop_y = 0.0;
+            self.idle_squish = 0.0;
+            self.particles.clear();
+        }
+    }
+
+    pub fn set_error(&mut self, error: bool) {
+        if self.error != error {
+            self.error = error;
+            self.mood = if error { Mood::Worried } else { Mood::Idle };
+            self.mood_timer = 0.0;
+        }
+    }
+
+    pub fn idle_ramp(&self) -> f32 {
+        if self.error || self.reduced_motion {
+            return 0.0;
+        }
+        smoothstep((self.elapsed - FAST_LOAD_CALM_SEC) / IDLE_RAMP_DURATION_SEC)
+    }
+
+    pub fn hint_opacity(&self) -> f32 {
+        if self.error || self.pokes > 0 || self.pressed {
+            return 0.0;
+        }
+        smoothstep((self.elapsed - HINT_DELAY_SEC) / 0.45)
+    }
+
+    pub fn sub_caption(&self) -> Option<String> {
+        if self.error {
+            return None;
+        }
+        if self.pokes > 0 {
+            return Some(match self.mood {
+                Mood::Dizzy => "whoaaa—dizzy!!".to_owned(),
+                Mood::Blep => "blep.".to_owned(),
+                _ if self.pokes >= 10 => format!("{} squishes! new record?", self.pokes),
+                _ if self.pokes >= 6 => "okay okay, still loading!".to_owned(),
+                _ if self.pokes >= 3 => "hey, that tickles!".to_owned(),
+                _ if self.pokes == 2 => "squishy, right?".to_owned(),
+                _ => "boing!".to_owned(),
+            });
+        }
+        if self.elapsed < QUIP_DELAY_SEC {
+            return None;
+        }
+        let idx = ((self.elapsed - QUIP_DELAY_SEC) / 3.4) as usize % WAITING_QUIPS.len();
+        Some(WAITING_QUIPS[idx].to_owned())
+    }
+
+    pub fn press(&mut self, nx: f32, ny: f32) {
+        self.pressed = true;
+        self.drag_start_x = nx.clamp(-1.5, 1.5);
+        self.drag_start_y = ny.clamp(-1.5, 1.5);
+        self.drag_target_x = (nx * 0.25).clamp(-0.35, 0.35);
+        self.drag_target_y = (ny * 0.25).clamp(-0.35, 0.35);
+        self.drag_travel = 0.0;
+
+        if self.reduced_motion {
+            self.pokes = self.pokes.saturating_add(1);
+            let cycle = [Mood::Happy, Mood::Blep, Mood::Squished];
+            self.mood = cycle[(self.pokes as usize - 1) % cycle.len()];
+            self.mood_timer = 1.6;
+            let text = POKE_CALLOUTS[(self.pokes as usize - 1) % POKE_CALLOUTS.len()];
+            self.callout = Some(Callout {
+                text,
+                x: 0.0,
+                y: -0.95,
+                age: 0.0,
+                max_age: 0.95,
+            });
+            return;
+        }
+
+        self.squish_v += 4.2;
+        self.mood = Mood::Squished;
+        self.mood_timer = 0.0;
+    }
+
+    pub fn move_pointer(&mut self, nx: f32, ny: f32) {
+        self.hovering = true;
+        self.hover_x = nx.clamp(-2.5, 2.5);
+        self.hover_y = ny.clamp(-2.5, 2.5);
+
+        if !self.pressed || self.reduced_motion {
+            return;
+        }
+
+        let dx = nx - self.drag_start_x;
+        let dy = ny - self.drag_start_y;
+        let next_x = rubber_band(dx * 0.95, 1.15);
+        let next_y = rubber_band(dy * 0.95, 1.15);
+        self.drag_travel = self.drag_travel.max(dx.hypot(dy));
+        self.drag_target_x = next_x;
+        self.drag_target_y = next_y;
+
+        self.mood = if next_x.hypot(next_y) > 0.42 {
+            Mood::Stretched
+        } else {
+            Mood::Squished
+        };
+    }
+
+    pub fn leave_pointer(&mut self) {
+        self.hovering = false;
+    }
+
+    pub fn release(&mut self) -> bool {
+        if !self.pressed {
+            return false;
+        }
+        self.pressed = false;
+        if self.reduced_motion {
+            return false;
+        }
+
+        let stretch = self.pull_x.hypot(self.pull_y);
+        let flung = stretch > 0.58 || self.drag_travel > 0.72;
+
+        let since_last = self.elapsed - self.last_poke_elapsed;
+        self.rapid_pokes = if since_last < 0.85 {
+            self.rapid_pokes.saturating_add(1)
+        } else {
+            1
+        };
+        self.last_poke_elapsed = self.elapsed;
+        self.pokes = self.pokes.saturating_add(1);
+
+        self.squish_v -= if flung { 9.5 } else { 7.4 };
+        self.pull_vx -= self.pull_x * 5.2;
+        self.pull_vy -= self.pull_y * 5.2;
+
+        if flung || self.rapid_pokes >= 6 {
+            let dir = if self.pull_x >= 0.0 { 1.0 } else { -1.0 };
+            self.spin_v += dir * if flung { 14.5 } else { 12.0 };
+            self.mood = Mood::Dizzy;
+            self.mood_timer = 2.1;
+            self.spawn_particles(8, true);
+            self.callout = Some(Callout {
+                text: if flung { "wheee!" } else { "whoaaa!" },
+                x: (self.pull_x * 0.4).clamp(-0.5, 0.5),
+                y: -0.95,
+                age: 0.0,
+                max_age: 0.95,
+            });
+        } else if self.pokes.is_multiple_of(5) || self.rapid_pokes == 4 {
+            let dir = if self.pokes.is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            self.spin_v += dir * 4.5;
+            self.mood = Mood::Blep;
+            self.mood_timer = 1.9;
+            self.spawn_particles(5, false);
+            self.callout = Some(Callout {
+                text: "blep!",
+                x: 0.1,
+                y: -0.92,
+                age: 0.0,
+                max_age: 0.95,
+            });
+        } else {
+            let dir = if self.pokes.is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            self.spin_v += dir * 3.2;
+            self.mood = Mood::Happy;
+            self.mood_timer = 1.5;
+            self.spawn_particles(4, false);
+            let text = POKE_CALLOUTS[(self.pokes as usize - 1) % POKE_CALLOUTS.len()];
+            self.callout = Some(Callout {
+                text,
+                x: dir * 0.18,
+                y: -0.92,
+                age: 0.0,
+                max_age: 0.95,
+            });
+        }
+
+        self.drag_target_x = 0.0;
+        self.drag_target_y = 0.0;
+        flung
+    }
+
+    pub fn poke(&mut self, fling: bool) {
+        self.press(
+            if fling { 0.8 } else { 0.0 },
+            if fling { -0.3 } else { 0.1 },
+        );
+        if !self.reduced_motion {
+            if fling {
+                self.pull_x = 0.82;
+                self.pull_y = -0.34;
+                self.drag_travel = 0.9;
+            } else {
+                self.squish = 0.36;
+                self.pull_x = if self.pokes.is_multiple_of(2) {
+                    0.16
+                } else {
+                    -0.16
+                };
+                self.pull_y = 0.12;
+            }
+        }
+        self.release();
+    }
+
+    pub fn step(&mut self, raw_dt: f32) {
+        let dt = if raw_dt.is_finite() {
+            raw_dt.clamp(0.0, 0.05)
+        } else {
+            0.0
+        };
+        if dt <= 0.0 {
+            return;
+        }
+        self.elapsed += dt;
+
+        if !self.pressed && self.mood_timer > 0.0 {
+            self.mood_timer = (self.mood_timer - dt).max(0.0);
+            if self.mood_timer == 0.0 {
+                self.mood = if self.error {
+                    Mood::Worried
+                } else {
+                    Mood::Idle
+                };
+            }
+        }
+
+        if let Some(callout) = &mut self.callout {
+            callout.age += dt;
+            if callout.age >= callout.max_age {
+                self.callout = None;
+            }
+        }
+
+        if self.reduced_motion {
+            self.hop_y = 0.0;
+            self.idle_squish = 0.0;
+            self.blink_progress = 0.0;
+            self.look_x = 0.0;
+            self.look_y = 0.0;
+            return;
+        }
+
+        let mut remaining = dt;
+        let max_step = 1.0 / 60.0;
+        while remaining > 1e-5 {
+            let h = remaining.min(max_step);
+            self.step_sub(h);
+            remaining -= h;
+        }
+    }
+
+    fn step_sub(&mut self, dt: f32) {
+        let ramp = self.idle_ramp();
+
+        let (pull_k, pull_c) = if self.pressed {
+            (340.0, 24.0)
+        } else {
+            (250.0, 11.2)
+        };
+        let (tx, ty) = if self.pressed {
+            (self.drag_target_x, self.drag_target_y)
+        } else {
+            (0.0, 0.0)
+        };
+        self.pull_vx += ((tx - self.pull_x) * pull_k - self.pull_vx * pull_c) * dt;
+        self.pull_vy += ((ty - self.pull_y) * pull_k - self.pull_vy * pull_c) * dt;
+        self.pull_x = (self.pull_x + self.pull_vx * dt).clamp(-1.45, 1.45);
+        self.pull_y = (self.pull_y + self.pull_vy * dt).clamp(-1.45, 1.45);
+
+        let squish_target = if self.pressed {
+            (0.44 - self.drag_target_x.hypot(self.drag_target_y) * 0.25).max(0.14)
+        } else {
+            0.0
+        };
+        let (squish_k, squish_c) = if self.pressed {
+            (310.0, 22.0)
+        } else {
+            (285.0, 11.6)
+        };
+        self.squish_v += ((squish_target - self.squish) * squish_k - self.squish_v * squish_c) * dt;
+        self.squish = (self.squish + self.squish_v * dt).clamp(-0.65, 0.72);
+
+        let spin_target = if self.pressed {
+            (self.pull_x * 0.28).clamp(-0.35, 0.35)
+        } else {
+            0.0
+        };
+        let (spin_k, spin_c) = if self.pressed {
+            (180.0, 18.0)
+        } else {
+            (125.0, 8.4)
+        };
+        self.spin_v += ((spin_target - self.spin) * spin_k - self.spin_v * spin_c) * dt;
+        self.spin = (self.spin + self.spin_v * dt).clamp(-PI * 3.0, PI * 3.0);
+
+        if !self.pressed && !self.error && ramp > 0.0 {
+            self.hop_phase += dt * 4.35;
+            let raw = self.hop_phase.sin();
+            let bounce = raw.max(0.0);
+            let land = (-raw).max(0.0);
+            let target_hop = -bounce * bounce * 0.24 * ramp;
+            let target_squish = (land * 0.14 - bounce * 0.09) * ramp;
+            let blend = (dt * 12.0).min(1.0);
+            self.hop_y += (target_hop - self.hop_y) * blend;
+            self.idle_squish += (target_squish - self.idle_squish) * blend;
+        } else {
+            let blend = (dt * 14.0).min(1.0);
+            self.hop_y += (0.0 - self.hop_y) * blend;
+            self.idle_squish += (0.0 - self.idle_squish) * blend;
+        }
+
+        let (target_lx, target_ly) = if self.pressed {
+            (
+                (self.pull_x * 0.9).clamp(-1.0, 1.0),
+                (self.pull_y * 0.9).clamp(-1.0, 1.0),
+            )
+        } else if self.hovering {
+            (
+                (self.hover_x * 0.55).clamp(-1.0, 1.0),
+                (self.hover_y * 0.55).clamp(-1.0, 1.0),
+            )
+        } else if !self.error && ramp > 0.0 {
+            (
+                (self.elapsed * 1.15).sin() * 0.45 * ramp,
+                (self.elapsed * 0.85).cos() * 0.22 * ramp,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let gaze_blend = (dt * 10.0).min(1.0);
+        self.look_x += (target_lx - self.look_x) * gaze_blend;
+        self.look_y += (target_ly - self.look_y) * gaze_blend;
+
+        self.blink_timer -= dt;
+        if self.blink_timer <= 0.0 {
+            self.blink_timer = 2.6 + (((self.elapsed * 13.0) as u32 % 7) as f32) * 0.28;
+        }
+        self.blink_progress = if self.blink_timer < 0.14 {
+            ((self.blink_timer / 0.14) * PI).sin()
+        } else {
+            0.0
+        };
+
+        let drag_decay = 0.25f32.powf(dt);
+        self.particles.retain_mut(|p| {
+            p.age += dt;
+            if p.age >= p.max_age {
+                return false;
+            }
+            p.vy += 1.65 * dt;
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.vx *= drag_decay;
+            p.rotation += p.spin * dt;
+            true
+        });
+    }
+
+    fn spawn_particles(&mut self, count: usize, include_stars: bool) {
+        let kinds: &[ParticleKind] = if include_stars {
+            &[
+                ParticleKind::Star,
+                ParticleKind::Bubble,
+                ParticleKind::Star,
+                ParticleKind::Bubble,
+                ParticleKind::Heart,
+            ]
+        } else {
+            &[
+                ParticleKind::Bubble,
+                ParticleKind::Bubble,
+                ParticleKind::Star,
+                ParticleKind::Heart,
+            ]
+        };
+        let denom = count.saturating_sub(1).max(1) as f32;
+        for i in 0..count {
+            self.next_id = self.next_id.wrapping_add(1);
+            let jitter = ((self.next_id.wrapping_mul(37) % 10) as f32 - 5.0) * 0.04;
+            let angle = -PI * 0.88 + (PI * 0.76 * i as f32) / denom + jitter;
+            let speed = 1.45 + ((self.next_id.wrapping_mul(53) % 10) as f32) * 0.12;
+            self.particles.push(Particle {
+                kind: kinds[(self.next_id as usize + i) % kinds.len()],
+                x: self.pull_x * 0.35 + angle.cos() * 0.55,
+                y: self.pull_y * 0.35 + angle.sin() * 0.45,
+                vx: angle.cos() * speed,
+                vy: angle.sin() * speed - 0.55,
+                size: 0.085 + ((self.next_id.wrapping_mul(19) % 5) as f32) * 0.018,
+                age: 0.0,
+                max_age: 0.65 + ((self.next_id.wrapping_mul(29) % 5) as f32) * 0.08,
+                rotation: angle,
+                spin: if i.is_multiple_of(2) { 3.8 } else { -3.8 },
+            });
+        }
+        if self.particles.len() > 16 {
+            let excess = self.particles.len() - 16;
+            self.particles.drain(0..excess);
+        }
+    }
+
+    pub fn deform(&self, p: Point, face_parallax: f32) -> Point {
+        let total_squish = (self.squish + self.idle_squish).clamp(-0.58, 0.65);
+        let sy = (1.0 - total_squish * 0.4).clamp(0.58, 1.45);
+        let mut sx = 1.0 / sy.sqrt();
+        if total_squish > 0.0 && p.y > 0.0 {
+            sx += p.y * total_squish * 0.18;
+        }
+
+        let mut x = p.x * sx;
+        let mut y = p.y * sy;
+
+        let pull_mag = self.pull_x.hypot(self.pull_y);
+        if pull_mag > 0.001 {
+            let ux = self.pull_x / pull_mag;
+            let uy = self.pull_y / pull_mag;
+            let along = p.x * ux + p.y * uy;
+            let perp = -p.x * uy + p.y * ux;
+
+            let pull_weight = 0.42 + 0.58 * along.clamp(-0.45, 1.0);
+            let cinch = 1.0 - 0.14 * pull_mag.min(1.15);
+            let stretch_along = along + pull_mag * 0.56 * pull_weight;
+            let cinched_perp = perp * cinch;
+
+            let pulled_x = stretch_along * ux - cinched_perp * uy;
+            let pulled_y = stretch_along * uy + cinched_perp * ux;
+
+            let blend = (pull_mag * 1.4).min(1.0);
+            x += (pulled_x - p.x) * blend;
+            y += (pulled_y - p.y) * blend;
+        }
+
+        if face_parallax > 0.0 {
+            x += self.pull_x * face_parallax;
+            y += self.pull_y * face_parallax;
+        }
+
+        if self.spin.abs() > 0.0005 {
+            let (s, c) = self.spin.sin_cos();
+            let rx = x * c - y * s;
+            let ry = x * s + y * c;
+            x = rx;
+            y = ry;
+        }
+
+        let settle_y = if total_squish > 0.0 {
+            total_squish * 0.14
+        } else {
+            0.0
+        };
+        y += self.hop_y + settle_y;
+        Point { x, y }
+    }
+
+    pub fn total_squish(&self) -> f32 {
+        self.squish + self.idle_squish
+    }
+
+    pub fn show_blush(&self) -> bool {
+        matches!(
+            self.mood,
+            Mood::Squished | Mood::Happy | Mood::Blep | Mood::Dizzy
+        )
+    }
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let c = t.clamp(0.0, 1.0);
+    c * c * (3.0 - 2.0 * c)
+}
+
+fn rubber_band(value: f32, limit: f32) -> f32 {
+    let sign = if value < 0.0 { -1.0 } else { 1.0 };
+    sign * limit * (value.abs() / limit).tanh()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_loads_stay_calm_with_no_hint_or_quip() {
+        let mut c = SquishyCaper::new(false);
+        for _ in 0..10 {
+            c.step(0.016);
+        }
+        assert!(c.elapsed < FAST_LOAD_CALM_SEC);
+        assert_eq!(c.idle_ramp(), 0.0);
+        assert_eq!(c.hop_y, 0.0);
+        assert_eq!(c.hint_opacity(), 0.0);
+        assert!(c.sub_caption().is_none());
+    }
+
+    #[test]
+    fn drag_and_fling_stretch_body_and_settle_cleanly() {
+        let mut c = SquishyCaper::new(false);
+        c.press(0.2, 0.1);
+        c.move_pointer(1.3, -0.7);
+        for _ in 0..20 {
+            c.step(0.016);
+        }
+        assert_eq!(c.mood, Mood::Stretched);
+        assert!(c.deform(Point { x: 1.0, y: 0.0 }, 0.0).x > 1.1);
+
+        let flung = c.release();
+        assert!(flung);
+        assert_eq!(c.mood, Mood::Dizzy);
+        assert!(!c.particles.is_empty());
+
+        for _ in 0..240 {
+            c.step(0.016);
+        }
+        assert!(c.pull_x.abs() < 0.02);
+        assert!(c.pull_y.abs() < 0.02);
+        assert_eq!(c.mood, Mood::Idle);
+    }
+
+    #[test]
+    fn stalled_frames_and_reduced_motion_are_safe() {
+        let mut c = SquishyCaper::new(false);
+        c.poke(true);
+        c.step(10.0);
+        c.step(f32::NAN);
+        c.step(f32::INFINITY);
+        assert!(c.pull_x.is_finite() && c.squish.is_finite() && c.spin.is_finite());
+
+        let mut reduced = SquishyCaper::new(true);
+        for _ in 0..60 {
+            reduced.step(0.016);
+        }
+        assert_eq!(reduced.hop_y, 0.0);
+        reduced.poke(true);
+        assert_eq!(reduced.pokes, 1);
+        assert_eq!(reduced.mood, Mood::Happy);
+        assert!(reduced.particles.is_empty());
+    }
+}

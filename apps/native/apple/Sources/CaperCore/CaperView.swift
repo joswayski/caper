@@ -196,11 +196,22 @@ struct VoiceSpeaking: ViewModifier {
 }
 
 private struct LoadingView: View {
+    @State private var caption: String?
+    @State private var hintAlpha: CGFloat = 0
+
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 10) {
             Wordmark()
-            ProgressView().controlSize(.small)
+            SquishyCaperView { text, alpha in
+                caption = text
+                hintAlpha = alpha
+            }
+            .frame(width: 156, height: 156)
             Text("Loading your spaces…").font(CaperTheme.font(12, weight: .medium)).foregroundStyle(CaperTheme.muted)
+            Text(caption ?? "psst — squish me")
+                .font(CaperTheme.font(12, weight: .medium))
+                .foregroundStyle(caption != nil ? CaperTheme.terracottaBright : CaperTheme.muted)
+                .opacity(caption != nil ? 1 : hintAlpha)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(CaperTheme.blackout)
     }
 }

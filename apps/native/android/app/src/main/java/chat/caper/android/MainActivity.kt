@@ -628,10 +628,9 @@ internal data class VoiceJoinIntent(
 }
 
 @Composable private fun BrandLoading() = Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Wordmark(); CircularProgressIndicator(color = Terracotta)
-        Text("Loading your spaces…", color = TextMuted, fontSize = 12.sp,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Wordmark()
+        SquishyCaperLoader()
     }
 }
 

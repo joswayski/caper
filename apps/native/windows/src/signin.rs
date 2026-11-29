@@ -19,7 +19,6 @@ pub const WORDMARK: (f32, f32) = (132.0, 35.0);
 const FIELD_H: f32 = 52.0;
 const FIELD_INSET: f32 = 14.0;
 const ACTION_H: f32 = 58.0;
-const SPINNER: f32 = 16.0;
 
 /// The interactive parts of the form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,7 +61,9 @@ pub struct SignIn {
     /// Client DIP origin of the field's text layout (after horizontal scroll).
     pub field_origin: (f32, f32),
     field_scroll: f32,
-    pub spin: f32,
+    pub squishy: caper_client::squishy::SquishyCaper,
+    squishy_last: Instant,
+    pub mascot_rect: Rect,
     /// Signed in, but the account could not be opened (shown while restoring).
     pub failure: Option<String>,
     wordmark: Option<ID2D1SvgDocument>,
@@ -108,10 +109,54 @@ impl SignIn {
             parts: Vec::new(),
             field_origin: (0.0, 0.0),
             field_scroll: 0.0,
-            spin: 0.0,
+            squishy: caper_client::squishy::SquishyCaper::new(false),
+            squishy_last: Instant::now(),
+            mascot_rect: (0.0, 0.0, 0.0, 0.0),
             failure: None,
             wordmark: None,
         }
+    }
+
+    pub fn step_squishy(&mut self, motion_enabled: bool) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.squishy_last).as_secs_f32();
+        self.squishy_last = now;
+        self.squishy.set_reduced_motion(!motion_enabled);
+        self.squishy.set_error(self.failure.is_some());
+        self.squishy.step(dt);
+    }
+
+    pub fn squishy_hit(&self, x: f32, y: f32) -> bool {
+        self.restoring && contains(self.mascot_rect, x, y)
+    }
+
+    pub fn squishy_down(&mut self, x: f32, y: f32) -> bool {
+        if !self.squishy_hit(x, y) {
+            return false;
+        }
+        let (nx, ny) = crate::squishy::to_normalized(x, y, self.mascot_rect);
+        self.squishy.press(nx, ny);
+        true
+    }
+
+    pub fn squishy_move(&mut self, x: f32, y: f32) {
+        if !self.restoring {
+            return;
+        }
+        let (nx, ny) = crate::squishy::to_normalized(x, y, self.mascot_rect);
+        self.squishy.move_pointer(nx, ny);
+    }
+
+    pub fn squishy_up(&mut self) -> bool {
+        if !self.squishy.pressed {
+            return false;
+        }
+        self.squishy.release();
+        true
+    }
+
+    pub fn squishy_leave(&mut self) {
+        self.squishy.leave_pointer();
     }
 
     pub fn clear_wordmark(&mut self) {
@@ -484,14 +529,36 @@ impl SignIn {
         };
         unsafe { note.SetFontSize(12.0, all)? };
         let note_h = height(&note);
-        let total = WORDMARK.1 + 14.0 + SPINNER + 14.0 + note_h;
+        let mascot_size = crate::squishy::SIZE;
+        let sub_h = 18.0;
+        let total = WORDMARK.1 + 10.0 + mascot_size + 10.0 + note_h + 6.0 + sub_h;
         let mut y = ((h - total) / 2.0).max(0.0);
         self.draw_wordmark(dc, (w - WORDMARK.0) / 2.0, y)?;
-        y += WORDMARK.1 + 14.0;
-        if self.failure.is_none() {
-            self.draw_spinner(g, dc, w / 2.0, y + SPINNER / 2.0)?;
+        y += WORDMARK.1 + 10.0;
+
+        let mascot_rect = ((w - mascot_size) / 2.0, y, mascot_size, mascot_size);
+        self.mascot_rect = mascot_rect;
+        crate::squishy::draw(g, dc, mascot_rect, &self.squishy)?;
+
+        if let Some(callout) = &self.squishy.callout {
+            let progress = (callout.age / callout.max_age).clamp(0.0, 1.0);
+            let alpha = (1.0 - progress.powf(1.8)).clamp(0.0, 1.0);
+            if alpha > 0.01 {
+                let l = layout(g, callout.text, &g.formats.label, mascot_size)?;
+                let cw = text_width(&l);
+                let scale = mascot_size / 200.0;
+                let radius = 52.0 * scale;
+                let cx = mascot_rect.0 + mascot_size / 2.0 + callout.x * radius - cw / 2.0;
+                let cy = mascot_rect.1 + mascot_size / 2.0 + 4.0 * scale + callout.y * radius
+                    - progress * 24.0 * scale;
+                let brush = unsafe {
+                    dc.CreateSolidColorBrush(&crate::gfx::color(crate::theme::text(), alpha), None)?
+                };
+                self.text(dc, &l, cx, cy, &brush);
+            }
         }
-        y += SPINNER + 14.0;
+
+        y += mascot_size + 10.0;
         let (nw, nh) = (text_width(&note), height(&note));
         let x = (w - nw) / 2.0;
         self.parts.push((Part::Message, (x, y, nw, nh), false));
@@ -500,37 +567,35 @@ impl SignIn {
         } else {
             &g.brushes.muted
         };
-        self.text(dc, &note, x, y, brush);
-        Ok(())
-    }
+        y = self.text(dc, &note, x, y, brush) + 6.0;
 
-    /// egui's spinner: a 3/4 arc turning once a second or so.
-    fn draw_spinner(&self, g: &Gfx, dc: &ID2D1DeviceContext, cx: f32, cy: f32) -> Result<()> {
-        let r = SPINNER / 2.0 - 1.0;
-        unsafe {
-            let factory = g.d2d.GetFactory()?;
-            let path = factory.CreatePathGeometry()?;
-            let sink = path.Open()?;
-            let start = self.spin;
-            let point = |a: f32| Vector2 {
-                X: cx + r * a.cos(),
-                Y: cy + r * a.sin(),
+        if self.failure.is_none() {
+            let sub_caption = self.squishy.sub_caption();
+            let hint_alpha = self.squishy.hint_opacity();
+            let (sub_text, sub_alpha, accent) = if let Some(caption) = sub_caption.as_deref() {
+                (caption, 1.0, true)
+            } else {
+                ("psst — squish me", hint_alpha, false)
             };
-            sink.BeginFigure(point(start), D2D1_FIGURE_BEGIN_HOLLOW);
-            let end = start + std::f32::consts::PI * 1.5;
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: point(end),
-                size: D2D_SIZE_F {
-                    width: r,
-                    height: r,
-                },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_LARGE,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-            dc.DrawGeometry(&path, &g.brushes.muted, 1.5, None);
+            if sub_alpha > 0.01 {
+                let sub_l = layout(
+                    g,
+                    sub_text,
+                    &g.formats.link_small,
+                    (w - 2.0 * MARGIN).max(1.0),
+                )?;
+                unsafe { sub_l.SetFontSize(12.0, all)? };
+                let sx = (w - text_width(&sub_l)) / 2.0;
+                let color_hex = if accent {
+                    crate::theme::terracotta_bright()
+                } else {
+                    crate::theme::text_muted()
+                };
+                let sub_brush = unsafe {
+                    dc.CreateSolidColorBrush(&crate::gfx::color(color_hex, sub_alpha), None)?
+                };
+                self.text(dc, &sub_l, sx, y, &sub_brush);
+            }
         }
         Ok(())
     }

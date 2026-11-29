@@ -24,6 +24,7 @@ mod picker;
 mod playback;
 mod prefs;
 mod rows;
+mod squishy;
 mod suggest;
 mod ui;
 mod update_shine;

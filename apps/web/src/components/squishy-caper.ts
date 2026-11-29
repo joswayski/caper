@@ -1,0 +1,663 @@
+/**
+ * Shared spring-physics and malleable Bezier deformation engine for the
+ * interactive Squishy Caper loader.
+ *
+ * Fast-load safety rules (mirrored in Apple, Android, Windows and Linux):
+ * - Frames 0..220ms keep the mascot calm at rest so fast loads never jump or flash.
+ * - Idle hopping ramps in smoothly over 220ms..570ms.
+ * - Playful hint text ("psst — squish me") waits until 2.0s of loading (and hides once poked).
+ * - Rotating silly sub-quips start after 2.6s while keeping "Loading your spaces…" intact.
+ * - Fixed-step spring integration with clamped dt keeps motion identical at 60Hz/120Hz and
+ *   immune to background tab stalls.
+ * - Reduced motion disables idle bounce, spring wobble, spins, and particles while still
+ *   allowing gentle expression swaps when tapped.
+ */
+
+export type SquishyMood = "idle" | "squished" | "stretched" | "happy" | "blep" | "dizzy" | "worried";
+
+export type ParticleKind = "bubble" | "star" | "heart";
+
+export interface SquishyParticle {
+  id: number;
+  kind: ParticleKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  age: number;
+  maxAge: number;
+  rotation: number;
+  spin: number;
+}
+
+export interface SquishyCallout {
+  id: number;
+  text: string;
+  x: number;
+  y: number;
+  age: number;
+  maxAge: number;
+}
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface CubicSegment {
+  c1: Point2D;
+  c2: Point2D;
+  to: Point2D;
+}
+
+/**
+ * Authentic Caper body silhouette from apps/web/public/caper-face.svg,
+ * normalized around (989.5, 170.5) with radius 70 so coordinates sit in [-1, 1].
+ */
+export const CAPER_BODY_START: Point2D = { x: -0.1499, y: -0.7697 };
+
+export const CAPER_BODY_SEGMENTS: readonly CubicSegment[] = [
+  { c1: { x: -0.2009, y: -0.7586 }, c2: { x: -0.3038, y: -0.7198 }, to: { x: -0.3785, y: -0.6835 } },
+  { c1: { x: -0.4429, y: -0.6529 }, c2: { x: -0.4629, y: -0.5729 }, to: { x: -0.53, y: -0.5657 } },
+  { c1: { x: -0.5943, y: -0.5586 }, c2: { x: -0.6186, y: -0.58 }, to: { x: -0.6957, y: -0.5057 } },
+  { c1: { x: -0.9529, y: -0.28 }, c2: { x: -1.01, y: 0.0486 }, to: { x: -0.8514, y: 0.3271 } },
+  { c1: { x: -0.7314, y: 0.6329 }, c2: { x: -0.3957, y: 0.8014 }, to: { x: 0.02, y: 0.79 } },
+  { c1: { x: 0.3171, y: 0.8014 }, c2: { x: 0.5709, y: 0.6866 }, to: { x: 0.7647, y: 0.4931 } },
+  { c1: { x: 0.9256, y: 0.3325 }, c2: { x: 0.9923, y: 0.1859 }, to: { x: 0.9927, y: -0.0077 } },
+  { c1: { x: 0.9934, y: -0.3826 }, c2: { x: 0.726, y: -0.6918 }, to: { x: 0.3327, y: -0.7707 } },
+  { c1: { x: 0.1988, y: -0.7976 }, c2: { x: -0.0243, y: -0.7972 }, to: { x: -0.1499, y: -0.7697 } },
+];
+
+/** Iconic tilted Caper facial anchor points (matching apps/web/public/caper-face.svg). */
+export const CAPER_FACE_ANCHORS = {
+  leftEye: { x: -0.286, y: 0.071 } as Point2D,
+  rightEye: { x: 0.448, y: -0.143 } as Point2D,
+  mouth: { x: 0.095, y: 0.15 } as Point2D,
+  leftCheek: { x: -0.45, y: 0.25 } as Point2D,
+  rightCheek: { x: 0.56, y: 0.05 } as Point2D,
+  shineStart: { x: 0.803, y: 0.226 } as Point2D,
+  shineC1: { x: 0.759, y: 0.311 } as Point2D,
+  shineC2: { x: 0.674, y: 0.403 } as Point2D,
+  shineEnd: { x: 0.582, y: 0.467 } as Point2D,
+  topShineStart: { x: -0.34, y: -0.56 } as Point2D,
+  topShineC1: { x: -0.12, y: -0.66 } as Point2D,
+  topShineC2: { x: 0.18, y: -0.64 } as Point2D,
+  topShineEnd: { x: 0.38, y: -0.52 } as Point2D,
+};
+
+export const FAST_LOAD_CALM_SEC = 0.22;
+export const IDLE_RAMP_DURATION_SEC = 0.35;
+export const HINT_DELAY_SEC = 2.0;
+export const QUIP_DELAY_SEC = 2.6;
+
+export const WAITING_QUIPS = [
+  "waking up the capers…",
+  "polishing the brine jar…",
+  "tuning the voice pipes…",
+  "rounding up your channels…",
+  "still going — squish away",
+] as const;
+
+export const POKE_CALLOUTS = [
+  "boing!",
+  "squish!",
+  "bloop!",
+  "plop!",
+  "wheee!",
+  "bonk!",
+  "giggle!",
+  "extra briny!",
+] as const;
+
+export interface SquishyCaperState {
+  elapsed: number;
+  reducedMotion: boolean;
+  error: boolean;
+
+  // Pointer & malleable drag
+  pressed: boolean;
+  hovering: boolean;
+  dragTargetX: number;
+  dragTargetY: number;
+  dragStartX: number;
+  dragStartY: number;
+  dragTravel: number;
+  hoverX: number;
+  hoverY: number;
+
+  // Damped spring state
+  pullX: number;
+  pullY: number;
+  pullVx: number;
+  pullVy: number;
+  squish: number;
+  squishV: number;
+  spin: number;
+  spinV: number;
+
+  // Idle bounce & gaze
+  hopPhase: number;
+  hopY: number;
+  idleSquish: number;
+  lookX: number;
+  lookY: number;
+  blinkTimer: number;
+  blinkProgress: number;
+
+  // Goofy mood & reactions
+  pokes: number;
+  rapidPokes: number;
+  lastPokeElapsed: number;
+  mood: SquishyMood;
+  moodTimer: number;
+  nextId: number;
+  particles: SquishyParticle[];
+  callout: SquishyCallout | null;
+}
+
+export function createSquishyState(options?: { reducedMotion?: boolean; error?: boolean }): SquishyCaperState {
+  return {
+    elapsed: 0,
+    reducedMotion: options?.reducedMotion ?? false,
+    error: options?.error ?? false,
+    pressed: false,
+    hovering: false,
+    dragTargetX: 0,
+    dragTargetY: 0,
+    dragStartX: 0,
+    dragStartY: 0,
+    dragTravel: 0,
+    hoverX: 0,
+    hoverY: 0,
+    pullX: 0,
+    pullY: 0,
+    pullVx: 0,
+    pullVy: 0,
+    squish: 0,
+    squishV: 0,
+    spin: 0,
+    spinV: 0,
+    hopPhase: 0,
+    hopY: 0,
+    idleSquish: 0,
+    lookX: 0,
+    lookY: 0,
+    blinkTimer: 2.2,
+    blinkProgress: 0,
+    pokes: 0,
+    rapidPokes: 0,
+    lastPokeElapsed: -10,
+    mood: options?.error ? "worried" : "idle",
+    moodTimer: 0,
+    nextId: 1,
+    particles: [],
+    callout: null,
+  };
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function smoothstep(t: number): number {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
+/** Rubber-band curve so pulling far stretches softly instead of snapping harshly. */
+export function rubberBand(value: number, limit = 1.15): number {
+  const sign = value < 0 ? -1 : 1;
+  const abs = Math.abs(value);
+  return sign * limit * Math.tanh(abs / limit);
+}
+
+/**
+ * 0 during the first 220ms so ultra-fast loads remain completely calm,
+ * then smoothly ramps to 1 over 350ms.
+ */
+export function idleMotionRamp(elapsed: number): number {
+  return smoothstep((elapsed - FAST_LOAD_CALM_SEC) / IDLE_RAMP_DURATION_SEC);
+}
+
+/**
+ * Hint opacity: stays hidden on fast loads and fades in softly after 2.0s
+ * if the user hasn't already discovered that the Caper is squishy.
+ */
+export function squishyHintOpacity(state: SquishyCaperState): number {
+  if (state.error || state.pokes > 0 || state.pressed) return 0;
+  return smoothstep((state.elapsed - HINT_DELAY_SEC) / 0.45);
+}
+
+/**
+ * Secondary playful caption shown softly beneath "Loading your spaces…".
+ * Returns null on fast loads (< 2.6s unless poked) so fast loads stay clean.
+ */
+export function squishySubCaption(state: SquishyCaperState): string | null {
+  if (state.error) return null;
+  if (state.pokes > 0) {
+    if (state.mood === "dizzy") return "whoaaa—dizzy!!";
+    if (state.mood === "blep") return "blep.";
+    if (state.pokes >= 10) return `${state.pokes} squishes! new record?`;
+    if (state.pokes >= 6) return "okay okay, still loading!";
+    if (state.pokes >= 3) return "hey, that tickles!";
+    if (state.pokes === 2) return "squishy, right?";
+    return "boing!";
+  }
+  if (state.elapsed < QUIP_DELAY_SEC) return null;
+  const idx = Math.floor((state.elapsed - QUIP_DELAY_SEC) / 3.4) % WAITING_QUIPS.length;
+  return WAITING_QUIPS[idx] ?? WAITING_QUIPS[0];
+}
+
+export function setSquishyOptions(
+  state: SquishyCaperState,
+  options: { reducedMotion?: boolean; error?: boolean },
+): void {
+  if (options.reducedMotion !== undefined) {
+    state.reducedMotion = options.reducedMotion;
+    if (state.reducedMotion) {
+      state.pullX = 0;
+      state.pullY = 0;
+      state.pullVx = 0;
+      state.pullVy = 0;
+      state.squish = 0;
+      state.squishV = 0;
+      state.spin = 0;
+      state.spinV = 0;
+      state.hopY = 0;
+      state.idleSquish = 0;
+      state.particles = [];
+    }
+  }
+  if (options.error !== undefined && options.error !== state.error) {
+    state.error = options.error;
+    state.mood = state.error ? "worried" : "idle";
+    state.moodTimer = 0;
+  }
+}
+
+/** Pointer pressed at normalized coordinates relative to caper center ([-1, 1] is the body radius). */
+export function pressSquishy(state: SquishyCaperState, nx: number, ny: number): void {
+  state.pressed = true;
+  state.dragStartX = clamp(nx, -1.5, 1.5);
+  state.dragStartY = clamp(ny, -1.5, 1.5);
+  state.dragTargetX = clamp(nx * 0.25, -0.35, 0.35);
+  state.dragTargetY = clamp(ny * 0.25, -0.35, 0.35);
+  state.dragTravel = 0;
+
+  if (state.reducedMotion) {
+    state.pokes += 1;
+    state.mood = pickReducedMotionMood(state.pokes);
+    state.moodTimer = 1.6;
+    spawnCallout(state, POKE_CALLOUTS[(state.pokes - 1) % POKE_CALLOUTS.length] ?? "boing!", 0, -0.95);
+    return;
+  }
+
+  state.squishV += 4.2;
+  state.mood = "squished";
+  state.moodTimer = 0;
+}
+
+/** Pointer moved while pressed or hovering (normalized coordinates relative to center). */
+export function moveSquishy(state: SquishyCaperState, nx: number, ny: number): void {
+  state.hovering = true;
+  state.hoverX = clamp(nx, -2.5, 2.5);
+  state.hoverY = clamp(ny, -2.5, 2.5);
+
+  if (!state.pressed || state.reducedMotion) return;
+
+  const dx = nx - state.dragStartX;
+  const dy = ny - state.dragStartY;
+  const nextX = rubberBand(dx * 0.95, 1.15);
+  const nextY = rubberBand(dy * 0.95, 1.15);
+  state.dragTravel = Math.max(state.dragTravel, Math.hypot(dx, dy));
+  state.dragTargetX = nextX;
+  state.dragTargetY = nextY;
+
+  const stretchMag = Math.hypot(nextX, nextY);
+  state.mood = stretchMag > 0.42 ? "stretched" : "squished";
+}
+
+export function leaveSquishy(state: SquishyCaperState): void {
+  state.hovering = false;
+}
+
+/** Pointer released — snaps back with jelly spring overshoot, bursts particles, and updates mood! */
+export function releaseSquishy(state: SquishyCaperState): { flung: boolean; pokes: number } {
+  if (!state.pressed) return { flung: false, pokes: state.pokes };
+  state.pressed = false;
+
+  if (state.reducedMotion) {
+    return { flung: false, pokes: state.pokes };
+  }
+
+  const stretchMag = Math.hypot(state.pullX, state.pullY);
+  const flung = stretchMag > 0.58 || state.dragTravel > 0.72;
+
+  // Record poke cadence
+  const sinceLast = state.elapsed - state.lastPokeElapsed;
+  state.rapidPokes = sinceLast < 0.85 ? state.rapidPokes + 1 : 1;
+  state.lastPokeElapsed = state.elapsed;
+  state.pokes += 1;
+
+  // Spring pop impulse on release
+  state.squishV -= flung ? 9.5 : 7.4;
+  state.pullVx -= state.pullX * 5.2;
+  state.pullVy -= state.pullY * 5.2;
+
+  if (flung || state.rapidPokes >= 6) {
+    const dir = state.pullX >= 0 ? 1 : -1;
+    state.spinV += dir * (flung ? 14.5 : 12.0);
+    state.mood = "dizzy";
+    state.moodTimer = 2.1;
+    spawnParticles(state, 8, true);
+    spawnCallout(state, flung ? "wheee!" : "whoaaa!", clamp(state.pullX * 0.4, -0.5, 0.5), -1.12);
+  } else if (state.pokes % 5 === 0 || state.rapidPokes === 4) {
+    state.spinV += (state.pokes % 2 === 0 ? 1 : -1) * 4.5;
+    state.mood = "blep";
+    state.moodTimer = 1.9;
+    spawnParticles(state, 5, false);
+    spawnCallout(state, "blep!", 0.1, -1.08);
+  } else {
+    state.spinV += (state.pokes % 2 === 0 ? 1 : -1) * 3.2;
+    state.mood = "happy";
+    state.moodTimer = 1.5;
+    spawnParticles(state, 4, false);
+    const word = POKE_CALLOUTS[(state.pokes - 1) % POKE_CALLOUTS.length] ?? "boing!";
+    spawnCallout(state, word, (state.pokes % 2 === 0 ? 1 : -1) * 0.18, -1.08);
+  }
+
+  state.dragTargetX = 0;
+  state.dragTargetY = 0;
+  return { flung, pokes: state.pokes };
+}
+
+/** Keyboard or scripted tap-poke (press + immediate lively bounce). */
+export function pokeSquishy(state: SquishyCaperState, fling = false): void {
+  pressSquishy(state, fling ? 0.8 : 0, fling ? -0.3 : 0.1);
+  if (!state.reducedMotion) {
+    if (fling) {
+      state.pullX = 0.82;
+      state.pullY = -0.34;
+      state.dragTravel = 0.9;
+    } else {
+      state.squish = 0.36;
+      state.pullX = state.pokes % 2 === 0 ? 0.16 : -0.16;
+      state.pullY = 0.12;
+    }
+  }
+  releaseSquishy(state);
+}
+
+function pickReducedMotionMood(pokes: number): SquishyMood {
+  const cycle: SquishyMood[] = ["happy", "blep", "squished", "happy", "blep"];
+  return cycle[(pokes - 1) % cycle.length] ?? "happy";
+}
+
+function spawnCallout(state: SquishyCaperState, text: string, x: number, y: number): void {
+  state.callout = {
+    id: state.nextId++,
+    text,
+    x,
+    y,
+    age: 0,
+    maxAge: 0.95,
+  };
+}
+
+function spawnParticles(state: SquishyCaperState, count: number, includeStars: boolean): void {
+  const kinds: ParticleKind[] = includeStars
+    ? ["star", "bubble", "star", "bubble", "heart"]
+    : ["bubble", "bubble", "star", "heart"];
+  for (let i = 0; i < count; i++) {
+    const angle =
+      -Math.PI * 0.88 + (Math.PI * 0.76 * i) / Math.max(1, count - 1) + (((state.nextId * 37) % 10) - 5) * 0.04;
+    const speed = 1.45 + ((state.nextId * 53) % 10) * 0.12;
+    state.particles.push({
+      id: state.nextId++,
+      kind: kinds[(state.nextId + i) % kinds.length] ?? "bubble",
+      x: state.pullX * 0.35 + Math.cos(angle) * 0.55,
+      y: state.pullY * 0.35 + Math.sin(angle) * 0.45,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 0.55,
+      size: 0.085 + ((state.nextId * 19) % 5) * 0.018,
+      age: 0,
+      maxAge: 0.65 + ((state.nextId * 29) % 5) * 0.08,
+      rotation: angle,
+      spin: (i % 2 === 0 ? 1 : -1) * 3.8,
+    });
+  }
+  if (state.particles.length > 16) {
+    state.particles.splice(0, state.particles.length - 16);
+  }
+}
+
+/**
+ * Advances simulation by `rawDt` seconds.
+ * Clamps large gaps and substeps at <= 1/60s so springs are frame-rate independent
+ * and never explode after a stalled frame or background tab wake-up.
+ */
+export function stepSquishy(state: SquishyCaperState, rawDt: number): void {
+  const dt = clamp(Number.isFinite(rawDt) ? rawDt : 0, 0, 0.05);
+  if (dt <= 0) return;
+
+  state.elapsed += dt;
+
+  // Mood recovery timer
+  if (!state.pressed && state.moodTimer > 0) {
+    state.moodTimer = Math.max(0, state.moodTimer - dt);
+    if (state.moodTimer === 0) {
+      state.mood = state.error ? "worried" : "idle";
+    }
+  }
+
+  // Callout lifetime
+  if (state.callout) {
+    state.callout.age += dt;
+    if (state.callout.age >= state.callout.maxAge) {
+      state.callout = null;
+    }
+  }
+
+  if (state.reducedMotion) {
+    state.hopY = 0;
+    state.idleSquish = 0;
+    state.blinkProgress = 0;
+    state.lookX = 0;
+    state.lookY = 0;
+    return;
+  }
+
+  // Fixed substeps for rock-solid spring stability across 60Hz/120Hz/240Hz
+  let remaining = dt;
+  const maxStep = 1 / 60;
+  while (remaining > 1e-5) {
+    const h = Math.min(remaining, maxStep);
+    stepSub(state, h);
+    remaining -= h;
+  }
+}
+
+function stepSub(state: SquishyCaperState, dt: number): void {
+  const ramp = state.error ? 0 : idleMotionRamp(state.elapsed);
+
+  // Pull spring (stiff & responsive while grabbed, bouncy jelly on release)
+  const pullK = state.pressed ? 340 : 250;
+  const pullC = state.pressed ? 24 : 11.2;
+  const targetX = state.pressed ? state.dragTargetX : 0;
+  const targetY = state.pressed ? state.dragTargetY : 0;
+  state.pullVx += ((targetX - state.pullX) * pullK - state.pullVx * pullC) * dt;
+  state.pullVy += ((targetY - state.pullY) * pullK - state.pullVy * pullC) * dt;
+  state.pullX = clamp(state.pullX + state.pullVx * dt, -1.45, 1.45);
+  state.pullY = clamp(state.pullY + state.pullVy * dt, -1.45, 1.45);
+
+  // Squish spring
+  const squishTarget = state.pressed
+    ? Math.max(0.14, 0.44 - Math.hypot(state.dragTargetX, state.dragTargetY) * 0.25)
+    : 0;
+  const squishK = state.pressed ? 310 : 285;
+  const squishC = state.pressed ? 22 : 11.6;
+  state.squishV += ((squishTarget - state.squish) * squishK - state.squishV * squishC) * dt;
+  state.squish = clamp(state.squish + state.squishV * dt, -0.65, 0.72);
+
+  // Playful tilt & spin spring
+  const spinTarget = state.pressed ? clamp(state.pullX * 0.28, -0.35, 0.35) : 0;
+  const spinK = state.pressed ? 180 : 125;
+  const spinC = state.pressed ? 18 : 8.4;
+  state.spinV += ((spinTarget - state.spin) * spinK - state.spinV * spinC) * dt;
+  state.spin = clamp(state.spin + state.spinV * dt, -Math.PI * 3, Math.PI * 3);
+
+  // Gentle rhythmic idle hop (fades in after 220ms; pauses while grabbed or worried)
+  if (!state.pressed && !state.error && ramp > 0) {
+    state.hopPhase += dt * 4.35;
+    const rawWave = Math.sin(state.hopPhase);
+    const bounce = Math.max(0, rawWave);
+    // Crisp soft landing squish on the negative half of the wave
+    const landSquish = Math.max(0, -rawWave);
+    const targetHopY = -bounce * bounce * 0.24 * ramp;
+    const targetIdleSquish = (landSquish * 0.14 - bounce * 0.09) * ramp;
+    const blend = Math.min(1, dt * 12);
+    state.hopY += (targetHopY - state.hopY) * blend;
+    state.idleSquish += (targetIdleSquish - state.idleSquish) * blend;
+  } else {
+    const blend = Math.min(1, dt * 14);
+    state.hopY += (0 - state.hopY) * blend;
+    state.idleSquish += (0 - state.idleSquish) * blend;
+  }
+
+  // Smooth eye gaze tracking (tracks pointer when hovering/dragging, curious glance when idle)
+  let targetLookX = 0;
+  let targetLookY = 0;
+  if (state.pressed) {
+    targetLookX = clamp(state.pullX * 0.9, -1, 1);
+    targetLookY = clamp(state.pullY * 0.9, -1, 1);
+  } else if (state.hovering) {
+    targetLookX = clamp(state.hoverX * 0.55, -1, 1);
+    targetLookY = clamp(state.hoverY * 0.55, -1, 1);
+  } else if (!state.error && ramp > 0) {
+    targetLookX = Math.sin(state.elapsed * 1.15) * 0.45 * ramp;
+    targetLookY = Math.cos(state.elapsed * 0.85) * 0.22 * ramp;
+  }
+  const gazeBlend = Math.min(1, dt * 10);
+  state.lookX += (targetLookX - state.lookX) * gazeBlend;
+  state.lookY += (targetLookY - state.lookY) * gazeBlend;
+
+  // Natural blinking
+  state.blinkTimer -= dt;
+  if (state.blinkTimer <= 0) {
+    state.blinkTimer = 2.6 + (Math.floor(state.elapsed * 13) % 7) * 0.28;
+  }
+  state.blinkProgress = state.blinkTimer < 0.14 ? Math.sin((state.blinkTimer / 0.14) * Math.PI) : 0;
+
+  // Particles
+  for (let i = state.particles.length - 1; i >= 0; i--) {
+    const p = state.particles[i]!;
+    p.age += dt;
+    if (p.age >= p.maxAge) {
+      state.particles.splice(i, 1);
+      continue;
+    }
+    p.vy += 1.65 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= Math.pow(0.25, dt);
+    p.rotation += p.spin * dt;
+  }
+}
+
+/**
+ * Deforms a normalized Caper coordinate (nx, ny) using volume-preserving
+ * squash/stretch, directional malleable putty pull, rotation, and idle hop.
+ */
+export function deformCaperPoint(state: SquishyCaperState, nx: number, ny: number, faceParallax = 0): Point2D {
+  const totalSquish = clamp(state.squish + state.idleSquish, -0.58, 0.65);
+
+  // 1. Volume-preserving squash & stretch + plump tummy flare when flattened
+  const sy = clamp(1 - totalSquish * 0.4, 0.58, 1.45);
+  let sx = 1 / Math.sqrt(sy);
+  if (totalSquish > 0 && ny > 0) {
+    sx += ny * totalSquish * 0.18;
+  }
+
+  let x = nx * sx;
+  let y = ny * sy;
+
+  // 2. Malleable directional putty pull (the grabbed side stretches further!)
+  const px = state.pullX;
+  const py = state.pullY;
+  const pullMag = Math.hypot(px, py);
+  if (pullMag > 0.001) {
+    const ux = px / pullMag;
+    const uy = py / pullMag;
+    const along = nx * ux + ny * uy;
+    const perp = -nx * uy + ny * ux;
+
+    // Points aligned with pull stretch more; perpendicular waist cinches softly
+    const pullWeight = 0.42 + 0.58 * clamp(along, -0.45, 1.0);
+    const cinch = 1 - 0.14 * Math.min(pullMag, 1.15);
+    const stretchAlong = along + pullMag * 0.56 * pullWeight;
+    const cinchedPerp = perp * cinch;
+
+    const pulledX = stretchAlong * ux - cinchedPerp * uy;
+    const pulledY = stretchAlong * uy + cinchedPerp * ux;
+
+    // Blend cleanly from squash coordinates so small pulls stay silky smooth
+    const blend = Math.min(1, pullMag * 1.4);
+    x = x + (pulledX - nx) * blend;
+    y = y + (pulledY - ny) * blend;
+  }
+
+  // Slight extra shift for facial features so they feel sculpted on a 3D berry
+  if (faceParallax > 0) {
+    x += px * faceParallax;
+    y += py * faceParallax;
+  }
+
+  // 3. Playful tilt / spin
+  if (Math.abs(state.spin) > 0.0005) {
+    const cos = Math.cos(state.spin);
+    const sin = Math.sin(state.spin);
+    const rx = x * cos - y * sin;
+    const ry = x * sin + y * cos;
+    x = rx;
+    y = ry;
+  }
+
+  // 4. Idle bounce offset (lifts up on hop, settles onto shadow on squish)
+  const settleY = totalSquish > 0 ? totalSquish * 0.14 : 0;
+  y += state.hopY + settleY;
+
+  return { x, y };
+}
+
+/** Generates the deformed SVG path `d` attribute centered at `(cx, cy)` with `radius`. */
+export function buildCaperBodyPath(state: SquishyCaperState, cx: number, cy: number, radius: number): string {
+  const map = (p: Point2D): string => {
+    const d = deformCaperPoint(state, p.x, p.y);
+    return `${(cx + d.x * radius).toFixed(2)} ${(cy + d.y * radius).toFixed(2)}`;
+  };
+
+  let d = `M ${map(CAPER_BODY_START)}`;
+  for (const seg of CAPER_BODY_SEGMENTS) {
+    d += ` C ${map(seg.c1)}, ${map(seg.c2)}, ${map(seg.to)}`;
+  }
+  return `${d} Z`;
+}
+
+/** Generates the deformed glossy lower-right cheek shine curve. */
+export function buildCaperShinePath(state: SquishyCaperState, cx: number, cy: number, radius: number): string {
+  const map = (p: Point2D): string => {
+    const d = deformCaperPoint(state, p.x, p.y, 0.03);
+    return `${(cx + d.x * radius).toFixed(2)} ${(cy + d.y * radius).toFixed(2)}`;
+  };
+  return `M ${map(CAPER_FACE_ANCHORS.shineStart)} C ${map(CAPER_FACE_ANCHORS.shineC1)}, ${map(CAPER_FACE_ANCHORS.shineC2)}, ${map(CAPER_FACE_ANCHORS.shineEnd)}`;
+}
+
+/** Generates the deformed soft top-left specular highlight curve. */
+export function buildCaperTopShinePath(state: SquishyCaperState, cx: number, cy: number, radius: number): string {
+  const map = (p: Point2D): string => {
+    const d = deformCaperPoint(state, p.x, p.y, 0.02);
+    return `${(cx + d.x * radius).toFixed(2)} ${(cy + d.y * radius).toFixed(2)}`;
+  };
+  return `M ${map(CAPER_FACE_ANCHORS.topShineStart)} C ${map(CAPER_FACE_ANCHORS.topShineC1)}, ${map(CAPER_FACE_ANCHORS.topShineC2)}, ${map(CAPER_FACE_ANCHORS.topShineEnd)}`;
+}

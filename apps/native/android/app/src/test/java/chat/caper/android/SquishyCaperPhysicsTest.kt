@@ -1,0 +1,53 @@
+package chat.caper.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class SquishyCaperPhysicsTest {
+    @Test
+    fun fastLoadsStayCalmWithNoHintOrQuip() {
+        val engine = SquishyCaperEngine(reducedMotion = false)
+        repeat(10) { engine.step(0.016f) }
+        assertTrue(engine.elapsed < SquishyCaperEngine.FAST_LOAD_CALM_SEC)
+        assertEquals(0f, engine.idleRamp(), 0.0001f)
+        assertEquals(0f, engine.hopY, 0.0001f)
+        assertEquals(0f, engine.hintOpacity(), 0.0001f)
+        assertNull(engine.subCaption())
+    }
+
+    @Test
+    fun dragAndFlingDeformMalleablyAndSettleCleanly() {
+        val engine = SquishyCaperEngine(reducedMotion = false)
+        engine.press(0.2f, 0.1f)
+        engine.move(1.3f, -0.7f)
+        repeat(20) { engine.step(0.016f) }
+        assertEquals(SquishyMood.Stretched, engine.mood)
+        assertTrue(engine.deform(SquishyPt(1f, 0f)).x > 1.1f)
+
+        val flung = engine.release()
+        assertTrue(flung)
+        assertEquals(SquishyMood.Dizzy, engine.mood)
+        assertTrue(engine.particles.isNotEmpty())
+
+        repeat(240) { engine.step(0.016f) }
+        assertTrue(abs(engine.pullX) < 0.02f)
+        assertTrue(abs(engine.pullY) < 0.02f)
+        assertEquals(SquishyMood.Idle, engine.mood)
+    }
+
+    @Test
+    fun reducedMotionDisablesBounceWhileStillSwappingFaces() {
+        val engine = SquishyCaperEngine(reducedMotion = true)
+        repeat(60) { engine.step(0.016f) }
+        assertEquals(0f, engine.hopY, 0.0001f)
+
+        engine.press(0f, 0f)
+        engine.release()
+        assertEquals(1, engine.pokes)
+        assertEquals(SquishyMood.Happy, engine.mood)
+        assertTrue(engine.particles.isEmpty())
+    }
+}

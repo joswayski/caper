@@ -285,10 +285,22 @@
   border-top: 1px solid var(--border);
 }
 .spaces-loading-messages {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: hidden;
   padding-top: 18px;
+}
+.spaces-loading-skeleton-backdrop {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.spaces-loading-mascot {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
 }
 .spaces-loading-composer {
   display: flex;

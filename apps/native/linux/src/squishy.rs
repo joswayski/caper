@@ -1,0 +1,582 @@
+//! Interactive Squishy Caper loading widget for GTK 4 (Cairo vector drawing +
+//! `caper_client::squishy` spring physics).
+
+use caper_client::squishy::{
+    BODY_SEGMENTS, BODY_START, LEFT_CHEEK, LEFT_EYE, MOUTH, Mood, ParticleKind, Point, RIGHT_CHEEK,
+    RIGHT_EYE, SHINE_CUBIC, SHINE_START, SquishyCaper, TOP_SHINE_CUBIC, TOP_SHINE_START,
+};
+use gtk::{cairo, gdk, glib, prelude::*};
+use std::cell::{Cell, RefCell};
+use std::f64::consts::PI;
+use std::rc::Rc;
+
+const CANVAS_SIZE: i32 = 164;
+
+/// Builds the centered loading screen containing the Wordmark, the interactive
+/// Squishy Caper canvas, "Loading your spaces…", and a subtle delayed hint/quip.
+pub fn build_loading_page() -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    page.set_halign(gtk::Align::Center);
+    page.set_valign(gtk::Align::Center);
+
+    if let Some(texture) = crate::images::wordmark(132, 35) {
+        let mark = gtk::Picture::for_paintable(&texture);
+        mark.set_size_request(132, 35);
+        mark.set_can_shrink(true);
+        mark.set_content_fit(gtk::ContentFit::ScaleDown);
+        mark.set_alternative_text(Some("Caper"));
+        mark.set_halign(gtk::Align::Center);
+        page.append(&mark);
+    }
+
+    let engine = Rc::new(RefCell::new(SquishyCaper::new(!crate::images::motion())));
+    let area = gtk::DrawingArea::builder()
+        .content_width(CANVAS_SIZE)
+        .content_height(CANVAS_SIZE)
+        .halign(gtk::Align::Center)
+        .focusable(true)
+        .build();
+    area.set_cursor_from_name(Some("grab"));
+
+    let status = crate::ui::label("Loading your spaces…", &["muted"]);
+    status.set_halign(gtk::Align::Center);
+
+    let sub = crate::ui::label("psst — squish me", &["muted", "small"]);
+    sub.set_halign(gtk::Align::Center);
+    sub.set_opacity(0.0);
+
+    // Draw callback
+    let draw_engine = engine.clone();
+    area.set_draw_func(move |_area, cr, width, height| {
+        let state = draw_engine.borrow();
+        draw_caper(cr, width as f64, height as f64, &state);
+    });
+
+    // Drag / press / release interaction
+    let drag = gtk::GestureDrag::new();
+    let drag_origin = Rc::new(Cell::new((0.0_f64, 0.0_f64)));
+
+    {
+        let eng = engine.clone();
+        let origin = drag_origin.clone();
+        let area_ref = area.clone();
+        drag.connect_drag_begin(move |_, x, y| {
+            origin.set((x, y));
+            let (nx, ny) = to_normalized(x, y, area_ref.width(), area_ref.height());
+            eng.borrow_mut().press(nx, ny);
+            area_ref.set_cursor_from_name(Some("grabbing"));
+            area_ref.queue_draw();
+        });
+    }
+    {
+        let eng = engine.clone();
+        let origin = drag_origin.clone();
+        let area_ref = area.clone();
+        drag.connect_drag_update(move |_, ox, oy| {
+            let (sx, sy) = origin.get();
+            let (nx, ny) = to_normalized(sx + ox, sy + oy, area_ref.width(), area_ref.height());
+            eng.borrow_mut().move_pointer(nx, ny);
+        });
+    }
+    {
+        let eng = engine.clone();
+        let area_ref = area.clone();
+        drag.connect_drag_end(move |_, _, _| {
+            eng.borrow_mut().release();
+            area_ref.set_cursor_from_name(Some("grab"));
+            area_ref.queue_draw();
+        });
+    }
+    area.add_controller(drag);
+
+    // Hover eye-tracking
+    let motion = gtk::EventControllerMotion::new();
+    {
+        let eng = engine.clone();
+        let area_ref = area.clone();
+        motion.connect_motion(move |_, x, y| {
+            let (nx, ny) = to_normalized(x, y, area_ref.width(), area_ref.height());
+            eng.borrow_mut().move_pointer(nx, ny);
+        });
+    }
+    {
+        let eng = engine.clone();
+        motion.connect_leave(move |_| {
+            eng.borrow_mut().leave_pointer();
+        });
+    }
+    area.add_controller(motion);
+
+    // Keyboard Space/Enter poke
+    let keys = gtk::EventControllerKey::new();
+    {
+        let eng = engine.clone();
+        let area_ref = area.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if matches!(key, gdk::Key::space | gdk::Key::Return | gdk::Key::KP_Enter) {
+                eng.borrow_mut()
+                    .poke(mods.contains(gdk::ModifierType::SHIFT_MASK));
+                area_ref.queue_draw();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    area.add_controller(keys);
+
+    // Frame-clock tick callback (GTK only invokes it while the widget is mapped & visible)
+    let last_frame = Rc::new(Cell::new(0_i64));
+    let sub_ref = sub.clone();
+    let tick_engine = engine.clone();
+    area.add_tick_callback(move |widget, clock| {
+        let now = clock.frame_time();
+        let prev = last_frame.replace(now);
+        let dt = if prev == 0 {
+            1.0 / 60.0
+        } else {
+            ((now - prev).max(0) as f64 / 1_000_000.0) as f32
+        };
+        let mut state = tick_engine.borrow_mut();
+        state.set_reduced_motion(!crate::images::motion());
+        state.step(dt);
+        if let Some(caption) = state.sub_caption() {
+            if sub_ref.text().as_str() != caption {
+                sub_ref.set_text(&caption);
+            }
+            sub_ref.set_opacity(1.0);
+        } else {
+            if sub_ref.text().as_str() != "psst — squish me" {
+                sub_ref.set_text("psst — squish me");
+            }
+            sub_ref.set_opacity(f64::from(state.hint_opacity()));
+        }
+        widget.queue_draw();
+        glib::ControlFlow::Continue
+    });
+
+    page.append(&area);
+    page.append(&status);
+    page.append(&sub);
+    page
+}
+
+fn to_normalized(x: f64, y: f64, width: i32, height: i32) -> (f32, f32) {
+    let w = (width.max(1)) as f64;
+    let h = (height.max(1)) as f64;
+    let scale = w.min(h) / 200.0;
+    let cx = w / 2.0;
+    let cy = h / 2.0 + 4.0 * scale;
+    let radius = (52.0 * scale).max(1.0);
+    (((x - cx) / radius) as f32, ((y - cy) / radius) as f32)
+}
+
+fn draw_caper(cr: &cairo::Context, width: f64, height: f64, state: &SquishyCaper) {
+    let scale = width.min(height) / 200.0;
+    let cx = width / 2.0;
+    let cy = height / 2.0 + 4.0 * scale;
+    let radius = 52.0 * scale;
+
+    let map_body = |pt: Point| -> (f64, f64) {
+        let d = state.deform(pt, 0.0);
+        (cx + f64::from(d.x) * radius, cy + f64::from(d.y) * radius)
+    };
+    let map_face = |pt: Point, ex: f32, ey: f32| -> (f64, f64) {
+        let d = state.deform(
+            Point {
+                x: pt.x + ex,
+                y: pt.y + ey,
+            },
+            0.09,
+        );
+        (cx + f64::from(d.x) * radius, cy + f64::from(d.y) * radius)
+    };
+
+    // 1. Soft ground shadow
+    let total_squish = f64::from(state.total_squish());
+    let hop = f64::from(state.hop_y);
+    let shadow_rx = (44.0 + total_squish * 14.0) * (1.0 + hop * 0.85);
+    let shadow_rx = shadow_rx.max(20.0) * scale;
+    let shadow_ry = ((8.5 + total_squish * 2.0) * (1.0 + hop * 0.65)).max(4.0) * scale;
+    let shadow_cx = cx + f64::from(state.pull_x) * radius * 0.24;
+    let shadow_cy = cy + 54.0 * scale;
+    let shadow_alpha = (0.28 + hop * 0.4).max(0.10);
+    let _ = cr.save();
+    cr.translate(shadow_cx, shadow_cy);
+    cr.scale(shadow_rx, shadow_ry);
+    cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * PI);
+    cr.set_source_rgba(0.0, 0.0, 0.0, shadow_alpha);
+    let _ = cr.fill();
+    let _ = cr.restore();
+
+    // 2. Malleable Caper body
+    let (sx, sy) = map_body(BODY_START);
+    cr.move_to(sx, sy);
+    for seg in BODY_SEGMENTS {
+        let (c1x, c1y) = map_body(seg.c1);
+        let (c2x, c2y) = map_body(seg.c2);
+        let (tx, ty) = map_body(seg.to);
+        cr.curve_to(c1x, c1y, c2x, c2y, tx, ty);
+    }
+    cr.close_path();
+    cr.set_source_rgb(99.0 / 255.0, 142.0 / 255.0, 70.0 / 255.0);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgb(55.0 / 255.0, 84.0 / 255.0, 38.0 / 255.0);
+    cr.set_line_width(1.5 * scale);
+    cr.set_line_join(cairo::LineJoin::Round);
+    let _ = cr.stroke();
+
+    // 3. Soft highlights
+    cr.set_line_cap(cairo::LineCap::Round);
+    let (ts_x, ts_y) = map_body(TOP_SHINE_START);
+    let (tc1x, tc1y) = map_body(TOP_SHINE_CUBIC.c1);
+    let (tc2x, tc2y) = map_body(TOP_SHINE_CUBIC.c2);
+    let (ttx, tty) = map_body(TOP_SHINE_CUBIC.to);
+    cr.move_to(ts_x, ts_y);
+    cr.curve_to(tc1x, tc1y, tc2x, tc2y, ttx, tty);
+    cr.set_source_rgba(122.0 / 255.0, 168.0 / 255.0, 92.0 / 255.0, 0.55);
+    cr.set_line_width(4.2 * scale);
+    let _ = cr.stroke();
+
+    let (ss_x, ss_y) = map_body(SHINE_START);
+    let (sc1x, sc1y) = map_body(SHINE_CUBIC.c1);
+    let (sc2x, sc2y) = map_body(SHINE_CUBIC.c2);
+    let (stx, sty) = map_body(SHINE_CUBIC.to);
+    cr.move_to(ss_x, ss_y);
+    cr.curve_to(sc1x, sc1y, sc2x, sc2y, stx, sty);
+    cr.set_source_rgba(192.0 / 255.0, 224.0 / 255.0, 168.0 / 255.0, 0.42);
+    cr.set_line_width(3.1 * scale);
+    let _ = cr.stroke();
+
+    // 4. Face
+    let tilt = f64::from(state.spin) - 16.0 * PI / 180.0;
+    let gaze_x = state.look_x * 0.085;
+    let gaze_y = state.look_y * 0.075;
+    let left_eye = map_face(LEFT_EYE, gaze_x, gaze_y);
+    let right_eye = map_face(RIGHT_EYE, gaze_x, gaze_y);
+    let mouth = map_face(MOUTH, gaze_x * 0.55, gaze_y * 0.45);
+
+    if state.show_blush() {
+        for cheek in [
+            map_face(LEFT_CHEEK, 0.0, 0.0),
+            map_face(RIGHT_CHEEK, 0.0, 0.0),
+        ] {
+            let _ = cr.save();
+            cr.translate(cheek.0, cheek.1);
+            cr.rotate(tilt);
+            cr.scale(6.4 * scale, 4.0 * scale);
+            cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * PI);
+            cr.set_source_rgba(234.0 / 255.0, 131.0 / 255.0, 131.0 / 255.0, 0.58);
+            let _ = cr.fill();
+            let _ = cr.restore();
+        }
+    }
+
+    let is_blinking = state.mood == Mood::Idle && state.blink_progress > 0.35;
+    let eye_scale_y = if is_blinking {
+        (1.0 - f64::from(state.blink_progress) * 0.9).max(0.14)
+    } else {
+        1.0
+    };
+
+    draw_eye(
+        cr,
+        left_eye,
+        state.mood,
+        true,
+        scale,
+        eye_scale_y,
+        f64::from(state.elapsed),
+        tilt,
+    );
+    draw_eye(
+        cr,
+        right_eye,
+        state.mood,
+        false,
+        scale,
+        eye_scale_y,
+        f64::from(state.elapsed),
+        tilt,
+    );
+    draw_mouth(cr, mouth, state.mood, scale, tilt);
+
+    // 5. Floating particles
+    for p in &state.particles {
+        let life = (1.0 - f64::from(p.age / p.max_age)).clamp(0.0, 1.0);
+        let px = cx + f64::from(p.x) * radius;
+        let py = cy + f64::from(p.y) * radius;
+        let r = f64::from(p.size) * radius * (0.65 + 0.5 * (life * PI).sin());
+        let _ = cr.save();
+        cr.translate(px, py);
+        cr.rotate(f64::from(p.rotation));
+        match p.kind {
+            ParticleKind::Bubble => {
+                cr.arc(0.0, 0.0, r, 0.0, 2.0 * PI);
+                cr.set_source_rgba(122.0 / 255.0, 168.0 / 255.0, 92.0 / 255.0, life * 0.85);
+                let _ = cr.fill();
+            }
+            ParticleKind::Star => {
+                for i in 0..8 {
+                    let rad = if i % 2 == 0 { r * 1.15 } else { r * 0.48 };
+                    let a = f64::from(i) * PI / 4.0 - PI / 2.0;
+                    if i == 0 {
+                        cr.move_to(a.cos() * rad, a.sin() * rad);
+                    } else {
+                        cr.line_to(a.cos() * rad, a.sin() * rad);
+                    }
+                }
+                cr.close_path();
+                cr.set_source_rgba(226.0 / 255.0, 195.0 / 255.0, 107.0 / 255.0, life);
+                let _ = cr.fill();
+            }
+            ParticleKind::Heart => {
+                cr.move_to(0.0, r * 0.75);
+                cr.curve_to(-r * 1.2, 0.0, -r * 0.85, -r * 0.95, 0.0, -r * 0.25);
+                cr.curve_to(r * 0.85, -r * 0.95, r * 1.2, 0.0, 0.0, r * 0.75);
+                cr.close_path();
+                cr.set_source_rgba(235.0 / 255.0, 128.0 / 255.0, 144.0 / 255.0, life);
+                let _ = cr.fill();
+            }
+        }
+        let _ = cr.restore();
+    }
+
+    // 6. Floating callout text
+    if let Some(c) = &state.callout {
+        let progress = f64::from(c.age / c.max_age).clamp(0.0, 1.0);
+        let alpha = (1.0 - progress.powf(1.8)).clamp(0.0, 1.0);
+        let _ = cr.save();
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        cr.set_font_size(13.0 * scale);
+        if let Ok(ext) = cr.text_extents(c.text) {
+            let tx = cx + f64::from(c.x) * radius - ext.width() / 2.0;
+            let ty = cy + f64::from(c.y) * radius - progress * 24.0 * scale;
+            cr.set_source_rgba(0.95, 0.95, 0.96, alpha);
+            cr.move_to(tx, ty);
+            let _ = cr.show_text(c.text);
+        }
+        let _ = cr.restore();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_eye(
+    cr: &cairo::Context,
+    pt: (f64, f64),
+    mood: Mood,
+    is_left: bool,
+    scale: f64,
+    eye_scale_y: f64,
+    elapsed: f64,
+    tilt: f64,
+) {
+    let _ = cr.save();
+    cr.translate(pt.0, pt.1);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_source_rgb(22.0 / 255.0, 33.0 / 255.0, 17.0 / 255.0);
+
+    match mood {
+        Mood::Squished => {
+            cr.rotate(tilt);
+            cr.set_line_width(3.2 * scale);
+            let dir = if is_left { 1.0 } else { -1.0 };
+            cr.move_to(-4.5 * dir * scale, -3.8 * scale);
+            cr.line_to(3.2 * dir * scale, 0.0);
+            cr.line_to(-4.5 * dir * scale, 3.8 * scale);
+            let _ = cr.stroke();
+        }
+        Mood::Happy => {
+            cr.rotate(tilt);
+            cr.set_line_width(3.2 * scale);
+            cr.move_to(-4.8 * scale, 1.5 * scale);
+            cr.curve_to(
+                -1.6 * scale,
+                -3.2 * scale,
+                1.6 * scale,
+                -3.2 * scale,
+                4.8 * scale,
+                1.5 * scale,
+            );
+            let _ = cr.stroke();
+        }
+        Mood::Stretched => {
+            cr.arc(0.0, 0.0, 5.4 * scale, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.set_source_rgb(244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0);
+            cr.arc(-1.7 * scale, -1.8 * scale, 1.8 * scale, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        Mood::Dizzy => {
+            cr.rotate(elapsed * 5.6 * if is_left { 1.0 } else { -1.0 });
+            cr.set_line_width(2.2 * scale);
+            let steps = 20;
+            for i in 0..=steps {
+                let t = f64::from(i) / f64::from(steps);
+                let a = t * PI * 3.8;
+                let r = t * 5.0 * scale;
+                if i == 0 {
+                    cr.move_to(a.cos() * r, a.sin() * r);
+                } else {
+                    cr.line_to(a.cos() * r, a.sin() * r);
+                }
+            }
+            let _ = cr.stroke();
+        }
+        Mood::Blep => {
+            if is_left {
+                cr.arc(0.0, 0.0, 5.0 * scale, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+                cr.set_source_rgb(244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0);
+                cr.arc(-1.4 * scale, -1.5 * scale, 1.5 * scale, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+            } else {
+                cr.rotate(tilt);
+                cr.set_line_width(3.2 * scale);
+                cr.move_to(-4.5 * scale, 0.5 * scale);
+                cr.curve_to(
+                    -1.5 * scale,
+                    -2.8 * scale,
+                    1.5 * scale,
+                    -2.8 * scale,
+                    4.5 * scale,
+                    0.5 * scale,
+                );
+                let _ = cr.stroke();
+            }
+        }
+        Mood::Worried => {
+            cr.rotate(tilt);
+            cr.arc(0.0, 0.8 * scale, 3.6 * scale, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.set_line_width(2.3 * scale);
+            if is_left {
+                cr.move_to(-5.0 * scale, -4.5 * scale);
+                cr.line_to(3.5 * scale, -6.8 * scale);
+            } else {
+                cr.move_to(-3.5 * scale, -6.8 * scale);
+                cr.line_to(5.0 * scale, -4.5 * scale);
+            }
+            let _ = cr.stroke();
+        }
+        Mood::Idle => {
+            cr.rotate(tilt);
+            cr.scale(4.4 * scale, 4.4 * eye_scale_y * scale);
+            cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+    }
+    let _ = cr.restore();
+}
+
+fn draw_mouth(cr: &cairo::Context, pt: (f64, f64), mood: Mood, scale: f64, tilt: f64) {
+    let _ = cr.save();
+    cr.translate(pt.0, pt.1);
+    cr.rotate(tilt);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_source_rgb(22.0 / 255.0, 33.0 / 255.0, 17.0 / 255.0);
+
+    match mood {
+        Mood::Squished => {
+            cr.scale(3.1 * scale, 2.4 * scale);
+            cr.arc(0.0, 0.4, 1.0, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        Mood::Stretched => {
+            cr.scale(4.2 * scale, 5.4 * scale);
+            cr.arc(0.0, 0.3, 1.0, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        Mood::Happy => {
+            cr.set_line_width(3.2 * scale);
+            cr.move_to(-7.5 * scale, -1.2 * scale);
+            cr.curve_to(
+                -2.5 * scale,
+                5.5 * scale,
+                2.5 * scale,
+                5.5 * scale,
+                7.5 * scale,
+                -1.2 * scale,
+            );
+            let _ = cr.stroke();
+        }
+        Mood::Blep => {
+            cr.set_line_width(3.0 * scale);
+            cr.move_to(-6.5 * scale, -0.5 * scale);
+            cr.curve_to(
+                -2.0 * scale,
+                3.0 * scale,
+                2.0 * scale,
+                3.0 * scale,
+                6.5 * scale,
+                -0.5 * scale,
+            );
+            let _ = cr.stroke();
+
+            cr.move_to(-2.6 * scale, 1.8 * scale);
+            cr.curve_to(
+                -3.2 * scale,
+                8.8 * scale,
+                3.8 * scale,
+                8.8 * scale,
+                3.2 * scale,
+                1.8 * scale,
+            );
+            cr.close_path();
+            cr.set_source_rgb(232.0 / 255.0, 114.0 / 255.0, 130.0 / 255.0);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgb(22.0 / 255.0, 33.0 / 255.0, 17.0 / 255.0);
+            cr.set_line_width(1.8 * scale);
+            let _ = cr.stroke();
+        }
+        Mood::Dizzy => {
+            cr.set_line_width(2.3 * scale);
+            cr.move_to(-7.5 * scale, 1.0 * scale);
+            cr.curve_to(
+                -5.0 * scale,
+                -2.2 * scale,
+                -2.5 * scale,
+                -2.2 * scale,
+                0.0,
+                1.0 * scale,
+            );
+            cr.curve_to(
+                2.5 * scale,
+                4.2 * scale,
+                5.0 * scale,
+                4.2 * scale,
+                7.5 * scale,
+                1.0 * scale,
+            );
+            let _ = cr.stroke();
+        }
+        Mood::Worried => {
+            cr.set_line_width(2.3 * scale);
+            cr.move_to(-5.5 * scale, 3.2 * scale);
+            cr.curve_to(
+                -1.8 * scale,
+                -1.0 * scale,
+                1.8 * scale,
+                -1.0 * scale,
+                5.5 * scale,
+                3.2 * scale,
+            );
+            let _ = cr.stroke();
+        }
+        Mood::Idle => {
+            cr.set_line_width(3.2 * scale);
+            cr.move_to(-6.4 * scale, -0.4 * scale);
+            cr.curve_to(
+                -2.0 * scale,
+                3.6 * scale,
+                2.0 * scale,
+                3.4 * scale,
+                6.4 * scale,
+                -1.2 * scale,
+            );
+            let _ = cr.stroke();
+        }
+    }
+    let _ = cr.restore();
+}

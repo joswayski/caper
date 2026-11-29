@@ -148,18 +148,31 @@ final class LoadingViewController: UIViewController {
         view.backgroundColor = UIKitStyle.blackout
         let wordmark = UIImageView(image: UIImage(named: "CaperWordmark"))
         wordmark.contentMode = .scaleAspectFit
-        let spinner = UIActivityIndicatorView(style: .medium)
-        spinner.color = UIKitStyle.muted
-        spinner.startAnimating()
+        let mascot = UIKitSquishyCaperView()
+        mascot.translatesAutoresizingMaskIntoConstraints = false
         let label = UIKitStyle.label("Loading your spaces…", size: 12, weight: .medium, color: UIKitStyle.muted)
-        let stack = UIStackView(arrangedSubviews: [wordmark, spinner, label])
+        let subLabel = UIKitStyle.label("psst — squish me", size: 12, weight: .medium, color: UIKitStyle.muted)
+        subLabel.alpha = 0
+        mascot.onCaptionChange = { caption, hintAlpha in
+            if let caption {
+                subLabel.text = caption
+                subLabel.textColor = UIKitStyle.terracottaBright
+                subLabel.alpha = 1
+            } else {
+                subLabel.text = "psst — squish me"
+                subLabel.textColor = UIKitStyle.muted
+                subLabel.alpha = hintAlpha
+            }
+        }
+        let stack = UIStackView(arrangedSubviews: [wordmark, mascot, label, subLabel])
         stack.axis = .vertical
-        stack.spacing = 14
+        stack.spacing = 10
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
             wordmark.widthAnchor.constraint(equalToConstant: 132), wordmark.heightAnchor.constraint(equalToConstant: 35),
+            mascot.widthAnchor.constraint(equalToConstant: 156), mascot.heightAnchor.constraint(equalToConstant: 156),
             stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
         ])

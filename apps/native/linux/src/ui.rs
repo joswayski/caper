@@ -1157,8 +1157,7 @@ impl Ui {
         window.add_css_class("caper");
         let pages = gtk::Stack::new();
 
-        let loading = label("Connecting to Caper…", &["muted"]);
-        loading.set_halign(gtk::Align::Center);
+        let loading = crate::squishy::build_loading_page();
         pages.add_named(&loading, Some("loading"));
 
         // Sign-in, as desktop: the wordmark over a 440px column (email,

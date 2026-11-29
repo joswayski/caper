@@ -379,11 +379,7 @@ private final class TabbingFieldEditor: NSTextView {
             workspace.showWhatsNew = { [weak self] in self?.settings.openWhatsNew(from: self?.view.window) }
             child = workspace
         case .loading:
-            child = NSViewController()
-            child.view = NativeView(NativeStyle.blackout)
-            let label = NativeStyle.label("Opening Caper…")
-            label.frame = NSRect(x: 28, y: 28, width: 300, height: 30)
-            child.view.addSubview(label)
+            child = AppKitLoadingController()
         case .signedOut, .onboarding: child = SignInController(model: model)
         }
         addChild(child)
@@ -392,6 +388,45 @@ private final class TabbingFieldEditor: NSTextView {
         view.addSubview(child.view)
         // A review open while Caper finishes loading stays on top.
         if let review { view.addSubview(review) }
+    }
+}
+
+@MainActor private final class AppKitLoadingController: NSViewController {
+    override func loadView() {
+        let root = NativeView(NativeStyle.blackout)
+        let mascot = AppKitSquishyCaperView()
+        mascot.translatesAutoresizingMaskIntoConstraints = false
+        let status = NativeStyle.label("Loading your spaces…", size: 12)
+        status.textColor = NativeStyle.muted
+        status.alignment = .center
+        let sub = NativeStyle.label("psst — squish me", size: 12)
+        sub.textColor = NativeStyle.muted
+        sub.alignment = .center
+        sub.alphaValue = 0
+        mascot.onCaptionChange = { caption, hintAlpha in
+            if let caption {
+                sub.stringValue = caption
+                sub.textColor = NativeStyle.accentBright
+                sub.alphaValue = 1
+            } else {
+                sub.stringValue = "psst — squish me"
+                sub.textColor = NativeStyle.muted
+                sub.alphaValue = hintAlpha
+            }
+        }
+        let stack = NSStackView(views: [mascot, status, sub])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(stack)
+        NSLayoutConstraint.activate([
+            mascot.widthAnchor.constraint(equalToConstant: 164),
+            mascot.heightAnchor.constraint(equalToConstant: 164),
+            stack.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+        ])
+        view = root
     }
 }
 

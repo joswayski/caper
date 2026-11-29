@@ -49,6 +49,7 @@ mod schedule;
 mod settings;
 mod space_order;
 mod space_settings;
+mod squishy;
 mod suggest;
 mod tips;
 mod tray;
@@ -2080,9 +2081,9 @@ impl App {
 
     fn arm_signin_timer(&mut self) {
         let Some(s) = &self.signin else { return };
-        // The spinner turns and the countdown ticks only while shown.
-        let tick = if s.restoring && s.failure.is_none() {
-            Some(std::time::Duration::from_millis(33))
+        // The squishy mascot animates while restoring; the code countdown ticks only while shown.
+        let tick = if s.restoring {
+            Some(std::time::Duration::from_millis(16))
         } else {
             s.next_tick()
         };
@@ -3381,7 +3382,7 @@ impl App {
                 }
                 TIMER_SIGNIN => {
                     if let Some(s) = &mut self.signin {
-                        s.spin = (s.spin + 0.21) % std::f32::consts::TAU;
+                        s.step_squishy(crate::files::motion());
                     }
                     self.arm_signin_timer();
                     self.dirty.signin = true;
@@ -3813,6 +3814,12 @@ impl App {
                 self.track_leave();
                 self.pointer = Some((x, y));
                 let s = self.signin.as_mut()?;
+                if s.restoring {
+                    s.squishy_move(x, y);
+                    self.dirty.signin = true;
+                    self.need = true;
+                    return done;
+                }
                 let hover = s.hit(x, y);
                 let dragging = s.pressed == Some(signin::Part::Field);
                 if dragging {
@@ -3835,6 +3842,7 @@ impl App {
                 self.pointer = None;
                 if let Some(s) = &mut self.signin {
                     s.hover = None;
+                    s.squishy_leave();
                 }
                 self.dirty.signin = true;
                 self.need = true;
@@ -3845,6 +3853,13 @@ impl App {
                     SetCapture(self.hwnd);
                 }
                 let s = self.signin.as_mut()?;
+                if s.restoring {
+                    if s.squishy_down(x, y) {
+                        self.dirty.signin = true;
+                        self.need = true;
+                    }
+                    return done;
+                }
                 let part = s.hit(x, y);
                 s.pressed = part;
                 if part == Some(signin::Part::Field) {
@@ -3865,6 +3880,13 @@ impl App {
                     let _ = ReleaseCapture();
                 }
                 let s = self.signin.as_mut()?;
+                if s.restoring {
+                    if s.squishy_up() {
+                        self.dirty.signin = true;
+                        self.need = true;
+                    }
+                    return done;
+                }
                 let pressed = s.pressed.take();
                 let released = s.hit(x, y);
                 self.dirty.signin = true;
@@ -3879,10 +3901,18 @@ impl App {
             WM_LBUTTONDBLCLK | WM_MOUSEWHEEL => done,
             WM_SETCURSOR => {
                 let s = self.signin.as_ref()?;
-                let cursor = match self.pointer.and_then(|(x, y)| s.hit(x, y)) {
-                    Some(signin::Part::Field) => IDC_IBEAM,
-                    Some(_) => IDC_HAND,
-                    None => IDC_ARROW,
+                let cursor = if s.restoring {
+                    if self.pointer.is_some_and(|(x, y)| s.squishy_hit(x, y)) || s.squishy.pressed {
+                        IDC_HAND
+                    } else {
+                        IDC_ARROW
+                    }
+                } else {
+                    match self.pointer.and_then(|(x, y)| s.hit(x, y)) {
+                        Some(signin::Part::Field) => IDC_IBEAM,
+                        Some(_) => IDC_HAND,
+                        None => IDC_ARROW,
+                    }
                 };
                 unsafe {
                     SetCursor(LoadCursorW(None, cursor).ok());

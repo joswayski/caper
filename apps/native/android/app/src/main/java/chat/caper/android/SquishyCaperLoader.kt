@@ -1,0 +1,856 @@
+package chat.caper.android
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import chat.caper.android.ui.CaperGreen
+import chat.caper.android.ui.PinGold
+import chat.caper.android.ui.TerracottaBright
+import chat.caper.android.ui.Text
+import chat.caper.android.ui.TextMuted
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+internal enum class SquishyMood { Idle, Squished, Stretched, Happy, Blep, Dizzy, Worried }
+internal enum class SquishyParticleKind { Bubble, Star, Heart }
+
+internal data class SquishyPt(val x: Float, val y: Float)
+internal data class SquishyCubic(val c1: SquishyPt, val c2: SquishyPt, val to: SquishyPt)
+
+internal data class SquishyParticle(
+    val kind: SquishyParticleKind,
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    val size: Float,
+    var age: Float,
+    val maxAge: Float,
+    var rotation: Float,
+    val spin: Float,
+)
+
+internal data class SquishyCallout(
+    val text: String,
+    val x: Float,
+    val y: Float,
+    var age: Float,
+    val maxAge: Float,
+)
+
+/**
+ * Shared spring-physics and malleable Bezier deformation engine for the
+ * interactive Squishy Caper loading screen (parity with web, Apple, Windows and Linux).
+ */
+internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
+    companion object {
+        const val FAST_LOAD_CALM_SEC = 0.22f
+        const val IDLE_RAMP_DURATION_SEC = 0.35f
+        const val HINT_DELAY_SEC = 2.0f
+        const val QUIP_DELAY_SEC = 2.6f
+
+        val WAITING_QUIPS = listOf(
+            "waking up the capers…",
+            "polishing the brine jar…",
+            "tuning the voice pipes…",
+            "rounding up your channels…",
+            "still going — squish away",
+        )
+
+        val POKE_CALLOUTS = listOf(
+            "boing!", "squish!", "bloop!", "plop!", "wheee!", "bonk!", "giggle!", "extra briny!",
+        )
+
+        val BODY_START = SquishyPt(-0.1499f, -0.7697f)
+        val BODY_SEGMENTS = listOf(
+            SquishyCubic(SquishyPt(-0.2009f, -0.7586f), SquishyPt(-0.3038f, -0.7198f), SquishyPt(-0.3785f, -0.6835f)),
+            SquishyCubic(SquishyPt(-0.4429f, -0.6529f), SquishyPt(-0.4629f, -0.5729f), SquishyPt(-0.5300f, -0.5657f)),
+            SquishyCubic(SquishyPt(-0.5943f, -0.5586f), SquishyPt(-0.6186f, -0.5800f), SquishyPt(-0.6957f, -0.5057f)),
+            SquishyCubic(SquishyPt(-0.9529f, -0.2800f), SquishyPt(-1.0100f, 0.0486f), SquishyPt(-0.8514f, 0.3271f)),
+            SquishyCubic(SquishyPt(-0.7314f, 0.6329f), SquishyPt(-0.3957f, 0.8014f), SquishyPt(0.0200f, 0.7900f)),
+            SquishyCubic(SquishyPt(0.3171f, 0.8014f), SquishyPt(0.5709f, 0.6866f), SquishyPt(0.7647f, 0.4931f)),
+            SquishyCubic(SquishyPt(0.9256f, 0.3325f), SquishyPt(0.9923f, 0.1859f), SquishyPt(0.9927f, -0.0077f)),
+            SquishyCubic(SquishyPt(0.9934f, -0.3826f), SquishyPt(0.7260f, -0.6918f), SquishyPt(0.3327f, -0.7707f)),
+            SquishyCubic(SquishyPt(0.1988f, -0.7976f), SquishyPt(-0.0243f, -0.7972f), BODY_START),
+        )
+
+        val LEFT_EYE = SquishyPt(-0.286f, 0.071f)
+        val RIGHT_EYE = SquishyPt(0.448f, -0.143f)
+        val MOUTH = SquishyPt(0.095f, 0.150f)
+        val LEFT_CHEEK = SquishyPt(-0.450f, 0.250f)
+        val RIGHT_CHEEK = SquishyPt(0.560f, 0.050f)
+        val SHINE_START = SquishyPt(0.803f, 0.226f)
+        val SHINE_CUBIC = SquishyCubic(SquishyPt(0.759f, 0.311f), SquishyPt(0.674f, 0.403f), SquishyPt(0.582f, 0.467f))
+        val TOP_SHINE_START = SquishyPt(-0.340f, -0.560f)
+        val TOP_SHINE_CUBIC = SquishyCubic(SquishyPt(-0.120f, -0.660f), SquishyPt(0.180f, -0.640f), SquishyPt(0.380f, -0.520f))
+
+        private fun smoothstep(t: Float): Float {
+            val c = t.coerceIn(0f, 1f)
+            return c * c * (3f - 2f * c)
+        }
+
+        private fun rubberBand(value: Float, limit: Float): Float {
+            val sign = if (value < 0f) -1f else 1f
+            return sign * limit * tanh((abs(value) / limit).toDouble()).toFloat()
+        }
+    }
+
+    var elapsed = 0f
+    var error = false
+    var pressed = false
+    private var dragTargetX = 0f
+    private var dragTargetY = 0f
+    private var dragStartX = 0f
+    private var dragStartY = 0f
+    private var dragTravel = 0f
+
+    var pullX = 0f
+    var pullY = 0f
+    private var pullVx = 0f
+    private var pullVy = 0f
+    var squish = 0f
+    private var squishV = 0f
+    var spin = 0f
+    private var spinV = 0f
+
+    private var hopPhase = 0f
+    var hopY = 0f
+    var idleSquish = 0f
+    var lookX = 0f
+    var lookY = 0f
+    private var blinkTimer = 2.2f
+    var blinkProgress = 0f
+
+    var pokes = 0
+    private var rapidPokes = 0
+    private var lastPokeElapsed = -10f
+    var mood = SquishyMood.Idle
+    private var moodTimer = 0f
+    private var nextId = 1
+    val particles = mutableListOf<SquishyParticle>()
+    var callout: SquishyCallout? = null
+
+    val totalSquish: Float get() = squish + idleSquish
+    val showBlush: Boolean get() = mood == SquishyMood.Squished || mood == SquishyMood.Happy || mood == SquishyMood.Blep || mood == SquishyMood.Dizzy
+
+    fun idleRamp(): Float = if (error || reducedMotion) 0f else smoothstep((elapsed - FAST_LOAD_CALM_SEC) / IDLE_RAMP_DURATION_SEC)
+
+    fun hintOpacity(): Float = if (error || pokes > 0 || pressed) 0f else smoothstep((elapsed - HINT_DELAY_SEC) / 0.45f)
+
+    fun subCaption(): String? {
+        if (error) return null
+        if (pokes > 0) {
+            return when {
+                mood == SquishyMood.Dizzy -> "whoaaa—dizzy!!"
+                mood == SquishyMood.Blep -> "blep."
+                pokes >= 10 -> "$pokes squishes! new record?"
+                pokes >= 6 -> "okay okay, still loading!"
+                pokes >= 3 -> "hey, that tickles!"
+                pokes == 2 -> "squishy, right?"
+                else -> "boing!"
+            }
+        }
+        if (elapsed < QUIP_DELAY_SEC) return null
+        val idx = ((elapsed - QUIP_DELAY_SEC) / 3.4f).toInt() % WAITING_QUIPS.size
+        return WAITING_QUIPS[idx.coerceAtLeast(0)]
+    }
+
+    fun press(nx: Float, ny: Float) {
+        pressed = true
+        dragStartX = nx.coerceIn(-1.5f, 1.5f)
+        dragStartY = ny.coerceIn(-1.5f, 1.5f)
+        dragTargetX = (nx * 0.25f).coerceIn(-0.35f, 0.35f)
+        dragTargetY = (ny * 0.25f).coerceIn(-0.35f, 0.35f)
+        dragTravel = 0f
+
+        if (reducedMotion) {
+            pokes += 1
+            val cycle = arrayOf(SquishyMood.Happy, SquishyMood.Blep, SquishyMood.Squished)
+            mood = cycle[(pokes - 1) % cycle.size]
+            moodTimer = 1.6f
+            callout = SquishyCallout(POKE_CALLOUTS[(pokes - 1) % POKE_CALLOUTS.size], 0f, -0.95f, 0f, 0.95f)
+            return
+        }
+
+        squishV += 4.2f
+        mood = SquishyMood.Squished
+        moodTimer = 0f
+    }
+
+    fun move(nx: Float, ny: Float) {
+        if (!pressed || reducedMotion) return
+        val dx = nx - dragStartX
+        val dy = ny - dragStartY
+        val nextX = rubberBand(dx * 0.95f, 1.15f)
+        val nextY = rubberBand(dy * 0.95f, 1.15f)
+        dragTravel = max(dragTravel, hypot(dx, dy))
+        dragTargetX = nextX
+        dragTargetY = nextY
+        mood = if (hypot(nextX, nextY) > 0.42f) SquishyMood.Stretched else SquishyMood.Squished
+    }
+
+    fun release(): Boolean {
+        if (!pressed) return false
+        pressed = false
+        if (reducedMotion) return false
+
+        val stretch = hypot(pullX, pullY)
+        val flung = stretch > 0.58f || dragTravel > 0.72f
+
+        val sinceLast = elapsed - lastPokeElapsed
+        rapidPokes = if (sinceLast < 0.85f) rapidPokes + 1 else 1
+        lastPokeElapsed = elapsed
+        pokes += 1
+
+        squishV -= if (flung) 9.5f else 7.4f
+        pullVx -= pullX * 5.2f
+        pullVy -= pullY * 5.2f
+
+        when {
+            flung || rapidPokes >= 6 -> {
+                val dir = if (pullX >= 0f) 1f else -1f
+                spinV += dir * (if (flung) 14.5f else 12.0f)
+                mood = SquishyMood.Dizzy
+                moodTimer = 2.1f
+                spawnParticles(8, true)
+                callout = SquishyCallout(if (flung) "wheee!" else "whoaaa!", (pullX * 0.4f).coerceIn(-0.5f, 0.5f), -0.95f, 0f, 0.95f)
+            }
+            pokes % 5 == 0 || rapidPokes == 4 -> {
+                val dir = if (pokes % 2 == 0) 1f else -1f
+                spinV += dir * 4.5f
+                mood = SquishyMood.Blep
+                moodTimer = 1.9f
+                spawnParticles(5, false)
+                callout = SquishyCallout("blep!", 0.1f, -0.92f, 0f, 0.95f)
+            }
+            else -> {
+                val dir = if (pokes % 2 == 0) 1f else -1f
+                spinV += dir * 3.2f
+                mood = SquishyMood.Happy
+                moodTimer = 1.5f
+                spawnParticles(4, false)
+                callout = SquishyCallout(POKE_CALLOUTS[(pokes - 1) % POKE_CALLOUTS.size], dir * 0.18f, -0.92f, 0f, 0.95f)
+            }
+        }
+        dragTargetX = 0f
+        dragTargetY = 0f
+        return flung
+    }
+
+    fun step(rawDt: Float) {
+        val dt = if (rawDt.isFinite()) rawDt.coerceIn(0f, 0.05f) else 0f
+        if (dt <= 0f) return
+        elapsed += dt
+
+        if (!pressed && moodTimer > 0f) {
+            moodTimer = max(0f, moodTimer - dt)
+            if (moodTimer == 0f) mood = if (error) SquishyMood.Worried else SquishyMood.Idle
+        }
+
+        callout?.let { c ->
+            c.age += dt
+            if (c.age >= c.maxAge) callout = null
+        }
+
+        if (reducedMotion) {
+            hopY = 0f; idleSquish = 0f; blinkProgress = 0f; lookX = 0f; lookY = 0f
+            return
+        }
+
+        var remaining = dt
+        val maxStep = 1f / 60f
+        while (remaining > 1e-5f) {
+            val h = min(remaining, maxStep)
+            stepSub(h)
+            remaining -= h
+        }
+    }
+
+    private fun stepSub(dt: Float) {
+        val ramp = idleRamp()
+
+        val pullK = if (pressed) 340f else 250f
+        val pullC = if (pressed) 24f else 11.2f
+        val tx = if (pressed) dragTargetX else 0f
+        val ty = if (pressed) dragTargetY else 0f
+        pullVx += ((tx - pullX) * pullK - pullVx * pullC) * dt
+        pullVy += ((ty - pullY) * pullK - pullVy * pullC) * dt
+        pullX = (pullX + pullVx * dt).coerceIn(-1.45f, 1.45f)
+        pullY = (pullY + pullVy * dt).coerceIn(-1.45f, 1.45f)
+
+        val squishTarget = if (pressed) max(0.14f, 0.44f - hypot(dragTargetX, dragTargetY) * 0.25f) else 0f
+        val squishK = if (pressed) 310f else 285f
+        val squishC = if (pressed) 22f else 11.6f
+        squishV += ((squishTarget - squish) * squishK - squishV * squishC) * dt
+        squish = (squish + squishV * dt).coerceIn(-0.65f, 0.72f)
+
+        val spinTarget = if (pressed) (pullX * 0.28f).coerceIn(-0.35f, 0.35f) else 0f
+        val spinK = if (pressed) 180f else 125f
+        val spinC = if (pressed) 18f else 8.4f
+        spinV += ((spinTarget - spin) * spinK - spinV * spinC) * dt
+        spin = (spin + spinV * dt).coerceIn(-PI.toFloat() * 3f, PI.toFloat() * 3f)
+
+        if (!pressed && !error && ramp > 0f) {
+            hopPhase += dt * 4.35f
+            val raw = sin(hopPhase)
+            val bounce = max(0f, raw)
+            val land = max(0f, -raw)
+            val targetHop = -bounce * bounce * 0.24f * ramp
+            val targetSquish = (land * 0.14f - bounce * 0.09f) * ramp
+            val blend = min(1f, dt * 12f)
+            hopY += (targetHop - hopY) * blend
+            idleSquish += (targetSquish - idleSquish) * blend
+        } else {
+            val blend = min(1f, dt * 14f)
+            hopY += (0f - hopY) * blend
+            idleSquish += (0f - idleSquish) * blend
+        }
+
+        val targetLookX = when {
+            pressed -> (pullX * 0.9f).coerceIn(-1f, 1f)
+            !error && ramp > 0f -> sin(elapsed * 1.15f) * 0.45f * ramp
+            else -> 0f
+        }
+        val targetLookY = when {
+            pressed -> (pullY * 0.9f).coerceIn(-1f, 1f)
+            !error && ramp > 0f -> cos(elapsed * 0.85f) * 0.22f * ramp
+            else -> 0f
+        }
+        val gazeBlend = min(1f, dt * 10f)
+        lookX += (targetLookX - lookX) * gazeBlend
+        lookY += (targetLookY - lookY) * gazeBlend
+
+        blinkTimer -= dt
+        if (blinkTimer <= 0f) {
+            blinkTimer = 2.6f + ((elapsed * 13f).toInt() % 7) * 0.28f
+        }
+        blinkProgress = if (blinkTimer < 0.14f) sin((blinkTimer / 0.14f) * PI.toFloat()) else 0f
+
+        val dragDecay = 0.25f.pow(dt)
+        val iter = particles.listIterator()
+        while (iter.hasNext()) {
+            val p = iter.next()
+            p.age += dt
+            if (p.age >= p.maxAge) {
+                iter.remove()
+            } else {
+                p.vy += 1.65f * dt
+                p.x += p.vx * dt
+                p.y += p.vy * dt
+                p.vx *= dragDecay
+                p.rotation += p.spin * dt
+            }
+        }
+    }
+
+    private fun spawnParticles(count: Int, includeStars: Boolean) {
+        val kinds = if (includeStars) {
+            arrayOf(SquishyParticleKind.Star, SquishyParticleKind.Bubble, SquishyParticleKind.Star, SquishyParticleKind.Bubble, SquishyParticleKind.Heart)
+        } else {
+            arrayOf(SquishyParticleKind.Bubble, SquishyParticleKind.Bubble, SquishyParticleKind.Star, SquishyParticleKind.Heart)
+        }
+        val denom = max(1, count - 1).toFloat()
+        for (i in 0 until count) {
+            nextId += 1
+            val jitter = (((nextId * 37) % 10) - 5) * 0.04f
+            val angle = (-PI.toFloat() * 0.88f) + (PI.toFloat() * 0.76f * i) / denom + jitter
+            val speed = 1.45f + ((nextId * 53) % 10) * 0.12f
+            particles.add(
+                SquishyParticle(
+                    kind = kinds[(nextId + i) % kinds.size],
+                    x = pullX * 0.35f + cos(angle) * 0.55f,
+                    y = pullY * 0.35f + sin(angle) * 0.45f,
+                    vx = cos(angle) * speed,
+                    vy = sin(angle) * speed - 0.55f,
+                    size = 0.085f + ((nextId * 19) % 5) * 0.018f,
+                    age = 0f,
+                    maxAge = 0.65f + ((nextId * 29) % 5) * 0.08f,
+                    rotation = angle,
+                    spin = if (i % 2 == 0) 3.8f else -3.8f,
+                ),
+            )
+        }
+        while (particles.size > 16) particles.removeAt(0)
+    }
+
+    fun deform(p: SquishyPt, faceParallax: Float = 0f): SquishyPt {
+        val s = totalSquish.coerceIn(-0.58f, 0.65f)
+        val sy = (1f - s * 0.4f).coerceIn(0.58f, 1.45f)
+        var sx = 1f / sqrt(sy)
+        if (s > 0f && p.y > 0f) sx += p.y * s * 0.18f
+
+        var x = p.x * sx
+        var y = p.y * sy
+
+        val pullMag = hypot(pullX, pullY)
+        if (pullMag > 0.001f) {
+            val ux = pullX / pullMag
+            val uy = pullY / pullMag
+            val along = p.x * ux + p.y * uy
+            val perp = -p.x * uy + p.y * ux
+            val pullWeight = 0.42f + 0.58f * along.coerceIn(-0.45f, 1f)
+            val cinch = 1f - 0.14f * min(pullMag, 1.15f)
+            val stretchAlong = along + pullMag * 0.56f * pullWeight
+            val cinchedPerp = perp * cinch
+            val pulledX = stretchAlong * ux - cinchedPerp * uy
+            val pulledY = stretchAlong * uy + cinchedPerp * ux
+            val blend = min(1f, pullMag * 1.4f)
+            x += (pulledX - p.x) * blend
+            y += (pulledY - p.y) * blend
+        }
+
+        if (faceParallax > 0f) {
+            x += pullX * faceParallax
+            y += pullY * faceParallax
+        }
+
+        if (abs(spin) > 0.0005f) {
+            val c = cos(spin)
+            val sn = sin(spin)
+            val rx = x * c - y * sn
+            val ry = x * sn + y * c
+            x = rx; y = ry
+        }
+
+        val settleY = if (s > 0f) s * 0.14f else 0f
+        y += hopY + settleY
+        return SquishyPt(x, y)
+    }
+}
+
+@Composable
+internal fun SquishyCaperLoader(modifier: Modifier = Modifier) {
+    val reduce = reducedMotion()
+    val view = LocalView.current
+    val engine = remember { SquishyCaperEngine(reducedMotion = reduce) }
+    var frameTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reduce) { engine.reducedMotion = reduce }
+
+    LaunchedEffect(Unit) {
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { now ->
+                val dt = if (lastNanos == 0L) 1f / 60f else (now - lastNanos) / 1_000_000_000f
+                lastNanos = now
+                engine.step(dt)
+                frameTick++
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(160.dp)
+                .semantics { contentDescription = "Squishy Caper mascot, touch or drag to squish" }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val scale = min(size.width, size.height) / 200f
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f + 4f * scale
+                        val radius = max(1f, 52f * scale)
+                        engine.press((down.position.x - cx) / radius, (down.position.y - cy) / radius)
+                        Haptics.tap(view)
+                        frameTick++
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (!change.pressed) {
+                                engine.release()
+                                Haptics.tap(view)
+                                frameTick++
+                                break
+                            }
+                            engine.move((change.position.x - cx) / radius, (change.position.y - cy) / radius)
+                            change.consume()
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            // Read frameTick inside Canvas so each frame redraws without recomposing outer chrome
+            Canvas(Modifier.size(160.dp)) {
+                @Suppress("UNUSED_EXPRESSION")
+                frameTick
+                drawSquishyCaper(engine)
+            }
+
+            engine.callout?.let { callout ->
+                val progress = (callout.age / callout.maxAge).coerceIn(0f, 1f)
+                val alpha = (1f - progress.pow(1.8f)).coerceIn(0f, 1f)
+                Text(
+                    text = callout.text,
+                    color = Text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = (callout.x * 42.dp.toPx()).roundToInt(),
+                                y = ((callout.y * 42.dp.toPx()) - progress * 24.dp.toPx()).roundToInt(),
+                            )
+                        }
+                        .alpha(alpha),
+                )
+            }
+        }
+
+        Text(
+            text = "Loading your spaces…",
+            color = TextMuted,
+            fontSize = 12.sp,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+
+        val caption = engine.subCaption()
+        val hintAlpha = engine.hintOpacity()
+        Text(
+            text = caption ?: "psst — squish me",
+            color = if (caption != null) TerracottaBright else TextMuted,
+            fontSize = 12.sp,
+            modifier = Modifier.alpha(if (caption != null) 1f else hintAlpha),
+        )
+    }
+}
+
+private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine) {
+    val scale = min(size.width, size.height) / 200f
+    val cx = size.width / 2f
+    val cy = size.height / 2f + 4f * scale
+    val radius = 52f * scale
+
+    fun mapBody(pt: SquishyPt): Offset {
+        val d = engine.deform(pt, 0f)
+        return Offset(cx + d.x * radius, cy + d.y * radius)
+    }
+
+    fun mapFace(pt: SquishyPt, ex: Float = 0f, ey: Float = 0f): Offset {
+        val d = engine.deform(SquishyPt(pt.x + ex, pt.y + ey), 0.09f)
+        return Offset(cx + d.x * radius, cy + d.y * radius)
+    }
+
+    // 1. Soft ground shadow
+    val totalSquish = engine.totalSquish
+    val shadowRx = max(20f, (44f + totalSquish * 14f) * (1f + engine.hopY * 0.85f)) * scale
+    val shadowRy = max(4f, (8.5f + totalSquish * 2f) * (1f + engine.hopY * 0.65f)) * scale
+    val shadowCx = cx + engine.pullX * radius * 0.24f
+    val shadowCy = cy + 54f * scale
+    val shadowAlpha = max(0.10f, 0.28f + engine.hopY * 0.4f)
+    drawOval(
+        color = Color.Black.copy(alpha = shadowAlpha),
+        topLeft = Offset(shadowCx - shadowRx, shadowCy - shadowRy),
+        size = Size(shadowRx * 2f, shadowRy * 2f),
+    )
+
+    // 2. Malleable Caper body
+    val bodyPath = Path().apply {
+        val start = mapBody(SquishyCaperEngine.BODY_START)
+        moveTo(start.x, start.y)
+        for (seg in SquishyCaperEngine.BODY_SEGMENTS) {
+            val c1 = mapBody(seg.c1)
+            val c2 = mapBody(seg.c2)
+            val to = mapBody(seg.to)
+            cubicTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y)
+        }
+        close()
+    }
+    drawPath(bodyPath, color = CaperGreen)
+    drawPath(
+        bodyPath,
+        color = Color(0xFF375426),
+        style = Stroke(width = 1.5f * scale, join = StrokeJoin.Round),
+    )
+
+    // 3. Soft highlights
+    val topShine = Path().apply {
+        val s = mapBody(SquishyCaperEngine.TOP_SHINE_START)
+        val c1 = mapBody(SquishyCaperEngine.TOP_SHINE_CUBIC.c1)
+        val c2 = mapBody(SquishyCaperEngine.TOP_SHINE_CUBIC.c2)
+        val to = mapBody(SquishyCaperEngine.TOP_SHINE_CUBIC.to)
+        moveTo(s.x, s.y)
+        cubicTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y)
+    }
+    drawPath(topShine, color = Color(0x8C7AA85C), style = Stroke(width = 4.2f * scale, cap = StrokeCap.Round))
+
+    val shine = Path().apply {
+        val s = mapBody(SquishyCaperEngine.SHINE_START)
+        val c1 = mapBody(SquishyCaperEngine.SHINE_CUBIC.c1)
+        val c2 = mapBody(SquishyCaperEngine.SHINE_CUBIC.c2)
+        val to = mapBody(SquishyCaperEngine.SHINE_CUBIC.to)
+        moveTo(s.x, s.y)
+        cubicTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y)
+    }
+    drawPath(shine, color = Color(0x6BC0E0A8), style = Stroke(width = 3.1f * scale, cap = StrokeCap.Round))
+
+    // 4. Face
+    val tiltDeg = engine.spin * (180f / PI.toFloat()) - 16f
+    val gazeX = engine.lookX * 0.085f
+    val gazeY = engine.lookY * 0.075f
+    val leftEye = mapFace(SquishyCaperEngine.LEFT_EYE, gazeX, gazeY)
+    val rightEye = mapFace(SquishyCaperEngine.RIGHT_EYE, gazeX, gazeY)
+    val mouth = mapFace(SquishyCaperEngine.MOUTH, gazeX * 0.55f, gazeY * 0.45f)
+
+    if (engine.showBlush) {
+        val blush = Color(0x94EA8383)
+        for (cheek in listOf(mapFace(SquishyCaperEngine.LEFT_CHEEK), mapFace(SquishyCaperEngine.RIGHT_CHEEK))) {
+            withTransform({ rotate(tiltDeg, pivot = cheek) }) {
+                drawOval(
+                    color = blush,
+                    topLeft = Offset(cheek.x - 6.4f * scale, cheek.y - 4f * scale),
+                    size = Size(12.8f * scale, 8f * scale),
+                )
+            }
+        }
+    }
+
+    val ink = Color(0xFF162111)
+    val glint = Color(0xFFF4F4F6)
+    val isBlinking = engine.mood == SquishyMood.Idle && engine.blinkProgress > 0.35f
+    val eyeScaleY = if (isBlinking) max(0.14f, 1f - engine.blinkProgress * 0.9f) else 1f
+
+    drawSquishyEye(leftEye, engine.mood, true, scale, eyeScaleY, engine.elapsed, tiltDeg, ink, glint)
+    drawSquishyEye(rightEye, engine.mood, false, scale, eyeScaleY, engine.elapsed, tiltDeg, ink, glint)
+    drawSquishyMouth(mouth, engine.mood, scale, tiltDeg, ink)
+
+    // 5. Floating particles
+    for (p in engine.particles) {
+        val life = (1f - p.age / p.maxAge).coerceIn(0f, 1f)
+        val px = cx + p.x * radius
+        val py = cy + p.y * radius
+        val r = p.size * radius * (0.65f + 0.5f * sin(life * PI.toFloat()))
+        withTransform({
+            translate(px, py)
+            rotate(p.rotation * (180f / PI.toFloat()), pivot = Offset.Zero)
+        }) {
+            when (p.kind) {
+                SquishyParticleKind.Bubble -> drawCircle(
+                    color = Color(0xFF7AA85C).copy(alpha = life * 0.85f),
+                    radius = r,
+                    center = Offset.Zero,
+                )
+                SquishyParticleKind.Star -> {
+                    val star = Path().apply {
+                        for (i in 0 until 8) {
+                            val rad = if (i % 2 == 0) r * 1.15f else r * 0.48f
+                            val a = i * (PI.toFloat() / 4f) - PI.toFloat() / 2f
+                            if (i == 0) moveTo(cos(a) * rad, sin(a) * rad) else lineTo(cos(a) * rad, sin(a) * rad)
+                        }
+                        close()
+                    }
+                    drawPath(star, color = PinGold.copy(alpha = life))
+                }
+                SquishyParticleKind.Heart -> {
+                    val heart = Path().apply {
+                        moveTo(0f, r * 0.75f)
+                        cubicTo(-r * 1.2f, 0f, -r * 0.85f, -r * 0.95f, 0f, -r * 0.25f)
+                        cubicTo(r * 0.85f, -r * 0.95f, r * 1.2f, 0f, 0f, r * 0.75f)
+                        close()
+                    }
+                    drawPath(heart, color = Color(0xFFEB8090).copy(alpha = life))
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawSquishyEye(
+    pt: Offset,
+    mood: SquishyMood,
+    isLeft: Boolean,
+    scale: Float,
+    eyeScaleY: Float,
+    elapsed: Float,
+    tiltDeg: Float,
+    ink: Color,
+    glint: Color,
+) {
+    val stroke = Stroke(width = 3.2f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val thin = Stroke(width = 2.2f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    withTransform({ translate(pt.x, pt.y) }) {
+        when (mood) {
+            SquishyMood.Squished -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                val dir = if (isLeft) 1f else -1f
+                val path = Path().apply {
+                    moveTo(-4.5f * dir * scale, -3.8f * scale)
+                    lineTo(3.2f * dir * scale, 0f)
+                    lineTo(-4.5f * dir * scale, 3.8f * scale)
+                }
+                drawPath(path, ink, style = stroke)
+            }
+            SquishyMood.Happy -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                val path = Path().apply {
+                    moveTo(-4.8f * scale, 1.5f * scale)
+                    quadraticTo(0f, -5.5f * scale, 4.8f * scale, 1.5f * scale)
+                }
+                drawPath(path, ink, style = stroke)
+            }
+            SquishyMood.Stretched -> {
+                drawCircle(ink, radius = 5.4f * scale, center = Offset.Zero)
+                drawCircle(glint, radius = 1.8f * scale, center = Offset(-1.7f * scale, -1.8f * scale))
+            }
+            SquishyMood.Dizzy -> {
+                val spinDeg = (elapsed * 320f * (if (isLeft) 1f else -1f)) % 360f
+                withTransform({ rotate(spinDeg, Offset.Zero) }) {
+                    val spiral = Path().apply {
+                        val steps = 20
+                        for (i in 0..steps) {
+                            val t = i.toFloat() / steps
+                            val a = t * PI.toFloat() * 3.8f
+                            val r = t * 5f * scale
+                            if (i == 0) moveTo(cos(a) * r, sin(a) * r) else lineTo(cos(a) * r, sin(a) * r)
+                        }
+                    }
+                    drawPath(spiral, ink, style = thin)
+                }
+            }
+            SquishyMood.Blep -> if (isLeft) {
+                drawCircle(ink, radius = 5f * scale, center = Offset.Zero)
+                drawCircle(glint, radius = 1.5f * scale, center = Offset(-1.4f * scale, -1.5f * scale))
+            } else {
+                withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                    val path = Path().apply {
+                        moveTo(-4.5f * scale, 0.5f * scale)
+                        quadraticTo(0f, -4.5f * scale, 4.5f * scale, 0.5f * scale)
+                    }
+                    drawPath(path, ink, style = stroke)
+                }
+            }
+            SquishyMood.Worried -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                drawCircle(ink, radius = 3.6f * scale, center = Offset(0f, 0.8f * scale))
+                val brow = Path().apply {
+                    if (isLeft) {
+                        moveTo(-5f * scale, -4.5f * scale); lineTo(3.5f * scale, -6.8f * scale)
+                    } else {
+                        moveTo(-3.5f * scale, -6.8f * scale); lineTo(5f * scale, -4.5f * scale)
+                    }
+                }
+                drawPath(brow, ink, style = thin)
+            }
+            SquishyMood.Idle -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                val ry = 4.4f * eyeScaleY * scale
+                drawOval(ink, topLeft = Offset(-4.4f * scale, -ry), size = Size(8.8f * scale, ry * 2f))
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawSquishyMouth(
+    pt: Offset,
+    mood: SquishyMood,
+    scale: Float,
+    tiltDeg: Float,
+    ink: Color,
+) {
+    val stroke = Stroke(width = 3.2f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val thin = Stroke(width = 2.3f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    withTransform({
+        translate(pt.x, pt.y)
+        rotate(tiltDeg, Offset.Zero)
+    }) {
+        when (mood) {
+            SquishyMood.Squished -> drawOval(
+                ink,
+                topLeft = Offset(-3.1f * scale, -1.4f * scale),
+                size = Size(6.2f * scale, 4.8f * scale),
+            )
+            SquishyMood.Stretched -> drawOval(
+                ink,
+                topLeft = Offset(-4.2f * scale, -3.9f * scale),
+                size = Size(8.4f * scale, 10.8f * scale),
+            )
+            SquishyMood.Happy -> {
+                val path = Path().apply {
+                    moveTo(-7.5f * scale, -1.2f * scale)
+                    quadraticTo(0f, 8.5f * scale, 7.5f * scale, -1.2f * scale)
+                }
+                drawPath(path, ink, style = stroke)
+            }
+            SquishyMood.Blep -> {
+                val smile = Path().apply {
+                    moveTo(-6.5f * scale, -0.5f * scale)
+                    quadraticTo(0f, 4.5f * scale, 6.5f * scale, -0.5f * scale)
+                }
+                drawPath(smile, ink, style = stroke)
+                val tongue = Path().apply {
+                    moveTo(-2.6f * scale, 1.8f * scale)
+                    cubicTo(-3.2f * scale, 8.8f * scale, 3.8f * scale, 8.8f * scale, 3.2f * scale, 1.8f * scale)
+                    close()
+                }
+                drawPath(tongue, Color(0xFFE87282))
+                drawPath(tongue, ink, style = Stroke(width = 1.8f * scale, join = StrokeJoin.Round))
+            }
+            SquishyMood.Dizzy -> {
+                val wave = Path().apply {
+                    moveTo(-7.5f * scale, 1f * scale)
+                    quadraticTo(-3.8f * scale, -3f * scale, 0f, 1f * scale)
+                    quadraticTo(3.8f * scale, 5f * scale, 7.5f * scale, 1f * scale)
+                }
+                drawPath(wave, ink, style = thin)
+            }
+            SquishyMood.Worried -> {
+                val frown = Path().apply {
+                    moveTo(-5.5f * scale, 3.2f * scale)
+                    quadraticTo(0f, -2.5f * scale, 5.5f * scale, 3.2f * scale)
+                }
+                drawPath(frown, ink, style = thin)
+            }
+            SquishyMood.Idle -> {
+                val smile = Path().apply {
+                    moveTo(-6.4f * scale, -0.4f * scale)
+                    quadraticTo(0f, 5.2f * scale, 6.4f * scale, -1.2f * scale)
+                }
+                drawPath(smile, ink, style = stroke)
+            }
+        }
+    }
+}
