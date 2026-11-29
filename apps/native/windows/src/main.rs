@@ -537,7 +537,7 @@ pub struct App {
     pub jump_kb: bool,
     jump_glide: Option<(f64, Instant)>,
     /// The history's eased wheel scrolling.
-    wheel: wheel::Wheel,
+    wheel: caper_client::wheel::Wheel,
     thread_jump_p: Panel,
     thread_jump_drawn: Option<jump::Drawn>,
     tool_hover: Option<usize>,
@@ -3070,7 +3070,6 @@ impl App {
                 }
                 settings::TIMER_INBOX => self.inbox_tick(),
                 settings::TIMER_VERSION_COPIED => self.version_copied_tick(),
-                wheel::TIMER_WHEEL => self.wheel_tick(),
                 settings::TIMER_SWITCH => {
                     self.dirty.settings = true;
                     self.need = true;
@@ -3337,13 +3336,14 @@ impl App {
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16;
                 if self.pointer.is_some_and(|(x, y)| self.in_history(x, y)) {
-                    let now = self
-                        .wheel
-                        .wheel(delta, WHEEL_STEP, files::motion(), Instant::now());
+                    let now =
+                        self.wheel
+                            .wheel(-f64::from(delta) / 120.0, WHEEL_STEP, files::motion());
                     if now != 0.0 {
                         self.scroll_by(now);
                     }
-                    self.arm_wheel();
+                    // A glide steps from the next frame on (`wheel_tick`).
+                    self.need = true;
                 }
             }
             WM_SETCURSOR => {
@@ -5457,6 +5457,7 @@ impl App {
             Action::Quit => self.quit = true,
             Action::None => {}
         }
+        self.wheel_tick();
         self.draw_zoom()?;
         if self.signin.is_some() {
             self.close_drop();

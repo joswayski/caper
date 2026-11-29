@@ -71,6 +71,7 @@ pub mod voice_note;
 #[path = "../../desktop/voice-spike/src/media.rs"]
 pub mod voice_media;
 pub mod whats_new;
+pub mod wheel;
 pub mod worker;
 
 pub use host::{Host, Rgba};

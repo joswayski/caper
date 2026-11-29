@@ -863,6 +863,7 @@ impl List {
             .vexpand(true)
             .child(&view)
             .build();
+        crate::wheel::attach(&scroller);
         Self {
             store,
             view,

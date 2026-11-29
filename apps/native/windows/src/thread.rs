@@ -142,7 +142,7 @@ pub struct Pane {
     pub jump: caper_client::jump::Jump,
     pub jump_glide: Option<(f32, std::time::Instant)>,
     /// Eased wheel scrolling, as the channel's history.
-    pub wheel: crate::wheel::Wheel,
+    pub wheel: caper_client::wheel::Wheel,
     width: f32,
     pub composer: Composer,
     has_files: bool,
@@ -2306,15 +2306,15 @@ impl App {
             WM_MOUSEWHEEL if self.pointer.is_some_and(|(x, y)| self.in_thread(x, y)) => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16;
                 let now = self.thread.as_mut()?.wheel.wheel(
-                    delta,
+                    -f64::from(delta) / 120.0,
                     WHEEL_STEP,
                     crate::files::motion(),
-                    std::time::Instant::now(),
                 );
                 if now != 0.0 {
                     self.scroll_thread_by(now as f32);
                 }
-                self.arm_wheel();
+                // A glide steps from the next frame on (`wheel_tick`).
+                self.need = true;
                 done
             }
             WM_SETCURSOR

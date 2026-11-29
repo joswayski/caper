@@ -30,6 +30,7 @@ mod uploads;
 mod video;
 mod viewer;
 mod web_player;
+mod wheel;
 mod zoom;
 
 use gtk::{gio, glib, prelude::*};
