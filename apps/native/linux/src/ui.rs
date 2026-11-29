@@ -120,7 +120,7 @@ pub fn hands(native: &impl IsA<gtk::Widget>) {
 
 /// Marks `popover`'s control under the pointer `.hovered`, which its CSS
 /// styles as `:hover`. A popover that keeps the pointer free (no autohide:
-/// the format bar and the composer's suggestions) shares the window's pointer
+/// the composer's suggestions) shares the window's pointer
 /// focus, and on X11 the window's own leave clears `:hover` from the control
 /// a moment after it lit, so the control never showed it. A leave while the
 /// pointer is still over the popover is that one and keeps the mark.

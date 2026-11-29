@@ -1841,6 +1841,8 @@ impl App {
 
     /// After an edit or caret move in the reply box.
     pub fn thread_composer_changed(&mut self) {
+        // A selection's toolbar may have just appeared: step its entrance.
+        self.arm_arrivals();
         // Kept on every change, so closing the thread, quitting or updating
         // never loses it, and saved to the server (with the open
         // conversation it belongs to) once typing pauses.

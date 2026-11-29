@@ -175,8 +175,11 @@ pub struct Rich {
     bars: RefCell<Vec<gtk::Widget>>,
     /// A bar update is waiting for the layout.
     bars_queued: Cell<bool>,
-    /// The formatting toolbar over a selection.
-    bar: gtk::Popover,
+    /// The formatting toolbar over a selection, at the top of the box
+    /// holding the field, as desktop's.
+    bar: gtk::Box,
+    /// That box.
+    anchor: glib::WeakRef<gtk::Box>,
     /// Its buttons, in `TOOLS` order.
     tools: RefCell<Vec<gtk::ToggleButton>>,
     /// Inside a user action (typing, deleting, pasting, an IME commit).
@@ -226,7 +229,8 @@ fn replace(buffer: &gtk::TextBuffer, from: &str, to: &str) {
 }
 
 /// Makes `view` a formatted composer. Its selection's formatting toolbar
-/// belongs to `anchor`, a box holding the field.
+/// shows in `anchor`, a vertical box holding the field, just above the
+/// field's row.
 pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
     let buffer = view.buffer();
     let tags = [
@@ -251,14 +255,10 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
     for tag in &tags {
         buffer.tag_table().add(tag);
     }
-    let bar = gtk::Popover::new();
-    bar.set_autohide(false);
-    bar.set_has_arrow(false);
-    bar.set_can_focus(false);
-    bar.set_position(gtk::PositionType::Top);
+    let bar: gtk::Box = crate::app::named("GtkBox", "Message formatting");
     bar.add_css_class("format-bar");
-    bar.set_parent(anchor);
-    crate::ui::track_hover(&bar, |widget| widget.is::<gtk::ToggleButton>());
+    bar.set_halign(gtk::Align::Start);
+    bar.set_visible(false);
     let rich = Rc::new_cyclic(|me| Rich {
         me: me.clone(),
         view: view.downgrade(),
@@ -268,13 +268,14 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
         bars: RefCell::default(),
         bars_queued: Cell::new(false),
         bar,
+        anchor: anchor.downgrade(),
         tools: RefCell::default(),
         in_action: Cell::new(false),
         applying: Cell::new(false),
         preedit: Cell::new(false),
         ime: Cell::new(false),
     });
-    let row: gtk::Box = crate::app::named("GtkBox", "Message formatting");
+    let row = &rich.bar;
     for (style, name, icon, key) in TOOLS {
         if style == QUOTE {
             let divider = gtk::Separator::new(gtk::Orientation::Vertical);
@@ -301,7 +302,6 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
         row.append(&button);
         rich.tools.borrow_mut().push(button);
     }
-    rich.bar.set_child(Some(&row));
     // Rewrapping moves the quote bars; it changes the text's height.
     let this = Rc::downgrade(&rich);
     let watch = move |adjustment: Option<gtk::Adjustment>| {
@@ -357,7 +357,7 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
         this.preedit.set(!preedit.is_empty());
         if !preedit.is_empty() {
             this.ime.set(true);
-            this.bar.popdown();
+            this.bar.set_visible(false);
         }
     });
     // GTK copies the selected source, hidden delimiters and all.
@@ -388,7 +388,7 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
     let this = rich.clone();
     focus.connect_leave(move |_| {
         this.end();
-        this.bar.popdown();
+        this.bar.set_visible(false);
     });
     view.add_controller(focus);
     let keys = gtk::EventControllerKey::new();
@@ -663,7 +663,7 @@ impl Rich {
         let buffer = view.buffer();
         let (insert, bound) = selection(&buffer);
         if !(view.has_focus() && view.is_mapped() && insert != bound && !self.preedit.get()) {
-            self.bar.popdown();
+            self.bar.set_visible(false);
             return;
         }
         let source = text(&buffer);
@@ -675,25 +675,20 @@ impl Rich {
             button.set_sensitive(allowed);
             button.set_tooltip_text(Some(&tool_tip(name, key, allowed)));
         }
-        // Its left edge 8 px above the field's, as desktop's.
-        let field = view.parent().unwrap_or_else(|| view.clone().upcast());
-        if let Some(anchor) = self.bar.parent()
-            && let Some(row) = self.bar.child()
-            && let Some(bounds) = field.compute_bounds(&anchor)
+        // Placed once the field is in the box: just above the box's row
+        // that holds it.
+        if self.bar.parent().is_none()
+            && let Some(anchor) = self.anchor.upgrade()
+            && let Some(row) =
+                std::iter::successors(Some(view.clone().upcast()), |w: &gtk::Widget| w.parent())
+                    .find(|w| w.parent().as_ref() == Some(anchor.upcast_ref()))
         {
-            // A hidden popover measures nothing; its buttons do.
-            let (_, width, _, _) = row.measure(gtk::Orientation::Horizontal, -1);
-            self.bar.set_pointing_to(Some(&gdk::Rectangle::new(
-                bounds.x() as i32 + width / 2,
-                bounds.y() as i32 - 8,
-                1,
-                1,
-            )));
+            anchor.insert_child_after(&self.bar, row.prev_sibling().as_ref());
         }
         if !self.bar.is_visible() {
             crate::ui::hands(&self.bar);
             crate::ui::arrive(&self.bar);
-            self.bar.popup();
+            self.bar.set_visible(true);
         }
     }
 }

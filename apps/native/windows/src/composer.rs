@@ -23,6 +23,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::*;
+use windows_numerics::Matrix3x2;
 
 pub const PAD: f32 = 12.0;
 pub const LINE: f32 = 15.0 * 1.35;
@@ -65,6 +66,9 @@ pub struct Composer {
     pub(crate) high: Option<u16>,
     pub(crate) undo: Vec<Snapshot>,
     pub(crate) redo: Vec<Snapshot>,
+    /// When the selection's toolbar was first drawn, for its entrance;
+    /// `None` while it is hidden.
+    pub(crate) format_at: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 pub(crate) struct Snapshot {
@@ -298,6 +302,33 @@ fn units(text: &str, count: usize) -> usize {
 fn is_word(c: u16) -> bool {
     char::from_u32(c as u32).is_some_and(|c| c.is_alphanumeric() || c == '_')
         || (0xD800..0xE000).contains(&c)
+}
+
+/// The run a double-click at `at` selects in `text`: the word, spaces or
+/// punctuation after `at` (before it at the end of a line), never a line break.
+fn word_around(text: &[u16], at: usize) -> (usize, usize) {
+    let class = |c: u16| match c {
+        0x0A | 0x0D => 0,
+        0x20 | 0x09 => 1,
+        _ if is_word(c) => 2,
+        _ => 3,
+    };
+    let at = at.min(text.len());
+    let c = match text.get(at) {
+        Some(&c) if class(c) != 0 => c,
+        _ => match at.checked_sub(1).map(|i| text[i]) {
+            Some(c) if class(c) != 0 => c,
+            _ => return (at, at),
+        },
+    };
+    let (mut s, mut e) = (at, at);
+    while s > 0 && class(text[s - 1]) == class(c) {
+        s -= 1;
+    }
+    while e < text.len() && class(text[e]) == class(c) {
+        e += 1;
+    }
+    (s, e)
 }
 
 /// The word boundary before (`backward`) or after visible scalar `at`, as the
@@ -792,6 +823,33 @@ impl Composer {
         }
     }
 
+    /// How far the toolbar's entrance has come, 0 to 1 (web's
+    /// `chat-format-arrive`, with a menu's short rise): its first draw starts
+    /// it, and hiding it resets it.
+    fn format_shown(&self) -> f32 {
+        if self.format_height() == 0.0 {
+            self.format_at.set(None);
+            return 0.0;
+        }
+        let at = self.format_at.get().unwrap_or_else(|| {
+            let now = std::time::Instant::now();
+            self.format_at.set(Some(now));
+            now
+        });
+        if !crate::files::motion() {
+            return 1.0;
+        }
+        crate::motion::ease(at.elapsed().as_secs_f64() / crate::motion::FAST) as f32
+    }
+
+    /// Whether the toolbar is still arriving and needs another frame (asking
+    /// starts the entrance of one that just appeared).
+    pub fn format_arriving(&self) -> bool {
+        (0.0..1.0).contains(&self.format_shown())
+            && self.format_at.get().is_some()
+            && crate::files::motion()
+    }
+
     /// A toolbar button, in the box's coordinates, while the toolbar shows.
     pub fn format_rect(&self, style: Style) -> Option<(f32, f32, f32, f32)> {
         let k = Style::ALL.iter().position(|s| *s == style)?;
@@ -1143,8 +1201,8 @@ impl Composer {
         (y + h - max).clamp(0.0, self.text_h - max)
     }
 
-    /// The text position (a source offset) at layout point (x, y).
-    pub fn hit(&self, x: f32, y: f32) -> usize {
+    /// The `shown_text` offset at layout point (x, y).
+    fn shown_hit(&self, x: f32, y: f32) -> usize {
         let Some(l) = &self.layout else { return 0 };
         let mut trailing = BOOL(0);
         let mut inside = BOOL(0);
@@ -1162,6 +1220,12 @@ impl Composer {
         if !self.comp.is_empty() && p > caret {
             p = p.saturating_sub(self.comp.len()).max(caret);
         }
+        p
+    }
+
+    /// The text position (a source offset) at layout point (x, y).
+    pub fn hit(&self, x: f32, y: f32) -> usize {
+        let p = self.shown_hit(x, y);
         match self.rich {
             Some(_) => {
                 let s = shown(&self.text);
@@ -1169,6 +1233,13 @@ impl Composer {
             }
             None => p.min(self.text.len()),
         }
+    }
+
+    /// Selects the word (or run of spaces or punctuation) at layout point
+    /// (x, y), as a double-click does in any text box.
+    pub fn select_word(&mut self, x: f32, y: f32) {
+        let (s, e) = word_around(&self.shown_text(), self.shown_hit(x, y));
+        self.select_shown(s, e);
     }
 
     /// Draws the whole composer box (DIPs, origin at the box's top-left);
@@ -1194,21 +1265,47 @@ impl Composer {
             // gap before Quote; a pressed button (the selection has
             // its style) is washed with the accent, and the hovered one
             // lifts (`format_button`).
+            // It arrives rather than popping in: a fade and a 4 DIP rise.
             if let (Some((x0, y0, _, h)), Some((x1, _, w1, _))) = (
                 self.format_rect(Style::Bold),
                 self.format_rect(Style::Spoiler),
             ) {
-                fill_round(
-                    dc,
-                    rect(x0, y0, x1 + w1, y0 + h),
-                    crate::theme::RADIUS,
-                    &g.brushes.hover,
-                );
-            }
-            for style in Style::ALL {
-                if let Some(r) = self.format_rect(style) {
-                    format_button(g, dc, r, style, self.pressed(style), hover == Some(style))?;
+                let shown = self.format_shown();
+                let bar = rect(x0, y0, x1 + w1, y0 + h);
+                let mut before = Matrix3x2::default();
+                if shown < 1.0 {
+                    dc.GetTransform(&mut before);
+                    dc.SetTransform(&(Matrix3x2::translation(0.0, 4.0 * (1.0 - shown)) * before));
+                    dc.PushLayer(
+                        &D2D1_LAYER_PARAMETERS1 {
+                            contentBounds: bar,
+                            opacity: shown,
+                            maskTransform: Matrix3x2::identity(),
+                            ..Default::default()
+                        },
+                        None,
+                    );
                 }
+                fill_round(dc, bar, crate::theme::RADIUS, &g.brushes.hover);
+                let drawn =
+                    Style::ALL
+                        .into_iter()
+                        .try_for_each(|style| match self.format_rect(style) {
+                            Some(r) => format_button(
+                                g,
+                                dc,
+                                r,
+                                style,
+                                self.pressed(style),
+                                hover == Some(style),
+                            ),
+                            None => Ok(()),
+                        });
+                if shown < 1.0 {
+                    dc.PopLayer();
+                    dc.SetTransform(&before);
+                }
+                drawn?;
             }
             let (left, top) = self.inset;
             dc.PushAxisAlignedClip(
@@ -1240,6 +1337,28 @@ mod tests {
 
     fn source(c: &Composer) -> String {
         String::from_utf16(&c.text).unwrap()
+    }
+
+    /// A double-click selects the visible word under it, never a line break
+    /// or a formatted composer's hidden markers.
+    #[test]
+    fn double_click_selects_the_visible_word() {
+        let around = |s: &str, at| word_around(&wide(s), at);
+        assert_eq!(around("tomato soup", 2), (0, 6));
+        assert_eq!(around("tomato soup", 6), (6, 7));
+        assert_eq!(around("tomato soup", 11), (7, 11));
+        assert_eq!(around("is it?!  ok", 5), (5, 7));
+        assert_eq!(around("one\ntwo", 3), (0, 3));
+        assert_eq!(around("one\n\ntwo", 4), (4, 4));
+        assert_eq!(around("", 0), (0, 0));
+
+        let mut c = Composer::formatted();
+        c.set_text(wide("nigerian *princed* sd"));
+        let shown = c.shown_text();
+        assert_eq!(String::from_utf16_lossy(&shown), "nigerian princed sd");
+        let (s, e) = word_around(&shown, 11);
+        c.select_shown(s, e);
+        assert_eq!(String::from_utf16_lossy(&c.copied()), "princed");
     }
 
     /// Plain fields edit raw text, so markers typed or pasted by hand stay

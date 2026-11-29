@@ -1316,9 +1316,11 @@ import CaperCore
         let showFormat = focused && !composerField.isHidden && !composer.hasMarkedText() && range.length > 0 && !formatToolbarDismissed
         if showFormat {
             formatToolbar.update(text: composer.string, selection: range)
+            let opening = formatToolbar.isHidden
             formatToolbar.isHidden = false
             layoutFormatToolbar()
             formatToolbar.syncHover()
+            if opening { formatToolbar.arrive() }
         } else {
             formatToolbar.isHidden = true
         }
@@ -1653,6 +1655,21 @@ private final class AppKitTypingBackdrop: NSView {
     var preferredSize: NSSize {
         let count = CGFloat(MessageFormattingAction.all.count)
         return NSSize(width: count * buttonSize + dividerGap, height: buttonSize)
+    }
+
+    /// Arrives rather than popping in, as the suggestions do: a fade and a
+    /// short rise (shared/design.css --motion-fast and --ease-out).
+    func arrive() {
+        layer?.removeAnimation(forKey: "entrance")
+        guard !CaperAccessibility.reduceMotion, let layer else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0; fade.toValue = 1
+        let rise = CABasicAnimation(keyPath: "transform.translation.y")
+        rise.fromValue = 4; rise.toValue = 0  // The stage is flipped: from just below.
+        let entrance = CAAnimationGroup()
+        entrance.animations = [fade, rise]; entrance.duration = 0.14
+        entrance.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+        layer.add(entrance, forKey: "entrance")
     }
 
     override init(frame: NSRect) {

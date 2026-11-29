@@ -1768,6 +1768,8 @@ impl App {
 
     pub fn composer_changed(&mut self) {
         self.composer.caret_on = true;
+        // A selection's toolbar may have just appeared: step its entrance.
+        self.arm_arrivals();
         // Kept on every change, so quitting or updating never loses it, and
         // saved to the server once typing pauses.
         if let Some(open) = &self.ids.open {
@@ -2154,6 +2156,31 @@ impl App {
             }
             self.caret_dirty();
         }
+    }
+
+    /// A double-click in the focused text field selects the word under the
+    /// pointer, as in any Windows text box. Its first click already focused
+    /// the field and collapsed the caret there; a field the click missed
+    /// keeps the double-click for whatever is under it.
+    fn select_field_word(&mut self, x: f32, y: f32) -> bool {
+        let Some((f, (tx, ty))) = self.focused_field() else {
+            return false;
+        };
+        let (lx, ly) = (x - tx, y - ty);
+        let scroll = f.scroll();
+        let shown = f
+            .text_h
+            .clamp(composer::LINE, composer::LINE * composer::MAX_LINES);
+        let on = (-composer::PAD..=f.width + composer::PAD).contains(&lx)
+            && (scroll - composer::PAD..=scroll + shown + composer::PAD).contains(&ly);
+        if !on || f.caret != f.anchor || !f.comp.is_empty() {
+            return false;
+        }
+        if let Some(f) = self.focused_field_mut() {
+            f.select_word(lx, ly - scroll);
+        }
+        self.field_changed(false);
+        true
     }
 
     /// After an edit or caret move in the focused field.
@@ -2846,6 +2873,9 @@ impl App {
             && let Some(r) = self.navigation_key(wp, ctrl, shift)
         {
             return Some(r);
+        }
+        if msg == WM_LBUTTONDBLCLK && self.select_field_word(x, y) {
+            return Some(LRESULT(0));
         }
         // A click Caper saw was outside the player: keys come back here.
         if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN)
@@ -4332,6 +4362,7 @@ impl App {
         .filter(|(y, ..)| *y < (y1 - y0) as f32 / s && *y + list::HEAD_H > 0.0);
         // The jump highlight, while its fade has strength left.
         let strength = self.focus_strength();
+        let focus_color = gfx::color(self.focus_color(strength), 1.0);
         let focused = self
             .focused
             .as_ref()
@@ -4369,9 +4400,8 @@ impl App {
                         .row(i)
                         .map_or(0.0, |r| list::highlight_top(r, c.messages[i].grouped));
                     if focused == Some(i) {
-                        g.brushes.focused.SetOpacity(strength);
+                        g.brushes.focused.SetColor(&focus_color);
                         dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.focused);
-                        g.brushes.focused.SetOpacity(1.0);
                     }
                     if hover == Some(i) {
                         dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.hover);

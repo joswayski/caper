@@ -322,13 +322,18 @@ impl App {
             && unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() }
     }
 
-    pub fn arm_arrivals(&self) {
-        if self.rows.arrivals.active()
+    /// Whether a row or a composer's formatting toolbar is still arriving.
+    fn arriving(&self) -> bool {
+        self.rows.arrivals.active()
+            || self.composer.format_arriving()
             || self
                 .thread
                 .as_ref()
-                .is_some_and(|t| t.rows.arrivals.active())
-        {
+                .is_some_and(|t| t.rows.arrivals.active() || t.composer.format_arriving())
+    }
+
+    pub fn arm_arrivals(&self) {
+        if self.arriving() {
             unsafe {
                 SetTimer(Some(self.hwnd), TIMER_ARRIVAL, 16, None);
             }
@@ -353,13 +358,11 @@ impl App {
                 .arrivals
                 .tick(enabled && thread_shown && t.at_end)
                 .is_empty();
+            // A shown toolbar redraws, so its last frame lands at rest.
+            self.dirty.thread_box |= t.composer.format_height() > 0.0;
         }
-        if !self.rows.arrivals.active()
-            && self
-                .thread
-                .as_ref()
-                .is_none_or(|t| !t.rows.arrivals.active())
-        {
+        self.dirty.composer |= self.composer.format_height() > 0.0;
+        if !self.arriving() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ARRIVAL);
             }
