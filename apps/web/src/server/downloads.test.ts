@@ -97,10 +97,9 @@ test("each homepage offers only its own platform: direct links except for the Li
         }),
       }),
     );
-    // The download buttons, up to the stats link that follows them.
     const actions = markup.slice(
       markup.indexOf('<div class="app-downloads">'),
-      markup.indexOf('<a class="stats-link"'),
+      markup.indexOf('<section class="contact"'),
     );
     assert.deepEqual(
       [...actions.matchAll(/href="([^"]+)"/g)].map((match) => match[1]),

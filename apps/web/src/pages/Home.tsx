@@ -12,17 +12,7 @@ import {
   useInteractions,
   useRole,
 } from "@floating-ui/react";
-import {
-  ChartNoAxesColumnIncreasing,
-  Check,
-  ChevronDown,
-  Copy,
-  ExternalLink,
-  Hash,
-  Mail,
-  TriangleAlert,
-  X,
-} from "lucide-react";
+import { ChartNoAxesColumnIncreasing, Check, ChevronDown, Copy, ExternalLink, Hash, Mail, X } from "lucide-react";
 import AccountNav from "../account/AccountNav";
 import type { Account } from "../account/client";
 import LiveWindow from "../components/LiveWindow";
@@ -89,6 +79,10 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
       <header className="site-header">
         <Wordmark />
         <div className="site-header-actions">
+          <a className="stats-link" href="/stats">
+            <ChartNoAxesColumnIncreasing aria-hidden="true" />
+            <span className="stats-link-label">Stats</span>
+          </a>
           <AccountNav account={account} />
         </div>
       </header>
@@ -117,17 +111,7 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
                 View source
               </a>
             </div>
-            <a className="stats-link" href="/stats">
-              <ChartNoAxesColumnIncreasing aria-hidden="true" />
-              Caper by the numbers
-            </a>
           </div>
-          <p className="wip-alert" role="note">
-            <TriangleAlert aria-hidden="true" />
-            <span>
-              <strong>Work in progress.</strong> Expect bugs and unfinished features.
-            </span>
-          </p>
           <section className="contact" aria-labelledby="feedback-heading">
             <h2 id="feedback-heading">Questions or feedback?</h2>
             <FeedbackList />

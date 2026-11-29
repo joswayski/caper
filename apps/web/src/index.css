@@ -323,31 +323,51 @@
   height: 18px;
   flex: none;
 }
+/* Header link beside the account links, matching their size and weight. */
 .stats-link {
+  position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 8px;
-  margin-top: 16px;
+  gap: 6px;
+  padding-block: 10px;
   border-radius: 4px;
-  color: var(--text-muted);
-  font-size: 0.84rem;
-  font-weight: 600;
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 700;
   text-decoration: none;
-  transition: color var(--motion-fast) var(--ease-out);
+  text-underline-offset: 4px;
 }
 .stats-link svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   flex: none;
+  color: var(--text-muted);
+}
+/* Phones keep the account links readable: the chart icon alone, still named "Stats". */
+@media (max-width: 560px) {
+  .stats-link svg {
+    width: 18px;
+    height: 18px;
+    color: var(--text);
+  }
+  .stats-link-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 @media (hover: hover) {
   .stats-link:hover {
-    color: var(--text);
+    text-decoration: underline;
   }
 }
 .stats-link:focus-visible {
   outline: 2px solid var(--terracotta);
-  outline-offset: 4px;
+  outline-offset: 2px;
 }
 .app-downloads p {
   margin: 8px 0 0;
@@ -474,27 +494,6 @@
   outline: 2px solid var(--link);
   outline-offset: 4px;
   border-radius: 2px;
-}
-/* Under the buttons: a quiet one-line warning, then the contact card. */
-.hero-copy > .wip-alert {
-  display: flex;
-  gap: 8px;
-  max-width: 380px;
-  margin: 16px 0 0;
-  color: var(--text-muted);
-  font-size: 0.8125rem;
-  line-height: 1.55;
-}
-.wip-alert svg {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  margin-top: 2px;
-  color: var(--terracotta-bright);
-}
-.wip-alert strong {
-  color: var(--terracotta-bright);
-  font-weight: 600;
 }
 .hero-copy > .contact {
   max-width: 380px;
@@ -798,13 +797,9 @@
   /* The copy below the window sits above its stage (z-index 3), so the
      window's floor shadow falls behind the download buttons instead of
      dimming them. */
-  .hero-copy > :is(.app-downloads, .wip-alert, .contact) {
+  .hero-copy > :is(.app-downloads, .contact) {
     position: relative;
     z-index: 4;
-  }
-  .hero-copy > .wip-alert {
-    order: 7;
-    max-width: 560px;
   }
   .hero-copy > .contact {
     order: 8;
