@@ -2658,7 +2658,14 @@ impl App {
                 state.layout += 1;
             }
             AccountResult::NotificationsSaved { scope, result } => {
-                state.settings.notifications.finish_save(&scope, result);
+                // A change made while this one saved goes next.
+                if let Some(change) = state.settings.notifications.finish_save(&scope, result) {
+                    if scope == Scope::Account {
+                        state.settings.pause_last =
+                            matches!(change, caper_client::notifications::Change::Pause(_));
+                    }
+                    self.account_op(state, AccountOperation::SaveNotifications { scope, change });
+                }
                 state.layout += 1;
             }
             result @ (AccountResult::Accepted { .. } | AccountResult::Declined { .. }) => {

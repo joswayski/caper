@@ -240,12 +240,12 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     val settings = state.notificationSettings
     DoNotDisturbGroup(state, viewModel)
     HorizontalDivider(color = Border)
-    SettingChoices("Notify me about", accountLevelOptions, settings?.level, settings != null && ACCOUNT_LEVEL_KEY !in state.notificationSaving, viewModel::setNotificationLevel)
+    SettingChoices("Notify me about", accountLevelOptions, settings?.level, settings != null, viewModel::setNotificationLevel)
     NotificationSaveError(state.notificationErrors[ACCOUNT_LEVEL_KEY]) { viewModel.dismissNotificationError(ACCOUNT_LEVEL_KEY) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(settings?.voiceStarted ?: true, viewModel::setVoiceStartedNotifications,
             Modifier.semantics { contentDescription = "When voice starts in a space" },
-            enabled = settings != null && VOICE_KEY !in state.notificationSaving)
+            enabled = settings != null)
         Text("When voice starts in a space", fontSize = 13.sp)
     }
     NotificationSaveError(state.notificationErrors[VOICE_KEY]) { viewModel.dismissNotificationError(VOICE_KEY) }
@@ -255,7 +255,7 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
         if (error != null) TextButton(viewModel::refreshNotificationSettings, shape = MaterialTheme.shapes.small) { Text("Retry") }
     }
     if (!pushAvailable) return
-    SettingChoices("Send to this phone", mobileOptions, settings?.mobile, settings != null && MOBILE_KEY !in state.notificationSaving, viewModel::setMobileNotifications)
+    SettingChoices("Send to this phone", mobileOptions, settings?.mobile, settings != null, viewModel::setMobileNotifications)
     NotificationSaveError(state.notificationErrors[MOBILE_KEY]) { viewModel.dismissNotificationError(MOBILE_KEY) }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small).toggleable(pushEnabled, enabled = !pushWorking, role = Role.Switch) {
@@ -299,7 +299,8 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
 @Composable private fun DoNotDisturbGroup(state: AppUiState, viewModel: CaperViewModel) {
     val settings = state.notificationSettings
     val label = rememberDndLabel(settings?.pausedUntil)
-    val enabled = settings != null && PAUSE_KEY !in state.notificationSaving
+    // Not while saving: a change then waits its turn, and dimming the group flashes it.
+    val enabled = settings != null
     SettingLabel("Do Not Disturb")
     Text(if (label == null) "Off" else "On · $label", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp)
     Column {
@@ -337,7 +338,8 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
 @Composable internal fun DoNotDisturbButton(state: AppUiState, viewModel: CaperViewModel) {
     val settings = state.notificationSettings
     val label = rememberDndLabel(settings?.pausedUntil)
-    val enabled = settings != null && PAUSE_KEY !in state.notificationSaving
+    // Not while saving: a change then waits its turn, and dimming the group flashes it.
+    val enabled = settings != null
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton({ open = true; viewModel.refreshNotificationSettings() },

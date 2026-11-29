@@ -468,12 +468,14 @@ impl App {
             picker
                 .list
                 .set_tooltip_text((!idle).then_some("End the microphone test to change devices."));
-            picker.hint.set_label(if voice.refreshing_devices {
-                "Finding devices…"
-            } else if devices.is_empty() {
-                "No devices found. Check system audio settings."
-            } else {
+            // Only in place of an empty list: a refresh over listed devices
+            // keeps the dialog still rather than pushing it down and back.
+            picker.hint.set_label(if !devices.is_empty() {
                 ""
+            } else if voice.refreshing_devices {
+                "Finding devices…"
+            } else {
+                "No devices found. Check system audio settings."
             });
             picker.hint.set_visible(!picker.hint.label().is_empty());
         }
@@ -746,7 +748,7 @@ impl App {
             });
             body.append(&choice);
         }
-        if refreshing {
+        if refreshing && devices.is_empty() {
             body.append(&label("Finding devices…", &["muted", "small"]));
         } else if devices.is_empty() {
             let none = label(

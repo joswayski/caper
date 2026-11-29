@@ -8487,7 +8487,7 @@ private struct NotificationsSheet: View {
                     Toggle("When voice starts in a space", isOn: Binding(
                         get: { model.notificationSettings?.voiceStarted ?? true },
                         set: { enabled in Task { await model.setVoiceStartedNotifications(enabled) } }))
-                        .disabled(model.notificationSettings == nil || model.accountNotificationsSaving.contains("voiceStarted"))
+                        .disabled(model.notificationSettings == nil)
                     if model.pushAvailable { phoneSection }
                     status
                 }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
@@ -8505,7 +8505,7 @@ private struct NotificationsSheet: View {
                 SettingsChoiceRow(title: level.accountTitle, selected: model.notificationSettings?.level == level) {
                     Task { await model.setAccountNotificationLevel(level) }
                 }
-                .disabled(model.notificationSettings == nil || model.accountNotificationsSaving.contains("level"))
+                .disabled(model.notificationSettings == nil)
                 .accessibilityIdentifier("notify-level-\(level.rawValue)")
             }
         }
@@ -8521,7 +8521,7 @@ private struct NotificationsSheet: View {
                 SettingsChoiceRow(title: policy.title, selected: model.notificationSettings?.mobile == policy) {
                     Task { await model.setMobilePushPolicy(policy) }
                 }
-                .disabled(model.notificationSettings == nil || model.accountNotificationsSaving.contains("mobile"))
+                .disabled(model.notificationSettings == nil)
                 .accessibilityIdentifier("notify-mobile-\(policy.rawValue)")
             }
             Toggle("Notifications on this phone", isOn: pushBinding)

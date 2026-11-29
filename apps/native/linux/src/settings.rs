@@ -652,23 +652,24 @@ impl App {
                 (Scope::Account, Change::Level(Some(level)))
                     if state.settings.notifications.account_level() == Some(*level)
             );
-            if unchanged
-                || state.token.is_none()
-                || !state.settings.notifications.begin(&scope, &change)
-            {
+            if unchanged || state.token.is_none() {
                 drop(state);
                 self.render_settings();
                 return;
             }
-            if scope == Scope::Account {
-                state.settings.pause_last = matches!(change, Change::Pause(_));
+            // False also while this scope saves: the change shows now and
+            // is sent once that save settles.
+            if state.settings.notifications.begin(&scope, &change) {
+                if scope == Scope::Account {
+                    state.settings.pause_last = matches!(change, Change::Pause(_));
+                }
+                self.account_op(
+                    &state,
+                    AccountOperation::SaveNotifications { scope, change },
+                );
             }
             // The account bar shows Do Not Disturb, rows their mutes.
             state.layout += 1;
-            self.account_op(
-                &state,
-                AccountOperation::SaveNotifications { scope, change },
-            );
         }
         self.render_layout();
         self.render_settings();
@@ -696,7 +697,7 @@ impl App {
             let notifications = &state.settings.notifications;
             (
                 pause_label(notifications),
-                notifications.ready() && !notifications.saving(&Scope::Account),
+                notifications.ready(),
                 state.settings.pause_last && notifications.error(&Scope::Account).is_some(),
             )
         };
@@ -836,7 +837,8 @@ impl App {
         );
         // Notifications: only enabled once loaded.
         let level = settings.notifications.account_level();
-        let saving = settings.notifications.saving(&Scope::Account);
+        // Not greyed out while saving: a change made then waits its turn
+        // (`Notifications::begin`), and greying the group out flashes it.
         let account_error = settings.notifications.error(&Scope::Account);
         // Do Not Disturb.
         let paused = pause_label(&settings.notifications);
@@ -846,10 +848,9 @@ impl App {
                 .map_or_else(|| "Off".to_owned(), |until| format!("On · {until}")),
         );
         for button in &dialog.dnd_presets {
-            button.set_sensitive(level.is_some() && !saving);
+            button.set_sensitive(level.is_some());
         }
         dialog.dnd_off.set_visible(paused.is_some());
-        dialog.dnd_off.set_sensitive(!saving);
         let pause_error = settings.pause_last && account_error.is_some();
         status(&dialog.dnd_error, pause_error.then_some(PAUSE_ERROR), true);
         for (choice, check) in &dialog.levels {
@@ -858,9 +859,7 @@ impl App {
                 check.set_active(true);
             }
         }
-        dialog
-            .voice_started
-            .set_sensitive(level.is_some() && !saving);
+        dialog.voice_started.set_sensitive(level.is_some());
         let voice = settings.notifications.account_voice_started();
         if dialog.voice_started.is_active() != voice {
             dialog.voice_started.set_active(voice);

@@ -411,7 +411,6 @@ pub struct Snapshot {
     pub pause_error: Option<String>,
     /// Your name, @username, colour, initials and avatar (Profile).
     pub me: Option<(String, String, u32, String, crate::avatars::Avatar)>,
-    pub notify_saving: bool,
     pub notify_load_error: Option<String>,
     pub notify_error: Option<String>,
     pub privacy: Option<String>,
@@ -502,6 +501,8 @@ pub struct Settings {
     /// Client DIPs: the card and its scrolling body.
     card: Rect,
     body: Rect,
+    /// The card's top as first laid out for this page and window size.
+    top: Option<(Page, f32, f32, f32)>,
     /// Launch at login as last read or set, and why reading or changing it
     /// failed.
     pub launch: bool,
@@ -528,6 +529,7 @@ impl Settings {
             focus: Some(SPart::Close),
             card: (0.0, 0.0, 0.0, 0.0),
             body: (0.0, 0.0, 0.0, 0.0),
+            top: None,
             launch,
             startup_error,
             notice: String::new(),
@@ -562,8 +564,10 @@ impl Settings {
                 s.updates.can_check && s.updates.status != caper_client::updates::Status::Checking
             }
             SPart::RetryHighlights => s.highlights.as_ref().is_some_and(|h| !h.loading),
+            // Not while saving: a change made then waits its turn
+            // (`Notifications::begin`), and greying the group out flashes it.
             SPart::Level(_) | SPart::VoiceStarted | SPart::Pause(_) | SPart::PauseOff => {
-                s.level.is_some() && !s.notify_saving
+                s.level.is_some()
             }
             SPart::Privacy(_) => s.privacy.is_some(),
             SPart::Unblock(_) => !s.block_busy,
@@ -740,10 +744,20 @@ impl Settings {
         }
         let content_h = b.y;
         let card_h = (HEAD_H + content_h + PAD).min(h - 48.0).max(HEAD_H + 40.0);
-        let (cx, cy) = (
-            ((w - card_w) / 2.0).round(),
-            ((h - card_h) / 2.0).max(24.0).round(),
-        );
+        let cx = ((w - card_w) / 2.0).round();
+        // Centred when it opens or the window or page changes; after that
+        // the top stays put while the content fits below it and only the
+        // bottom edge follows, so a line coming or going (Turn off, an
+        // error) never moves the card.
+        let cy = match self.top {
+            Some((page, tw, th, top))
+                if page == self.page && tw == w && th == h && card_h <= h - top - 24.0 =>
+            {
+                top
+            }
+            _ => ((h - card_h) / 2.0).max(24.0).round(),
+        };
+        self.top = Some((self.page, w, h, cy));
         self.card = (cx, cy, card_w, card_h);
         self.body = (cx, cy + HEAD_H, card_w, card_h - HEAD_H - PAD);
         self.items = b.items;
@@ -2450,6 +2464,12 @@ impl App {
                 self.events |= EV_SCREEN;
                 self.need = true;
                 done
+            }
+            // The window takes double-clicks (CS_DBLCLKS), so a quick second
+            // click on a part, such as a switch turned straight back, arrives
+            // as one; it presses again.
+            WM_LBUTTONDBLCLK if s.hit(x, y).is_some() => {
+                self.settings_input(WM_LBUTTONDOWN, wp, x, y)
             }
             WM_LBUTTONDBLCLK => done,
             WM_SETCURSOR => {

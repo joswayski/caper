@@ -1200,6 +1200,11 @@ impl App {
                     d.field_for_mut(p).insert(&[c]);
                 }
             }
+            // The window takes double-clicks (CS_DBLCLKS), so a quick second
+            // click on a part arrives as one; it presses again.
+            WM_LBUTTONDBLCLK if d.profile_hit(x, y).is_some() => {
+                return self.profile_edit_input(WM_LBUTTONDOWN, wp, x, y, ctrl, shift);
+            }
             _ => return None,
         }
         self.dialog_changed();

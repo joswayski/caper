@@ -1165,6 +1165,11 @@ impl App {
                     self.attachment_editor_changed();
                 }
             }
+            // The window takes double-clicks (CS_DBLCLKS), so a quick second
+            // click on a part arrives as one; it presses again.
+            WM_LBUTTONDBLCLK if e.hit(x, y).is_some_and(|p| p != Part::Field) => {
+                return self.attachment_editor_input(WM_LBUTTONDOWN, wp, x, y, ctrl, shift);
+            }
             WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_RBUTTONDOWN | WM_RBUTTONUP => {}
             _ => return None,
         }

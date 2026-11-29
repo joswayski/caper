@@ -127,6 +127,15 @@ let revision = 0;
 let pending = 0;
 let refreshing: Promise<void> | undefined;
 let expiry: ReturnType<typeof setTimeout> | undefined;
+// Account saves go out one at a time, in the order they were chosen, so a quick toggle and back
+// lands as the last choice instead of racing the first.
+let accountSaves: Promise<unknown> = Promise.resolve();
+
+function queueAccountSave<T>(send: () => Promise<T>): Promise<T> {
+  const run = accountSaves.then(send, send);
+  accountSaves = run.catch(() => undefined);
+  return run;
+}
 
 function publish(next: NotificationState) {
   state = next;
@@ -220,7 +229,7 @@ export async function setNotificationLevel(level: NotificationLevel) {
   pending++;
   publish({ ...state, level });
   try {
-    const settings = await updateNotificationSettings({ level });
+    const settings = await queueAccountSave(() => updateNotificationSettings({ level }));
     // Overrides may have changes of their own in flight; take only the account fields.
     if (mine === revision) publish({ ...state, level: settings.level, mobile: settings.mobile });
   } catch (error) {
@@ -237,7 +246,7 @@ export async function setVoiceStarted(voiceStarted: boolean) {
   pending++;
   publish({ ...state, voiceStarted });
   try {
-    const settings = await updateNotificationSettings({ voiceStarted });
+    const settings = await queueAccountSave(() => updateNotificationSettings({ voiceStarted }));
     if (mine === revision) publish({ ...state, voiceStarted: settings.voiceStarted });
   } catch (error) {
     if (state.voiceStarted === voiceStarted) publish({ ...state, voiceStarted: previous });
@@ -254,7 +263,7 @@ export async function setPausedUntil(pausedUntil: MutedUntil) {
   pending++;
   publish({ ...state, pausedUntil });
   try {
-    const settings = await updateNotificationSettings({ pausedUntil });
+    const settings = await queueAccountSave(() => updateNotificationSettings({ pausedUntil }));
     if (mine === revision) publish({ ...state, pausedUntil: settings.pausedUntil });
   } catch (error) {
     if (state.pausedUntil === pausedUntil) publish({ ...state, pausedUntil: previous });

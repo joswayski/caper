@@ -2765,6 +2765,12 @@ impl App {
                 self.need = true;
                 done
             }
+            // The window takes double-clicks (CS_DBLCLKS), so a quick second
+            // click on a part, such as a switch turned straight back, arrives
+            // as one; it presses again.
+            WM_LBUTTONDBLCLK if d.hit(x, y).is_some() => {
+                self.dialog_input(WM_LBUTTONDOWN, wp, x, y, ctrl, shift)
+            }
             WM_LBUTTONDBLCLK | WM_MOUSEWHEEL => done,
             WM_SETCURSOR => {
                 let at = self.pointer;

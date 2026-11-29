@@ -224,6 +224,9 @@ pub struct Notifications {
     settings: Option<NotificationSettings>,
     /// Scopes with a save in flight, and what to restore if it fails.
     saving: BTreeMap<Scope, Previous>,
+    /// Changes made while their scope was saving, sent in order once it
+    /// settles, each with what to restore if it fails.
+    queued: BTreeMap<Scope, Vec<(Change, Previous)>>,
     /// Bumps when a change starts, so a load sent earlier cannot undo it.
     revision: u64,
     loading: bool,
@@ -262,89 +265,79 @@ impl Notifications {
         }
     }
 
-    /// Applies `change` at once and returns whether to save it. Nothing
-    /// changes before the first load, while this scope is saving, or when the
-    /// choice is already current.
+    /// Applies `change` at once and returns whether to save it now. Nothing
+    /// changes before the first load or when the choice is already current.
+    /// A change to a scope that is still saving waits its turn: it shows at
+    /// once and `finish_save` hands it back to send, so a quick second
+    /// click is never dropped.
     pub fn begin(&mut self, scope: &Scope, change: &Change) -> bool {
-        if self.saving.contains_key(scope) {
-            return false;
-        }
         let Some(settings) = self.settings.as_mut() else {
             return false;
         };
-        let previous = match (scope, change) {
-            (Scope::Account, Change::VoiceStarted(Some(enabled))) => {
-                if settings.voice_started == *enabled {
-                    return false;
-                }
-                Previous::VoiceStarted(std::mem::replace(&mut settings.voice_started, *enabled))
-            }
-            (Scope::Account, Change::Level(Some(level))) => {
-                if settings.level == *level {
-                    return false;
-                }
-                Previous::Level(std::mem::replace(&mut settings.level, *level))
-            }
-            (Scope::Account, Change::Pause(until)) => {
-                if settings.paused_until == *until {
-                    return false;
-                }
-                Previous::Pause(std::mem::replace(&mut settings.paused_until, until.clone()))
-            }
-            (Scope::Account, _) => return false,
-            (scope, change) => {
-                let previous = settings
-                    .overrides
-                    .iter()
-                    .find(|entry| Scope::of(entry).as_ref() == Some(scope))
-                    .cloned();
-                let mut entry = previous.clone().unwrap_or_else(|| scope.empty());
-                match change {
-                    Change::VoiceStarted(enabled) => entry.voice_started = *enabled,
-                    Change::Level(level) => entry.level = *level,
-                    Change::Mute(until) => entry.muted_until = until.clone(),
-                    Change::Pause(_) => return false,
-                }
-                if previous.as_ref() == Some(&entry)
-                    || (previous.is_none() && entry == scope.empty())
-                {
-                    return false;
-                }
-                set_entry(&mut settings.overrides, scope, Some(entry));
-                Previous::Override(previous)
-            }
+        let Some(previous) = apply(settings, scope, change) else {
+            return false;
         };
-        self.saving.insert(scope.clone(), previous);
         self.revision += 1;
         self.error = None;
+        if self.saving.contains_key(scope) {
+            let queue = self.queued.entry(scope.clone()).or_default();
+            // The latest choice of each kind wins; reverting it restores the
+            // value from before the first one.
+            let kind = std::mem::discriminant(change);
+            match queue
+                .iter_mut()
+                .find(|(c, _)| std::mem::discriminant(c) == kind)
+            {
+                Some(entry) => entry.0 = change.clone(),
+                None => queue.push((change.clone(), previous)),
+            }
+            return false;
+        }
+        self.saving.insert(scope.clone(), previous);
         true
     }
 
-    pub fn finish_save(&mut self, scope: &Scope, result: Result<Saved, String>) {
-        let Some(previous) = self.saving.remove(scope) else {
-            return;
-        };
+    /// Settles the scope's save and returns its next waiting change to
+    /// send, if any. A failure reverts it and every change waiting behind it.
+    pub fn finish_save(&mut self, scope: &Scope, result: Result<Saved, String>) -> Option<Change> {
+        let previous = self.saving.remove(scope)?;
+        let mut queue = self.queued.remove(scope).unwrap_or_default();
         match result {
-            Ok(Saved::Settings(settings)) => {
-                self.settings = Some(self.with_pending(settings));
-            }
-            Ok(Saved::Override(entry)) => {
-                if let Some(settings) = self.settings.as_mut() {
-                    set_entry(&mut settings.overrides, scope, Some(entry));
-                }
-            }
             Err(error) => {
                 if let Some(settings) = self.settings.as_mut() {
-                    match previous {
-                        Previous::VoiceStarted(enabled) => settings.voice_started = enabled,
-                        Previous::Level(level) => settings.level = level,
-                        Previous::Pause(until) => settings.paused_until = until,
-                        Previous::Override(entry) => {
-                            set_entry(&mut settings.overrides, scope, entry);
-                        }
+                    let waiting = queue.into_iter().rev().map(|(_, p)| p);
+                    for previous in waiting.chain([previous]) {
+                        restore(settings, scope, previous);
                     }
                 }
                 self.error = Some((scope.clone(), format!("Could not save: {error}")));
+                None
+            }
+            Ok(saved) if queue.is_empty() => {
+                match saved {
+                    Saved::Settings(settings) => {
+                        self.settings = Some(self.with_pending(settings));
+                    }
+                    Saved::Override(entry) => {
+                        if let Some(settings) = self.settings.as_mut() {
+                            set_entry(&mut settings.overrides, scope, Some(entry));
+                        }
+                    }
+                }
+                None
+            }
+            Ok(saved) => {
+                // The next change is in flight now; its answer settles the
+                // scope, so the shown values stay.
+                let (next, previous) = queue.remove(0);
+                self.saving.insert(scope.clone(), previous);
+                if !queue.is_empty() {
+                    self.queued.insert(scope.clone(), queue);
+                }
+                if let Saved::Settings(settings) = saved {
+                    self.settings = Some(self.with_pending(settings));
+                }
+                Some(next)
             }
         }
     }
@@ -492,6 +485,60 @@ impl Notifications {
                 Mute::Forever => None,
             })
             .min()
+    }
+}
+
+/// Applies `change` to `settings` and returns what it replaced, or `None`
+/// when it changes nothing.
+fn apply(settings: &mut NotificationSettings, scope: &Scope, change: &Change) -> Option<Previous> {
+    Some(match (scope, change) {
+        (Scope::Account, Change::VoiceStarted(Some(enabled))) => {
+            if settings.voice_started == *enabled {
+                return None;
+            }
+            Previous::VoiceStarted(std::mem::replace(&mut settings.voice_started, *enabled))
+        }
+        (Scope::Account, Change::Level(Some(level))) => {
+            if settings.level == *level {
+                return None;
+            }
+            Previous::Level(std::mem::replace(&mut settings.level, *level))
+        }
+        (Scope::Account, Change::Pause(until)) => {
+            if settings.paused_until == *until {
+                return None;
+            }
+            Previous::Pause(std::mem::replace(&mut settings.paused_until, until.clone()))
+        }
+        (Scope::Account, _) => return None,
+        (scope, change) => {
+            let previous = settings
+                .overrides
+                .iter()
+                .find(|entry| Scope::of(entry).as_ref() == Some(scope))
+                .cloned();
+            let mut entry = previous.clone().unwrap_or_else(|| scope.empty());
+            match change {
+                Change::VoiceStarted(enabled) => entry.voice_started = *enabled,
+                Change::Level(level) => entry.level = *level,
+                Change::Mute(until) => entry.muted_until = until.clone(),
+                Change::Pause(_) => return None,
+            }
+            if previous.as_ref() == Some(&entry) || (previous.is_none() && entry == scope.empty()) {
+                return None;
+            }
+            set_entry(&mut settings.overrides, scope, Some(entry));
+            Previous::Override(previous)
+        }
+    })
+}
+
+fn restore(settings: &mut NotificationSettings, scope: &Scope, previous: Previous) {
+    match previous {
+        Previous::VoiceStarted(enabled) => settings.voice_started = enabled,
+        Previous::Level(level) => settings.level = level,
+        Previous::Pause(until) => settings.paused_until = until,
+        Previous::Override(entry) => set_entry(&mut settings.overrides, scope, entry),
     }
 }
 
@@ -722,6 +769,72 @@ mod tests {
         ));
         assert_eq!(notifications.account_level(), Some(NotificationLevel::All));
         notifications.finish_save(&Scope::Account, Err("offline".into()));
+        assert_eq!(
+            notifications.account_level(),
+            Some(NotificationLevel::Mentions)
+        );
+    }
+
+    #[test]
+    fn a_quick_second_change_waits_for_the_first_save_and_is_sent_after_it() {
+        let mut notifications = loaded();
+        let voice = |n: &Notifications| n.account_voice_started();
+        let start = voice(&notifications);
+        assert!(notifications.begin(&Scope::Account, &Change::VoiceStarted(Some(!start))));
+        assert!(
+            !notifications.begin(&Scope::Account, &Change::VoiceStarted(Some(start))),
+            "waits for the save in flight"
+        );
+        assert_eq!(
+            voice(&notifications),
+            start,
+            "the toggle back shows at once"
+        );
+        assert!(!notifications.begin(
+            &Scope::Account,
+            &Change::Level(Some(NotificationLevel::Nothing))
+        ));
+        let mut answer = settings();
+        answer.voice_started = !start;
+        assert_eq!(
+            notifications.finish_save(&Scope::Account, Ok(Saved::Settings(answer.clone()))),
+            Some(Change::VoiceStarted(Some(start))),
+            "the toggle back is sent next"
+        );
+        assert_eq!(
+            voice(&notifications),
+            start,
+            "the first answer does not undo it"
+        );
+        assert!(notifications.saving(&Scope::Account));
+        answer.voice_started = start;
+        assert_eq!(
+            notifications.finish_save(&Scope::Account, Ok(Saved::Settings(answer))),
+            Some(Change::Level(Some(NotificationLevel::Nothing)))
+        );
+        assert_eq!(
+            notifications.finish_save(&Scope::Account, Err("offline".into())),
+            None
+        );
+        assert_eq!(
+            notifications.account_level(),
+            Some(NotificationLevel::Mentions),
+            "only the failed change reverts"
+        );
+        assert_eq!(voice(&notifications), start);
+        assert!(!notifications.saving(&Scope::Account));
+
+        // A failure reverts what waited behind it too.
+        assert!(notifications.begin(&Scope::Account, &Change::VoiceStarted(Some(!start))));
+        notifications.begin(
+            &Scope::Account,
+            &Change::Level(Some(NotificationLevel::All)),
+        );
+        assert_eq!(
+            notifications.finish_save(&Scope::Account, Err("offline".into())),
+            None
+        );
+        assert_eq!(voice(&notifications), start);
         assert_eq!(
             notifications.account_level(),
             Some(NotificationLevel::Mentions)

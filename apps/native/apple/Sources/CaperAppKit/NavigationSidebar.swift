@@ -719,7 +719,7 @@ import CaperCore
     private func openDoNotDisturbMenu() {
         let model = self.model
         model.refreshNotificationSettingsIfStale()
-        let ready = model.notificationSettings != nil && !model.accountNotificationsSaving.contains("pausedUntil")
+        let ready = model.notificationSettings != nil
         let presets: [NSMenuItem] = DoNotDisturbPreset.allCases.map { preset in
             let item = NavigationMenuItem(preset.title, enabled: ready) { Task { await model.setDoNotDisturb(preset.until(from: Date())) } }
             item.setAccessibilityIdentifier("do-not-disturb-\(preset.key)")

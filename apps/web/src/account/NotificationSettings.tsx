@@ -56,7 +56,8 @@ export default function NotificationSettings() {
   }, []);
 
   const choose = (level: NotificationLevel) => {
-    if (saving || level === settings.level) return;
+    // A change during a save still applies: the store sends it once that save is done.
+    if (level === settings.level) return;
     setSaving(true);
     setError(undefined);
     void setNotificationLevel(level)
@@ -93,7 +94,6 @@ export default function NotificationSettings() {
             type="checkbox"
             checked={settings.voiceStarted}
             onChange={(event) => {
-              if (saving) return;
               setSaving(true);
               setError(undefined);
               void setVoiceStarted(event.target.checked)

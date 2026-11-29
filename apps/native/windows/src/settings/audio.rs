@@ -223,13 +223,15 @@ impl Builder<'_> {
         if chosen.is_none() {
             self.text("Saved device (unavailable)", Style::Detail)?;
         }
-        if s.refreshing {
-            self.text("Finding devices\u{2026}", Style::Detail)?;
-        } else if choices.len() <= 1 {
-            self.text(
-                "No devices found. Check system audio settings.",
-                Style::Detail,
-            )?;
+        // Only in place of an empty list: a refresh over listed devices
+        // keeps the page still rather than pushing it down and back.
+        if choices.len() <= 1 {
+            let hint = if s.refreshing {
+                "Finding devices\u{2026}"
+            } else {
+                "No devices found. Check system audio settings."
+            };
+            self.text(hint, Style::Detail)?;
         }
         self.y += 10.0;
         if input {

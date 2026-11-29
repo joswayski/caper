@@ -651,6 +651,9 @@ impl App {
                 self.pins_changed();
                 done
             }
+            // The window takes double-clicks (CS_DBLCLKS), so a quick second
+            // click on a part arrives as one; it presses again.
+            WM_LBUTTONDBLCLK if p.hit(x, y).is_some() => self.pins_input(WM_LBUTTONDOWN, wp, x, y),
             WM_CHAR | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
             | WM_MOUSEHWHEEL | WM_CONTEXTMENU => done,
             _ => None,

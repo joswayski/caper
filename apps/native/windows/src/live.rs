@@ -982,12 +982,10 @@ impl Live {
             .map(|p| caper_client::notifications::pause_label(p, &chrono::Local::now()))
     }
 
-    /// Whether Do Not Disturb can change now: loaded, and no account save
-    /// in flight.
+    /// Whether Do Not Disturb can change now: loaded. A change during
+    /// another save waits its turn (`Notifications::begin`).
     pub fn can_pause(&self) -> bool {
-        self.token.is_some()
-            && self.notifications.account_level().is_some()
-            && !self.notifications.saving(&Scope::Account)
+        self.token.is_some() && self.notifications.account_level().is_some()
     }
 
     /// How long until the earliest timed mute ends.
@@ -1150,7 +1148,6 @@ impl Live {
         snap.account = self.token.is_some();
         snap.level = n.account_level();
         snap.voice_started = n.account_voice_started();
-        snap.notify_saving = n.saving(&Scope::Account);
         snap.notify_load_error = n.load_error().map(str::to_owned);
         snap.notify_error = n.error(&Scope::Account).map(str::to_owned);
         snap.pause = self.paused();
@@ -1273,7 +1270,13 @@ impl Live {
                         out.push(Update::Warning(PAUSE_FAILED.into()));
                     }
                 }
-                self.notifications.finish_save(&scope, result);
+                // A change made while this one saved goes next.
+                if let Some(change) = self.notifications.finish_save(&scope, result) {
+                    if scope == Scope::Account {
+                        self.pause_saving = matches!(change, Change::Pause(_));
+                    }
+                    self.account(AccountOperation::SaveNotifications { scope, change });
+                }
             }
             AccountResult::Invitation {
                 space,

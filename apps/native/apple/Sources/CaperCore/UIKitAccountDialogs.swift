@@ -140,12 +140,14 @@ import UIKit
         Task { [model] in await model.loadNotificationSettings() }
     }
     override func render() {
-        let settings = model.notificationSettings, saving = model.accountNotificationsSaving
-        for level in NotificationLevel.allCases { levels[level]?.isSelected = settings?.level == level; levels[level]?.isEnabled = settings != nil && !saving.contains("level") }
-        for policy in MobilePushPolicy.allCases { policies[policy]?.isSelected = settings?.mobile == policy; policies[policy]?.isEnabled = settings != nil && !saving.contains("mobile") }
-        voice.isOn = settings?.voiceStarted ?? true; voice.isEnabled = settings != nil && !saving.contains("voiceStarted")
+        // Not disabled while saving: a change then waits its turn (`AppModel`),
+        // and dimming the group on every tap flashes it.
+        let settings = model.notificationSettings
+        for level in NotificationLevel.allCases { levels[level]?.isSelected = settings?.level == level; levels[level]?.isEnabled = settings != nil }
+        for policy in MobilePushPolicy.allCases { policies[policy]?.isSelected = settings?.mobile == policy; policies[policy]?.isEnabled = settings != nil }
+        voice.isOn = settings?.voiceStarted ?? true; voice.isEnabled = settings != nil
         phone.isHidden = !model.pushAvailable; push.isOn = model.pushEnabled
-        let pause = model.doNotDisturb, pausing = settings == nil || saving.contains("pausedUntil")
+        let pause = model.doNotDisturb, pausing = settings == nil
         pauseStatus.text = DoNotDisturbLabels.status(pause)
         presets.forEach { $0.isEnabled = !pausing }
         pauseOff.isHidden = pause == nil; pauseOff.isEnabled = !pausing

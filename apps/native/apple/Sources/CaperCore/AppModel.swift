@@ -575,6 +575,8 @@ public final class AppModel {
     /// The settings could not load; shown in Notifications settings.
     public private(set) var notificationsLoadError: String?
     public private(set) var accountNotificationsSaving: Set<String> = []
+    /// The latest change made to each field while it was saving.
+    private var queuedAccountNotifications: [String: (NotificationAccountChange, String)] = [:]
     public private(set) var notificationScopesSaving: Set<NotificationScope> = []
     /// Bumped when a timed mute ends, so muted rows redraw.
     public private(set) var muteExpiryTick = 0
@@ -3295,9 +3297,29 @@ extension AppModel {
         }
     }
 
+    /// Saves one account field. A change to a field still saving shows at
+    /// once and is sent when that save settles, so a quick toggle and back
+    /// lands as the last choice instead of being dropped.
     private func saveAccountNotifications(_ change: NotificationAccountChange, field: String,
                                           failure: String = NotificationLabels.saveFailed) async {
-        guard account != nil, let current = notificationSettings, !accountNotificationsSaving.contains(field) else { return }
+        var next: (NotificationAccountChange, String)? = (change, failure)
+        while case let (change, failure)? = next {
+            next = await saveAccountNotification(change, field: field, failure: failure)
+        }
+    }
+
+    /// Sends `change`, or queues it behind the field's save in flight;
+    /// returns the change that waited behind this one, to send next.
+    private func saveAccountNotification(_ change: NotificationAccountChange, field: String,
+                                         failure: String) async -> (NotificationAccountChange, String)? {
+        guard account != nil, let current = notificationSettings else { return nil }
+        if accountNotificationsSaving.contains(field) {
+            notificationSettings = current.applying(change)
+            notificationError = nil
+            queuedAccountNotifications[field] = (change, failure)
+            scheduleMuteExpiry()
+            return nil
+        }
         let attempt = generation
         accountNotificationsSaving.insert(field)
         defer { if generation == attempt { accountNotificationsSaving.remove(field) } }
@@ -3315,21 +3337,27 @@ extension AppModel {
         defer { scheduleMuteExpiry() }
         do {
             let saved = try await api.updateNotificationSettings(change)
-            guard generation == attempt else { return }
+            guard generation == attempt else { return nil }
             notificationChangesInFlight -= 1
-            guard accountNotificationRevisions[field] == revision else { return }
+            guard accountNotificationRevisions[field] == revision else { return nil }
             // Only this change's field: other fields may have changes in flight.
             var confirmed = NotificationAccountChange(level: change.level == nil ? nil : saved.level,
                                                       mobile: change.mobile == nil ? nil : saved.mobile)
             confirmed.voiceStarted = change.voiceStarted == nil ? nil : saved.voiceStarted
             confirmed.pausedUntil = change.pausedUntil == nil ? .none : .some(saved.pausedUntil)
             notificationSettings = notificationSettings?.applying(confirmed)
+            // The next send applies the waiting change again over the
+            // server's answer, before anything redraws.
+            return queuedAccountNotifications.removeValue(forKey: field)
         } catch {
-            guard generation == attempt else { return }
+            guard generation == attempt else { return nil }
             notificationChangesInFlight -= 1
-            guard accountNotificationRevisions[field] == revision else { return }
+            guard accountNotificationRevisions[field] == revision else { return nil }
+            // A failure reverts the change waiting behind it too.
+            queuedAccountNotifications[field] = nil
             notificationSettings = notificationSettings?.applying(restore)
             notificationError = failure
+            return nil
         }
     }
 
@@ -3396,7 +3424,7 @@ extension AppModel {
         notificationSettings = nil; notificationError = nil; notificationsLoadError = nil
         notificationsLoadedAt = nil; notificationChangesInFlight = 0
         accountNotificationRevisions = [:]; overrideRevisions = [:]
-        accountNotificationsSaving = []; notificationScopesSaving = []
+        accountNotificationsSaving = []; notificationScopesSaving = []; queuedAccountNotifications = [:]
         pendingNotificationRoute = nil
     }
 }

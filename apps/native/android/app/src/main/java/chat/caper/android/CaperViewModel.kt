@@ -45,6 +45,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -1690,6 +1692,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val notificationSaveOrder = mutableMapOf<String, Mutex>()
+
     /** Shows [edit] at once, saves it, and puts [key] back with a short error when the save fails. */
     private fun editNotifications(
         key: String,
@@ -1700,11 +1704,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val token = accountToken ?: return
         val edits = notificationEdits ?: return
         val request = accountGeneration
-        val ticket = edits.begin(key, edit) ?: return
+        val ticket = edits.begin(key, edit)
+        val order = notificationSaveOrder.getOrPut(key) { Mutex() }
         mutable.value = mutable.value.copy(notificationSettings = edits.shown, notificationSaving = edits.saving, notificationErrors = mutable.value.notificationErrors - key)
         viewModelScope.launch {
             try {
-                val answer = save(token)
+                // One save per setting at a time, in the order chosen, so a quick toggle
+                // and back lands as the last choice.
+                val answer = order.withLock { save(token) }
                 if (request != accountGeneration) return@launch
                 edits.succeeded(key, ticket, answer)
                 mutable.value = mutable.value.copy(notificationSettings = edits.shown, notificationSaving = edits.saving)

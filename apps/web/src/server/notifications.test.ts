@@ -299,6 +299,35 @@ test("the account level is optimistic and reverts on failure", async () => {
   unsubscribe();
 });
 
+test("a quick toggle and back shows at once and saves in the order chosen", async () => {
+  const store = await freshStore();
+  const puts: Array<{ body: unknown; reply: ReturnType<typeof deferred> }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_input: string | URL | Request, init?: RequestInit) => {
+    if (!init?.method) return Response.json(settings);
+    const reply = deferred();
+    puts.push({ body: JSON.parse(String(init.body)), reply });
+    return reply.promise;
+  });
+  await store.refreshNotificationSettings();
+  const on = store.setVoiceStarted(false);
+  const back = store.setVoiceStarted(true);
+  assert.equal(store.useNotificationSettings().voiceStarted, true, "the second click shows at once");
+  await vi.waitFor(() => assert.equal(puts.length, 1));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(puts.length, 1, "the second save waits for the first");
+  puts[0]!.reply.resolve(Response.json({ ...settings, voiceStarted: false }));
+  await on;
+  assert.equal(store.useNotificationSettings().voiceStarted, true, "the first answer does not undo the second");
+  await vi.waitFor(() => assert.equal(puts.length, 2));
+  assert.deepEqual(
+    puts.map((put) => put.body),
+    [{ voiceStarted: false }, { voiceStarted: true }],
+  );
+  puts[1]!.reply.resolve(Response.json({ ...settings, voiceStarted: true }));
+  await back;
+  assert.equal(store.useNotificationSettings().voiceStarted, true);
+});
+
 test("a failure only undoes fields it still owns, and a slower refresh never undoes a newer change", async () => {
   const store = await freshStore();
   const responses: Array<ReturnType<typeof deferred>> = [];

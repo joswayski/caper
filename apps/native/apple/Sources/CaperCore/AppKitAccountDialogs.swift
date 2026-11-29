@@ -118,6 +118,18 @@ import AppKit
     }
 
     /// Replaces the body's rows, each filling the dialog's width.
+    /// What the rows last set showed (`setRows(_:shape:)`).
+    private var shape: String?
+
+    /// Replaces the rows only when `shape` (what they show) changed: a
+    /// render for a toggle or a save in flight keeps the same views, so the
+    /// dialog doesn't reflow and a quick second click lands on its control.
+    func setRows(_ rows: @autoclosure () -> [NSView], shape: String) {
+        guard shape != self.shape else { return }
+        self.shape = shape
+        setRows(rows())
+    }
+
     func setRows(_ rows: [NSView]) {
         body.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for row in rows { body.addArrangedSubview(row); AppKitKit.fillWidth(row, of: body) }
@@ -174,11 +186,18 @@ import AppKit
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func render() {
-        var rows: [NSView] = [Self.heading("Who can start a DM with you")]
         for option in DirectMessagePrivacy.allCases {
             choices[option]?.isSelected = model.directMessagePrivacy == option
             choices[option]?.isEnabled = model.directMessagePrivacy != nil
         }
+        let shape = [String(model.directMessagePrivacy == nil), model.privacyError ?? "", String(model.blocksLoaded),
+                     model.blocksError ?? "", unblockError ?? "", unblocking.sorted().joined(separator: ","),
+                     model.blockedAccounts.map { "\($0.id) \($0.displayName) \(String(describing: $0.avatarId))" }.joined(separator: ",")]
+        setRows(rows(), shape: shape.joined(separator: "|"))
+    }
+
+    private func rows() -> [NSView] {
+        var rows: [NSView] = [Self.heading("Who can start a DM with you")]
         rows.append(Self.group(DirectMessagePrivacy.allCases.compactMap { choices[$0] }, label: "Who can start a DM with you"))
         if model.directMessagePrivacy == nil && model.privacyError == nil { rows.append(Self.note("Loading…")) }
         if let error = model.privacyError { rows.append(Self.note(error, error: true, identifier: "dm-privacy-error")) }
@@ -190,7 +209,7 @@ import AppKit
         rows += model.blockedAccounts.map(row)
         if let unblockError { rows.append(Self.note(unblockError, error: true)) }
         rows += [AppKitKit.divider(), deleteLink]
-        setRows(rows)
+        return rows
     }
 
     private func row(_ account: BlockedAccount) -> NSView {
@@ -275,33 +294,41 @@ import AppKit
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func render() {
-        let settings = model.notificationSettings, saving = model.accountNotificationsSaving
+        // Not disabled while saving: a change then waits its turn (`AppModel`),
+        // and dimming the group on every click flashes it.
+        let settings = model.notificationSettings
         for level in NotificationLevel.allCases {
             levels[level]?.isSelected = settings?.level == level
-            levels[level]?.isEnabled = settings != nil && !saving.contains("level")
+            levels[level]?.isEnabled = settings != nil
         }
         voiceStarted.isOn = settings?.voiceStarted ?? true
-        voiceStarted.isEnabled = settings != nil && !saving.contains("voiceStarted")
+        voiceStarted.isEnabled = settings != nil
         // Do Not Disturb first: its status, the presets, and Turn off while on.
-        let pause = model.doNotDisturb, pausing = settings == nil || saving.contains("pausedUntil")
-        for button in pausePresets + [pauseOff] { button.isEnabled = !pausing }
-        func line(_ buttons: [NSView]) -> NSStackView {
-            let row = NSStackView(views: buttons); row.orientation = .horizontal; row.spacing = 8; return row
-        }
-        var pauseRows: [NSView] = [Self.heading(DoNotDisturbLabels.title),
-                                   Self.note(DoNotDisturbLabels.status(pause), identifier: "do-not-disturb-status"),
-                                   line(pausePresets.prefix(3).map { $0 as NSView }),
-                                   line(pausePresets.dropFirst(3).map { $0 as NSView } + (pause == nil ? [] : [pauseOff as NSView]))]
+        let pause = model.doNotDisturb
+        for button in pausePresets + [pauseOff] { button.isEnabled = settings != nil }
         let pauseFailed = model.notificationError == DoNotDisturbLabels.saveFailed
-        if pauseFailed { pauseRows.append(Self.note(DoNotDisturbLabels.saveFailed, error: true, identifier: "do-not-disturb-error")) }
         // Push delivery is per phone; the Mac has no phone section.
-        var rows: [NSView] = [AppKitKit.stack(pauseRows, spacing: 8), AppKitKit.divider(), Self.group([Self.heading(NotificationLabels.notifyMeAbout)] + NotificationLevel.allCases.compactMap { levels[$0] },
-                                         label: NotificationLabels.notifyMeAbout),
-                              voiceStarted]
-        if let error = (pauseFailed ? nil : model.notificationError) ?? model.notificationsLoadError {
-            rows.append(Self.note(error, error: true, identifier: "notification-settings-error"))
-        } else if settings == nil { rows.append(Self.note("Loading…")) }
-        setRows(rows)
+        let error = (pauseFailed ? nil : model.notificationError) ?? model.notificationsLoadError
+        let shape = [DoNotDisturbLabels.status(pause), String(pause == nil), String(pauseFailed), error ?? "",
+                     String(settings == nil)].joined(separator: "|")
+        setRows({
+            func line(_ buttons: [NSView]) -> NSStackView {
+                let row = NSStackView(views: buttons); row.orientation = .horizontal; row.spacing = 8; return row
+            }
+            var pauseRows: [NSView] = [Self.heading(DoNotDisturbLabels.title),
+                                       Self.note(DoNotDisturbLabels.status(pause), identifier: "do-not-disturb-status"),
+                                       line(pausePresets.prefix(3).map { $0 as NSView }),
+                                       line(pausePresets.dropFirst(3).map { $0 as NSView } + (pause == nil ? [] : [pauseOff as NSView]))]
+            if pauseFailed { pauseRows.append(Self.note(DoNotDisturbLabels.saveFailed, error: true, identifier: "do-not-disturb-error")) }
+            var rows: [NSView] = [AppKitKit.stack(pauseRows, spacing: 8), AppKitKit.divider(),
+                                  Self.group([Self.heading(NotificationLabels.notifyMeAbout)] + NotificationLevel.allCases.compactMap { levels[$0] },
+                                             label: NotificationLabels.notifyMeAbout),
+                                  voiceStarted]
+            if let error {
+                rows.append(Self.note(error, error: true, identifier: "notification-settings-error"))
+            } else if settings == nil { rows.append(Self.note("Loading…")) }
+            return rows
+        }(), shape: shape)
     }
 }
 #endif

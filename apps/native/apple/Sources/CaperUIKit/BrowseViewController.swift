@@ -123,7 +123,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         guard live, model.account != nil else { return [] }
         let model = self.model
         model.refreshNotificationSettingsIfStale()
-        let ready = model.notificationSettings != nil && !model.accountNotificationsSaving.contains("pausedUntil")
+        let ready = model.notificationSettings != nil
         let presets: [UIMenuElement] = DoNotDisturbPreset.allCases.map { preset in
             let action = UIAction(title: preset.title, attributes: ready ? [] : .disabled) { _ in
                 Task { await model.setDoNotDisturb(preset.until(from: Date())) }

@@ -21,7 +21,6 @@ function useSave(onSaved?: () => void) {
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const save = (pausedUntil: MutedUntil) => {
-    if (saving) return;
     setSaving(true);
     setError(undefined);
     void setPausedUntil(pausedUntil).then(
