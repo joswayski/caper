@@ -18,7 +18,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let storage = NSTextStorage()
         let layout = DraftLinkLayoutManager()
         storage.addLayoutManager(layout)
-        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        let container = ComposerTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
         layout.addTextContainer(container)
         let view = ComposerTextView(frame: .zero, textContainer: container)
@@ -788,6 +788,24 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if let hit = super.hitTest(point, with: event) { return hit }
         let inMicrophone = convert(point, to: microphone)
         return microphone.hitTest(inMicrophone, with: event)
+    }
+}
+
+/// The draft's text container, never shorter than the draft. With scrolling
+/// off, UITextView makes its container track the box's height; a draft that
+/// wraps onto a new line then lays out past the container's end before
+/// `refresh` grows the box, and TextKit 1 keeps refilling the caret's layout
+/// without end, freezing the app. The box sizes itself to the draft, so the
+/// container keeps an unbounded height and only takes the view's width.
+private final class ComposerTextContainer: NSTextContainer {
+    override var heightTracksTextView: Bool {
+        get { false }
+        set {}
+    }
+
+    override var size: CGSize {
+        get { super.size }
+        set { super.size = CGSize(width: newValue.width, height: .greatestFiniteMagnitude) }
     }
 }
 
