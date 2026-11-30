@@ -1581,7 +1581,8 @@ impl App {
                         let row = usize::from((k - ROW) / 4);
                         match (k - ROW) % 4 {
                             ROW_OPEN => {
-                                if let Some(id) = v.roles().nth(row).map(|role| role.id.clone()) {
+                                let id = v.roles().nth(row).map(|role| role.id.clone());
+                                if let Some(id) = id {
                                     start_edit(v, &mut d.field, &id);
                                     d.scroll = 0.0;
                                 }
