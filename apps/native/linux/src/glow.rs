@@ -392,8 +392,6 @@ impl RailGlow {
             y: spring.y,
             velocity: spring.velocity,
             tail: spring.tail,
-            source: spring.source,
-            target: spring.target(),
             since_select: state.motion.since_select(),
             time: state.motion.time(motion),
             colors: space_glow::colors_at(&tiles, &state.colors, spring.y),

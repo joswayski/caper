@@ -40,8 +40,6 @@ pub const REACH: f32 = 150.0;
 /// spills, as a soft halo; the plate and its texture stay in the rail.
 pub const SPILL: f32 = 16.0;
 
-/// How far from the droplet a plate drains away or swells out, in points.
-const DRAIN: f32 = 26.0;
 /// How wide the gooey necks between the liquid's shapes are, in points.
 const GOO: f32 = 16.0;
 
@@ -60,10 +58,6 @@ pub struct Frame<'a> {
     pub y: f32,
     pub velocity: f32,
     pub tail: f32,
-    /// The tiles the liquid drains from and swells into ([`Spring::source`]
-    /// and [`Spring::target`]); the same tile at rest.
-    pub source: f32,
-    pub target: f32,
     /// Seconds since the selection changed, for the rim's light sweep.
     pub since_select: f32,
     /// A free-running clock in seconds, for the glow's slow drift and breathing.
@@ -96,9 +90,6 @@ pub struct Spring {
     pub velocity: f32,
     /// The trailing end.
     pub tail: f32,
-    /// Where the liquid drains from: where the glide set off at rest, kept
-    /// through new targets mid-flight.
-    pub source: f32,
     from: f32,
     tail_from: f32,
     to: f32,
@@ -113,7 +104,6 @@ impl Spring {
             y,
             velocity: 0.0,
             tail: y,
-            source: y,
             from: y,
             tail_from: y,
             to: y,
@@ -121,11 +111,6 @@ impl Spring {
             elapsed: 0.0,
             duration: 0.0,
         }
-    }
-
-    /// Where the liquid swells into: the glide's end.
-    pub fn target(&self) -> f32 {
-        self.to
     }
 
     /// Advances `dt` seconds toward `target`. Returns false once settled.
@@ -144,11 +129,6 @@ impl Spring {
                 span.signum() * toward.clamp(2.0 * average.abs(), 3.0 * average.abs())
             };
             *self = Self {
-                source: if self.duration <= 0.0 {
-                    self.y
-                } else {
-                    self.source
-                },
                 from: self.y,
                 tail_from: self.tail,
                 to: target,
@@ -404,38 +384,41 @@ impl Line {
 impl<'a> Scene<'a> {
     fn new(f: &'a Frame<'a>, pixel: f32) -> Self {
         let (h, w) = (f.tile_half, f.rail_width);
-        // A plate around a tile, `a` of the way out of the sidebar: at 0 a
-        // sliver past the rail's edge, too far to touch it; at 1 around the
-        // tile, running on under the sidebar.
-        let plate = |t: f32, a: f32| {
-            let (left, right) = (mix(w + 9.5, 6.0, a), w + 10.0);
-            let (half_w, half_h) = ((right - left) * 0.5, mix(9.0, h + 5.0, a));
-            let r = (f.tile_radius + 2.0).min(half_w).min(half_h);
-            [(left + right) * 0.5, t, half_w, half_h, r]
-        };
-        // The source's plate drains into the sidebar as the trailing end
-        // leaves it, and the target's swells out as the leading end arrives,
-        // each over DRAIN points.
-        let out = |end: f32, t: f32| smoothstep(DRAIN, 0.0, (end - t).abs());
-        let mut blobs = vec![(plate(f.target, out(f.y, f.target)), 0.0)];
-        if f.source != f.target {
-            blobs.push((plate(f.source, out(f.tail, f.source)), GOO));
-        }
-        // Between the ends the liquid's body runs down the rail's edge, in the
-        // gutter between the tiles and the sidebar, thinning as it stretches;
-        // gooey necks join it to the plates.
+        // The liquid wraps the tiles the whole way: a plate-sized blob at each
+        // end, from just inside the rail's left edge out under the sidebar,
+        // and a body between them, joined by gooey necks. As it stretches the
+        // ends slim a little and the body pinches in from the left, so it
+        // parts and gathers like a drop rather than sliding.
         let length = (f.y - f.tail).abs();
-        let half_w = 10.0 * (40.0 / (40.0 + length)).sqrt();
-        blobs.push((
+        let stretch = smoothstep(0.0, 40.0, length);
+        let k = GOO * (length / 20.0).min(1.0) + 0.01;
+        let (left, right) = (6.0, w + 10.0);
+        let end = |t: f32| {
+            let half_h = h + 5.0 - 5.0 * stretch;
             [
-                w - 3.0,
-                (f.y + f.tail) * 0.5,
-                half_w,
-                length * 0.5 + half_w,
-                half_w,
-            ],
-            GOO,
-        ));
+                (left + right) * 0.5,
+                t,
+                (right - left) * 0.5,
+                half_h,
+                (f.tile_radius + 2.0).min(half_h),
+            ]
+        };
+        let neck = left + 14.0 * stretch * length / (length + 40.0);
+        let half_len = length * 0.5;
+        let blobs = vec![
+            (end(f.y), 0.0),
+            (end(f.tail), k),
+            (
+                [
+                    (neck + right) * 0.5,
+                    (f.y + f.tail) * 0.5,
+                    (right - neck) * 0.5,
+                    half_len,
+                    (f.tile_radius + 2.0).min(half_len),
+                ],
+                k,
+            ),
+        ];
         let mut shadows = Vec::new();
         // Only tiles near the liquid shade its light.
         for &t in f.tiles.iter().filter(|&&t| (t - f.y).abs() < REACH + 60.0) {
@@ -695,8 +678,6 @@ mod tests {
             y,
             velocity,
             tail: y,
-            source: y,
-            target: y,
             since_select: 5.0,
             time: 1.0,
             colors: [[0.2, 0.3, 1.0], [1.0, 0.2, 0.3]],
@@ -743,25 +724,24 @@ mod tests {
     }
 
     #[test]
-    fn the_liquid_stretches_from_one_tile_into_the_next() {
+    fn the_liquid_stretches_across_the_tiles_it_passes() {
         let tiles = [34.0, 84.0, 134.0, 184.0];
         // Mid-glide from the first tile to the last: the leading end near the
         // target, the trailing end just out of the source.
         let f = Frame {
             tail: 60.0,
-            source: 34.0,
-            target: 184.0,
             ..frame(&tiles, 150.0, 600.0)
         };
-        // Between the ends the liquid runs down the gutter by the rail's edge.
-        assert!(shade(&f, &tiles, 56.0, 105.0, 0.5)[3] > 0.99);
-        // It doesn't coat the tiles it passes, and the source's plate has
-        // drained away: bare rail left of them.
-        assert!(shade(&f, &tiles, 8.0, 134.0, 0.5)[3] < 0.1);
-        assert!(shade(&f, &tiles, 8.0, 34.0, 0.5)[3] < 0.1);
-        // Once the leading end reaches it, the target's plate has swelled out.
-        let arrived = Frame { y: 184.0, ..f };
-        assert!(shade(&arrived, &tiles, 8.0, 184.0, 0.5)[3] > 0.3);
+        // It wraps the tiles between its ends, left of them as at rest,
+        // rather than running down the gutter by the rail's edge.
+        assert!(shade(&f, &tiles, 8.0, 134.0, 0.5)[3] > 0.99);
+        assert!(shade(&f, &tiles, 20.0, 84.0, 0.5)[3] > 0.99);
+        // Between its ends it pinches in from the left, a neck.
+        assert!(shade(&f, &tiles, 8.0, 109.0, 0.5)[3] < 0.5);
+        assert!(shade(&f, &tiles, 20.0, 109.0, 0.5)[3] > 0.99);
+        // Nothing past its ends.
+        assert!(shade(&f, &tiles, 8.0, 205.0, 0.5)[3] < 0.1);
+        assert!(shade(&f, &tiles, 8.0, 15.0, 0.5)[3] < 0.1);
     }
 
     #[test]

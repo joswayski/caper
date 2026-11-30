@@ -21,11 +21,9 @@ const DEFAULT_COLORS: Glow = [hex("#77a659"), hex("#4cc970")];
 const REACH = 150;
 /** How far the rail edge's line spills into the sidebar, in CSS pixels. */
 const SPILL = 16;
-/** How far from the liquid's ends a plate drains away or swells out. */
-const DRAIN = 26;
 /** How wide the gooey necks between the liquid's shapes are. */
 const GOO = 16;
-/** How far around the trailing end its body and the plate it drains reach. */
+/** How far around the trailing end its blob reaches. */
 const TAIL_REACH = 60;
 /** The share of a glide the trailing end waits before following. */
 const TAIL_WAIT = 0.12;
@@ -47,8 +45,6 @@ export class Glide {
   velocity = 0;
   /** The trailing end. */
   tail: number;
-  /** Where the liquid drains from: where the glide set off at rest, kept through new targets. */
-  source: number;
   private from: number;
   private to: number;
   private tailFrom: number;
@@ -57,19 +53,13 @@ export class Glide {
   private duration = 0;
 
   constructor(public y: number) {
-    this.from = this.to = this.tail = this.tailFrom = this.source = y;
-  }
-
-  /** Where the liquid swells into: the glide's end. */
-  get target() {
-    return this.to;
+    this.from = this.to = this.tail = this.tailFrom = y;
   }
 
   /** Advances `dt` seconds toward `target`. Returns false once settled. */
   step(target: number, dt: number): boolean {
     if (target !== this.to) {
       const span = target - this.y;
-      if (this.duration <= 0) this.source = this.y;
       this.tailFrom = this.tail;
       this.duration = Math.min(0.24 + Math.abs(span) * 0.0008, 0.42);
       // Leaves at twice the average speed (an ease-out), or faster if it is already moving that
@@ -205,13 +195,12 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uTail, uSource, uTarget, uSince, uTime;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uTail, uSince, uTime;
 uniform vec3 uA, uB, uSidebar;
 uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
 const float REACH = ${REACH.toFixed(1)};
 const float SPILL = ${SPILL.toFixed(1)};
-const float DRAIN = ${DRAIN.toFixed(1)};
 const float GOO = ${GOO.toFixed(1)};
 // |x| rounded off within a device pixel of zero, so the rim's line never gets thinner than a pixel
 // and stays smooth instead of beading where pixel centres land on it.
@@ -229,14 +218,6 @@ float fbm(vec2 p) {
   for (int i = 0; i < 3; i++) { v += a * noise(p); p = p * 2.03 + vec2(1.7, 9.2); a *= .5; }
   return v;
 }
-// A plate around the tile at t, a of the way out of the sidebar: at 0 a sliver past the rail's
-// edge, too far to touch it; at 1 around the tile, running on under the sidebar.
-float plateAt(vec2 p, float t, float a) {
-  float left = mix(uRailW + 9.5, 6., a), right = uRailW + 10.;
-  vec2 size = vec2((right - left) * .5, mix(9., uHalf + 5., a));
-  return sdBox(vec2(p.x - (left + right) * .5, p.y - t), size, min(min(uRadius + 2., size.x), size.y));
-}
-float drained(float end, float t) { return ss(DRAIN, 0., abs(end - t)); }
 void main() {
   vec2 p = vec2(gl_FragCoord.x, uBuffer - gl_FragCoord.y) / uScale + vec2(uLeft, uTop);
   float w = uRailW, h = uHalf, cx = w * .5;
@@ -244,14 +225,20 @@ void main() {
   float beyond = max(p.x - w, 0.);
   p.x = min(p.x, w);
   float qx = p.x - cx, qy = p.y - uY;
-  // The source's plate drains into the sidebar as the trailing end leaves it, and the target's
-  // swells out as the leading end arrives; between the ends the liquid's body runs down the
-  // gutter by the rail's edge, thinning as it stretches, joined to both by gooey necks.
-  float plate = plateAt(p, uTarget, drained(uY, uTarget));
-  if (uSource != uTarget) plate = smin(plate, plateAt(p, uSource, drained(uTail, uSource)), GOO);
+  // The liquid wraps the tiles the whole way: a plate-sized blob at each end, from just inside the
+  // rail's left edge out under the sidebar, and a body between them, joined by gooey necks. As it
+  // stretches the ends slim a little and the body pinches in from the left.
   float len = abs(uY - uTail);
-  float body = 10. * sqrt(40. / (40. + len));
-  plate = smin(plate, sdBox(vec2(p.x - (w - 3.), p.y - (uY + uTail) * .5), vec2(body, len * .5 + body), body), GOO);
+  float stretch = ss(0., 40., len);
+  float k = GOO * min(len / 20., 1.) + .01;
+  float left = 6., right = w + 10.;
+  vec2 end = vec2((right - left) * .5, h + 5. - 5. * stretch);
+  float endR = min(uRadius + 2., end.y);
+  float plate = sdBox(vec2(p.x - (left + right) * .5, p.y - uY), end, endR);
+  plate = smin(plate, sdBox(vec2(p.x - (left + right) * .5, p.y - uTail), end, endR), k);
+  float neck = left + 14. * stretch * len / (len + 40.);
+  vec2 body = vec2((right - neck) * .5, len * .5);
+  plate = smin(plate, sdBox(vec2(p.x - (neck + right) * .5, p.y - (uY + uTail) * .5), body, min(uRadius + 2., body.y)), k);
   if (plate > 16. && p.x < w - 12.) { gl_FragColor = vec4(0.); return; }
   float shadow = 1.;
   for (int i = 0; i < ${MAX_TILES}; i++) {
@@ -310,8 +297,6 @@ const UNIFORMS = [
   "uRadius",
   "uY",
   "uTail",
-  "uSource",
-  "uTarget",
   "uSince",
   "uTime",
   "uA",
@@ -426,7 +411,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         since += step;
       }
       fast = moving || since < 1.2;
-      const { y, tail, source, target: end } = spring;
+      const { y, tail } = spring;
 
       const colors = items.map((item) => {
         const url = item.dataset.icon;
@@ -476,8 +461,6 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         gl.uniform1f(u.uRadius, TILE_RADIUS);
         gl.uniform1f(u.uY, y);
         gl.uniform1f(u.uTail, tail);
-        gl.uniform1f(u.uSource, source);
-        gl.uniform1f(u.uTarget, end);
         gl.uniform1f(u.uSince, since);
         // A frozen clock under reduced motion; a wrapped one keeps float precision.
         gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);

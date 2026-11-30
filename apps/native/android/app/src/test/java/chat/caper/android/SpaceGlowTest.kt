@@ -43,23 +43,24 @@ class SpaceGlowTest {
         assertTrue(SpaceGlow.shade(f, tiles, 63f, 134f, 0.5f)[3] < 0.02f)
     }
 
-    @Test fun theLiquidStretchesFromOneTileIntoTheNext() {
+    @Test fun theLiquidStretchesAcrossTheTilesItPasses() {
         val tiles = floatArrayOf(34f, 84f, 134f, 184f)
         // Mid-glide from the first tile to the last: the leading end near the target, the trailing
         // end just out of the source.
-        fun at(y: Float) = Frame(
-            railWidth = 60f, tileHalf = 20f, tileRadius = 13f, tiles = tiles, y = y, velocity = 600f,
+        val f = Frame(
+            railWidth = 60f, tileHalf = 20f, tileRadius = 13f, tiles = tiles, y = 150f, velocity = 600f,
             sinceSelect = 5f, time = 1f, colors = Rgb(0.2f, 0.3f, 1f) to Rgb(1f, 0.2f, 0.3f), sidebar = sidebar,
-            tail = 60f, source = 34f, target = 184f,
+            tail = 60f,
         )
-        val f = at(150f)
-        // Between the ends the liquid runs down the gutter by the rail's edge.
-        assertTrue(SpaceGlow.shade(f, tiles, 56f, 105f, 0.5f)[3] > 0.99f)
-        // It doesn't coat the tiles it passes, and the source's plate has drained away.
-        assertTrue(SpaceGlow.shade(f, tiles, 8f, 134f, 0.5f)[3] < 0.1f)
-        assertTrue(SpaceGlow.shade(f, tiles, 8f, 34f, 0.5f)[3] < 0.1f)
-        // Once the leading end reaches it, the target's plate has swelled out.
-        assertTrue(SpaceGlow.shade(at(184f), tiles, 8f, 184f, 0.5f)[3] > 0.3f)
+        // It wraps the tiles between its ends rather than running down the gutter by the rail's edge.
+        assertTrue(SpaceGlow.shade(f, tiles, 8f, 134f, 0.5f)[3] > 0.99f)
+        assertTrue(SpaceGlow.shade(f, tiles, 20f, 84f, 0.5f)[3] > 0.99f)
+        // Between its ends it pinches in from the left, a neck.
+        assertTrue(SpaceGlow.shade(f, tiles, 8f, 109f, 0.5f)[3] < 0.5f)
+        assertTrue(SpaceGlow.shade(f, tiles, 20f, 109f, 0.5f)[3] > 0.99f)
+        // Nothing past its ends.
+        assertTrue(SpaceGlow.shade(f, tiles, 8f, 205f, 0.5f)[3] < 0.1f)
+        assertTrue(SpaceGlow.shade(f, tiles, 8f, 15f, 0.5f)[3] < 0.1f)
     }
 
     @Test fun colorsBlendBetweenTheTilesThePlatePasses() {
