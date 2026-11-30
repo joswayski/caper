@@ -143,8 +143,23 @@ function LoaderPreviewPage() {
           <button type="button" className="loader-action-btn" onClick={() => handleRef.current?.fling()}>
             Mega fling
           </button>
-          <button type="button" className="loader-action-btn" onClick={() => handleRef.current?.reset()}>
-            Reset mascot
+          <button
+            type="button"
+            className="loader-action-btn"
+            onClick={() => {
+              handleRef.current?.reset();
+              setTelemetry({
+                elapsed: 0,
+                pokes: 0,
+                mood: scenario === "error" ? "worried" : "idle",
+                squish: 0,
+                pullMag: 0,
+                spinDeg: 0,
+                particles: 0,
+              });
+            }}
+          >
+            Reset count
           </button>
         </div>
       </section>
