@@ -8,6 +8,10 @@
 # unlocked keychain), NOTARY_KEY_PATH (.p8), NOTARY_KEY_ID, NOTARY_ISSUER.
 # Optional: CAPER_UPDATER_BINARY, the caper-updater built for this architecture,
 # is placed in Contents/MacOS and signed with the app so it can self-update.
+# Optional: CAPER_MACOS_PROVISIONING_PROFILE, a Developer ID provisioning profile
+# for this bundle ID with Push Notifications. It is embedded and the app gets
+# the production APNs entitlement; without it the app is signed without push
+# (macOS refuses to launch an app with that entitlement but no profile).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -39,11 +43,38 @@ team="$(sed -n 's/.*(\([A-Z0-9]\{10\}\))$/\1/p' <<<"$APPLE_SIGNING_IDENTITY")"
 [[ -n "$team" ]] || { echo "Couldn't read the team ID from APPLE_SIGNING_IDENTITY." >&2; exit 1; }
 group="$team.$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist")"
 # plutil reads the dots in the key as a key path, so write the key into the XML.
+# $3: further entitlements for this bundle, as XML.
 with_group() {
   [[ "$(grep -c '</dict>' "$1")" == 1 ]] || { echo "$1 must have exactly one </dict>." >&2; exit 1; }
-  sed "s|</dict>|<key>com.apple.security.application-groups</key><array><string>$group</string></array></dict>|" "$1" >"$2"
+  sed "s|</dict>|<key>com.apple.security.application-groups</key><array><string>$group</string></array>${3:-}</dict>|" "$1" >"$2"
 }
-with_group "$ENTITLEMENTS" "$work/app.entitlements"
+
+# APNs: the profile must be for this team and bundle ID and grant production push.
+push_entitlements=""
+profile="${CAPER_MACOS_PROVISIONING_PROFILE:-}"
+if [[ -n "$profile" ]]; then
+  app_id="$team.$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist")"
+  security cms -D -i "$profile" >"$work/profile.plist"
+  python3 -I - "$work/profile.plist" "$app_id" <<'PY'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as source:
+    entitlements = plistlib.load(source).get("Entitlements", {})
+problems = []
+if entitlements.get("com.apple.application-identifier") != sys.argv[2]:
+    problems.append(f"is not for {sys.argv[2]}")
+if entitlements.get("com.apple.developer.aps-environment") != "production":
+    problems.append("does not include Push Notifications")
+if problems:
+    sys.exit("CAPER_MACOS_PROVISIONING_PROFILE " + " and ".join(problems) + ".")
+PY
+  cp "$profile" "$APP/Contents/embedded.provisionprofile"
+  push_entitlements="<key>com.apple.application-identifier</key><string>$app_id</string>"
+  push_entitlements+="<key>com.apple.developer.team-identifier</key><string>$team</string>"
+  push_entitlements+="<key>com.apple.developer.aps-environment</key><string>production</string>"
+fi
+with_group "$ENTITLEMENTS" "$work/app.entitlements" "$push_entitlements"
 with_group "$ROOT/Configuration/Share-macOS.entitlements" "$work/share.entitlements"
 
 # Inside out: nested dylibs and frameworks first, deepest paths first, then the
@@ -63,6 +94,9 @@ if [[ -n "${CAPER_UPDATER_BINARY:-}" ]]; then
 fi
 codesign -d --entitlements - "$APP" 2>/dev/null | grep -q 'com.apple.security.device.audio-input'
 codesign -d --entitlements - "$APP" 2>/dev/null | grep -q "$group"
+if [[ -n "$profile" ]]; then
+  codesign -d --entitlements - "$APP" 2>/dev/null | grep -q 'com.apple.developer.aps-environment'
+fi
 
 notarize() {
   xcrun notarytool submit "$1" \

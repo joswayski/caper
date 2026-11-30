@@ -54,6 +54,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         let model = fixture || shipping ? CaperRuntime.makeModel() : AppModel(api: APIClient(
             tokenStore: KeychainTokenStore(service: "chat.caper.appkit-development.session|https://caper.chat")))
         self.model = model
+        model.installNotificationHandling()
         let updater = shipping || fixture && environment["CAPER_UI_FIXTURE"] == "update" ? AppUpdater() : nil
         self.updater = updater
         // As the SwiftUI app does: a copy that must be installed first (from
@@ -88,6 +89,11 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         pendingLinks.forEach(model.openInviteLink); pendingLinks = []
         Task { await model.start() }
         updater?.start()
+    }
+
+    /// APNs, for notifications while Caper is not running (DesktopNotifications).
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        model?.registeredForRemoteNotifications(deviceToken: deviceToken)
     }
 
     /// caper://invite/<code>, registered only by the shipping Info.plist.

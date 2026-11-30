@@ -21,6 +21,7 @@ struct Claimed {
     web_push_p256dh: Option<String>,
     web_push_auth: Option<String>,
     recipient: String,
+    app_id: String,
     device_live: bool,
     kind: String,
     message_id: String,
@@ -75,6 +76,7 @@ pub(super) async fn retract_pending(workers: &Workers) -> Result<bool, ()> {
          )
          SELECT c.id, c.attempts, c.created_at, c.device_id, dev.transport, dev.address,
                 dev.web_push_p256dh, dev.web_push_auth, recipient.external_id AS recipient,
+                dev.app_id,
                 (dev.revoked_at IS NULL) AS device_live,
                 n.kind, m.external_id AS message_id,
                 ch.external_id AS channel_id, ch.name AS channel_name,
@@ -133,7 +135,10 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Result<Outcome, &'stat
             .await
             .ok();
     }
-    let outcome = workers.push.send(platform, &claimed.address, &alert).await;
+    let outcome = workers
+        .push
+        .send(platform, &claimed.address, &claimed.app_id, &alert)
+        .await;
     if outcome == Outcome::Delivered {
         super::badge::given(&workers.pool, claimed.device_id, alert.badge_count).await;
     }
