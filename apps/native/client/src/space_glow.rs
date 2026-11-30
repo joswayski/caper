@@ -258,13 +258,15 @@ pub fn icon_colors(rgba: &[u8]) -> Option<[Rgb; 2]> {
 }
 
 /// The rows of the rail a frame draws, in points from its top: [`REACH`]
-/// around the leading end, and the trailing end with the plate it drains.
+/// around the leading end, and around the trailing end and the source and
+/// target tiles, whose plates light the rim at the rail's edge all through
+/// a glide.
 pub fn band(frame: &Frame) -> (f32, f32) {
-    let tail = TAIL_REACH;
-    (
-        (frame.y - REACH).min(frame.tail - tail),
-        (frame.y + REACH).max(frame.tail + tail),
-    )
+    let (tail, ends) = (TAIL_REACH, [frame.tail, frame.source, frame.target]);
+    ends.iter()
+        .fold((frame.y - REACH, frame.y + REACH), |(top, bottom), &e| {
+            (top.min(e - tail), bottom.max(e + tail))
+        })
 }
 
 /// Rasterises rows `top..top + rows` (in device pixels, `scale` per point) of
@@ -760,6 +762,45 @@ mod tests {
         // Once the leading end reaches it, the target's plate has swelled out.
         let arrived = Frame { y: 184.0, ..f };
         assert!(shade(&arrived, &tiles, 8.0, 184.0, 0.5)[3] > 0.3);
+    }
+
+    #[test]
+    fn nothing_lit_is_cut_off_at_the_bands_edges() {
+        let tiles = [34.0, 84.0, 134.0, 184.0, 234.0, 284.0, 334.0];
+        for (from, to) in [(334.0, 34.0), (34.0, 334.0), (84.0, 34.0)] {
+            let mut spring = Spring::at(from);
+            for i in 0..80 {
+                spring.step(to, if i == 0 { 0.0 } else { 1.0 / 120.0 });
+                let f = Frame {
+                    tail: spring.tail,
+                    source: spring.source,
+                    target: spring.target(),
+                    since_select: i as f32 / 120.0,
+                    ..frame(&tiles, spring.y, spring.velocity)
+                };
+                let (top, bottom) = band(&f);
+                // Along the band's edges the rail and the spill look as they do
+                // far from the glow, so the band ends without a seam.
+                for py in [top + 0.25, bottom - 0.25] {
+                    for x in 0..152 {
+                        let px = x as f32 * 0.5 + 0.25;
+                        let (edge, far) = (
+                            shade(&f, &tiles, px, py, 0.5),
+                            shade(&f, &tiles, px, 2000.0, 0.5),
+                        );
+                        let seam = edge
+                            .iter()
+                            .zip(far)
+                            .map(|(a, b)| (a - b).abs())
+                            .fold(0.0, f32::max);
+                        assert!(
+                            seam < 1.0 / 255.0,
+                            "{from}->{to} step {i} at ({px}, {py}): {edge:?} vs {far:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
