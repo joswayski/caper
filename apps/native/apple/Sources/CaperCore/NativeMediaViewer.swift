@@ -106,6 +106,8 @@ import Observation
         status.stringValue = state.status ?? ""; status.isHidden = state.status == nil
         notice.stringValue = !state.available ? "This file is no longer available." : state.failed ? "Couldn’t load this file. Try opening it in your browser." : ""
         notice.isHidden = notice.stringValue.isEmpty
+        // A stopped indicator still draws its layer's disc, so hide the whole view.
+        spinner.isHidden = !state.spinning
         if state.spinning { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         canvas.refresh()
     }
