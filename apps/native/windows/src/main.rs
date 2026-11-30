@@ -345,6 +345,8 @@ pub struct App {
     _target: IDCompositionTarget,
     background: IDCompositionVisual2,
     rail: Panel,
+    /// The space glow's spill past the rail's edge, over the sidebar.
+    rail_spill: Panel,
     sidebar: Panel,
     header: Panel,
     members: Panel,
@@ -703,6 +705,7 @@ impl App {
                 DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
             )?;
             let rail = Panel::new(&g)?;
+            let rail_spill = Panel::new(&g)?;
             let sidebar = Panel::new(&g)?;
             let header = Panel::new(&g)?;
             let members = Panel::new(&g)?;
@@ -758,6 +761,7 @@ impl App {
             root.AddVisual(&background, false, None)?;
             navigation_layer.AddVisual(&rail.visual, false, None)?;
             navigation_layer.AddVisual(&sidebar.visual, true, &rail.visual)?;
+            navigation_layer.AddVisual(&rail_spill.visual, true, &sidebar.visual)?;
             thread_layer.AddVisual(&thread_p.visual, false, None)?;
             thread_layer.AddVisual(&thread_box_p.visual, true, &thread_p.visual)?;
             thread_layer.AddVisual(&thread_jump_p.visual, true, &thread_p.visual)?;
@@ -838,6 +842,7 @@ impl App {
                 _target: target,
                 background,
                 rail,
+                rail_spill,
                 sidebar,
                 header,
                 members,
@@ -4270,6 +4275,8 @@ impl App {
             })?;
         }
         self.dirty.rail |= self.rail.ensure(&self.g, px(RAIL_W), px(h))?;
+        self.dirty.rail |= self.rail_spill.ensure(&self.g, px(glow::SPILL), px(h))?;
+        self.rail_spill.offset((RAIL_W * s).round(), 0.0)?;
         self.dirty.sidebar |= self.sidebar.ensure(&self.g, px(sw), px(h))?;
         self.dirty.narrow = true;
         unsafe {
@@ -4978,6 +4985,14 @@ impl App {
                 }
                 if let Some(names) = &rail_invites {
                     invites::draw_rail(g, dc, names, c.spaces.len(), invite_hover, create_space)?;
+                }
+                Ok(())
+            })?;
+            // The rail edge's line spilling softly past it, over the sidebar.
+            self.rail_spill.draw(s, |dc| unsafe {
+                dc.Clear(Some(&gfx::color(0x000000, 0.0)));
+                if let Some(p) = &glow_paint {
+                    glow::draw_spill(dc, p, RAIL_W, rail_h, RAIL_ITEM / 2.0, 13.0, s)?;
                 }
                 Ok(())
             })?;

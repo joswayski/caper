@@ -8,6 +8,7 @@
 //! then about 15 fps for the slow drift, nothing while Caper is in the
 //! background or minimized. With Windows' animations off the plate jumps,
 //! its clock stands still and it draws only when the rail changes.
+pub use caper_client::space_glow::SPILL;
 use caper_client::space_glow::{self, Rgb, Spring};
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::*;
@@ -160,6 +161,59 @@ pub fn draw(
     tile_radius: f32,
     scale: f32,
 ) -> Result<()> {
+    let width = (rail_w * scale).ceil() as usize;
+    blit(
+        dc,
+        p,
+        rail_w,
+        rail_h,
+        tile_half,
+        tile_radius,
+        scale,
+        width,
+        space_glow::render,
+    )
+}
+
+/// Draws the spill of `p` past the rail's edge into its own surface beside
+/// the rail, [`SPILL`] DIPs wide, over the sidebar.
+pub fn draw_spill(
+    dc: &ID2D1DeviceContext,
+    p: &Paint,
+    rail_w: f32,
+    rail_h: f32,
+    tile_half: f32,
+    tile_radius: f32,
+    scale: f32,
+) -> Result<()> {
+    let width = (SPILL * scale).ceil() as usize;
+    blit(
+        dc,
+        p,
+        rail_w,
+        rail_h,
+        tile_half,
+        tile_radius,
+        scale,
+        width,
+        space_glow::render_spill,
+    )
+}
+
+/// Renders the band around the plate with `render`, `width` pixels wide,
+/// and draws it at the surface's left edge.
+#[allow(clippy::too_many_arguments)]
+fn blit(
+    dc: &ID2D1DeviceContext,
+    p: &Paint,
+    rail_w: f32,
+    rail_h: f32,
+    tile_half: f32,
+    tile_radius: f32,
+    scale: f32,
+    width: usize,
+    render: fn(&space_glow::Frame, f32, usize, usize) -> Vec<u8>,
+) -> Result<()> {
     let frame = space_glow::Frame {
         rail_width: rail_w,
         tile_half,
@@ -180,8 +234,7 @@ pub fn draw(
         return Ok(());
     }
     let (top, rows) = (top as usize, (bottom - top) as usize);
-    let width = (rail_w * scale).ceil() as usize;
-    let mut pixels = space_glow::render(&frame, scale, top, rows);
+    let mut pixels = render(&frame, scale, top, rows);
     // Premultiplied RGBA to Direct2D's premultiplied BGRA.
     for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
