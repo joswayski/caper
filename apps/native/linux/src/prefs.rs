@@ -1,15 +1,23 @@
 //! Preferences kept between runs, as the egui desktop keeps them in its
 //! storage: one JSON object in `$XDG_CONFIG_HOME/caper/linux.json`, written
-//! whenever a value changes. A missing or unreadable file means defaults.
+//! whenever a value changes (a dragged pane's width once it settles). A
+//! missing or unreadable file means defaults.
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// How long `set_soon` waits for a value to settle before writing it.
+const SETTLE: Duration = Duration::from_millis(300);
 
 pub struct Prefs {
     path: Option<PathBuf>,
     values: RefCell<Map<String, Value>>,
+    /// A `set_soon` write still waiting to settle.
+    pending: RefCell<Option<gtk::glib::SourceId>>,
 }
 
 impl Prefs {
@@ -27,6 +35,7 @@ impl Prefs {
         Self {
             path,
             values: RefCell::new(values),
+            pending: RefCell::new(None),
         }
     }
 
@@ -48,7 +57,43 @@ impl Prefs {
         self.save();
     }
 
+    /// Like `set`, for a value that changes many times a second (a dragged
+    /// line): `get` sees it at once, and the file is written once it has
+    /// stayed put for `SETTLE`.
+    pub fn set_soon(self: &Rc<Self>, key: &str, value: impl Serialize) {
+        let Ok(value) = serde_json::to_value(value) else {
+            return;
+        };
+        if self.values.borrow().get(key) == Some(&value) {
+            return;
+        }
+        self.values.borrow_mut().insert(key.to_owned(), value);
+        if let Some(source) = self.pending.take() {
+            source.remove();
+        }
+        let prefs = Rc::downgrade(self);
+        let source = gtk::glib::timeout_add_local_once(SETTLE, move || {
+            if let Some(prefs) = prefs.upgrade() {
+                // This source has run; it is not removed again.
+                prefs.pending.take();
+                prefs.save();
+            }
+        });
+        *self.pending.borrow_mut() = Some(source);
+    }
+
+    /// Writes a `set_soon` value still waiting to settle, as the app closes.
+    pub fn flush(&self) {
+        if self.pending.borrow().is_some() {
+            self.save();
+        }
+    }
+
     fn save(&self) {
+        // This writes every value, a settling one too.
+        if let Some(source) = self.pending.take() {
+            source.remove();
+        }
         let Some(path) = &self.path else {
             return;
         };
@@ -129,8 +174,10 @@ impl Prefs {
             let save = save.clone();
             window.connect_notify_local(Some(property), move |window, _| save(window));
         }
+        let prefs = self.clone();
         window.connect_close_request(move |window| {
             save(window);
+            prefs.flush();
             gtk::glib::Propagation::Proceed
         });
     }

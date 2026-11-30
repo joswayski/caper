@@ -91,9 +91,8 @@ export default function MemberPresence({
   const next = extra ? extra.next : paged ? (members.at(-1)?.username ?? null) : null;
   const [found, setFound] = useState<{ query: string; members?: Member[] }>();
   const searched = paged && filter ? (found?.query === filter ? (found.members ?? []) : undefined) : undefined;
-  const all = extra
-    ? [...members, ...extra.members.filter((member) => !members.some((item) => item.id === member.id))]
-    : members;
+  const firstPage = new Set(members.map((member) => member.id));
+  const all = extra ? [...members, ...extra.members.filter((member) => !firstPage.has(member.id))] : members;
   const visible =
     searched ??
     all.filter(
@@ -123,7 +122,6 @@ export default function MemberPresence({
     return () => clearTimeout(timer);
   }, [paged, filter, spaceId]);
   // Presence for members past the first page, which "all members" covers.
-  const firstPage = new Set(members.map((member) => member.id));
   const watched = (searched ?? extra?.members ?? [])
     .filter((member) => !firstPage.has(member.id))
     .slice(0, EXTRA_WATCHED)
