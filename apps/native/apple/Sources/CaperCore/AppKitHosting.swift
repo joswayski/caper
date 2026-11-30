@@ -241,7 +241,8 @@ import SwiftUI
                 showMedia: { [weak self] in self?.showDialogMedia($0) })
         case .leaveChannel(let channel):
             return AppKitConfirmationDialog(title: "Leave #\(channel.name)?",
-                detail: channel.private && !model.isOwner
+                // Administrator (the owner holds it) still sees a private channel it leaves.
+                detail: channel.private && !model.can(Permission.administrator)
                     ? "You’ll lose access and need another invitation to return. You’ll disconnect from this channel’s voice call."
                     : "It will leave your sidebar. You can preview and rejoin from Browse channels. You’ll disconnect from this channel’s voice call.",
                 action: "Leave channel", pendingLabel: "Leaving…", close: close) { [model] in try await model.leaveChannel(channel) }

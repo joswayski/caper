@@ -172,6 +172,16 @@ public final class VoiceClient {
     @ObservationIgnored private var voiceSpace: String?
     @ObservationIgnored private var rejoining = false
     public var muted = false
+    /// The channel's Speak bit: without it you join muted and stay muted
+    /// (the server refuses the microphone track). Kept by `AppModel`.
+    public private(set) var speakAllowed = true
+    /// In a call without Speak: mute controls can't unmute.
+    public var speakBlocked: Bool { !speakAllowed && phase != .idle && phase != .failed }
+    public static let speakBlockedHelp = "You don't have permission to speak in this channel."
+    /// The channel's Stream bit: without it Share screen hides and can't start;
+    /// a share already running can still be stopped. Kept by `AppModel`; DMs allow it.
+    public private(set) var streamAllowed = true
+    public func setStreamAllowed(_ allowed: Bool) { if streamAllowed != allowed { streamAllowed = allowed } }
     public var deafened = false {
         didSet {
             guard deafened != oldValue else { return }
@@ -535,7 +545,16 @@ public final class VoiceClient {
         }
     }
 
+    /// Speak lost: mute at once; Speak back: unmuting is up to you again.
+    public func setSpeakAllowed(_ allowed: Bool) async {
+        guard speakAllowed != allowed else { return }
+        speakAllowed = allowed
+        if !allowed, !muted { await setMuted(true) }
+    }
+
     public func setMuted(_ value: Bool) async {
+        // Without Speak the microphone stays off for the call.
+        if !value, speakBlocked { return }
         #if os(macOS)
         // Web setMuted: unmuting a lost microphone means opening one again first.
         if !value, microphoneLost {
@@ -570,7 +589,7 @@ public final class VoiceClient {
     public func setDeafened(_ value: Bool) async {
         guard value != deafened else { return }
         if value { muteBeforeDeafen = muted; muted = true }
-        else { muted = muteBeforeDeafen ?? false; muteBeforeDeafen = nil }
+        else { muted = (muteBeforeDeafen ?? false) || !speakAllowed; muteBeforeDeafen = nil }
         deafened = value
         if phase == .joining || phase == .connected || phase == .reconnecting {
             sounds.play(value ? .deafen : .undeafen, gain: outputGain)
@@ -895,7 +914,7 @@ public final class VoiceClient {
     /// only the microphone. iPhone and iPad only watch.
     public func startScreenShare() async {
         #if os(macOS)
-        guard phase == .connected, share == nil, let settings = screenShareSettings,
+        guard phase == .connected, share == nil, streamAllowed, let settings = screenShareSettings,
               let factory, let peer, let token else { return }
         guard settings.maxShares > 0 else { error = "Screen sharing is turned off."; return }
         let attempt = generation

@@ -264,7 +264,7 @@ import CaperCore
             else {
                 if let member = entry.member {
                     row = MemberRow(member: member, status: entry.status, quiet: entry.quiet, raised: entry.raised,
-                                    unwatched: entry.unwatched) { [weak self] view in
+                                    unwatched: entry.unwatched, color: model.detail?.roleColor(of: member)) { [weak self] view in
                         self?.openProfile?(member, view)
                     }
                 } else if entry.loadMore {
@@ -340,7 +340,8 @@ private final class MemberRow: NativeView {
         guard let self else { return }; self.open(self)
     }
 
-    init(member: Member, status: PresenceStatus, quiet: Bool, raised: Bool, unwatched: Bool = false, open: @escaping (NSView) -> Void) {
+    /// `color`: the member's highest colored role, shown on their name.
+    init(member: Member, status: PresenceStatus, quiet: Bool, raised: Bool, unwatched: Bool = false, color: Int? = nil, open: @escaping (NSView) -> Void) {
         self.status = status
         self.raised = raised
         self.open = open
@@ -352,7 +353,7 @@ private final class MemberRow: NativeView {
         action.setAccessibilityIdentifier("profile-member-\(member.id)")
         action.setAccessibilityLabel("Open profile for \(member.displayName)")
         avatar.update(member)
-        name.textColor = quiet && status != .offline ? NativeStyle.muted : NativeStyle.text
+        name.textColor = color.map(NSColor.init(caperRGB:)) ?? (quiet && status != .offline ? NativeStyle.muted : NativeStyle.text)
         alphaValue = status == .offline ? 0.6 : 1
         badge.cornerRadius = 5; badge.borderWidth = 2
         badge.zPosition = 1

@@ -491,7 +491,11 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
     private func renderComposer() {
         // Reply in thread, or Reply while the thread is open, raises the keyboard.
         composer.claimFocus(chat, inThread: true)
-        let ready = chat.threadRootID != nil && chat.canInteract && !chat.isPreview
+        // Without Send messages the composer becomes a muted line.
+        let noSend = !chat.isPreview && !chat.canSendMessages
+        let ready = chat.threadRootID != nil && chat.canInteract && !chat.isPreview && !noSend
+        composer.showBlocked(noSend ? SpacePermissions.cannotSend : nil)
+        composer.setAttachAllowed(chat.canAttachFiles)
         composer.configure(prompt: "Reply to thread…", enabled: ready,
                            hasContent: chat.composerHasContent(inThread: true), canSend: chat.canPressSend(inThread: true), sending: chat.sending,
                            canAttach: chat.canAttach,
@@ -536,6 +540,7 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         view.endEditing(true)
         if picker {
             let chat = chat
+            guard chat.canAddReactions else { return }
             present(UIKitHosting.reactionPicker { emoji in
                 Task { await chat.setReaction(messageID: id, emoji: emoji, active: true) }
             }, animated: true)

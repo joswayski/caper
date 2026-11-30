@@ -121,7 +121,7 @@ import AppKit
     private func render() {
         guard !state.draft.discarded else { close(); return }
         let expanded = composerSize != nil
-        more.isHidden = expanded || (!state.canInvite && !state.canBlock); more.isEnabled = !state.busy
+        more.isHidden = expanded || (!state.canInvite && !state.canBlock && state.roleMember == nil); more.isEnabled = !state.busy
         message.isHidden = expanded || !state.canMessage; message.isEnabled = !state.busy
         message.setAccessibilityLabel(state.pending == "message" ? "Opening…" : "Open conversation")
         done.isEnabled = !state.draft.preventsImplicitDismissal
@@ -160,6 +160,11 @@ import AppKit
         if state.canBlock {
             let item = NSMenuItem(title: state.blocked ? "Unblock" : "Block", action: #selector(block), keyEquivalent: "")
             item.target = self; item.setAccessibilityIdentifier("mention-card-block"); item.caperRole = state.blocked ? nil : .destructive; item.caperSymbol = "nosign"; menu.addItem(item)
+        }
+        if let member = state.roleMember {
+            let item = NSMenuItem(title: NativeMemberRoles.title, action: nil, keyEquivalent: "")
+            item.submenu = AppKitRoleMenuItem.memberRoles(state.model, member: member)
+            item.setAccessibilityIdentifier("mention-card-roles"); menu.insertItem(item, at: 0)
         }
         CaperMenu.show(menu, below: more)
     }
@@ -355,11 +360,12 @@ import Observation
     }
     private func render() {
         guard !state.draft.discarded else { dismiss(animated: false); return }
-        more.isHidden = !state.canInvite && !state.canBlock; more.isEnabled = !state.busy
+        more.isHidden = !state.canInvite && !state.canBlock && state.roleMember == nil; more.isEnabled = !state.busy
         message.isHidden = !state.canMessage; message.isEnabled = !state.busy
         message.accessibilityLabel = state.pending == "message" ? "Opening…" : "Open conversation"
         done.isEnabled = !state.draft.preventsImplicitDismissal
-        var actions: [UIAction] = []
+        var actions: [UIMenuElement] = []
+        if let member = state.roleMember { actions.append(UIKitMemberRoles.menu(state.model, member: member)) }
         if state.canInvite {
             let invite = UIAction(title: "Invite to space", image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in self?.state.choosingSpace.toggle() }
             invite.accessibilityIdentifier = "mention-card-invite"; actions.append(invite)

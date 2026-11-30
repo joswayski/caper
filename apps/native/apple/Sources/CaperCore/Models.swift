@@ -102,8 +102,17 @@ public struct Space: Codable, Equatable, Identifiable, Sendable {
     /// The official Caper space, shown with an Official badge. The server sets
     /// it (absent otherwise, and on older servers); no owner can claim it.
     public var official: Bool? = nil
+    /// The viewer's space permission bits as a decimal string; absent from
+    /// `space.updated` and older servers (keep the bits you had).
+    public var permissions: String? = nil
 
     public var isOfficial: Bool { official == true }
+
+    /// This space carrying `other`'s bits when it arrived without its own.
+    func keepingPermissions(of other: Space?) -> Space {
+        guard permissions == nil, let other, other.id == id, let bits = other.permissions else { return self }
+        var space = self; space.permissions = bits; return space
+    }
 
     /// The space's icon, or nil for its initial. The demo space never has one.
     public var iconPicture: CaperPicture? { demo == true ? nil : CaperPicture(asset: iconAsset, url: iconUrl) }
@@ -146,11 +155,14 @@ public struct Channel: Codable, Equatable, Identifiable, Sendable {
     public let joined: Bool
     /// The category the sidebar lists this channel under; nil for none.
     public let categoryId: String?
+    /// The viewer's bits in this channel as a decimal string; nil from older
+    /// servers and partial payloads (keep the bits you had).
+    public var permissions: String?
 
-    private enum CodingKeys: String, CodingKey { case id, spaceId, name, `private`, joined, categoryId }
-    public init(id: String, spaceId: String, name: String, private: Bool, joined: Bool = true, categoryId: String? = nil) {
+    private enum CodingKeys: String, CodingKey { case id, spaceId, name, `private`, joined, categoryId, permissions }
+    public init(id: String, spaceId: String, name: String, private: Bool, joined: Bool = true, categoryId: String? = nil, permissions: String? = nil) {
         self.id = id; self.spaceId = spaceId; self.name = name; self.private = `private`; self.joined = joined
-        self.categoryId = categoryId
+        self.categoryId = categoryId; self.permissions = permissions
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -160,11 +172,18 @@ public struct Channel: Codable, Equatable, Identifiable, Sendable {
         `private` = try values.decode(Bool.self, forKey: .private)
         joined = try values.decodeIfPresent(Bool.self, forKey: .joined) ?? true
         categoryId = try values.decodeIfPresent(String.self, forKey: .categoryId)
+        permissions = try values.decodeIfPresent(String.self, forKey: .permissions)
     }
 
     /// The same channel listed under `categoryID` (nil for none).
     public func inCategory(_ categoryID: String?) -> Channel {
-        Channel(id: id, spaceId: spaceId, name: name, private: `private`, joined: joined, categoryId: categoryID)
+        Channel(id: id, spaceId: spaceId, name: name, private: `private`, joined: joined, categoryId: categoryID, permissions: permissions)
+    }
+
+    /// This channel carrying `other`'s bits when it arrived without its own.
+    func keepingPermissions(of other: Channel?) -> Channel {
+        guard permissions == nil, let other, other.id == id, let bits = other.permissions else { return self }
+        var channel = self; channel.permissions = bits; return channel
     }
 }
 
@@ -404,6 +423,8 @@ public struct Member: Codable, Equatable, Identifiable, Sendable {
     public var avatarId: Int? = nil
     public var avatarAsset: String? = nil
     public var avatarUrl: String? = nil
+    /// The member's roles (never `@everyone`); nil from older servers.
+    public var roleIds: [String]? = nil
 
     func withProfile(_ account: Account?) -> Member {
         guard let account, id == account.id else { return self }
@@ -411,11 +432,11 @@ public struct Member: Codable, Equatable, Identifiable, Sendable {
         let avatarId = account.avatarId ?? avatarId
         guard let username = account.username, let name = account.displayName else {
             return Member(admin: admin, id: id, username: username, displayName: displayName, owner: owner,
-                          avatarId: avatarId, avatarAsset: avatarAsset, avatarUrl: avatarUrl)
+                          avatarId: avatarId, avatarAsset: avatarAsset, avatarUrl: avatarUrl, roleIds: roleIds)
         }
         let picture = account.ownPicture(asset: avatarAsset, url: avatarUrl)
         return Member(admin: admin, id: id, username: username, displayName: name, owner: owner,
-                      avatarId: avatarId, avatarAsset: picture.asset, avatarUrl: picture.url)
+                      avatarId: avatarId, avatarAsset: picture.asset, avatarUrl: picture.url, roleIds: roleIds)
     }
 }
 
@@ -459,6 +480,8 @@ public struct SpaceDetail: Codable, Sendable {
     /// Everyone in the space; `members` is only the first page when this is
     /// larger. Nil from servers that send the whole roster.
     public var memberCount: Int?
+    /// The space's roles, highest first with `@everyone` last; empty on older servers.
+    public var roles: [SpaceRole]
 
     /// The space payload lists only the first page of a larger space, whose
     /// later pages and search come from the members endpoint (web's `paged`).
@@ -471,7 +494,17 @@ public struct SpaceDetail: Codable, Sendable {
         SpaceDetail(space: space ?? self.space, channels: channels ?? self.channels, categories: categories ?? self.categories,
                     members: members ?? self.members,
                     channelInvitations: channelInvitations ?? self.channelInvitations, channelMembers: channelMembers ?? self.channelMembers,
-                    joinChannelId: joinChannelId, memberCount: memberCount)
+                    joinChannelId: joinChannelId, memberCount: memberCount, roles: roles)
+    }
+
+    /// This detail keeping `previous`'s permission bits where it arrived
+    /// without them (an older server or a partial rebuild).
+    func keepingPermissions(of previous: SpaceDetail?) -> SpaceDetail {
+        guard let previous, previous.space.id == space.id else { return self }
+        let known = Dictionary(previous.channels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var next = with(space: space.keepingPermissions(of: previous.space), channels: channels.map { $0.keepingPermissions(of: known[$0.id]) })
+        if next.roles.isEmpty { next.roles = previous.roles }
+        return next
     }
 
     /// The sidebar's joined channels in order: those outside any category first
@@ -510,12 +543,12 @@ public struct SpaceDetail: Codable, Sendable {
         memberGroups(channelID: channelID).map { $0.inChannel + $0.others } ?? members
     }
 
-    private enum CodingKeys: String, CodingKey { case space, channels, categories, members, channelInvitations, channelMembers, joinChannelId, memberCount }
+    private enum CodingKeys: String, CodingKey { case space, channels, categories, members, channelInvitations, channelMembers, joinChannelId, memberCount, roles }
     public init(space: Space, channels: [Channel], categories: [ChannelCategory] = [], members: [Member], channelInvitations: [ChannelInvitation] = [],
-                channelMembers: [String: [String]] = [:], joinChannelId: String? = nil, memberCount: Int? = nil) {
+                channelMembers: [String: [String]] = [:], joinChannelId: String? = nil, memberCount: Int? = nil, roles: [SpaceRole] = []) {
         self.space = space; self.channels = channels; self.categories = categories; self.members = members
         self.channelInvitations = channelInvitations
-        self.channelMembers = channelMembers; self.joinChannelId = joinChannelId; self.memberCount = memberCount
+        self.channelMembers = channelMembers; self.joinChannelId = joinChannelId; self.memberCount = memberCount; self.roles = roles
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -527,6 +560,7 @@ public struct SpaceDetail: Codable, Sendable {
         channelMembers = try values.decodeIfPresent([String: [String]].self, forKey: .channelMembers) ?? [:]
         joinChannelId = try values.decodeIfPresent(String.self, forKey: .joinChannelId)
         memberCount = try values.decodeIfPresent(Int.self, forKey: .memberCount)
+        roles = try values.decodeIfPresent([SpaceRole].self, forKey: .roles) ?? []
     }
 }
 

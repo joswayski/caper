@@ -16,7 +16,7 @@ import AppKit
     override var dismissDisabled: Bool { state.creating }
     init(model: AppModel, managing: Bool, inviteOnly: Bool = false, channelID: String? = nil, close: @escaping () -> Void, joinInvite: @escaping () -> Void) {
         state = NativeSpaceEditing(model: model, managing: managing, inviteOnly: inviteOnly, close: close)
-        super.init(title: state.title, detail: inviteOnly ? model.detail?.space.name ?? "" : managing ? "Only the owner can change this space and its membership." : "",
+        super.init(title: state.title, detail: inviteOnly ? model.detail?.space.name ?? "" : managing ? "What you can change here follows your roles in this space." : "",
             closeLabel: "Close", identifier: "space-editor", close: close)
         subviews.compactMap { $0 as? NSScrollView }.first?.setAccessibilityIdentifier("space-settings-scroll")
         name.stringValue = state.name; name.placeholderString = "Gaming nights"; name.delegate = self
@@ -25,22 +25,35 @@ import AppKit
         invite = AppKitKitButton("Invite") { [state] in state.invite() }
         people.changed = { [state] in state.username = $0 }; people.submit = { [state] in state.invite() }
         var rows: [NSView] = []
-        if !inviteOnly { rows += [Self.heading("Space name"), name, save] }
+        // Each section shows for the bits that use it (docs/media.md, "Space permissions").
+        if !inviteOnly, !managing || state.canRename { rows += [Self.heading("Space name"), name, save] }
         if managing {
-            if !inviteOnly, model.detail?.space.demo != true {
+            if !inviteOnly, model.detail?.space.demo != true, state.canRename {
                 let icon = AppKitSpaceIcon(model: model); self.icon = icon; rows += [AppKitKit.divider(), icon]
             }
+            // Custom emoji: no bit here; the emoji API reports canCreate/canManage itself.
             if !inviteOnly, let space = model.detail?.space, space.demo != true {
                 rows += [AppKitKit.divider(), AppKitSpaceEmoji(model: model, spaceID: space.id)]
             }
-            rows += [AppKitInviteLinks(state: NativeInviteLinks(model: model, showsDefault: inviteOnly, channelID: channelID)), AppKitKit.divider()]
-            if !inviteOnly {
-                rows += [AppKitVanityLink(state: NativeVanityLink(model: model)), AppKitKit.divider(),
-                         AppKitJoinMessages(state: NativeJoinMessages(model: model)), AppKitKit.divider()]
+            if model.canSeeInvitations {
+                rows += [AppKitInviteLinks(state: NativeInviteLinks(model: model, showsDefault: inviteOnly, channelID: channelID)), AppKitKit.divider()]
             }
-            rows += [membership,
-                Self.heading("Invite by username"), people, invite, results]
             if !inviteOnly {
+                if model.can(Permission.viewSettings) || model.can(Permission.manageInvites) {
+                    rows += [AppKitVanityLink(state: NativeVanityLink(model: model)), AppKitKit.divider()]
+                }
+                if model.can(Permission.manageSpace) { rows += [AppKitJoinMessages(state: NativeJoinMessages(model: model)), AppKitKit.divider()] }
+                if model.detail?.space.demo != true, model.can(Permission.manageRoles) || model.can(Permission.viewSettings) {
+                    rows += [AppKitSpaceRoles(state: NativeSpaceRoles(model: model)), AppKitKit.divider()]
+                }
+                if model.detail?.space.demo != true, model.can(Permission.viewAuditLog) {
+                    rows += [AppKitAuditLog(state: NativeAuditLog(model: model)), AppKitKit.divider()]
+                }
+            }
+            rows.append(membership)
+            if state.canInvite { rows += [Self.heading("Invite by username"), people, invite, results] }
+            // Only the owner deletes the space.
+            if !inviteOnly, model.isOwner {
                 rows += [AppKitKit.divider(), Self.heading("Delete space"), Self.note("Delete this space and all its channels for every member."),
                     AppKitKitButton("Delete space", kind: .destructive, icon: "trash") { [weak self] in
                         self?.confirm("Delete space", detail: "Delete \(model.detail?.space.name ?? "space") for everyone? All its channels and their messages will disappear from the space. This cannot be undone.", action: "Delete space") {
@@ -81,12 +94,18 @@ import AppKit
         guard shownMembers != members || shownInvitations != invitations || memberPending != state.pending else { return }
         shownMembers = members; shownInvitations = invitations; memberPending = state.pending
         membership.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        add(Self.heading("Pending invitations  \(invitations.count)"))
-        for member in invitations { add(memberRow(member, action: "Cancel") { [state] in state.run { try await state.model.cancelSpaceInvitation(member) } }) }
+        let model = state.model
+        if model.canSeeInvitations {
+            add(Self.heading("Pending invitations  \(invitations.count)"))
+            for member in invitations {
+                add(memberRow(member, action: model.can(Permission.manageInvites) ? "Cancel" : nil) { [state] in state.run { try await state.model.cancelSpaceInvitation(member) } })
+            }
+        }
         if !state.inviteOnly {
             let heading = Self.heading("Members  \(members.count)"); heading.setAccessibilityLabel("Members \(members.count)"); heading.setAccessibilityIdentifier("space-members-heading"); add(heading)
             for member in members {
-                add(memberRow(member, action: member.owner ? nil : "Remove") { [weak self] in
+                // Remove members needs a rank above theirs; nobody removes the owner.
+                add(memberRow(member, action: model.canRemove(member) ? "Remove" : nil, roles: NativeMemberRoles.shows(model, member: member)) { [weak self] in
                     self?.confirm("Remove \(member.displayName)?", detail: "They’ll lose access to \(self?.state.name ?? "this space") and its channels. You can invite them again later.", action: "Remove") { [weak self] in
                         guard let self, self.state.current else { throw CancellationError() }; try await self.state.model.removeSpaceMember(member)
                     }
@@ -95,8 +114,11 @@ import AppKit
         }
     }
     private func add(_ view: NSView) { membership.addArrangedSubview(view); AppKitKit.fillWidth(view, of: membership) }
-    private func memberRow(_ member: Member, action: String?, perform: @escaping () -> Void) -> NSView {
-        appKitWorkspaceMember(member, action: action, enabled: !state.pending, perform: perform)
+    private func memberRow(_ member: Member, action: String?, roles: Bool = false, perform: @escaping () -> Void) -> NSView {
+        let model = state.model
+        let openRoles: ((NSView) -> Void)? = roles ? { anchor in _ = CaperMenu.show(AppKitRoleMenuItem.memberRoles(model, member: member), below: anchor) } : nil
+        return appKitWorkspaceMember(member, action: action, enabled: !state.pending, color: model.detail?.roleColor(of: member),
+                                     roles: openRoles, perform: perform)
     }
     private func confirm(_ title: String, detail: String, action: String, perform: @escaping () async throws -> Void) {
         guard !state.pending else { return }
@@ -147,8 +169,19 @@ import AppKit
         for row in [memberHeading, memberFailure, retry!, people, invite!, memberStatus, members, pendingHeading, invitations] as [NSView] {
             membership.addArrangedSubview(row); AppKitKit.fillWidth(row, of: membership)
         }
-        setRows([Self.heading("Channel name"), name, Self.note("Channels are where conversations happen around a topic. Use a name that is easy to find and understand."),
-            categoryHeading, categorySelect, privacy, privacyDetail, failure, membership, delete, save])
+        // Name, privacy, category and Delete need Manage channels; Permissions
+        // shows with View settings or Manage roles (docs/media.md, "Space permissions").
+        var rows: [NSView] = []
+        if channel == nil || state.canManage {
+            rows += [Self.heading("Channel name"), name, Self.note("Channels are where conversations happen around a topic. Use a name that is easy to find and understand."),
+                     categoryHeading, categorySelect, privacy, privacyDetail]
+        }
+        rows += [failure, membership]
+        if let channel, model.can(Permission.viewSettings) || model.can(Permission.manageRoles) {
+            rows += [AppKitKit.divider(), AppKitChannelPermissions(state: NativeChannelPermissions(model: model, channel: channel)), AppKitKit.divider()]
+        }
+        if channel == nil || state.canManage { rows += [delete, save] }
+        setRows(rows)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidMoveToWindow() {
@@ -188,7 +221,9 @@ import AppKit
         save.isEnabled = state.canSave; reset.isEnabled = !state.pending
         delete.isHidden = state.channel == nil; delete.isEnabled = !state.pending
         failure.stringValue = state.error ?? ""; failure.isHidden = state.error == nil
-        membership.isHidden = state.channel?.private != true
+        membership.isHidden = state.channel?.private != true || !state.canSeeGrants
+        // Private-channel grants: Manage roles adds and removes people.
+        people.isHidden = !state.canGrant; invite.isHidden = !state.canGrant
         people.candidates = state.candidates; people.editable = !state.loadingMembers && state.membersError == nil
         if people.text != state.username { people.setText(state.username) }
         invite.isEnabled = people.editable && !state.pending && WorkspaceValidation.usernameError(state.username) == nil
@@ -204,13 +239,14 @@ import AppKit
         shownMembers = profiled; shownInvitations = pending; memberEnabled = enabled
         for stack in [members, invitations] { stack.arrangedSubviews.forEach { $0.removeFromSuperview() } }
         for member in profiled {
-            let row = appKitWorkspaceMember(member, action: member.owner ? nil : "Remove", enabled: enabled) { [weak self, state] in
+            let row = appKitWorkspaceMember(member, action: member.owner || !state.canGrant ? nil : "Remove", enabled: enabled,
+                                            color: state.model.detail?.roleColor(of: member)) { [weak self, state] in
                 self?.confirm("Remove \(member.displayName) from #\(state.channel?.name ?? "channel")?", detail: "They’ll lose access to this private channel. You can add them again later.", action: "Remove") { try await state.remove(member) }
             }
             members.addArrangedSubview(row); AppKitKit.fillWidth(row, of: members)
         }
         for member in pending {
-            let row = appKitWorkspaceMember(member, action: "Cancel", enabled: enabled) { [state] in state.run { try await state.remove(member) } }
+            let row = appKitWorkspaceMember(member, action: state.canGrant ? "Cancel" : nil, enabled: enabled) { [state] in state.run { try await state.remove(member) } }
             invitations.addArrangedSubview(row); AppKitKit.fillWidth(row, of: invitations)
         }
     }
@@ -311,12 +347,21 @@ import AppKit
     if let focus = content.initialFocus { sheet.makeFirstResponder(focus) }
 }
 
-@MainActor private func appKitWorkspaceMember(_ member: Member, action: String?, enabled: Bool, perform: @escaping () -> Void) -> NSView {
+/// `color`: the member's highest colored role; `roles` opens their Roles checkboxes below the button.
+@MainActor private func appKitWorkspaceMember(_ member: Member, action: String?, enabled: Bool, color: Int? = nil,
+                                              roles: ((NSView) -> Void)? = nil, perform: @escaping () -> Void) -> NSView {
     let avatar = AppKitAvatar(); avatar.update(name: member.displayName, avatarId: member.avatarId, picture: member.avatarPicture)
     avatar.translatesAutoresizingMaskIntoConstraints = false; avatar.widthAnchor.constraint(equalToConstant: 30).isActive = true; avatar.heightAnchor.constraint(equalToConstant: 30).isActive = true
-    let names = AppKitKit.stack([AppKitKit.label(member.displayName, size: 12, weight: .bold), AppKitKit.label("@\(member.username)\(member.owner ? " · Owner" : "")", size: 11, color: AppKitKit.muted)], spacing: 1)
+    let names = AppKitKit.stack([AppKitKit.label(member.displayName, size: 12, weight: .bold, color: color.map(NSColor.init(caperRGB:))),
+                                 AppKitKit.label("@\(member.username)\(member.owner ? " · Owner" : "")", size: 11, color: AppKitKit.muted)], spacing: 1)
     let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
     let row = NSStackView(views: [avatar, names, spacer]); row.spacing = 10
+    if let roles {
+        weak var anchor: AppKitKitButton?
+        let button = AppKitKitButton(NativeMemberRoles.title, icon: "person.badge.key") { if let anchor { roles(anchor) } }
+        anchor = button; button.isEnabled = enabled; button.setAccessibilityLabel("Roles for \(member.displayName)")
+        row.addArrangedSubview(button)
+    }
     if let action { let button = AppKitKitButton(action, action: perform); button.isEnabled = enabled; row.addArrangedSubview(button) }
     return row
 }

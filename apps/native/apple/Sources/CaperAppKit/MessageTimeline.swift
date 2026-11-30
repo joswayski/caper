@@ -35,6 +35,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var conversationID: String?
     private var viewerID: String?
     private var canInteract = false
+    private var canReact = true, canReply = true
     private var reactionErrors: [String: String] = [:]
     private var pinErrors: [String: String] = [:]
     private var pendingPins: Set<String> = []
@@ -193,7 +194,8 @@ enum PendingAction { case retry, edit, dismiss }
     func update(_ messages: [ChatMessage], conversationID: String?, viewerID: String? = nil, blocked: Set<String> = [],
                 pending: PendingMessage? = nil, pendingAuthor: ChatAuthor? = nil, pendingError: String? = nil,
                 sendRejected: Bool = false, sendUploadFailed: Bool = false, canEditPending: Bool = true,
-                canInteract: Bool = false, reactionErrors: [String: String] = [:], pinErrors: [String: String] = [:], pendingPins: Set<String> = []) {
+                canInteract: Bool = false, reactionErrors: [String: String] = [:], pinErrors: [String: String] = [:], pendingPins: Set<String> = [],
+                canReact: Bool = true, canReply: Bool = true) {
         let changedConversation = self.conversationID != conversationID
         let anchor = geometry.anchor(at: contentView.bounds.minY)
         let anchorTextTop = anchor.flatMap { rows[$0.id]?.textTop }
@@ -246,7 +248,8 @@ enum PendingAction { case retry, edit, dismiss }
             if entries[oldIndex] != entry || oldPredecessor != predecessor
                 || continues(at: oldIndex, in: entries, pending: oldActivePending, author: oldPendingAuthor)
                     != continues(at: index, in: next, pending: nextActivePending, author: pendingAuthor)
-                || errorsChanged || joinChanged || self.canInteract != canInteract { invalid.insert(id) }
+                || errorsChanged || joinChanged || self.canInteract != canInteract
+                || self.canReact != canReact || self.canReply != canReply { invalid.insert(id) }
         }
         // A message link's card answered: rows quoting links rebuild theirs.
         let linkCards = MessageLinkCards.shared.revision
@@ -284,6 +287,7 @@ enum PendingAction { case retry, edit, dismiss }
         self.conversationID = conversationID
         self.viewerID = viewerID
         self.canInteract = canInteract
+        self.canReact = canReact; self.canReply = canReply
         self.reactionErrors = reactionErrors
         self.pinErrors = pinErrors
         self.pendingPins = pendingPins
@@ -336,7 +340,8 @@ enum PendingAction { case retry, edit, dismiss }
         update(messages, conversationID: conversationID, viewerID: viewerID, blocked: blocked,
             pending: pending, pendingAuthor: pendingAuthor, pendingError: pendingError,
             sendRejected: sendRejected, sendUploadFailed: sendUploadFailed, canEditPending: canEditPending,
-            canInteract: canInteract, reactionErrors: reactionErrors, pinErrors: pinErrors, pendingPins: pendingPins)
+            canInteract: canInteract, reactionErrors: reactionErrors, pinErrors: pinErrors, pendingPins: pendingPins,
+            canReact: canReact, canReply: canReply)
         guard let index = entries.firstIndex(where: { if case .message(let m) = $0 { return m.id == id }; return false }) else { return false }
         realize(anchor: geometry.anchor(at: geometry.origin(of: index)))
         // Centred in the part the composer leaves visible.
@@ -622,7 +627,8 @@ enum PendingAction { case retry, edit, dismiss }
             row.configure(message, grouped: !newMessages && NativePresentation.grouped(message, after: prior, inThread: inThread),
                 continued: continues(at: index, in: entries, pending: activePending, author: pendingAuthor), day: revealedBlocked ? nil : day, newMessages: newMessages,
                 viewerID: viewerID, revealedBlocked: revealedBlocked, canInteract: canInteract, inThread: inThread,
-                reactionError: reactionErrors[message.id], pinError: pinErrors[message.id], pinPending: pendingPins.contains(message.id), react: react)
+                reactionError: reactionErrors[message.id], pinError: pinErrors[message.id], pinPending: pendingPins.contains(message.id),
+                canReact: canReact, canReply: canReply, react: react)
             row.setActionActive(message.id == activeMessageID)
         case .blocked(let run):
             row.configure(run, day: day) { [weak self] in
@@ -633,7 +639,7 @@ enum PendingAction { case retry, edit, dismiss }
                     pending: self.pending, pendingAuthor: self.pendingAuthor, pendingError: self.pendingError,
                     sendRejected: self.sendRejected, sendUploadFailed: self.sendUploadFailed, canEditPending: self.canEditPending,
                     canInteract: self.canInteract, reactionErrors: self.reactionErrors,
-                    pinErrors: self.pinErrors, pendingPins: self.pendingPins)
+                    pinErrors: self.pinErrors, pendingPins: self.pendingPins, canReact: self.canReact, canReply: self.canReply)
             }
         }
         row.markJumpTarget(since: focused ? focusedAt : nil)
@@ -714,6 +720,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var actionActive = false
     private weak var activeMenu: CaperMenu?
     private var canInteract = false
+    private var canReact = true, canReply = true
     private lazy var edited = NativeButton("(edited)") { [weak self] in
         guard let self, let message = self.message else { return }
         self.messageAction?(message, .history, self)
@@ -1172,14 +1179,14 @@ enum PendingAction { case retry, edit, dismiss }
         needsLayout = true
     }
 
-    func configure(_ message: ChatMessage, grouped: Bool, continued: Bool = false, day: String?, newMessages: Bool = false, viewerID: String?, revealedBlocked: Bool, canInteract: Bool, inThread: Bool, inPins: Bool = false, reactionError: String?, pinError: String?, pinPending: Bool, react: ((String, String) -> Void)?) {
+    func configure(_ message: ChatMessage, grouped: Bool, continued: Bool = false, day: String?, newMessages: Bool = false, viewerID: String?, revealedBlocked: Bool, canInteract: Bool, inThread: Bool, inPins: Bool = false, reactionError: String?, pinError: String?, pinPending: Bool, canReact: Bool = true, canReply: Bool = true, react: ((String, String) -> Void)?) {
         let wasPending = self.pending != nil
         // A call record has no header of its own: the glyph and line stand in for it.
         let callLine = message.isDeleted ? nil : CallRecord.line(message, viewerID: viewerID)
         let grouped = grouped || callLine != nil
         let linkCards = MessageLinkCards.shared.cards(for: message).map { $0.card }
         let wasJoin = joinRun != nil
-        guard wasPending || wasJoin || self.message != message || self.linkCards != linkCards || self.grouped != grouped || self.continued != continued || self.day.stringValue != (day ?? "") || unread.isHidden == newMessages || self.viewerID != viewerID || self.revealedBlocked != revealedBlocked || self.canInteract != canInteract || reactionFailure.stringValue != (reactionError ?? "") || pinFailure.stringValue != (pinError ?? "") || self.pinPending != pinPending else { return }
+        guard wasPending || wasJoin || self.message != message || self.linkCards != linkCards || self.grouped != grouped || self.continued != continued || self.day.stringValue != (day ?? "") || unread.isHidden == newMessages || self.viewerID != viewerID || self.revealedBlocked != revealedBlocked || self.canInteract != canInteract || self.canReact != canReact || self.canReply != canReply || reactionFailure.stringValue != (reactionError ?? "") || pinFailure.stringValue != (pinError ?? "") || self.pinPending != pinPending else { return }
         leaveJoin()
         let range = body.selectedRange()
         // Another message, or edited text, hides its spoilers again.
@@ -1213,6 +1220,7 @@ enum PendingAction { case retry, edit, dismiss }
         self.callLine = callLine
         self.linkCards = linkCards
         self.canInteract = canInteract
+        self.canReact = canReact; self.canReply = canReply
         self.pinPending = pinPending
         self.showsAdmin = message.author.isAdmin
         self.showsGuest = message.author.isGuest
@@ -1224,7 +1232,7 @@ enum PendingAction { case retry, edit, dismiss }
         setAccessibilityCustomActions(callLine == nil ? [messageActions] : [])
         setAccessibilityLabel(callLine.map { CallRecord.accessibilityLabel($0, time: NativePresentation.time(message.createdAt, includingDate: inPins)) })
         if callLine != nil { hovered = false; menuOpen = false; actionActive = false; activeMenu = nil }
-        controls.configure(message, canInteract: canInteract, viewerID: viewerID)
+        controls.configure(message, canInteract: canInteract, viewerID: viewerID, canReact: canReact, canReply: canReply)
         updateControlsVisibility()
         thread.isHidden = inThread || callLine != nil || (message.threadRootId == nil && (message.thread?.replyCount ?? 0) == 0)
         let count = message.thread?.replyCount ?? 0
@@ -1328,7 +1336,8 @@ enum PendingAction { case retry, edit, dismiss }
                 .foregroundColor: selected ? NativeStyle.accentBright : NativeStyle.muted,
             ])
             button.setAccessibilityLabel("\(label) \(count)")
-            button.isEnabled = canInteract
+            // Without Add reactions only your own chips stay clickable (to take them back).
+            button.isEnabled = canInteract && (selected || canReact)
             button.setAccessibilityIdentifier(id)
             button.hoverChanged = { [weak self, weak button] entered in
                 guard let self, let button, let message = self.message else { return }
@@ -2102,30 +2111,32 @@ enum PendingAction { case retry, edit, dismiss }
         }
     }
 
-    private var configured: (message: ChatMessage, canInteract: Bool, viewerID: String?)?
+    private var configured: (message: ChatMessage, canInteract: Bool, viewerID: String?, canReact: Bool, canReply: Bool)?
 
     /// As the bar appears: a newer quick-reaction list (never while it shows,
     /// so a button can't change under the pointer).
     func refreshQuick() {
         guard quickEmoji != NativePresentation.quickReactions, let configured else { return }
         showQuick(NativePresentation.quickReactions)
-        configure(configured.message, canInteract: configured.canInteract, viewerID: configured.viewerID)
+        configure(configured.message, canInteract: configured.canInteract, viewerID: configured.viewerID,
+                  canReact: configured.canReact, canReply: configured.canReply)
     }
 
-    func configure(_ message: ChatMessage, canInteract: Bool, viewerID: String?) {
-        configured = (message, canInteract, viewerID)
+    /// `canReact`/`canReply`: the channel's Add reactions and Send messages bits.
+    func configure(_ message: ChatMessage, canInteract: Bool, viewerID: String?, canReact: Bool = true, canReply: Bool = true) {
+        configured = (message, canInteract, viewerID, canReact, canReply)
         if alphaValue == 0, quickEmoji != NativePresentation.quickReactions { showQuick(NativePresentation.quickReactions) }
         for (emoji, button) in zip(quickEmoji, quick) {
-            button.isHidden = !canInteract || message.isDeleted
-            button.isEnabled = canInteract
+            button.isHidden = !canInteract || !canReact || message.isDeleted
+            button.isEnabled = canInteract && canReact
             button.setAccessibilityIdentifier("quick-reaction-\(message.id)-\(emoji)")
             let selected = viewerID.map { id in message.reactions?.first(where: { $0.emoji == emoji })?.authorIds.contains(id) == true } ?? false
             button.state = selected ? .on : .off
             button.layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : .clear).cgColor
         }
-        add.isHidden = message.isDeleted; add.isEnabled = canInteract
+        add.isHidden = message.isDeleted || !canReact; add.isEnabled = canInteract && canReact
         add.setAccessibilityIdentifier("add-reaction-\(message.id)")
-        reply.isHidden = message.isDeleted; reply.isEnabled = canInteract
+        reply.isHidden = message.isDeleted || !canReply; reply.isEnabled = canInteract && canReply
         reply.setAccessibilityIdentifier("reply-message-\(message.id)")
         more.setAccessibilityIdentifier("message-options-\(message.id)")
         needsLayout = true

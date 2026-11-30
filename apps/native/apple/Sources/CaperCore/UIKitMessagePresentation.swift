@@ -153,7 +153,9 @@ import Observation
                 } else { control.configuration?.title = emoji }
                 control.accessibilityLabel = "React with \(emoji)"; control.accessibilityIdentifier = "quick-reaction-\(emoji)"
                 if mine { control.accessibilityTraits.insert(.selected) }
-                control.isEnabled = chat.canInteract; quick.addArrangedSubview(control)
+                // Without Add reactions you can still take back your own.
+                control.isEnabled = chat.canInteract && (mine || chat.canAddReactions)
+                if mine || chat.canAddReactions { quick.addArrangedSubview(control) }
             }
             let add = Self.reactionTile(selected: false) { [weak self] in
                 guard let self else { return }
@@ -162,10 +164,11 @@ import Observation
             }
             add.configuration?.image = UIKitVoiceControls.icon("smile-plus", size: 22)
             add.accessibilityLabel = "Add reaction"; add.accessibilityIdentifier = "message-action-add-reaction"
-            add.isEnabled = chat.canInteract; quick.addArrangedSubview(add)
-            body.addArrangedSubview(quick)
+            add.isEnabled = chat.canAddReactions
+            if chat.canAddReactions { quick.addArrangedSubview(add) }
+            if !quick.arrangedSubviews.isEmpty { body.addArrangedSubview(quick) }
 
-            button("Reply", icon: "reply", enabled: chat.canInteract && chat.pendingMessage == nil) { [weak self] in
+            button("Reply", icon: "reply", enabled: chat.canInteract && chat.canSendMessages && chat.pendingMessage == nil) { [weak self] in
                 guard let self, self.model.chat.canInteract else { return }
                 self.afterClosing { chat.reply(to: self.current, inThread: self.inThread) }
             }
@@ -188,10 +191,12 @@ import Observation
             if let reaction = message.reactions?.first {
                 button("View reactions", icon: "users", id: "message-action-view-reactions") { [weak self, reactors] in self?.finish { reactors(reaction.emoji) } }
             }
-            button(message.pin == nil ? "Pin message" : "Unpin message", icon: message.pin == nil ? "pin" : "pin-off",
-                   enabled: chat.canInteract && !chat.pendingPins.contains(message.id)) { [weak self] in
-                guard let self, chat.canInteract else { return }; let current = self.current
-                self.finish { Task { await chat.setPin(messageID: current.id, active: current.pin == nil) } }
+            if chat.canPinMessages {
+                button(message.pin == nil ? "Pin message" : "Unpin message", icon: message.pin == nil ? "pin" : "pin-off",
+                       enabled: !chat.pendingPins.contains(message.id)) { [weak self] in
+                    guard let self, chat.canPinMessages else { return }; let current = self.current
+                    self.finish { Task { await chat.setPin(messageID: current.id, active: current.pin == nil) } }
+                }
             }
         } else if !inThread, message.threadRootId != nil || (message.thread?.replyCount ?? 0) > 0 {
             button("View thread", icon: "thread") { [weak self] in self?.afterClosing { chat.replyInThread(to: message) } }

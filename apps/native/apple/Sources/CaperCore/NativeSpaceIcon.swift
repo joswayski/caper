@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
     var animation: Data?
     var editing: AttachmentEditRequest?
     init(model: AppModel) { self.model = model; spaceID = model.detail?.space.id; epoch = model.accountEpoch }
-    var current: Bool { !stopped && epoch == model.accountEpoch && model.detail?.space.id == spaceID && model.isOwner }
+    var current: Bool { !stopped && epoch == model.accountEpoch && model.detail?.space.id == spaceID && model.can(Permission.manageSpace) }
     var canChoose: Bool { current && busy == nil && !unavailable && animation == nil && editing == nil }
     var status: String? { error ?? busy ?? (unavailable ? ProfilePicturePolicy.unavailableMessage : nil) }
     func choose(_ load: @escaping () async throws -> Data, allowAnimation: Bool = true) {

@@ -274,7 +274,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         }
         let resultRegistration = UICollectionView.CellRegistration<BrowseResultCell, Item> { [weak self] cell, _, item in
             guard let self, case let .browseResult(id) = item, let channel = self.browseRows[id] else { return }
-            cell.show(channel, unread: self.model.channelUnread(channel.id), owner: self.model.isOwner) { [weak self] in
+            cell.show(channel, unread: self.model.channelUnread(channel.id), owner: self.model.canOpenChannelSettings) { [weak self] in
                 self?.dialog(.manageChannel(channel))
             }
         }
@@ -448,11 +448,11 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
                     tiles: tiles, selected: glowSelected)
     }
 
-    /// Channels, its count, and the owner's Create channel and ⋯ menu.
+    /// Channels, its count, and Manage channels' Create channel and ⋯ menu.
     private func configure(_ cell: ChannelsHeaderCell) {
         let live = self.live
         let count = (live ? model.detail : cached?.detail)?.channels.filter(\.joined).count ?? 0
-        let owner = live && model.isOwner
+        let owner = live && model.can(Permission.manageChannels)
         cell.configure(count: count, expanded: channelsExpanded, owner: owner, canCreate: model.canCreateChannel)
         cell.toggled = { [weak self] in
             guard let self else { return }
@@ -478,12 +478,12 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         }])
     }
 
-    /// A category's header: its emoji, name and count, with the owner's
+    /// A category's header: its emoji, name and count, with Manage channels'
     /// Create channel in … and the category's menu.
     private func configure(_ cell: CategoryHeaderCell, categoryID id: String) {
         guard let row = categoryRows[id] else { return }
         let open = channelsExpanded && !model.collapsedCategoryIDs.contains(id)
-        cell.configure(row.category, count: row.count, expanded: open, owner: live && model.isOwner, canCreate: model.canCreateChannel)
+        cell.configure(row.category, count: row.count, expanded: open, owner: live && model.can(Permission.manageChannels), canCreate: model.canCreateChannel)
         cell.toggled = { [weak self] in
             guard let self else { return }
             // Under a collapsed Channels section, opening a category expands both.
@@ -1125,14 +1125,18 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         if let icon = space.iconPicture {
             items.append(UIAction(title: "Copy space icon link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.url = icon.url })
         }
-        if space.ownerId == account.id {
-            items.append(UIMenu(options: .displayInline, children: [
-                UIAction(title: "Invite people…", image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in
-                    run { self?.dialog(.invitePeople(spaceID: space.id, channelID: nil)) }
-                },
-                UIAction(title: "Space settings", image: UIImage(systemName: "gearshape")) { [weak self] _ in run { self?.dialog(.manageSpace) } },
-            ]))
-        } else {
+        var manage: [UIMenuElement] = []
+        if model.can(Permission.createInvites, in: space) {
+            manage.append(UIAction(title: "Invite people…", image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in
+                run { self?.dialog(.invitePeople(spaceID: space.id, channelID: nil)) }
+            })
+        }
+        if model.canOpenSpaceSettings(space) {
+            manage.append(UIAction(title: "Space settings", image: UIImage(systemName: "gearshape")) { [weak self] _ in run { self?.dialog(.manageSpace) } })
+        }
+        if !manage.isEmpty { items.append(UIMenu(options: .displayInline, children: manage)) }
+        // The owner can't leave their own space.
+        if space.ownerId != account.id {
             items.append(UIAction(title: "Leave space", image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), attributes: .destructive) { [weak self] _ in run { self?.dialog(.leaveSpace) } })
         }
         return items

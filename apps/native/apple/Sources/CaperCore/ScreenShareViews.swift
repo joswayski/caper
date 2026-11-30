@@ -137,9 +137,10 @@ public struct ScreenSharer: Identifiable, Equatable {
         sharer.isSelf ? ("You", " are sharing your screen") : (sharer.name, " is sharing their screen")
     }
 
-    /// This device can share now: connected, sharing on, and the Mac.
+    /// This device can share now: connected, sharing on, the channel's Stream
+    /// bit (DMs always), and the Mac.
     public static func canShare(_ voice: VoiceClient) -> Bool {
-        VoiceClient.canShareScreen && voice.phase == .connected && (voice.screenShareSettings?.maxShares ?? 0) > 0
+        VoiceClient.canShareScreen && voice.phase == .connected && voice.streamAllowed && (voice.screenShareSettings?.maxShares ?? 0) > 0
     }
 
     /// Every share slot is taken by someone else.

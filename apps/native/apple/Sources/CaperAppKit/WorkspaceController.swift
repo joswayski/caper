@@ -530,7 +530,8 @@ import CaperCore
                 pending: pending, pendingAuthor: pending != nil ? chat.currentAuthor : nil,
                 pendingError: pendingError, sendRejected: sendRejected,
                 sendUploadFailed: sendUploadFailed, canEditPending: canEditPending,
-                canInteract: chat.canInteract, reactionErrors: chat.reactionErrors, pinErrors: chat.pinErrors, pendingPins: chat.pendingPins)
+                canInteract: chat.canInteract, reactionErrors: chat.reactionErrors, pinErrors: chat.pinErrors, pendingPins: chat.pendingPins,
+                canReact: chat.canAddReactions, canReply: chat.canSendMessages)
             self.updateEmptyState(visible: visible, pending: pending)
             if let id = chat.focusedMessageID, self.focusedRevision != chat.focusRevision || self.focusedConversation != identity,
                visible.contains(where: { $0.id == id }) {
@@ -544,7 +545,7 @@ import CaperCore
         attachmentObservation.start(reading: { [weak self] in
             guard let self else { return false }
             let chat = self.model.chat
-            return !self.model.previewingChannel && (self.model.selectedDirectMessage.map { $0.status != .incoming && !$0.blocked } ?? true)
+            return !self.model.previewingChannel && chat.canSendMessages && (self.model.selectedDirectMessage.map { $0.status != .incoming && !$0.blocked } ?? true)
                 && !self.voiceComposer.isRecording
                 && (self.voiceComposer.hasNotice || (self.inThread ? !chat.threadAttachmentDrafts.isEmpty || chat.threadAttachmentNotice != nil
                     : !chat.attachmentDrafts.isEmpty || chat.attachmentNotice != nil))
@@ -950,7 +951,7 @@ import CaperCore
             emptyTitle.isHidden = false
             emptyNote.stringValue = noSpaces
                 ? "Create a space for your people, or start a direct message."
-                : (model.isOwner ? "Browse channels or create one to start a conversation." : "Browse channels to find a conversation, or accept a private channel invitation.")
+                : (model.can(Permission.manageChannels) ? "Browse channels or create one to start a conversation." : "Browse channels to find a conversation, or accept a private channel invitation.")
             emptyNote.textColor = NativeStyle.muted
             emptyNote.isHidden = false
             emptyState.isHidden = false
@@ -1046,7 +1047,8 @@ import CaperCore
         // VoiceOver reads the drawn placeholder too, naming where a message goes.
         composer.setAccessibilityPlaceholderValue(composer.placeholder)
         let ready = !inThread || (root != nil && !chat.threadLoading)
-        let hidden = model.previewingChannel || !directBar.isHidden
+        // Without Send messages the composer gives way to a muted line in the status row.
+        let hidden = model.previewingChannel || !directBar.isHidden || !chat.canSendMessages
         voiceComposer.synchronize(visible: ready && !hidden && chat.canInteract && view.window != nil && !stage.isHiddenOrHasHiddenAncestor)
         let recording = voiceComposer.isRecording
         let restoreFocus = wasRecording && !recording && sameComposer
@@ -1055,7 +1057,7 @@ import CaperCore
         wasRecording = recording
         pinsButton.isEnabled = pins.isAvailable
         // Typing goes on while a message is in flight; Return queues the next one behind it.
-        composer.isEditable = !recording && ready && directBar.isHidden && chat.canInteract && !chat.sendRejected
+        composer.isEditable = !recording && ready && directBar.isHidden && chat.canInteract && chat.canSendMessages && !chat.sendRejected
             && (chat.sending || chat.pendingMessage == nil)
         send.isEnabled = !recording && ready && directBar.isHidden && chat.canInteract && chat.canPressSend(inThread: inThread)
         let sendLabel = chat.sending ? "Sending…" : inThread ? "Send reply" : "Send"
@@ -1117,13 +1119,13 @@ import CaperCore
                 scheduledChevron.image = NSImage(systemSymbolName: chevron, accessibilityDescription: nil)
             }
         }
-        attach.isHidden = composerScroll.isHidden
+        attach.isHidden = composerScroll.isHidden || !chat.canAttachFiles
         attach.isEnabled = chat.canAttach && composer.isEditable
         attach.toolTip = chat.canAttach ? "Attach files" : chat.attachUnavailableReason
         attach.setAccessibilityValue(chat.canAttach ? "" : chat.attachUnavailableReason)
         emoji.isHidden = composerScroll.isHidden
         emoji.isEnabled = composer.isEditable
-        let hideGif = composerScroll.isHidden || chat.klipy == nil
+        let hideGif = composerScroll.isHidden || chat.klipy == nil || !chat.canAttachFiles
         if gif.isHidden != hideGif { gif.isHidden = hideGif; view.needsLayout = true }
         gif.isEnabled = composer.isEditable && chat.canSendGif(inThread: inThread)
         picker.closeIfUnavailable(composer: composer)
@@ -1223,8 +1225,11 @@ import CaperCore
         status.setAccessibilityIdentifier(inThread ? (error == nil ? "thread-status" : "thread-error") : (error == nil ? "conversation-status" : "conversation-error"))
         status.textColor = error == nil ? NativeStyle.muted : NSColor(CaperTheme.error)
         status.stringValue = error
-            ?? (inThread ? (chat.threadLoading ? "Loading replies…" : chat.threadMessages.isEmpty ? "No replies yet. Start the thread." : "")
-                : model.previewingChannel ? "Preview · Join #\(chat.channelName) to send messages." : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
+            ?? (inThread ? (chat.threadLoading ? "Loading replies…" : !chat.canSendMessages ? SpacePermissions.cannotSend
+                    : chat.threadMessages.isEmpty ? "No replies yet. Start the thread." : "")
+                : model.previewingChannel ? "Preview · Join #\(chat.channelName) to send messages."
+                // Without Send messages the composer is replaced by this line.
+                : !chat.canSendMessages ? SpacePermissions.cannotSend : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
                     : chat.typingNames.count > 2 ? "Several people are typing…"
                     : "\(chat.typingNames.joined(separator: " and ")) \(chat.typingNames.count == 1 ? "is" : "are") typing…")
         // A short confirmation, such as joining the official space, shows here for a few seconds.
@@ -1392,17 +1397,19 @@ import CaperCore
             }
             return NavigationMenus.menu(items + [copyID])
         }
-        var items: [NSMenuItem] = [NavigationMenuItem("Add reaction…", symbol: "face.smiling", enabled: chat.canInteract, action: perform { [weak self, weak anchor] in
+        // Add reaction and Pin need their bits in a space channel.
+        var items: [NSMenuItem] = chat.canAddReactions ? [NavigationMenuItem("Add reaction…", symbol: "face.smiling", enabled: chat.canInteract, action: perform { [weak self, weak anchor] in
             guard let self, let anchor else { return }; self.messageAction($0, action: .addReaction, anchor: anchor)
-        }), .separator()]
+        })] : []
         if let reaction = current.reactions?.first {
-            items.insert(NavigationMenuItem("View reactions", symbol: "person.2", action: perform { [weak self] in
+            items.append(NavigationMenuItem("View reactions", symbol: "person.2", action: perform { [weak self] in
                 guard let self else { return }; self.dialogs.reactions($0, emoji: reaction.emoji, in: self.presentationParent)
-            }), at: 1)
+            }))
         }
+        if !items.isEmpty { items.append(.separator()) }
         for (title, symbol, action) in [("Reply", "arrowshape.turn.up.left", MessageAction.reply),
                                         ("Reply in thread", "bubble.left.and.bubble.right", MessageAction.replyInThread)] {
-            items.append(NavigationMenuItem(title, symbol: symbol, enabled: chat.canInteract && chat.pendingMessage == nil, action: perform { [weak self, weak anchor] in
+            items.append(NavigationMenuItem(title, symbol: symbol, enabled: chat.canInteract && chat.canSendMessages && chat.pendingMessage == nil, action: perform { [weak self, weak anchor] in
                 guard let self, let anchor else { return }; self.messageAction($0, action: action, anchor: anchor)
             }))
         }
@@ -1422,10 +1429,12 @@ import CaperCore
                 guard let self else { return }; self.dialogs.messageHistory($0, in: self.presentationParent)
             }))
         }
-        items.append(NavigationMenuItem(current.pin == nil ? "Pin message" : "Unpin message", symbol: current.pin == nil ? "pin" : "pin.slash",
-            enabled: chat.canInteract && !chat.pendingPins.contains(current.id), action: perform { [weak self, weak anchor] in
-                guard let self, let anchor else { return }; self.messageAction($0, action: .pin, anchor: anchor)
-            }))
+        if chat.canPinMessages {
+            items.append(NavigationMenuItem(current.pin == nil ? "Pin message" : "Unpin message", symbol: current.pin == nil ? "pin" : "pin.slash",
+                enabled: chat.canInteract && !chat.pendingPins.contains(current.id), action: perform { [weak self, weak anchor] in
+                    guard let self, let anchor else { return }; self.messageAction($0, action: .pin, anchor: anchor)
+                }))
+        }
         if !current.content.text.isEmpty {
             items.append(NavigationMenuItem("Copy text", symbol: "doc.on.doc", action: perform { if !$0.isDeleted { copy($0.content.text) } }))
         }

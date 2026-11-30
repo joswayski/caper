@@ -1,7 +1,7 @@
 import Foundation
 
 // Live profile and space updates (the gateway's `profiles` subscription):
-// `profile.updated` and `space.updated` events, and the pure functions that
+// `profile.updated`, `space.updated` and `space.permissions` events, and the pure functions that
 // apply them over every retained copy of a person or space. The same feed
 // carries `notification.retracted` for deleted messages, `draft.updated`
 // for the account's synced drafts and `scheduled.updated` for its scheduled
@@ -14,6 +14,9 @@ public enum ProfileFeedEvent: Equatable, Sendable {
     case person(Person)
     /// A space was renamed or its icon changed. Absent icon fields mean it was removed.
     case space(Space)
+    /// Roles, member roles, channel overwrites or private grants changed in a
+    /// space: reload it and the spaces list for fresh permission bits.
+    case spacePermissions(spaceID: String)
     /// A message was deleted: close the notification this app showed for it.
     case notificationRetracted(messageID: String)
     /// Your account's notification settings changed (on any of your devices):
@@ -36,6 +39,9 @@ public enum ProfileFeedEvent: Equatable, Sendable {
         case "space.updated":
             guard let space: Space = decode(event["space"]), !space.id.isEmpty else { return nil }
             return .space(space)
+        case "space.permissions":
+            guard let id = event["spaceId"] as? String, !id.isEmpty else { return nil }
+            return .spacePermissions(spaceID: id)
         case "notification.retracted":
             guard let id = event["messageId"] as? String, !id.isEmpty else { return nil }
             return .notificationRetracted(messageID: id)
@@ -248,7 +254,7 @@ extension Member {
         guard id == person.id else { return self }
         let picture = PictureMerge.newer(asset: person.avatarAsset, url: person.avatarUrl, over: avatarAsset, avatarUrl)
         return Member(admin: person.admin ?? admin, id: id, username: person.username, displayName: person.displayName, owner: owner, avatarId: person.avatarId ?? avatarId,
-                      avatarAsset: picture.asset, avatarUrl: picture.url)
+                      avatarAsset: picture.asset, avatarUrl: picture.url, roleIds: roleIds)
     }
 }
 
@@ -307,7 +313,9 @@ extension Space {
     func applying(_ update: Space) -> Space {
         guard id == update.id else { return self }
         let icon = PictureMerge.newer(asset: update.iconAsset, url: update.iconUrl, over: iconAsset, iconUrl)
-        return Space(id: id, name: update.name, ownerId: ownerId, demo: demo, inviter: inviter, iconAsset: icon.asset, iconUrl: icon.url)
+        // `space.updated` goes to every member without bits: keep the viewer's.
+        return Space(id: id, name: update.name, ownerId: ownerId, demo: demo, inviter: inviter, iconAsset: icon.asset, iconUrl: icon.url,
+                     permissions: update.permissions ?? permissions)
     }
 }
 

@@ -1,0 +1,367 @@
+import Foundation
+
+// Space roles and permissions (docs/media.md, "Space permissions"). The bits,
+// labels, descriptions, templates, @everyone default and channel mask mirror
+// shared/permissions/permissions.json; SpacePermissionsTests checks them
+// against the file. Clients never resolve permissions themselves: they show
+// controls from the bits the API sends, as decimal strings.
+
+/// One permission bit, as `Int64` (every bit stays below 2^53).
+public enum Permission {
+    public static let viewChannel: Int64 = 1 << 0
+    public static let sendMessages: Int64 = 1 << 1
+    public static let attachFiles: Int64 = 1 << 2
+    public static let addReactions: Int64 = 1 << 3
+    public static let mentionEveryone: Int64 = 1 << 4
+    public static let pinMessages: Int64 = 1 << 5
+    public static let manageMessages: Int64 = 1 << 6
+    public static let connect: Int64 = 1 << 7
+    public static let speak: Int64 = 1 << 8
+    public static let stream: Int64 = 1 << 9
+    public static let administrator: Int64 = 1 << 16
+    public static let manageSpace: Int64 = 1 << 17
+    public static let manageRoles: Int64 = 1 << 18
+    public static let manageChannels: Int64 = 1 << 19
+    public static let viewSettings: Int64 = 1 << 20
+    public static let viewAuditLog: Int64 = 1 << 21
+    public static let createInvites: Int64 = 1 << 22
+    public static let manageInvites: Int64 = 1 << 23
+    public static let removeMembers: Int64 = 1 << 24
+    public static let createExpressions: Int64 = 1 << 25
+    public static let manageExpressions: Int64 = 1 << 26
+}
+
+/// A permission's label and description, as every client shows it.
+public struct PermissionInfo: Equatable, Sendable, Identifiable {
+    public enum Scope: String, Sendable { case channel, space }
+    public let key: String
+    public let bit: Int
+    public let scope: Scope
+    public let label: String
+    public let description: String
+    public var id: String { key }
+    public var value: Int64 { Int64(1) << Int64(bit) }
+}
+
+/// A role template the API fills a new role from (`template` on create).
+public struct RoleTemplate: Equatable, Sendable, Identifiable {
+    public let key: String
+    public let name: String
+    public let description: String
+    public let permissions: Int64
+    public var id: String { key }
+}
+
+public enum SpacePermissions {
+    /// What the owner holds: every bit below 2^53.
+    public static let all: Int64 = (1 << 53) - 1
+    /// The `@everyone` role's bits in a new space.
+    public static let everyoneDefault: Int64 = 33555391
+    /// Bits a channel overwrite may carry.
+    public static let channelMask: Int64 = 1023
+
+    public static let permissions: [PermissionInfo] = [
+        PermissionInfo(key: "VIEW_CHANNEL", bit: 0, scope: .channel, label: "View channels", description: "See the channel, read its history and join it."),
+        PermissionInfo(key: "SEND_MESSAGES", bit: 1, scope: .channel, label: "Send messages", description: "Post messages and thread replies."),
+        PermissionInfo(key: "ATTACH_FILES", bit: 2, scope: .channel, label: "Attach files", description: "Upload photos, videos and files."),
+        PermissionInfo(key: "ADD_REACTIONS", bit: 3, scope: .channel, label: "Add reactions", description: "React to messages with emoji."),
+        PermissionInfo(key: "MENTION_EVERYONE", bit: 4, scope: .channel, label: "Mention @everyone", description: "Notify everyone with @everyone and @here."),
+        PermissionInfo(key: "PIN_MESSAGES", bit: 5, scope: .channel, label: "Pin messages", description: "Pin and unpin messages."),
+        PermissionInfo(key: "MANAGE_MESSAGES", bit: 6, scope: .channel, label: "Manage messages", description: "Delete other people's messages."),
+        PermissionInfo(key: "CONNECT", bit: 7, scope: .channel, label: "Connect", description: "Join voice in the channel."),
+        PermissionInfo(key: "SPEAK", bit: 8, scope: .channel, label: "Speak", description: "Talk in voice. Without it, people join muted."),
+        PermissionInfo(key: "STREAM", bit: 9, scope: .channel, label: "Share screen", description: "Share a screen in a voice call."),
+        PermissionInfo(key: "ADMINISTRATOR", bit: 16, scope: .space, label: "Administrator", description: "Every permission, and every private channel. Grant with care."),
+        PermissionInfo(key: "MANAGE_SPACE", bit: 17, scope: .space, label: "Manage space", description: "Change the space's name, icon and join-message channel."),
+        PermissionInfo(key: "MANAGE_ROLES", bit: 18, scope: .space, label: "Manage roles", description: "Create, edit and assign roles below their own, and edit channel permissions."),
+        PermissionInfo(key: "MANAGE_CHANNELS", bit: 19, scope: .space, label: "Manage channels", description: "Create, edit, order and delete channels and categories."),
+        PermissionInfo(key: "VIEW_SETTINGS", bit: 20, scope: .space, label: "View settings", description: "See invite links, invitations and channel permissions without changing them."),
+        PermissionInfo(key: "VIEW_AUDIT_LOG", bit: 21, scope: .space, label: "View audit log", description: "See who changed roles, permissions and members."),
+        PermissionInfo(key: "CREATE_INVITES", bit: 22, scope: .space, label: "Create invites", description: "Create invite links and invite people by username."),
+        PermissionInfo(key: "MANAGE_INVITES", bit: 23, scope: .space, label: "Manage invites", description: "Revoke invite links and invitations, and set the vanity link."),
+        PermissionInfo(key: "REMOVE_MEMBERS", bit: 24, scope: .space, label: "Remove members", description: "Remove members whose highest role is below their own."),
+        PermissionInfo(key: "CREATE_EXPRESSIONS", bit: 25, scope: .space, label: "Add emoji", description: "Add custom emoji, and rename or remove their own."),
+        PermissionInfo(key: "MANAGE_EXPRESSIONS", bit: 26, scope: .space, label: "Manage emoji", description: "Rename or remove anyone's custom emoji."),
+    ]
+
+    public static let templates: [RoleTemplate] = [
+        RoleTemplate(key: "admin", name: "Admin", description: "Runs the space: every permission except Administrator.", permissions: 134087679),
+        RoleTemplate(key: "moderator", name: "Moderator", description: "Keeps conversations healthy: deletes and pins messages, removes members, reads the audit log.", permissions: 23068768),
+        RoleTemplate(key: "readOnlyAdmin", name: "Read-only admin", description: "Sees settings and the audit log, and can't change anything.", permissions: 3145728),
+    ]
+
+    /// Role settings group toggles under these headings, space bits first.
+    public static let groups: [(title: String, permissions: [PermissionInfo])] = [
+        ("Space", permissions.filter { $0.scope == .space }),
+        ("Channels", permissions.filter { $0.scope == .channel }),
+    ]
+    /// The bits a channel overwrite shows, in order.
+    public static var channelPermissions: [PermissionInfo] { permissions.filter { $0.scope == .channel } }
+
+    /// The composer's replacement without Send messages.
+    public static let cannotSend = "You don't have permission to send messages in this channel."
+
+    /// A decimal string of bits; nil when absent or unreadable (keep what you had).
+    public static func parse(_ value: String?) -> Int64? {
+        guard let value, !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }), let bits = Int64(value) else { return nil }
+        return bits & all
+    }
+
+    public static func string(_ bits: Int64) -> String { String(bits & all) }
+
+    /// Whether `bits` hold every bit of `permission`.
+    public static func has(_ bits: Int64, _ permission: Int64) -> Bool { bits & permission == permission }
+
+    /// The bits to use before the server sends any: the owner holds all,
+    /// anyone else the `@everyone` default, so nothing regresses on an older server.
+    public static func fallback(owner: Bool) -> Int64 { owner ? all : everyoneDefault }
+
+    /// "#RRGGBB" for a role's RGB color.
+    public static func hex(_ color: Int) -> String { String(format: "#%06lX", color & 0xFFFFFF) }
+
+    /// Colors offered for a role; nil is no color.
+    public static let roleColors: [Int?] = [nil, 0x638E46, 0x4CC970, 0x3AA8C1, 0x4F7BE8, 0x8E63D9, 0xD15FAE, 0xE5534B, 0xE8833A, 0xD8B23A, 0x9AA0A6]
+}
+
+/// A space role (`GET /api/spaces/{space}` `roles`, highest first, `@everyone` last).
+public struct SpaceRole: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public var name: String
+    /// An RGB integer, or nil for no color.
+    public var color: Int?
+    public var position: Int
+    public var permissions: String
+    public var everyone: Bool
+
+    public init(id: String, name: String, color: Int? = nil, position: Int, permissions: String, everyone: Bool = false) {
+        self.id = id; self.name = name; self.color = color; self.position = position; self.permissions = permissions; self.everyone = everyone
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, color, position, permissions, everyone }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        color = try values.decodeIfPresent(Int.self, forKey: .color)
+        position = try values.decodeIfPresent(Int.self, forKey: .position) ?? 0
+        permissions = try values.decodeIfPresent(String.self, forKey: .permissions) ?? "0"
+        everyone = try values.decodeIfPresent(Bool.self, forKey: .everyone) ?? false
+    }
+
+    public var bits: Int64 { SpacePermissions.parse(permissions) ?? 0 }
+    /// "@everyone" for the everyone role, otherwise the name.
+    public var title: String { everyone ? "@everyone" : name }
+}
+
+/// One channel overwrite (`GET …/channels/{channel}/overwrites`).
+public struct ChannelOverwrite: Codable, Equatable, Identifiable, Sendable {
+    public enum Kind: String, Codable, Sendable { case role, member }
+    public let type: Kind
+    public let targetId: String
+    public var allow: String
+    public var deny: String
+    public var name: String?
+
+    public var id: String { "\(type.rawValue):\(targetId)" }
+    public var allowBits: Int64 { SpacePermissions.parse(allow) ?? 0 }
+    public var denyBits: Int64 { SpacePermissions.parse(deny) ?? 0 }
+
+    public init(type: Kind, id: String, allow: Int64 = 0, deny: Int64 = 0, name: String? = nil) {
+        self.type = type; targetId = id; self.allow = SpacePermissions.string(allow); self.deny = SpacePermissions.string(deny); self.name = name
+    }
+
+    private enum CodingKeys: String, CodingKey { case type, id, allow, deny, name }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        type = try values.decode(Kind.self, forKey: .type)
+        targetId = try values.decode(String.self, forKey: .id)
+        allow = try values.decodeIfPresent(String.self, forKey: .allow) ?? "0"
+        deny = try values.decodeIfPresent(String.self, forKey: .deny) ?? "0"
+        name = try values.decodeIfPresent(String.self, forKey: .name)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(type, forKey: .type); try values.encode(targetId, forKey: .id)
+        try values.encode(allow, forKey: .allow); try values.encode(deny, forKey: .deny)
+        try values.encodeIfPresent(name, forKey: .name)
+    }
+
+    /// One bit's three-state setting.
+    public func state(_ permission: Int64) -> OverwriteState {
+        if denyBits & permission != 0 { return .deny }
+        if allowBits & permission != 0 { return .allow }
+        return .inherit
+    }
+
+    /// The overwrite with `permission` set to `state` (never in both lists).
+    public func setting(_ permission: Int64, to state: OverwriteState) -> ChannelOverwrite {
+        var allow = allowBits & ~permission, deny = denyBits & ~permission
+        switch state {
+        case .allow: allow |= permission
+        case .deny: deny |= permission
+        case .inherit: break
+        }
+        var next = self
+        next.allow = SpacePermissions.string(allow & SpacePermissions.channelMask)
+        next.deny = SpacePermissions.string(deny & SpacePermissions.channelMask)
+        return next
+    }
+}
+
+/// A channel overwrite bit: deny, inherit (unset) or allow.
+public enum OverwriteState: Int, CaseIterable, Sendable {
+    case deny, inherit, allow
+    public var label: String {
+        switch self { case .deny: "Deny"; case .inherit: "Inherit"; case .allow: "Allow" }
+    }
+}
+
+/// A space audit log entry (`GET /api/spaces/{space}/audit-log`).
+public struct AuditEntry: Decodable, Equatable, Identifiable, Sendable {
+    public struct ActorInfo: Decodable, Equatable, Sendable {
+        public let id: String
+        public let username: String
+        public let displayName: String
+    }
+    public struct Change: Decodable, Equatable, Sendable {
+        public let key: String
+        public let old: String?
+        public let new: String?
+        private enum CodingKeys: String, CodingKey { case key, old, new }
+        public init(key: String, old: String?, new: String?) { self.key = key; self.old = old; self.new = new }
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            key = try values.decode(String.self, forKey: .key)
+            old = try values.decodeIfPresent(AuditValue.self, forKey: .old)?.text
+            new = try values.decodeIfPresent(AuditValue.self, forKey: .new)?.text
+        }
+    }
+    public let id: String
+    public let action: String
+    public let actor: ActorInfo?
+    public let targetId: String?
+    public let targetName: String?
+    public let changes: [Change]
+    public let createdAt: String
+
+    public init(id: String, action: String, actor: ActorInfo?, targetId: String? = nil, targetName: String? = nil, changes: [Change] = [], createdAt: String) {
+        self.id = id; self.action = action; self.actor = actor; self.targetId = targetId; self.targetName = targetName
+        self.changes = changes; self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, action, actor, targetId, targetName, changes, createdAt }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decodeIfPresent(AuditValue.self, forKey: .id)?.text ?? ""
+        action = try values.decode(String.self, forKey: .action)
+        actor = try values.decodeIfPresent(ActorInfo.self, forKey: .actor)
+        targetId = try values.decodeIfPresent(AuditValue.self, forKey: .targetId)?.text
+        targetName = try values.decodeIfPresent(String.self, forKey: .targetName)
+        changes = (try? values.decodeIfPresent([Change].self, forKey: .changes)) ?? []
+        createdAt = try values.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+
+    /// "Alice updated role Moderator".
+    public var summary: String {
+        let who = actor?.displayName ?? "Someone"
+        let target = targetName ?? ""
+        let phrase: String
+        switch action {
+        case "role.create": phrase = "created role \(target)"
+        case "role.update": phrase = "updated role \(target)"
+        case "role.delete": phrase = "deleted role \(target)"
+        case "role.order": phrase = "reordered roles"
+        case "member.roles": phrase = "changed roles for \(target)"
+        case "member.remove": phrase = "removed \(target)"
+        case "channel.overwrite": phrase = "changed permissions in #\(target)"
+        case "channel.create": phrase = "created channel #\(target)"
+        case "channel.update": phrase = "updated channel #\(target)"
+        case "channel.delete": phrase = "deleted channel #\(target)"
+        case "space.update": phrase = "updated the space"
+        default: phrase = target.isEmpty ? action : "\(action) \(target)"
+        }
+        return "\(who) \(phrase)".trimmingCharacters(in: .whitespaces)
+    }
+
+    /// "name: Mods → Moderator" for each change.
+    public var changeLines: [String] {
+        changes.map { change in
+            let label = SpacePermissions.permissions.first { $0.key == change.key }?.label ?? change.key
+            return "\(label): \(change.old ?? "none") → \(change.new ?? "none")"
+        }
+    }
+
+    /// The entry's time, shown in the reader's locale; the raw value when unreadable.
+    public var time: String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = parser.date(from: createdAt) ?? ISO8601DateFormatter().date(from: createdAt)
+        guard let date else { return createdAt }
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+/// Any JSON value in an audit change, as text.
+private struct AuditValue: Decodable {
+    let text: String?
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if value.decodeNil() { text = nil }
+        else if let string = try? value.decode(String.self) { text = string }
+        else if let bool = try? value.decode(Bool.self) { text = bool ? "on" : "off" }
+        else if let number = try? value.decode(Int64.self) { text = String(number) }
+        else if let number = try? value.decode(Double.self) { text = String(number) }
+        else if let list = try? value.decode([AuditValue].self) { text = list.compactMap(\.text).joined(separator: ", ") }
+        else { text = "…" }
+    }
+}
+
+public struct AuditLogPage: Decodable, Sendable {
+    public let entries: [AuditEntry]
+    public let next: String?
+    private enum CodingKeys: String, CodingKey { case entries, next }
+    public init(entries: [AuditEntry], next: String? = nil) { self.entries = entries; self.next = next }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        entries = try values.decodeIfPresent([AuditEntry].self, forKey: .entries) ?? []
+        // The cursor may be a string or a number; either way it goes back as text.
+        next = try values.decodeIfPresent(AuditValue.self, forKey: .next)?.text
+    }
+}
+
+public struct ChannelOverwritesResponse: Decodable, Sendable {
+    public let overwrites: [ChannelOverwrite]
+}
+
+public struct MemberRolesResponse: Decodable, Sendable {
+    public let roleIds: [String]
+}
+
+extension SpaceDetail {
+    /// The `@everyone` role, when the server sent roles.
+    public var everyoneRole: SpaceRole? { roles.first(where: \.everyone) }
+
+    /// Roles highest first, `@everyone` last, whatever order they arrived in.
+    public var orderedRoles: [SpaceRole] {
+        roles.sorted { $0.everyone != $1.everyone ? !$0.everyone : $0.position > $1.position }
+    }
+
+    /// The color of `member`'s highest colored role, if any.
+    public func roleColor(of member: Member) -> Int? {
+        guard let ids = member.roleIds, !ids.isEmpty else { return nil }
+        let held = Set(ids)
+        return orderedRoles.first { !$0.everyone && held.contains($0.id) && $0.color != nil }?.color
+    }
+
+    /// The highest position among `roleIds` (0, `@everyone`'s, without any).
+    public func rank(roleIds: [String]?) -> Int {
+        let held = Set(roleIds ?? [])
+        return roles.filter { held.contains($0.id) }.map(\.position).max() ?? 0
+    }
+
+    /// Members who hold `role`, among those loaded; nil when the roster is paged.
+    public func memberCount(of role: SpaceRole) -> Int? {
+        guard !membersPaged else { return nil }
+        return role.everyone ? members.count : members.filter { $0.roleIds?.contains(role.id) == true }.count
+    }
+}
