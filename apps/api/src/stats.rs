@@ -249,23 +249,34 @@ fn validate_squish_input(input: &SquishInput) -> Result<ValidatedSquishInput, Ap
             "squish batch too large",
         ));
     }
-    let mut mood_total: u32 = 0;
     let mut moods = Vec::new();
-    for (name, &count) in &input.moods {
-        let Some(&canonical) = ALLOWED_MOODS.iter().find(|&&allowed| allowed == name) else {
-            return Err(ApiError::new(StatusCode::BAD_REQUEST, "unknown caper mood"));
-        };
-        if count == 0 {
-            continue;
+    if input.moods.is_empty() {
+        let dizzy = input.flings.min(MAX_SQUISHES_PER_BATCH);
+        let non_dizzy = input.squishes.saturating_sub(dizzy);
+        if dizzy > 0 {
+            moods.push(("dizzy", i64::from(dizzy)));
         }
-        mood_total = mood_total.saturating_add(count);
-        if mood_total > MAX_SQUISHES_PER_BATCH {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "squish mood batch too large",
-            ));
+        if non_dizzy > 0 {
+            moods.push(("happy", i64::from(non_dizzy)));
         }
-        moods.push((canonical, i64::from(count)));
+    } else {
+        let mut mood_total: u32 = 0;
+        for (name, &count) in &input.moods {
+            let Some(&canonical) = ALLOWED_MOODS.iter().find(|&&allowed| allowed == name) else {
+                return Err(ApiError::new(StatusCode::BAD_REQUEST, "unknown caper mood"));
+            };
+            if count == 0 {
+                continue;
+            }
+            mood_total = mood_total.saturating_add(count);
+            if mood_total > MAX_SQUISHES_PER_BATCH {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "squish mood batch too large",
+                ));
+            }
+            moods.push((canonical, i64::from(count)));
+        }
     }
     moods.sort_unstable_by_key(|(mood, _)| *mood);
     Ok(ValidatedSquishInput {
@@ -488,7 +499,18 @@ mod tests {
             ValidatedSquishInput {
                 squishes: 5,
                 flings: 0,
-                moods: vec![],
+                moods: vec![("happy", 5)],
+            }
+        );
+
+        let mixed_legacy: SquishInput =
+            serde_json::from_str(r#"{"squishes": 5, "flings": 2, "client": "macos"}"#).unwrap();
+        assert_eq!(
+            validate_squish_input(&mixed_legacy).unwrap(),
+            ValidatedSquishInput {
+                squishes: 5,
+                flings: 2,
+                moods: vec![("dizzy", 2), ("happy", 3)],
             }
         );
 
@@ -511,7 +533,7 @@ mod tests {
             ValidatedSquishInput {
                 squishes: 0,
                 flings: 1,
-                moods: vec![],
+                moods: vec![("dizzy", 1)],
             }
         );
 

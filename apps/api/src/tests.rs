@@ -4024,4 +4024,11 @@ async fn caper_squishes_track_global_and_per_account_totals(pool: sqlx::PgPool) 
             .unwrap();
     assert_eq!(stats_body["caperSquishes"], json!(15));
     assert_eq!(stats_body["caperFlings"], json!(3));
+    assert_eq!(
+        stats_body["caperMoods"],
+        json!([
+            { "mood": "happy", "count": 12 },
+            { "mood": "dizzy", "count": 3 },
+        ])
+    );
 }
