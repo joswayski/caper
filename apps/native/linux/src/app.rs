@@ -939,7 +939,30 @@ pub fn start(
             }
         })
     };
-    let ui = Ui::build(application, &images, handler(false), handler(true));
+    let squish_report: Rc<dyn Fn(u32, u32)> = {
+        let slot = slot.clone();
+        let api = api.clone();
+        Rc::new(move |squishes, flings| {
+            if squishes == 0 && flings == 0 {
+                return;
+            }
+            let token = slot
+                .borrow()
+                .upgrade()
+                .and_then(|app| app.state.borrow().token.clone());
+            let api = api.clone();
+            std::thread::spawn(move || {
+                api.report_squishes(token.as_deref(), squishes, flings, "linux");
+            });
+        })
+    };
+    let ui = Ui::build(
+        application,
+        &images,
+        handler(false),
+        handler(true),
+        squish_report,
+    );
     let prefs = Rc::new(crate::prefs::Prefs::load());
     prefs.follow_window(&ui.window);
     let zoom = crate::zoom::valid(prefs.get::<f64>("zoom").unwrap_or(1.0));

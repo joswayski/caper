@@ -245,6 +245,26 @@ public actor APIClient {
         catch let error as APIError where error.status == 401 { return nil }
     }
 
+    private struct SquishBatchInput: Encodable {
+        let squishes: Int
+        let flings: Int
+        let client: String
+    }
+
+    /// Fire-and-forget batch of loader caper squishes and dizzy flings.
+    public func reportSquishes(squishes: Int, flings: Int, client: String) async {
+        var remainingSquishes = max(0, squishes)
+        var remainingFlings = max(0, flings)
+        while remainingSquishes > 0 || remainingFlings > 0 {
+            let batchSquishes = min(remainingSquishes, 200)
+            let batchFlings = min(remainingFlings, 200)
+            remainingSquishes -= batchSquishes
+            remainingFlings -= batchFlings
+            let body = SquishBatchInput(squishes: batchSquishes, flings: batchFlings, client: client)
+            _ = try? await request("api/squishes", method: "POST", body: body) as Empty
+        }
+    }
+
     public func requestCode(email: String) async throws -> String {
         let result: Challenge = try await request("api/auth/email/request", method: "POST", body: EmailInput(email: email))
         return result.challengeId

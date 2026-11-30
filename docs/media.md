@@ -5619,12 +5619,13 @@ The badge total is the inbox's unfiltered unread count, not a push count.
 
 `caper.chat/stats` shows all-time totals: accounts, spaces, channels and
 messages, with reactions, voice messages and other attachments as sub-lines
-under messages, the five most used reaction emoji (drawn with the app's Twemoji set), and
+under messages, the five most used reaction emoji (drawn with the app's Twemoji set),
 minutes in voice (voice history started in November 2026; the sum of every
 participant's stay) with the call count, average call length and (once more than
-one call exists) longest call underneath. A call is one stretch of voice in a
-channel or DM, from the first join until everyone left; its length is that span,
-not each person's time. The page leaves out any total or sub-line that is still 0. The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
+one call exists) longest call underneath, and Caper squishes with dizzy flings
+as a sub-line. A call is one stretch of voice in a channel or DM, from the first
+join until everyone left; its length is that span, not each person's time. The
+page leaves out any total or sub-line that is still 0. The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
 while rendering, or the browser asks the same-origin API when that is unset.
 The API runs one aggregate query per pod at most once an hour (a failed query
 keeps the last totals and retries after a minute) and responds with
@@ -5638,7 +5639,12 @@ first join until everyone has left: a stay that starts after every earlier stay
 in that channel ended starts a new call (`voiceCallMinutes` sums call lengths,
 `longestVoiceCallMinutes` takes the longest call, and `voiceMinutes` remains in
 the API response as the sum of every `voice_sessions` stay, with open stays
-counted up to now). The response carries
+counted up to now). Clients batch Caper squishes and dizzy flings to
+`POST /api/squishes` (at most 200 per batch, rate-limited per account or
+network, never sent unless interacted with), updating aggregate per-client
+totals in `caper_squish_totals` and, when signed in, the caller's lifetime
+counters in `user_caper_squishes` (readable by that account via
+`GET /api/account/squishes`). The `/api/stats` response carries
 counts and `updatedAt` only, never names or per-space figures.
 
 The page's `og:title`, `og:description` and `description` tags are rendered on

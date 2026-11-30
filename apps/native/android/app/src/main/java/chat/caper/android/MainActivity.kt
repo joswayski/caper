@@ -507,14 +507,14 @@ internal data class VoiceJoinIntent(
             // Settings covers the app: what's underneath leaves the accessibility tree while it is open.
             Box(Modifier.fillMaxSize().then(if (settingsPage != null && homeVisible) Modifier.clearAndSetSemantics {} else Modifier)) {
             CompositionLocalProvider(LocalSettingsFocus provides settingsFocus) { when (val screen = state.screen) {
-                SessionScreen.Loading -> BrandLoading()
+                SessionScreen.Loading -> BrandLoading(viewModel::reportSquishes)
                 SessionScreen.SignedOut -> LoginScreen(state.busy, state.error, viewModel::clearError, viewModel::requestCode)
                 is SessionScreen.Verify -> VerifyScreen(screen, state.busy, state.error, viewModel::clearError, viewModel::showLogin, viewModel::verify, viewModel::resendCode)
                 is SessionScreen.Profile -> ProfileScreen(screen.account, state.busy, state.error, null, submit = viewModel::saveProfile)
                 is SessionScreen.Unavailable -> UnavailableScreen(screen, state.loggingOut, state.error, viewModel::retryLoading, viewModel::logout)
                 SessionScreen.Home, is SessionScreen.Spaces ->
                     // Launch stays on the brand screen until the first conversation is ready.
-                    if (state.restoring) BrandLoading()
+                    if (state.restoring) BrandLoading(viewModel::reportSquishes)
                     // Web's first-space page: an account with no spaces names one.
                     else if (state.account != null && state.limits != null && state.invitations.isEmpty() &&
                         state.spaces.none { !it.demo } && state.selectedDirectId == null && state.visit == null && !state.feedbackShown && !navigationOpen)
@@ -627,10 +627,10 @@ internal data class VoiceJoinIntent(
     }
 }
 
-@Composable private fun BrandLoading() = Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+@Composable private fun BrandLoading(onReportSquishes: (Int, Int) -> Unit = { _, _ -> }) = Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Wordmark()
-        SquishyCaperLoader()
+        SquishyCaperLoader(onReportSquishes = onReportSquishes)
     }
 }
 

@@ -379,7 +379,7 @@ private final class TabbingFieldEditor: NSTextView {
             workspace.showWhatsNew = { [weak self] in self?.settings.openWhatsNew(from: self?.view.window) }
             child = workspace
         case .loading:
-            child = AppKitLoadingController()
+            child = AppKitLoadingController(api: model.api)
         case .signedOut, .onboarding: child = SignInController(model: model)
         }
         addChild(child)
@@ -392,10 +392,22 @@ private final class TabbingFieldEditor: NSTextView {
 }
 
 @MainActor private final class AppKitLoadingController: NSViewController {
+    private let api: APIClient
+
+    init(api: APIClient) {
+        self.api = api
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
     override func loadView() {
         let root = NativeView(NativeStyle.blackout)
         let mascot = AppKitSquishyCaperView()
         mascot.translatesAutoresizingMaskIntoConstraints = false
+        let api = self.api
+        mascot.onReportSquishes = { squishes, flings in
+            Task { await api.reportSquishes(squishes: squishes, flings: flings, client: "macos") }
+        }
         let status = NativeStyle.label("Loading your spaces…", size: 12)
         status.textColor = NativeStyle.muted
         status.alignment = .center

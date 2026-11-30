@@ -40,7 +40,7 @@ export default function SpacesLoading() {
               <MessageSkeleton />
             </div>
             <div className="spaces-loading-mascot">
-              <SquishyCaper size={156} />
+              <SquishyCaper size={156} reportClient="web" />
             </div>
           </div>
           <div className="spaces-loading-composer" aria-hidden="true">

@@ -20,6 +20,9 @@ export type Stats = {
   voiceCallMinutes?: number;
   /** The longest single call in whole minutes; absent from older APIs. */
   longestVoiceCallMinutes?: number;
+  /** Caper squishes and dizzy flings across all clients; absent from older APIs. */
+  caperSquishes?: number;
+  caperFlings?: number;
   /** The most used emoji, most first; at most five. */
   topReactions: { emoji: string; count: number }[];
   updatedAt: string;
@@ -152,6 +155,13 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
           {stats && (
             <Stat name="Minutes in voice" value={stats.voiceMinutes}>
               <Parts parts={voiceParts(stats)} />
+            </Stat>
+          )}
+          {(!stats || stats.caperSquishes !== undefined) && (
+            <Stat name="Caper squishes" value={stats?.caperSquishes}>
+              {stats?.caperFlings !== undefined && (
+                <Parts parts={[[stats.caperFlings, plural(stats.caperFlings, "dizzy fling")]]} />
+              )}
             </Stat>
           )}
         </dl>

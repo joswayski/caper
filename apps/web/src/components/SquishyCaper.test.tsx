@@ -146,3 +146,28 @@ test("subtle interaction sound helpers vary pitch gently and fail safely without
   expect(() => playSquishySound("squish", 0, false)).not.toThrow();
   expect(() => playSquishySound("dizzy", 7, true)).not.toThrow();
 });
+
+test("StatsPage renders aggregate Caper squishes and dizzy flings and tolerates legacy payloads", async () => {
+  const { default: StatsPage } = await import("../pages/Stats");
+  const base = {
+    accounts: 12,
+    spaces: 4,
+    channels: 9,
+    messages: 345,
+    reactions: 67,
+    voiceMessages: 8,
+    attachments: 19,
+    voiceMinutes: 42,
+    voiceCalls: 3,
+    topReactions: [],
+    updatedAt: "2026-11-30T00:00:00Z",
+  };
+  const withSquishes = renderToStaticMarkup(<StatsPage initial={{ ...base, caperSquishes: 1234, caperFlings: 56 }} />);
+  expect(withSquishes).toContain("Caper squishes");
+  expect(withSquishes).toContain("1,234");
+  expect(withSquishes).toContain("dizzy flings");
+  expect(withSquishes).toContain("56");
+
+  const legacy = renderToStaticMarkup(<StatsPage initial={base} />);
+  expect(legacy).not.toContain("Caper squishes");
+});

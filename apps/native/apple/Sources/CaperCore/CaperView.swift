@@ -149,11 +149,11 @@ public enum CaperTheme {
         let tintColor = CaperThemeStore.color(fromHex: active.accent.bright) ?? CaperTheme.terracottaBright
         Group {
             switch model.phase {
-            case .loading: LoadingView()
+            case .loading: LoadingView(api: model.api)
             case .signedOut: LoginPage(model: model) {}
             case .onboarding: ProfileView(model: model)
             case .ready:
-                if model.restoringWorkspace { LoadingView() }
+                if model.restoringWorkspace { LoadingView(api: model.api) }
                 else if model.spaces.isEmpty && model.invitations.isEmpty && model.selectedDirectMessageID == nil && model.visit == nil && !model.navigationOpen && model.spacesLoaded { FirstSpaceView(model: model) }
                 else if model.spaces.isEmpty && model.invitations.isEmpty && model.selectedDirectMessageID == nil && model.visit == nil && !model.navigationOpen, let error = model.spacesError { SpacesUnavailableView(model: model, error: error) }
                 else { WorkspaceView(model: model) }
@@ -196,16 +196,31 @@ struct VoiceSpeaking: ViewModifier {
 }
 
 private struct LoadingView: View {
+    let api: APIClient
     @State private var caption: String?
     @State private var hintAlpha: CGFloat = 0
+
+    private static var squishClient: String {
+        #if os(iOS)
+        "ios"
+        #else
+        "macos"
+        #endif
+    }
 
     var body: some View {
         VStack(spacing: 10) {
             Wordmark()
-            SquishyCaperView { text, alpha in
-                caption = text
-                hintAlpha = alpha
-            }
+            SquishyCaperView(
+                onReportSquishes: { squishes, flings in
+                    let api = self.api
+                    Task { await api.reportSquishes(squishes: squishes, flings: flings, client: Self.squishClient) }
+                },
+                onCaptionChange: { text, alpha in
+                    caption = text
+                    hintAlpha = alpha
+                }
+            )
             .frame(width: 156, height: 156)
             Text("Loading your spaces…").font(CaperTheme.font(12, weight: .medium)).foregroundStyle(CaperTheme.muted)
             Text(caption ?? "psst — squish me")

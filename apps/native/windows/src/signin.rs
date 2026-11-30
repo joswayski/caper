@@ -63,6 +63,7 @@ pub struct SignIn {
     field_scroll: f32,
     pub squishy: caper_client::squishy::SquishyCaper,
     squishy_last: Instant,
+    squish_batcher: caper_client::squishy::SquishBatcher,
     pub mascot_rect: Rect,
     /// Signed in, but the account could not be opened (shown while restoring).
     pub failure: Option<String>,
@@ -111,36 +112,43 @@ impl SignIn {
             field_scroll: 0.0,
             squishy: caper_client::squishy::SquishyCaper::new(false),
             squishy_last: Instant::now(),
+            squish_batcher: caper_client::squishy::SquishBatcher::default(),
             mascot_rect: (0.0, 0.0, 0.0, 0.0),
             failure: None,
             wordmark: None,
         }
     }
 
-    pub fn step_squishy(&mut self, motion_enabled: bool) {
+    pub fn step_squishy(&mut self, motion_enabled: bool) -> Option<(u32, u32)> {
         let now = Instant::now();
         let dt = now.duration_since(self.squishy_last).as_secs_f32();
         self.squishy_last = now;
         self.squishy.set_reduced_motion(!motion_enabled);
         self.squishy.set_error(self.failure.is_some());
         self.squishy.step(dt);
+        self.squish_batcher.tick(dt)
+    }
+
+    pub fn take_pending_squishes(&mut self) -> Option<(u32, u32)> {
+        self.squish_batcher.take()
     }
 
     pub fn squishy_hit(&self, x: f32, y: f32) -> bool {
         self.restoring && contains(self.mascot_rect, x, y)
     }
 
-    pub fn squishy_down(&mut self, x: f32, y: f32) -> bool {
+    pub fn squishy_down(&mut self, x: f32, y: f32) -> (bool, Option<(u32, u32)>) {
         if !self.squishy_hit(x, y) {
-            return false;
+            return (false, None);
         }
         let (nx, ny) = crate::squishy::to_normalized(x, y, self.mascot_rect);
         self.squishy.press(nx, ny);
+        let batch = self.squish_batcher.record(1, 0);
         caper_client::voice::play_squishy_sound(
             caper_client::squishy::SquishySound::Squish,
             self.squishy.pokes,
         );
-        true
+        (true, batch)
     }
 
     pub fn squishy_move(&mut self, x: f32, y: f32) {
@@ -151,16 +159,21 @@ impl SignIn {
         self.squishy.move_pointer(nx, ny);
     }
 
-    pub fn squishy_up(&mut self) -> bool {
+    pub fn squishy_up(&mut self) -> (bool, Option<(u32, u32)>) {
         if !self.squishy.pressed {
-            return false;
+            return (false, None);
         }
-        self.squishy.release();
+        let flung = self.squishy.release();
+        let batch = if flung {
+            self.squish_batcher.record(0, 1)
+        } else {
+            None
+        };
         caper_client::voice::play_squishy_sound(
             caper_client::squishy::SquishySound::for_release(self.squishy.mood),
             self.squishy.pokes,
         );
-        true
+        (true, batch)
     }
 
     pub fn squishy_leave(&mut self) {

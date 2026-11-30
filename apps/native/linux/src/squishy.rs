@@ -3,7 +3,8 @@
 
 use caper_client::squishy::{
     BODY_SEGMENTS, BODY_START, LEFT_CHEEK, LEFT_EYE, MOUTH, Mood, ParticleKind, Point, RIGHT_CHEEK,
-    RIGHT_EYE, SHINE_CUBIC, SHINE_START, SquishyCaper, TOP_SHINE_CUBIC, TOP_SHINE_START,
+    RIGHT_EYE, SHINE_CUBIC, SHINE_START, SquishBatcher, SquishyCaper, TOP_SHINE_CUBIC,
+    TOP_SHINE_START,
 };
 use gtk::{cairo, gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -14,7 +15,7 @@ const CANVAS_SIZE: i32 = 164;
 
 /// Builds the centered loading screen containing the Wordmark, the interactive
 /// Squishy Caper canvas, "Loading your spaces…", and a subtle delayed hint/quip.
-pub fn build_loading_page() -> gtk::Box {
+pub fn build_loading_page(on_report: Rc<dyn Fn(u32, u32)>) -> gtk::Box {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
     page.set_halign(gtk::Align::Center);
     page.set_valign(gtk::Align::Center);
@@ -30,6 +31,7 @@ pub fn build_loading_page() -> gtk::Box {
     }
 
     let engine = Rc::new(RefCell::new(SquishyCaper::new(!crate::images::motion())));
+    let batcher = Rc::new(RefCell::new(SquishBatcher::default()));
     let area = gtk::DrawingArea::builder()
         .content_width(CANVAS_SIZE)
         .content_height(CANVAS_SIZE)
@@ -58,6 +60,8 @@ pub fn build_loading_page() -> gtk::Box {
 
     {
         let eng = engine.clone();
+        let batch = batcher.clone();
+        let report = on_report.clone();
         let origin = drag_origin.clone();
         let area_ref = area.clone();
         drag.connect_drag_begin(move |_, x, y| {
@@ -65,11 +69,15 @@ pub fn build_loading_page() -> gtk::Box {
             let (nx, ny) = to_normalized(x, y, area_ref.width(), area_ref.height());
             let mut state = eng.borrow_mut();
             state.press(nx, ny);
+            let flush = batch.borrow_mut().record(1, 0);
             caper_client::voice::play_squishy_sound(
                 caper_client::squishy::SquishySound::Squish,
                 state.pokes,
             );
             drop(state);
+            if let Some((squishes, flings)) = flush {
+                report(squishes, flings);
+            }
             area_ref.set_cursor_from_name(Some("grabbing"));
             area_ref.queue_draw();
         });
@@ -86,11 +94,18 @@ pub fn build_loading_page() -> gtk::Box {
     }
     {
         let eng = engine.clone();
+        let batch = batcher.clone();
+        let report = on_report.clone();
         let area_ref = area.clone();
         drag.connect_drag_end(move |_, _, _| {
             let mut state = eng.borrow_mut();
             let was_pressed = state.pressed;
-            state.release();
+            let flung = state.release();
+            let flush = if was_pressed && flung {
+                batch.borrow_mut().record(0, 1)
+            } else {
+                None
+            };
             if was_pressed {
                 caper_client::voice::play_squishy_sound(
                     caper_client::squishy::SquishySound::for_release(state.mood),
@@ -98,6 +113,9 @@ pub fn build_loading_page() -> gtk::Box {
                 );
             }
             drop(state);
+            if let Some((squishes, flings)) = flush {
+                report(squishes, flings);
+            }
             area_ref.set_cursor_from_name(Some("grab"));
             area_ref.queue_draw();
         });
@@ -126,16 +144,24 @@ pub fn build_loading_page() -> gtk::Box {
     let keys = gtk::EventControllerKey::new();
     {
         let eng = engine.clone();
+        let batch = batcher.clone();
+        let report = on_report.clone();
         let area_ref = area.clone();
         keys.connect_key_pressed(move |_, key, _, mods| {
             if matches!(key, gdk::Key::space | gdk::Key::Return | gdk::Key::KP_Enter) {
                 let mut state = eng.borrow_mut();
                 state.poke(mods.contains(gdk::ModifierType::SHIFT_MASK));
+                let flush = batch
+                    .borrow_mut()
+                    .record(1, u32::from(state.mood == Mood::Dizzy));
                 caper_client::voice::play_squishy_sound(
                     caper_client::squishy::SquishySound::for_release(state.mood),
                     state.pokes,
                 );
                 drop(state);
+                if let Some((squishes, flings)) = flush {
+                    report(squishes, flings);
+                }
                 area_ref.queue_draw();
                 return glib::Propagation::Stop;
             }
@@ -148,6 +174,8 @@ pub fn build_loading_page() -> gtk::Box {
     let last_frame = Rc::new(Cell::new(0_i64));
     let sub_ref = sub.clone();
     let tick_engine = engine.clone();
+    let tick_batch = batcher.clone();
+    let tick_report = on_report.clone();
     area.add_tick_callback(move |widget, clock| {
         let now = clock.frame_time();
         let prev = last_frame.replace(now);
@@ -170,9 +198,24 @@ pub fn build_loading_page() -> gtk::Box {
             }
             sub_ref.set_opacity(f64::from(state.hint_opacity()));
         }
+        drop(state);
+        if let Some((squishes, flings)) = tick_batch.borrow_mut().tick(dt) {
+            tick_report(squishes, flings);
+        }
         widget.queue_draw();
         glib::ControlFlow::Continue
     });
+
+    // Flush any pending squishes as soon as the loading screen switches away.
+    {
+        let unmap_batch = batcher;
+        let unmap_report = on_report;
+        page.connect_unmap(move |_| {
+            if let Some((squishes, flings)) = unmap_batch.borrow_mut().take() {
+                unmap_report(squishes, flings);
+            }
+        });
+    }
 
     page.append(&area);
     page.append(&status);

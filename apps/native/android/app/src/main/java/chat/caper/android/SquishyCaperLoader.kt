@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -588,12 +591,47 @@ internal object SquishyCaperSounds {
 }
 
 @Composable
-internal fun SquishyCaperLoader(modifier: Modifier = Modifier) {
+internal fun SquishyCaperLoader(
+    modifier: Modifier = Modifier,
+    onReportSquishes: ((Int, Int) -> Unit)? = null,
+) {
     val reduce = reducedMotion()
     val view = LocalView.current
     val context = LocalContext.current
     val engine = remember { SquishyCaperEngine(reducedMotion = reduce) }
     var frameTick by remember { mutableIntStateOf(0) }
+    val latestReport by rememberUpdatedState(onReportSquishes)
+    val pending = remember { intArrayOf(0, 0) }
+    var reportSignal by remember { mutableIntStateOf(0) }
+
+    fun flushPending() {
+        val squishes = pending[0]
+        val flings = pending[1]
+        pending[0] = 0
+        pending[1] = 0
+        if (squishes > 0 || flings > 0) latestReport?.invoke(squishes, flings)
+    }
+
+    fun recordEvent(squishes: Int, flings: Int) {
+        if (latestReport == null || (squishes == 0 && flings == 0)) return
+        pending[0] += squishes
+        pending[1] += flings
+        if (pending[0] >= 200 || pending[1] >= 200) {
+            flushPending()
+        } else {
+            reportSignal++
+        }
+    }
+
+    LaunchedEffect(reportSignal) {
+        if (reportSignal == 0) return@LaunchedEffect
+        delay(2_000L)
+        flushPending()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { flushPending() }
+    }
 
     LaunchedEffect(reduce) { engine.reducedMotion = reduce }
 
@@ -626,6 +664,7 @@ internal fun SquishyCaperLoader(modifier: Modifier = Modifier) {
                         val cy = size.height / 2f + 4f * scale
                         val radius = max(1f, 52f * scale)
                         engine.press((down.position.x - cx) / radius, (down.position.y - cy) / radius)
+                        recordEvent(1, 0)
                         Haptics.tap(view)
                         SquishyCaperSounds.play(context, SquishySoundKind.Squish, engine.pokes)
                         frameTick++
@@ -633,7 +672,8 @@ internal fun SquishyCaperLoader(modifier: Modifier = Modifier) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull() ?: break
                             if (!change.pressed) {
-                                engine.release()
+                                val flung = engine.release()
+                                if (flung) recordEvent(0, 1)
                                 Haptics.tap(view)
                                 SquishyCaperSounds.play(context, SquishyCaperSounds.releaseKind(engine.mood), engine.pokes)
                                 frameTick++

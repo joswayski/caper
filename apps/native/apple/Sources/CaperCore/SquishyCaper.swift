@@ -885,10 +885,48 @@ private final class WeakDisplayLinkProxy: NSObject {
     }
 }
 
+@MainActor final class SquishyReporter {
+    private var pendingSquishes = 0
+    private var pendingFlings = 0
+    private var flushTask: Task<Void, Never>?
+    var onFlush: ((Int, Int) -> Void)?
+
+    func record(squishes: Int, flings: Int) {
+        guard onFlush != nil, squishes > 0 || flings > 0 else { return }
+        pendingSquishes += squishes
+        pendingFlings += flings
+        if pendingSquishes >= 200 || pendingFlings >= 200 {
+            flush()
+            return
+        }
+        flushTask?.cancel()
+        flushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
+    }
+
+    func flush() {
+        flushTask?.cancel()
+        flushTask = nil
+        let squishes = pendingSquishes
+        let flings = pendingFlings
+        pendingSquishes = 0
+        pendingFlings = 0
+        guard squishes > 0 || flings > 0 else { return }
+        onFlush?(squishes, flings)
+    }
+}
+
 /// Interactive squishy Caper UIView for iOS loading screens.
 @MainActor public final class UIKitSquishyCaperView: UIView {
     public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public var onReportSquishes: ((Int, Int) -> Void)? {
+        didSet { reporter.onFlush = onReportSquishes }
+    }
+    private let reporter = SquishyReporter()
     nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
     private var lastCaption: String?
@@ -933,6 +971,7 @@ private final class WeakDisplayLinkProxy: NSObject {
     private func stopLoop() {
         displayLink?.invalidate()
         displayLink = nil
+        reporter.flush()
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
@@ -982,6 +1021,7 @@ private final class WeakDisplayLinkProxy: NSObject {
         guard let t = touches.first else { return }
         let n = normalized(t.location(in: self))
         engine.press(nx: n.x, ny: n.y)
+        reporter.record(squishes: 1, flings: 0)
         lightImpact.impactOccurred(intensity: 0.6)
         SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
         setNeedsDisplay()
@@ -995,7 +1035,12 @@ private final class WeakDisplayLinkProxy: NSObject {
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         let flung = engine.release()
-        if flung { mediumImpact.impactOccurred(intensity: 0.85) } else { lightImpact.impactOccurred(intensity: 0.7) }
+        if flung {
+            reporter.record(squishes: 0, flings: 1)
+            mediumImpact.impactOccurred(intensity: 0.85)
+        } else {
+            lightImpact.impactOccurred(intensity: 0.7)
+        }
         SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         setNeedsDisplay()
     }
@@ -1012,22 +1057,69 @@ private final class WeakDisplayLinkProxy: NSObject {
 }
 
 public struct SquishyCaperView: UIViewRepresentable {
+    public var onReportSquishes: ((Int, Int) -> Void)?
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
-    public init(onCaptionChange: ((String?, CGFloat) -> Void)? = nil) { self.onCaptionChange = onCaptionChange }
+    public init(
+        onReportSquishes: ((Int, Int) -> Void)? = nil,
+        onCaptionChange: ((String?, CGFloat) -> Void)? = nil
+    ) {
+        self.onReportSquishes = onReportSquishes
+        self.onCaptionChange = onCaptionChange
+    }
     public func makeUIView(context: Context) -> UIKitSquishyCaperView {
         let view = UIKitSquishyCaperView()
+        view.onReportSquishes = onReportSquishes
         view.onCaptionChange = onCaptionChange
         return view
     }
     public func updateUIView(_ uiView: UIKitSquishyCaperView, context: Context) {
+        uiView.onReportSquishes = onReportSquishes
         uiView.onCaptionChange = onCaptionChange
     }
 }
 #else
+@MainActor final class SquishyReporter {
+    private var pendingSquishes = 0
+    private var pendingFlings = 0
+    private var flushTask: Task<Void, Never>?
+    var onFlush: ((Int, Int) -> Void)?
+
+    func record(squishes: Int, flings: Int) {
+        guard onFlush != nil, squishes > 0 || flings > 0 else { return }
+        pendingSquishes += squishes
+        pendingFlings += flings
+        if pendingSquishes >= 200 || pendingFlings >= 200 {
+            flush()
+            return
+        }
+        flushTask?.cancel()
+        flushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
+    }
+
+    func flush() {
+        flushTask?.cancel()
+        flushTask = nil
+        let squishes = pendingSquishes
+        let flings = pendingFlings
+        pendingSquishes = 0
+        pendingFlings = 0
+        guard squishes > 0 || flings > 0 else { return }
+        onFlush?(squishes, flings)
+    }
+}
+
 /// Interactive squishy Caper NSView for macOS loading screens.
 @MainActor public final class AppKitSquishyCaperView: NSView {
     public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public var onReportSquishes: ((Int, Int) -> Void)? {
+        didSet { reporter.onFlush = onReportSquishes }
+    }
+    private let reporter = SquishyReporter()
     nonisolated(unsafe) private var timer: Timer?
     private var lastTick: TimeInterval = 0
     private var lastCaption: String?
@@ -1082,6 +1174,7 @@ public struct SquishyCaperView: UIViewRepresentable {
     private func stopLoop() {
         timer?.invalidate()
         timer = nil
+        reporter.flush()
     }
 
     private func tick() {
@@ -1145,6 +1238,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         window?.makeFirstResponder(self)
         let n = normalized(event)
         engine.press(nx: n.x, ny: n.y)
+        reporter.record(squishes: 1, flings: 0)
         SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
         needsDisplay = true
     }
@@ -1156,8 +1250,9 @@ public struct SquishyCaperView: UIViewRepresentable {
 
     public override func mouseUp(with event: NSEvent) {
         let wasPressed = engine.pressed
-        engine.release()
+        let flung = engine.release()
         if wasPressed {
+            if flung { reporter.record(squishes: 0, flings: 1) }
             SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         }
         needsDisplay = true
@@ -1166,6 +1261,7 @@ public struct SquishyCaperView: UIViewRepresentable {
     public override func keyDown(with event: NSEvent) {
         if event.characters == " " || event.keyCode == 36 {
             engine.poke(fling: event.modifierFlags.contains(.shift))
+            reporter.record(squishes: 1, flings: engine.mood == .dizzy ? 1 : 0)
             SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
             needsDisplay = true
         } else {
@@ -1180,14 +1276,23 @@ public struct SquishyCaperView: UIViewRepresentable {
 }
 
 public struct SquishyCaperView: NSViewRepresentable {
+    public var onReportSquishes: ((Int, Int) -> Void)?
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
-    public init(onCaptionChange: ((String?, CGFloat) -> Void)? = nil) { self.onCaptionChange = onCaptionChange }
+    public init(
+        onReportSquishes: ((Int, Int) -> Void)? = nil,
+        onCaptionChange: ((String?, CGFloat) -> Void)? = nil
+    ) {
+        self.onReportSquishes = onReportSquishes
+        self.onCaptionChange = onCaptionChange
+    }
     public func makeNSView(context: Context) -> AppKitSquishyCaperView {
         let view = AppKitSquishyCaperView()
+        view.onReportSquishes = onReportSquishes
         view.onCaptionChange = onCaptionChange
         return view
     }
     public func updateNSView(_ nsView: AppKitSquishyCaperView, context: Context) {
+        nsView.onReportSquishes = onReportSquishes
         nsView.onCaptionChange = onCaptionChange
     }
 }

@@ -2080,11 +2080,16 @@ impl App {
     }
 
     fn arm_signin_timer(&mut self) {
-        let Some(s) = &self.signin else { return };
+        let Some(s) = &mut self.signin else { return };
         // The squishy mascot animates while restoring; the code countdown ticks only while shown.
         let tick = if s.restoring {
             Some(std::time::Duration::from_millis(16))
         } else {
+            if let Some((squishes, flings)) = s.take_pending_squishes()
+                && let Some(l) = &self.live
+            {
+                l.report_squishes(squishes, flings);
+            }
             s.next_tick()
         };
         unsafe {
@@ -2163,8 +2168,13 @@ impl App {
 
     /// Signed in and loaded: the conversation replaces the sign-in screen.
     fn close_signin(&mut self) -> Result<()> {
-        if self.signin.take().is_none() {
+        let Some(mut signin) = self.signin.take() else {
             return Ok(());
+        };
+        if let Some((squishes, flings)) = signin.take_pending_squishes()
+            && let Some(l) = &self.live
+        {
+            l.report_squishes(squishes, flings);
         }
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_SIGNIN);
@@ -3381,8 +3391,12 @@ impl App {
                     }
                 }
                 TIMER_SIGNIN => {
-                    if let Some(s) = &mut self.signin {
-                        s.step_squishy(crate::files::motion());
+                    let batch = self
+                        .signin
+                        .as_mut()
+                        .and_then(|s| s.step_squishy(crate::files::motion()));
+                    if let (Some((squishes, flings)), Some(l)) = (batch, &self.live) {
+                        l.report_squishes(squishes, flings);
                     }
                     self.arm_signin_timer();
                     self.dirty.signin = true;
@@ -3854,7 +3868,11 @@ impl App {
                 }
                 let s = self.signin.as_mut()?;
                 if s.restoring {
-                    if s.squishy_down(x, y) {
+                    let (hit, batch) = s.squishy_down(x, y);
+                    if let (Some((squishes, flings)), Some(l)) = (batch, &self.live) {
+                        l.report_squishes(squishes, flings);
+                    }
+                    if hit {
                         self.dirty.signin = true;
                         self.need = true;
                     }
@@ -3881,7 +3899,11 @@ impl App {
                 }
                 let s = self.signin.as_mut()?;
                 if s.restoring {
-                    if s.squishy_up() {
+                    let (handled, batch) = s.squishy_up();
+                    if let (Some((squishes, flings)), Some(l)) = (batch, &self.live) {
+                        l.report_squishes(squishes, flings);
+                    }
+                    if handled {
                         self.dirty.signin = true;
                         self.need = true;
                     }

@@ -1041,4 +1041,72 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn batcher_flushes_on_idle_cap_and_take() {
+        let mut batcher = SquishBatcher::default();
+        assert_eq!(batcher.tick(5.0), None);
+        assert_eq!(batcher.take(), None);
+
+        assert_eq!(batcher.record(1, 0), None);
+        assert_eq!(batcher.record(1, 1), None);
+        assert_eq!(batcher.tick(1.5), None);
+        assert_eq!(batcher.tick(0.6), Some((2, 1)));
+        assert_eq!(batcher.take(), None);
+
+        assert_eq!(batcher.record(199, 0), None);
+        assert_eq!(batcher.record(1, 0), Some((200, 0)));
+        assert_eq!(batcher.take(), None);
+
+        assert_eq!(batcher.record(3, 1), None);
+        assert_eq!(batcher.take(), Some((3, 1)));
+    }
+}
+
+/// Batches loader caper squishes and dizzy flings until a 2-second idle window
+/// elapses, the 200-event batch cap is reached, or the loader unmounts.
+#[derive(Debug, Default)]
+pub struct SquishBatcher {
+    pending_squishes: u32,
+    pending_flings: u32,
+    idle_secs: f32,
+}
+
+impl SquishBatcher {
+    const IDLE_FLUSH_SECS: f32 = 2.0;
+    const MAX_BATCH: u32 = 200;
+
+    pub fn record(&mut self, squishes: u32, flings: u32) -> Option<(u32, u32)> {
+        if squishes == 0 && flings == 0 {
+            return None;
+        }
+        self.pending_squishes = self.pending_squishes.saturating_add(squishes);
+        self.pending_flings = self.pending_flings.saturating_add(flings);
+        self.idle_secs = 0.0;
+        if self.pending_squishes >= Self::MAX_BATCH || self.pending_flings >= Self::MAX_BATCH {
+            return self.take();
+        }
+        None
+    }
+
+    pub fn tick(&mut self, dt: f32) -> Option<(u32, u32)> {
+        if self.pending_squishes == 0 && self.pending_flings == 0 {
+            return None;
+        }
+        let step = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        self.idle_secs += step;
+        if self.idle_secs >= Self::IDLE_FLUSH_SECS {
+            return self.take();
+        }
+        None
+    }
+
+    pub fn take(&mut self) -> Option<(u32, u32)> {
+        let squishes = self.pending_squishes;
+        let flings = self.pending_flings;
+        self.pending_squishes = 0;
+        self.pending_flings = 0;
+        self.idle_secs = 0.0;
+        (squishes > 0 || flings > 0).then_some((squishes, flings))
+    }
 }

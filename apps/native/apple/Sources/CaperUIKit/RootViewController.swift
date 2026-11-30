@@ -99,7 +99,7 @@ final class RootViewController: UIViewController {
         currentKind = kind
         let next: UIViewController
         switch kind {
-        case .loading: next = LoadingViewController()
+        case .loading: next = LoadingViewController(api: model.api)
         case .signIn: next = SignInViewController(model: model)
         case .onboarding: next = UIKitHosting.profile(model: model)
         case .firstSpace: next = UIKitHosting.firstSpace(model: model)
@@ -143,6 +143,14 @@ final class RootViewController: UIViewController {
 }
 
 final class LoadingViewController: UIViewController {
+    private let api: APIClient
+
+    init(api: APIClient) {
+        self.api = api
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIKitStyle.blackout
@@ -150,6 +158,10 @@ final class LoadingViewController: UIViewController {
         wordmark.contentMode = .scaleAspectFit
         let mascot = UIKitSquishyCaperView()
         mascot.translatesAutoresizingMaskIntoConstraints = false
+        let api = self.api
+        mascot.onReportSquishes = { squishes, flings in
+            Task { await api.reportSquishes(squishes: squishes, flings: flings, client: "ios") }
+        }
         let label = UIKitStyle.label("Loading your spaces…", size: 12, weight: .medium, color: UIKitStyle.muted)
         let subLabel = UIKitStyle.label("psst — squish me", size: 12, weight: .medium, color: UIKitStyle.muted)
         subLabel.alpha = 0

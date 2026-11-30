@@ -1147,6 +1147,7 @@ impl Ui {
         images: &Rc<Images>,
         main_rows: rows::Handler,
         thread_rows: rows::Handler,
+        on_report_squishes: Rc<dyn Fn(u32, u32)>,
     ) -> Self {
         let window = gtk::ApplicationWindow::builder()
             .application(application)
@@ -1157,7 +1158,7 @@ impl Ui {
         window.add_css_class("caper");
         let pages = gtk::Stack::new();
 
-        let loading = crate::squishy::build_loading_page();
+        let loading = crate::squishy::build_loading_page(on_report_squishes);
         pages.add_named(&loading, Some("loading"));
 
         // Sign-in, as desktop: the wordmark over a 440px column (email,

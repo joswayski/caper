@@ -56,6 +56,8 @@ export interface SquishyCaperProps {
   muted?: boolean;
   /** Show the delayed "psst — squish me" hint and playful sub-caption beneath the mascot. */
   showCaption?: boolean;
+  /** When set, batches user squishes/flings and reports them to POST /api/squishes on idle or unmount. */
+  reportClient?: "web";
   /** Optional ref for scripted poke/fling/reset in previews. */
   handleRef?: Ref<SquishyCaperHandle>;
   /** Optional callback receiving snapshots while animating. */
@@ -67,11 +69,32 @@ const VIEW_SIZE = 200;
 const CX = 100;
 const CY = 104;
 const RADIUS = 52;
+const REPORT_IDLE_MS = 2_000;
+const MAX_REPORT_BATCH = 200;
 
 function releaseSoundFor(mood: SquishyMood): SquishySoundKind {
   if (mood === "dizzy") return "dizzy";
   if (mood === "blep") return "blep";
   return "boing";
+}
+
+function sendSquishBatch(client: "web", squishes: number, flings: number) {
+  if (typeof fetch !== "function" || (squishes <= 0 && flings <= 0)) return;
+  let remainingSquishes = squishes;
+  let remainingFlings = flings;
+  while (remainingSquishes > 0 || remainingFlings > 0) {
+    const batchSquishes = Math.min(remainingSquishes, MAX_REPORT_BATCH);
+    const batchFlings = Math.min(remainingFlings, MAX_REPORT_BATCH);
+    remainingSquishes -= batchSquishes;
+    remainingFlings -= batchFlings;
+    void fetch("/api/squishes", {
+      method: "POST",
+      credentials: "include",
+      keepalive: true,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ squishes: batchSquishes, flings: batchFlings, client }),
+    }).catch(() => {});
+  }
 }
 
 function usePrefersReducedMotion(): boolean {
@@ -93,6 +116,7 @@ export default function SquishyCaper({
   error = false,
   muted = false,
   showCaption = true,
+  reportClient,
   handleRef,
   onTelemetry,
   className,
@@ -109,6 +133,39 @@ export default function SquishyCaper({
   onTelemetryRef.current = onTelemetry;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const reportClientRef = useRef(reportClient);
+  reportClientRef.current = reportClient;
+  const pendingSquishesRef = useRef(0);
+  const pendingFlingsRef = useRef(0);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushPendingSquishes = () => {
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    const client = reportClientRef.current;
+    const squishes = pendingSquishesRef.current;
+    const flings = pendingFlingsRef.current;
+    pendingSquishesRef.current = 0;
+    pendingFlingsRef.current = 0;
+    if (!client || (squishes === 0 && flings === 0)) return;
+    sendSquishBatch(client, squishes, flings);
+  };
+
+  const recordSquishEvent = (squishes: number, flings: number) => {
+    if (!reportClientRef.current || (squishes === 0 && flings === 0)) return;
+    pendingSquishesRef.current += squishes;
+    pendingFlingsRef.current += flings;
+    if (pendingSquishesRef.current >= MAX_REPORT_BATCH || pendingFlingsRef.current >= MAX_REPORT_BATCH) {
+      flushPendingSquishes();
+      return;
+    }
+    if (flushTimerRef.current !== null) clearTimeout(flushTimerRef.current);
+    flushTimerRef.current = setTimeout(flushPendingSquishes, REPORT_IDLE_MS);
+  };
+
+  useEffect(() => () => flushPendingSquishes(), []);
 
   // Frame counter forces SVG redraw at display refresh rate while mounted
   const [, setTick] = useState(0);
@@ -189,6 +246,7 @@ export default function SquishyCaper({
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const { nx, ny } = toNormalized(event.clientX, event.clientY);
     pressSquishy(stateRef.current!, nx, ny);
+    recordSquishEvent(1, 0);
     playSquishySound("squish", stateRef.current!.pokes, mutedRef.current);
     setTick((n) => n + 1);
   };
@@ -205,6 +263,7 @@ export default function SquishyCaper({
     const wasPressed = stateRef.current!.pressed;
     releaseSquishy(stateRef.current!);
     if (wasPressed) {
+      if (stateRef.current!.mood === "dizzy") recordSquishEvent(0, 1);
       playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
     }
     setTick((n) => n + 1);
@@ -223,6 +282,7 @@ export default function SquishyCaper({
     if (event.key === " " || event.key === "Enter") {
       event.preventDefault();
       pokeSquishy(stateRef.current!, event.shiftKey);
+      recordSquishEvent(1, stateRef.current!.mood === "dizzy" ? 1 : 0);
       playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
       setTick((n) => n + 1);
     }

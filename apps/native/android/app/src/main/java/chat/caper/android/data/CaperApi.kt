@@ -68,6 +68,28 @@ class CaperApi(
         }, token,
     )
     suspend fun logout(token: String) { request<Unit>("/api/auth/logout", "POST", token = token) }
+    suspend fun reportSquishes(squishes: Int, flings: Int, token: String?) {
+        var remainingSquishes = squishes.coerceAtLeast(0)
+        var remainingFlings = flings.coerceAtLeast(0)
+        while (remainingSquishes > 0 || remainingFlings > 0) {
+            val batchSquishes = remainingSquishes.coerceAtMost(200)
+            val batchFlings = remainingFlings.coerceAtMost(200)
+            remainingSquishes -= batchSquishes
+            remainingFlings -= batchFlings
+            runCatching {
+                request<Unit>(
+                    "/api/squishes",
+                    "POST",
+                    token = token,
+                    body = buildJsonObject {
+                        put("squishes", batchSquishes)
+                        put("flings", batchFlings)
+                        put("client", "android")
+                    }.toString(),
+                )
+            }
+        }
+    }
     suspend fun spaces(token: String): SpaceList = get("/api/spaces", token)
     /** Saves this account's spaces rail order (every space id, top to bottom), shared by every client. */
     suspend fun orderSpaces(token: String, spaceIds: List<String>) {

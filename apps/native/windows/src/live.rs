@@ -1759,6 +1759,20 @@ impl Live {
         self.profile_session()
     }
 
+    /// Fire-and-forget batch of loader caper squishes and dizzy flings.
+    pub fn report_squishes(&self, squishes: u32, flings: u32) {
+        if squishes == 0 && flings == 0 {
+            return;
+        }
+        let Some(api) = self.media.api().cloned() else {
+            return;
+        };
+        let token = self.token.clone();
+        std::thread::spawn(move || {
+            api.report_squishes(token.as_deref(), squishes, flings, "windows");
+        });
+    }
+
     /// Apply the saved identity to retained snapshots without navigating or
     /// resetting cursors, pending sends, or composer drafts.
     pub fn profile_saved(&mut self, account: &core::Account) {

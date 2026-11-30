@@ -37,6 +37,8 @@ function previewText(stats: Stats | null) {
   if (stats.voiceMinutes > 0) {
     parts.push(`${count(stats.voiceMinutes, "minute")} in voice (${count(stats.voiceCalls, "call")})`);
   }
+  const squishes = stats.caperSquishes ?? 0;
+  if (squishes > 0) parts.push(`${squishes.toLocaleString("en-US")} caper ${squishes === 1 ? "squish" : "squishes"}`);
   return {
     title: `Caper by the numbers: ${count(stats.accounts, "account")}, ${count(stats.messages, "message")}`,
     description: `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)} so far. Updated hourly.`,
