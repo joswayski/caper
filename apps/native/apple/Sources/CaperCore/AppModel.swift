@@ -2631,6 +2631,20 @@ public final class AppModel {
         guard isOwner, let limits, let detail else { return false }
         return detail.channels.count < limits.channelsPerSpace
     }
+    /// Owners can add categories up to the server's limit.
+    public var canCreateCategory: Bool {
+        guard isOwner, let detail else { return false }
+        return detail.categories.count < ChannelCategories.limit
+    }
+    /// The sidebar's channel groups: owners also see empty categories to fill.
+    public var channelGroups: [ChannelGroup] { detail?.channelGroups(includeEmpty: isOwner) ?? [] }
+    /// Category ids this device keeps collapsed, across spaces and launches.
+    public private(set) var collapsedCategoryIDs: Set<String> = ChannelCategories.savedCollapsed()
+    public func setCategory(_ id: String, collapsed: Bool) {
+        guard collapsedCategoryIDs.contains(id) != collapsed else { return }
+        if collapsed { collapsedCategoryIDs.insert(id) } else { collapsedCategoryIDs.remove(id) }
+        ChannelCategories.saveCollapsed(collapsedCategoryIDs)
+    }
 
     public func createSpace(name: String) async throws {
         membershipChanges += 1; defer { membershipChanges -= 1; membershipRevision += 1 }
@@ -2956,14 +2970,17 @@ public final class AppModel {
     }
 
     @discardableResult
-    public func createChannel(name: String, privateChannel: Bool) async throws -> Channel? {
+    public func createChannel(name: String, privateChannel: Bool, categoryID: String? = nil) async throws -> Channel? {
         membershipChanges += 1; defer { membershipChanges -= 1; membershipRevision += 1 }
         guard var detail else { return nil }
         clearNavigationCache()
         let attempt = generation
         let clean = name.hasSuffix("-") ? String(name.dropLast()) : name
         if let error = WorkspaceValidation.channelNameError(clean) { throw APIError(status: 400, message: error) }
-        let channel = try await api.createChannel(spaceID: detail.space.id, name: clean, privateChannel: privateChannel)
+        let category = categoryID.flatMap { id in detail.categories.contains { $0.id == id } ? id : nil }
+        let created = try await api.createChannel(spaceID: detail.space.id, name: clean, privateChannel: privateChannel, categoryID: category)
+        // Older servers ignore the category and leave it out of the reply.
+        let channel = created.categoryId == nil && category != nil ? created.inCategory(category) : created
         guard generation == attempt, self.detail?.space.id == detail.space.id else { throw CancellationError() }
         detail = detail.with(channels: detail.channels + [channel])
         replace(detail: detail)
@@ -2983,6 +3000,62 @@ public final class AppModel {
         detail = detail.with(channels: detail.channels.map { $0.id == updated.id ? updated : $0 })
         replace(detail: detail)
         return updated
+    }
+
+    /// Lists `channel` under a category, or under none (owner only).
+    @discardableResult
+    public func setChannelCategory(_ channel: Channel, categoryID: String?) async throws -> Channel {
+        membershipChanges += 1; defer { membershipChanges -= 1; membershipRevision += 1 }
+        guard var detail else { return channel }
+        clearNavigationCache()
+        let attempt = generation
+        try await api.setChannelCategory(spaceID: detail.space.id, channelID: channel.id, categoryID: categoryID)
+        guard generation == attempt, self.detail?.space.id == detail.space.id else { throw CancellationError() }
+        let moved = (detail.channels.first { $0.id == channel.id } ?? channel).inCategory(categoryID)
+        detail = detail.with(channels: detail.channels.map { $0.id == moved.id ? moved : $0 })
+        replace(detail: detail)
+        return moved
+    }
+
+    @discardableResult
+    public func createCategory(name: String, emoji: String?) async throws -> ChannelCategory? {
+        guard var detail else { return nil }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let error = ChannelCategories.nameError(clean) { throw APIError(status: 400, message: error) }
+        let attempt = generation
+        let category = try await api.createCategory(spaceID: detail.space.id, name: clean, emoji: emoji)
+        guard generation == attempt, self.detail?.space.id == detail.space.id else { throw CancellationError() }
+        detail = self.detail ?? detail
+        detail = detail.with(categories: detail.categories.filter { $0.id != category.id } + [category])
+        replace(detail: detail)
+        return category
+    }
+
+    @discardableResult
+    public func updateCategory(_ category: ChannelCategory, name: String, emoji: String?) async throws -> ChannelCategory {
+        guard var detail else { return category }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let error = ChannelCategories.nameError(clean) { throw APIError(status: 400, message: error) }
+        let attempt = generation
+        let updated = try await api.updateCategory(spaceID: detail.space.id, categoryID: category.id, name: clean, emoji: emoji)
+        guard generation == attempt, self.detail?.space.id == detail.space.id else { throw CancellationError() }
+        detail = self.detail ?? detail
+        detail = detail.with(categories: detail.categories.map { $0.id == updated.id ? updated : $0 })
+        replace(detail: detail)
+        return updated
+    }
+
+    /// Its channels stay, listed without a category.
+    public func deleteCategory(_ category: ChannelCategory) async throws {
+        guard var detail else { return }
+        let attempt = generation
+        try await api.deleteCategory(spaceID: detail.space.id, categoryID: category.id)
+        guard generation == attempt, self.detail?.space.id == detail.space.id else { throw CancellationError() }
+        detail = self.detail ?? detail
+        detail = detail.with(channels: detail.channels.map { $0.categoryId == category.id ? $0.inCategory(nil) : $0 },
+                             categories: detail.categories.filter { $0.id != category.id })
+        replace(detail: detail)
+        setCategory(category.id, collapsed: false)
     }
 
     public func deleteChannel(_ channel: Channel) async throws {
@@ -3061,7 +3134,7 @@ public final class AppModel {
             let channels = current.channels.compactMap { item -> Channel? in
                 guard item.id == channel.id else { return item }
                 if item.private && !isOwner { return nil }
-                return Channel(id: item.id, spaceId: item.spaceId, name: item.name, private: item.private, joined: false)
+                return Channel(id: item.id, spaceId: item.spaceId, name: item.name, private: item.private, joined: false, categoryId: item.categoryId)
             }
             replace(detail: current.with(channels: channels))
         }

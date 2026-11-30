@@ -108,19 +108,26 @@ import AppKit
     private let memberStatus = AppKitKit.label("", size: 12), memberFailure = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private let memberHeading = AppKitKit.label("Members", size: 14, weight: .bold), pendingHeading = AppKitKit.label("", size: 14, weight: .bold)
     private let privacyDetail = AppKitSettingsDialog.note("")
+    private let categoryHeading = AppKitSettingsDialog.heading("Category"), categorySelect = AppKitCaperSelect()
     private var saveBar: NSStackView?
     private var privacy: AppKitKitSwitchRow!, invite: AppKitKitButton!, retry: AppKitKitButton!, save: AppKitKitButton!, reset: AppKitKitButton!, delete: AppKitKitButton!
     private var started = false
     private var shownMembers: [Member] = [], shownInvitations: [Member] = []
     private var memberEnabled: Bool?
     override var dismissDisabled: Bool { state.creating }
-    init(model: AppModel, channel: Channel?, close: @escaping () -> Void) {
-        state = NativeChannelEditing(model: model, channel: channel, close: close)
+    /// `category` preselects one for a new channel ("Create channel in …").
+    init(model: AppModel, channel: Channel?, category: String? = nil, close: @escaping () -> Void) {
+        state = NativeChannelEditing(model: model, channel: channel, category: category, close: close)
         super.init(title: channel == nil ? "Create a channel" : "Channel settings", detail: "", closeLabel: "Close", identifier: "channel-editor", close: close)
         subviews.compactMap { $0 as? NSScrollView }.first?.setAccessibilityIdentifier("channel-settings-scroll")
         name.stringValue = state.name; name.placeholderString = "project-updates"; name.delegate = self
         name.setAccessibilityLabel("Channel name")
         privacy = AppKitKitSwitchRow(title: "Private channel", detail: nil, identifier: "channel-private") { [state] in state.privateChannel = $0 }
+        categorySelect.onSelect = { [state] index in
+            let choices = ChannelCategories.choices(state.categories)
+            guard choices.indices.contains(index) else { return }; state.categoryID = choices[index].id; state.error = nil
+        }
+        categorySelect.setAccessibilityLabel("Category"); categorySelect.setAccessibilityIdentifier("channel-category")
         invite = AppKitKitButton("Invite") { [state] in state.invite() }; people.changed = { [state] in state.username = $0 }; people.submit = { [state] in state.invite() }
         retry = AppKitKitButton("Retry loading members") { [state] in Task { await state.loadMembers() } }
         save = AppKitKitButton("Create channel", kind: .primary) { [state] in state.save() }
@@ -134,8 +141,8 @@ import AppKit
         for row in [memberHeading, memberFailure, retry!, people, invite!, memberStatus, members, pendingHeading, invitations] as [NSView] {
             membership.addArrangedSubview(row); AppKitKit.fillWidth(row, of: membership)
         }
-        setRows([Self.heading("Channel name"), name, Self.note("Channels are where conversations happen around a topic. Use a name that is easy to find and understand."), privacy, privacyDetail, failure, membership,
-            delete, save])
+        setRows([Self.heading("Channel name"), name, Self.note("Channels are where conversations happen around a topic. Use a name that is easy to find and understand."),
+            categoryHeading, categorySelect, privacy, privacyDetail, failure, membership, delete, save])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidMoveToWindow() {
@@ -155,6 +162,11 @@ import AppKit
         guard state.current else { state.close(); return }
         if name.stringValue != state.name { name.stringValue = state.name }
         privacy.isOn = state.privateChannel; header.close.isEnabled = !state.creating
+        // Web's CategorySelect: only once the space has categories.
+        let choices = ChannelCategories.choices(state.categories), titles = choices.map { $0.title }, chosen = state.category
+        categoryHeading.isHidden = state.categories.isEmpty; categorySelect.isHidden = state.categories.isEmpty
+        if categorySelect.items != titles { categorySelect.items = titles }
+        categorySelect.selectedIndex = choices.firstIndex { $0.id == chosen } ?? 0; categorySelect.isEnabled = !state.pending
         privacyDetail.stringValue = state.privateChannel ? "Only you and the people you add can view or join." : "Anyone in \(state.model.detail?.space.name ?? "this space") can view or join this channel."
         header.titleLabel.stringValue = state.channel == nil ? "Create a channel" : "Channel settings"
         if state.channel != nil, saveBar == nil {
@@ -201,6 +213,77 @@ import AppKit
         appKitConfirmWorkspaceAction(in: self, title: title, detail: detail, action: action) { [state] in
             guard state.current else { throw CancellationError() }; try await perform()
         }
+    }
+}
+
+/// Web's CategoryDialog: a name, an optional emoji from the reaction picker,
+/// and in edit mode Delete category behind a confirmation.
+@MainActor final class AppKitCategoryEditor: AppKitSettingsDialog, NSTextFieldDelegate, NSPopoverDelegate {
+    private let state: NativeCategoryEditing
+    private let name = AppKitKitField(), failure = AppKitKit.label("", size: 12, color: AppKitKit.error)
+    private var emoji: AppKitKitButton!, removeEmoji: AppKitKitButton!, save: AppKitKitButton!, delete: AppKitKitButton?
+    private var popover: NSPopover?
+    private var started = false
+    override var dismissDisabled: Bool { state.pending }
+    override var initialFocus: NSView? { name }
+    init(model: AppModel, category: ChannelCategory?, close: @escaping () -> Void) {
+        state = NativeCategoryEditing(model: model, category: category, close: close)
+        super.init(title: state.title, detail: "Group related channels under a heading in the sidebar.", closeLabel: "Close", identifier: "category-editor", close: close)
+        name.stringValue = state.name; name.placeholderString = "Projects"; name.delegate = self
+        name.setAccessibilityLabel("Category name"); name.setAccessibilityIdentifier("category-name")
+        emoji = AppKitKitButton("Add emoji") { [weak self] in self?.chooseEmoji() }; emoji.setAccessibilityIdentifier("category-emoji")
+        removeEmoji = AppKitKitButton("Remove emoji", icon: "xmark") { [state] in state.emoji = nil }
+        let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let emojiRow = NSStackView(views: [emoji, removeEmoji, spacer]); emojiRow.spacing = 8
+        save = AppKitKitButton(state.saveLabel, kind: .primary) { [state] in state.save() }
+        var rows: [NSView] = [Self.heading("Category name"), name, emojiRow, failure, save]
+        if let category {
+            let delete = AppKitKitButton("Delete category", kind: .destructive, icon: "trash") { [weak self] in
+                guard let self, !self.state.pending else { return }
+                appKitConfirmWorkspaceAction(in: self, title: "Delete category", detail: "Delete \(category.name)? \(ChannelCategories.deleteDetail)", action: "Delete category") { [state] in
+                    try await state.delete(); state.close()
+                }
+            }
+            rows += [Self.heading("Delete category"), Self.note("Its channels stay in the space, listed without a category."), delete]
+            self.delete = delete
+        }
+        setRows(rows)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, !started {
+            started = true; observation.start(reading: { [weak self] in self?.render() }, apply: { _ in }); window?.makeFirstResponder(name)
+        } else if window == nil, started { observation.stop(); popover?.close() }
+    }
+    func controlTextDidChange(_ notification: Notification) {
+        let text = String(name.stringValue.prefix(50)); if name.stringValue != text { name.stringValue = text }; state.name = text
+    }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.insertNewline(_:)) { state.save(); return true }; return false
+    }
+    private func chooseEmoji() {
+        guard !state.pending, popover == nil else { return }
+        let popover = NSPopover(); popover.behavior = .transient; popover.delegate = self
+        let close: () -> Void = { [weak popover] in popover?.close() }
+        popover.contentViewController = AppKitReactionPicker(title: state.emoji == nil ? "Add emoji" : "Change emoji", close: close) { [state] in state.emoji = $0; close() }
+        self.popover = popover
+        popover.show(relativeTo: emoji.bounds, of: emoji, preferredEdge: .maxY)
+    }
+    func popoverDidClose(_ notification: Notification) { popover = nil }
+    private func render() {
+        guard state.current else { state.close(); return }
+        if name.stringValue != state.name { name.stringValue = state.name }
+        header.close.isEnabled = !state.pending
+        emoji.image = state.emoji.flatMap(NativePresentation.emojiImage(_:)).map { NSImage(cgImage: $0, size: NSSize(width: 18, height: 18)) }
+        emoji.imagePosition = .imageLeading; emoji.imageHugsTitle = true
+        emoji.title = state.emoji == nil ? "Add emoji" : "Change emoji"; emoji.setAccessibilityValue(state.emoji)
+        emoji.isEnabled = !state.pending
+        removeEmoji.isHidden = state.emoji == nil; removeEmoji.isEnabled = !state.pending
+        removeEmoji.setAccessibilityLabel(state.emoji.map { "Remove emoji \($0)" } ?? "Remove emoji")
+        save.title = state.saveLabel; save.isEnabled = state.canSave
+        delete?.isEnabled = !state.pending
+        failure.stringValue = state.error ?? ""; failure.isHidden = state.error == nil
     }
 }
 

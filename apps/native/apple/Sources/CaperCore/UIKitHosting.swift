@@ -182,6 +182,9 @@ import UniformTypeIdentifiers
                 notice.body.addArrangedSubview(UIKitMessageDialog.label("Open that space to invite people.")); native = notice
             }
         case .createChannel: native = UIKitChannelEditor(model: model, channel: nil, close: close)
+        case .createChannelIn(let category): native = UIKitChannelEditor(model: model, channel: nil, category: category.id, close: close)
+        case .createCategory: native = UIKitCategoryEditor(model: model, category: nil, close: close)
+        case .editCategory(let category): native = UIKitCategoryEditor(model: model, category: category, close: close)
         case .manageChannel(let channel): native = UIKitChannelEditor(model: model, channel: channel, close: close)
         case .privacy: native = UIKitPrivacyDialog(model: model, close: close)
         case .notifications: native = UIKitNotificationsDialog(model: model, close: close)
@@ -457,6 +460,15 @@ private final class WeakController {
 @MainActor public enum UIKitBrowse {
     public static func listedChannels(_ model: AppModel, expanded: Bool) -> [Channel] {
         LiveNow.listed(model.detail?.channels.filter(\.joined) ?? [], expanded: expanded) { channelIsLive(model, $0) }
+    }
+
+    /// The sidebar's groups (uncategorized first, then each category) with the
+    /// rows each lists: a collapsed Channels section or category keeps only live rows.
+    public static func listedGroups(_ model: AppModel, expanded: Bool) -> [ChannelGroup] {
+        model.channelGroups.map { group in
+            let open = expanded && (group.category.map { !model.collapsedCategoryIDs.contains($0.id) } ?? true)
+            return ChannelGroup(category: group.category, channels: LiveNow.listed(group.channels, expanded: open) { channelIsLive(model, $0) })
+        }
     }
 }
 

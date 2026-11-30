@@ -21,6 +21,7 @@ mod bench;
 mod browse;
 mod call;
 mod card;
+mod categories;
 mod composer;
 mod custom_links;
 mod directs;
@@ -807,13 +808,14 @@ impl App {
             root.AddVisual(&profile_p.visual, true, &card_p.visual)?;
             root.AddVisual(&menu_p.visual, true, &profile_p.visual)?;
             root.AddVisual(&suggest_p.visual, true, &menu_p.visual)?;
-            root.AddVisual(&picker_p.visual, true, &suggest_p.visual)?;
-            root.AddVisual(&gifs_p.visual, true, &picker_p.visual)?;
+            root.AddVisual(&gifs_p.visual, true, &suggest_p.visual)?;
             root.AddVisual(&dm_menu_p.visual, true, &gifs_p.visual)?;
             root.AddVisual(&ring_p.visual, true, &dm_menu_p.visual)?;
             root.AddVisual(&dialog_p.visual, true, &ring_p.visual)?;
             root.AddVisual(&dialog_card_p.visual, true, &dialog_p.visual)?;
-            root.AddVisual(&pins_p.visual, true, &dialog_card_p.visual)?;
+            // Over dialogs: the category dialog chooses its emoji with it.
+            root.AddVisual(&picker_p.visual, true, &dialog_card_p.visual)?;
+            root.AddVisual(&pins_p.visual, true, &picker_p.visual)?;
             root.AddVisual(&viewer_p.visual, true, &pins_p.visual)?;
             root.AddVisual(&settings_p.visual, true, &viewer_p.visual)?;
             root.AddVisual(&signin_p.visual, true, &settings_p.visual)?;
@@ -1259,6 +1261,10 @@ impl App {
                 live::Update::Invitations => self.invitations_changed(),
                 live::Update::InvitePeople(answer) => self.invite_people_answer(*answer),
                 live::Update::ChannelSettings(id) => self.open_channel_settings(&id),
+                live::Update::Categories(sidebar) => {
+                    let (c, ids) = *sidebar;
+                    self.categories_changed(c, ids);
+                }
                 live::Update::Settings => {
                     if self.settings.is_some() {
                         self.settings_changed();
@@ -1642,13 +1648,13 @@ impl App {
         }
     }
 
+    /// Channel row `i`, under its category's heading; empty while its
+    /// collapsed category hides it.
     pub fn channel_rect(&self, i: usize) -> (f32, f32, f32, f32) {
-        (
-            RAIL_W + 12.0,
-            CHANNEL_TOP + CHANNEL_H * i as f32,
-            self.sidebar_w() - 24.0,
-            CHANNEL_H - 2.0,
-        )
+        match self.channel_top(i) {
+            Some(y) => (RAIL_W + 12.0, y, self.sidebar_w() - 24.0, CHANNEL_H - 2.0),
+            None => (RAIL_W + 12.0, 0.0, 0.0, 0.0),
+        }
     }
 
     /// Member `i`'s row, at its place among the shown members; empty
@@ -2078,6 +2084,10 @@ impl App {
 
     /// The focused text field and its text origin (client DIPs).
     pub fn focused_field(&self) -> Option<(&Composer, (f32, f32))> {
+        // The category dialog's emoji search, over its dialog.
+        if let Some(p) = self.picker.as_ref().filter(|_| self.category_emoji_open()) {
+            return p.search.focused.then(|| (&p.search, p.text_origin()));
+        }
         if let Some(e) = &self.attachment_editor {
             return (e.field.focused && !e.busy).then(|| (&e.field, e.text_origin()));
         }
@@ -2125,6 +2135,13 @@ impl App {
     }
 
     fn focused_field_mut(&mut self) -> Option<&mut Composer> {
+        if self.category_emoji_open() {
+            return self
+                .picker
+                .as_mut()
+                .map(|p| &mut p.search)
+                .filter(|f| f.focused);
+        }
         let profile_editable = self.profile_part_enabled(profile::PPart::Field);
         if let Some(e) = &mut self.attachment_editor {
             return Some(&mut e.field).filter(|f| f.focused && !e.busy);
@@ -2153,6 +2170,7 @@ impl App {
                             | overlay::Kind::JoinInvite
                             | overlay::Kind::CreateSpace
                             | overlay::Kind::CreateChannel
+                            | overlay::Kind::Category
                             | overlay::Kind::InvitePeople
                     )
             });
@@ -2188,7 +2206,9 @@ impl App {
 
     /// Redraws the panel holding the focused field, for its caret.
     fn caret_dirty(&mut self) {
-        if self.dialog.is_some() || self.attachment_editor.is_some() {
+        if self.category_emoji_open() {
+            self.dirty.picker = true;
+        } else if self.dialog.is_some() || self.attachment_editor.is_some() {
             self.dirty.overlay = true;
         } else if self.signin.is_some() {
             self.dirty.signin = true;
@@ -2428,10 +2448,13 @@ impl App {
             .direct_rows()
             .iter()
             .position(|row| row.active && row.kind == crate::directs::RowKind::Direct);
+        let first = (0..self.c.channels.len()).find(|&i| self.channel_shown(i));
         let side = match direct {
             Some(k) if self.c.direct.is_some() => Side::Direct(k),
-            _ if self.c.channel < self.c.channels.len() => Side::Channel(self.c.channel),
-            _ if !self.c.channels.is_empty() => Side::Channel(0),
+            _ if self.c.channel < self.c.channels.len() && self.channel_shown(self.c.channel) => {
+                Side::Channel(self.c.channel)
+            }
+            _ if first.is_some() => Side::Channel(first.unwrap_or(0)),
             _ if !self.direct_rows().is_empty() => Side::Direct(0),
             _ => return false,
         };
@@ -2482,9 +2505,13 @@ impl App {
             Side::Space(_) => Side::Space(k),
         };
         let directs = self.direct_rows().len();
+        // Rows a collapsed category hides are passed over.
+        let shown = |i: usize| !matches!(side, Side::Channel(_)) || self.channel_shown(i);
+        let up = (0..k).rev().find(|&i| shown(i));
+        let down = (k + 1..n).find(|&i| shown(i));
         match vk {
-            VK_UP if k > 0 => self.focus_side(to(k - 1)),
-            VK_DOWN if k + 1 < n => self.focus_side(to(k + 1)),
+            VK_UP if up.is_some() => self.focus_side(to(up.unwrap_or(k))),
+            VK_DOWN if down.is_some() => self.focus_side(to(down.unwrap_or(k))),
             VK_DOWN if matches!(side, Side::Direct(_)) && !self.inbox_rows().is_empty() => {
                 self.focus_side(Side::Inbox(0))
             }
@@ -3076,6 +3103,11 @@ impl App {
         }
         if self.profile.is_some()
             && let Some(r) = self.profile_input(msg, wp, x, y, ctrl, shift)
+        {
+            return r;
+        }
+        if self.category_emoji_open()
+            && let Some(r) = self.picker_input(msg, wp, x, y, ctrl, shift)
         {
             return r;
         }
@@ -5154,7 +5186,12 @@ impl App {
                 )?;
                 // On the rows' 18 DIP leading edge, as Direct messages.
                 text::draw(dc, &label, 18.0, SECTION_TOP + 4.0, &g.brushes.muted);
+                let list = self.channel_layout();
+                self.draw_category_headings(g, dc, &list, invite_hover)?;
                 for (i, l) in layouts.iter().enumerate() {
+                    if list.rows.get(i).copied().flatten().is_none() {
+                        continue;
+                    }
                     let (_, y, w, h) = self.channel_rect(i);
                     let r = rect(12.0, y, 12.0 + w, y + h);
                     if i == c.channel {
@@ -5277,7 +5314,9 @@ impl App {
                 invites::draw_sidebar(g, dc, &side_invites, invites_top, invite_hover, sw)?;
                 directs::draw(g, dc, &drows, (dtop, sw), dhover, dmenu)?;
                 let ring = match side_ring {
-                    Some(Side::Channel(i)) if i < c.channels.len() => Some(self.channel_rect(i)),
+                    Some(Side::Channel(i)) if i < c.channels.len() && self.channel_shown(i) => {
+                        Some(self.channel_rect(i))
+                    }
                     Some(Side::Direct(k)) if k < drows.len() => Some(self.direct_rect(k)),
                     _ => None,
                 };

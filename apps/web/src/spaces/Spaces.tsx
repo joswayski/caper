@@ -21,6 +21,7 @@ import {
   ChevronDown,
   ChevronsDownUp,
   ChevronsUpDown,
+  FolderPlus,
   Hash,
   Link,
   LockKeyhole,
@@ -46,6 +47,8 @@ import {
   type Account,
 } from "../account/client";
 import { watchBrowserNotifications } from "../account/browser-notifications";
+import EmojiButton from "../chat/EmojiButton";
+import { emojiAsset, emojiCode } from "../chat/emoji";
 import { shellPoll } from "../account/shell-poll";
 import { setApplicationBadge, UNREAD_CHANGED } from "../account/app-badge";
 import { watchLiveUpdates } from "../account/live-updates";
@@ -116,7 +119,11 @@ import {
   addSpaceMember,
   cancelSpaceInvitation,
   channelNameError,
+  createCategory,
   createChannel,
+  deleteCategory,
+  setChannelCategory,
+  updateCategory,
   createSpace,
   createDirectConversation,
   declineDirectRequest,
@@ -161,6 +168,7 @@ import {
   SpacesApiError,
   type BlockedAccount,
   type Channel,
+  type ChannelCategory,
   type DirectConversation,
   type PairConversation,
   type FeedbackReport,
@@ -319,7 +327,7 @@ function DeleteConfirmation({
   onClose,
   onDelete,
 }: {
-  kind: "space" | "channel";
+  kind: "space" | "channel" | "category";
   name: string;
   onClose: () => void;
   onDelete: () => Promise<void>;
@@ -344,9 +352,10 @@ function DeleteConfirmation({
           </strong>{" "}
           for everyone?{" "}
           {kind === "space"
-            ? "All its channels and their messages will disappear from the space."
-            : "This channel and its messages will disappear from the space."}{" "}
-          This cannot be undone.
+            ? "All its channels and their messages will disappear from the space. This cannot be undone."
+            : kind === "category"
+              ? "Its channels stay, listed without a category."
+              : "This channel and its messages will disappear from the space. This cannot be undone."}
         </p>
         {error && (
           <p className="space-form-error" role="alert">
@@ -625,17 +634,191 @@ function CreateSpaceDialog({
   return <CreateSpaceForm onCancel={onClose} onCreated={onCreated} onJoined={onJoined} />;
 }
 
+const CATEGORY_LIMIT = 50;
+const COLLAPSED_CATEGORIES_KEY = "caper:collapsed-categories";
+
+/** Category ids this browser keeps collapsed, across spaces and reloads. */
+function useCollapsedCategories() {
+  const [ids, setIds] = useState<string[]>([]);
+  useEffect(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_CATEGORIES_KEY) ?? "[]");
+      if (Array.isArray(saved)) setIds(saved.filter((id): id is string => typeof id === "string"));
+    } catch {
+      /* Optional preference. */
+    }
+  }, []);
+  const update = (change: (ids: string[]) => string[]) =>
+    setIds((current) => {
+      const next = change(current);
+      try {
+        localStorage.setItem(COLLAPSED_CATEGORIES_KEY, JSON.stringify(next));
+      } catch {
+        /* Optional preference. */
+      }
+      return next;
+    });
+  return [ids, update] as const;
+}
+
+function CategorySelect({
+  categories,
+  value,
+  onChange,
+}: {
+  categories: ChannelCategory[];
+  value: string | undefined;
+  onChange: (value: string | undefined) => void;
+}) {
+  if (!categories.length) return null;
+  return (
+    <label className="space-field">
+      <span>Category</span>
+      <select
+        className="category-select"
+        value={value ?? ""}
+        onChange={(event) => onChange(event.target.value || undefined)}
+      >
+        <option value="">No category</option>
+        {categories.map((category) => (
+          <option key={category.id} value={category.id}>
+            {category.emoji ? `${category.emoji} ${category.name}` : category.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** Creates a category, or edits or deletes one: a name and an optional emoji. */
+function CategoryDialog({
+  spaceId,
+  category,
+  onClose,
+  onSaved,
+  onDeleted,
+}: {
+  spaceId: string;
+  category?: ChannelCategory;
+  onClose: () => void;
+  onSaved: (category: ChannelCategory) => void;
+  onDeleted: (id: string) => void;
+}) {
+  const [name, setName] = useState(category?.name ?? "");
+  const [emoji, setEmoji] = useState(category?.emoji);
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!name.trim()) return setError("Enter a category name.");
+    setPending(true);
+    setError(undefined);
+    try {
+      onSaved(
+        category ? await updateCategory(spaceId, category.id, name, emoji) : await createCategory(spaceId, name, emoji),
+      );
+    } catch (reason) {
+      setError(errorMessage(reason));
+      setPending(false);
+    }
+  };
+  return (
+    <Dialog
+      title={category ? "Edit category" : "Create a category"}
+      description="Group related channels under a heading in the sidebar."
+      dismissOnBackdrop={!pending}
+      onClose={onClose}
+    >
+      <form onSubmit={(event) => void submit(event)}>
+        <label className="space-field">
+          <span>Category name</span>
+          <span className="category-name-input">
+            <EmojiButton
+              label={emoji ? "Change emoji" : "Add emoji"}
+              disabled={pending}
+              onSelect={(value) => {
+                setEmoji(value);
+                setError(undefined);
+              }}
+            />
+            {emoji && (
+              <button
+                type="button"
+                className="category-emoji-choice"
+                aria-label={`Remove emoji ${emoji}`}
+                title="Remove emoji"
+                disabled={pending}
+                onClick={() => setEmoji(undefined)}
+              >
+                <img src={emojiAsset(emojiCode(emoji))} width={20} height={20} alt={emoji} />
+              </button>
+            )}
+            <input
+              autoFocus
+              data-initial-focus
+              value={name}
+              maxLength={50}
+              autoComplete="off"
+              placeholder="Projects"
+              onChange={(event) => {
+                setName(event.target.value);
+                setError(undefined);
+              }}
+            />
+          </span>
+        </label>
+        {error && (
+          <p className="space-form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <SubmitRow
+          pending={pending}
+          label={category ? "Save" : "Create category"}
+          pendingLabel={category ? "Saving…" : "Creating…"}
+          onCancel={onClose}
+        />
+      </form>
+      {category && (
+        <section className="danger-zone">
+          <h3>Delete category</h3>
+          <p>Its channels stay in the space, listed without a category.</p>
+          <button className="danger-outline" type="button" disabled={pending} onClick={() => setConfirmDelete(true)}>
+            <Trash2 aria-hidden="true" />
+            Delete category
+          </button>
+        </section>
+      )}
+      {category && confirmDelete && (
+        <DeleteConfirmation
+          kind="category"
+          name={category.name}
+          onClose={() => setConfirmDelete(false)}
+          onDelete={async () => {
+            await deleteCategory(spaceId, category.id);
+            onDeleted(category.id);
+          }}
+        />
+      )}
+    </Dialog>
+  );
+}
+
 function CreateChannelDialog({
   space,
+  initialCategory,
   onClose,
   onCreated,
 }: {
   space: SpaceDetail;
+  initialCategory?: string;
   onClose: () => void;
   onCreated: (channel: Channel) => void;
 }) {
   const [name, setName] = useState("");
   const [privateChannel, setPrivateChannel] = useState(false);
+  const [category, setCategory] = useState(initialCategory);
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
   const submit = async (event: FormEvent) => {
@@ -646,7 +829,7 @@ function CreateChannelDialog({
     setPending(true);
     setError(undefined);
     try {
-      onCreated(await createChannel(space.space.id, channelName, privateChannel));
+      onCreated(await createChannel(space.space.id, channelName, privateChannel, category));
     } catch (reason) {
       setError(errorMessage(reason));
       setPending(false);
@@ -667,6 +850,7 @@ function CreateChannelDialog({
           }}
         />
         <p className="channel-name-guidance">Pick a short, clear name for this channel.</p>
+        <CategorySelect categories={space.categories ?? []} value={category} onChange={setCategory} />
         <ChannelPrivacy spaceName={space.space.name} checked={privateChannel} onChange={setPrivateChannel} />
         {error && (
           <p className="space-form-error" role="alert">
@@ -1184,6 +1368,10 @@ function ManageChannelDialog({
 }) {
   const [name, setName] = useState(channel.name);
   const [privateChannel, setPrivateChannel] = useState(channel.private);
+  const liveCategory = detail.categories?.some((item) => item.id === channel.categoryId)
+    ? channel.categoryId
+    : undefined;
+  const [category, setCategory] = useState(liveCategory);
   const [members, setMembers] = useState<Member[]>([]);
   const [invitations, setInvitations] = useState<Member[]>([]);
   const [membersLoaded, setMembersLoaded] = useState(false);
@@ -1192,7 +1380,7 @@ function ManageChannelDialog({
   const [pending, setPending] = useState(false);
   const overview = useRef<HTMLFormElement>(null);
   const refocusName = useNameRefocus(overview, pending);
-  const dirty = name !== channel.name || privateChannel !== channel.private;
+  const dirty = name !== channel.name || privateChannel !== channel.private || category !== liveCategory;
   const run = async (action: () => Promise<void>) => {
     setPending(true);
     setError(undefined);
@@ -1234,9 +1422,13 @@ function ManageChannelDialog({
           if (invalid) return setError(invalid);
           refocusName.current = true;
           void run(async () => {
-            const updated = await updateChannel(detail.space.id, channel.id, channelName, privateChannel);
+            if (category !== liveCategory) await setChannelCategory(detail.space.id, channel.id, category);
+            const updated =
+              channelName !== channel.name || privateChannel !== channel.private
+                ? await updateChannel(detail.space.id, channel.id, channelName, privateChannel)
+                : channel;
             setName(updated.name);
-            onChanged(updated);
+            onChanged({ ...updated, categoryId: category });
           }).catch((reason) => setError(errorMessage(reason)));
         }}
       >
@@ -1251,6 +1443,7 @@ function ManageChannelDialog({
               setError(undefined);
             }}
           />
+          <CategorySelect categories={detail.categories ?? []} value={category} onChange={setCategory} />
           <ChannelPrivacy spaceName={detail.space.name} checked={privateChannel} onChange={setPrivateChannel} />
         </fieldset>
       </form>
@@ -1317,6 +1510,7 @@ function ManageChannelDialog({
             onClick={() => {
               setName(channel.name);
               setPrivateChannel(channel.private);
+              setCategory(liveCategory);
               setError(undefined);
             }}
           >
@@ -2953,7 +3147,7 @@ export default function Spaces({
     return () => cache.clear();
   }, [account?.id]);
   const [dialog, setDialog] = useState<
-    "space" | "channel" | "manage-space" | "invite-people" | "leave-space" | "direct"
+    "space" | "channel" | "category" | "manage-space" | "invite-people" | "leave-space" | "direct"
   >();
   const [inviteChannelId, setInviteChannelId] = useState<string>();
   // DM `@` suggestions, mention profile cards, and the invite and new-DM
@@ -3090,6 +3284,8 @@ export default function Spaces({
   const [notice, setNotice] = useState<string>();
   const invitation = invitations.find((item) => item.id === selected.spaceId);
   const [manageChannel, setManageChannel] = useState<Channel>();
+  const [editCategory, setEditCategory] = useState<ChannelCategory>();
+  const [newChannelCategory, setNewChannelCategory] = useState<string>();
   // A rail tile's menu, beside the tile, and an action from it that waits
   // for its space to open.
   const [railMenu, setRailMenu] = useState<{ space: Space; top: number; left: number }>();
@@ -3192,6 +3388,7 @@ export default function Spaces({
   const channelMenu = useRef<HTMLDetailsElement>(null);
   const channelNavigationRef = useRef<HTMLElement>(null);
   const [channelsExpanded, setChannelsExpanded] = useState(true);
+  const [collapsedCategories, setCollapsedCategories] = useCollapsedCategories();
 
   useEffect(() => {
     const openMenus = () =>
@@ -4447,6 +4644,9 @@ export default function Spaces({
     );
 
   const joinedChannels = detail.channels.filter((item) => item.joined !== false);
+  const uncategorized = joinedChannels.filter(
+    (item) => !item.categoryId || !detail.categories?.some((category) => category.id === item.categoryId),
+  );
   const spaceNotifications = overrideFor(notifications, { spaceId: detail.space.id });
   const spaceMuted = isMuted(spaceNotifications?.mutedUntil);
   const channelUnread = (spaceId: string, channelId: string) =>
@@ -4771,20 +4971,44 @@ export default function Spaces({
       </button>
     </p>
   );
-  const channelNavigation = (voiceFor: (channelId: string) => VoiceSlot | null, liveNow: ReactNode) => (
-    <nav
-      ref={channelNavigationRef}
-      className="channel-navigation"
-      data-demo={detail.space.demo ? "" : undefined}
-      aria-label={`${detail.space.name} channels`}
-    >
-      {(!detail.space.demo || navigationOpen) && (
-        <header>
-          {!detail.space.id && <h1 className="demo-space-title">Conversations</h1>}
-          {!!detail.space.id && !detail.space.demo && (
+  const channelNavigation = (voiceFor: (channelId: string) => VoiceSlot | null, liveNow: ReactNode) => {
+    const channelRow = (item: Channel) => {
+      const voice = voiceFor(item.id);
+      const itemNotifications = overrideFor(notifications, { spaceId: detail.space.id, channelId: item.id });
+      const itemMuted = isMuted(itemNotifications?.mutedUntil);
+      const line = (
+        <div className="channel-line">
+          <button
+            className="channel-select"
+            type="button"
+            aria-current={item.id === channel?.id ? "page" : undefined}
+            aria-busy={pending && detail.space.id === selected.spaceId && item.id === selected.channelId}
+            onMouseEnter={() => prefetch(detail.space.id, item.id)}
+            onFocus={() => prefetch(detail.space.id, item.id)}
+            onClick={() => choose(detail.space.id, item.id)}
+          >
+            {item.private ? <LockKeyhole aria-hidden="true" /> : <Hash aria-hidden="true" />}
+            <span>{item.name}</span>
+            {item.private && <span className="sr-only">, private</span>}
+            {unreadSpaces.some((space) => space.channels.some((entry) => entry.id === item.id)) && (
+              <>
+                <i className="channel-unread" aria-hidden="true" />
+                <span className="sr-only">, unread activity</span>
+              </>
+            )}
+            {itemMuted && (
+              <>
+                <BellOff className="muted-icon" aria-hidden="true" />
+                <span className="sr-only">, muted</span>
+              </>
+            )}
+            {voice?.live}
+          </button>
+          {voice?.join}
+          {!detail.space.demo && (
             <details
-              ref={spaceMenu}
-              className="space-menu"
+              className="channel-menu"
+              onToggle={(event) => trackMenu(event.currentTarget)}
               onKeyDown={(event) => {
                 if (event.key === "Escape" && event.currentTarget.open) {
                   // Handled here, so an open thread does not also close.
@@ -4795,140 +5019,158 @@ export default function Spaces({
               }}
               onBlur={leaveMenu}
             >
-              <summary aria-label={`${detail.space.name} actions${spaceMuted ? ", muted" : ""}`}>
-                <h1 title={detail.space.name}>{detail.space.name}</h1>
-                {spaceMuted && (
-                  <span className="space-muted" title="Muted">
-                    <BellOff aria-hidden="true" />
-                  </span>
-                )}
-                <ChevronDown aria-hidden="true" />
+              <summary className="channel-manage" aria-label={`Manage ${item.name}`} title={`Manage ${item.name}`}>
+                <MoreHorizontal aria-hidden="true" />
               </summary>
-              {spaceActions(detail.space, (action) => {
-                closeMenu(spaceMenu.current!);
-                runSpaceAction.current(action);
-              })}
+              <div className="space-actions" popover="manual">
+                {owner && !item.private && (
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      closeMenu(event.currentTarget.closest("details")!);
+                      setInviteChannelId(item.id);
+                      setDialog("invite-people");
+                    }}
+                  >
+                    <Plus aria-hidden="true" />
+                    Invite people…
+                  </button>
+                )}
+                <LevelNotificationItems
+                  noun="channel"
+                  loaded={notifications.loaded}
+                  level={itemNotifications?.level ?? null}
+                  inherited={inheritedLevel(notifications, { spaceId: detail.space.id, channelId: item.id })}
+                  mutedUntil={itemNotifications?.mutedUntil ?? null}
+                  mutedWithSpace={spaceMuted}
+                  onChange={(change) => {
+                    const spaceId = detail.space.id;
+                    saveNotifications(`channel:${item.id}`, () => changeChannelNotifications(spaceId, item.id, change));
+                  }}
+                />
+                {owner && (
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      const menu = event.currentTarget.closest("details")!;
+                      menu.open = false;
+                      menu.querySelector("summary")?.focus();
+                      setManageChannel(item);
+                    }}
+                  >
+                    <Settings aria-hidden="true" />
+                    Channel settings
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={membershipPending}
+                  onClick={(event) => {
+                    const menu = event.currentTarget.closest("details")!;
+                    menu.open = false;
+                    menu.querySelector("summary")?.focus();
+                    setLeavingChannel(item);
+                  }}
+                >
+                  <LogOut aria-hidden="true" />
+                  Leave channel
+                </button>
+              </div>
             </details>
           )}
-          {navigationOpen && (
-            <button type="button" aria-label="Close navigation" onClick={() => setNavigationOpen(false)}>
-              <X aria-hidden="true" />
-            </button>
-          )}
-        </header>
-      )}
-      <SidebarSections resizable={!detail.space.demo} directs={directNavigation}>
-        {notificationAlert(`space:${detail.space.id}`)}
-        {/* Voice without a row below: your call in another space, or a visited room. */}
-        {liveNow}
-        {!!detail.space.id && !detail.space.demo && (
-          <div className="channel-section-heading">
-            <button
-              className="channel-section-toggle"
-              type="button"
-              aria-expanded={channelsExpanded}
-              aria-controls="space-channel-list"
-              onClick={() => setChannelsExpanded(!channelsExpanded)}
-            >
-              <ChevronDown aria-hidden="true" />
-              Channels<span className="section-count">{joinedChannels.length}</span>
-            </button>
-            {owner && (
-              <div className="channel-section-actions">
-                <button
-                  type="button"
-                  aria-label="Create channel"
-                  title={
-                    canCreateChannel ? "Create channel" : `Channel limit reached (${limits?.channelsPerSpace ?? 100})`
+        </div>
+      );
+      return (
+        <li
+          key={item.id}
+          data-voice={voice ? "" : undefined}
+          data-live={voice?.card ? "" : undefined}
+          data-muted={itemMuted || spaceMuted ? "" : undefined}
+        >
+          {/* A live channel's row grows into its card: your call, or a room to join. */}
+          {voice ? voice.frame(line) : line}
+          {notificationAlert(`channel:${item.id}`)}
+        </li>
+      );
+    };
+    return (
+      <nav
+        ref={channelNavigationRef}
+        className="channel-navigation"
+        data-demo={detail.space.demo ? "" : undefined}
+        aria-label={`${detail.space.name} channels`}
+      >
+        {(!detail.space.demo || navigationOpen) && (
+          <header>
+            {!detail.space.id && <h1 className="demo-space-title">Conversations</h1>}
+            {!!detail.space.id && !detail.space.demo && (
+              <details
+                ref={spaceMenu}
+                className="space-menu"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && event.currentTarget.open) {
+                    // Handled here, so an open thread does not also close.
+                    event.preventDefault();
+                    event.currentTarget.open = false;
+                    event.currentTarget.querySelector("summary")?.focus();
                   }
-                  disabled={!canCreateChannel}
-                  onClick={() => setDialog("channel")}
-                >
-                  <Plus aria-hidden="true" />
-                </button>
-                <details
-                  ref={channelMenu}
-                  className="channel-section-menu"
-                  onToggle={(event) => trackMenu(event.currentTarget)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape" && event.currentTarget.open) {
-                      // Handled here, so an open thread does not also close.
-                      event.preventDefault();
-                      event.currentTarget.open = false;
-                      event.currentTarget.querySelector("summary")?.focus();
-                    }
-                  }}
-                  onBlur={leaveMenu}
-                >
-                  <summary aria-label="Channel options" title="Channel options">
-                    <MoreHorizontal aria-hidden="true" />
-                  </summary>
-                  <div className="space-actions" popover="manual">
-                    <button
-                      type="button"
-                      disabled={!canCreateChannel}
-                      onClick={() => {
-                        closeMenu(channelMenu.current!);
-                        setDialog("channel");
-                      }}
-                    >
-                      <Plus aria-hidden="true" />
-                      Create channel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        closeMenu(channelMenu.current!);
-                        setChannelsExpanded((value) => !value);
-                      }}
-                    >
-                      {/* Every item has an icon, so the labels line up. */}
-                      {channelsExpanded ? <ChevronsDownUp aria-hidden="true" /> : <ChevronsUpDown aria-hidden="true" />}
-                      {channelsExpanded ? "Collapse" : "Expand"} channels
-                    </button>
-                  </div>
-                </details>
-              </div>
+                }}
+                onBlur={leaveMenu}
+              >
+                <summary aria-label={`${detail.space.name} actions${spaceMuted ? ", muted" : ""}`}>
+                  <h1 title={detail.space.name}>{detail.space.name}</h1>
+                  {spaceMuted && (
+                    <span className="space-muted" title="Muted">
+                      <BellOff aria-hidden="true" />
+                    </span>
+                  )}
+                  <ChevronDown aria-hidden="true" />
+                </summary>
+                {spaceActions(detail.space, (action) => {
+                  closeMenu(spaceMenu.current!);
+                  runSpaceAction.current(action);
+                })}
+              </details>
             )}
-          </div>
+            {navigationOpen && (
+              <button type="button" aria-label="Close navigation" onClick={() => setNavigationOpen(false)}>
+                <X aria-hidden="true" />
+              </button>
+            )}
+          </header>
         )}
-        <ul id="space-channel-list" data-collapsed={detail.space.demo || channelsExpanded ? undefined : ""}>
-          {joinedChannels.map((item) => {
-            const voice = voiceFor(item.id);
-            const itemNotifications = overrideFor(notifications, { spaceId: detail.space.id, channelId: item.id });
-            const itemMuted = isMuted(itemNotifications?.mutedUntil);
-            const line = (
-              <div className="channel-line">
-                <button
-                  className="channel-select"
-                  type="button"
-                  aria-current={item.id === channel?.id ? "page" : undefined}
-                  aria-busy={pending && detail.space.id === selected.spaceId && item.id === selected.channelId}
-                  onMouseEnter={() => prefetch(detail.space.id, item.id)}
-                  onFocus={() => prefetch(detail.space.id, item.id)}
-                  onClick={() => choose(detail.space.id, item.id)}
-                >
-                  {item.private ? <LockKeyhole aria-hidden="true" /> : <Hash aria-hidden="true" />}
-                  <span>{item.name}</span>
-                  {item.private && <span className="sr-only">, private</span>}
-                  {unreadSpaces.some((space) => space.channels.some((entry) => entry.id === item.id)) && (
-                    <>
-                      <i className="channel-unread" aria-hidden="true" />
-                      <span className="sr-only">, unread activity</span>
-                    </>
-                  )}
-                  {itemMuted && (
-                    <>
-                      <BellOff className="muted-icon" aria-hidden="true" />
-                      <span className="sr-only">, muted</span>
-                    </>
-                  )}
-                  {voice?.live}
-                </button>
-                {voice?.join}
-                {!detail.space.demo && (
+        <SidebarSections resizable={!detail.space.demo} directs={directNavigation}>
+          {notificationAlert(`space:${detail.space.id}`)}
+          {/* Voice without a row below: your call in another space, or a visited room. */}
+          {liveNow}
+          {!!detail.space.id && !detail.space.demo && (
+            <div className="channel-section-heading">
+              <button
+                className="channel-section-toggle"
+                type="button"
+                aria-expanded={channelsExpanded}
+                aria-controls="space-channel-list"
+                onClick={() => setChannelsExpanded(!channelsExpanded)}
+              >
+                <ChevronDown aria-hidden="true" />
+                Channels<span className="section-count">{joinedChannels.length}</span>
+              </button>
+              {owner && (
+                <div className="channel-section-actions">
+                  <button
+                    type="button"
+                    aria-label="Create channel"
+                    title={
+                      canCreateChannel ? "Create channel" : `Channel limit reached (${limits?.channelsPerSpace ?? 100})`
+                    }
+                    disabled={!canCreateChannel}
+                    onClick={() => setDialog("channel")}
+                  >
+                    <Plus aria-hidden="true" />
+                  </button>
                   <details
-                    className="channel-menu"
+                    ref={channelMenu}
+                    className="channel-section-menu"
                     onToggle={(event) => trackMenu(event.currentTarget)}
                     onKeyDown={(event) => {
                       if (event.key === "Escape" && event.currentTarget.open) {
@@ -4940,115 +5182,158 @@ export default function Spaces({
                     }}
                     onBlur={leaveMenu}
                   >
-                    <summary
-                      className="channel-manage"
-                      aria-label={`Manage ${item.name}`}
-                      title={`Manage ${item.name}`}
-                    >
+                    <summary aria-label="Channel options" title="Channel options">
                       <MoreHorizontal aria-hidden="true" />
                     </summary>
                     <div className="space-actions" popover="manual">
-                      {owner && !item.private && (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            closeMenu(event.currentTarget.closest("details")!);
-                            setInviteChannelId(item.id);
-                            setDialog("invite-people");
-                          }}
-                        >
-                          <Plus aria-hidden="true" />
-                          Invite people…
-                        </button>
-                      )}
-                      <LevelNotificationItems
-                        noun="channel"
-                        loaded={notifications.loaded}
-                        level={itemNotifications?.level ?? null}
-                        inherited={inheritedLevel(notifications, { spaceId: detail.space.id, channelId: item.id })}
-                        mutedUntil={itemNotifications?.mutedUntil ?? null}
-                        mutedWithSpace={spaceMuted}
-                        onChange={(change) => {
-                          const spaceId = detail.space.id;
-                          saveNotifications(`channel:${item.id}`, () =>
-                            changeChannelNotifications(spaceId, item.id, change),
-                          );
-                        }}
-                      />
-                      {owner && (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            const menu = event.currentTarget.closest("details")!;
-                            menu.open = false;
-                            menu.querySelector("summary")?.focus();
-                            setManageChannel(item);
-                          }}
-                        >
-                          <Settings aria-hidden="true" />
-                          Channel settings
-                        </button>
-                      )}
                       <button
                         type="button"
-                        disabled={membershipPending}
-                        onClick={(event) => {
-                          const menu = event.currentTarget.closest("details")!;
-                          menu.open = false;
-                          menu.querySelector("summary")?.focus();
-                          setLeavingChannel(item);
+                        disabled={!canCreateChannel}
+                        onClick={() => {
+                          closeMenu(channelMenu.current!);
+                          setDialog("channel");
                         }}
                       >
-                        <LogOut aria-hidden="true" />
-                        Leave channel
+                        <Plus aria-hidden="true" />
+                        Create channel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={(detail.categories?.length ?? 0) >= CATEGORY_LIMIT}
+                        onClick={() => {
+                          closeMenu(channelMenu.current!);
+                          setDialog("category");
+                        }}
+                      >
+                        <FolderPlus aria-hidden="true" />
+                        Create category
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeMenu(channelMenu.current!);
+                          setChannelsExpanded((value) => !value);
+                        }}
+                      >
+                        {/* Every item has an icon, so the labels line up. */}
+                        {channelsExpanded ? (
+                          <ChevronsDownUp aria-hidden="true" />
+                        ) : (
+                          <ChevronsUpDown aria-hidden="true" />
+                        )}
+                        {channelsExpanded ? "Collapse" : "Expand"} channels
                       </button>
                     </div>
                   </details>
-                )}
-              </div>
-            );
+                </div>
+              )}
+            </div>
+          )}
+          <ul id="space-channel-list" data-collapsed={detail.space.demo || channelsExpanded ? undefined : ""}>
+            {uncategorized.map(channelRow)}
+          </ul>
+          {(detail.categories ?? []).map((category) => {
+            const items = joinedChannels.filter((item) => item.categoryId === category.id);
+            // Members see the categories that hold their channels; owners also see empty ones to fill.
+            if (!items.length && !owner) return null;
+            const open = channelsExpanded && !collapsedCategories.includes(category.id);
             return (
-              <li
-                key={item.id}
-                data-voice={voice ? "" : undefined}
-                data-live={voice?.card ? "" : undefined}
-                data-muted={itemMuted || spaceMuted ? "" : undefined}
-              >
-                {/* A live channel's row grows into its card: your call, or a room to join. */}
-                {voice ? voice.frame(line) : line}
-                {notificationAlert(`channel:${item.id}`)}
-              </li>
+              <section className="channel-category" key={category.id} aria-label={category.name}>
+                <div className="channel-section-heading">
+                  <button
+                    className="channel-section-toggle"
+                    type="button"
+                    aria-expanded={open}
+                    aria-controls={`channel-category-${category.id}`}
+                    title={category.name}
+                    onClick={() => {
+                      if (!channelsExpanded) {
+                        setChannelsExpanded(true);
+                        setCollapsedCategories((ids) => ids.filter((id) => id !== category.id));
+                      } else
+                        setCollapsedCategories((ids) =>
+                          ids.includes(category.id) ? ids.filter((id) => id !== category.id) : [...ids, category.id],
+                        );
+                    }}
+                  >
+                    <ChevronDown aria-hidden="true" />
+                    {category.emoji && (
+                      <img
+                        className="category-emoji"
+                        src={emojiAsset(emojiCode(category.emoji))}
+                        width={16}
+                        height={16}
+                        alt={category.emoji}
+                      />
+                    )}
+                    <span className="category-name">{category.name}</span>
+                    <span className="section-count">{items.length}</span>
+                  </button>
+                  {owner && (
+                    <div className="channel-section-actions">
+                      <button
+                        className="category-create-channel"
+                        type="button"
+                        aria-label={`Create channel in ${category.name}`}
+                        title={
+                          canCreateChannel
+                            ? `Create channel in ${category.name}`
+                            : `Channel limit reached (${limits?.channelsPerSpace ?? 100})`
+                        }
+                        disabled={!canCreateChannel}
+                        onClick={() => {
+                          setNewChannelCategory(category.id);
+                          setDialog("channel");
+                        }}
+                      >
+                        <Plus aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Edit ${category.name}`}
+                        title="Edit category"
+                        onClick={() => setEditCategory(category)}
+                      >
+                        <Settings aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <ul id={`channel-category-${category.id}`} data-collapsed={open ? undefined : ""}>
+                  {items.map(channelRow)}
+                </ul>
+              </section>
             );
           })}
-        </ul>
-        {!!detail.channelInvitations?.length && (
-          <div className="pending-channel-invites">
-            <h2>Invitations</h2>
-            {detail.channelInvitations.map((item) => (
-              <button
-                className="pending-channel-invite"
-                key={item.channel.id}
-                type="button"
-                onClick={() => setChannelInvitation(item)}
-              >
-                <LockKeyhole aria-hidden="true" />
-                <span>{item.channel.name}</span>
-                <small>Invited</small>
+          {!!detail.channelInvitations?.length && (
+            <div className="pending-channel-invites">
+              <h2>Invitations</h2>
+              {detail.channelInvitations.map((item) => (
+                <button
+                  className="pending-channel-invite"
+                  key={item.channel.id}
+                  type="button"
+                  onClick={() => setChannelInvitation(item)}
+                >
+                  <LockKeyhole aria-hidden="true" />
+                  <span>{item.channel.name}</span>
+                  <small>Invited</small>
+                </button>
+              ))}
+            </div>
+          )}
+          {error && (
+            <p className="space-sidebar-error" role="alert">
+              {error}
+              <button type="button" onClick={() => setSelected({ ...selected })}>
+                Retry opening
               </button>
-            ))}
-          </div>
-        )}
-        {error && (
-          <p className="space-sidebar-error" role="alert">
-            {error}
-            <button type="button" onClick={() => setSelected({ ...selected })}>
-              Retry opening
-            </button>
-          </p>
-        )}
-      </SidebarSections>
-    </nav>
-  );
+            </p>
+          )}
+        </SidebarSections>
+      </nav>
+    );
+  };
 
   // A space with no joined channel replaces the conversation inside the room
   // instead of rendering its own page: unmounting the room would end a call
@@ -5343,13 +5628,18 @@ export default function Spaces({
       {dialog === "channel" && (
         <CreateChannelDialog
           space={detail}
-          onClose={() => setDialog(undefined)}
+          initialCategory={newChannelCategory}
+          onClose={() => {
+            setDialog(undefined);
+            setNewChannelCategory(undefined);
+          }}
           onCreated={(created) => {
             replaceDetail({
               ...detail,
               channels: [...detail.channels, created],
             });
             setDialog(undefined);
+            setNewChannelCategory(undefined);
             choose(detail.space.id, created.id);
             if (created.private) setManageChannel(created);
           }}
@@ -5373,6 +5663,37 @@ export default function Spaces({
           account={account}
           onClose={() => setDialog(undefined)}
           onLeft={forgetSpace}
+        />
+      )}
+      {(dialog === "category" || editCategory) && (
+        <CategoryDialog
+          spaceId={detail.space.id}
+          category={editCategory}
+          onClose={() => {
+            setDialog(undefined);
+            setEditCategory(undefined);
+          }}
+          onSaved={(saved) => {
+            const categories = detail.categories ?? [];
+            replaceDetail({
+              ...detail,
+              categories: categories.some((item) => item.id === saved.id)
+                ? categories.map((item) => (item.id === saved.id ? saved : item))
+                : [...categories, saved],
+            });
+            setDialog(undefined);
+            setEditCategory(undefined);
+          }}
+          onDeleted={(id) => {
+            replaceDetail({
+              ...detail,
+              categories: (detail.categories ?? []).filter((item) => item.id !== id),
+              channels: detail.channels.map((item) =>
+                item.categoryId === id ? { ...item, categoryId: undefined } : item,
+              ),
+            });
+            setEditCategory(undefined);
+          }}
         />
       )}
       {manageChannel && (

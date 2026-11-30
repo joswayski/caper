@@ -93,7 +93,8 @@ export default function EmojiButton({
           </button>
         </div>
         <div className="chat-reaction-picker-body">
-          {drawer ? (
+          {/* Emoji-only pickers (no GIF sending) skip the GIF and sticker tabs. */}
+          {drawer && onSendGif ? (
             <ComposerPicker
               onSelect={(emoji) => {
                 setOpen(false);

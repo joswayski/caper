@@ -272,6 +272,9 @@ pub fn focused(a: &App) -> Option<Id> {
     if let Some(e) = &a.attachment_editor {
         return Some(Id::AttachmentEditor(e.focus));
     }
+    if let Some(p) = a.picker.as_ref().filter(|_| a.category_emoji_open()) {
+        return p.search.focused.then_some(Id::Pick(PPart::Search));
+    }
     if let Some(d) = &a.dialog {
         if let Some(f) = &d.forwarding {
             return Some(Id::ForwardDialog(f.focus));
@@ -410,7 +413,12 @@ fn children(a: &App, id: Id) -> Vec<Id> {
         if d.kind == Kind::Profile {
             return d.parts().map(Id::ProfileEdit).collect();
         }
-        return d.parts().map(Id::Dialog).collect();
+        // The category dialog's emoji picker reads before it.
+        let picker = a.category_emoji_open().then_some(Id::Picker);
+        return picker
+            .into_iter()
+            .chain(d.parts().map(Id::Dialog))
+            .collect();
     }
     match id {
         Id::Root => {
@@ -529,7 +537,7 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             .space_scope()
             .map(|_| Id::SpaceOptions)
             .into_iter()
-            .chain((0..a.c.channels.len()).flat_map(|i| {
+            .chain((0..a.c.channels.len()).filter(|&i| a.channel_shown(i)).flat_map(|i| {
                 std::iter::once(Id::Channel(i))
                     .chain(
                         a.join_action(i)
@@ -725,7 +733,7 @@ fn exists(a: &App, id: Id) -> bool {
             a.visible_rows().contains(&i) && a.row_controls(i).iter().any(|(c, _)| *c == action)
         }
         Id::ReactionError(i) => a.visible_rows().contains(&i) && a.row_error(i).is_some(),
-        Id::Channel(i) => i < a.c.channels.len(),
+        Id::Channel(i) => i < a.c.channels.len() && a.channel_shown(i),
         Id::ChannelOptions(i) => a.channel_scope(i).is_some(),
         Id::SpaceOptions => a.space_scope().is_some(),
         Id::Composer => a.c.has_conversation() && a.signin.is_none() && a.dialog.is_none(),
@@ -789,13 +797,14 @@ fn exists(a: &App, id: Id) -> bool {
                 && a.visible_rows().contains(&i)
                 && a.tools(i).iter().any(|s| s.tool == t)
         }
-        Id::Picker => a.picker.is_some() && a.dialog.is_none(),
+        Id::Picker => a.picker.is_some() && (a.dialog.is_none() || a.category_emoji_open()),
         Id::Gifs => a.gifs.is_some() && a.dialog.is_none(),
         Id::Gif(part) => {
             a.dialog.is_none() && a.gifs.as_ref().is_some_and(|p| p.parts().contains(&part))
         }
         Id::Pick(part) => {
-            a.dialog.is_none() && a.picker.as_ref().is_some_and(|p| p.parts().contains(&part))
+            (a.dialog.is_none() || a.category_emoji_open())
+                && a.picker.as_ref().is_some_and(|p| p.parts().contains(&part))
         }
         Id::Reply | Id::ReplyCancel => a.reply.is_some() && a.dialog.is_none(),
         Id::Older => a.dialog.is_none() && a.head_rect().is_some(),
@@ -1065,6 +1074,15 @@ fn name(a: &App, id: Id) -> String {
             match p {
                 DPart::Title => d.title(),
                 DPart::Note => d.note(),
+                DPart::Field | DPart::Label if d.kind == Kind::Category => "Category name".into(),
+                DPart::Emoji | DPart::EmojiRemove => d.category_part_name(p),
+                DPart::Heading(_) | DPart::Line(_) | DPart::DeleteOpen
+                    if d.kind == Kind::Category =>
+                {
+                    d.category_part_name(p)
+                }
+                DPart::CategoryLabel => "Category".into(),
+                DPart::CategoryChoice(k) => d.category_choice_name(k),
                 DPart::Field if d.kind == Kind::StartDirect => "Username".into(),
                 DPart::Field if d.shortcut_help() => "Search shortcuts".into(),
                 DPart::Field if d.switcher() => "Find a conversation".into(),
@@ -1341,7 +1359,8 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
             | DPart::Member(_)
             | DPart::Unsaved
             | DPart::ReactorPerson(_)
-            | DPart::LinkRow(_),
+            | DPart::LinkRow(_)
+            | DPart::CategoryLabel,
         ) => UIA_TextControlTypeId,
         Id::Dialog(DPart::Toggle) => UIA_CheckBoxControlTypeId,
         Id::Dialog(DPart::Release | DPart::Changes) => UIA_HyperlinkControlTypeId,
@@ -2025,6 +2044,9 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 | DPart::RemoveMember(_)
                 | DPart::ReactorTab(_)
                 | DPart::DeleteOpen
+                | DPart::Emoji
+                | DPart::EmojiRemove
+                | DPart::CategoryChoice(_)
                 | DPart::Release
                 | DPart::Changes,
             ) => pattern == UIA_InvokePatternId,
@@ -3508,6 +3530,7 @@ fn editable() -> Option<Id> {
                         | Kind::JoinInvite
                         | Kind::CreateSpace
                         | Kind::CreateChannel
+                        | Kind::Category
                         | Kind::InvitePeople,
                     ),
                     _,
@@ -3596,7 +3619,10 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
             crate::invites::Spot::Space(_)
             | crate::invites::Spot::Create
             | crate::invites::Spot::Join
-            | crate::invites::Spot::NewChannel,
+            | crate::invites::Spot::NewChannel
+            | crate::invites::Spot::NewCategory
+            | crate::invites::Spot::CategoryChannel(_)
+            | crate::invites::Spot::CategoryEdit(_),
         )
         | Id::NewDirect
         | Id::DirectOptions(_)

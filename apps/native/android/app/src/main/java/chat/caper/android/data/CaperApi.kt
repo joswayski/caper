@@ -567,10 +567,29 @@ class CaperApi(
         "/api/spaces/${id.pathId()}", "PATCH", token, buildJsonObject { put("name", spaceName(name)) }.toString(),
     )
     suspend fun deleteSpace(token: String, id: String) { request<Unit>("/api/spaces/${id.pathId()}", "DELETE", token) }
-    suspend fun createChannel(token: String, space: String, name: String, privateChannel: Boolean): Channel = post(
+    /** [category]: create it listed under that category. */
+    suspend fun createChannel(token: String, space: String, name: String, privateChannel: Boolean, category: String? = null): Channel = post(
         "/api/spaces/${space.pathId()}/channels",
-        buildJsonObject { put("name", name); put("private", privateChannel) }, token,
+        buildJsonObject { put("name", name); put("private", privateChannel); if (category != null) put("category", category) }, token,
     )
+    /** Lists [channel] under [category], or under none when null. The channel PATCH can't move it. */
+    suspend fun setChannelCategory(token: String, space: String, channel: String, category: String?) {
+        request<Unit>(
+            "/api/spaces/${space.pathId()}/channels/${channel.pathId()}/category", "PUT", token,
+            buildJsonObject { put("category", category) }.toString(),
+        )
+    }
+    suspend fun createCategory(token: String, space: String, name: String, emoji: String?): ChannelCategory = post(
+        "/api/spaces/${space.pathId()}/categories", buildJsonObject { put("name", name.trim()); put("emoji", emoji) }, token,
+    )
+    suspend fun updateCategory(token: String, space: String, category: String, name: String, emoji: String?): ChannelCategory = request(
+        "/api/spaces/${space.pathId()}/categories/${category.pathId()}", "PATCH", token,
+        buildJsonObject { put("name", name.trim()); put("emoji", emoji) }.toString(),
+    )
+    /** Its channels stay, without a category. */
+    suspend fun deleteCategory(token: String, space: String, category: String) {
+        request<Unit>("/api/spaces/${space.pathId()}/categories/${category.pathId()}", "DELETE", token)
+    }
     suspend fun updateChannel(token: String, space: String, channel: String, name: String, privateChannel: Boolean): Channel = request(
         "/api/spaces/${space.pathId()}/channels/${channel.pathId()}", "PATCH", token,
         buildJsonObject { put("name", name); put("private", privateChannel) }.toString(),

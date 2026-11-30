@@ -207,11 +207,13 @@ pub enum PPart {
 }
 
 /// The draft that owns an emoji insertion, independent of later navigation.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum InsertTarget {
     Channel,
     Thread(String),
     Profile(String),
+    /// The category dialog's emoji (`categories`): the choice becomes it.
+    Category,
 }
 
 /// "Add a reaction" for message `id`, or insert into a composer's selection.
@@ -257,7 +259,9 @@ impl Picker {
     }
 
     pub fn title(&self) -> &'static str {
-        if self.insert.is_some() {
+        if matches!(self.insert, Some((InsertTarget::Category, ..))) {
+            "Choose an emoji"
+        } else if self.insert.is_some() {
             "Insert emoji"
         } else {
             "Add a reaction"
@@ -847,7 +851,7 @@ impl App {
             .is_some_and(|(r, ..)| match r {
                 InsertTarget::Channel => root.is_none(),
                 InsertTarget::Thread(id) => root == Some(id),
-                InsertTarget::Profile(_) => false,
+                InsertTarget::Profile(_) | InsertTarget::Category => false,
             })
     }
 
@@ -888,6 +892,18 @@ impl App {
         self.events |= EV_SCREEN | EV_FOCUS;
     }
 
+    /// Opens the reaction picker at `anchor` choosing for `target`.
+    pub fn open_insert_picker(&mut self, target: InsertTarget, anchor: (f32, f32)) {
+        self.close_picker();
+        self.close_menu();
+        self.close_gifs(false);
+        let mut picker = Picker::new(usize::MAX, String::new(), anchor, (self.w, self.h));
+        picker.insert = Some((target, 0, 0));
+        self.picker = Some(picker);
+        self.picker_changed(true);
+        self.events |= EV_SCREEN | EV_FOCUS;
+    }
+
     /// Closes the picker; "Insert emoji" returns focus to its composer.
     fn close_picker_refocus(&mut self) {
         let target = self.picker.as_ref().and_then(|p| p.insert.clone());
@@ -896,6 +912,7 @@ impl App {
             Some((InsertTarget::Profile(_), ..)) => self.set_profile_focus(true),
             Some((InsertTarget::Thread(_), ..)) => self.set_thread_focus(true),
             Some((InsertTarget::Channel, ..)) => self.set_composer_focus(true),
+            Some((InsertTarget::Category, ..)) => self.focus_category_field(),
             None => {}
         }
     }
@@ -924,6 +941,7 @@ impl App {
                 .filter(|t| t.root == *root)
                 .map(|t| &mut t.composer),
             InsertTarget::Channel => Some(&mut self.composer),
+            InsertTarget::Category => return self.choose_category_emoji(emoji),
         };
         let Some(c) = c else { return };
         let len = c.text.len();
@@ -933,6 +951,7 @@ impl App {
             InsertTarget::Profile(_) => self.profile_changed(),
             InsertTarget::Thread(_) => self.thread_composer_changed(),
             InsertTarget::Channel => self.composer_changed(),
+            InsertTarget::Category => {}
         }
     }
 
@@ -1047,6 +1066,10 @@ impl App {
                         Some(InsertTarget::Channel) => {
                             self.box_part_at(x, y) == Some(crate::uploads::Part::Emoji)
                         }
+                        Some(InsertTarget::Category) => self
+                            .dialog
+                            .as_ref()
+                            .is_some_and(|d| d.hit(x, y) == Some(crate::overlay::Part::Emoji)),
                         None => false,
                     };
                     if own {

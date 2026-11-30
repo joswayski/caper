@@ -90,6 +90,8 @@ import UIKit
     private let state: NativeChannelEditing
     private let name = UIKitMessageDialog.workspaceField("project-updates", label: "Channel name")
     private let privacy = UISwitch(), privacyDetail = UIKitMessageDialog.label("")
+    private let categoryHeading = UIKitMessageDialog.label("Category", bold: true)
+    private var categoryPicker: UIButton!
     private let membership = UIStackView(), members = UIStackView(), invitations = UIStackView()
     private let people = UIKitPeopleField(identifier: "channel-invite-username", listIdentifier: "channel-member-suggestions", normalize: WorkspaceValidation.normalizeUsername)
     private let failure = UIKitMessageDialog.label("", error: true), memberFailure = UIKitMessageDialog.label("", error: true), memberStatus = UIKitMessageDialog.label("")
@@ -99,8 +101,10 @@ import UIKit
     private var shownMembers: [Member] = [], shownInvitations: [Member] = []
     private var memberEnabled: Bool?
     override var dismissDisabled: Bool { state.creating }
-    init(model: AppModel, channel: Channel?, close: @escaping () -> Void) {
-        state = NativeChannelEditing(model: model, channel: channel, close: close); super.init(title: channel == nil ? "Create a channel" : "Channel settings", close: close)
+    /// `category` preselects one for a new channel ("Create channel in …").
+    init(model: AppModel, channel: Channel?, category: String? = nil, close: @escaping () -> Void) {
+        state = NativeChannelEditing(model: model, channel: channel, category: category, close: close)
+        super.init(title: channel == nil ? "Create a channel" : "Channel settings", close: close)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidLoad() {
@@ -110,6 +114,8 @@ import UIKit
         privacy.accessibilityLabel = "Private channel"; privacy.onTintColor = UIColor(CaperTheme.terracotta)
         privacy.addAction(UIAction { [weak self] _ in guard let self else { return }; self.state.privateChannel = self.privacy.isOn }, for: .valueChanged)
         let toggle = UIStackView(arrangedSubviews: [Self.label("Private channel", size: 13, bold: true), privacy]); toggle.spacing = 10
+        categoryPicker = Self.button("No category") {}; categoryPicker.showsMenuAsPrimaryAction = true
+        categoryPicker.accessibilityLabel = "Category"; categoryPicker.accessibilityIdentifier = "channel-category"
         save = Self.button("Create channel", primary: true) { [state] in state.save() }; reset = Self.button("Reset") { [state] in state.reset() }
         delete = Self.button("Delete channel", icon: "trash") { [weak self] in
             guard let self, let channel = self.state.channel else { return }
@@ -121,7 +127,8 @@ import UIKit
         people.changed = { [state] in state.username = $0 }; people.submit = { [state] in state.invite() }; people.heightChanged = { [weak self] in self?.parent?.view.setNeedsLayout() }
         for stack in [membership, members, invitations] { stack.axis = .vertical; stack.spacing = 12 }
         [memberHeading, memberFailure, retry!, people, invite!, memberStatus, members, pendingHeading, invitations].forEach(membership.addArrangedSubview)
-        [Self.label("Channel name", bold: true), name, Self.label("Channels are where conversations happen around a topic. Use a name that is easy to find and understand."), toggle, privacyDetail, failure, membership, delete!, save!].forEach(body.addArrangedSubview)
+        [Self.label("Channel name", bold: true), name, Self.label("Channels are where conversations happen around a topic. Use a name that is easy to find and understand."),
+         categoryHeading, categoryPicker!, toggle, privacyDetail, failure, membership, delete!, save!].forEach(body.addArrangedSubview)
         observe(); Task { [state] in await state.loadMembers() }
     }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); if state.channel == nil { name.becomeFirstResponder() } }
@@ -134,6 +141,15 @@ import UIKit
         guard state.current else { close(); return }
         if name.text != state.name, name.markedTextRange == nil { name.text = state.name }
         privacy.isOn = state.privateChannel
+        // Web's CategorySelect: only once the space has categories.
+        let choices = ChannelCategories.choices(state.categories), chosen = state.category
+        categoryHeading.isHidden = state.categories.isEmpty; categoryPicker.isHidden = state.categories.isEmpty
+        categoryPicker.isEnabled = !state.pending
+        categoryPicker.configuration?.title = choices.first { $0.id == chosen }?.title ?? "No category"
+        categoryPicker.accessibilityValue = categoryPicker.configuration?.title
+        categoryPicker.menu = UIMenu(children: choices.map { choice in
+            UIAction(title: choice.title, state: choice.id == chosen ? .on : .off) { [state] _ in state.categoryID = choice.id; state.error = nil }
+        })
         privacyDetail.text = state.privateChannel ? "Only you and the people you add can view or join." : "Anyone in \(state.model.detail?.space.name ?? "this space") can view or join this channel."
         setTitle(state.channel == nil ? "Create a channel" : "Channel settings")
         if state.channel != nil, saveBar == nil {
@@ -174,6 +190,64 @@ import UIKit
         confirmWorkspaceAction(title, detail: detail, action: action) { [state] in
             guard state.current else { throw CancellationError() }; try await perform()
         }
+    }
+}
+
+/// Web's CategoryDialog: a name, an optional emoji from the reaction picker,
+/// and in edit mode Delete category behind a confirmation.
+@MainActor final class UIKitCategoryEditor: UIKitMessageDialog, UITextFieldDelegate {
+    private let state: NativeCategoryEditing
+    private let name = UIKitMessageDialog.workspaceField("Projects", label: "Category name")
+    private let failure = UIKitMessageDialog.label("", error: true)
+    private var emoji: UIButton!, removeEmoji: UIButton!, save: UIButton!, delete: UIButton?
+    override var dismissDisabled: Bool { state.pending }
+    init(model: AppModel, category: ChannelCategory?, close: @escaping () -> Void) {
+        state = NativeCategoryEditing(model: model, category: category, close: close); super.init(title: state.title, close: close)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidLoad() {
+        super.viewDidLoad(); body.superview?.accessibilityIdentifier = "category-settings-scroll"
+        name.text = state.name; name.delegate = self; name.accessibilityIdentifier = "category-name"
+        name.addAction(UIAction { [weak self] _ in guard let self else { return }; self.state.name = String((self.name.text ?? "").prefix(50)) }, for: .editingChanged)
+        emoji = Self.button("Add emoji") { [weak self] in self?.chooseEmoji() }; emoji.accessibilityIdentifier = "category-emoji"
+        removeEmoji = Self.button("Remove emoji", icon: "xmark") { [state] in state.emoji = nil }
+        let emojiRow = UIStackView(arrangedSubviews: [emoji, removeEmoji]); emojiRow.spacing = 8; emojiRow.distribution = .fillEqually
+        save = Self.button(state.saveLabel, primary: true) { [state] in state.save() }
+        [Self.label("Group related channels under a heading in the sidebar."), Self.label("Category name", bold: true), name, emojiRow, failure, save!].forEach(body.addArrangedSubview)
+        if let category = state.category {
+            let delete = Self.button("Delete category", icon: "trash") { [weak self] in
+                guard let self, !self.state.pending else { return }
+                self.confirmWorkspaceAction("Delete category", detail: "Delete \(category.name)? \(ChannelCategories.deleteDetail)", action: "Delete category") { [state] in
+                    try await state.delete(); state.close()
+                }
+            }
+            [Self.label("Delete category", size: 14, bold: true), Self.label("Its channels stay in the space, listed without a category."), delete].forEach(body.addArrangedSubview)
+            self.delete = delete
+        }
+        observe()
+    }
+    override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); name.becomeFirstResponder() }
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool { state.save(); return false }
+    private func chooseEmoji() {
+        guard !state.pending, presentedViewController == nil else { return }
+        let close: () -> Void = { [weak self] in self?.presentedViewController?.dismiss(animated: false) }
+        let picker = UIKitReactionPicker(title: state.emoji == nil ? "Add emoji" : "Change emoji", close: close) { [state] in state.emoji = $0; close() }
+        UIKitHosting.sheet(picker, background: CaperTheme.surface)
+        present(picker, animated: !CaperAccessibility.reduceMotion)
+    }
+    override func render() {
+        guard state.current else { close(); return }
+        if name.text != state.name, name.markedTextRange == nil { name.text = state.name }
+        emoji.configuration?.title = state.emoji == nil ? "Add emoji" : "Change emoji"
+        emoji.configuration?.image = state.emoji.flatMap(UIKitReactions.artwork(_:)).map { UIImage(cgImage: $0, scale: CGFloat($0.width) / 20, orientation: .up) }
+        emoji.configuration?.imagePlacement = .leading; emoji.configuration?.imagePadding = 6
+        emoji.accessibilityValue = state.emoji
+        emoji.isEnabled = !state.pending
+        removeEmoji.isHidden = state.emoji == nil; removeEmoji.isEnabled = !state.pending
+        removeEmoji.accessibilityLabel = state.emoji.map { "Remove emoji \($0)" }
+        save.configuration?.title = state.saveLabel; save.isEnabled = state.canSave
+        delete?.isEnabled = !state.pending
+        failure.text = state.error; failure.isHidden = state.error == nil
     }
 }
 

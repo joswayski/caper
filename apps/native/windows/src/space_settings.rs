@@ -68,6 +68,8 @@ const GROUP_DANGER: &str = "Your messages stay, and anyone in the group can add 
 pub struct ChannelSettings {
     pub id: String,
     pub private: bool,
+    /// Its saved category (the dialog's `category_choice` holds the draft).
+    pub category: Option<String>,
     pub loaded: bool,
     pub space_members: Vec<Member>,
     pub owner: String,
@@ -95,6 +97,7 @@ impl InvitePeople {
         self.manage = Some(Manage::Channel(ChannelSettings {
             id,
             private,
+            category: None,
             loaded: !private,
             space_members,
             owner,
@@ -195,7 +198,9 @@ impl Dialog {
         match &ip.manage {
             Some(Manage::Space) => name != ip.saved,
             Some(Manage::Group(_)) => name.trim() != ip.saved,
-            Some(Manage::Channel(c)) => name != ip.saved || self.private != c.private,
+            Some(Manage::Channel(c)) => {
+                name != ip.saved || self.private != c.private || self.category_choice != c.category
+            }
             None => false,
         }
     }
@@ -398,6 +403,9 @@ impl Dialog {
         if self.settings_channel().is_some() {
             parts.push((Part::Number(NAME), (0.0, y, inner, CONTROL_H)));
             y += CONTROL_H + 14.0;
+            if !self.categories.is_empty() {
+                y = self.relayout_category_choices(g, inner, y, parts)? + 14.0;
+            }
             parts.push((Part::Toggle, (0.0, y, inner, TOGGLE_H)));
             y += TOGGLE_H + 4.0;
             let h = text_h(&self.privacy_note(), &g.formats.direct_note)?;
@@ -642,6 +650,7 @@ impl Dialog {
         let operation = match (part, &ip.manage) {
             (Part::Reset, Some(Manage::Channel(c))) => {
                 self.private = c.private;
+                self.category_choice = c.category.clone();
                 let saved = ip.saved.clone();
                 ip.rename(&saved);
                 ip.name_error = None;
@@ -660,6 +669,24 @@ impl Dialog {
             (Part::SaveChanges, Some(Manage::Channel(c))) if dirty => {
                 // The dash left while typing isn't saved.
                 let name = name.strip_suffix('-').unwrap_or(&name);
+                let invalid = names::channel_name_error(name);
+                // A category change saves first, as web's; the name and
+                // privacy follow once it lands (`category_saved`).
+                if self.category_choice != c.category && invalid.is_none() {
+                    let operation = AdminOperation::SetChannelCategory {
+                        space: ip.space.clone(),
+                        channel: c.id.clone(),
+                        category: self.category_choice.clone(),
+                    };
+                    ip.saving = true;
+                    ip.name_error = None;
+                    ip.focus = None;
+                    self.busy = true;
+                    return Some(operation);
+                }
+                if name == ip.saved && private == c.private {
+                    return None;
+                }
                 match names::channel_name_error(name) {
                     Some(e) => {
                         ip.name_error = Some(e.into());
@@ -1063,7 +1090,17 @@ impl crate::App {
                 channel: Some(c.id.clone()),
             });
         }
-        self.open_dialog(Dialog::manage(ip));
+        let category = live.channel_category(id);
+        let categories = live.categories();
+        let mut d = Dialog::manage(ip);
+        if let Some(Manage::Channel(c)) =
+            d.inviting.as_deref_mut().and_then(|ip| ip.manage.as_mut())
+        {
+            c.category = category.clone();
+        }
+        d.categories = categories;
+        d.category_choice = category;
+        self.open_dialog(d);
     }
 
     /// After a save: the rail, sidebar and header show the new name and

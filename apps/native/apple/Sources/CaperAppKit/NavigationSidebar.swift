@@ -58,6 +58,7 @@ import CaperCore
     private var requestButtons: [String: NativeButton] = [:]
     private var directRows: [String: NativeDirectRow] = [:]
     private var channelCards: [String: NativeVoiceCard] = [:]
+    private var categoryHeadings: [String: NativeCategoryHeading] = [:]
     private var externalCards: [String: NativeVoiceCard] = [:]
     private lazy var voicePanels = NativeVoicePanels(model: model)
     /// Notifications and the team's Feedback are account rows, stacked above
@@ -116,6 +117,7 @@ import CaperCore
     private lazy var options: NativeButton = NativeButton.icon("Channel options", symbol: "ellipsis") { [weak self] in
         guard let self else { return }
         self.popup([NavigationMenuItem("Create channel", enabled: self.model.canCreateChannel) { [weak self] in self?.show?(.createChannel) },
+            NavigationMenuItem("Create category", enabled: self.model.canCreateCategory) { [weak self] in self?.show?(.createCategory) },
             NavigationMenuItem(self.expanded ? "Collapse channels" : "Expand channels") { [weak self] in
                 guard let self else { return }; self.expanded.toggle(); self.render()
             }], at: self.options)
@@ -521,7 +523,34 @@ import CaperCore
         // Read every row's liveness even while expanded: collapsing renders
         // outside observation, so the tracked render must already depend on it.
         let live = Set(joined.filter { VoicePresentation.isLive(model, $0) }.map(\.id))
-        LiveNow.listed(joined, expanded: expanded) { live.contains($0.id) }.forEach { addChannel($0) }
+        // Uncategorized channels under Channels, then each category under its
+        // own heading; collapsing Channels or a category keeps live rows.
+        let groups = model.channelGroups
+        LiveNow.listed(groups.first?.channels ?? [], expanded: expanded) { live.contains($0.id) }.forEach { addChannel($0) }
+        var nextHeadings: [String: NativeCategoryHeading] = [:]
+        for group in groups.dropFirst() {
+            guard let category = group.category else { continue }
+            let open = expanded && !model.collapsedCategoryIDs.contains(category.id)
+            let heading = categoryHeadings[category.id] ?? NativeCategoryHeading(
+                toggle: { [weak self, id = category.id] in self?.toggleCategory(id) },
+                create: { [weak self, id = category.id] in self?.createChannel(inCategory: id) },
+                edit: { [weak self, id = category.id] in self?.editCategory(id) })
+            if model.isOwner {
+                // Right-click: the owner's category actions, as the hover buttons.
+                heading.toggle.contextMenu = { [weak self, weak heading, id = category.id] in
+                    guard let self, let heading, let category = self.model.detail?.categories.first(where: { $0.id == id }) else { return }
+                    self.popup([NavigationMenuItem("Create channel in \(category.name)", enabled: self.model.canCreateChannel) { [weak self] in
+                        self?.show?(.createChannelIn(category))
+                    }, NavigationMenuItem("Edit category") { [weak self] in self?.show?(.editCategory(category)) }], at: heading.toggle)
+                }
+            } else { heading.toggle.contextMenu = nil }
+            heading.update(category, count: group.channels.count, expanded: open, owner: model.isOwner, canCreate: model.canCreateChannel,
+                           limit: model.limits?.channelsPerSpace ?? 100)
+            nextHeadings[category.id] = heading
+            channels.append(heading.view, height: 36)
+            LiveNow.listed(group.channels, expanded: open) { live.contains($0.id) }.forEach { addChannel($0) }
+        }
+        categoryHeadings = nextHeadings
         if browsing {
             channels.append(search, height: 30)
             let query = String(search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "#" }))
@@ -661,6 +690,23 @@ import CaperCore
         if !error.stringValue.isEmpty { channels.append(error, height: 30) }
         channels.endUpdates(); directs.endUpdates()
         needsLayout = true
+    }
+
+    /// Web's category toggle: under a collapsed Channels it expands both.
+    private func toggleCategory(_ id: String) {
+        if !expanded { expanded = true; model.setCategory(id, collapsed: false) }
+        else { model.setCategory(id, collapsed: !model.collapsedCategoryIDs.contains(id)) }
+        render()
+    }
+
+    private func createChannel(inCategory id: String) {
+        guard let category = model.detail?.categories.first(where: { $0.id == id }) else { return }
+        show?(.createChannelIn(category))
+    }
+
+    private func editCategory(_ id: String) {
+        guard let category = model.detail?.categories.first(where: { $0.id == id }) else { return }
+        show?(.editCategory(category))
     }
 
     private func addChannel(_ channel: Channel, browsing: Bool = false) {
@@ -1052,6 +1098,49 @@ private final class NativeSidebarHeading: NativeView {
     override func mouseExited(with event: NSEvent) { hovered = false; updateActions() }
     private func updateActions() {
         for action in actions { action.layer?.opacity = !hoverActions || hovered || focusedActions.contains(ObjectIdentifier(action)) ? 1 : 0 }
+    }
+}
+
+/// A category's collapsible heading: chevron, emoji artwork, name and joined
+/// count, with the owner's Create channel in … and Edit category on hover.
+@MainActor private final class NativeCategoryHeading {
+    let toggle: NativeButton
+    let create: NativeButton
+    let edit: NativeButton
+    let view: NativeSidebarHeading
+    private var shown: (category: ChannelCategory, count: Int)?
+    init(toggle: @escaping () -> Void, create: @escaping () -> Void, edit: @escaping () -> Void) {
+        self.toggle = NativeButton("", action: toggle)
+        self.create = NativeButton.icon("Create channel", symbol: "plus", action: create)
+        self.edit = NativeButton.icon("Edit category", symbol: "gearshape", action: edit)
+        view = NativeSidebarHeading(title: self.toggle, actions: [self.create, self.edit], disclosure: true, hoverActions: true)
+        self.toggle.alignment = .left; self.toggle.font = NativeStyle.font(12, bold: true)
+        self.toggle.layer?.backgroundColor = NSColor.clear.cgColor
+        self.toggle.imagePosition = .imageLeading; self.toggle.imageHugsTitle = true
+        (self.toggle.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
+    }
+    func update(_ category: ChannelCategory, count: Int, expanded: Bool, owner: Bool, canCreate: Bool, limit: Int) {
+        if shown?.category != category || shown?.count != count {
+            shown = (category, count)
+            // The name truncates; the count after it stays readable.
+            let name = category.name.count > 24 ? String(category.name.prefix(23)) + "…" : category.name
+            toggle.title = "\(name)  \(count)"
+            toggle.image = category.emoji.flatMap(NativePresentation.emojiImage(_:)).map { NSImage(cgImage: $0, size: NSSize(width: 16, height: 16)) }
+            toggle.toolTip = category.name
+            toggle.setAccessibilityLabel("\(category.name), \(count)")
+            toggle.setAccessibilityIdentifier("category-toggle-\(category.id)")
+            create.setAccessibilityLabel("Create channel in \(category.name)")
+            create.setAccessibilityIdentifier("category-create-channel-\(category.id)")
+            edit.setAccessibilityLabel("Edit \(category.name)")
+            edit.setAccessibilityIdentifier("category-edit-\(category.id)")
+        }
+        toggle.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
+        view.setExpanded(expanded)
+        if create.isHidden == owner {
+            create.isHidden = !owner; edit.isHidden = !owner; view.needsLayout = true
+        }
+        create.isEnabled = canCreate
+        create.toolTip = canCreate ? "Create channel in \(category.name)" : "Channel limit reached (\(limit))"
     }
 }
 

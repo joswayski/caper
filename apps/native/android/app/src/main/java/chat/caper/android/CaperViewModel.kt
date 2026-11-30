@@ -4740,20 +4740,55 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = mutable.value.copy(spaces = remaining)
         done(); remaining.firstOrNull()?.let { selectSpace(it.id) }
     }
-    fun createChannel(name: String, privateChannel: Boolean, done: (Channel) -> Unit = {}) = launchAction { request ->
+    /** [category]: create it listed under that category. */
+    fun createChannel(name: String, privateChannel: Boolean, category: String? = null, done: (Channel) -> Unit = {}) = launchAction { request ->
         val detail = requireNotNull(mutable.value.selectedSpace)
         val context = AdminMutationContext(request, detail.space.id)
-        val channel = api.createChannel(requireAccountToken(), detail.space.id, name, privateChannel)
+        val channel = api.createChannel(requireAccountToken(), detail.space.id, name, privateChannel, category)
         if (!context.isCurrent(accountGeneration, mutable.value.selectedSpace)) return@launchAction
         replaceDetail(detail.copy(channels = detail.channels + channel)); selectChannel(channel); done(channel)
     }
-    fun updateChannel(channel: Channel, name: String, privateChannel: Boolean, done: () -> Unit = {}) = launchAction { request ->
+    /** Web: a changed [category] moves the channel first (its own route), then a changed name or privacy is saved. */
+    fun updateChannel(channel: Channel, name: String, privateChannel: Boolean, category: String? = channel.categoryId, done: () -> Unit = {}) = launchAction { request ->
         val detail = requireNotNull(mutable.value.selectedSpace)
         val context = AdminMutationContext(request, detail.space.id, channel.id)
-        val updated = api.updateChannel(requireAccountToken(), detail.space.id, channel.id, name, privateChannel)
+        val token = requireAccountToken()
+        val liveCategory = detail.categoryOf(channel)?.id
+        if (category != liveCategory) api.setChannelCategory(token, detail.space.id, channel.id, category)
+        val updated = (if (name != channel.name || privateChannel != channel.private) api.updateChannel(token, detail.space.id, channel.id, name, privateChannel) else channel)
+            .copy(categoryId = category)
         if (!context.isCurrent(accountGeneration, mutable.value.selectedSpace)) return@launchAction
-        replaceDetail(detail.copy(channels = detail.channels.map { if (it.id == channel.id) updated else it }))
+        val current = mutable.value.selectedSpace ?: detail
+        replaceDetail(current.copy(channels = current.channels.map { if (it.id == channel.id) updated else it }))
         mutable.value = mutable.value.copy(selectedChannel = if (mutable.value.selectedChannel?.id == channel.id) updated else mutable.value.selectedChannel)
+        done()
+    }
+    /** Creates a category, or with [category] renames it and sets its emoji. */
+    fun saveCategory(category: ChannelCategory?, name: String, emoji: String?, done: () -> Unit = {}) = launchAction { request ->
+        val detail = requireNotNull(mutable.value.selectedSpace)
+        val context = AdminMutationContext(request, detail.space.id)
+        val token = requireAccountToken()
+        val saved = if (category == null) api.createCategory(token, detail.space.id, name, emoji)
+            else api.updateCategory(token, detail.space.id, category.id, name, emoji)
+        if (!context.isCurrent(accountGeneration, mutable.value.selectedSpace)) return@launchAction
+        val current = mutable.value.selectedSpace ?: detail
+        val categories = if (current.categories.any { it.id == saved.id }) current.categories.map { if (it.id == saved.id) saved else it }
+            else current.categories + saved
+        replaceDetail(current.copy(categories = categories)); done()
+    }
+    /** Its channels stay, listed without a category. */
+    fun deleteCategory(category: ChannelCategory, done: () -> Unit = {}) = launchAction { request ->
+        val detail = requireNotNull(mutable.value.selectedSpace)
+        val context = AdminMutationContext(request, detail.space.id)
+        api.deleteCategory(requireAccountToken(), detail.space.id, category.id)
+        if (!context.isCurrent(accountGeneration, mutable.value.selectedSpace)) return@launchAction
+        val current = mutable.value.selectedSpace ?: detail
+        replaceDetail(current.copy(
+            categories = current.categories.filter { it.id != category.id },
+            channels = current.channels.map { if (it.categoryId == category.id) it.copy(categoryId = null) else it },
+        ))
+        val selected = mutable.value.selectedChannel
+        if (selected?.categoryId == category.id) mutable.value = mutable.value.copy(selectedChannel = selected.copy(categoryId = null))
         done()
     }
     fun deleteChannel(channel: Channel, done: () -> Unit = {}) = launchAction { request ->

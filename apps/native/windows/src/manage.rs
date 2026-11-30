@@ -136,6 +136,9 @@ impl Dialog {
         let h = text_h(GUIDE, &g.formats.direct_note)?;
         parts.push((Part::Guide, (0.0, y, inner, h)));
         y += h + 14.0;
+        if !self.categories.is_empty() {
+            y = self.relayout_category_choices(g, inner, y, parts)? + 14.0;
+        }
         parts.push((Part::Toggle, (0.0, y, inner, TOGGLE_H)));
         y += TOGGLE_H + 4.0;
         let h = text_h(&self.privacy_note(), &g.formats.direct_note)?;

@@ -339,7 +339,10 @@ private sealed interface Overlay {
     data class Invitation(val space: Space) : Overlay
     data object ManageSpace : Overlay
     data class InvitePeople(val initialChannelId: String? = null) : Overlay
-    data object CreateChannel : Overlay
+    /** [category]: the new channel is listed under it. */
+    data class CreateChannel(val category: String? = null) : Overlay
+    /** Create a category, or edit [category]. */
+    data class EditCategory(val category: ChannelCategory? = null) : Overlay
     data object StartDirect : Overlay
     /** A group DM's name and members, by conversation ID so it follows the listed copy. */
     data class GroupSettings(val id: String) : Overlay
@@ -440,7 +443,7 @@ internal data class VoiceJoinIntent(
     }
     // Web: a space removed elsewhere closes its dialogs; an invitation answered elsewhere closes its prompt.
     LaunchedEffect(state.selectedSpace?.space?.id) {
-        if (overlay.let { it == Overlay.ManageSpace || it is Overlay.InvitePeople || it == Overlay.CreateChannel || it == Overlay.LeaveSpace || it is Overlay.ManageChannel || it is Overlay.LeaveChannel }) overlay = null
+        if (overlay.let { it == Overlay.ManageSpace || it is Overlay.InvitePeople || it is Overlay.CreateChannel || it is Overlay.EditCategory || it == Overlay.LeaveSpace || it is Overlay.ManageChannel || it is Overlay.LeaveChannel }) overlay = null
     }
     LaunchedEffect(state.invitations) { (overlay as? Overlay.Invitation)?.let { shown -> if (state.invitations.none { it.id == shown.space.id }) overlay = null } }
     var navigationOpen by remember { mutableStateOf(false) }
@@ -550,10 +553,13 @@ internal data class VoiceJoinIntent(
                 InvitePeopleDialog(state, detail, viewModel, shown.initialChannelId, { overlay = null })
             }
         }
-        Overlay.CreateChannel -> state.selectedSpace?.let { detail -> CreateChannelDialog(detail, state.busy, state.error, viewModel::clearError, { overlay = null }) { name, private ->
+        is Overlay.CreateChannel -> state.selectedSpace?.let { detail -> CreateChannelDialog(detail, shown.category, state.busy, state.error, viewModel::clearError, { overlay = null }) { name, private, category ->
             // Web opens a new private channel's settings so people can be added.
-            viewModel.createChannel(name, private) { created -> overlay = if (created.private) Overlay.ManageChannel(created) else null }
+            viewModel.createChannel(name, private, category) { created -> overlay = if (created.private) Overlay.ManageChannel(created) else null }
         } }
+        is Overlay.EditCategory -> state.selectedSpace?.takeIf { it.space.ownerId == state.account?.id }?.let { detail ->
+            key(detail.space.id, shown.category?.id) { CategoryDialog(state, shown.category, viewModel) { overlay = null } }
+        }
         Overlay.StartDirect -> StartDirectDialog(state, state.busy, directCandidates(state.people, state.account?.id ?: state.chatAuthorId), viewModel::refreshPeople, { overlay = null }, viewModel::lookupDirectPerson,
             { existing -> overlay = null; viewModel.selectDirect(existing) },
             { usernames, separate, failed -> viewModel.startGroup(usernames, separate, done = { overlay = null }, failed = failed) }) { username, failed ->
@@ -1291,6 +1297,12 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     var channelsShare by rememberSaveable(detail?.space?.id) {
         mutableFloatStateOf(preferences.getFloat("channelSidebarChannelsShare", 0.5f).takeIf { it.isFinite() && it > 0f && it < 1f } ?: 0.5f)
     }
+    // Collapsed categories, by ID, are remembered on this device across spaces and restarts (web).
+    var collapsedCategories by remember(preferences) { mutableStateOf(preferences.getStringSet(COLLAPSED_CATEGORIES_KEY, null).orEmpty().toSet()) }
+    val setCategoryCollapsed = { id: String, collapsed: Boolean ->
+        collapsedCategories = if (collapsed) collapsedCategories + id else collapsedCategories - id
+        preferences.edit().putStringSet(COLLAPSED_CATEGORIES_KEY, collapsedCategories).apply()
+    }
     // Your call's row becomes its call card when its channel is listed here.
     val callRowId = callRowChannelId(detail, voice)
     Column(modifier.fillMaxHeight().background(SurfaceSidebar)) {
@@ -1401,7 +1413,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     Text((detail?.channels?.count { it.joined } ?: 0).toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
                 }
                 if (owner) {
-                    IconButton({ show(Overlay.CreateChannel) }, enabled = canCreateChannel, modifier = Modifier.semantics {
+                    IconButton({ show(Overlay.CreateChannel()) }, enabled = canCreateChannel, modifier = Modifier.semantics {
                         if (!canCreateChannel) stateDescription = "Channel limit reached (${state.limits?.channelsPerSpace ?: 100})"
                     }) { Icon(painterResource(R.drawable.lucide_plus), "Create channel", tint = if (canCreateChannel) TextMuted else TextMuted.copy(alpha = 0.4f)) }
                     Box {
@@ -1411,7 +1423,13 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                                 text = { Text("Create channel", fontSize = 13.sp) },
                                 leadingIcon = { Icon(painterResource(R.drawable.lucide_plus), null) },
                                 enabled = canCreateChannel,
-                                onClick = { channelMenuOpen = false; show(Overlay.CreateChannel) },
+                                onClick = { channelMenuOpen = false; show(Overlay.CreateChannel()) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Create category", fontSize = 13.sp) },
+                                leadingIcon = { Icon(painterResource(R.drawable.lucide_folder_plus), null) },
+                                enabled = (detail?.categories?.size ?: 0) < CATEGORY_LIMIT,
+                                onClick = { channelMenuOpen = false; show(Overlay.EditCategory()) },
                             )
                             // Every item has an icon, so the labels line up (web).
                             DropdownMenuItem(
@@ -1432,6 +1450,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             val listed = detail?.channels?.let { channels ->
                 listedChannels(channels, { channelsExpanded && (browsing || it.joined) && it.name.contains(channelSearch, ignoreCase = true) }, voiceOf)
             }
+            // Joined channels sit under their category's heading (web); browsing lists every channel in one list.
+            val sections = if (detail == null || browsing) listOf(ChannelSection(null, listed.orEmpty())) else detail.channelSections()
             if (browsing && channelsExpanded && listed.isNullOrEmpty()) Text(
                 if (channelSearch.isNotEmpty()) "No channels match your search." else "This space has no channels yet.",
                 Modifier.padding(horizontal = 8.dp, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -1439,8 +1459,24 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             )
             // One pass over the unread spaces, instead of one per row.
             val unreadChannelIds = remember(state.unreadSpaces) { state.unreadSpaces.flatMapTo(HashSet()) { space -> space.channels.map { it.id } } }
-            listed?.forEach { channel ->
-                key(channel.id) {
+            if (detail != null) sections.forEach { section ->
+                val category = section.category
+                val open = channelsExpanded && (category == null || category.id !in collapsedCategories)
+                val rows = if (category == null && browsing) section.channels
+                    else listedChannels(section.channels, { open && it.joined }, voiceOf)
+                // Members see the categories that hold their channels; owners also see empty ones to fill.
+                if (category != null && (owner || rows.isNotEmpty() || section.channels.any { it.joined })) key("category:${category.id}") {
+                    CategoryHeading(
+                        category, section.channels.count { it.joined }, open, owner, canCreateChannel, state.limits?.channelsPerSpace ?: 100,
+                        toggle = {
+                            if (!channelsExpanded) { setChannelsExpanded(true); setCategoryCollapsed(category.id, false) }
+                            else setCategoryCollapsed(category.id, category.id !in collapsedCategories)
+                        },
+                        create = { show(Overlay.CreateChannel(category.id)) },
+                        edit = { show(Overlay.EditCategory(category)) },
+                    )
+                }
+                rows.forEach { channel -> key(channel.id) {
                     val kind = voiceOf(channel)
                     ChannelListRow(
                         channel, detail.space.id, detail.space.demo,
@@ -1459,7 +1495,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                         notificationError = state.notificationErrors[channelKey(channel.id)],
                         viewModel = viewModel, show = show, joinVoice = joinVoice, leaveVoice = leaveVoice, closeNavigation = closeNavigation,
                     )
-                }
+                } }
             }
             detail?.channelInvitations?.forEach { invitation ->
                 Surface(Modifier.fillMaxWidth().padding(top = 8.dp), color = SurfaceRaised, border = BorderStroke(1.dp, TerracottaBorder), shape = MaterialTheme.shapes.small) {
@@ -1621,6 +1657,41 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
 
 /** Muted spaces, channels and DMs are dimmed in the sidebar. */
 private const val MUTED_ALPHA = 0.5f
+
+private const val COLLAPSED_CATEGORIES_KEY = "collapsedChannelCategories"
+
+/**
+ * Web's category heading: chevron, emoji, name and joined-channel count toggle it; owners also get
+ * "Create channel in <name>" and "Edit category".
+ */
+@Composable private fun CategoryHeading(
+    category: ChannelCategory, count: Int, open: Boolean, owner: Boolean, canCreateChannel: Boolean, channelLimit: Int,
+    toggle: () -> Unit, create: () -> Unit, edit: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                .clickable(role = Role.Button, onClick = toggle)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "${category.name}, $count ${if (count == 1) "channel" else "channels"}"
+                    stateDescription = if (open) "Expanded" else "Collapsed"
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DisclosureChevron(open, Modifier.size(18.dp))
+            category.emoji?.let { EmojiImage(it, null, Modifier.size(16.dp)) }
+            Text(category.name, Modifier.weight(1f, fill = false), color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(count.toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
+        }
+        if (owner) {
+            IconButton(create, enabled = canCreateChannel, modifier = Modifier.semantics {
+                if (!canCreateChannel) stateDescription = "Channel limit reached ($channelLimit)"
+            }) { Icon(painterResource(R.drawable.lucide_plus), "Create channel in ${category.name}", tint = if (canCreateChannel) TextMuted else TextMuted.copy(alpha = 0.4f)) }
+            IconButton(edit) { Icon(painterResource(R.drawable.lucide_settings), "Edit category ${category.name}", Modifier.size(18.dp), tint = TextMuted) }
+        }
+    }
+}
 
 /** Web's disclosure chevron: it turns between collapsed (toward the reading direction) and expanded rather than swapping icons. */
 @Composable internal fun DisclosureChevron(expanded: Boolean, modifier: Modifier = Modifier) {
@@ -2865,7 +2936,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             }
             // Lists every channel in the sidebar (with search), in the Browse drawer on phones.
             if (!noSpaces) Action("Browse channels", R.drawable.lucide_search, primary = !owner, onClick = browseChannels)
-            if (owner) Action("Create channel", R.drawable.lucide_plus, primary = true) { show(Overlay.CreateChannel) }
+            if (owner) Action("Create channel", R.drawable.lucide_plus, primary = true) { show(Overlay.CreateChannel()) }
             if (noSpaces) Action("Create your first space", R.drawable.lucide_plus, primary = true) { show(Overlay.CreateSpace) }
             Action("New direct message", R.drawable.lucide_plus, primary = false) { show(Overlay.StartDirect) }
         }
@@ -5242,20 +5313,22 @@ internal fun counterTone(count: Int): Color {
     }
 }
 
-@Composable private fun CreateChannelDialog(detail: SpaceDetail, busy: Boolean, serverError: String?, clearError: () -> Unit, close: () -> Unit, create: (String, Boolean) -> Unit) {
+@Composable private fun CreateChannelDialog(detail: SpaceDetail, initialCategory: String?, busy: Boolean, serverError: String?, clearError: () -> Unit, close: () -> Unit, create: (String, Boolean, String?) -> Unit) {
     var name by remember { mutableStateOf("") }; var private by remember { mutableStateOf(false) }
+    var category by remember { mutableStateOf(initialCategory?.takeIf { id -> detail.categories.any { it.id == id } }) }
     var error by remember { mutableStateOf<String?>(null) }
     var submitted by remember { mutableStateOf(false) }
     CaperDialog("Create a channel", close, busy = busy) {
         val field = remember { FocusRequester() }
         LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
-        fun submit() { channelNameError(name.removeSuffix("-"))?.let { error = it } ?: run { submitted = true; create(name.removeSuffix("-"), private) } }
+        fun submit() { channelNameError(name.removeSuffix("-"))?.let { error = it } ?: run { submitted = true; create(name.removeSuffix("-"), private, category) } }
         OutlinedTextField(name, { name = normalizeChannelName(it); error = null; if (submitted && serverError != null) clearError() }, label = { Text("Channel name") }, placeholder = { Text("project-updates") },
             leadingIcon = { Icon(painterResource(if (private) R.drawable.lucide_lock_keyhole else R.drawable.lucide_hash), null, Modifier.size(18.dp)) },
             modifier = Modifier.fillMaxWidth().focusRequester(field), singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (!busy && name.removeSuffix("-").isNotEmpty()) submit() }))
         Text("Channels are where conversations happen around a topic. Use a name that is easy to find and understand.", color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        CategoryPicker(detail.categories, category, enabled = !busy) { category = it }
         PrivacyToggle(private, detail.space.name) { private = it }
         (error ?: serverError?.takeIf { submitted })?.let { Text(it, color = ErrorText, fontSize = 12.sp) }
         DialogActions(close, "Create channel", busy, pendingLabel = "Creating…", canSubmit = name.removeSuffix("-").isNotEmpty()) { submit() }
@@ -5357,20 +5430,24 @@ internal fun counterTone(count: Int): Color {
     var name by remember(channel.id) { mutableStateOf(channel.name) }; var private by remember(channel.id) { mutableStateOf(channel.private) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var removing by remember(channel.id) { mutableStateOf<Member?>(null) }
+    // A category the space no longer lists counts as none (web).
+    val liveCategory = state.selectedSpace?.categoryOf(channel)?.id
+    var category by remember(channel.id) { mutableStateOf(liveCategory) }
     LaunchedEffect(channel.id, channel.private) { viewModel.loadChannelGrants(channel) }
-    val dirty = name.removeSuffix("-") != channel.name || private != channel.private
+    val dirty = name.removeSuffix("-") != channel.name || private != channel.private || category != liveCategory
     // Keep the sticky save bar's footprint stable while hiding clean controls.
     CaperDialog("Channel settings", close, wide = true, footer = {
         val hiddenSemantics = if (dirty) Modifier else Modifier.clearAndSetSemantics { }
         Row(Modifier.fillMaxWidth().then(hiddenSemantics).graphicsLayer { alpha = if (dirty) 1f else 0f }.background(Blackout).padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("You have unsaved changes.", Modifier.weight(1f), fontSize = 12.sp)
-            OutlinedButton({ name = channel.name; private = channel.private }, enabled = dirty && !state.busy, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors()) { Text("Reset") }
+            OutlinedButton({ name = channel.name; private = channel.private; category = liveCategory }, enabled = dirty && !state.busy, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors()) { Text("Reset") }
             Spacer(Modifier.width(8.dp))
-            Button({ viewModel.updateChannel(channel, name.removeSuffix("-"), private) }, enabled = dirty && !state.busy && channelNameError(name.removeSuffix("-")) == null, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { PendingLabel("Save changes", "Saving…", state.busy) }
+            Button({ viewModel.updateChannel(channel, name.removeSuffix("-"), private, category) }, enabled = dirty && !state.busy && channelNameError(name.removeSuffix("-")) == null, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { PendingLabel("Save changes", "Saving…", state.busy) }
         }
     }) {
         state.error?.let { Text(it, color = ErrorText, fontSize = 12.sp) }
         OutlinedTextField(name, { name = normalizeChannelName(it); if (state.error != null) viewModel.clearError() }, label = { Text("Channel name") }, placeholder = { Text("project-updates") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        CategoryPicker(state.selectedSpace?.categories.orEmpty(), category, enabled = !state.busy) { category = it }
         PrivacyToggle(private, state.selectedSpace?.space?.name ?: "this space", stableSwitch = true) { private = it }
         if (channel.private) {
             HorizontalDivider(color = Border)
@@ -5389,6 +5466,84 @@ internal fun counterTone(count: Int): Color {
                 { removing = null }, pendingLabel = "Removing…", error = state.error, focusCancel = true) { viewModel.removeChannelGrant(channel, member) { removing = null } }
         }
     }
+}
+
+/** Web's CategorySelect: "No category" or one of the space's categories; absent while the space has none. */
+@Composable private fun CategoryPicker(categories: List<ChannelCategory>, value: String?, enabled: Boolean, changed: (String?) -> Unit) {
+    if (categories.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    val chosen = categories.firstOrNull { it.id == value }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Category", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Box {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small).border(1.dp, Border, MaterialTheme.shapes.small)
+                .clickable(enabled = enabled, role = Role.DropdownList) { open = true }
+                .semantics(mergeDescendants = true) { contentDescription = "Category"; stateDescription = chosen?.let(::categoryLabel) ?: "No category" }
+                .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                chosen?.emoji?.let { EmojiImage(it, null, Modifier.size(18.dp)) }
+                Text(chosen?.name ?: "No category", Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp), tint = TextMuted)
+            }
+            DropdownMenu(open, { open = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                DropdownMenuItem({ Text("No category", fontSize = 13.sp) }, { open = false; changed(null) })
+                categories.forEach { category ->
+                    DropdownMenuItem(
+                        text = { Text(category.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        onClick = { open = false; changed(category.id) },
+                        leadingIcon = category.emoji.let { emoji -> if (emoji != null) { { EmojiImage(emoji, null, Modifier.size(18.dp)) } } else null },
+                        modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = categoryLabel(category) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Web's option text: "emoji name", or the name alone. */
+internal fun categoryLabel(category: ChannelCategory): String = category.emoji?.let { "$it ${category.name}" } ?: category.name
+
+/** Web's CategoryDialog: creates a category, or edits or deletes [category]; a name and an optional emoji. */
+@Composable private fun CategoryDialog(state: AppUiState, category: ChannelCategory?, viewModel: CaperViewModel, close: () -> Unit) {
+    var name by remember { mutableStateOf(category?.name.orEmpty()) }
+    var emoji by remember { mutableStateOf(category?.emoji) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var submitted by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    val title = if (category == null) "Create a category" else "Edit category"
+    CaperDialog(title, close, busy = state.busy, description = "Group related channels under a heading in the sidebar.") {
+        val field = remember { FocusRequester() }
+        LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
+        fun submit() {
+            if (name.isBlank()) { error = "Enter a category name."; return }
+            submitted = true
+            viewModel.saveCategory(category, name.trim(), emoji) { close() }
+        }
+        OutlinedTextField(name, { name = it.codePointTake(50); error = null; if (submitted && state.error != null) viewModel.clearError() },
+            label = { Text("Category name") }, placeholder = { Text("Projects") },
+            leadingIcon = {
+                IconButton({ picking = true }, enabled = !state.busy) {
+                    val shown = emoji
+                    if (shown != null) EmojiImage(shown, "Change emoji", Modifier.size(20.dp))
+                    else Icon(painterResource(R.drawable.lucide_smile), "Add emoji", Modifier.size(18.dp), tint = TextMuted)
+                }
+            },
+            trailingIcon = emoji.let { shown -> if (shown != null) { {
+                IconButton({ emoji = null }, enabled = !state.busy) { Icon(painterResource(R.drawable.lucide_x), "Remove emoji $shown", Modifier.size(16.dp), tint = TextMuted) }
+            } } else null },
+            modifier = Modifier.fillMaxWidth().focusRequester(field), singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { if (!state.busy) submit() }))
+        (error ?: state.error?.takeIf { submitted && !confirmingDelete })?.let { Text(it, color = ErrorText, fontSize = 12.sp) }
+        DialogActions(close, if (category == null) "Create category" else "Save", state.busy, pendingLabel = if (category == null) "Creating…" else "Saving…", canSubmit = name.isNotBlank()) { submit() }
+        if (category != null) {
+            HorizontalDivider(color = Border)
+            DangerZone("Delete category", "Its channels stay in the space, listed without a category.", state.busy) { confirmingDelete = true }
+        }
+    }
+    if (picking) EmojiPicker({ picking = false }, title = "Choose emoji") { picking = false; emoji = it; error = null }
+    if (category != null && confirmingDelete) ConfirmDialog("Delete category", "Delete ${category.name} for everyone? Its channels stay, listed without a category.", "Delete category", state.busy,
+        { confirmingDelete = false }, error = state.error, focusCancel = true) { viewModel.deleteCategory(category) { confirmingDelete = false; close() } }
 }
 
 /**

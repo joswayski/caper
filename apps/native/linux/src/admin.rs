@@ -43,7 +43,12 @@ pub(super) enum Dialog {
     JoinInvite,
     CreateChannel,
     ManageChannel(String),
+    /// Create a category (`None`) or edit one.
+    Category(Option<String>),
 }
+
+/// Web's category limit per space.
+const CATEGORY_LIMIT: usize = 50;
 
 /// A confirmation, over the form window or alone.
 #[derive(Clone, PartialEq, Debug)]
@@ -61,6 +66,11 @@ pub(super) enum Confirm {
     Delete {
         space: String,
         channel: Option<String>,
+        name: String,
+    },
+    DeleteCategory {
+        space: String,
+        category: String,
         name: String,
     },
     RemoveMember {
@@ -158,6 +168,10 @@ pub(super) struct Admin {
     ticking: bool,
     /// The open space's icon change.
     pub(super) icon: super::picture::IconStatus,
+    /// Create channel's preselected category (a heading's +).
+    new_channel_category: Option<String>,
+    /// Channel settings' category, sent once its name and privacy saved.
+    pending_category: Option<(String, Option<String>)>,
 }
 
 impl State {
@@ -269,6 +283,41 @@ impl State {
             .map(|entry| (entry.name.clone(), entry.private))
     }
 
+    /// The open space's categories.
+    fn categories(&self) -> &[caper_client::model::ChannelCategory] {
+        self.detail
+            .as_ref()
+            .map_or(&[][..], |detail| detail.categories.as_slice())
+    }
+
+    /// A channel's saved category, if it still exists (web's `liveCategory`).
+    fn saved_category(&self, channel: &str) -> Option<String> {
+        let id = self
+            .detail
+            .as_ref()?
+            .channels
+            .iter()
+            .find(|entry| entry.id == channel)?
+            .category_id
+            .clone()?;
+        self.categories()
+            .iter()
+            .any(|category| category.id == id)
+            .then_some(id)
+    }
+
+    /// A category's saved name and emoji.
+    fn saved_category_fields(&self, category: &str) -> Option<(String, Option<String>)> {
+        self.categories()
+            .iter()
+            .find(|entry| entry.id == category)
+            .map(|entry| (entry.name.clone(), entry.emoji.clone()))
+    }
+
+    pub(super) fn can_create_category(&self) -> bool {
+        self.categories().len() < CATEGORY_LIMIT
+    }
+
     /// Public channels an invite link can open in.
     fn link_channels(&self) -> Vec<(Option<String>, String)> {
         let mut channels: Vec<_> = self
@@ -317,7 +366,7 @@ impl State {
         self.admin.busy
             && matches!(
                 self.admin.dialog,
-                Some(Dialog::CreateSpace | Dialog::CreateChannel)
+                Some(Dialog::CreateSpace | Dialog::CreateChannel | Dialog::Category(_))
             )
     }
 }
@@ -355,6 +404,19 @@ pub(super) struct AdminWindow {
     /// Manage space's icon, for its owner.
     icon: Option<super::picture::IconRow>,
     vanity: Option<VanityRow>,
+    /// Create channel's and Channel settings' category, with each choice's
+    /// id (`None`: No category). Only when the space has categories.
+    category: Option<(gtk::DropDown, Vec<Option<String>>)>,
+    /// The category dialog's emoji choice.
+    emoji: Option<EmojiChoice>,
+}
+
+/// The category dialog's emoji: Add or Change opens the picker; the chosen
+/// emoji is a button that removes it.
+struct EmojiChoice {
+    chosen: Rc<std::cell::RefCell<Option<String>>>,
+    pick: gtk::Button,
+    remove: gtk::Button,
 }
 
 /// Manage space's vanity link: the name, Save or Change, Copy, Turn off,
@@ -395,6 +457,15 @@ pub(super) fn button(text: &str, class: &str) -> gtk::Button {
         button.add_css_class(class);
     }
     button
+}
+
+/// The category a channel form's dropdown names (`None`: No category, or
+/// no dropdown because the space has no categories).
+fn chosen_category(widgets: &AdminWindow) -> Option<String> {
+    widgets
+        .category
+        .as_ref()
+        .and_then(|(dropdown, ids)| ids.get(dropdown.selected() as usize).cloned().flatten())
 }
 
 /// `button` led by `icon` in `color` (web's Copy, Deactivate and Delete),
@@ -773,6 +844,8 @@ impl App {
         admin.member_error = None;
         admin.member_status = None;
         admin.icon.error = None;
+        admin.new_channel_category = None;
+        admin.pending_category = None;
         admin.revision += 1;
     }
 
@@ -819,12 +892,17 @@ impl App {
         self.render_admin();
     }
 
-    /// egui's owner "Channel options": Create channel (when allowed) and
-    /// Collapse or Expand channels, each with its icon so labels line up.
+    /// egui's owner "Channel options": Create channel (when allowed), Create
+    /// category (as web) and Collapse or Expand channels, each with its icon
+    /// so labels line up.
     fn channel_options_menu(self: &Rc<Self>, anchor: &gtk::Widget) {
-        let (can_create, collapsed) = {
+        let (can_create, can_categorize, collapsed) = {
             let state = self.state.borrow();
-            (state.can_create_channel(), state.channels_collapsed)
+            (
+                state.can_create_channel(),
+                state.can_create_category(),
+                state.channels_collapsed,
+            )
         };
         let popover = gtk::Popover::new();
         popover.add_css_class("menu");
@@ -839,9 +917,13 @@ impl App {
         } else {
             Icon::ChevronRight
         };
-        for (index, (text, icon)) in [("Create channel", Icon::Plus), (toggle, icon)]
-            .into_iter()
-            .enumerate()
+        for (index, (text, icon)) in [
+            ("Create channel", Icon::Plus),
+            ("Create category", Icon::FolderPlus),
+            (toggle, icon),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let button: gtk::Button = crate::app::named("GtkButton", text);
             button.add_css_class("flat");
@@ -850,17 +932,21 @@ impl App {
             line.append(&self.images.icon_image(icon, "#b9bcbe", 16));
             line.append(&label(text, &[]));
             button.set_child(Some(&line));
-            button.set_sensitive(index != 0 || can_create);
+            button.set_sensitive(match index {
+                0 => can_create,
+                1 => can_categorize,
+                _ => true,
+            });
             let (weak, menu) = (Rc::downgrade(self), popover.downgrade());
             button.connect_clicked(move |_| {
                 if let Some(menu) = menu.upgrade() {
                     menu.popdown();
                 }
                 if let Some(app) = weak.upgrade() {
-                    if index == 0 {
-                        app.open_create_channel();
-                    } else {
-                        app.ui.channels_toggle.emit_clicked();
+                    match index {
+                        0 => app.open_create_channel(),
+                        1 => app.open_category(None),
+                        _ => app.ui.channels_toggle.emit_clicked(),
                     }
                 }
             });
@@ -871,12 +957,34 @@ impl App {
     }
 
     pub(super) fn open_create_channel(self: &Rc<Self>) {
+        self.open_create_channel_in(None);
+    }
+
+    /// Create channel, with `category` chosen (a category heading's +).
+    pub(super) fn open_create_channel_in(self: &Rc<Self>, category: Option<String>) {
         {
             let mut state = self.state.borrow_mut();
             if !state.owner() || !state.can_create_channel() {
                 return;
             }
             Self::admin_reset(&mut state, Dialog::CreateChannel);
+            state.admin.new_channel_category = category;
+        }
+        self.render_admin();
+    }
+
+    /// Create a category (`None`) or edit one.
+    pub(super) fn open_category(self: &Rc<Self>, category: Option<String>) {
+        {
+            let mut state = self.state.borrow_mut();
+            let allowed = match &category {
+                Some(id) => state.saved_category_fields(id).is_some(),
+                None => state.can_create_category(),
+            };
+            if !state.owner() || !allowed {
+                return;
+            }
+            Self::admin_reset(&mut state, Dialog::Category(category));
         }
         self.render_admin();
     }
@@ -1250,7 +1358,29 @@ impl App {
                 if state.channel.as_deref() == Some(&channel.id) {
                     state.channel_name = channel.name;
                 }
+                // Settings changed the category too: that follows.
+                match state.admin.pending_category.take() {
+                    Some((id, category)) if id == channel.id => {
+                        if let Some(space) = state.space.clone() {
+                            self.admin(
+                                state,
+                                AdminOperation::SetChannelCategory {
+                                    space,
+                                    channel: id,
+                                    category,
+                                },
+                            );
+                        }
+                    }
+                    _ => state.admin.dialog = None,
+                }
+            }
+            AdminResult::Categories(detail) => {
+                if state.space.as_deref() == Some(detail.space.id.as_str()) {
+                    state.detail = Some(*detail);
+                }
                 admin.dialog = None;
+                admin.confirm = None;
             }
             AdminResult::ChannelDeleted(id) => {
                 self.voice.borrow_mut().revoke_channel(&id);
@@ -1873,6 +2003,8 @@ impl App {
             Dialog::JoinInvite => "Join with invite link",
             Dialog::CreateChannel => "Create a channel",
             Dialog::ManageChannel(_) => "Channel settings",
+            Dialog::Category(Some(_)) => "Edit category",
+            Dialog::Category(None) => "Create a category",
         };
         let (window, root, title_label) = self.admin_shell(title, if wide { 600 } else { 440 });
         let error = label("", &["error"]);
@@ -1906,6 +2038,8 @@ impl App {
             reset: None,
             icon: None,
             vanity: None,
+            category: None,
+            emoji: None,
         };
         let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         match &dialog {
@@ -2042,6 +2176,31 @@ impl App {
                 body.append(&private);
                 let private_hint = hint("");
                 body.append(&private_hint);
+                // Web's CategorySelect: only once the space has categories.
+                let categories = state.categories();
+                if !categories.is_empty() {
+                    let current = match &channel {
+                        Some(id) => state.saved_category(id),
+                        None => state.admin.new_channel_category.clone(),
+                    };
+                    let mut ids = vec![None];
+                    let mut titles = vec!["No category".to_owned()];
+                    for category in categories {
+                        ids.push(Some(category.id.clone()));
+                        titles.push(category.title());
+                    }
+                    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+                    let category_label = label("Category", &["field", "plain"]);
+                    category_label.set_margin_top(6);
+                    body.append(&category_label);
+                    let dropdown: gtk::DropDown = crate::app::named("GtkDropDown", "Category");
+                    dropdown.set_model(Some(&gtk::StringList::new(&titles)));
+                    dropdown
+                        .set_selected(ids.iter().position(|id| *id == current).unwrap_or(0) as u32);
+                    dropdown.set_halign(gtk::Align::Start);
+                    body.append(&dropdown);
+                    widgets.category = Some((dropdown, ids));
+                }
                 body.append(&error);
                 if let Some(channel) = &channel {
                     let grants = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -2078,6 +2237,96 @@ impl App {
                 widgets.name = Some(name);
                 widgets.private = Some(private);
                 widgets.private_hint = Some(private_hint);
+            }
+            Dialog::Category(category) => {
+                body.append(&hint(
+                    "Group related channels under a heading in the sidebar.",
+                ));
+                let saved = category
+                    .as_deref()
+                    .and_then(|id| state.saved_category_fields(id));
+                body.append(&label("Category name", &["field", "plain"]));
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let chosen = Rc::new(std::cell::RefCell::new(
+                    saved.as_ref().and_then(|(_, emoji)| emoji.clone()),
+                ));
+                let pick: gtk::Button = crate::app::named("GtkButton", "Add emoji");
+                pick.set_child(Some(&self.images.icon_image(
+                    Icon::SmilePlus,
+                    "#b9bcbe",
+                    18,
+                )));
+                pick.add_css_class("flat");
+                pick.add_css_class("tool");
+                line.append(&pick);
+                let remove: gtk::Button = crate::app::named("GtkButton", "Remove emoji");
+                remove.set_tooltip_text(Some("Remove emoji"));
+                remove.add_css_class("flat");
+                remove.add_css_class("tool");
+                line.append(&remove);
+                let name: gtk::Entry = crate::app::named("GtkEntry", "Category name");
+                name.set_placeholder_text(Some("Projects"));
+                name.set_max_length(50);
+                name.set_hexpand(true);
+                if let Some((saved, _)) = &saved {
+                    name.set_text(saved);
+                }
+                line.append(&name);
+                body.append(&line);
+                body.append(&error);
+                let cancel = button("Cancel", "");
+                let submit = button(
+                    if category.is_some() {
+                        "Save"
+                    } else {
+                        "Create category"
+                    },
+                    "primary",
+                );
+                body.append(&actions(&cancel, &submit));
+                widgets.cancel = Some(cancel);
+                widgets.submit = Some(submit);
+                widgets.name = Some(name);
+                let choice = EmojiChoice {
+                    chosen,
+                    pick,
+                    remove,
+                };
+                self.show_emoji_choice(&choice);
+                widgets.emoji = Some(choice);
+                if let Some(id) = category {
+                    body.append(&separator());
+                    body.append(&heading("Delete category"));
+                    body.append(&hint(
+                        "Its channels stay in the space, listed without a category.",
+                    ));
+                    let delete = icon_button(
+                        &self.images,
+                        Icon::Trash,
+                        "#ffffff",
+                        "Delete category",
+                        "destructive-action",
+                    );
+                    delete.set_halign(gtk::Align::Start);
+                    let (weak, id) = (Rc::downgrade(self), id.clone());
+                    delete.connect_clicked(move |_| {
+                        let Some(app) = weak.upgrade() else {
+                            return;
+                        };
+                        let confirm = {
+                            let state = app.state.borrow();
+                            state.space.clone().map(|space| Confirm::DeleteCategory {
+                                name: state
+                                    .saved_category_fields(&id)
+                                    .map_or_else(|| "this category".into(), |(name, _)| name),
+                                space,
+                                category: id.clone(),
+                            })
+                        };
+                        app.open_confirm(confirm);
+                    });
+                    body.append(&delete);
+                }
             }
         }
         drop(state);
@@ -2143,6 +2392,29 @@ impl App {
             entry.grab_focus();
         }
         widgets
+    }
+
+    /// The category dialog's emoji as chosen: Add or Change, and the chosen
+    /// emoji's remove button (web's `category-emoji-choice`).
+    fn show_emoji_choice(&self, choice: &EmojiChoice) {
+        let chosen = choice.chosen.borrow();
+        let pick = if chosen.is_some() {
+            "Change emoji"
+        } else {
+            "Add emoji"
+        };
+        choice.pick.set_tooltip_text(Some(pick));
+        crate::app::rename(choice.pick.upcast_ref(), pick);
+        choice.remove.set_visible(chosen.is_some());
+        if let Some(emoji) = chosen.as_deref() {
+            match caper_client::emoji::find(emoji) {
+                Some(entry) => choice
+                    .remove
+                    .set_child(Some(&self.images.emoji_image(entry, 20))),
+                None => choice.remove.set_child(Some(&label(emoji, &[]))),
+            }
+            crate::app::rename(choice.remove.upcast_ref(), &format!("Remove emoji {emoji}"));
+        }
     }
 
     fn build_member_row(self: &Rc<Self>, body: &gtk::Box, widgets: &mut AdminWindow, verb: &str) {
@@ -2553,6 +2825,63 @@ impl App {
                 }
             });
         }
+        if let Some(choice) = &widgets.emoji {
+            let weak = Rc::downgrade(self);
+            choice.pick.connect_clicked(move |button| {
+                let Some(app) = weak.upgrade() else {
+                    return;
+                };
+                let picked = Rc::downgrade(&app);
+                crate::picker::show(
+                    &app.images,
+                    button.upcast_ref(),
+                    "Choose emoji",
+                    Default::default(),
+                    move |emoji, _| {
+                        let Some(app) = picked.upgrade() else {
+                            return;
+                        };
+                        if let Some(choice) = app
+                            .admin_window
+                            .borrow()
+                            .as_ref()
+                            .and_then(|widgets| widgets.emoji.as_ref())
+                        {
+                            *choice.chosen.borrow_mut() = Some(emoji);
+                            app.show_emoji_choice(choice);
+                        }
+                        if let Ok(mut state) = app.state.try_borrow_mut() {
+                            state.admin.error = None;
+                        }
+                        app.update_admin();
+                    },
+                );
+            });
+            let weak = Rc::downgrade(self);
+            choice.remove.connect_clicked(move |_| {
+                let Some(app) = weak.upgrade() else {
+                    return;
+                };
+                if let Some(choice) = app
+                    .admin_window
+                    .borrow()
+                    .as_ref()
+                    .and_then(|widgets| widgets.emoji.as_ref())
+                {
+                    choice.chosen.borrow_mut().take();
+                    app.show_emoji_choice(choice);
+                    choice.pick.grab_focus();
+                }
+            });
+        }
+        if let Some((dropdown, _)) = &widgets.category {
+            let weak = Rc::downgrade(self);
+            dropdown.connect_selected_notify(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.update_admin();
+                }
+            });
+        }
         if let Some(custom) = &widgets.custom {
             let weak = Rc::downgrade(self);
             custom.create.connect_clicked(move |_| {
@@ -2564,11 +2893,13 @@ impl App {
     }
 
     fn reset_channel(self: &Rc<Self>) {
-        let saved = {
+        let (saved, category) = {
             let state = self.state.borrow();
             match &state.admin.dialog {
-                Some(Dialog::ManageChannel(id)) => state.saved_channel(id),
-                _ => None,
+                Some(Dialog::ManageChannel(id)) => {
+                    (state.saved_channel(id), state.saved_category(id))
+                }
+                _ => (None, None),
             }
         };
         let widgets = self.admin_window.borrow();
@@ -2579,6 +2910,10 @@ impl App {
             if let Some(check) = &widgets.private {
                 check.set_active(private);
             }
+            if let Some((dropdown, ids)) = &widgets.category {
+                dropdown
+                    .set_selected(ids.iter().position(|id| *id == category).unwrap_or(0) as u32);
+            }
         }
         drop(widgets);
         self.state.borrow_mut().admin.error = None;
@@ -2587,7 +2922,7 @@ impl App {
 
     /// The window's main action: create, save, continue or join.
     fn submit_admin(self: &Rc<Self>) {
-        let (name, private, input) = {
+        let (name, private, input, category, emoji) = {
             let widgets = self.admin_window.borrow();
             let Some(widgets) = widgets.as_ref() else {
                 return;
@@ -2602,6 +2937,11 @@ impl App {
                     .join_entry
                     .as_ref()
                     .map(|entry| entry.text().to_string()),
+                chosen_category(widgets),
+                widgets
+                    .emoji
+                    .as_ref()
+                    .and_then(|choice| choice.chosen.borrow().clone()),
             )
         };
         {
@@ -2633,19 +2973,56 @@ impl App {
                         state.admin.error = Some(error.into());
                     } else if let Some(space) = state.space.clone() {
                         let operation = match dialog {
-                            Dialog::ManageChannel(channel) => AdminOperation::UpdateChannel {
-                                space,
-                                channel,
-                                name,
-                                private,
-                            },
+                            Dialog::ManageChannel(channel) => {
+                                let moved = category != state.saved_category(&channel);
+                                let renamed = state
+                                    .saved_channel(&channel)
+                                    .is_none_or(|saved| saved != (name.clone(), private));
+                                // Name and privacy first; the category follows
+                                // once they saved (`admin_result`).
+                                if moved && !renamed {
+                                    AdminOperation::SetChannelCategory {
+                                        space,
+                                        channel,
+                                        category,
+                                    }
+                                } else {
+                                    if moved {
+                                        state.admin.pending_category =
+                                            Some((channel.clone(), category));
+                                    }
+                                    AdminOperation::UpdateChannel {
+                                        space,
+                                        channel,
+                                        name,
+                                        private,
+                                    }
+                                }
+                            }
                             _ => AdminOperation::CreateChannel {
                                 space,
                                 name,
                                 private,
+                                category,
                             },
                         };
                         self.admin(&mut state, operation);
+                    }
+                }
+                Dialog::Category(category) => {
+                    let name = name.trim().to_owned();
+                    if name.is_empty() {
+                        state.admin.error = Some("Enter a category name.".into());
+                    } else if let Some(space) = state.space.clone() {
+                        self.admin(
+                            &mut state,
+                            AdminOperation::SaveCategory {
+                                space,
+                                category,
+                                name,
+                                emoji,
+                            },
+                        );
                     }
                 }
                 Dialog::JoinInvite => {
@@ -2895,11 +3272,15 @@ impl App {
                 if let Some(cancel) = &widgets.cancel {
                     cancel.set_sensitive(!busy);
                 }
+                if let Some((dropdown, _)) = &widgets.category {
+                    dropdown.set_sensitive(!busy);
+                }
                 if let Dialog::ManageChannel(id) = &widgets.dialog {
                     let saved = state.saved_channel(id);
+                    let moved = chosen_category(widgets) != state.saved_category(id);
                     let dirty = saved
                         .as_ref()
-                        .is_some_and(|(saved, was)| *saved != name || *was != private);
+                        .is_some_and(|(saved, was)| *saved != name || *was != private || moved);
                     if let Some(bar) = &widgets.save_bar {
                         bar.set_visible(dirty);
                     }
@@ -2911,6 +3292,24 @@ impl App {
                         // Members follow the saved privacy, as on web.
                         grants.set_visible(saved.is_some_and(|(_, private)| private));
                     }
+                }
+            }
+            Dialog::Category(category) => {
+                if let Some(submit) = &widgets.submit {
+                    submit.set_label(match (category.is_some(), busy) {
+                        (true, true) => "Saving…",
+                        (true, false) => "Save",
+                        (false, true) => "Creating…",
+                        (false, false) => "Create category",
+                    });
+                    submit.set_sensitive(!busy);
+                }
+                if let Some(cancel) = &widgets.cancel {
+                    cancel.set_sensitive(!busy);
+                }
+                if let Some(choice) = &widgets.emoji {
+                    choice.pick.set_sensitive(!busy);
+                    choice.remove.set_sensitive(!busy);
                 }
             }
             Dialog::JoinInvite => {
@@ -3410,6 +3809,7 @@ impl App {
                 "Delete space"
             }
             .to_owned(),
+            Confirm::DeleteCategory { .. } => "Delete category".to_owned(),
             Confirm::RemoveMember {
                 channel,
                 name,
@@ -3490,6 +3890,12 @@ impl App {
                     },
                     true,
                 )
+            }
+            Confirm::DeleteCategory { name, .. } => {
+                lines.push(format!(
+                    "Delete {name} for everyone? Its channels stay, listed without a category."
+                ));
+                ("Cancel", "Delete category", true)
             }
             Confirm::RemoveMember { channel, place, .. } => {
                 lines.push(if channel.is_some() {
@@ -3627,6 +4033,9 @@ impl App {
                     Some(channel) => AdminOperation::DeleteChannel { space, channel },
                     None => AdminOperation::DeleteSpace { space },
                 },
+                Confirm::DeleteCategory {
+                    space, category, ..
+                } => AdminOperation::DeleteCategory { space, category },
                 Confirm::RemoveMember {
                     space,
                     channel,
@@ -3705,7 +4114,7 @@ impl App {
             }
             Confirm::Invitation(_) => Some("Accepting…"),
             Confirm::LeaveSpace { .. } | Confirm::LeaveChannel { .. } => Some("Leaving…"),
-            Confirm::Delete { .. } => Some("Deleting…"),
+            Confirm::Delete { .. } | Confirm::DeleteCategory { .. } => Some("Deleting…"),
             Confirm::RemoveMember { .. } => Some("Removing…"),
             Confirm::Link { .. } | Confirm::Vanity { .. } => None,
         };

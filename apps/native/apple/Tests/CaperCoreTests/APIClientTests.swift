@@ -94,6 +94,37 @@ final class APIClientTests: XCTestCase {
         return APIClient(baseURL: URL(string: "https://caper.invalid")!, session: URLSession(configuration: configuration), tokenStore: MemoryTokenStore(token))
     }
 
+    func testChannelCategoryRequestsSendNullsAndOmitAnUnsetChannelCategory() async throws {
+        var seen: [(String, String, [String: Any]?)] = []
+        MockURLProtocol.handler = { request in
+            let body = try requestBodyData(request).flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            seen.append((request.httpMethod ?? "", request.url?.path ?? "", body))
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/api/spaces/Space1234567/channels"):
+                return (201, Data(#"{"id":"Chan12345678","spaceId":"Space1234567","name":"plans","private":false}"#.utf8))
+            case ("PUT", _), ("DELETE", _): return (204, Data())
+            default: return (200, Data(#"{"id":"Cate12345678","name":"Work"}"#.utf8))
+            }
+        }
+        let api = client()
+        let created = try await api.createCategory(spaceID: "Space1234567", name: "Work", emoji: nil)
+        XCTAssertEqual(created, ChannelCategory(id: "Cate12345678", name: "Work"))
+        _ = try await api.updateCategory(spaceID: "Space1234567", categoryID: "Cate12345678", name: "Work", emoji: "💼")
+        try await api.setChannelCategory(spaceID: "Space1234567", channelID: "Chan12345678", categoryID: nil)
+        try await api.deleteCategory(spaceID: "Space1234567", categoryID: "Cate12345678")
+        _ = try await api.createChannel(spaceID: "Space1234567", name: "plans", privateChannel: false)
+        _ = try await api.createChannel(spaceID: "Space1234567", name: "plans", privateChannel: false, categoryID: "Cate12345678")
+        XCTAssertEqual(seen.map { "\($0.0) \($0.1)" }, ["POST /api/spaces/Space1234567/categories", "PATCH /api/spaces/Space1234567/categories/Cate12345678",
+                                                       "PUT /api/spaces/Space1234567/channels/Chan12345678/category",
+                                                       "DELETE /api/spaces/Space1234567/categories/Cate12345678",
+                                                       "POST /api/spaces/Space1234567/channels", "POST /api/spaces/Space1234567/channels"])
+        XCTAssertTrue(seen[0].2?["emoji"] is NSNull, "no emoji sends null, which also clears one")
+        XCTAssertEqual(seen[1].2?["emoji"] as? String, "💼")
+        XCTAssertTrue(seen[2].2?["category"] is NSNull, "no category sends null")
+        XCTAssertNil(seen[4].2?["category"], "an unset category is left out of the create body")
+        XCTAssertEqual(seen[5].2?["category"] as? String, "Cate12345678")
+    }
+
     @MainActor
     func testNativeForwardDialogKeepsAmbiguousIntentAndDoesNotResendConfirmedDestinations() async throws {
         let source = ChatMessage(id: "Message00000001", channelId: "Source000001", seq: "1",

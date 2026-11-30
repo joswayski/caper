@@ -197,6 +197,9 @@ pub enum Update {
     InvitePeople(Box<crate::invite_people::Answer>),
     /// A new private channel's settings open, as on web.
     ChannelSettings(String),
+    /// A category change saved: the sidebar's channels in their new order
+    /// (`conversation`'s channels, categories and channel ids).
+    Categories(Box<(Conversation, Ids)>),
     /// Your space or channel invitations changed: the rail and sidebar
     /// redraw.
     Invitations,
@@ -547,6 +550,8 @@ pub struct Live {
     /// Your call (the shared engine, as egui's `voice`).
     pub voice: Voice,
     pub preferences: crate::settings::preferences::Preferences,
+    /// Category ids whose sidebar headings are collapsed on this device.
+    collapsed_categories: Vec<String>,
     pub whats_new: caper_client::whats_new::WhatsNew,
     pub highlights: crate::updates::History,
     /// Whether each channel's voice can be joined, as the server said for
@@ -719,6 +724,10 @@ pub fn start(hwnd: HWND) -> Option<Live> {
     ))
 }
 
+/// The preference holding collapsed category ids (a JSON list), as web's
+/// `caper:collapsed-categories`.
+const COLLAPSED_CATEGORIES: &str = "collapsed-categories-v1";
+
 impl Live {
     /// A signed-out Live around `worker`, at `generation`.
     fn fresh(
@@ -736,6 +745,10 @@ impl Live {
             .unwrap_or_default();
         let mut whats_new = caper_client::whats_new::WhatsNew::new(&origin, "windows");
         whats_new.restore(preferences.get(whats_new.key()));
+        let collapsed_categories = preferences
+            .get(COLLAPSED_CATEGORIES)
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default();
         Live {
             worker,
             switcher_spaces: Vec::new(),
@@ -842,6 +855,7 @@ impl Live {
             voice_activity_pending: false,
             voice,
             preferences,
+            collapsed_categories,
             whats_new,
             highlights: Default::default(),
             availability: HashMap::new(),
@@ -4782,16 +4796,18 @@ impl Live {
 
     /// Creates a space (Create a space) or a channel in the open space
     /// (Create a channel); `Update::Left` answers, and it opens.
-    pub fn create(&mut self, name: String, channel: Option<bool>) {
+    /// A channel's `Some((private, category))`.
+    pub fn create(&mut self, name: String, channel: Option<(bool, Option<String>)>) {
         let Some(token) = self.token.clone() else {
             return;
         };
         let operation = match (channel, self.space.clone()) {
             (None, _) => AdminOperation::CreateSpace { name },
-            (Some(private), Some(space)) => AdminOperation::CreateChannel {
+            (Some((private, category)), Some(space)) => AdminOperation::CreateChannel {
                 space,
                 name,
                 private,
+                category,
             },
             (Some(_), None) => return,
         };
@@ -4800,6 +4816,94 @@ impl Live {
             token,
             operation,
         });
+    }
+
+    /// The open space's sidebar as `conversation` builds it, without
+    /// messages: its channels in order, categories and channel ids.
+    fn sidebar(&self) -> Box<(Conversation, Ids)> {
+        let spaces = self.spaces.clone().unwrap_or_else(|| core::Spaces {
+            spaces: Vec::new(),
+            invitations: Vec::new(),
+            limits: None,
+        });
+        Box::new(conversation(
+            &spaces,
+            self.detail.as_ref(),
+            self.channel.as_deref(),
+            &[],
+            self.me.as_deref(),
+            false,
+            None,
+            self.direct_head(),
+        ))
+    }
+
+    /// The open space's categories as (id, title), in sidebar order.
+    pub fn categories(&self) -> Vec<(String, String)> {
+        self.detail.as_ref().map_or_else(Vec::new, |d| {
+            d.categories
+                .iter()
+                .map(|c| (c.id.clone(), c.title()))
+                .collect()
+        })
+    }
+
+    /// The open space's category `id`: its name and emoji.
+    pub fn category(&self, id: &str) -> Option<(String, Option<String>)> {
+        let c = self
+            .detail
+            .as_ref()?
+            .categories
+            .iter()
+            .find(|c| c.id == id)?;
+        Some((c.name.clone(), c.emoji.clone()))
+    }
+
+    /// Joined channel `id`'s category, when it names one that still exists.
+    pub fn channel_category(&self, id: &str) -> Option<String> {
+        let d = self.detail.as_ref()?;
+        d.channels
+            .iter()
+            .find(|c| c.id == id)?
+            .category_id
+            .clone()
+            .filter(|k| d.categories.iter().any(|c| c.id == *k))
+    }
+
+    /// Creates (`category` None) or edits a category in the open space;
+    /// `Update::Categories` answers with the space as it now reads.
+    pub fn save_category(&self, category: Option<String>, name: String, emoji: Option<String>) {
+        if let Some(space) = self.space.clone() {
+            self.admin(AdminOperation::SaveCategory {
+                space,
+                category,
+                name,
+                emoji,
+            });
+        }
+    }
+
+    /// Deletes a category; its channels stay, listed without one.
+    pub fn delete_category(&self, category: String) {
+        if let Some(space) = self.space.clone() {
+            self.admin(AdminOperation::DeleteCategory { space, category });
+        }
+    }
+
+    /// Whether category `id`'s heading is collapsed on this device.
+    pub fn category_collapsed(&self, id: &str) -> bool {
+        self.collapsed_categories.iter().any(|c| c == id)
+    }
+
+    /// Collapses or expands category `id`'s heading, remembered across
+    /// spaces and restarts as web keeps it in local storage.
+    pub fn set_category_collapsed(&mut self, id: &str, collapsed: bool) {
+        self.collapsed_categories.retain(|c| c != id);
+        if collapsed {
+            self.collapsed_categories.push(id.to_owned());
+        }
+        let value = serde_json::to_string(&self.collapsed_categories).unwrap_or_default();
+        self.preferences.set(COLLAPSED_CATEGORIES, value);
     }
 
     /// The open space's private channels you're invited to.
@@ -5111,6 +5215,18 @@ impl Live {
                 self.navigate(Some(channel.space_id), Some(channel.id));
                 out.push(Update::Left(None));
                 out.extend(settings.map(Update::ChannelSettings));
+                return;
+            }
+            AdminResult::Categories(detail) => {
+                // The space as it now reads, with the category change.
+                if self
+                    .detail
+                    .as_ref()
+                    .is_some_and(|d| d.space.id == detail.space.id)
+                {
+                    self.detail = Some(*detail);
+                    out.push(Update::Categories(self.sidebar()));
+                }
                 return;
             }
             AdminResult::SpaceDeleted(id) => {
@@ -7298,11 +7414,22 @@ pub fn conversation(
         }
         out.push(row);
     }
-    let joined: Vec<&core::Channel> = detail
-        .into_iter()
-        .flat_map(|d| &d.channels)
-        .filter(|c| c.joined)
-        .collect();
+    // The sidebar's order: channels outside any category, then each
+    // category's. Empty categories are kept; only owners see them.
+    let mut joined: Vec<&core::Channel> = Vec::new();
+    let mut categories = Vec::new();
+    for (category, channels) in detail.map_or_else(Vec::new, |d| d.channel_groups(true)) {
+        if let Some(category) = category {
+            categories.push(model::Category {
+                id: category.id.clone(),
+                name: category.name.clone(),
+                emoji: category.emoji.clone(),
+                start: joined.len(),
+                count: channels.len(),
+            });
+        }
+        joined.extend(channels);
+    }
     ids.channels = joined.iter().map(|c| c.id.clone()).collect();
     let channels = joined
         .iter()
@@ -7344,6 +7471,7 @@ pub fn conversation(
         })
         .collect();
     let mut c = Conversation::live(spaces, space, channels, selected, members, out);
+    c.categories = categories;
     c.listed_members = listed;
     c.direct = direct;
     c.preview = preview;

@@ -20,6 +20,15 @@ export interface Channel {
   name: string;
   private: boolean;
   joined?: boolean;
+  /** The category the sidebar lists this channel under; absent for none. */
+  categoryId?: string;
+}
+
+/** An owner-named group of channels, titled with an optional emoji. */
+export interface ChannelCategory {
+  id: string;
+  name: string;
+  emoji?: string;
 }
 
 export interface ChannelInvitation {
@@ -519,6 +528,7 @@ export interface SpaceLimits {
 export interface SpaceDetail {
   space: Space;
   channels: Channel[];
+  categories?: ChannelCategory[];
   members: Member[];
   /** Private channels you can read: the ids of everyone who can read them (owner and grants). */
   channelMembers?: Record<string, string[]>;
@@ -627,11 +637,38 @@ export function deleteSpace(spaceId: string) {
   return request<void>(`/api/spaces/${pathId(spaceId)}`, { method: "DELETE" });
 }
 
-export function createChannel(spaceId: string, name: string, privateChannel: boolean) {
+export function createChannel(spaceId: string, name: string, privateChannel: boolean, categoryId?: string) {
   return request<Channel>(`/api/spaces/${pathId(spaceId)}/channels`, {
     method: "POST",
-    body: JSON.stringify({ name, private: privateChannel }),
+    body: JSON.stringify({ name, private: privateChannel, ...(categoryId ? { category: categoryId } : {}) }),
   });
+}
+
+/** Lists a channel under a category, or under none (owner only). */
+export function setChannelCategory(spaceId: string, channelId: string, categoryId: string | undefined) {
+  return request<void>(`/api/spaces/${pathId(spaceId)}/channels/${pathId(channelId)}/category`, {
+    method: "PUT",
+    body: JSON.stringify({ category: categoryId ?? null }),
+  });
+}
+
+export function createCategory(spaceId: string, name: string, emoji: string | undefined) {
+  return request<ChannelCategory>(`/api/spaces/${pathId(spaceId)}/categories`, {
+    method: "POST",
+    body: JSON.stringify({ name: name.trim(), emoji: emoji ?? null }),
+  });
+}
+
+export function updateCategory(spaceId: string, categoryId: string, name: string, emoji: string | undefined) {
+  return request<ChannelCategory>(`/api/spaces/${pathId(spaceId)}/categories/${pathId(categoryId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name: name.trim(), emoji: emoji ?? null }),
+  });
+}
+
+/** Its channels stay, listed without a category. */
+export function deleteCategory(spaceId: string, categoryId: string) {
+  return request<void>(`/api/spaces/${pathId(spaceId)}/categories/${pathId(categoryId)}`, { method: "DELETE" });
 }
 
 export function updateChannel(spaceId: string, channelId: string, name: string, privateChannel: boolean) {

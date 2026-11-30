@@ -57,7 +57,15 @@ val DEFAULT_QUICK_REACTIONS = listOf("👍", "❤️", "😂")
     val private: Boolean,
     val direct: Boolean = false,
     val joined: Boolean = true,
+    /** The [ChannelCategory] it is listed under; null, or an ID the space doesn't list, means none. */
+    val categoryId: String? = null,
 )
+/** A space's named group of channels, a sidebar heading with an optional [emoji] before its [name]. */
+@Serializable data class ChannelCategory(val id: String, val name: String, val emoji: String? = null)
+/** A space has at most this many categories (the server answers 409 beyond it). */
+const val CATEGORY_LIMIT = 50
+/** One sidebar heading's channels, in the space's order: [category] is null for the channels without one. */
+data class ChannelSection(val category: ChannelCategory?, val channels: List<Channel>)
 /** [team]: the server's "Caper" account; every top-level message to it reaches the Caper team. */
 @Serializable data class DirectPeer(
     val id: String, val username: String, val displayName: String, val avatarId: Int? = null, val team: Boolean = false,
@@ -218,7 +226,22 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
     val channelInvitations: List<ChannelInvitation> = emptyList(),
     /** Private channels you can read: who can read each (owner and grants). */
     val channelMembers: Map<String, List<String>> = emptyMap(),
+    /** In display order. */
+    val categories: List<ChannelCategory> = emptyList(),
 ) {
+    /** [channel]'s category when the space lists it; otherwise the channel has none. */
+    fun categoryOf(channel: Channel): ChannelCategory? = categories.firstOrNull { it.id == channel.categoryId }
+
+    /**
+     * The sidebar's headings: the channels without a (listed) category first, then every category in
+     * order, each with its channels in the space's order. Which rows and headings show is the caller's.
+     */
+    fun channelSections(): List<ChannelSection> {
+        val byCategory = channels.groupBy { categoryOf(it)?.id }
+        return listOf(ChannelSection(null, byCategory[null].orEmpty())) +
+            categories.map { ChannelSection(it, byCategory[it.id].orEmpty()) }
+    }
+
     /** A private channel's readers, then the rest of the space, each in the space's order; null for public channels. */
     fun memberGroups(channelId: String?): Pair<List<Member>, List<Member>>? {
         val ids = channelMembers[channelId ?: return null]?.toSet() ?: return null

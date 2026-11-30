@@ -127,6 +127,27 @@ pub struct Channel {
     pub private: bool,
 }
 
+/// An owner-named heading over channels in the sidebar: its channels are
+/// `Conversation::channels[start..start + count]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+    pub emoji: Option<String>,
+    pub start: usize,
+    pub count: usize,
+}
+
+impl Category {
+    /// "emoji name", as the shared core titles it.
+    pub fn title(&self) -> String {
+        match &self.emoji {
+            Some(emoji) => format!("{emoji} {}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
 pub struct Space {
     pub name: String,
     /// Its uploaded icon, drawn instead of its initial.
@@ -147,6 +168,9 @@ pub struct Conversation {
     pub space: usize,
     pub channels: Vec<Channel>,
     pub channel: usize,
+    /// The open space's categories in sidebar order; `channels` lists
+    /// those outside any category first, then each category's.
+    pub categories: Vec<Category>,
     pub members: Vec<Person>,
     /// The first `listed_members` of `members` are the member list; the
     /// rest are authors who are no longer members.
@@ -187,6 +211,7 @@ impl Conversation {
             space,
             channels,
             channel,
+            categories: Vec::new(),
             members,
             listed_members,
             presence: false,
@@ -561,6 +586,7 @@ impl Conversation {
             space: 0,
             channels,
             channel: 0,
+            categories: Vec::new(),
             members,
             listed_members: AUTHORS,
             presence: true,

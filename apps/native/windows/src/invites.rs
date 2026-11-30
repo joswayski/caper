@@ -42,6 +42,12 @@ pub enum Spot {
     Join,
     NewChannel,
     Channel(usize),
+    /// The Channels heading's Create category, and category `k`'s heading
+    /// (`categories`), its Create channel in it and Edit category.
+    NewCategory,
+    Category(usize),
+    CategoryChannel(usize),
+    CategoryEdit(usize),
 }
 
 impl Spot {
@@ -51,14 +57,26 @@ impl Spot {
             Self::Join => 0,
             Self::Create => 1,
             Self::NewChannel => 2,
+            Self::NewCategory => 3,
             Self::Space(k) => 10 + 2 * k,
             Self::Channel(k) => 11 + 2 * k,
+            Self::Category(k) => 1_000_000 + 3 * k,
+            Self::CategoryChannel(k) => 1_000_001 + 3 * k,
+            Self::CategoryEdit(k) => 1_000_002 + 3 * k,
         }
     }
 
     /// Whether the spot is in the sidebar (else the rail).
     pub fn in_sidebar(self) -> bool {
-        matches!(self, Self::NewChannel | Self::Channel(_))
+        !matches!(self, Self::Space(_) | Self::Create | Self::Join)
+    }
+
+    /// The category whose heading the spot is on.
+    pub fn category(self) -> Option<usize> {
+        match self {
+            Self::Category(k) | Self::CategoryChannel(k) | Self::CategoryEdit(k) => Some(k),
+            _ => None,
+        }
     }
 }
 
@@ -435,17 +453,27 @@ impl App {
         }
         let (spaces, channels) = self.invite_names();
         let owner = self.live.as_ref().is_some_and(|l| l.owns_space());
+        let headings = self.shown_categories().into_iter().flat_map(|k| {
+            std::iter::once(Spot::Category(k)).chain(
+                owner
+                    .then_some([Spot::CategoryChannel(k), Spot::CategoryEdit(k)])
+                    .into_iter()
+                    .flatten(),
+            )
+        });
         (0..spaces.len())
             .map(Spot::Space)
             .chain([Spot::Create, Spot::Join])
             .chain(owner.then_some(Spot::NewChannel))
+            .chain(owner.then_some(Spot::NewCategory))
+            .chain(headings)
             .chain((0..channels.len()).map(Spot::Channel))
             .collect()
     }
 
     /// The sidebar section's top, under the channels.
     pub fn invites_top(&self) -> f32 {
-        CHANNEL_TOP + CHANNEL_H * self.c.channels.len() as f32
+        self.channel_layout().bottom
     }
 
     /// The sidebar section's height (none without channel invitations).
@@ -475,6 +503,10 @@ impl App {
                 self.sidebar_w() - 24.0,
                 ROW_H,
             ),
+            Spot::NewCategory
+            | Spot::Category(_)
+            | Spot::CategoryChannel(_)
+            | Spot::CategoryEdit(_) => self.category_rect(spot),
         }
     }
 
@@ -485,6 +517,10 @@ impl App {
                 .live
                 .as_ref()
                 .is_some_and(|l| l.can_create(spot == Spot::Create)),
+            Spot::NewCategory
+            | Spot::Category(_)
+            | Spot::CategoryChannel(_)
+            | Spot::CategoryEdit(_) => self.category_enabled(spot),
             _ => true,
         }
     }
@@ -512,6 +548,10 @@ impl App {
             Spot::Channel(k) => channels
                 .get(k)
                 .map_or_else(String::new, |n| format!("Invitation to #{n}, private")),
+            Spot::NewCategory
+            | Spot::Category(_)
+            | Spot::CategoryChannel(_)
+            | Spot::CategoryEdit(_) => self.category_name(spot),
         }
     }
 
@@ -524,11 +564,12 @@ impl App {
             Spot::Create if live.can_create(true) => {
                 return self.open_dialog(Dialog::create_space());
             }
-            Spot::NewChannel if live.can_create(false) => {
-                let name = live.space_name();
-                return self.open_dialog(Dialog::create_channel(name));
-            }
-            Spot::Create | Spot::NewChannel => return,
+            Spot::NewChannel => return self.open_create_channel(None),
+            Spot::Create => return,
+            Spot::NewCategory
+            | Spot::Category(_)
+            | Spot::CategoryChannel(_)
+            | Spot::CategoryEdit(_) => return self.category_activate(spot),
             Spot::Space(k) => live.invitations.get(k).cloned().map(Invitation::Space),
             Spot::Channel(k) => live
                 .channel_invitations()

@@ -296,6 +296,12 @@ import SwiftUI
             return AppKitSpaceEditor(model: model, managing: true, inviteOnly: true, channelID: channelID, close: close, joinInvite: {})
         case .workspace(.createChannel):
             return AppKitChannelEditor(model: model, channel: nil, close: close)
+        case .workspace(.createChannelIn(let category)):
+            return AppKitChannelEditor(model: model, channel: nil, category: category.id, close: close)
+        case .workspace(.createCategory):
+            return AppKitCategoryEditor(model: model, category: nil, close: close)
+        case .workspace(.editCategory(let category)):
+            return AppKitCategoryEditor(model: model, category: category, close: close)
         case .workspace(.manageChannel(let channel)):
             return AppKitChannelEditor(model: model, channel: channel, close: close)
         case .workspace(.newDirectMessage):

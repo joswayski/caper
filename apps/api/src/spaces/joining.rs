@@ -16,12 +16,12 @@ async fn member_channel(
     space: &str,
     channel: &str,
     user: i64,
-) -> Result<(i64, i64, String, bool, bool), ApiError> {
+) -> Result<(i64, i64, String, bool, bool, Option<String>), ApiError> {
     let (space_id, owner): (i64,i64) = sqlx::query_as("SELECT id,owner_id FROM public.spaces WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo FOR UPDATE")
         .bind(space).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)?;
-    let row: (i64,String,bool) = sqlx::query_as("SELECT c.id,c.name,c.private FROM public.channels c WHERE c.space_id=$1 AND c.external_id=$2 AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$3 AND deleted_at IS NULL) FOR UPDATE OF c")
+    let row: (i64,String,bool,Option<String>) = sqlx::query_as(&format!("SELECT c.id,c.name,c.private,{CHANNEL_CATEGORY} FROM public.channels c WHERE c.space_id=$1 AND c.external_id=$2 AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$3 AND deleted_at IS NULL) FOR UPDATE OF c"))
         .bind(space_id).bind(channel).bind(user).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)?;
-    Ok((space_id, row.0, row.1, row.2, owner == user))
+    Ok((space_id, row.0, row.1, row.2, owner == user, row.3))
 }
 
 pub(super) async fn join_channel(
@@ -30,7 +30,7 @@ pub(super) async fn join_channel(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<Json<Channel>, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id, name, private, owner) =
+    let (_, id, name, private, owner, category_id) =
         member_channel(&mut tx, &space, &channel, principal.user.id).await?;
     if private && !owner {
         let granted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.channel_members WHERE channel_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
@@ -54,6 +54,7 @@ pub(super) async fn join_channel(
         name,
         private,
         joined: true,
+        category_id,
     }))
 }
 
@@ -63,7 +64,7 @@ pub(super) async fn leave_channel(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id, _, private, owner) =
+    let (_, id, _, private, owner, _) =
         member_channel(&mut tx, &space, &channel, principal.user.id).await?;
     if private && !owner {
         let granted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.channel_members WHERE channel_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
@@ -233,7 +234,7 @@ pub(super) async fn accept_channel_invitation(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<Json<Channel>, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (space_id, id, name, private, _) =
+    let (space_id, id, name, private, _, category_id) =
         member_channel(&mut tx, &space, &channel, principal.user.id).await?;
     if !private {
         return Err(not_found());
@@ -267,6 +268,7 @@ pub(super) async fn accept_channel_invitation(
         name,
         private,
         joined: true,
+        category_id,
     }))
 }
 
@@ -276,7 +278,7 @@ pub(super) async fn decline_channel_invitation(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id, _, _, _) = member_channel(&mut tx, &space, &channel, principal.user.id).await?;
+    let (_, id, _, _, _, _) = member_channel(&mut tx, &space, &channel, principal.user.id).await?;
     let changed = sqlx::query("UPDATE public.channel_invitations SET status='declined',updated_at=now() WHERE channel_id=$1 AND user_id=$2 AND status='pending' AND updated_at > now()-interval '7 days'")
         .bind(id).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
     if changed.rows_affected() != 1 {

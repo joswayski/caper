@@ -138,6 +138,9 @@ pub fn rename(widget: &gtk::Widget, name: &str) {
 /// New message. Neither is a valid conversation id.
 const SELF_NOTES: &str = "\u{0}self-notes";
 const NEW_MESSAGE: &str = "\u{0}new-message";
+/// Category ids this client keeps collapsed in the sidebar, across spaces
+/// and runs (web's `caper:collapsed-categories`).
+const COLLAPSED_CATEGORIES: &str = "collapsed-categories";
 
 fn clear(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
@@ -1249,7 +1252,8 @@ impl App {
         ui.channels.connect_row_activated(move |_, row| {
             let id = usize::try_from(row.index())
                 .ok()
-                .and_then(|index| app.channel_ids.borrow().get(index).cloned());
+                .and_then(|index| app.channel_ids.borrow().get(index).cloned())
+                .filter(|id| !id.is_empty());
             if let Some(id) = id {
                 let mut state = app.state.borrow_mut();
                 if state.channel.as_deref() != Some(&id) {
@@ -7309,6 +7313,110 @@ impl App {
         icon
     }
 
+    /// A category's sidebar heading, as web's: the chevron, emoji, name and
+    /// count fold or unfold it; owners also get Create channel in it and
+    /// Edit category. Not a channel, so it can't be selected or activated.
+    fn category_heading(
+        self: &Rc<Self>,
+        state: &State,
+        category: &caper_client::model::ChannelCategory,
+        count: usize,
+        open: bool,
+    ) -> gtk::ListBoxRow {
+        let name = category.name.as_str();
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        let toggle: gtk::Button = named(
+            "GtkButton",
+            &format!(
+                "{name}, {count} {}, {}",
+                if count == 1 { "channel" } else { "channels" },
+                if open { "expanded" } else { "collapsed" }
+            ),
+        );
+        toggle.add_css_class("flat");
+        toggle.add_css_class("section-toggle");
+        toggle.add_css_class("category-toggle");
+        if !open {
+            toggle.add_css_class("collapsed");
+        }
+        toggle.set_tooltip_text(Some(name));
+        toggle.set_hexpand(true);
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        inner.append(&self.images.icon_image(Icon::ChevronDown, "#b9bcbe", 12));
+        if let Some(emoji) = &category.emoji {
+            match caper_client::emoji::find(emoji) {
+                Some(entry) => inner.append(&self.images.emoji_image(entry, 16)),
+                None => inner.append(&label(emoji, &[])),
+            }
+        }
+        let title = label(name, &["category-name"]);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        inner.append(&title);
+        inner.append(&label(&count.to_string(), &["section-count"]));
+        toggle.set_child(Some(&inner));
+        let (weak, id) = (Rc::downgrade(self), category.id.clone());
+        toggle.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let mut folded: Vec<String> = app.prefs.get(COLLAPSED_CATEGORIES).unwrap_or_default();
+            {
+                let mut state = app.state.borrow_mut();
+                // A folded section unfolds with this category open.
+                if state.channels_collapsed {
+                    state.channels_collapsed = false;
+                    folded.retain(|item| *item != id);
+                } else if let Some(index) = folded.iter().position(|item| *item == id) {
+                    folded.remove(index);
+                } else {
+                    folded.push(id.clone());
+                }
+                state.layout += 1;
+            }
+            app.prefs.set(COLLAPSED_CATEGORIES, folded);
+            // The list rebuilds after this button's click finishes.
+            glib::idle_add_local_once(move || app.render());
+        });
+        line.append(&toggle);
+        if state.owner() {
+            let can_create = state.can_create_channel();
+            let create: gtk::Button = named("GtkButton", &format!("Create channel in {name}"));
+            create.set_child(Some(&self.images.icon_image(Icon::Plus, "#b9bcbe", 14)));
+            create.set_tooltip_text(Some(&if can_create {
+                format!("Create channel in {name}")
+            } else {
+                state.create_channel_tooltip()
+            }));
+            create.set_sensitive(can_create);
+            let edit: gtk::Button = named("GtkButton", &format!("Edit {name}"));
+            edit.set_child(Some(&self.images.icon_image(Icon::Settings, "#b9bcbe", 14)));
+            edit.set_tooltip_text(Some("Edit category"));
+            for (index, button) in [&create, &edit].into_iter().enumerate() {
+                button.add_css_class("flat");
+                button.add_css_class("row-action");
+                button.add_css_class("row-options");
+                button.set_valign(gtk::Align::Center);
+                let (weak, id) = (Rc::downgrade(self), category.id.clone());
+                button.connect_clicked(move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        if index == 0 {
+                            app.open_create_channel_in(Some(id.clone()));
+                        } else {
+                            app.open_category(Some(id.clone()));
+                        }
+                    }
+                });
+                line.append(button);
+            }
+        }
+        let row: gtk::ListBoxRow = named("GtkListBoxRow", &format!("{name} category"));
+        row.add_css_class("category-heading");
+        row.set_selectable(false);
+        row.set_activatable(false);
+        row.set_child(Some(&line));
+        row
+    }
+
     fn render_layout(self: &Rc<Self>) {
         let state = self.state.borrow();
         if self.rendered_layout.replace(state.layout) == state.layout {
@@ -7528,105 +7636,147 @@ impl App {
         } else {
             ui.channels_toggle.remove_css_class("collapsed");
         }
-        for channel in detail.map_or(&[][..], |detail| &detail.channels) {
-            let open = state.direct.is_none() && state.channel.as_deref() == Some(&channel.id);
-            let roster = self.channel_voice(&state, &channel.id);
-            // As web's `joinedChannels`: Browse finds the rest. A channel
-            // you're previewing stays while it's open.
-            if !channel.joined && !open || state.channels_collapsed && roster.is_none() {
-                continue;
+        // As web: channels outside any category, then each category under
+        // its heading (owners also see empty ones, to fill them).
+        let owner = state.owner();
+        let folded: Vec<String> = self.prefs.get(COLLAPSED_CATEGORIES).unwrap_or_default();
+        let is_open = |channel: &caper_client::model::Channel| {
+            state.direct.is_none() && state.channel.as_deref() == Some(&channel.id)
+        };
+        let groups = detail.map(|detail| {
+            detail
+                .channel_groups(owner)
+                .into_iter()
+                .map(|(category, channels)| match category {
+                    // A channel you're previewing stays while it's open.
+                    None => (
+                        None,
+                        detail
+                            .channels
+                            .iter()
+                            .filter(|channel| {
+                                channels.iter().any(|item| std::ptr::eq(*item, *channel))
+                                    || !channel.joined && is_open(channel)
+                            })
+                            .collect(),
+                    ),
+                    Some(category) => (Some(category), channels),
+                })
+                .collect::<Vec<(Option<&caper_client::model::ChannelCategory>, Vec<_>)>>()
+        });
+        for (category, channels) in groups.iter().flatten() {
+            let category_folded = state.channels_collapsed
+                || category.is_some_and(|category| folded.contains(&category.id));
+            if let Some(category) = category {
+                ui.channels.append(&self.category_heading(
+                    &state,
+                    category,
+                    channels.len(),
+                    !category_folded,
+                ));
+                // Headings aren't channels: activation finds no id.
+                ids.push(String::new());
             }
-            let (count, mentions) = unread
-                .and_then(|channels| channels.get(&channel.id))
-                .copied()
-                .unwrap_or_default();
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            line.append(&self.images.icon_image(
+            for &channel in channels {
+                let open = is_open(channel);
+                let roster = self.channel_voice(&state, &channel.id);
+                // As web's `joinedChannels`: Browse finds the rest. A folded
+                // category or section keeps its live voice rooms.
+                if !channel.joined && !open || category_folded && roster.is_none() {
+                    continue;
+                }
+                let (count, mentions) = unread
+                    .and_then(|channels| channels.get(&channel.id))
+                    .copied()
+                    .unwrap_or_default();
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                line.append(&self.images.icon_image(
+                    if channel.private {
+                        Icon::Lock
+                    } else {
+                        Icon::Hash
+                    },
+                    // As desktop: the open channel's mark is terracotta.
+                    if open { "#db6849" } else { "#b9bcbe" },
+                    14,
+                ));
+                let name = label(&channel.name, &[]);
+                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                name.set_hexpand(true);
+                if !channel.joined {
+                    name.add_css_class("muted");
+                } else if count > 0 {
+                    name.add_css_class("unread");
+                }
+                line.append(&name);
+                let scope = Scope::Channel {
+                    space: detail
+                        .map(|detail| detail.space.id.clone())
+                        .unwrap_or_default(),
+                    channel: channel.id.clone(),
+                };
+                // What the row says to assistive technologies: what it shows.
+                let mut spoken = vec![channel.name.clone()];
                 if channel.private {
-                    Icon::Lock
-                } else {
-                    Icon::Hash
-                },
-                // As desktop: the open channel's mark is terracotta.
-                if open { "#db6849" } else { "#b9bcbe" },
-                14,
-            ));
-            let name = label(&channel.name, &[]);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            name.set_hexpand(true);
-            if !channel.joined {
-                name.add_css_class("muted");
-            } else if count > 0 {
-                name.add_css_class("unread");
-            }
-            line.append(&name);
-            let scope = Scope::Channel {
-                space: detail
-                    .map(|detail| detail.space.id.clone())
-                    .unwrap_or_default(),
-                channel: channel.id.clone(),
-            };
-            // What the row says to assistive technologies: what it shows.
-            let mut spoken = vec![channel.name.clone()];
-            if channel.private {
-                spoken.push("private".into());
-            }
-            if !channel.joined {
-                spoken.push("not joined".into());
-            }
-            if let Some(muted) = state.muted_label(&scope) {
-                name.add_css_class("muted");
-                line.append(&self.muted_icon(&muted));
-                spoken.push("muted".into());
-            }
-            if count > 0 {
-                line.append(&badge(count, mentions > 0));
-                spoken.push(format!("{count} unread"));
-                if mentions > 0 {
-                    spoken.push("mentions you".into());
+                    spoken.push("private".into());
                 }
-            }
-            if let Some((_, people, _)) = &roster {
-                spoken.push(format!("{people} in voice"));
-            }
-            // As desktop: a live room you're not in says how many are there.
-            if let Some((_, people, false)) = &roster {
-                let live = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-                live.add_css_class("room-live");
-                live.append(&self.images.icon_image(Icon::AudioLines, "#4aa86b", 14));
-                live.append(&label(&people.to_string(), &["room-live-count"]));
-                live.set_tooltip_text(Some(&format!("{people} in voice")));
-                line.append(&live);
-            }
-            // A live room's card offers Join; quiet rows keep egui's
-            // headphones shortcut.
-            if roster.is_none()
-                && channel.joined
-                && let Some(join) = self.row_join(&state, &channel.id, &channel.name)
-            {
-                line.append(&join);
-            }
-            // As egui and web: "Channel options for general".
-            line.append(
-                &self.options_button(&format!("Channel options for {}", channel.name), &scope),
-            );
-            self.scope_menu_on(&line, scope);
-            let row: gtk::ListBoxRow = named("GtkListBoxRow", &spoken.join(", "));
-            match roster {
-                Some((roster, _, _)) => {
-                    let entry = gtk::Box::new(gtk::Orientation::Vertical, 4);
-                    entry.add_css_class("room-card");
-                    entry.append(&line);
-                    entry.append(&roster);
-                    row.set_child(Some(&entry));
+                if !channel.joined {
+                    spoken.push("not joined".into());
                 }
-                None => row.set_child(Some(&line)),
+                if let Some(muted) = state.muted_label(&scope) {
+                    name.add_css_class("muted");
+                    line.append(&self.muted_icon(&muted));
+                    spoken.push("muted".into());
+                }
+                if count > 0 {
+                    line.append(&badge(count, mentions > 0));
+                    spoken.push(format!("{count} unread"));
+                    if mentions > 0 {
+                        spoken.push("mentions you".into());
+                    }
+                }
+                if let Some((_, people, _)) = &roster {
+                    spoken.push(format!("{people} in voice"));
+                }
+                // As desktop: a live room you're not in says how many are there.
+                if let Some((_, people, false)) = &roster {
+                    let live = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                    live.add_css_class("room-live");
+                    live.append(&self.images.icon_image(Icon::AudioLines, "#4aa86b", 14));
+                    live.append(&label(&people.to_string(), &["room-live-count"]));
+                    live.set_tooltip_text(Some(&format!("{people} in voice")));
+                    line.append(&live);
+                }
+                // A live room's card offers Join; quiet rows keep egui's
+                // headphones shortcut.
+                if roster.is_none()
+                    && channel.joined
+                    && let Some(join) = self.row_join(&state, &channel.id, &channel.name)
+                {
+                    line.append(&join);
+                }
+                // As egui and web: "Channel options for general".
+                line.append(
+                    &self.options_button(&format!("Channel options for {}", channel.name), &scope),
+                );
+                self.scope_menu_on(&line, scope);
+                let row: gtk::ListBoxRow = named("GtkListBoxRow", &spoken.join(", "));
+                match roster {
+                    Some((roster, _, _)) => {
+                        let entry = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                        entry.add_css_class("room-card");
+                        entry.append(&line);
+                        entry.append(&roster);
+                        row.set_child(Some(&entry));
+                    }
+                    None => row.set_child(Some(&line)),
+                }
+                ui.channels.append(&row);
+                if open && let Some(row) = ui.channels.row_at_index(ids.len() as i32) {
+                    ui.channels.select_row(Some(&row));
+                }
+                ids.push(channel.id.clone());
             }
-            ui.channels.append(&row);
-            if open && let Some(row) = ui.channels.row_at_index(ids.len() as i32) {
-                ui.channels.select_row(Some(&row));
-            }
-            ids.push(channel.id.clone());
         }
         if state.direct.is_some() {
             ui.channels.unselect_all();

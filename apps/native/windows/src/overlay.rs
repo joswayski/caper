@@ -344,6 +344,9 @@ pub enum Kind {
     /// channel's privacy.
     CreateSpace,
     CreateChannel,
+    /// "Create a category" and "Edit category" (`categories`): a name and
+    /// an optional emoji; editing offers Delete category.
+    Category,
     /// "Invite people to {space}": its invite link and invitations.
     InvitePeople,
     /// The update review (`updates`): what's new and Restart to update.
@@ -439,6 +442,13 @@ pub enum Part {
     ReactorTab(usize),
     ReactorPerson(usize),
     Forward(crate::forward::Control),
+    /// The category dialog's emoji button and its chosen emoji (Remove);
+    /// Create a channel's and Channel settings' Category label and choice
+    /// `k` (0 is No category).
+    Emoji,
+    EmojiRemove,
+    CategoryLabel,
+    CategoryChoice(usize),
 }
 
 impl Part {
@@ -500,6 +510,10 @@ impl Part {
             Self::ReactorPerson(k) => 150_000 + k,
             // Forward controls have their own multi-component UIA identities.
             Self::Forward(_) => 160_000,
+            Self::Emoji => 30_213,
+            Self::EmojiRemove => 30_214,
+            Self::CategoryLabel => 30_215,
+            Self::CategoryChoice(k) => 170_000 + k,
         }
     }
 
@@ -617,6 +631,12 @@ pub struct Dialog {
     pub profile_edit: Option<Box<crate::profile::editor::Editor>>,
     pub reactors: Option<Box<crate::reactors::View>>,
     pub forwarding: Option<Box<crate::forward::Forward>>,
+    /// The category dialog's draft.
+    pub category: Option<Box<crate::categories::Draft>>,
+    /// Create a channel's and Channel settings' categories to choose from
+    /// (id, title), and the one chosen.
+    pub categories: Vec<(String, String)>,
+    pub category_choice: Option<String>,
     /// A confirmation's keyboard focus, Cancel or its action: Cancel
     /// first, as web's dialog autofocuses it.
     pub button: Option<Part>,
@@ -710,6 +730,9 @@ impl Dialog {
             profile_edit: None,
             reactors: None,
             forwarding: None,
+            category: None,
+            categories: Vec::new(),
+            category_choice: None,
             button: matches!(
                 kind,
                 Kind::Delete | Kind::Block | Kind::LeaveSpace | Kind::LeaveChannel
@@ -746,6 +769,7 @@ impl Dialog {
             Kind::JoinInvite | Kind::Invitation => self.invite_title(),
             Kind::CreateSpace => "Create a space".into(),
             Kind::CreateChannel => "Create a channel".into(),
+            Kind::Category => self.category_title(),
             Kind::InvitePeople => self.invite_people_title(),
             Kind::Update => Self::update_title().into(),
             Kind::LeaveSpace | Kind::LeaveChannel => {
@@ -782,6 +806,7 @@ impl Dialog {
                 self.browse.as_ref().map_or("", |b| b.space_name.as_str())
             ),
             Kind::JoinInvite | Kind::Invitation => self.invite_note(),
+            Kind::Category => self.category_note(),
             Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation => String::new(),
             Kind::InvitePeople => self.invite_people_note(),
             Kind::Update => self.update_note(),
@@ -972,6 +997,7 @@ impl Dialog {
             (Kind::CreateSpace, false) => "Create space",
             (Kind::CreateChannel, false) => "Create channel",
             (Kind::CreateSpace | Kind::CreateChannel, true) => "Creating\u{2026}",
+            (Kind::Category, _) => self.category_primary(),
             (Kind::InvitePeople, _) => self.invite_people_primary(),
             (Kind::Update, _) => self.update_primary(),
             (Kind::Profile, _) => "Save profile",
@@ -1039,6 +1065,7 @@ impl Dialog {
                         }
                         Kind::Invitation => true,
                         Kind::CreateSpace | Kind::CreateChannel => !self.create_name().is_empty(),
+                        Kind::Category => true,
                         Kind::InvitePeople => self.invite_enabled(part),
                         Kind::Update => true,
                         Kind::Profile => self.profile_enabled(part),
@@ -1058,6 +1085,8 @@ impl Dialog {
             Part::Retry if self.kind == Kind::InvitePeople => self.invite_enabled(part),
             Part::Retry if self.kind == Kind::Reactions => self.part_rect(part).is_some(),
             Part::ReactorTab(_) | Part::ReactorPerson(_) | Part::Forward(_) => true,
+            Part::Emoji | Part::EmojiRemove | Part::CategoryChoice(_) => !self.busy,
+            Part::CategoryLabel => true,
             Part::CancelInvite(_) => !self.busy,
             Part::SaveName => self.can_save_name(),
             Part::Vanity(k) => self.vanity_enabled(k),
@@ -1151,6 +1180,9 @@ impl Dialog {
                         | Part::RemoveMember(_)
                         | Part::DeleteOpen
                         | Part::ReactorTab(_)
+                        | Part::Emoji
+                        | Part::EmojiRemove
+                        | Part::CategoryChoice(_)
                 ) && contains(*r, x, y)
                     && match self.kind {
                         Kind::History | Kind::InvitePeople | Kind::Reactions => {
@@ -1265,6 +1297,9 @@ impl Dialog {
         }
         if matches!(self.kind, Kind::CreateSpace | Kind::CreateChannel) {
             y = self.relayout_create(g, inner, y, &mut parts)?;
+        }
+        if self.kind == Kind::Category {
+            y = self.relayout_category(g, inner, y, &mut parts)?;
         }
         if self.kind == Kind::Update {
             // The notes give up room so the actions stay on screen, as
@@ -1416,6 +1451,9 @@ impl Dialog {
         parts.push((Part::Cancel, (inner - pw - 8.0 - cw, y, cw, BUTTON_H)));
         parts.push((Part::Primary, (inner - pw, y, pw, BUTTON_H)));
         y += BUTTON_H;
+        if self.kind == Kind::Category {
+            y = self.relayout_category_danger(g, inner, y, &mut parts)?;
+        }
         let card_h = y + 2.0 * CARD_PAD;
         let (cx, cy) = (
             ((w - card_w) / 2.0).round(),
@@ -1429,9 +1467,11 @@ impl Dialog {
         self.parts = parts;
         if let Some((fx, fy, _, fh)) = self.part_rect(Part::Field) {
             let pad = match self.kind {
-                Kind::StartDirect | Kind::JoinInvite | Kind::CreateSpace | Kind::CreateChannel => {
-                    (fh - LINE) / 2.0
-                }
+                Kind::StartDirect
+                | Kind::JoinInvite
+                | Kind::CreateSpace
+                | Kind::CreateChannel
+                | Kind::Category => (fh - LINE) / 2.0,
                 _ => FIELD_PAD_Y,
             };
             // Create a channel's field starts after its # or lock.
@@ -1554,8 +1594,23 @@ impl Dialog {
                         let l = layout(g, &self.hint_text(), format, pw)?;
                         crate::text::draw(dc, &l, x, y, brush);
                     }
+                    Part::Label if self.kind == Kind::Category => {
+                        let l = layout(g, "Category name", &g.formats.dialog_note, pw)?;
+                        crate::text::draw(dc, &l, x, y, &g.brushes.text);
+                    }
                     Part::Label | Part::Guide | Part::Toggle => {
                         self.draw_create_part(g, dc, *part, (x, y, pw, ph))?
+                    }
+                    Part::Emoji
+                    | Part::EmojiRemove
+                    | Part::CategoryLabel
+                    | Part::CategoryChoice(_) => {
+                        self.draw_category_part(g, dc, *part, (x, y, pw, ph))?
+                    }
+                    Part::Heading(_) | Part::Line(_) | Part::DeleteOpen
+                        if self.kind == Kind::Category =>
+                    {
+                        self.draw_category_part(g, dc, *part, (x, y, pw, ph))?
                     }
                     Part::Preview => self.draw_preview(g, dc, (x, y, pw, ph))?,
                     Part::Line(k) if self.kind == Kind::Update => {
@@ -1606,6 +1661,7 @@ impl Dialog {
                         let tone = match self.kind {
                             // Leaving a channel is neutral, as on web.
                             Kind::Delete | Kind::Block | Kind::LeaveSpace => Tone::Danger,
+                            Kind::Category if self.category_confirming() => Tone::Danger,
                             _ => Tone::Primary,
                         };
                         self.button(g, dc, *part, self.primary_label(), (x, y, pw, ph), tone)?;
@@ -1681,6 +1737,7 @@ impl Dialog {
             Kind::StartDirect => Some("Username"),
             Kind::CreateSpace => Some("Gaming nights"),
             Kind::CreateChannel => Some("project-updates"),
+            Kind::Category => Some("Projects"),
             Kind::InvitePeople if self.settings_group().is_some() => Some("Add by username"),
             Kind::InvitePeople => Some("Exact username"),
             // web's and egui's example under an empty field.
@@ -2205,6 +2262,8 @@ impl App {
     }
 
     pub(crate) fn open_dialog(&mut self, d: Dialog) {
+        // The picker shows over dialogs, so none is left open under one.
+        self.close_picker();
         self.set_composer_focus(false);
         let editing = matches!(
             d.kind,
@@ -2214,6 +2273,7 @@ impl App {
                 | Kind::JoinInvite
                 | Kind::CreateSpace
                 | Kind::CreateChannel
+                | Kind::Category
                 | Kind::InvitePeople
                 | Kind::Profile
                 | Kind::Forward
@@ -2264,6 +2324,9 @@ impl App {
     }
 
     pub fn close_dialog(&mut self) {
+        if self.category_emoji_open() {
+            self.close_picker();
+        }
         if let Some(d) = self.dialog.take() {
             if d.kind == Kind::Profile {
                 self.settings_back = None;
@@ -2325,9 +2388,12 @@ impl App {
             if matches!(d.kind, Kind::CreateSpace | Kind::CreateChannel) {
                 d.normalize_name();
             }
+            if d.kind == Kind::Category {
+                d.limit_category_name();
+            }
             if matches!(
                 d.kind,
-                Kind::JoinInvite | Kind::CreateSpace | Kind::CreateChannel
+                Kind::JoinInvite | Kind::CreateSpace | Kind::CreateChannel | Kind::Category
             ) {
                 let typed = d.draft();
                 if typed != d.resolved {
@@ -2389,6 +2455,51 @@ impl App {
             Part::Toggle => {
                 d.private = !d.private;
             }
+            Part::CategoryChoice(k) => d.choose_category(k),
+            Part::Emoji if d.kind == Kind::Category => return self.toggle_category_emoji(),
+            Part::EmojiRemove if d.kind == Kind::Category => {
+                if let Some(c) = &mut d.category {
+                    c.emoji = None;
+                }
+            }
+            Part::DeleteOpen if d.kind == Kind::Category => {
+                if let Some(c) = &mut d.category {
+                    c.confirm = true;
+                }
+                d.error = None;
+                d.field.focused = false;
+                d.button = Some(Part::Cancel);
+                self.events |= EV_FOCUS;
+            }
+            Part::Cancel if d.kind == Kind::Category && d.category_confirming() => {
+                if let Some(c) = &mut d.category {
+                    c.confirm = false;
+                }
+                d.error = None;
+                d.button = None;
+                d.field.focused = true;
+                self.events |= EV_FOCUS;
+            }
+            Part::Primary if d.kind == Kind::Category => {
+                let (Some(live), Some(c)) = (&self.live, d.category.as_deref()) else {
+                    return;
+                };
+                if c.confirm {
+                    let Some(id) = c.id.clone() else { return };
+                    d.busy = true;
+                    d.error = None;
+                    live.delete_category(id);
+                } else {
+                    let name = d.draft().trim().to_owned();
+                    if name.is_empty() {
+                        d.error = Some(crate::categories::EMPTY_NAME.into());
+                    } else {
+                        d.busy = true;
+                        d.error = None;
+                        live.save_category(c.id.clone(), name, c.emoji.clone());
+                    }
+                }
+            }
             Part::Primary if matches!(d.kind, Kind::CreateSpace | Kind::CreateChannel) => {
                 let Some(live) = &mut self.live else { return };
                 // Web validates on submit and says why.
@@ -2404,7 +2515,8 @@ impl App {
                     None => {
                         d.busy = true;
                         d.error = None;
-                        live.create(name, channel.then_some(d.private));
+                        let category = d.category_choice.clone();
+                        live.create(name, channel.then_some((d.private, category)));
                     }
                 }
             }
@@ -2599,7 +2711,10 @@ impl App {
             | Part::ReactorTab(_)
             | Part::ReactorPerson(_)
             | Part::Forward(_)
-            | Part::Profile(_) => {}
+            | Part::Profile(_)
+            | Part::Emoji
+            | Part::EmojiRemove
+            | Part::CategoryLabel => {}
         }
         self.dialog_changed();
         if let Err(e) = self.drain_live() {
@@ -2749,6 +2864,7 @@ impl App {
                     | Kind::Invitation
                     | Kind::CreateSpace
                     | Kind::CreateChannel
+                    | Kind::Category
             ) && d.busy
         }) else {
             return;
@@ -3112,6 +3228,7 @@ impl App {
                                     | Kind::JoinInvite
                                     | Kind::CreateSpace
                                     | Kind::CreateChannel
+                                    | Kind::Category
                             ) =>
                     {
                         self.dialog_activate(Part::Primary)
@@ -3177,6 +3294,7 @@ impl App {
                         | Kind::JoinInvite
                         | Kind::CreateSpace
                         | Kind::CreateChannel
+                        | Kind::Category
                         | Kind::InvitePeople
                 ) && d.field.focused
                     && !d.busy

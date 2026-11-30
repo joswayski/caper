@@ -5,7 +5,7 @@ import UIKit
 /// direct messages, with the account bar beneath. The conversation slides over it.
 final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private enum Item: Hashable {
-        case notificationError, liveNow, channelsHeader, channel(String), search, browseResult(String), searchEmpty, channelInvitation(String), listError
+        case notificationError, liveNow, channelsHeader, categoryHeader(String), channel(String), search, browseResult(String), searchEmpty, channelInvitation(String), listError
         case directHeading, requests, selfDirect, direct(String), newMessage
     }
 
@@ -54,6 +54,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     /// SwiftUI's Channels toggle: collapsed keeps only live rows.
     private var channelsExpanded = true
     private var channelRows: [String: Channel] = [:]
+    /// Each listed category and its joined-channel count, for its header.
+    private var categoryRows: [String: (category: ChannelCategory, count: Int)] = [:]
     private var selectedChannelID: String?
     private var unread: Set<String> = []
     private var directRows: [String: DirectMessageConversation] = [:]
@@ -290,9 +292,14 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         let headerRegistration = UICollectionView.CellRegistration<ChannelsHeaderCell, Item> { [weak self] cell, _, _ in
             self?.configure(cell)
         }
+        let categoryRegistration = UICollectionView.CellRegistration<CategoryHeaderCell, Item> { [weak self] cell, _, item in
+            guard let self, case let .categoryHeader(id) = item else { return }
+            self.configure(cell, categoryID: id)
+        }
         let provider: UICollectionViewDiffableDataSource<Int, Item>.CellProvider = { collection, path, item in
             switch item {
             case .channelsHeader: return collection.dequeueConfiguredReusableCell(using: headerRegistration, for: path, item: item)
+            case .categoryHeader: return collection.dequeueConfiguredReusableCell(using: categoryRegistration, for: path, item: item)
             case .channel, .liveNow, .notificationError: return collection.dequeueConfiguredReusableCell(using: registration, for: path, item: item)
             case .search: return collection.dequeueConfiguredReusableCell(using: searchRegistration, for: path, item: item)
             case .browseResult: return collection.dequeueConfiguredReusableCell(using: resultRegistration, for: path, item: item)
@@ -458,12 +465,42 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             let create = UIAction(title: "Create channel", attributes: self.model.canCreateChannel ? [] : .disabled) { [weak self] _ in
                 self?.dialog(.createChannel)
             }
+            let category = UIAction(title: "Create category", attributes: self.model.canCreateCategory ? [] : .disabled) { [weak self] _ in
+                self?.dialog(.createCategory)
+            }
             let fold = UIAction(title: "\(self.channelsExpanded ? "Collapse" : "Expand") channels") { [weak self] _ in
                 guard let self else { return }
                 self.channelsExpanded.toggle()
                 self.render()
             }
-            completion([create, fold])
+            completion([create, category, fold])
+        }])
+    }
+
+    /// A category's header: its emoji, name and count, with the owner's
+    /// Create channel in … and the category's menu.
+    private func configure(_ cell: CategoryHeaderCell, categoryID id: String) {
+        guard let row = categoryRows[id] else { return }
+        let open = channelsExpanded && !model.collapsedCategoryIDs.contains(id)
+        cell.configure(row.category, count: row.count, expanded: open, owner: live && model.isOwner, canCreate: model.canCreateChannel)
+        cell.toggled = { [weak self] in
+            guard let self else { return }
+            // Under a collapsed Channels section, opening a category expands both.
+            if !self.channelsExpanded { self.channelsExpanded = true; self.model.setCategory(id, collapsed: false) }
+            else { self.model.setCategory(id, collapsed: !self.model.collapsedCategoryIDs.contains(id)) }
+            self.render()
+        }
+        cell.create = { [weak self] in
+            guard let self, let category = self.model.detail?.categories.first(where: { $0.id == id }) else { return }
+            self.dialog(.createChannelIn(category))
+        }
+        cell.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self, let category = self.model.detail?.categories.first(where: { $0.id == id }) else { return completion([]) }
+            let create = UIAction(title: "Create channel in \(category.name)", attributes: self.model.canCreateChannel ? [] : .disabled) { [weak self] _ in
+                self?.dialog(.createChannelIn(category))
+            }
+            let edit = UIAction(title: "Edit category") { [weak self] _ in self?.dialog(.editCategory(category)) }
+            completion([create, edit])
         }])
     }
 
@@ -605,17 +642,29 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         let canClose = !wide && live && (model.selectedChannelID != nil || model.selectedDirectMessageID != nil || model.visit != nil)
         closeNavigation.isHidden = !canClose
         closeWidth.constant = canClose ? 44 : 0
-        let joined = live ? UIKitBrowse.listedChannels(model, expanded: channelsExpanded) : detail?.channels.filter(\.joined) ?? []
+        // Uncategorized channels under Channels, then each category under its header.
+        let groups = live ? UIKitBrowse.listedGroups(model, expanded: channelsExpanded) : detail?.channelGroups(includeEmpty: false) ?? []
+        let joined = groups.flatMap(\.channels)
+        let counts = live ? model.channelGroups : groups
         let previous = channelRows
+        let previousCategories = categoryRows
         let previousBrowse = browseRows
         channelRows = Dictionary(uniqueKeysWithValues: joined.map { ($0.id, $0) })
+        categoryRows = [:]
+        for group in counts { if let category = group.category { categoryRows[category.id] = (category, group.channels.count) } }
         var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
         snapshot.appendSections([0])
         if live && model.notificationError != nil { snapshot.appendItems([.notificationError]) }
         if live && NativeLiveNowView.shows(model) { snapshot.appendItems([.liveNow]) }
         snapshot.appendItems([.channelsHeader])
         snapshot.reconfigureItems(dataSource.snapshot().indexOfItem(.channelsHeader) != nil ? [.channelsHeader] : [])
-        snapshot.appendItems(joined.map { .channel($0.id) })
+        for group in groups {
+            if let category = group.category { snapshot.appendItems([.categoryHeader(category.id)]) }
+            snapshot.appendItems(group.channels.map { .channel($0.id) })
+        }
+        // Headers read the collapsed set and ownership at configure time; refresh every shown one.
+        let shownCategories = groups.compactMap(\.category?.id).filter { previousCategories[$0] != nil }
+        snapshot.reconfigureItems(shownCategories.map { .categoryHeader($0) })
         // Browse channels: a search field, then every matching channel.
         if live, selectedSpace != browsedSpaceID { browsedSpaceID = selectedSpace; browsingChannels = false; channelSearch = "" }
         if live && browsingChannels {
@@ -982,7 +1031,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             cell.show(icon: "plus", text: "New message")
             cell.accessibilityLabel = "New message"
             cell.accessibilityIdentifier = "new-message"
-        case .channel, .channelInvitation, .liveNow, .search, .browseResult, .channelsHeader, .notificationError:
+        case .channel, .channelInvitation, .liveNow, .search, .browseResult, .channelsHeader, .categoryHeader, .notificationError:
             break
         }
         switch item { case .directHeading, .searchEmpty, .listError: return; default: break }
@@ -1081,7 +1130,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         switch source(for: collectionView).itemIdentifier(for: indexPath) {
         case let .browseResult(id):
             if live, let channel = browseRows[id] { Task { await model.select(channel: channel) } }
-        case .channel, .liveNow, .search, .channelsHeader, .searchEmpty, .listError, .notificationError:
+        case .channel, .liveNow, .search, .channelsHeader, .categoryHeader, .searchEmpty, .listError, .notificationError:
             break
         case let .channelInvitation(id):
             if let invitation = channelInvitations[id] { dialog(.channelInvitation(invitation)) }
@@ -1337,6 +1386,89 @@ final class ChannelsHeaderCell: UICollectionViewListCell {
         add.accessibilityHint = canCreate ? nil : "Channel limit reached."
         options.isHidden = !owner
     }
+}
+
+/// A category's header, as web's channel-category: a toggle whose chevron
+/// turns (emoji, name truncated, count), with the owner's Create channel in …
+/// and a menu holding it and Edit category.
+final class CategoryHeaderCell: UICollectionViewListCell {
+    var toggled: (() -> Void)?
+    var create: (() -> Void)?
+    var menu: UIMenu? { didSet { options.menu = menu } }
+    private let toggle = UIButton(type: .custom)
+    private let chevron = UIImageView(image: UIKitStyle.icon("chevron-down")?.resized(to: 16).withRenderingMode(.alwaysTemplate))
+    private let emoji = UIImageView()
+    private let title = UIKitStyle.label(size: 12, weight: .bold, color: UIKitStyle.muted)
+    private let count = UIKitStyle.label(size: 10, weight: .bold, color: UIKitStyle.muted)
+    private lazy var add = IconButton(icon: "plus", label: "Create channel", size: 16, side: 44) { [weak self] in self?.create?() }
+    private let options = UIButton(type: .system)
+    private var shownExpanded: Bool?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundConfiguration = .clear()
+        chevron.tintColor = UIKitStyle.muted
+        emoji.contentMode = .scaleAspectFit
+        title.numberOfLines = 1; title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        count.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let label = UIStackView(arrangedSubviews: [chevron, emoji, title, count])
+        label.spacing = 6
+        label.alignment = .center
+        label.isUserInteractionEnabled = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        toggle.addSubview(label)
+        toggle.translatesAutoresizingMaskIntoConstraints = false
+        toggle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        toggle.addAction(UIAction { [weak self] _ in self?.toggled?() }, for: .primaryActionTriggered)
+        add.tintColor = UIKitStyle.muted
+        options.setImage(UIKitStyle.icon("ellipsis")?.resized(to: 16), for: .normal)
+        options.tintColor = UIKitStyle.muted
+        options.showsMenuAsPrimaryAction = true
+        options.translatesAutoresizingMaskIntoConstraints = false
+        let row = UIStackView(arrangedSubviews: [toggle, UIView(), add, options])
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: toggle.leadingAnchor),
+            label.trailingAnchor.constraint(equalTo: toggle.trailingAnchor),
+            label.centerYAnchor.constraint(equalTo: toggle.centerYAnchor),
+            emoji.widthAnchor.constraint(equalToConstant: 16), emoji.heightAnchor.constraint(equalToConstant: 16),
+            toggle.heightAnchor.constraint(equalToConstant: 44),
+            options.widthAnchor.constraint(equalToConstant: 44), options.heightAnchor.constraint(equalToConstant: 44),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -6),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(_ category: ChannelCategory, count value: Int, expanded: Bool, owner: Bool, canCreate: Bool) {
+        title.text = category.name
+        count.text = "\(value)"
+        let artwork = category.emoji.flatMap(UIKitReactions.artwork(_:))
+        emoji.image = artwork.map { UIImage(cgImage: $0, scale: CGFloat($0.width) / 16, orientation: .up) }
+        emoji.isHidden = artwork == nil
+        let turn = { self.chevron.transform = expanded ? .identity : CGAffineTransform(rotationAngle: -.pi / 2) }
+        // A reused cell or a first layout turns at once; only a toggle animates.
+        if UIKitStyle.reduceMotion || window == nil || shownExpanded == nil { turn() }
+        else if shownExpanded != expanded { UIView.animate(withDuration: 0.15, delay: 0, options: .curveEaseOut, animations: turn) }
+        shownExpanded = expanded
+        toggle.accessibilityLabel = "\(category.name), \(value)"
+        toggle.accessibilityValue = expanded ? "Expanded" : "Collapsed"
+        toggle.accessibilityIdentifier = "category-toggle-\(category.id)"
+        add.isHidden = !owner
+        add.isEnabled = canCreate
+        add.accessibilityLabel = "Create channel in \(category.name)"
+        add.accessibilityHint = canCreate ? nil : "Channel limit reached."
+        add.accessibilityIdentifier = "category-create-channel-\(category.id)"
+        options.isHidden = !owner
+        options.accessibilityLabel = "Options for \(category.name)"
+        options.accessibilityIdentifier = "category-options-\(category.id)"
+    }
+    override func prepareForReuse() { super.prepareForReuse(); shownExpanded = nil }
 }
 
 /// The rule between Channels and Direct messages: drag to resize, double-tap

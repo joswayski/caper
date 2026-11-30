@@ -363,6 +363,29 @@ pub struct Channel {
     /// Older servers predate explicit channel membership; their channels were joined.
     #[serde(default = "default_joined")]
     pub joined: bool,
+    /// The category the sidebar lists this channel under, if any.
+    #[serde(default)]
+    pub category_id: Option<String>,
+}
+
+/// An owner-named group of channels, titled with an optional emoji.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelCategory {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub emoji: Option<String>,
+}
+
+impl ChannelCategory {
+    /// The heading text: the emoji, then the name.
+    pub fn title(&self) -> String {
+        match &self.emoji {
+            Some(emoji) => format!("{emoji} {}", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 fn default_joined() -> bool {
@@ -870,6 +893,8 @@ pub struct SpaceLimits {
 pub struct SpaceDetail {
     pub space: Space,
     pub channels: Vec<Channel>,
+    #[serde(default)]
+    pub categories: Vec<ChannelCategory>,
     pub members: Vec<Member>,
     #[serde(default)]
     pub channel_invitations: Vec<ChannelInvitation>,
@@ -879,6 +904,35 @@ pub struct SpaceDetail {
 }
 
 impl SpaceDetail {
+    /// The sidebar's joined channels in order: those outside any category
+    /// first (`None`), then each category with its channels. Categories with no
+    /// joined channels appear only when `include_empty` (owners fill them).
+    pub fn channel_groups(
+        &self,
+        include_empty: bool,
+    ) -> Vec<(Option<&ChannelCategory>, Vec<&Channel>)> {
+        let joined = || self.channels.iter().filter(|channel| channel.joined);
+        let known = |id: &Option<String>| {
+            id.as_ref()
+                .is_some_and(|id| self.categories.iter().any(|category| &category.id == id))
+        };
+        let mut groups = vec![(
+            None,
+            joined()
+                .filter(|channel| !known(&channel.category_id))
+                .collect::<Vec<_>>(),
+        )];
+        for category in &self.categories {
+            let channels: Vec<&Channel> = joined()
+                .filter(|channel| channel.category_id.as_deref() == Some(category.id.as_str()))
+                .collect();
+            if include_empty || !channels.is_empty() {
+                groups.push((Some(category), channels));
+            }
+        }
+        groups
+    }
+
     /// A private channel's readers, then the rest of the space, each in the
     /// space's order; `None` for public channels and older APIs.
     pub fn member_groups(&self, channel: Option<&str>) -> Option<(Vec<&Member>, Vec<&Member>)> {
@@ -4900,6 +4954,41 @@ mod tests {
         .unwrap();
         assert_eq!(detail.channel_invitations.len(), 1);
         assert_eq!(detail.channel_invitations[0].channel.name, "plans");
+    }
+
+    #[test]
+    fn channel_groups_list_uncategorized_first_then_each_category() {
+        let detail: SpaceDetail = serde_json::from_str(
+            r#"{"space":{"id":"s","name":"Studio","ownerId":"o"},"members":[],
+            "categories":[{"id":"w","name":"Work","emoji":"💼"},{"id":"e","name":"Empty"}],
+            "channels":[
+              {"id":"a","spaceId":"s","name":"standup","private":false,"categoryId":"w"},
+              {"id":"b","spaceId":"s","name":"general","private":false},
+              {"id":"c","spaceId":"s","name":"gone","private":false,"categoryId":"deleted"},
+              {"id":"d","spaceId":"s","name":"unjoined","private":false,"joined":false,"categoryId":"w"}]}"#,
+        )
+        .unwrap();
+        let names = |include_empty| {
+            detail
+                .channel_groups(include_empty)
+                .into_iter()
+                .map(|(category, channels)| {
+                    (
+                        category.map(ChannelCategory::title),
+                        channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        // A channel whose category is gone lists with the uncategorized ones.
+        assert_eq!(
+            names(false),
+            vec![
+                (None, vec!["general", "gone"]),
+                (Some("💼 Work".into()), vec!["standup"]),
+            ]
+        );
+        assert_eq!(names(true)[2], (Some("Empty".into()), vec![]));
     }
 
     #[test]

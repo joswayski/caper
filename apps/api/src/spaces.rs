@@ -273,7 +273,7 @@ struct Space {
     icon_asset: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Channel {
     id: String,
@@ -281,6 +281,18 @@ struct Channel {
     name: String,
     private: bool,
     joined: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category_id: Option<String>,
+}
+
+/// An owner-named group of channels, shown with an optional emoji.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Category {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    emoji: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -313,7 +325,26 @@ struct OrderInput {
 struct ChannelInput {
     name: String,
     private: bool,
+    /// Create only: the category to list the new channel under.
+    #[serde(default)]
+    category: Option<String>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CategoryInput {
+    name: String,
+    #[serde(default)]
+    emoji: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChannelCategoryInput {
+    category: Option<String>,
+}
+
+const CATEGORIES_PER_SPACE: i64 = 50;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -336,6 +367,15 @@ pub(crate) fn routes() -> Router<AppState> {
             get(get_space).patch(rename_space).delete(delete_space),
         )
         .route("/api/spaces/{space}/channels", post(create_channel))
+        .route("/api/spaces/{space}/categories", post(create_category))
+        .route(
+            "/api/spaces/{space}/categories/{category}",
+            patch(update_category).delete(delete_category),
+        )
+        .route(
+            "/api/spaces/{space}/channels/{channel}/category",
+            put(set_channel_category),
+        )
         .route(
             "/api/spaces/{space}/channels/{channel}",
             patch(update_channel).delete(delete_channel),
@@ -405,6 +445,38 @@ fn space_name(value: &str) -> Result<String, ApiError> {
     }
     Ok(value.to_owned())
 }
+
+fn category_name(value: &str) -> Result<String, ApiError> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > 50 || !crate::names::visible(value) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid category name",
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+fn category_emoji(value: Option<&str>) -> Result<Option<&'static str>, ApiError> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(value) => crate::chat::normalized_emoji(value).map(Some),
+    }
+}
+
+/// A live category of this space, by its external id.
+async fn space_category(
+    tx: &mut Transaction<'_, Postgres>,
+    space: i64,
+    category: &str,
+) -> Result<i64, ApiError> {
+    sqlx::query_scalar("SELECT id FROM public.channel_categories WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL")
+        .bind(category).bind(space).fetch_optional(&mut **tx).await.map_err(database_error)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "category not found"))
+}
+
+/// The live category a channel is listed under, if any.
+pub(crate) const CHANNEL_CATEGORY: &str = "(SELECT k.external_id FROM public.channel_categories k WHERE k.id=c.category_id AND k.deleted_at IS NULL)";
 
 fn channel_name(value: &str) -> Result<&str, ApiError> {
     if value.is_empty()
@@ -584,22 +656,33 @@ async fn get_space(
     .await
     .map_err(database_error)?
     .ok_or_else(not_found)?;
-    let channels: Vec<Channel> = sqlx::query_as::<_, (String, String, String, bool, bool)>(
+    let channels: Vec<Channel> = sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>)>(&format!(
         "SELECT c.external_id,s.external_id,c.name,c.private,
-         EXISTS(SELECT 1 FROM public.channel_joins WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL)
+         EXISTS(SELECT 1 FROM public.channel_joins WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL),
+         {CHANNEL_CATEGORY}
          FROM public.channels c
          JOIN public.spaces s ON s.id=c.space_id
          WHERE c.space_id=$1 AND c.deleted_at IS NULL
            AND (s.owner_id=$2 OR NOT c.private OR EXISTS (SELECT 1 FROM public.channel_members WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL))
          ORDER BY c.id",
-    )
+    ))
     .bind(row.0)
     .bind(principal.user.id)
     .fetch_all(pool)
     .await
     .map_err(database_error)?
     .into_iter()
-    .map(|(id, space_id, name, private, joined)| Channel { id, space_id, name, private, joined })
+    .map(|(id, space_id, name, private, joined, category_id)| Channel { id, space_id, name, private, joined, category_id })
+    .collect();
+    let categories: Vec<Category> = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT external_id,name,emoji FROM public.channel_categories WHERE space_id=$1 AND deleted_at IS NULL ORDER BY id",
+    )
+    .bind(row.0)
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?
+    .into_iter()
+    .map(|(id, name, emoji)| Category { id, name, emoji })
     .collect();
     let invitations: Vec<Value> = sqlx::query_as::<_,(String,String,String,String)>(
         "SELECT c.external_id,c.name,u.username,u.display_name FROM public.channel_invitations i
@@ -611,7 +694,7 @@ async fn get_space(
              AND ((b.blocker_id=$2 AND b.blocked_id=s.owner_id) OR (b.blocker_id=s.owner_id AND b.blocked_id=$2)))
          ORDER BY i.updated_at,c.id"
     ).bind(row.0).bind(principal.user.id).fetch_all(pool).await.map_err(database_error)?
-        .into_iter().map(|(id,name,username,display_name)|json!({"channel":Channel{id,space_id:space.clone(),name,private:true,joined:false},"inviter":{"username":username,"displayName":display_name}})).collect();
+        .into_iter().map(|(id,name,username,display_name)|json!({"channel":Channel{id,space_id:space.clone(),name,private:true,joined:false,category_id:None},"inviter":{"username":username,"displayName":display_name}})).collect();
     let members = members(pool, row.0).await?;
     // Who can read each private channel you can see (the owner and its grants),
     // so member lists can lead with the channel's own people.
@@ -635,7 +718,7 @@ async fn get_space(
     .map(|(channel, ids)| (channel, json!(ids)))
     .collect();
     Ok(Json(
-        json!({"space":Space{id:row.2,name:row.1,owner_id:row.3,icon_asset:row.4},"channels":channels,"members":members,"channelMembers":channel_members,"channelInvitations":invitations}),
+        json!({"space":Space{id:row.2,name:row.1,owner_id:row.3,icon_asset:row.4},"channels":channels,"categories":categories,"members":members,"channelMembers":channel_members,"channelInvitations":invitations}),
     ))
 }
 
@@ -727,14 +810,19 @@ async fn create_channel(
     if count >= state.config.space_limits.channels_per_space {
         return Err(conflict("channel limit reached"));
     }
+    let category = match input.category.as_deref() {
+        Some(category) => Some(space_category(&mut tx, space_id, category).await?),
+        None => None,
+    };
     let id = random_id(12);
     let internal: i64 = sqlx::query_scalar(
-        "INSERT INTO public.channels (external_id,space_id,name,private) VALUES ($1,$2,$3,$4) RETURNING id",
+        "INSERT INTO public.channels (external_id,space_id,name,private,category_id) VALUES ($1,$2,$3,$4,$5) RETURNING id",
     )
     .bind(&id)
     .bind(space_id)
     .bind(name)
     .bind(input.private)
+    .bind(category)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| constraint_or_database(error, "channel name already exists"))?;
@@ -753,6 +841,7 @@ async fn create_channel(
             name: name.to_owned(),
             private: input.private,
             joined: true,
+            category_id: category.and(input.category),
         }),
     ))
 }
@@ -764,6 +853,12 @@ async fn update_channel(
     Json(input): Json<ChannelInput>,
 ) -> Result<Json<Channel>, ApiError> {
     let name = channel_name(&input.name)?;
+    if input.category.is_some() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "move channels with their category route",
+        ));
+    }
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
     let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
     let changed=sqlx::query("UPDATE public.channels SET name=$3,private=$4 WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL")
@@ -771,7 +866,7 @@ async fn update_channel(
     if changed.rows_affected() != 1 {
         return Err(not_found());
     }
-    let joined: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.channel_joins cj JOIN public.channels c ON c.id=cj.channel_id WHERE c.external_id=$1 AND cj.user_id=$2 AND cj.deleted_at IS NULL)")
+    let (joined, category_id): (bool, Option<String>) = sqlx::query_as(&format!("SELECT EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL),{CHANNEL_CATEGORY} FROM public.channels c WHERE c.external_id=$1"))
         .bind(&channel).bind(principal.user.id).fetch_one(&mut *tx).await.map_err(database_error)?;
     if !input.private {
         sqlx::query("UPDATE public.channel_invitations SET status='revoked',updated_at=now() WHERE channel_id=(SELECT id FROM public.channels WHERE external_id=$1) AND status='pending'")
@@ -784,7 +879,116 @@ async fn update_channel(
         name: name.to_owned(),
         private: input.private,
         joined,
+        category_id,
     }))
+}
+
+async fn create_category(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(space): Path<String>,
+    Json(input): Json<CategoryInput>,
+) -> Result<(StatusCode, Json<Category>), ApiError> {
+    let name = category_name(&input.name)?;
+    let emoji = category_emoji(input.emoji.as_deref())?;
+    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
+    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.channel_categories WHERE space_id=$1 AND deleted_at IS NULL",
+    )
+    .bind(space_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if count >= CATEGORIES_PER_SPACE {
+        return Err(conflict("category limit reached"));
+    }
+    let id = random_id(12);
+    sqlx::query(
+        "INSERT INTO public.channel_categories (external_id,space_id,name,emoji) VALUES ($1,$2,$3,$4)",
+    )
+    .bind(&id)
+    .bind(space_id)
+    .bind(&name)
+    .bind(emoji)
+    .execute(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(Category {
+            id,
+            name,
+            emoji: emoji.map(str::to_owned),
+        }),
+    ))
+}
+
+async fn update_category(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path((space, category)): Path<(String, String)>,
+    Json(input): Json<CategoryInput>,
+) -> Result<Json<Category>, ApiError> {
+    let name = category_name(&input.name)?;
+    let emoji = category_emoji(input.emoji.as_deref())?;
+    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
+    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let id = space_category(&mut tx, space_id, &category).await?;
+    sqlx::query("UPDATE public.channel_categories SET name=$2,emoji=$3 WHERE id=$1")
+        .bind(id)
+        .bind(&name)
+        .bind(emoji)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(Json(Category {
+        id: category,
+        name,
+        emoji: emoji.map(str::to_owned),
+    }))
+}
+
+/// Removes a category. Its channels stay and list as uncategorized.
+async fn delete_category(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path((space, category)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
+    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let id = space_category(&mut tx, space_id, &category).await?;
+    sqlx::query("UPDATE public.channel_categories SET deleted_at=now() WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Lists a channel under a category, or under none with `null`.
+async fn set_channel_category(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path((space, channel)): Path<(String, String)>,
+    Json(input): Json<ChannelCategoryInput>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
+    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let category = match input.category.as_deref() {
+        Some(category) => Some(space_category(&mut tx, space_id, category).await?),
+        None => None,
+    };
+    let changed = sqlx::query("UPDATE public.channels SET category_id=$3 WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL")
+        .bind(&channel).bind(space_id).bind(category).execute(&mut *tx).await.map_err(database_error)?;
+    if changed.rows_affected() != 1 {
+        return Err(not_found());
+    }
+    tx.commit().await.map_err(database_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_channel(
@@ -1305,6 +1509,238 @@ mod tests {
         }
     }
 
+    #[test]
+    fn validates_category_names_and_emoji() {
+        assert_eq!(category_name("  Projects ").unwrap(), "Projects");
+        assert!(category_name(" ").is_err());
+        assert!(category_name(&"a".repeat(51)).is_err());
+        assert!(category_name(&"a".repeat(50)).is_ok());
+        assert_eq!(category_emoji(None).unwrap(), None);
+        assert_eq!(category_emoji(Some(" ")).unwrap(), None);
+        assert_eq!(category_emoji(Some("🚀")).unwrap(), Some("🚀"));
+        assert!(category_emoji(Some("no")).is_err());
+        assert!(category_emoji(Some("🚀🚀")).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback CHAT_TEST_DATABASE_URL"]
+    async fn owners_group_channels_into_categories() {
+        let url = std::env::var("CHAT_TEST_DATABASE_URL")
+            .expect("CHAT_TEST_DATABASE_URL must point at disposable Postgres");
+        let options = PgConnectOptions::from_str(&url).unwrap();
+        assert!(matches!(options.get_host(), "127.0.0.1" | "localhost"));
+        let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
+        let database = format!("spaces_category_test_{}", Uuid::new_v4().simple());
+        admin
+            .execute(format!("CREATE DATABASE {database}").as_str())
+            .await
+            .unwrap();
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(options.database(&database))
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let mut users = Vec::new();
+        for username in ["owner", "member"] {
+            let external = random_id(12);
+            let id: i64 = sqlx::query_scalar("INSERT INTO public.users(external_id,username,display_name) VALUES($1,$2,$2) RETURNING id")
+                .bind(&external).bind(username).fetch_one(&pool).await.unwrap();
+            users.push(principal(id, &external, username));
+        }
+        let (owner, member) = (&users[0], &users[1]);
+        let state = AppState::with_database(
+            Config::test(true),
+            Arc::new(Cloudflare::new()),
+            Some(pool.clone()),
+        );
+        let space = random_id(12);
+        let space_id: i64 = sqlx::query_scalar("INSERT INTO public.spaces(external_id,name,owner_id) VALUES($1,'Team',$2) RETURNING id")
+            .bind(&space).bind(owner.user.id).fetch_one(&pool).await.unwrap();
+        let other_space = random_id(12);
+        sqlx::query("INSERT INTO public.spaces(external_id,name,owner_id) VALUES($1,'Other',$2)")
+            .bind(&other_space)
+            .bind(owner.user.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for user in [owner.user.id, member.user.id] {
+            sqlx::query("INSERT INTO public.space_members(space_id,user_id) VALUES($1,$2)")
+                .bind(space_id)
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let category = |user: &Principal, space: &str, name: &str, emoji: Option<&str>| {
+            create_category(
+                State(state.clone()),
+                Extension(user.clone()),
+                Path(space.to_owned()),
+                Json(CategoryInput {
+                    name: name.into(),
+                    emoji: emoji.map(Into::into),
+                }),
+            )
+        };
+        // Members can't manage categories; owners can, with an optional emoji.
+        assert_eq!(
+            category(member, &space, "Work", None)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::NOT_FOUND
+        );
+        let (_, Json(work)) = category(owner, &space, " Work ", Some("💼")).await.unwrap();
+        assert_eq!(
+            (work.name.as_str(), work.emoji.as_deref()),
+            ("Work", Some("💼"))
+        );
+        let (_, Json(fun)) = category(owner, &space, "Fun", None).await.unwrap();
+        let (_, Json(elsewhere)) = category(owner, &other_space, "Elsewhere", None)
+            .await
+            .unwrap();
+
+        let (_, Json(standup)) = create_channel(
+            State(state.clone()),
+            Extension(owner.clone()),
+            Path(space.clone()),
+            Json(ChannelInput {
+                name: "standup".into(),
+                private: false,
+                category: Some(work.id.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(standup.category_id.as_deref(), Some(work.id.as_str()));
+        // Another space's category is not this space's.
+        let foreign = create_channel(
+            State(state.clone()),
+            Extension(owner.clone()),
+            Path(space.clone()),
+            Json(ChannelInput {
+                name: "foreign".into(),
+                private: false,
+                category: Some(elsewhere.id.clone()),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND);
+        let (_, Json(games)) = create_channel(
+            State(state.clone()),
+            Extension(owner.clone()),
+            Path(space.clone()),
+            Json(ChannelInput {
+                name: "games".into(),
+                private: false,
+                category: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let move_to = |user: &Principal, channel: &str, category: Option<&str>| {
+            set_channel_category(
+                State(state.clone()),
+                Extension(user.clone()),
+                Path((space.clone(), channel.to_owned())),
+                Json(ChannelCategoryInput {
+                    category: category.map(Into::into),
+                }),
+            )
+        };
+        assert_eq!(
+            move_to(member, &games.id, Some(&fun.id))
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::NOT_FOUND
+        );
+        move_to(owner, &games.id, Some(&fun.id)).await.unwrap();
+        // Renaming a channel keeps its category.
+        let Json(renamed) = update_channel(
+            State(state.clone()),
+            Extension(owner.clone()),
+            Path((space.clone(), games.id.clone())),
+            Json(ChannelInput {
+                name: "board-games".into(),
+                private: false,
+                category: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(renamed.category_id.as_deref(), Some(fun.id.as_str()));
+        let Json(edited) = update_category(
+            State(state.clone()),
+            Extension(owner.clone()),
+            Path((space.clone(), fun.id.clone())),
+            Json(CategoryInput {
+                name: "Hangout".into(),
+                emoji: Some("🎲".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(edited.emoji.as_deref(), Some("🎲"));
+
+        let detail = |user: &Principal| {
+            get_space(
+                State(state.clone()),
+                Extension(user.clone()),
+                Path(space.clone()),
+            )
+        };
+        let Json(seen) = detail(member).await.unwrap();
+        assert_eq!(
+            seen["categories"],
+            json!([{"id":work.id,"name":"Work","emoji":"💼"},{"id":fun.id,"name":"Hangout","emoji":"🎲"}])
+        );
+        let category_of = |seen: &Value, channel: &str| {
+            seen["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == channel)
+                .unwrap()
+                .get("categoryId")
+                .cloned()
+        };
+        assert_eq!(category_of(&seen, &games.id), Some(json!(fun.id)));
+
+        // Removing a category leaves its channels, now uncategorized.
+        delete_category(
+            State(state.clone()),
+            Extension(owner.clone()),
+            Path((space.clone(), work.id.clone())),
+        )
+        .await
+        .unwrap();
+        let Json(seen) = detail(owner).await.unwrap();
+        assert_eq!(
+            seen["categories"],
+            json!([{"id":fun.id,"name":"Hangout","emoji":"🎲"}])
+        );
+        assert_eq!(category_of(&seen, &standup.id), None);
+        assert_eq!(
+            move_to(owner, &standup.id, Some(&work.id))
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::NOT_FOUND
+        );
+        move_to(owner, &games.id, None).await.unwrap();
+        let Json(seen) = detail(owner).await.unwrap();
+        assert_eq!(category_of(&seen, &games.id), None);
+
+        pool.close().await;
+        admin
+            .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+            .await
+            .unwrap();
+    }
+
     fn principal(id: i64, external_id: &str, username: &str) -> Principal {
         Principal {
             user: User {
@@ -1643,6 +2079,7 @@ mod tests {
             Json(ChannelInput {
                 name: "private".into(),
                 private: false,
+                category: None,
             }),
         )
         .await
@@ -1726,6 +2163,7 @@ mod tests {
             Json(ChannelInput {
                 name: "last-a".into(),
                 private: false,
+                category: None,
             }),
         );
         let two = create_channel(
@@ -1735,6 +2173,7 @@ mod tests {
             Json(ChannelInput {
                 name: "last-b".into(),
                 private: false,
+                category: None,
             }),
         );
         let (one, two) = tokio::join!(one, two);

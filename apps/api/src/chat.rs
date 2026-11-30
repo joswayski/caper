@@ -667,7 +667,7 @@ struct ReactionInput {
     active: bool,
 }
 
-fn normalized_emoji(value: &str) -> Result<&'static str, ApiError> {
+pub(crate) fn normalized_emoji(value: &str) -> Result<&'static str, ApiError> {
     emojis::get(value)
         // Keep the API and the bundled web artwork on the same emoji version.
         .filter(|emoji| emoji.emoji_version() <= emojis::EmojiVersion::new(15, 0))

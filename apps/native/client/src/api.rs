@@ -979,14 +979,83 @@ impl Api {
         space: &str,
         name: &str,
         private: bool,
+        category: Option<&str>,
     ) -> Result<Channel, ApiError> {
+        let mut body = json!({"name":name,"private":private});
+        if let Some(category) = category {
+            body["category"] = json!(category);
+        }
         self.request(
             Method::POST,
             &format!("api/spaces/{space}/channels"),
             Some(token),
             None,
-            Some(json!({"name":name,"private":private})),
+            Some(body),
         )
+    }
+
+    /// Creates a category, or renames it and sets its emoji with `category`.
+    pub fn save_category(
+        &self,
+        token: &str,
+        space: &str,
+        category: Option<&str>,
+        name: &str,
+        emoji: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let body = Some(json!({"name":name,"emoji":emoji}));
+        checked(match category {
+            Some(id) => self.raw(
+                Method::PATCH,
+                &format!("api/spaces/{space}/categories/{id}"),
+                Some(token),
+                None,
+                body,
+            )?,
+            None => self.raw(
+                Method::POST,
+                &format!("api/spaces/{space}/categories"),
+                Some(token),
+                None,
+                body,
+            )?,
+        })
+        .map(|_| ())
+    }
+
+    /// Its channels stay, listed without a category.
+    pub fn delete_category(
+        &self,
+        token: &str,
+        space: &str,
+        category: &str,
+    ) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::DELETE,
+            &format!("api/spaces/{space}/categories/{category}"),
+            Some(token),
+            None,
+            None,
+        )?)
+        .map(|_| ())
+    }
+
+    /// Lists a channel under a category, or under none.
+    pub fn set_channel_category(
+        &self,
+        token: &str,
+        space: &str,
+        channel: &str,
+        category: Option<&str>,
+    ) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::PUT,
+            &format!("api/spaces/{space}/channels/{channel}/category"),
+            Some(token),
+            None,
+            Some(json!({"category":category})),
+        )?)
+        .map(|_| ())
     }
 
     pub fn update_channel(

@@ -832,6 +832,8 @@ public enum WorkspaceSheet: Identifiable {
     case login, profile, createSpace, joinInvite(OpenedInviteLink?), createChannel, newDirectMessage, manageSpace, manageChannel(Channel), invitation(Space), channelInvitation(ChannelInvitation), leaveSpace, audio, connection, diagnostics, privacy, notifications
     /// A group DM's name and members, and its Leave confirmation, by conversation ID.
     case groupSettings(String), leaveGroup(String)
+    /// A new channel preselected in a category, a new category, and a category's settings.
+    case createChannelIn(ChannelCategory), createCategory, editCategory(ChannelCategory)
     public var id: String {
         switch self {
         case .invitePeople(let spaceID, let channelID): "invite-people-\(spaceID)-\(channelID ?? "default")"
@@ -853,6 +855,9 @@ public enum WorkspaceSheet: Identifiable {
         case .notifications: "notifications"
         case .groupSettings(let id): "group-settings-\(id)"
         case .leaveGroup(let id): "leave-group-\(id)"
+        case .createChannelIn(let category): "create-channel-\(category.id)"
+        case .createCategory: "create-category"
+        case .editCategory(let category): "edit-category-\(category.id)"
         }
     }
 }
@@ -7866,8 +7871,9 @@ struct WorkspaceSheetView: View {
             case .connection: ScrollView { ConnectionDetailsView(voice: model.voice, close: close) }
             case .privacy: PrivacySheet(model: model, close: close)
             case .notifications: NotificationsSheet(model: model, close: close)
-            // The SwiftUI comparison app opens no group dialogs (fixture benchmark only).
-            case .groupSettings: EmptyView()
+            // The SwiftUI comparison app opens no group or category dialogs (fixture benchmark only).
+            case .groupSettings, .createCategory, .editCategory: EmptyView()
+            case .createChannelIn: ChannelEditor(model: model, channel: nil, close: close)
             case .leaveGroup(let id):
                 ConfirmationSheet(title: GroupDirect.leaveTitle(model.directMessages.first { $0.id == id }), detail: GroupDirect.leaveDetail,
                                   action: "Leave group", pendingLabel: "Leaving…", close: close) { try await model.leaveGroup(id: id) }

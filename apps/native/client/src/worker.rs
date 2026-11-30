@@ -674,6 +674,23 @@ pub enum AdminOperation {
         space: String,
         name: String,
         private: bool,
+        category: Option<String>,
+    },
+    /// Creates a category (`category: None`) or edits one.
+    SaveCategory {
+        space: String,
+        category: Option<String>,
+        name: String,
+        emoji: Option<String>,
+    },
+    DeleteCategory {
+        space: String,
+        category: String,
+    },
+    SetChannelCategory {
+        space: String,
+        channel: String,
+        category: Option<String>,
     },
     UpdateChannel {
         space: String,
@@ -739,6 +756,8 @@ pub enum AdminResult {
     ChannelCreated(Channel),
     ChannelUpdated(Channel),
     ChannelDeleted(String),
+    /// After a category change: the space as it now reads.
+    Categories(Box<SpaceDetail>),
     Members {
         channel: Option<String>,
         members: Vec<Member>,
@@ -3123,7 +3142,35 @@ fn execute_admin(
             space,
             name,
             private,
-        } => AdminResult::ChannelCreated(api.create_channel(token, &space, &name, private)?),
+            category,
+        } => AdminResult::ChannelCreated(api.create_channel(
+            token,
+            &space,
+            &name,
+            private,
+            category.as_deref(),
+        )?),
+        AdminOperation::SaveCategory {
+            space,
+            category,
+            name,
+            emoji,
+        } => {
+            api.save_category(token, &space, category.as_deref(), &name, emoji.as_deref())?;
+            AdminResult::Categories(Box::new(api.space(token, &space)?))
+        }
+        AdminOperation::DeleteCategory { space, category } => {
+            api.delete_category(token, &space, &category)?;
+            AdminResult::Categories(Box::new(api.space(token, &space)?))
+        }
+        AdminOperation::SetChannelCategory {
+            space,
+            channel,
+            category,
+        } => {
+            api.set_channel_category(token, &space, &channel, category.as_deref())?;
+            AdminResult::Categories(Box::new(api.space(token, &space)?))
+        }
         AdminOperation::UpdateChannel {
             space,
             channel,

@@ -110,10 +110,13 @@ public struct Channel: Codable, Equatable, Identifiable, Sendable {
     public let name: String
     public let `private`: Bool
     public let joined: Bool
+    /// The category the sidebar lists this channel under; nil for none.
+    public let categoryId: String?
 
-    private enum CodingKeys: String, CodingKey { case id, spaceId, name, `private`, joined }
-    public init(id: String, spaceId: String, name: String, private: Bool, joined: Bool = true) {
+    private enum CodingKeys: String, CodingKey { case id, spaceId, name, `private`, joined, categoryId }
+    public init(id: String, spaceId: String, name: String, private: Bool, joined: Bool = true, categoryId: String? = nil) {
         self.id = id; self.spaceId = spaceId; self.name = name; self.private = `private`; self.joined = joined
+        self.categoryId = categoryId
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -122,6 +125,57 @@ public struct Channel: Codable, Equatable, Identifiable, Sendable {
         name = try values.decode(String.self, forKey: .name)
         `private` = try values.decode(Bool.self, forKey: .private)
         joined = try values.decodeIfPresent(Bool.self, forKey: .joined) ?? true
+        categoryId = try values.decodeIfPresent(String.self, forKey: .categoryId)
+    }
+
+    /// The same channel listed under `categoryID` (nil for none).
+    public func inCategory(_ categoryID: String?) -> Channel {
+        Channel(id: id, spaceId: spaceId, name: name, private: `private`, joined: joined, categoryId: categoryID)
+    }
+}
+
+/// An owner-named group of channels, titled with an optional emoji.
+public struct ChannelCategory: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let emoji: String?
+
+    public init(id: String, name: String, emoji: String? = nil) { self.id = id; self.name = name; self.emoji = emoji }
+
+    /// The emoji, then the name, as pickers list it.
+    public var title: String { emoji.map { "\($0) \(name)" } ?? name }
+}
+
+/// One sidebar group of joined channels: `category` nil for those outside any.
+public struct ChannelGroup: Equatable, Sendable {
+    public let category: ChannelCategory?
+    public let channels: [Channel]
+}
+
+/// Shared category rules: web's CATEGORY_LIMIT, name check and collapsed set.
+public enum ChannelCategories {
+    /// The server's per-space category limit (409 past it).
+    public static let limit = 50
+    public static let deleteDetail = "Its channels stay, listed without a category."
+    private static let collapsedKey = "caper.collapsedCategories"
+
+    /// Nil when the server accepts `name` once trimmed: 1-50 characters.
+    public static func nameError(_ name: String) -> String? {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty { return "Enter a category name." }
+        return clean.count > 50 ? "Use 50 characters or fewer." : nil
+    }
+
+    /// The picker's choices: No category (nil), then each category's title.
+    public static func choices(_ categories: [ChannelCategory]) -> [(id: String?, title: String)] {
+        [(nil, "No category")] + categories.map { ($0.id, $0.title) }
+    }
+
+    static func savedCollapsed(_ defaults: UserDefaults = .standard) -> Set<String> {
+        Set(defaults.stringArray(forKey: collapsedKey) ?? [])
+    }
+    static func saveCollapsed(_ ids: Set<String>, _ defaults: UserDefaults = .standard) {
+        defaults.set(ids.sorted(), forKey: collapsedKey)
     }
 }
 
@@ -359,6 +413,8 @@ public struct SpacesResponse: Codable, Sendable {
 public struct SpaceDetail: Codable, Sendable {
     public let space: Space
     public let channels: [Channel]
+    /// The space's channel categories in display order; empty on older servers.
+    public let categories: [ChannelCategory]
     public let members: [Member]
     public let channelInvitations: [ChannelInvitation]
     /// Private channels you can read: who can read each (owner and grants).
@@ -366,10 +422,31 @@ public struct SpaceDetail: Codable, Sendable {
 
     /// A copy with the given parts replaced and every other field kept, so a
     /// new field can't be dropped by a partial rebuild.
-    func with(space: Space? = nil, channels: [Channel]? = nil, members: [Member]? = nil,
+    func with(space: Space? = nil, channels: [Channel]? = nil, categories: [ChannelCategory]? = nil, members: [Member]? = nil,
               channelInvitations: [ChannelInvitation]? = nil, channelMembers: [String: [String]]? = nil) -> SpaceDetail {
-        SpaceDetail(space: space ?? self.space, channels: channels ?? self.channels, members: members ?? self.members,
+        SpaceDetail(space: space ?? self.space, channels: channels ?? self.channels, categories: categories ?? self.categories,
+                    members: members ?? self.members,
                     channelInvitations: channelInvitations ?? self.channelInvitations, channelMembers: channelMembers ?? self.channelMembers)
+    }
+
+    /// The sidebar's joined channels in order: those outside any category first
+    /// (a channel whose category is gone counts as outside), then each category
+    /// with its channels. Categories with no joined channels appear only when
+    /// `includeEmpty` (owners fill them).
+    public func channelGroups(includeEmpty: Bool) -> [ChannelGroup] {
+        let joined = channels.filter(\.joined)
+        let known = Set(categories.map(\.id))
+        var groups = [ChannelGroup(category: nil, channels: joined.filter { $0.categoryId.map { !known.contains($0) } ?? true })]
+        for category in categories {
+            let listed = joined.filter { $0.categoryId == category.id }
+            if includeEmpty || !listed.isEmpty { groups.append(ChannelGroup(category: category, channels: listed)) }
+        }
+        return groups
+    }
+
+    /// The category `channel` lists under, nil when none or when it is gone.
+    public func category(of channel: Channel) -> ChannelCategory? {
+        channel.categoryId.flatMap { id in categories.first { $0.id == id } }
     }
 
     func withProfile(_ account: Account?) -> SpaceDetail {
@@ -388,15 +465,18 @@ public struct SpaceDetail: Codable, Sendable {
         memberGroups(channelID: channelID).map { $0.inChannel + $0.others } ?? members
     }
 
-    private enum CodingKeys: String, CodingKey { case space, channels, members, channelInvitations, channelMembers }
-    public init(space: Space, channels: [Channel], members: [Member], channelInvitations: [ChannelInvitation] = [], channelMembers: [String: [String]] = [:]) {
-        self.space = space; self.channels = channels; self.members = members; self.channelInvitations = channelInvitations
+    private enum CodingKeys: String, CodingKey { case space, channels, categories, members, channelInvitations, channelMembers }
+    public init(space: Space, channels: [Channel], categories: [ChannelCategory] = [], members: [Member], channelInvitations: [ChannelInvitation] = [],
+                channelMembers: [String: [String]] = [:]) {
+        self.space = space; self.channels = channels; self.categories = categories; self.members = members
+        self.channelInvitations = channelInvitations
         self.channelMembers = channelMembers
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         space = try values.decode(Space.self, forKey: .space)
         channels = try values.decode([Channel].self, forKey: .channels)
+        categories = try values.decodeIfPresent([ChannelCategory].self, forKey: .categories) ?? []
         members = try values.decode([Member].self, forKey: .members)
         channelInvitations = try values.decodeIfPresent([ChannelInvitation].self, forKey: .channelInvitations) ?? []
         channelMembers = try values.decodeIfPresent([String: [String]].self, forKey: .channelMembers) ?? [:]

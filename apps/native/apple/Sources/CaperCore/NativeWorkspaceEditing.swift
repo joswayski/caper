@@ -63,6 +63,8 @@ import Observation
     var channel: Channel?
     var name: String
     var privateChannel: Bool
+    /// The Category picker's choice; nil for No category.
+    var categoryID: String?
     var username = "" { didSet { if username != oldValue { memberStatus = nil; memberError = nil } } }
     var pending = false
     var error: String?
@@ -73,25 +75,38 @@ import Observation
     var memberError: String?
     var memberStatus: String?
     var refocusMember = false
-    init(model: AppModel, channel: Channel?, close: @escaping () -> Void) {
+    /// `category` preselects one for a new channel ("Create channel in …").
+    init(model: AppModel, channel: Channel?, category: String? = nil, close: @escaping () -> Void) {
         self.model = model; self.channel = channel; self.close = close
         spaceID = model.detail?.space.id; epoch = model.accountEpoch; name = channel?.name ?? ""; privateChannel = channel?.private ?? false
+        categoryID = channel.map { model.detail?.category(of: $0)?.id } ?? category
     }
     var current: Bool { model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.isOwner }
     var creating: Bool { channel == nil && pending }
-    var dirty: Bool { channel.map { name != $0.name || privateChannel != $0.private } ?? false }
+    /// The space's categories; the picker shows only when there are some.
+    var categories: [ChannelCategory] { model.detail?.categories ?? [] }
+    /// The chosen category while it still exists.
+    var category: String? { categoryID.flatMap { id in categories.contains { $0.id == id } ? id : nil } }
+    /// The category the channel is listed under now.
+    var liveCategory: String? { channel.flatMap { model.detail?.category(of: $0)?.id } }
+    var dirty: Bool { channel.map { name != $0.name || privateChannel != $0.private || category != liveCategory } ?? false }
     var candidates: [MentionCandidate] {
         guard !loadingMembers, membersError == nil else { return [] }
         return PeopleSuggestions.channelGrant(spaceMembers: model.detail?.members ?? [], channelMembers: members, invited: invitations, accountID: model.account?.id)
     }
     var canSave: Bool { current && !pending && (channel == nil ? !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : dirty) }
-    func reset() { guard !pending else { return }; name = channel?.name ?? ""; privateChannel = channel?.private ?? false; error = nil }
+    func reset() { guard !pending else { return }; name = channel?.name ?? ""; privateChannel = channel?.private ?? false; categoryID = liveCategory; error = nil }
     func save() {
-        guard canSave else { return }; let name = name, privateChannel = privateChannel
+        guard canSave else { return }; let name = name, privateChannel = privateChannel, category = category
         run { [self] in
-            let updated: Channel?
-            if let existing = channel { updated = try await model.updateChannel(existing, name: name, privateChannel: privateChannel) }
-            else { updated = try await model.createChannel(name: name, privateChannel: privateChannel) }
+            var updated: Channel?
+            if var existing = channel {
+                // The channel PATCH rejects a category; moving has its own route.
+                if category != liveCategory { existing = try await model.setChannelCategory(existing, categoryID: category); channel = existing }
+                if name != existing.name || privateChannel != existing.private {
+                    updated = try await model.updateChannel(existing, name: name, privateChannel: privateChannel)
+                } else { updated = existing }
+            } else { updated = try await model.createChannel(name: name, privateChannel: privateChannel, categoryID: category) }
             guard current else { return }
             if channel != nil || updated?.private == true {
                 let wasPrivate = channel?.private == true
@@ -132,6 +147,55 @@ import Observation
     func run(_ perform: @escaping () async throws -> Void) {
         guard current, !pending else { return }; pending = true; error = nil
         Task { defer { pending = false }; do { try await perform() } catch { if current { self.error = FriendlyError.message(for: error) } } }
+    }
+}
+
+/// Web's CategoryDialog: a name and an optional emoji, and in edit mode
+/// Delete category. AppModel validates and updates the space detail.
+@MainActor @Observable final class NativeCategoryEditing {
+    let model: AppModel
+    let close: () -> Void
+    let category: ChannelCategory?
+    private let spaceID: String?
+    private let epoch: Int
+    var name: String { didSet { if name != oldValue { error = nil } } }
+    var emoji: String? { didSet { if emoji != oldValue { error = nil } } }
+    var pending = false
+    var error: String?
+    init(model: AppModel, category: ChannelCategory?, close: @escaping () -> Void) {
+        self.model = model; self.category = category; self.close = close
+        spaceID = model.detail?.space.id; epoch = model.accountEpoch; name = category?.name ?? ""; emoji = category?.emoji
+    }
+    /// Closes when the space, account or ownership changes, or the edited category goes.
+    var current: Bool {
+        model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.isOwner
+            && (category.map { edited in model.detail?.categories.contains { $0.id == edited.id } == true } ?? true)
+    }
+    var title: String { category == nil ? "Create a category" : "Edit category" }
+    var saveLabel: String { pending ? (category == nil ? "Creating…" : "Saving…") : category == nil ? "Create category" : "Save" }
+    var canSave: Bool {
+        guard current, !pending, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return category.map { name.trimmingCharacters(in: .whitespacesAndNewlines) != $0.name || emoji != $0.emoji } ?? model.canCreateCategory
+    }
+    func save() {
+        guard current, !pending else { return }
+        if let invalid = ChannelCategories.nameError(name) { error = invalid; return }
+        guard canSave else { return }
+        let name = name, emoji = emoji
+        pending = true; error = nil
+        Task {
+            defer { pending = false }
+            do {
+                if let category { try await model.updateCategory(category, name: name, emoji: emoji) }
+                else { try await model.createCategory(name: name, emoji: emoji) }
+                close()
+            } catch is CancellationError {} catch { if current { self.error = FriendlyError.message(for: error) } }
+        }
+    }
+    /// The confirmation's action; the caller closes the editor after it.
+    func delete() async throws {
+        guard let category, current else { throw CancellationError() }
+        try await model.deleteCategory(category)
     }
 }
 

@@ -67,7 +67,29 @@ private struct SpaceOrderInput: Encodable { let spaces: [String] }
 private struct ChannelInput: Encodable {
     let name: String
     let privateChannel: Bool
-    enum CodingKeys: String, CodingKey { case name; case privateChannel = "private" }
+    /// Only creation sends it; nil is left out (the channel PATCH rejects it).
+    var category: String? = nil
+    enum CodingKeys: String, CodingKey { case name; case privateChannel = "private"; case category }
+}
+/// `{"emoji": null}` clears a category's emoji, so nil is sent rather than omitted.
+private struct CategoryInput: Encodable {
+    let name: String
+    let emoji: String?
+    private enum CodingKeys: String, CodingKey { case name, emoji }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(name, forKey: .name)
+        try values.encode(emoji, forKey: .emoji)
+    }
+}
+/// `{"category": null}` lists a channel without a category.
+private struct ChannelCategoryInput: Encodable {
+    let category: String?
+    private enum CodingKeys: String, CodingKey { case category }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(category, forKey: .category)
+    }
 }
 private struct UsernameInput: Encodable { let username: String }
 /// `{"name": null}` clears a group's name, so nil is sent rather than omitted.
@@ -410,8 +432,26 @@ public actor APIClient {
         let _: Empty = try await request("api/spaces/order", method: "PUT", body: SpaceOrderInput(spaces: try ids.map { try pathID($0) }))
     }
 
-    public func createChannel(spaceID: String, name: String, privateChannel: Bool) async throws -> Channel {
-        try await request("api/spaces/\(try pathID(spaceID))/channels", method: "POST", body: ChannelInput(name: name, privateChannel: privateChannel))
+    public func createChannel(spaceID: String, name: String, privateChannel: Bool, categoryID: String? = nil) async throws -> Channel {
+        try await request("api/spaces/\(try pathID(spaceID))/channels", method: "POST", body: ChannelInput(name: name, privateChannel: privateChannel, category: categoryID))
+    }
+
+    /// Lists a channel under a category, or under none (owner only).
+    public func setChannelCategory(spaceID: String, channelID: String, categoryID: String?) async throws {
+        let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/channels/\(try pathID(channelID))/category", method: "PUT", body: ChannelCategoryInput(category: categoryID))
+    }
+
+    public func createCategory(spaceID: String, name: String, emoji: String?) async throws -> ChannelCategory {
+        try await request("api/spaces/\(try pathID(spaceID))/categories", method: "POST", body: CategoryInput(name: name, emoji: emoji))
+    }
+
+    public func updateCategory(spaceID: String, categoryID: String, name: String, emoji: String?) async throws -> ChannelCategory {
+        try await request("api/spaces/\(try pathID(spaceID))/categories/\(try pathID(categoryID))", method: "PATCH", body: CategoryInput(name: name, emoji: emoji))
+    }
+
+    /// Its channels stay, listed without a category.
+    public func deleteCategory(spaceID: String, categoryID: String) async throws {
+        let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/categories/\(try pathID(categoryID))", method: "DELETE")
     }
 
     public func updateChannel(spaceID: String, channelID: String, name: String, privateChannel: Bool) async throws -> Channel {

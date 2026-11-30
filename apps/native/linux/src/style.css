@@ -2435,6 +2435,22 @@ checkbutton.broadcast {
   font-weight: 400;
 }
 
+/* A channel category's heading, as web's: the section heading's type,
+   not a channel row, so it never highlights. */
+list.channels > row.category-heading,
+list.channels > row.category-heading:hover {
+  background: transparent;
+  color: @caper_text_muted;
+  margin-top: 8px;
+  padding: 2px 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+list.channels > row.category-heading:hover .category-toggle {
+  color: @caper_text;
+}
+
 /* Browse channels: search the space's channels outside your sidebar. */
 .browse {
   padding: 10px;
