@@ -307,9 +307,11 @@ button.remove:hover {
 }
 
 /* Space rail: the tiles over the selected space's glow (glow.rs), so the
-   rail's ground is its host's. */
+   rail's ground is its host's. Its last third (20px of 60) fades into the
+   sidebar's colour, so the two meet without a line and the glow's tab joins
+   them. */
 .rail-host {
-  background: @caper_blackout;
+  background: linear-gradient(to right, @caper_blackout 66.7%, @caper_surface_sidebar);
 }
 
 .rail {

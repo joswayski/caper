@@ -54,10 +54,11 @@ pub struct Frame<'a> {
     pub sidebar: Rgb,
 }
 
-/// The plate's motion toward the selected tile: an eased glide that starts
-/// gently, speeds up and settles without overshoot, longer for longer trips
-/// (about 0.35 s to the next tile, at most 0.6 s). A new target mid-flight
-/// starts a new glide from where the plate is, keeping its speed.
+/// The plate's motion toward the selected tile: an eased-out glide that
+/// leaves at speed and settles without overshoot, longer for longer trips
+/// (about 0.28 s to the next tile, at most 0.42 s). A new target mid-flight
+/// starts a new glide from where the plate is, keeping its speed when it
+/// already heads that way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pub y: f32,
@@ -85,13 +86,24 @@ impl Spring {
     /// Advances `dt` seconds toward `target`. Returns false once settled.
     pub fn step(&mut self, target: f32, dt: f32) -> bool {
         if target != self.to {
-            let distance = (target - self.y).abs();
+            let span = target - self.y;
+            let duration = (0.24 + span.abs() * 0.0008).min(0.42);
+            // Leaves at twice the average speed (an ease-out), or faster if it
+            // is already moving that way; three times is the most that never
+            // overshoots.
+            let average = span / duration;
+            let start_velocity = if span == 0.0 {
+                0.0
+            } else {
+                let toward = self.velocity * span.signum();
+                span.signum() * toward.clamp(2.0 * average.abs(), 3.0 * average.abs())
+            };
             *self = Self {
                 from: self.y,
                 to: target,
-                start_velocity: self.velocity,
+                start_velocity,
                 elapsed: 0.0,
-                duration: (0.3 + distance * 0.0012).min(0.6),
+                duration,
                 ..*self
             };
         }
@@ -105,8 +117,7 @@ impl Spring {
             *self = Self::at(target);
             return false;
         }
-        // A cubic from (from, start_velocity) to (to, at rest): it eases in
-        // from a standstill and always eases out.
+        // A cubic from (from, start_velocity) to (to, at rest).
         let (t2, t3) = (t * t, t * t * t);
         let span = self.to - self.from;
         self.y = self.from
@@ -590,29 +601,30 @@ mod tests {
     }
 
     #[test]
-    fn the_glide_eases_in_and_out_and_settles_on_its_target() {
+    fn the_glide_eases_out_and_settles_on_its_target() {
         let mut spring = Spring::at(0.0);
-        let mut path = vec![];
+        let mut path = vec![0.0];
         while spring.step(200.0, 1.0 / 60.0) {
             path.push(spring.y);
             assert!(path.len() < 60, "unsettled after a second");
         }
+        path.push(spring.y);
         assert_eq!(spring, Spring::at(200.0));
-        // About half a second, never past the target.
-        assert!((25..=36).contains(&path.len()), "{}", path.len());
+        // About 0.4 s, never past the target.
+        assert!((22..=28).contains(&path.len()), "{}", path.len());
         assert!(path.iter().all(|&y| (0.0..=200.0).contains(&y)));
-        // Slow off the mark and slow into the tile, fastest in the middle.
+        // Off at speed, then ever slower into the tile.
         let steps: Vec<f32> = path.windows(2).map(|w| w[1] - w[0]).collect();
-        let peak = steps.iter().copied().fold(0.0, f32::max);
-        assert!(steps[0] < peak / 4.0 && steps[steps.len() - 1] < peak / 4.0);
+        assert!(steps.windows(2).all(|w| w[1] <= w[0] + 1e-3), "{steps:?}");
+        assert!(steps[steps.len() - 1] < steps[0] / 8.0, "{steps:?}");
         // A new target mid-flight carries on from there without a jump.
         let mut spring = Spring::at(0.0);
-        for _ in 0..10 {
+        for _ in 0..5 {
             spring.step(200.0, 1.0 / 60.0);
         }
-        let (y, velocity) = (spring.y, spring.velocity);
-        spring.step(50.0, 0.0);
-        assert_eq!((spring.y, spring.velocity), (y, velocity));
+        let y = spring.y;
+        spring.step(300.0, 0.0);
+        assert_eq!(spring.y, y);
     }
 
     #[test]

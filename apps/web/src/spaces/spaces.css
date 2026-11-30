@@ -22,10 +22,9 @@
   overflow-y: auto;
   /* A classic scrollbar would squeeze the tiles off-center in the 60px rail. */
   scrollbar-width: none;
-  /* Inset, so the selected space's glow (SpaceGlow.tsx) paints over it where the
-     plate melts into the sidebar. */
-  box-shadow: inset -1px 0 0 var(--border-subtle);
-  background: var(--blackout);
+  /* The last 20px fade into the sidebar's colour, so the two meet without a
+     line and the selected space's glow (SpaceGlow.tsx) joins them. */
+  background: linear-gradient(to right, var(--blackout) calc(100% - 20px), var(--surface-sidebar));
 }
 /* The selected space's liquid glow: a band of the rail behind the tiles. */
 .space-rail > .space-glow {
@@ -2910,7 +2909,6 @@ html[data-resizing-sections] * {
     grid-area: 1 / 1;
     display: flex;
     border: 0;
-    box-shadow: none;
   }
   .call-room.spaces-room > .people-panel {
     display: contents;

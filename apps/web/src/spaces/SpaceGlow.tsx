@@ -25,9 +25,10 @@ const TILE_HALF = 20;
 const TILE_RADIUS = 13;
 
 /**
- * The plate's motion toward the selected tile: an eased glide that starts gently, speeds up and
- * settles without overshoot, longer for longer trips (about 0.35 s to the next tile, at most
- * 0.6 s). A new target mid-flight starts a new glide from where the plate is, keeping its speed.
+ * The plate's motion toward the selected tile: an eased-out glide that leaves at speed and settles
+ * without overshoot, longer for longer trips (about 0.28 s to the next tile, at most 0.42 s). A new
+ * target mid-flight starts a new glide from where the plate is, keeping its speed when it already
+ * heads that way.
  */
 export class Glide {
   velocity = 0;
@@ -44,10 +45,15 @@ export class Glide {
   /** Advances `dt` seconds toward `target`. Returns false once settled. */
   step(target: number, dt: number): boolean {
     if (target !== this.to) {
-      this.duration = Math.min(0.3 + Math.abs(target - this.y) * 0.0012, 0.6);
+      const span = target - this.y;
+      this.duration = Math.min(0.24 + Math.abs(span) * 0.0008, 0.42);
+      // Leaves at twice the average speed (an ease-out), or faster if it is already moving that
+      // way; three times is the most that never overshoots.
+      const average = Math.abs(span / this.duration);
+      const toward = this.velocity * Math.sign(span);
+      this.startVelocity = Math.sign(span) * Math.min(Math.max(toward, 2 * average), 3 * average);
       this.from = this.y;
       this.to = target;
-      this.startVelocity = this.velocity;
       this.elapsed = 0;
     }
     this.elapsed = Math.min(this.elapsed + Math.max(dt, 0), this.duration);
@@ -56,8 +62,7 @@ export class Glide {
       Object.assign(this, new Glide(target));
       return false;
     }
-    // A cubic from (from, startVelocity) to (to, at rest): it eases in from a standstill and
-    // always eases out.
+    // A cubic from (from, startVelocity) to (to, at rest).
     const span = this.to - this.from;
     this.y =
       this.from + span * (3 * t * t - 2 * t ** 3) + this.startVelocity * this.duration * (t ** 3 - 2 * t * t + t);

@@ -54,6 +54,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -105,9 +106,10 @@ internal object SpaceGlow {
     )
 
     /**
-     * The plate's motion toward the selected tile: an eased glide that starts gently, speeds up and
-     * settles without overshoot, longer for longer trips (about 0.35 s to the next tile, at most
-     * 0.6 s). A new target mid-flight starts a new glide from where the plate is, keeping its speed.
+     * The plate's motion toward the selected tile: an eased-out glide that leaves at speed and settles
+     * without overshoot, longer for longer trips (about 0.28 s to the next tile, at most 0.42 s). A new
+     * target mid-flight starts a new glide from where the plate is, keeping its speed when it already
+     * heads that way.
      */
     class Spring private constructor(start: Float) {
         var y = start
@@ -123,10 +125,15 @@ internal object SpaceGlow {
         /** Advances [dt] seconds toward [target]. Returns false once settled. */
         fun step(target: Float, dt: Float): Boolean {
             if (target != to) {
-                duration = min(0.3f + abs(target - y) * 0.0012f, 0.6f)
+                val span = target - y
+                duration = min(0.24f + abs(span) * 0.0008f, 0.42f)
+                // Leaves at twice the average speed (an ease-out), or faster if it is already moving
+                // that way; three times is the most that never overshoots.
+                val average = abs(span / duration)
+                val toward = velocity * sign(span)
+                startVelocity = sign(span) * toward.coerceIn(2f * average, 3f * average)
                 from = y
                 to = target
-                startVelocity = velocity
                 elapsed = 0f
             }
             elapsed = min(elapsed + max(dt, 0f), duration)
@@ -135,8 +142,7 @@ internal object SpaceGlow {
                 y = target; velocity = 0f; from = target; startVelocity = 0f; elapsed = 0f; duration = 0f
                 return false
             }
-            // A cubic from (from, startVelocity) to (to, at rest): it eases in from a standstill and
-            // always eases out.
+            // A cubic from (from, startVelocity) to (to, at rest).
             val span = to - from
             val (t2, t3) = t * t to t * t * t
             y = from + span * (3f * t2 - 2f * t3) + startVelocity * duration * (t3 - 2f * t2 + t)

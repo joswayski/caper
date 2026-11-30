@@ -4815,6 +4815,36 @@ impl App {
             let rail_h = self.h;
             self.rail.draw(s, |dc| unsafe {
                 dc.Clear(Some(&gfx::color(theme::blackout(), 1.0)));
+                // The rail's last 20 DIPs fade into the sidebar's colour, so the
+                // two meet without a line and the glow's tab joins them.
+                let stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: gfx::color(theme::blackout(), 1.0),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: gfx::color(theme::surface_sidebar(), 1.0),
+                    },
+                ];
+                let collection = ID2D1RenderTarget::CreateGradientStopCollection(
+                    dc,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let blend = dc.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: windows_numerics::Vector2 {
+                            X: RAIL_W - 20.0,
+                            Y: 0.0,
+                        },
+                        endPoint: windows_numerics::Vector2 { X: RAIL_W, Y: 0.0 },
+                    },
+                    None,
+                    &collection,
+                )?;
+                dc.FillRectangle(&rect(RAIL_W - 20.0, 0.0, RAIL_W, rail_h), &blend);
                 if let Some(p) = &glow_paint {
                     glow::draw(dc, p, RAIL_W, rail_h, RAIL_ITEM / 2.0, 13.0, s)?;
                 }
