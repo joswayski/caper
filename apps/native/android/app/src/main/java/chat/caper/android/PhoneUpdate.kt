@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -14,7 +12,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -78,17 +80,20 @@ private fun installedFromPlay(context: Context): Boolean = runCatching {
  * edge and a quick light glint across the button and its label. It opens
  * Caper on Google Play. Reduced motion keeps the edge still.
  */
-@Composable internal fun UpdateAvailableButton(modifier: Modifier = Modifier) {
+@Composable internal fun UpdateAvailableButton(modifier: Modifier = Modifier, still: Boolean = reducedMotion()) {
     val context = LocalContext.current
-    val still = reducedMotion()
-    val sweep = remember { Animatable(-1f) }
+    // Frame time, not an Animatable, so the system animation scale only matters through `still`.
+    var sweep by remember { mutableFloatStateOf(-1f) }
     LaunchedEffect(still) {
-        sweep.snapTo(-1f)
+        sweep = -1f
         if (still) return@LaunchedEffect
         while (isActive) {
-            sweep.snapTo(0f)
-            sweep.animateTo(1f, tween(SHINE_SWEEP, easing = EaseOut))
-            sweep.snapTo(-1f)
+            val start = withFrameMillis { it }
+            do {
+                val elapsed = withFrameMillis { it } - start
+                sweep = EaseOut.transform((elapsed.toFloat() / SHINE_SWEEP).coerceAtMost(1f))
+            } while (elapsed < SHINE_SWEEP)
+            sweep = -1f
             delay(SHINE_PERIOD - SHINE_SWEEP)
         }
     }
@@ -108,7 +113,7 @@ private fun installedFromPlay(context: Context): Boolean = runCatching {
                         size = Size(size.width - width, size.height - width), cornerRadius = CornerRadius(radius - inset),
                         alpha = alpha, style = Stroke(width))
                 }
-                val progress = sweep.value
+                val progress = sweep
                 if (progress < 0f) return@drawWithContent
                 // A 56dp band of white (45% at its middle), tilted 18°, from
                 // 80dp before the button to 80dp after it, over the label.
