@@ -3359,6 +3359,11 @@ export default function Spaces({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | undefined>(initialSpaceError);
   const [notice, setNotice] = useState<string>();
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = setTimeout(() => setNotice(undefined), 5_000);
+    return () => clearTimeout(timeout);
+  }, [notice]);
   const invitation = invitations.find((item) => item.id === selected.spaceId);
   const [manageChannel, setManageChannel] = useState<Channel>();
   const [editCategory, setEditCategory] = useState<ChannelCategory>();
