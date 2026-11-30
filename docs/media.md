@@ -425,15 +425,12 @@ new endpoint or event the demo should show needs a fixture in `demo/server.ts`.
 
 `demo/scenario.ts` holds the fictional cast, seed history and a 49-second loop
 of posts, typing, reactions, thread replies, an edit, a forward, voice joins and
-presence changes. The visitor is Maya: sends and reactions work and stay in that
-tab's memory; uploads, GIFs, voice joins and other changes answer with a demo
-refusal. Nothing plays audio or asks for the microphone. The loop pauses off
-screen or in a hidden tab (the homepage posts `caper-demo-visibility`).
+presence changes. The loop pauses off screen or in a hidden tab (the homepage
+posts `caper-demo-visibility`). Nothing plays audio or asks for the microphone.
 
-At rest the window is a tilted picture. On wide screens its pill (or a click on
-the window) opens it flat over the hero as the usable app; Close demo, a press
-outside or an unhandled Escape (posted as `caper-demo-escape`) closes it. On
-phones the pill leads to sign-in. Only `/demo` may be framed, and only by Caper
+The window is a tilted picture that takes no input. Its centered pill is the only
+action: Click to join (signed-out visitors reach email-code sign-in), Finish
+setup, or Click to open for complete accounts. Only `/demo` may be framed, and only by Caper
 (`frame-ancestors 'self'`). The capybara meme (`public/images/demo-tiny-hat.webp`)
 is AI-generated; the Caper space icon is a Twemoji 15.0 SVG with its CC BY 4.0
 attribution in `images/demo-emoji`. Contact rows link to the #feedback invite

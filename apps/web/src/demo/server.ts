@@ -257,7 +257,6 @@ export class DemoServer {
       image?: boolean;
       forward?: ChatMessage;
       threadRootId?: string;
-      clientMessageId?: string;
     },
   ) {
     const log = this.log(channelId);
@@ -292,7 +291,7 @@ export class DemoServer {
           : {}),
       },
       createdAt: input.createdAt ?? new Date().toISOString(),
-      clientMessageId: input.clientMessageId ?? crypto.randomUUID(),
+      clientMessageId: crypto.randomUUID(),
       ...(input.forward ? { forward: { message: input.forward, seq }, forwardSeq: seq } : {}),
       ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
     };
@@ -369,42 +368,20 @@ export class DemoServer {
     });
   }
 
-  private reply(rootId: string, index: number, text: string, clientMessageId?: string) {
+  private reply(rootId: string, index: number, text: string) {
     const found = this.find(rootId);
     if (!found) return;
     const replies = [...found.log.messages.values()].filter((message) => message.threadRootId === rootId);
     const participants = [
       ...new Map([...replies.map((reply) => reply.author), author(index)].map((who) => [who.id, who])).values(),
     ];
-    const reply = this.append(found.channelId, { author: author(index), text, threadRootId: rootId, clientMessageId });
+    const reply = this.append(found.channelId, { author: author(index), text, threadRootId: rootId });
     const thread = { replyCount: replies.length + 1, participants, seq: reply.seq };
     // The root carries the summary in history; the reply carries it live.
     found.log.messages.set(rootId, { ...this.find(rootId)!.message, thread });
     const withThread = { ...reply, thread };
     found.log.messages.set(reply.id, withThread);
     (found.log.events.at(-1)!.event as { message: ChatMessage }).message = withThread;
-    return withThread;
-  }
-
-  /** The visitor's own messages stay in this tab's memory. */
-  private async send(channelId: string, request: Request) {
-    if (!this.logs.has(channelId)) return json({ error: "Channel not found." }, 404);
-    const body = (await request.json().catch(() => ({}))) as {
-      text?: unknown;
-      clientMessageId?: unknown;
-      threadRootId?: unknown;
-      attachmentIds?: unknown;
-      gif?: unknown;
-    };
-    if (body.attachmentIds || body.gif) return json({ error: "Sign in to share files and GIFs." }, 422);
-    const text = typeof body.text === "string" ? body.text.slice(0, 4000) : "";
-    if (!text.trim()) return json({ error: "Write a message first." }, 400);
-    const clientMessageId = typeof body.clientMessageId === "string" ? body.clientMessageId : undefined;
-    const message =
-      typeof body.threadRootId === "string"
-        ? this.reply(body.threadRootId, ME, text, clientMessageId)
-        : this.append(channelId, { author: author(ME), text, clientMessageId });
-    return message ? json(message) : json({ error: "Message not found." }, 404);
   }
 
   private history(channelId: string, after?: string): GeneralChatHistory {
@@ -640,17 +617,6 @@ export class DemoServer {
     if (method === "POST" && path === "/api/chat/session") {
       const session: ChatSession = { token: "demo-session", author: author(ME) };
       return json(session);
-    }
-    if (method === "POST" && (match = /^\/api\/chat\/channels\/([A-Za-z0-9]{12})\/messages$/.exec(path)))
-      return this.send(match[1], request);
-    if (
-      method === "PUT" &&
-      (match = /^\/api\/chat\/channels\/[A-Za-z0-9]{12}\/messages\/([A-Za-z0-9]+)\/reactions$/.exec(path))
-    ) {
-      const body = (await request.json().catch(() => ({}))) as { emoji?: unknown; active?: unknown };
-      if (typeof body.emoji !== "string") return json({ error: "Choose a reaction." }, 400);
-      const event = this.react(match[1], ME, body.emoji, body.active !== false);
-      return event ? json(event) : json({ error: "Message not found." }, 404);
     }
     // Read receipts and other bookkeeping succeed without changing anything.
     if (path.endsWith("/read") && (method === "PUT" || method === "POST")) return new Response(null, { status: 204 });

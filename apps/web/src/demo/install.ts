@@ -75,12 +75,6 @@ export function installDemo() {
     if (data?.type === "caper-demo-visibility") server.setPaused(data.visible === false);
   });
 
-  // Escape that no menu or dialog in the app used closes the homepage's window.
-  window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !event.defaultPrevented && window.parent !== window)
-      window.parent.postMessage({ type: "caper-demo-escape" }, window.location.origin);
-  });
-
   server.start();
   return server;
 }
