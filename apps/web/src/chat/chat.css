@@ -475,11 +475,11 @@
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  padding-bottom: calc(16px + var(--composer-overlap));
+  padding-bottom: calc(8px + var(--composer-overlap));
   background: var(--surface-conversation);
 }
 .chat-list-tail {
-  height: calc(16px + var(--composer-overlap));
+  height: calc(8px + var(--composer-overlap));
 }
 /* A short history sits at the bottom with its header directly above the first
    message, the same as the native clients, rather than leaving the header
@@ -2528,17 +2528,17 @@ button.chat-mention-card-avatar {
   line-height: 16px;
 }
 /* While someone types, the row sits on solid conversation colour, easing in
-   over the 12px above it, so messages scrolled up under it pass behind the
+   over the 8px above it, so messages scrolled up under it pass behind the
    label instead of through it. It stops short of the newest message, which
-   the lists keep 16px above the row. */
+   the lists keep 8px above the row. */
 .chat-typing::before {
   content: "";
   position: absolute;
   z-index: -1;
-  inset: -12px 0 0;
+  inset: -8px 0 0;
   background: var(--surface-conversation);
-  -webkit-mask-image: linear-gradient(transparent, #000 12px);
-  mask-image: linear-gradient(transparent, #000 12px);
+  -webkit-mask-image: linear-gradient(transparent, #000 8px);
+  mask-image: linear-gradient(transparent, #000 8px);
   pointer-events: none;
   opacity: 0;
 }
