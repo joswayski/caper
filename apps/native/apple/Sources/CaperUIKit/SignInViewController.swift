@@ -1,4 +1,5 @@
 import CaperCore
+import SwiftUI
 import UIKit
 
 /// Email sign-in, the same two steps as web and the SwiftUI app: request a
@@ -47,11 +48,22 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         wordmark.translatesAutoresizingMaskIntoConstraints = false
         let wordmarkRow = UIView()
         wordmarkRow.addSubview(wordmark)
+        // The mascot dot opens the Caper Clicker, like web: a 30pt target centred on (122.9, 19.9) in the mark.
+        let clicker = UIButton(type: .custom)
+        clicker.translatesAutoresizingMaskIntoConstraints = false
+        clicker.accessibilityLabel = "Caper Clicker"
+        clicker.accessibilityIdentifier = "wordmark-caper-clicker"
+        clicker.toolTip = "Caper Clicker"
+        clicker.addAction(UIAction { [weak self] _ in self?.openClicker() }, for: .touchUpInside)
+        wordmarkRow.addSubview(clicker)
         NSLayoutConstraint.activate([
             wordmark.widthAnchor.constraint(equalToConstant: 132), wordmark.heightAnchor.constraint(equalToConstant: 35),
             wordmark.leadingAnchor.constraint(equalTo: wordmarkRow.leadingAnchor),
             wordmark.topAnchor.constraint(equalTo: wordmarkRow.topAnchor),
             wordmark.bottomAnchor.constraint(equalTo: wordmarkRow.bottomAnchor),
+            clicker.widthAnchor.constraint(equalToConstant: 30), clicker.heightAnchor.constraint(equalToConstant: 30),
+            clicker.centerXAnchor.constraint(equalTo: wordmark.leadingAnchor, constant: 122.9),
+            clicker.centerYAnchor.constraint(equalTo: wordmark.topAnchor, constant: 19.9),
         ])
 
         heading.numberOfLines = 0
@@ -116,6 +128,17 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     }
 
     deinit { ticker?.invalidate() }
+
+    /// Presented like the Settings egg; the clicker saves locally and works signed out.
+    private func openClicker() {
+        guard presentedViewController == nil else { return }
+        CaperClickerEngine.isEasterEggUnlocked = true
+        let host = UIHostingController(rootView: CaperClickerView(model: model) { [weak self] in
+            self?.dismiss(animated: !CaperAccessibility.reduceMotion)
+        })
+        host.modalPresentationStyle = .pageSheet
+        present(host, animated: !CaperAccessibility.reduceMotion)
+    }
 
     /// Wraps between words like SwiftUI's Text instead of truncating.
     private static let headingParagraph: NSParagraphStyle = {

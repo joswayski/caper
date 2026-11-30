@@ -278,7 +278,7 @@ struct FirstSpaceView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Wordmark()
+                Wordmark(clicker: model)
                 ActivityInboxEntry(model: model)
                 Text("Name your space").font(CaperTheme.font(28, weight: .bold)).padding(.top, 20)
                     .fixedSize(horizontal: false, vertical: true)
@@ -345,11 +345,33 @@ struct SpacesUnavailableView: View {
 }
 
 private struct Wordmark: View {
+    /// Sign-in and first-space pages pass the model: the mascot dot then opens the Caper Clicker, like web.
+    var clicker: AppModel? = nil
+    @State private var playing = false
     var body: some View {
         Image("CaperWordmark").renderingMode(.original).resizable().scaledToFit()
             .frame(width: 132, height: 35)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Caper")
+            .overlay(alignment: .topLeading) {
+                if let model = clicker {
+                    // A 30pt target centred on the dot (122.9, 19.9 in the 132×35 mark).
+                    Button {
+                        CaperClickerEngine.isEasterEggUnlocked = true
+                        playing = true
+                    } label: {
+                        Color.clear.frame(width: 30, height: 30).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: 107.9, y: 4.9)
+                    .help("Caper Clicker")
+                    .accessibilityLabel("Caper Clicker")
+                    .accessibilityIdentifier("wordmark-caper-clicker")
+                    .sheet(isPresented: $playing) {
+                        CaperClickerView(model: model) { playing = false }
+                    }
+                }
+            }
     }
 }
 
@@ -8933,7 +8955,7 @@ private struct LoginPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Wordmark().padding(.bottom, 58)
+                Wordmark(clicker: model).padding(.bottom, 58)
                 Text(model.challengeID == nil ? "Welcome to Caper" : "Check your email.")
                     .font(CaperTheme.font(52, weight: .black)).tracking(-2.5).padding(.bottom, 4)
                 Text(model.challengeID == nil ? "Use your email to create an account or log back in." : "Enter the six-character code sent to \(email.trimmingCharacters(in: .whitespacesAndNewlines)). It expires in 10 minutes.")

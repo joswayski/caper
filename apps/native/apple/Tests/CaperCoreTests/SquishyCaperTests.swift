@@ -89,5 +89,87 @@ final class SquishyCaperTests: XCTestCase {
         let flingReward = engine.squish(flung: true)
         XCTAssertGreaterThanOrEqual(flingReward, 5)
         XCTAssertTrue(engine.unlockedAchievements.contains("dizzy-spinner"))
+        XCTAssertNotNil(engine.banner)
+        engine.tick(dt: CaperClickerEngine.bannerSec)
+        XCTAssertNil(engine.banner)
+    }
+
+    @MainActor func testCaperClickerSquishStrength() {
+        // A fresh engine each time, so no combo bonus.
+        func earned(flung: Bool, power: Double) -> Double {
+            CaperClickerEngine(loadSaved: false).squish(flung: flung, power: power)
+        }
+        XCTAssertEqual(earned(flung: false, power: 0), 1)
+        XCTAssertEqual(earned(flung: false, power: 0.5), 3)
+        XCTAssertEqual(earned(flung: false, power: 1), 4)
+        XCTAssertEqual(earned(flung: true, power: 0.5), 8)
+        XCTAssertEqual(earned(flung: true, power: 1), 10)
+        XCTAssertEqual(earned(flung: false, power: .nan), 1)
+
+        let engine = CaperClickerEngine(loadSaved: false)
+        XCTAssertEqual(engine.tip, "Squish to harvest capers · Hold or stretch for up to 4× · Fling for up to 10×")
+        engine.squish(flung: false, power: 0.5)
+        XCTAssertEqual(engine.lastEarnedText, "+3 BIG SQUISH!")
+        engine.squish(flung: false, power: 0.2)
+        XCTAssertEqual(engine.lastEarnedText, "+2")
+        XCTAssertEqual(CaperClickerEngine.popText(earned: 10, flung: true, power: 1), "+10 FLING!")
+
+        XCTAssertEqual(SquishyCaperEngine.squishPower(stretch: 0, holdSec: 0.1), 0)
+        XCTAssertEqual(SquishyCaperEngine.squishPower(stretch: 0.6, holdSec: 0), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(SquishyCaperEngine.squishPower(stretch: 2, holdSec: 0), 1)
+        XCTAssertEqual(SquishyCaperEngine.squishPower(stretch: 0, holdSec: 3), 1)
+        XCTAssertEqual(SquishyCaperEngine.squishPower(stretch: .nan, holdSec: .nan), 0)
+
+        let caper = SquishyCaperEngine(reducedMotion: false)
+        caper.press(nx: 0, ny: 0.1)
+        for _ in 0..<50 { caper.step(rawDt: 0.05) }
+        caper.release()
+        XCTAssertEqual(caper.lastPower, 1, accuracy: 0.0001)
+    }
+
+    @MainActor func testCaperClickerBulkBuyAndOfflineEarnings() throws {
+        let dropper = CaperClickerEngine.generators[0]
+        // 15 + 18 + 20 + 23 + 27 + 31 + 35 + 40 + 46 + 53
+        XCTAssertEqual(CaperClickerEngine.bulkCost(dropper, owned: 0, quantity: 10), 308)
+        let affordable = CaperClickerEngine.maxAffordable(dropper, owned: 0, bank: 320)
+        XCTAssertEqual(affordable.count, 10)
+        XCTAssertEqual(affordable.cost, 308)
+
+        let bulkSuite = "caper.clicker.tests.bulk"
+        let bulkDefaults = try XCTUnwrap(UserDefaults(suiteName: bulkSuite))
+        defer { bulkDefaults.removePersistentDomain(forName: bulkSuite) }
+        let engine = CaperClickerEngine(loadSaved: false, defaults: bulkDefaults)
+        engine.capers = 307
+        XCTAssertFalse(engine.buyGenerator(dropper, mode: .ten))
+        XCTAssertEqual(engine.capers, 307)
+        XCTAssertTrue(engine.buyGenerator(dropper, mode: .max))
+        XCTAssertEqual(engine.owned[dropper.id], 9)
+        XCTAssertEqual(engine.capers, 307 - CaperClickerEngine.bulkCost(dropper, owned: 0, quantity: 9))
+        XCTAssertFalse(engine.purchase(dropper, mode: .max).affordable)
+
+        let suite = "caper.clicker.tests.offline"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func reopen(awayFor seconds: TimeInterval) -> CaperClickerEngine {
+            let saver = CaperClickerEngine(loadSaved: false, defaults: defaults)
+            saver.owned = [dropper.id: 1]
+            saver.save(now: now.addingTimeInterval(-seconds))
+            let loaded = CaperClickerEngine(loadSaved: false, defaults: defaults)
+            loaded.load(now: now)
+            return loaded
+        }
+        let twoHours = reopen(awayFor: 2 * 3_600)
+        XCTAssertEqual(twoHours.capers, 720, accuracy: 0.001)
+        XCTAssertEqual(twoHours.lifetimeCapers, 720, accuracy: 0.001)
+        XCTAssertEqual(twoHours.banner, "Welcome back! Your Brine Works pickled 720 capers while you were away.")
+        let brief = reopen(awayFor: 30)
+        XCTAssertEqual(brief.capers, 0)
+        XCTAssertNil(brief.banner)
+        let tenHours = reopen(awayFor: 10 * 3_600)
+        XCTAssertEqual(tenHours.capers, 2_880, accuracy: 0.001)
+        XCTAssertTrue(tenHours.unlockedAchievements.contains("thousand-capers"))
+        XCTAssertEqual(CaperClickerEngine.offlineEarnings(cps: 0.2, savedAtMs: nil, nowMs: 1_000_000), 0)
+        XCTAssertEqual(CaperClickerEngine.offlineEarnings(cps: 0.2, savedAtMs: 2_000_000, nowMs: 1_000_000), 0)
     }
 }
