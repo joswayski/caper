@@ -150,7 +150,7 @@ impl App {
     /// The GIF buttons show while GIFs can be sent; a picker whose
     /// conversation or thread went away closes.
     pub(super) fn render_gifs(&self, state: &State) {
-        let shown = state.can_send_gif();
+        let shown = state.can_send_gif() && state.can_here(caper_client::permissions::ATTACH_FILES);
         let editing = matches!(state.compose, Some(Compose::Edit { .. }));
         self.ui.composer.gif.set_visible(shown && !editing);
         self.ui.thread_composer.gif.set_visible(shown);

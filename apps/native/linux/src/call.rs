@@ -11,6 +11,7 @@ use caper_client::calls::{self, Ring};
 use caper_client::gateway::{GatewayEvent, MAX_MEDIA_CHANNELS, MediaChannel, MediaWatch};
 use caper_client::model::VoiceOccupant;
 use caper_client::os_notifications::Alert;
+use caper_client::permissions;
 use caper_client::state::{CallContext, Phase};
 use caper_client::voice::{self, Preferences, Voice, VoiceOperation, VoiceSound};
 use caper_client::worker::{Command, LoadError};
@@ -66,6 +67,13 @@ impl State {
     }
 
     fn join_unavailable(&self, channel: &str) -> Option<&'static str> {
+        // Without Connect the channel's call can't be joined.
+        if let Some(detail) = self.detail.as_ref().filter(|detail| !detail.space.demo)
+            && detail.channels.iter().any(|item| item.id == channel)
+            && !detail.can_in(channel, self.me(), permissions::CONNECT)
+        {
+            return Some(permissions::CONNECT_DENIED);
+        }
         match self.calls.available.get(channel) {
             Some(true) => None,
             Some(false) => Some("Joining is not available at this time."),
@@ -432,7 +440,50 @@ impl App {
         matches!(self.voice.borrow().state.phase, Phase::Connected(_))
     }
 
+    /// The call you're in is in the open space's channel where you lack
+    /// the channel bit `flag` (a DM's call has every bit).
+    fn call_denied(&self, state: &State, flag: u64) -> bool {
+        let voice = self.voice.borrow();
+        let Some(channel) = voice.state.active_channel() else {
+            return false;
+        };
+        state.detail.as_ref().is_some_and(|detail| {
+            !detail.space.demo
+                && detail.channels.iter().any(|item| item.id == channel)
+                && !detail.can_in(channel, state.me(), flag)
+        })
+    }
+
+    /// Without Speak the microphone stays muted.
+    fn speech_denied(&self, state: &State) -> bool {
+        self.call_denied(state, permissions::SPEAK)
+    }
+
+    /// Without Share screen (STREAM) the call offers no Share screen; the
+    /// API refuses it, and ends a share at its next check.
+    fn stream_denied(&self, state: &State) -> bool {
+        self.call_denied(state, permissions::STREAM)
+    }
+
+    /// Without Speak the call joins muted and stays so.
+    pub(super) fn enforce_speak(&self, state: &State) {
+        if !self.speech_denied(state) {
+            return;
+        }
+        let mut voice = self.voice.borrow_mut();
+        if !voice.state.audio.muted {
+            voice.command(VoiceOperation::Mute(true));
+        }
+    }
+
     pub(super) fn toggle_mute(self: &Rc<Self>) {
+        if self
+            .state
+            .try_borrow()
+            .is_ok_and(|state| self.speech_denied(&state))
+        {
+            return;
+        }
         {
             let mut voice = self.voice.borrow_mut();
             let muted = voice.state.audio.muted;
@@ -876,8 +927,19 @@ impl App {
             }
             _ => ui.voice_join.set_visible(false),
         }
+        self.enforce_speak(&state);
+        let speech_denied = self.speech_denied(&state);
+        let stream_denied = self.stream_denied(&state);
+        ui.mic.set_sensitive(!speech_denied);
         let voice = self.voice.borrow();
         let audio = voice.state.audio;
+        ui.mic.set_tooltip_text(Some(if speech_denied {
+            permissions::SPEAK_DENIED
+        } else if audio.muted {
+            "Unmute"
+        } else {
+            "Mute"
+        }));
         let toggles = (audio.muted, audio.deafened);
         let previous = self.rendered_toggles.replace(Some(toggles));
         if previous != Some(toggles) {
@@ -916,8 +978,6 @@ impl App {
                 ),
                 previous.is_some_and(|(muted, _)| muted != audio.muted),
             )));
-            ui.mic
-                .set_tooltip_text(Some(if audio.muted { "Unmute" } else { "Mute" }));
             ui.deafen.set_child(Some(&landed(
                 self.images.icon_image(
                     if audio.deafened {
@@ -959,7 +1019,7 @@ impl App {
             toggles,
             voice.microphone_lost,
             voice.ring_status(now),
-            voice.can_share(),
+            voice.can_share() && !stream_denied,
             voice.share.is_some(),
             voice.shares_full(),
             people
@@ -1011,7 +1071,7 @@ impl App {
         if let Ok(mut state) = self.state.try_borrow_mut() {
             state.layout += 1;
         }
-        self.build_call_card(context, error, timer, &people);
+        self.build_call_card(context, error, timer, &people, !stream_denied);
     }
 
     fn build_call_card(
@@ -1020,6 +1080,7 @@ impl App {
         error: Option<String>,
         timer: Option<String>,
         people: &[VoiceOccupant],
+        stream: bool,
     ) {
         let card = &self.ui.call_card;
         clear(card);
@@ -1241,7 +1302,7 @@ impl App {
                 }
             });
             buttons.append(&deafen);
-            if let Some(share) = self.share_button() {
+            if let Some(share) = self.share_button(stream) {
                 buttons.append(&share);
             }
         }

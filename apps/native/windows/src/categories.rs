@@ -64,7 +64,9 @@ pub struct Layout {
 
 impl App {
     fn owner(&self) -> bool {
-        self.live.as_ref().is_some_and(|l| l.owns_space())
+        self.live
+            .as_ref()
+            .is_some_and(|l| l.can(caper_client::permissions::MANAGE_CHANNELS))
     }
 
     /// Categories the sidebar shows: those with joined channels, and for

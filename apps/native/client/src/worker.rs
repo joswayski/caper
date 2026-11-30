@@ -503,6 +503,15 @@ pub enum Command {
         token: String,
         operation: AdminOperation,
     },
+    /// Roles, member roles, channel overwrites and the audit log of
+    /// `space`; `request` matches the answer to the screen that asked.
+    Roles {
+        epoch: u64,
+        request: u64,
+        token: String,
+        space: String,
+        operation: RolesOperation,
+    },
     Logout {
         generation: u64,
         token: String,
@@ -833,6 +842,71 @@ pub enum AdminOperation {
     },
 }
 
+/// Space roles and permissions (docs/media.md, "Roles API").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RolesOperation {
+    /// From a template key, or blank with `name`.
+    CreateRole {
+        name: String,
+        color: Option<u32>,
+        template: Option<String>,
+    },
+    /// `color: Some(None)` clears it.
+    UpdateRole {
+        role: String,
+        name: Option<String>,
+        color: Option<Option<u32>>,
+        permissions: Option<u64>,
+    },
+    DeleteRole {
+        role: String,
+    },
+    /// Every role but `@everyone`, highest first.
+    OrderRoles {
+        roles: Vec<String>,
+    },
+    SetMemberRoles {
+        member: String,
+        roles: Vec<String>,
+    },
+    LoadOverwrites {
+        channel: String,
+    },
+    /// Both empty removes it.
+    SetOverwrite {
+        channel: String,
+        kind: crate::model::OverwriteKind,
+        id: String,
+        allow: u64,
+        deny: u64,
+    },
+    LoadAudit {
+        before: Option<String>,
+    },
+}
+
+pub enum RolesResult {
+    /// A role change saved; the space as it now reads, and the role
+    /// created or changed.
+    Saved {
+        role: Option<String>,
+        detail: Box<SpaceDetail>,
+    },
+    MemberRoles {
+        member: String,
+        role_ids: Vec<String>,
+        detail: Box<SpaceDetail>,
+    },
+    Overwrites {
+        channel: String,
+        overwrites: Vec<crate::model::Overwrite>,
+    },
+    Audit {
+        before: Option<String>,
+        page: crate::model::AuditPage,
+    },
+}
+
 pub enum AdminResult {
     SpaceCreated(Space),
     SpaceUpdated(Space),
@@ -863,7 +937,7 @@ pub enum AdminResult {
     InvitationAccepted(Space),
     InvitationDeclined(String),
     ChannelMembership {
-        detail: SpaceDetail,
+        detail: Box<SpaceDetail>,
         channel: String,
         joined: bool,
     },
@@ -1256,6 +1330,12 @@ pub enum Event {
     Admin {
         generation: u64,
         result: Result<AdminResult, String>,
+    },
+    Roles {
+        epoch: u64,
+        request: u64,
+        space: String,
+        result: Result<RolesResult, String>,
     },
     Gateway(GatewayEvent),
 }
@@ -3133,6 +3213,19 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             generation,
             result: execute_admin(api, &token, operation).map_err(|error| error.to_string()),
         },
+        Command::Roles {
+            epoch,
+            request,
+            token,
+            space,
+            operation,
+        } => Event::Roles {
+            epoch,
+            request,
+            result: execute_roles(api, &token, &space, operation)
+                .map_err(|error| error.to_string()),
+            space,
+        },
         Command::Logout { generation, token } => Event::LoggedOut {
             generation,
             result: api.logout(&token).map_err(|error| error.to_string()),
@@ -3346,6 +3439,80 @@ fn execute_account(api: &Api, token: &str, operation: AccountOperation) -> Accou
     }
 }
 
+fn execute_roles(
+    api: &Api,
+    token: &str,
+    space: &str,
+    operation: RolesOperation,
+) -> Result<RolesResult, crate::api::ApiError> {
+    let saved = |role: Option<String>| -> Result<RolesResult, crate::api::ApiError> {
+        Ok(RolesResult::Saved {
+            role,
+            detail: Box::new(api.space(token, space)?),
+        })
+    };
+    match operation {
+        RolesOperation::CreateRole {
+            name,
+            color,
+            template,
+        } => {
+            let role = api.create_role(token, space, &name, color, None, template.as_deref())?;
+            saved(Some(role.id))
+        }
+        RolesOperation::UpdateRole {
+            role,
+            name,
+            color,
+            permissions,
+        } => {
+            api.update_role(token, space, &role, name.as_deref(), color, permissions)?;
+            saved(Some(role))
+        }
+        RolesOperation::DeleteRole { role } => {
+            api.delete_role(token, space, &role)?;
+            saved(None)
+        }
+        RolesOperation::OrderRoles { roles } => {
+            api.order_roles(token, space, &roles)?;
+            saved(None)
+        }
+        RolesOperation::SetMemberRoles { member, roles } => {
+            let role_ids = api.set_member_roles(token, space, &member, &roles)?;
+            Ok(RolesResult::MemberRoles {
+                member,
+                role_ids,
+                detail: Box::new(api.space(token, space)?),
+            })
+        }
+        RolesOperation::LoadOverwrites { channel } => Ok(RolesResult::Overwrites {
+            overwrites: api.overwrites(token, space, &channel)?,
+            channel,
+        }),
+        RolesOperation::SetOverwrite {
+            channel,
+            kind,
+            id,
+            allow,
+            deny,
+        } => {
+            if allow == 0 && deny == 0 {
+                api.delete_overwrite(token, space, &channel, kind, &id)?;
+            } else {
+                api.set_overwrite(token, space, &channel, kind, &id, allow, deny)?;
+            }
+            Ok(RolesResult::Overwrites {
+                overwrites: api.overwrites(token, space, &channel)?,
+                channel,
+            })
+        }
+        RolesOperation::LoadAudit { before } => Ok(RolesResult::Audit {
+            page: api.audit_log(token, space, before.as_deref())?,
+            before,
+        }),
+    }
+}
+
 fn execute_admin(
     api: &Api,
     token: &str,
@@ -3462,7 +3629,7 @@ fn execute_admin(
         AdminOperation::JoinChannel { space, channel } => AdminResult::ChannelMembership {
             detail: {
                 api.join_channel(token, &space, &channel)?;
-                api.space(token, &space)?
+                Box::new(api.space(token, &space)?)
             },
             channel,
             joined: true,
@@ -3475,7 +3642,7 @@ fn execute_admin(
             AdminResult::ChannelMembership {
                 detail: {
                     api.accept_channel_invitation(token, &space, &channel)?;
-                    api.space(token, &space)?
+                    Box::new(api.space(token, &space)?)
                 },
                 channel,
                 joined: true,

@@ -46,7 +46,6 @@ pub const JOIN_ERROR: u8 = 12;
 const JOIN_W: f32 = 280.0;
 const JOIN_ROW_H: f32 = 32.0;
 
-pub const OWNER_NOTE: &str = "Only the owner can change this space and its membership.";
 pub const UNSAVED: &str = "You have unsaved changes.";
 
 /// What the dialog manages, beyond inviting people.
@@ -147,24 +146,41 @@ impl InvitePeople {
         }
     }
 
-    /// Whether member `m` has Remove: anyone but the owner in a space or
-    /// channel; in a group, anyone but you, for its owner.
+    /// Whether member `m` has Remove: in a space, with Remove members
+    /// and a rank above theirs; in a private channel, with Manage roles;
+    /// never the owner. In a group, anyone but you, for its owner.
     pub(crate) fn removable(&self, m: &Member) -> bool {
-        match self.group() {
-            Some(g) => g.owner && m.id != g.me,
-            None => !m.owner,
+        match (self.group(), self.channel(), &self.detail) {
+            (Some(g), ..) => g.owner && m.id != g.me,
+            (None, Some(_), _) => {
+                !m.owner && self.bits & caper_client::permissions::MANAGE_ROLES != 0
+            }
+            (None, None, Some(d)) => d.can_remove(m, Some(self.me.as_str()), self.rank),
+            (None, None, None) => {
+                !m.owner && self.bits & caper_client::permissions::REMOVE_MEMBERS != 0
+            }
         }
     }
 
-    /// A member's second line: "@maya · Owner", and " · You" in a group.
+    /// A member's second line: "@maya · Owner", their highest role, and
+    /// " · You" in a group.
     pub(crate) fn member_detail(&self, m: &Member) -> String {
         let owner = if m.owner { " \u{b7} Owner" } else { "" };
+        let role = self
+            .detail
+            .as_ref()
+            .and_then(|d| {
+                d.member_roles(m)
+                    .first()
+                    .map(|r| format!(" \u{b7} {}", r.name))
+            })
+            .unwrap_or_default();
         let you = if self.group().is_some_and(|g| g.me == m.id) {
             " \u{b7} You"
         } else {
             ""
         };
-        format!("@{}{owner}{you}", m.username)
+        format!("@{}{owner}{role}{you}", m.username)
     }
 }
 
@@ -191,6 +207,24 @@ impl Dialog {
 
     pub(crate) fn settings_group(&self) -> Option<&GroupSettings> {
         self.inviting.as_ref()?.group()
+    }
+
+    /// You hold any of the space bits `flags` here (a group's or Invite
+    /// people's dialog holds every bit).
+    pub(crate) fn may(&self, flags: u64) -> bool {
+        self.inviting
+            .as_deref()
+            .is_none_or(|ip| ip.bits & flags != 0)
+    }
+
+    /// Whether the name can change: Manage space for the space's, Manage
+    /// channels for a channel's, anyone's for a group's.
+    pub(crate) fn name_editable(&self) -> bool {
+        match self.managing() {
+            Some(Manage::Space) => self.may(caper_client::permissions::MANAGE_SPACE),
+            Some(Manage::Channel(_)) => self.may(caper_client::permissions::MANAGE_CHANNELS),
+            _ => true,
+        }
     }
 
     pub fn name_text(&self) -> String {
@@ -261,6 +295,7 @@ impl Dialog {
     /// Whether Save name can save: something to save, nothing in flight.
     pub(crate) fn can_save_name(&self) -> bool {
         !self.busy
+            && self.name_editable()
             && self
                 .inviting
                 .as_ref()
@@ -422,6 +457,10 @@ impl Dialog {
             let h = text_h(&self.privacy_note(), &g.formats.direct_note)?;
             parts.push((Part::Hint, (0.0, y, inner, h)));
             y += h;
+        } else if !self.name_editable() {
+            // Read by those who can't rename it.
+            parts.push((Part::Number(NAME), (0.0, y, inner, CONTROL_H)));
+            y += CONTROL_H;
         } else {
             let sw = save_name_w(g)?;
             parts.push((Part::Number(NAME), (0.0, y, inner - sw - 8.0, CONTROL_H)));
@@ -445,11 +484,13 @@ impl Dialog {
 
     /// The name field's width, for its layout.
     pub(crate) fn name_field_w(&self, g: &Gfx, inner: f32) -> Result<f32> {
-        Ok(if self.settings_channel().is_some() {
-            inner
-        } else {
-            inner - save_name_w(g)? - 8.0
-        })
+        Ok(
+            if self.settings_channel().is_some() || !self.name_editable() {
+                inner
+            } else {
+                inner - save_name_w(g)? - 8.0
+            },
+        )
     }
 
     /// The members' rows, from `y`.
@@ -469,15 +510,25 @@ impl Dialog {
         // Everyone but the owner has Remove, as on web (in a group, the
         // owner removes anyone else).
         let rw = width(&layout(g, "Remove", &g.formats.button, 1e6)?) + 24.0;
+        // Space members' Roles, for those who can give roles.
+        let roles_w = width(&layout(g, "Roles", &g.formats.button, 1e6)?) + 24.0;
         y += 12.0;
         for (k, m) in ip.members.iter().enumerate() {
-            if !ip.removable(m) {
-                parts.push((Part::Member(k), (0.0, y, inner, ROW_H)));
-            } else {
-                parts.push((Part::Member(k), (0.0, y, inner - rw - 12.0, ROW_H)));
-                let by = y + (ROW_H - 32.0) / 2.0;
+            let by = y + (ROW_H - 32.0) / 2.0;
+            let mut right = inner;
+            if ip.removable(m) {
                 parts.push((Part::RemoveMember(k), (inner - rw, by, rw, 32.0)));
+                right -= rw + 8.0;
             }
+            if self.member_roles_offered(m) && k < crate::roles::MEMBER_LIMIT {
+                parts.push((
+                    Part::Roles(crate::roles::ENTRY_MEMBER + k as u16),
+                    (right - roles_w, by, roles_w, 32.0),
+                ));
+                right -= roles_w + 8.0;
+            }
+            let w = if right < inner { right - 4.0 } else { inner };
+            parts.push((Part::Member(k), (0.0, y, w, ROW_H)));
             y += ROW_H;
         }
         Ok(y)
@@ -560,6 +611,14 @@ impl Dialog {
             Part::RemoveMember(_) => {
                 self.button(g, dc, part, "Remove", (x, y, w, h), Tone::Secondary)?
             }
+            Part::Roles(_) => self.button(
+                g,
+                dc,
+                part,
+                &self.roles_name(part),
+                (x, y, w, h),
+                Tone::Secondary,
+            )?,
             Part::DeleteOpen => self.icon_button(
                 g,
                 dc,
@@ -846,17 +905,18 @@ impl Dialog {
             return false;
         };
         if k >= JOIN_PICKER {
-            return !ip.join_pending;
+            return !ip.join_pending && ip.bits & caper_client::permissions::MANAGE_SPACE != 0;
         }
         match k {
             VANITY_SAVE => {
-                ip.vanity_loaded
+                ip.bits & caper_client::permissions::MANAGE_INVITES != 0
+                    && ip.vanity_loaded
                     && !ip.vanity_pending
                     && self.vanity_changed()
                     && !self.vanity_draft().is_empty()
             }
             VANITY_COPY => true,
-            _ => !ip.vanity_pending,
+            _ => !ip.vanity_pending && ip.bits & caper_client::permissions::MANAGE_INVITES != 0,
         }
     }
 
@@ -1272,26 +1332,37 @@ impl crate::App {
     /// links load, and the people the field suggests.
     pub fn open_manage_space(&mut self) {
         let Some(live) = &self.live else { return };
-        let Some(ip) = live.invite_people(None) else {
+        let Some(ip) = live.space_settings() else {
             return;
         };
+        let bits = ip.bits;
         live.load_people();
-        live.admin(AdminOperation::LoadInvitations {
-            space: ip.space.clone(),
-        });
+        if bits & caper_client::permissions::INVITE_SETTINGS != 0 {
+            live.admin(AdminOperation::LoadInvitations {
+                space: ip.space.clone(),
+            });
+        }
         let mut d = Dialog::manage(ip.manage_space());
         d.request += 1;
         if let Some(ip) = d.inviting.as_deref_mut() {
-            live.account(AccountOperation::VanityLink {
-                space: ip.space.clone(),
-                request: d.request,
-                change: None,
-            });
-            ip.pending = true;
-            live.account(AccountOperation::LoadInviteLinks {
-                space: ip.space.clone(),
-                request: d.request,
-            });
+            if bits
+                & (caper_client::permissions::VIEW_SETTINGS
+                    | caper_client::permissions::MANAGE_INVITES)
+                != 0
+            {
+                live.account(AccountOperation::VanityLink {
+                    space: ip.space.clone(),
+                    request: d.request,
+                    change: None,
+                });
+            }
+            if bits & caper_client::permissions::INVITE_SETTINGS != 0 {
+                ip.pending = true;
+                live.account(AccountOperation::LoadInviteLinks {
+                    space: ip.space.clone(),
+                    request: d.request,
+                });
+            }
         }
         self.open_dialog(d);
         self.load_space_emoji();
@@ -1555,7 +1626,7 @@ mod tests {
         let mut d = Dialog::manage(base().manage_space());
         assert_eq!(
             (d.title().as_str(), d.note().as_str()),
-            ("Manage space", OWNER_NOTE)
+            ("Manage space", "")
         );
         assert_eq!(d.invite_heading(crate::invite_people::BY_NAME), "Members");
         assert_eq!(d.member_name(0), "OWNER @owner \u{b7} Owner");

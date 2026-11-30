@@ -769,6 +769,8 @@ pub enum BarKind {
     Blocked,
     /// A channel you haven't joined, open from Browse: Join channel.
     Preview,
+    /// A channel without Send messages: a muted line, no composer.
+    NoSend,
 }
 
 /// What replaces the composer in a DM, as egui's `request_bar` and
@@ -823,6 +825,7 @@ impl Bar {
             BarKind::Preview => {
                 format!("Preview\nJoin #{} to interact with people here", self.name)
             }
+            BarKind::NoSend => caper_client::permissions::SEND_DENIED.into(),
         }
     }
 
@@ -892,6 +895,10 @@ impl Bar {
         let mut parts = Vec::new();
         let mut y;
         match self.kind {
+            BarKind::NoSend => {
+                parts.push((BarPart::Text, (0.0, 0.0, w, m.height)));
+                y = m.height;
+            }
             BarKind::Preview => {
                 parts.push((BarPart::Text, (0.0, 0.0, w, m.height)));
                 y = m.height + 8.0;
@@ -1302,18 +1309,21 @@ impl App {
         let (enabled, mut items) = live.notify_menu(&m.scope);
         // A rail tile's: the same items for any listed space.
         if let (Some(_), Scope::Space(id)) = (m.rail, &m.scope) {
-            let Some(owner) = live.owns_listed_space(id) else {
+            let Some(invite) = live.listed_can(id, caper_client::permissions::CREATE_INVITES)
+            else {
                 return (false, Vec::new());
             };
             items.insert(0, MenuItem::Browse);
-            if owner {
+            if invite {
                 items.insert(1, MenuItem::Invite);
             }
-            items.push(if owner {
-                MenuItem::SpaceSettings
-            } else {
-                MenuItem::Leave(true)
-            });
+            if live.listed_can(id, caper_client::permissions::SETTINGS) == Some(true) {
+                items.push(MenuItem::SpaceSettings);
+            }
+            // Its owner can't leave it.
+            if !live.owns_listed_space(id) {
+                items.push(MenuItem::Leave(true));
+            }
             return (enabled, items);
         }
         // The space's opens with Browse channels and ends with leaving it,
@@ -1341,8 +1351,14 @@ impl App {
                 }
                 items.push(MenuItem::Leave(false));
             }
-            Scope::Space(_) if live.can_leave_space() => items.push(MenuItem::Leave(true)),
-            Scope::Space(_) if manage => items.push(MenuItem::SpaceSettings),
+            Scope::Space(_) => {
+                if manage {
+                    items.push(MenuItem::SpaceSettings);
+                }
+                if live.can_leave_space() {
+                    items.push(MenuItem::Leave(true));
+                }
+            }
             // A group's, after its notification items, as on web.
             Scope::Direct(id) if live.is_group(id) => {
                 items.push(MenuItem::GroupSettings);
@@ -1423,7 +1439,7 @@ impl App {
                 && self
                     .live
                     .as_ref()
-                    .is_some_and(|live| live.owns_listed_space(id).is_some())
+                    .is_some_and(|live| live.listed_can(id, 0).is_some())
         });
         self.dm_menu = match id {
             Some(id) if listed && !open => {

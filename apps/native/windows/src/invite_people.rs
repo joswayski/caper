@@ -142,6 +142,14 @@ pub struct InvitePeople {
     /// Manage space's Emoji section (`space_emoji`; `numbers[EMOJI]` holds
     /// a rename's draft).
     pub emoji: crate::space_emoji::Section,
+    /// Your space bits, whether you own the space, your rank and account,
+    /// and the space as last read: what Manage space and Channel settings
+    /// offer (`space_settings`). A group's or a test's has every bit.
+    pub bits: u64,
+    pub owner: bool,
+    pub rank: i64,
+    pub me: String,
+    pub detail: Option<Box<caper_client::model::SpaceDetail>>,
 }
 
 impl InvitePeople {
@@ -209,6 +217,11 @@ impl InvitePeople {
             join_pending: false,
             join_error: None,
             emoji: Default::default(),
+            bits: caper_client::permissions::ALL,
+            owner: true,
+            rank: i64::MAX,
+            me: String::new(),
+            detail: None,
         }
     }
 
@@ -345,8 +358,7 @@ impl Dialog {
     pub(crate) fn invite_people_note(&self) -> String {
         match self.managing() {
             _ if self.confirming() => String::new(),
-            Some(Manage::Space) => crate::space_settings::OWNER_NOTE.into(),
-            Some(Manage::Channel(_) | Manage::Group(_)) => String::new(),
+            Some(Manage::Space | Manage::Channel(_) | Manage::Group(_)) => String::new(),
             None => "Share a link or invite someone by username.".into(),
         }
     }
@@ -398,16 +410,27 @@ impl Dialog {
             Part::Copy | Part::More => !ip.pending && ip.default.is_some(),
             Part::Retry => !ip.pending,
             Part::Landing => !ip.pending && !ip.public.is_empty(),
-            Part::Number(crate::custom_links::NAME) => !self.busy,
-            Part::Number(crate::custom_links::VANITY) => ip.vanity_loaded && !ip.vanity_pending,
+            Part::Number(crate::custom_links::NAME) => !self.busy && self.name_editable(),
+            Part::Number(crate::custom_links::VANITY) => {
+                ip.vanity_loaded
+                    && !ip.vanity_pending
+                    && ip.bits & caper_client::permissions::MANAGE_INVITES != 0
+            }
             Part::Number(crate::custom_links::EMOJI) => !ip.emoji.pending,
             Part::LinkCopy(_) => true,
+            Part::LinkAction(k) => {
+                k == CUSTOM || ip.bits & caper_client::permissions::MANAGE_INVITES != 0
+            }
+            Part::LinkRevoke(_) => {
+                !ip.pending && ip.bits & caper_client::permissions::MANAGE_INVITES != 0
+            }
             Part::Custom
             | Part::Number(_)
             | Part::Unit(_)
             | Part::LandingChoice(_)
-            | Part::CreateLink
-            | Part::LinkRevoke(_) => !ip.pending,
+            | Part::CreateLink => {
+                !ip.pending && ip.bits & caper_client::permissions::CREATE_INVITES != 0
+            }
             _ => !self.busy,
         }
     }
@@ -930,18 +953,47 @@ impl Dialog {
                 y,
             )?;
         }
-        // Channel and group settings make no links.
-        if !channel && ip.group().is_none() {
+        // Channel and group settings make no links; Space settings show
+        // them to those who see or make invites.
+        if !channel
+            && ip.group().is_none()
+            && (ip.manage.is_none() || self.may(caper_client::permissions::INVITE_SETTINGS))
+        {
             y = self.relayout_custom(g, inner, y, &mut parts, &mut menu)?;
             y += 22.0;
         }
         if matches!(ip.manage, Some(Manage::Space)) {
-            y = self.relayout_vanity(g, inner, y, &mut parts)? + 22.0;
-            y = self.relayout_join(g, inner, y, &mut parts)? + 22.0;
+            if self.may(
+                caper_client::permissions::VIEW_SETTINGS
+                    | caper_client::permissions::MANAGE_INVITES,
+            ) {
+                y = self.relayout_vanity(g, inner, y, &mut parts)? + 22.0;
+            }
+            if self.may(caper_client::permissions::MANAGE_SPACE) {
+                y = self.relayout_join(g, inner, y, &mut parts)? + 22.0;
+            }
+            // Custom emoji: the list says whether you can add them.
             y = self.relayout_space_emoji(g, inner, y, &mut parts)? + 22.0;
         }
+        // Roles and the audit log, or a channel's permissions.
+        y = self.relayout_roles_entry(g, inner, y, &mut parts)?;
+        // Who sees invitations and who invites by username.
+        let (sees, invites) = match &ip.manage {
+            Some(Manage::Space) => (
+                self.may(caper_client::permissions::INVITE_SETTINGS),
+                self.may(caper_client::permissions::CREATE_INVITES),
+            ),
+            Some(Manage::Channel(_)) => (
+                self.may(
+                    caper_client::permissions::VIEW_SETTINGS
+                        | caper_client::permissions::MANAGE_ROLES,
+                ),
+                self.may(caper_client::permissions::MANAGE_ROLES),
+            ),
+            _ => (true, true),
+        };
         if self.members_shown() {
-            if !ip.invitations.is_empty() {
+            if sees && !ip.invitations.is_empty() {
                 y += line(
                     &mut parts,
                     Part::Heading(PENDING),
@@ -968,30 +1020,36 @@ impl Dialog {
                 &g.formats.direct_name,
                 y,
             )? + 8.0;
-            let invite = layout(g, "Invite", &g.formats.button, 1e6)?;
-            let invite_w = (width(&invite) + 24.0).max(72.0);
-            let field_w = inner - invite_w - 8.0;
-            self.field
-                .relayout_with(g, &g.formats.composer, 15.0, field_w - 2.0 * FIELD_PAD_X)?;
-            parts.push((Part::Field, (0.0, y, field_w, CONTROL_H)));
-            parts.push((Part::Primary, (field_w + 8.0, y, invite_w, CONTROL_H)));
-            y += CONTROL_H;
-            if !self.suggestions.is_empty() {
-                y += 8.0;
-                for k in 0..self.suggestions.len() {
-                    parts.push((Part::Suggest(k), (4.0, y, field_w - 8.0, SUGGEST_H)));
-                    y += SUGGEST_H;
+            if invites {
+                let invite = layout(g, "Invite", &g.formats.button, 1e6)?;
+                let invite_w = (width(&invite) + 24.0).max(72.0);
+                let field_w = inner - invite_w - 8.0;
+                self.field.relayout_with(
+                    g,
+                    &g.formats.composer,
+                    15.0,
+                    field_w - 2.0 * FIELD_PAD_X,
+                )?;
+                parts.push((Part::Field, (0.0, y, field_w, CONTROL_H)));
+                parts.push((Part::Primary, (field_w + 8.0, y, invite_w, CONTROL_H)));
+                y += CONTROL_H;
+                if !self.suggestions.is_empty() {
+                    y += 8.0;
+                    for k in 0..self.suggestions.len() {
+                        parts.push((Part::Suggest(k), (4.0, y, field_w - 8.0, SUGGEST_H)));
+                        y += SUGGEST_H;
+                    }
+                    y += 4.0;
                 }
-                y += 4.0;
+                y += 8.0;
+                y += line(
+                    &mut parts,
+                    Part::Line(HELP),
+                    &self.invite_line(HELP),
+                    &g.formats.direct_note,
+                    y,
+                )?;
             }
-            y += 8.0;
-            y += line(
-                &mut parts,
-                Part::Line(HELP),
-                &self.invite_line(HELP),
-                &g.formats.direct_note,
-                y,
-            )?;
             if let Some(e) = &self.error {
                 y += 8.0;
                 y += line(&mut parts, Part::Error, e, &g.formats.error, y)?;
@@ -1017,8 +1075,15 @@ impl Dialog {
             }
             y = self.relayout_members(g, inner, y, &mut parts)?;
         }
-        if ip.manage.is_some() {
-            // The danger zone, as web ends both dialogs with it.
+        // The danger zone, as web ends both dialogs with it: deleting the
+        // space is the owner's alone, a channel's needs Manage channels.
+        let danger = match &ip.manage {
+            Some(Manage::Space) => ip.owner,
+            Some(Manage::Channel(_)) => self.may(caper_client::permissions::MANAGE_CHANNELS),
+            Some(Manage::Group(_)) => true,
+            None => false,
+        };
+        if danger {
             y += 24.0;
             y += line(
                 &mut parts,
@@ -1321,6 +1386,7 @@ impl Dialog {
             | Part::Reset
             | Part::SaveChanges
             | Part::Vanity(_)
+            | Part::Roles(_)
             | Part::VanityText(_) => self.draw_manage_part(g, dc, part, (x, y, w, h))?,
             Part::Suggest(k) => {
                 if k == 0 {
@@ -1422,6 +1488,11 @@ impl App {
     pub(crate) fn invite_people_activate(&mut self, part: Part) {
         if let Part::SpaceEmoji(k) = part {
             return self.space_emoji_activate(k);
+        }
+        // Roles, the audit log, a channel's permissions or a member's roles
+        // open their own card.
+        if let Part::Roles(k) = part {
+            return self.open_roles(k);
         }
         let hwnd = self.hwnd;
         let (Some(d), Some(live)) = (self.dialog.as_mut(), self.live.as_ref()) else {

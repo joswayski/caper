@@ -296,6 +296,13 @@ pub fn focused(a: &App) -> Option<Id> {
         if let Some(v) = &d.schedule {
             return Some(Id::Dialog(v.focus));
         }
+        if let Some(v) = &d.roles {
+            return Some(Id::Dialog(if d.field.focused {
+                DPart::Field
+            } else {
+                v.focus
+            }));
+        }
         if let Some(k) = d.number_focus() {
             return Some(Id::Dialog(DPart::Number(k)));
         }
@@ -1139,6 +1146,9 @@ fn name(a: &App, id: Id) -> String {
             if d.schedule.is_some() {
                 return d.schedule_name(p);
             }
+            if d.roles.is_some() || matches!(p, DPart::Roles(_)) {
+                return d.roles_name(p);
+            }
             match p {
                 DPart::Title => d.title(),
                 DPart::Note => d.note(),
@@ -1455,6 +1465,7 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         Id::Dialog(p @ (DPart::EmojiForm(_) | DPart::SpaceEmoji(_))) if !p.emoji_button() => {
             UIA_TextControlTypeId
         }
+        Id::Dialog(DPart::Roles(k)) if crate::roles::is_text(k) => UIA_TextControlTypeId,
         Id::Dialog(DPart::Release | DPart::Changes) => UIA_HyperlinkControlTypeId,
         Id::Dialog(_) => UIA_ButtonControlTypeId,
         Id::AttachmentEditor(EPart::Field) => UIA_EditControlTypeId,
@@ -2139,6 +2150,9 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             Id::Dialog(DPart::Number(_)) => pattern == UIA_ValuePatternId,
             Id::Dialog(DPart::Schedule(k)) => {
                 pattern == UIA_InvokePatternId && !crate::schedule::is_text(k)
+            }
+            Id::Dialog(DPart::Roles(k)) => {
+                pattern == UIA_InvokePatternId && !crate::roles::is_text(k)
             }
             Id::Dialog(DPart::Field) => {
                 pattern == UIA_ValuePatternId

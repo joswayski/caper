@@ -19,6 +19,7 @@ use caper_client::model::{
     SpaceDetail, Spaces, Timeline,
 };
 use caper_client::notifications::Scope;
+use caper_client::permissions;
 use caper_client::reactions::Reacted;
 use caper_client::saved_drafts::{SavedDrafts, thread_key};
 use caper_client::sign_in::{MAX_RESENDS, resend_countdown, resend_wait};
@@ -87,6 +88,8 @@ mod reactors;
 mod recording;
 #[path = "requests.rs"]
 mod requests;
+#[path = "roles.rs"]
+mod roles;
 #[path = "scheduling.rs"]
 mod scheduling;
 #[path = "screens.rs"]
@@ -464,6 +467,8 @@ struct State {
     settings: settings::AccountSettings,
     /// Space and channel management, invites and membership.
     admin: admin::Admin,
+    /// Roles, channel permissions and the audit log in settings.
+    roles: roles::Roles,
     /// Voice rosters, availability and a join's membership check.
     calls: call::Calls,
     /// The account's pending and failed scheduled messages, and who each
@@ -2842,6 +2847,7 @@ impl App {
                 me: me.as_deref(),
                 author: author.as_deref(),
                 joined,
+                bits: state.channel_bits(),
                 in_thread: true,
                 surface: "pins",
                 images: &self.images,
@@ -3395,7 +3401,8 @@ impl App {
 
     /// Whether this conversation takes files now.
     fn can_attach(state: &State) -> bool {
-        state.uploads.is_some()
+        state.can_here(permissions::ATTACH_FILES)
+            && state.uploads.is_some()
             && state.token.is_some()
             && state.session.is_some()
             && state.joined()
@@ -4441,7 +4448,12 @@ impl App {
 
     fn react(self: &Rc<Self>, id: String, emoji: String, active: bool) {
         let mut state = self.state.borrow_mut();
-        if state.session.is_none() || state.channel.is_none() || !state.joined() {
+        // Removing your own reaction is always allowed.
+        if state.session.is_none()
+            || state.channel.is_none()
+            || !state.joined()
+            || active && !state.can_here(permissions::ADD_REACTIONS)
+        {
             return;
         }
         state.reactions.set(&id, &emoji, active);
@@ -4687,6 +4699,13 @@ impl App {
         selected: Option<String>,
     ) {
         let markable = self.state.borrow().can_mark_unread(id);
+        let (can_pin, moderate) = {
+            let state = self.state.borrow();
+            (
+                state.can_here(permissions::PIN_MESSAGES),
+                state.can_here(permissions::MANAGE_MESSAGES),
+            )
+        };
         let (mine, pinned, forwardable, joined, in_thread, reacted, edited) = {
             let state = self.state.borrow();
             let Some(message) = state.message(id) else {
@@ -4748,20 +4767,24 @@ impl App {
         if edited {
             actions.append_item(&item("Message history", "row.history", Icon::History));
         }
-        actions.append_item(&if pinned {
-            item("Unpin message", "row.unpin", Icon::PinOff)
-        } else {
-            item("Pin message", "row.pin", Icon::Pin)
-        });
+        if can_pin {
+            actions.append_item(&if pinned {
+                item("Unpin message", "row.unpin", Icon::PinOff)
+            } else {
+                item("Pin message", "row.pin", Icon::Pin)
+            });
+        }
         actions.append_item(&item("Copy text", "row.copy", Icon::Copy));
         actions.append_item(&item("Copy link", "row.copy-link", Icon::Link));
         if markable {
             actions.append_item(&item("Mark unread", "row.mark-unread", Icon::EyeOff));
         }
         menu.append_section(None, &actions);
-        if mine || block.is_some() {
+        // Manage messages deletes anyone's message in the channel.
+        let deletable = mine || moderate && joined;
+        if deletable || block.is_some() {
             let danger = gio::Menu::new();
-            if mine {
+            if deletable {
                 danger.append_item(&item("Delete message", "row.delete", Icon::Trash));
             }
             if let Some((blocked, name)) = block {
@@ -6025,6 +6048,18 @@ impl App {
             } => self.voice_checked(state, request, voice_generation, &space, &channel, result),
             // Account notification settings (Do Not Disturb, level, voice
             // starts) another device, or this one, saved.
+            // Roles, overwrites or grants changed: fresh bits for the
+            // spaces list and the open space.
+            Event::Profiles {
+                epoch,
+                event: ProfileEvent::Permissions(_),
+            } if epoch == state.epoch => self.permissions_changed(state),
+            Event::Roles {
+                epoch,
+                request,
+                space,
+                result,
+            } if epoch == state.epoch => self.roles_result(state, request, &space, result),
             Event::Profiles {
                 epoch,
                 event: caper_client::gateway::ProfileEvent::NotificationSettings(settings),
@@ -6080,7 +6115,10 @@ impl App {
                 {
                     return;
                 }
-                if let Some(detail) = prepared.detail {
+                if let Some(mut detail) = prepared.detail {
+                    if let Some(previous) = &state.detail {
+                        detail.keep_permissions(previous);
+                    }
                     state.detail = Some(detail);
                 }
                 match prepared.conversation {
@@ -6410,7 +6448,7 @@ impl App {
                     true,
                 )
             } else {
-                let note = if state.owner() {
+                let note = if state.can(permissions::MANAGE_CHANNELS) {
                     "Create a channel to start a conversation."
                 } else {
                     "Browse public channels or accept a private invitation."
@@ -6462,7 +6500,7 @@ impl App {
         } else {
             ui.empty.remove_css_class("stage");
         }
-        let create = stage && state.space.is_some() && state.owner();
+        let create = stage && state.space.is_some() && state.can(permissions::MANAGE_CHANNELS);
         ui.empty_action.set_visible(create);
         ui.empty_action.set_sensitive(state.can_create_channel());
         ui.empty_action
@@ -6957,19 +6995,27 @@ impl App {
         self.render_gifs(&state);
         self.place_thread_mic();
         let joined = state.joined();
-        let can_send = state.session.is_some();
+        // Without Send messages a muted line replaces the composer.
+        let send_denied =
+            joined && state.channel.is_some() && !state.can_here(permissions::SEND_MESSAGES);
+        let can_send = state.session.is_some() && !send_denied;
         let replaced = self.render_request_bar(&state);
         ui.composer
             .root
-            .set_visible(joined && state.channel.is_some());
+            .set_visible(joined && !send_denied && state.channel.is_some());
         ui.composer.view.set_sensitive(can_send);
         self.render_scheduled(&state, joined && can_send && state.channel.is_some());
         let attach = Self::can_attach(&state);
         let editing = matches!(state.compose, Some(Compose::Edit { .. }));
         ui.composer.attach.set_sensitive(attach && !editing);
         ui.thread_composer.attach.set_sensitive(attach);
+        let attach_allowed = state.can_here(permissions::ATTACH_FILES);
+        ui.composer.attach.set_visible(attach_allowed);
+        ui.thread_composer.attach.set_visible(attach_allowed);
         let why = if attach {
             "Attach files"
+        } else if !state.can_here(permissions::ATTACH_FILES) {
+            "You don’t have permission to attach files in this channel."
         } else if state.token.is_some() && state.uploads_checked && state.uploads.is_none()
             || !state.joined()
         {
@@ -6980,12 +7026,20 @@ impl App {
         ui.composer.attach.set_tooltip_text(Some(why));
         ui.thread_composer.attach.set_tooltip_text(Some(why));
         ui.join_bar.set_visible(
-            !joined && !replaced && state.channel.is_some() && state.page() == Page::Chat,
+            (!joined || send_denied)
+                && !replaced
+                && state.channel.is_some()
+                && state.page() == Page::Chat,
         );
-        ui.join_label.set_label(&format!(
-            "You’re previewing #{}. Join to send messages and react.",
-            state.channel_name
-        ));
+        ui.join.set_visible(!joined);
+        ui.join_label.set_label(&if joined {
+            permissions::SEND_DENIED.to_owned()
+        } else {
+            format!(
+                "You’re previewing #{}. Join to send messages and react.",
+                state.channel_name
+            )
+        });
         ui.join.set_sensitive(!state.joining);
         ui.join.set_label(if state.joining {
             "Joining…"
@@ -7037,7 +7091,11 @@ impl App {
                     && pending.thread.is_some()
                     && pending.thread.as_ref() == state.thread.as_ref().map(|thread| &thread.root)
             }));
-        ui.thread_composer.placeholder.set_label("Reply to thread…");
+        ui.thread_composer.placeholder.set_label(if send_denied {
+            permissions::SEND_DENIED
+        } else {
+            "Reply to thread…"
+        });
         match state
             .thread
             .as_ref()
@@ -7188,6 +7246,7 @@ impl App {
             let joined = state.session.is_some() && state.joined();
             let revealed = self.images.media.revealed.borrow();
             let blocked = state.blocked_ids();
+            let bits = state.channel_bits();
             let viewer = |in_thread| rows::Viewer {
                 thread_unread: &state.thread_unread,
                 reactors: &state.reactors,
@@ -7199,6 +7258,7 @@ impl App {
                 me: me.as_deref(),
                 author: author.as_deref(),
                 joined,
+                bits,
                 in_thread,
                 surface: if in_thread { "thread" } else { "channel" },
                 images: &self.images,
@@ -7536,7 +7596,7 @@ impl App {
             glib::idle_add_local_once(move || app.render());
         });
         line.append(&toggle);
-        if state.owner() {
+        if state.can(permissions::MANAGE_CHANNELS) {
             let can_create = state.can_create_channel();
             let create: gtk::Button = named("GtkButton", &format!("Create channel in {name}"));
             create.set_child(Some(&self.images.icon_image(Icon::Plus, "#b9bcbe", 14)));
@@ -7816,8 +7876,8 @@ impl App {
             ui.channels_toggle.remove_css_class("collapsed");
         }
         // As web: channels outside any category, then each category under
-        // its heading (owners also see empty ones, to fill them).
-        let owner = state.owner();
+        // its heading (channel managers also see empty ones, to fill them).
+        let owner = state.can(permissions::MANAGE_CHANNELS);
         let folded: Vec<String> = self.prefs.get(COLLAPSED_CATEGORIES).unwrap_or_default();
         let is_open = |channel: &caper_client::model::Channel| {
             state.direct.is_none() && state.channel.as_deref() == Some(&channel.id)

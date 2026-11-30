@@ -5,6 +5,7 @@ use crate::images::{AvatarView, Icon, Images};
 use caper_client::attachments::FreshUrl;
 use caper_client::model::ReactorGroup;
 use caper_client::model::{Author, Mention, Message};
+use caper_client::permissions;
 use caper_client::{dates, grouping};
 use chrono::{DateTime, Local};
 use gtk::{glib, pango, prelude::*};
@@ -55,6 +56,12 @@ pub struct Offers {
     pub act: bool,
     /// Edit and delete: your own message.
     pub mine: bool,
+    /// Add reactions (the channel's Add reactions bit).
+    pub react: bool,
+    /// Pin and unpin (Pin messages).
+    pub pin: bool,
+    /// Delete someone else's message (Manage messages).
+    pub moderate: bool,
     pub pinned: bool,
     /// Open its thread (main-list messages only).
     pub thread: bool,
@@ -717,7 +724,7 @@ pub struct Cache {
 }
 
 /// You (account and chat author), whether you can write, and whom you blocked.
-type Viewed = (Option<String>, Option<String>, bool, BTreeSet<String>);
+type Viewed = (Option<String>, Option<String>, bool, u64, BTreeSet<String>);
 /// A message's inputs, its row, and its local day.
 type Kept = (Key<'static>, Row, Option<String>);
 
@@ -731,10 +738,11 @@ impl Cache {
         let same = self
             .viewer
             .as_ref()
-            .is_some_and(|(me, author, joined, blocked)| {
+            .is_some_and(|(me, author, joined, bits, blocked)| {
                 me.as_deref() == viewer.me
                     && author.as_deref() == viewer.author
                     && *joined == viewer.joined
+                    && *bits == viewer.bits
                     && blocked == viewer.blocked
             });
         let order = (dates::current(), dates::current_clock());
@@ -745,6 +753,7 @@ impl Cache {
                 viewer.me.map(str::to_owned),
                 viewer.author.map(str::to_owned),
                 viewer.joined,
+                viewer.bits,
                 viewer.blocked.clone(),
             ));
         }
@@ -903,6 +912,8 @@ pub struct Viewer<'a> {
     pub author: Option<&'a str>,
     /// You can write here (a joined channel or a DM, with a chat session).
     pub joined: bool,
+    /// Your permission bits in the channel (every bit in a DM).
+    pub bits: u64,
     /// Rows in the thread pane: no thread action or reply counts.
     pub in_thread: bool,
     pub images: &'a Images,
@@ -1306,6 +1317,9 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
         offers: Offers {
             act,
             mine: act && viewer.author == Some(message.author.id.as_str()),
+            react: act && viewer.bits & permissions::ADD_REACTIONS != 0,
+            pin: act && viewer.bits & permissions::PIN_MESSAGES != 0,
+            moderate: act && viewer.bits & permissions::MANAGE_MESSAGES != 0,
             pinned: message.pin.is_some(),
             thread: act && !viewer.in_thread && message.thread_root_id.is_none(),
         },
@@ -1529,6 +1543,8 @@ struct Toolbar {
     group: gtk::Box,
     /// The quick reactions it was built with.
     quick: Vec<String>,
+    /// The quick reactions and Add reaction, hidden without Add reactions.
+    reacting: Vec<gtk::Button>,
     thread: gtk::Button,
     reply: gtk::Button,
     more: gtk::Button,
@@ -2071,9 +2087,11 @@ fn toolbar(widgets: &Rc<Widgets>, images: &Images, handler: &Handler) {
     ];
     connect_actions(widgets, handler, &actions);
     widgets.tools.append(&tools);
+    let reacting = quick.iter().chain([&pick]).cloned().collect();
     let toolbar = Toolbar {
         group: tools,
         quick: quick_reactions,
+        reacting,
         thread,
         reply,
         more,
@@ -2668,7 +2686,7 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     // a card that is showing follows.
     let same_chips = widgets.row.borrow().as_ref().is_some_and(|shown| {
         shown.id == row.id
-            && shown.offers.act == row.offers.act
+            && shown.offers.react == row.offers.react
             && shown.reactions.len() == row.reactions.len()
             && shown.reactions.iter().zip(&row.reactions).all(|(a, b)| {
                 (&a.emoji, a.count, a.mine, &a.custom, a.ready)
@@ -2712,7 +2730,8 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         if chip.mine {
             button.add_css_class("mine");
         }
-        button.set_sensitive(row.offers.act);
+        // Taking your own reaction back is always allowed.
+        button.set_sensitive(row.offers.react || row.offers.act && chip.mine);
         button.set_tooltip_text(Some(&chip.summary));
         // GTK's tooltip, for its custom card (`hover`'s tips are text).
         button.add_css_class("rich-tip");
@@ -2756,7 +2775,7 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         widgets.reactions.append(&button);
     }
     // As web and the other clients: "Add reaction" ends the chips.
-    if !same_chips && row.offers.act && !row.reactions.is_empty() {
+    if !same_chips && row.offers.react && !row.reactions.is_empty() {
         let add: gtk::Button = crate::app::named("GtkButton", "Add reaction");
         add.set_child(Some(&images.icon_image(Icon::SmilePlus, "#b9bcbe", 18)));
         add.set_tooltip_text(Some("Add reaction"));
@@ -2821,6 +2840,9 @@ fn dress(toolbar: &Toolbar, row: &Row) {
     }
     toolbar.thread.set_visible(row.offers.thread);
     toolbar.more.set_visible(row.offers.act);
+    for button in &toolbar.reacting {
+        button.set_visible(row.offers.react);
+    }
 }
 
 /// How long a jump's highlight holds at full strength, then fades (µs).
