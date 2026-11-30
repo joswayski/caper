@@ -346,12 +346,20 @@ handlers and permissions as HTTP.
   renews its own 40-second lease. The per-user hash expires within 80 seconds of
   its last renewal and has at most 32 socket records; no status history
   accumulates. A suspended phone whose heartbeats stop loses its lease.
-- The space member list watches the complete space roster, with Online (including
-  idle), Offline and Status unavailable sections. Private-channel readers stay
-  separate from other space members. There is no UI pagination. The search icon
-  opens a local name/username filter; X or Escape clears it without changing the
-  subscription. Section counts describe the filtered roster; the Members count is
-  the space total. Initial member metadata comes from the space detail endpoint.
+- The space member list is lazy, like Discord's: `GET /api/spaces/{space}` carries
+  the first page of 200 members (owner first, then by username) and
+  `memberCount`, and an `allMembers` presence subscription watches exactly that
+  page, so neither grows with the space. When `memberCount` is larger, clients
+  load later pages from `GET /api/spaces/{space}/members?after=<username>`
+  (`{members, next, memberCount}`) as the list reaches its end (or with **Show
+  more members**) and watch up to 400 of those extra members by id, in
+  subscriptions of 100; members loaded past that show under **More members**
+  without a status. Sections are Online (including idle), Offline and Status
+  unavailable. Private-channel readers stay separate from other space members.
+  The search icon filters the loaded members locally, or asks the server
+  (`?q=`, a username prefix or any part of a display name) when the space is
+  paged; X or Escape clears it. Section counts describe the shown members; the
+  Members count is the space total.
   Membership changes are repaired within the ten-second authorization interval;
   removed requesters fail closed. Gateways batch expiration checks once per
   watched user per pod every two seconds and push only changed snapshots. Failed
@@ -373,8 +381,10 @@ handlers and permissions as HTTP.
 Android member rows are keyed `LazyColumn` items, Apple uses lazy stacks, Rust
 desktop skips offscreen member contents, and web uses `content-visibility` with a
 44px row estimate (all row DOM nodes are retained; not full virtualization).
-Search does not fetch, subscribe or reconnect. Full-roster presence is
-proportional to space membership, with complete snapshots on changes.
+In spaces of up to 200 members, search does not fetch, subscribe or reconnect;
+larger spaces search on the server. Presence work per viewer is bounded by the
+first page plus the 400 watched extra members, with complete snapshots of each
+subscription on changes.
 
 Before increasing the 100-channel-per-space quota:
 
@@ -386,9 +396,9 @@ Before increasing the 100-channel-per-space quota:
    native lazy/recycled rows only after measurements show the bottleneck.
    Preserve keyboard focus, profile anchors and scroll position during presence
    moves.
-3. If wire/DB work dominates, add server-maintained presence counts and deltas
-   plus an internally windowed roster/search API. Counts stay whole-space, search
-   covers unloaded members, and windows stay invisible to users.
+3. If wire/DB work dominates, add server-maintained presence counts and deltas,
+   and order pages online-first on the server, so the Online section covers the
+   whole space rather than the loaded pages.
 
 #### Typing and media commands
 
@@ -876,6 +886,53 @@ join dialog and loads its preview, after sign-in and the profile step if needed.
   `ANDROID_CERT_FINGERPRINTS` in `apps/web/src/server/app-links.ts`, and deploy web.
 - [ ] iPhone: confirm a TestFlight build with `applinks:caper.chat` signs and that
   tapping a `caper.chat/invite/...` link in Messages opens the app.
+
+### The official Caper space
+
+One space can be marked official (`spaces.official`, at most one). Every client
+shows it with an Official badge: a check on its rail tile, beside its name in the
+space header, and an "Official" pill on its invite page. Only SQL sets it, so no
+owner can claim it from the app:
+
+```sql
+-- Mark (clears any previous one first)
+UPDATE spaces SET official = false WHERE official;
+UPDATE spaces SET official = true WHERE external_id = '<space id>' AND deleted_at IS NULL;
+```
+
+Each account is offered it once. After the spaces list loads (right after
+onboarding, or on the next launch for older accounts), clients call
+`GET /api/official-space` (`{space, memberCount, member, offer}`); when `offer`
+is true they show **Welcome to Caper** with **Join space** and **Not now**, and
+mention that `@caper` reaches the team from anywhere. `POST
+/api/official-space/join` joins like a live invite link to the join channel
+(below), under the same removal, block and membership-limit rules; `POST
+/api/official-space/dismiss` answers "Not now". Either sets
+`users.official_space_answered_at`, so the offer doesn't return on any device.
+Accounts that ever belonged to the space (including those who left or were
+removed), and accounts that blocked or were blocked by its owner, are never
+offered it. Closing the offer without answering shows it again next launch.
+Someone who signed up through another space's invite link still sees the offer,
+but stays in the space they were invited to; only an account with no spaces is
+taken into the official one. Anyone who joins the official space, by any route,
+starts with its notifications on **Mentions** and voice-start alerts off (a space
+override they can change), so it never pushes every message.
+
+### Join messages
+
+When someone joins a space (by invitation, invite link or the official-space
+offer), the API posts "joined the space." in the space's join channel
+(`spaces.join_channel_id`): a message from them whose `content.event` is
+`"joined"`. New spaces post in `general`; owners pick another public channel or
+**Off** under **Join messages** in Manage space (`PUT
+/api/spaces/{space}/join-channel`, `{"channelId": "<id>" | null}`; `GET
+/api/spaces/{space}` returns `joinChannelId`). A person announces at most one
+join per channel a day, so leaving and rejoining can't flood it. Join messages
+never notify, never count as unread or toward the app badge, never appear in
+the notifications inbox, and can't be edited. Clients show them as one quiet
+line, and collapse consecutive joins within ten minutes of each other on the
+same day into "Ana, Ben and 3 others joined the space."; each name opens that
+person's profile. Older clients show the plain text.
 
 ### Invitation consent and abuse limits
 

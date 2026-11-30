@@ -1413,6 +1413,99 @@ pub(crate) async fn send_message_with_gif(
     Ok(payload)
 }
 
+/// What older clients show for a join message: they render it as text.
+const JOINED_TEXT: &str = "joined the space.";
+
+/// Posts "joined the space" for `user` in the space's join channel: a message
+/// from them, marked `content.event = "joined"`, that never notifies anyone or
+/// counts as unread. Skipped when the space has no join channel, or when they
+/// already announced a join there within a day, so leaving and rejoining can't
+/// flood it. The caller holds the space row, matching the space -> channel
+/// lock order of sends. Returns whether a message was posted.
+pub(crate) async fn announce_join(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    space: i64,
+    user: i64,
+) -> Result<bool, ApiError> {
+    let channel: Option<(i64, String, i64)> = sqlx::query_as(
+        "SELECT c.id,c.external_id,c.last_seq FROM public.spaces s
+         JOIN public.channels c ON c.id=s.join_channel_id
+         WHERE s.id=$1 AND c.deleted_at IS NULL AND NOT c.private FOR UPDATE OF c",
+    )
+    .bind(space)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(database_error)?;
+    let Some((channel_id, channel, head)) = channel else {
+        return Ok(false);
+    };
+    let recent: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id
+         WHERE m.channel_id=$1 AND cs.user_id=$2 AND m.created_at > now()-interval '1 day'
+           AND m.payload->'content'->>'event'='joined')",
+    )
+    .bind(channel_id)
+    .bind(user)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(database_error)?;
+    if recent {
+        return Ok(false);
+    }
+    let (author_id, name, avatar_id): (String, String, i16) = sqlx::query_as(
+        "SELECT external_id,display_name,avatar_id FROM public.users WHERE id=$1 AND display_name IS NOT NULL",
+    )
+    .bind(user)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(database_error)?;
+    // A session of its own whose token nobody holds: it only attributes the
+    // message, the way a send's session does.
+    let token = rand::rng().random::<[u8; 32]>();
+    let session: i64 = sqlx::query_scalar(
+        "INSERT INTO public.chat_sessions (external_id, token_hash, user_id, name) VALUES ($1,$2,$3,$4) RETURNING id",
+    )
+    .bind(random_id(12))
+    .bind(Sha256::digest(token).as_slice())
+    .bind(user)
+    .bind(&name)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(database_error)?;
+    let seq = head + 1;
+    let id = random_id(15);
+    let client_id = Uuid::new_v4();
+    let mut payload = json!({"id":id,"channelId":channel,"seq":seq.to_string(),
+        "author":{"id":author_id,"name":name,"isGuest":false,"avatarId":avatar_id},
+        "content":{"version":1,"type":"text","text":JOINED_TEXT,"event":"joined"},
+        "createdAt":Utc::now().to_rfc3339(),"clientMessageId":client_id});
+    if crate::feedback::team_member(tx, Some(user)).await? {
+        payload["author"]["admin"] = json!(true);
+    }
+    sqlx::query("INSERT INTO public.messages (external_id, channel_id, session_id, client_message_id, request_hash, channel_seq, payload) VALUES ($1,$2,$3,$4,$5,$6,$7)")
+        .bind(&id).bind(channel_id).bind(session).bind(client_id)
+        .bind(Sha256::digest(b"\0joined\0").as_slice()).bind(seq).bind(&payload)
+        .execute(&mut **tx).await.map_err(database_error)?;
+    sqlx::query("INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)")
+        .bind(channel_id).bind(seq)
+        .bind(json!({"type":"message.created","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload}))
+        .execute(&mut **tx).await.map_err(database_error)?;
+    sqlx::query("UPDATE public.channels SET last_seq=$2 WHERE id=$1")
+        .bind(channel_id)
+        .bind(seq)
+        .execute(&mut **tx)
+        .await
+        .map_err(database_error)?;
+    Ok(true)
+}
+
+/// Publishes events committed outside a chat request, such as join messages.
+pub(crate) fn wake(state: &AppState, committed: bool) {
+    if let (true, Some(chat)) = (committed, state.chat.as_ref()) {
+        chat.wake.notify_one();
+    }
+}
+
 /// Adds `content.mentions` for `@everyone`/`@here` and for any existing
 /// account named, in channels and DMs alike, so people can point each other at
 /// someone. Tagging is not access: notifications must check read access

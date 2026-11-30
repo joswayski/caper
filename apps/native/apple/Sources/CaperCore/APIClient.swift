@@ -105,6 +105,19 @@ private struct GroupNameInput: Encodable {
 /// never expires, no use limit.
 private struct InviteLinkInput: Encodable { let channelId: String?; let maxAge: Int?; let maxUses: Int? }
 private struct VanityLink: Codable { let code: String? }
+/// `{"channelId": null}` turns join messages off, so nil is sent rather than omitted.
+private struct JoinChannel: Codable {
+    let channelId: String?
+    private enum CodingKeys: String, CodingKey { case channelId }
+    init(channelId: String?) { self.channelId = channelId }
+    init(from decoder: Decoder) throws {
+        channelId = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .channelId)
+    }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(channelId, forKey: .channelId)
+    }
+}
 /// `markUnread` moves the read position back to `seq` (Mark unread); left
 /// out, reads only ever advance.
 private struct ReadInput: Encodable {
@@ -121,6 +134,24 @@ public struct MembersResponse: Decodable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         members = try values.decode([Member].self, forKey: .members)
         invitations = try values.decodeIfPresent([Member].self, forKey: .invitations) ?? []
+    }
+}
+
+/// One page of a space's members (`GET /api/spaces/{id}/members?after=&q=`):
+/// `next` is the following page's `after`, nil once everyone is listed.
+public struct MemberPage: Decodable, Sendable {
+    public let members: [Member]
+    public let next: String?
+    public let memberCount: Int?
+    public init(members: [Member], next: String? = nil, memberCount: Int? = nil) {
+        self.members = members; self.next = next; self.memberCount = memberCount
+    }
+    private enum CodingKeys: String, CodingKey { case members, next, memberCount }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        members = try values.decode([Member].self, forKey: .members)
+        next = try values.decodeIfPresent(String.self, forKey: .next)
+        memberCount = try values.decodeIfPresent(Int.self, forKey: .memberCount)
     }
 }
 
@@ -496,6 +527,19 @@ public actor APIClient {
         return response.members
     }
 
+    /// A large space's members past the space payload's first page (`after`,
+    /// the previous page's `next`), or a server-side search (`query`).
+    public func spaceMemberPage(spaceID: String, after: String? = nil, query: String? = nil) async throws -> MemberPage {
+        var components = URLComponents()
+        var items: [URLQueryItem] = []
+        if let after, !after.isEmpty { items.append(URLQueryItem(name: "after", value: after)) }
+        if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
+        components.queryItems = items
+        // '+' is legal in URL query syntax but form parsers decode it as a space.
+        let search = items.isEmpty ? "" : "?" + (components.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+        return try await request("api/spaces/\(try pathID(spaceID))/members" + search)
+    }
+
     public func addSpaceMember(spaceID: String, username: String) async throws -> Member {
         try await request("api/spaces/\(try pathID(spaceID))/members", method: "POST", body: UsernameInput(username: username))
     }
@@ -568,6 +612,29 @@ public actor APIClient {
 
     public func removeVanityLink(spaceID: String) async throws {
         let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/vanity-link", method: "DELETE")
+    }
+
+    /// Where "joined the space" messages go (owner only): a public channel,
+    /// or nil to turn them off. Returns the channel in effect.
+    public func setJoinChannel(spaceID: String, channelID: String?) async throws -> String? {
+        let response: JoinChannel = try await request("api/spaces/\(try pathID(spaceID))/join-channel", method: "PUT",
+                                                      body: JoinChannel(channelId: try channelID.map { try pathID($0) }))
+        return response.channelId
+    }
+
+    // MARK: The official Caper space
+
+    /// The official space and whether to offer it once; `space` is nil when there is none.
+    public func officialSpace() async throws -> OfficialSpaceOffer { try await request("api/official-space") }
+
+    /// Joins the official space (or finds it joined), which also answers the offer.
+    public func joinOfficialSpace() async throws -> InviteJoin {
+        try await request("api/official-space/join", method: "POST")
+    }
+
+    /// "Not now": the offer doesn't come back on any device.
+    public func dismissOfficialSpace() async throws {
+        let _: Empty = try await request("api/official-space/dismiss", method: "POST")
     }
 
     public func removeSpaceMember(spaceID: String, memberID: String) async throws {

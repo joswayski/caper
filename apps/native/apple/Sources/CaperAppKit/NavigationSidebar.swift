@@ -478,9 +478,11 @@ import CaperCore
             let connected = voiceConnected == item.id
             let voiceActive = model.account != nil && (connected || model.voiceActivitySpaceIDs.contains(item.id))
             NativeRailFace.of(button)?.update(name: name, picture: item.iconPicture, selected: item.id == current,
-                unread: unread != nil, mentions: mentions, muted: muted, voice: connected ? .connected : voiceActive ? .active : nil)
+                unread: unread != nil, mentions: mentions, muted: muted, voice: connected ? .connected : voiceActive ? .active : nil,
+                official: item.isOfficial)
             button.setAccessibilityIdentifier(key)
-            button.setAccessibilityLabel(name); button.toolTip = name
+            button.setAccessibilityLabel(item.isOfficial ? "\(name), official" : name)
+            button.toolTip = item.isOfficial ? "\(name) · \(OfficialSpace.badgeHelp)" : name
             button.setAccessibilityValue([model.openingSpaceID == item.id ? "Opening" : item.id == current ? "Selected" : "",
                 unread != nil ? "Unread messages" : "", mentions > 0 ? "\(mentions) \(mentions == 1 ? "mention" : "mentions")" : "",
                 muted ? "Muted" : "", connected ? "Connected to voice" : voiceActive ? "Voice active" : ""]
@@ -503,8 +505,24 @@ import CaperCore
         for child in rail.subviews where child !== glow && !railOrder.contains(where: { $0 === child }) { child.removeFromSuperview() }
         for child in railOrder where child.superview == nil { rail.addSubview(child) }
         updateGlow()
-        space.title = model.detail?.space.name ?? "Browse"
-        space.setAccessibilityLabel(space.title)
+        let spaceTitle = model.detail?.space.name ?? "Browse"
+        if model.detail?.space.isOfficial == true {
+            // The official Caper space: a check seal in the botanical accent beside its name.
+            let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
+            let title = NSMutableAttributedString(string: spaceTitle + " ", attributes: [
+                .font: NativeStyle.font(15, bold: true), .foregroundColor: NativeStyle.text, .paragraphStyle: paragraph,
+            ])
+            let mark = NSTextAttachment()
+            mark.image = NSImage(systemSymbolName: OfficialSpace.symbol, accessibilityDescription: OfficialSpace.badge)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: [NativeStyle.accentBright])))
+            title.append(NSAttributedString(attachment: mark))
+            space.attributedTitle = title
+            space.setAccessibilityLabel("\(spaceTitle), official")
+        } else {
+            space.title = spaceTitle
+            space.setAccessibilityLabel(spaceTitle)
+        }
         space.isEnabled = model.detail != nil && model.detail?.space.demo != true
         let joined = model.detail?.channels.filter(\.joined) ?? []
         heading.title = "Channels  \(joined.count)"
@@ -1583,6 +1601,8 @@ private final class NativeFeedbackRow: NativeView {
     private let mentionText = NativeStyle.label("", size: 11, bold: true)
     private let mutedBadge = NSImageView()
     private let voiceBadge = NSImageView()
+    /// The official Caper space's check seal, on the tile's bottom-left corner.
+    private let officialBadge = NSImageView()
     private var selected: Bool?
     var hovered = false { didSet { refreshRing() } }
     var focused = false { didSet { refreshRing() } }
@@ -1593,7 +1613,7 @@ private final class NativeFeedbackRow: NativeView {
         layer?.addSublayer(ring)
         addSubview(tile)
         [initial, icon, symbol].forEach { tile.addSubview($0) }
-        [mutedBadge, voiceBadge, mentionBadge].forEach { addSubview($0) }
+        [mutedBadge, voiceBadge, officialBadge, mentionBadge].forEach { addSubview($0) }
         mentionBadge.addSubview(mentionText)
         layer?.addSublayer(dot)
         tile.layer?.addSublayer(dash)
@@ -1622,6 +1642,11 @@ private final class NativeFeedbackRow: NativeView {
             badge.wantsLayer = true; badge.layer?.backgroundColor = NativeStyle.blackout.cgColor
             badge.isHidden = true
         }
+        officialBadge.image = NSImage(systemSymbolName: OfficialSpace.symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .bold))
+        officialBadge.contentTintColor = NativeStyle.accentBright; officialBadge.imageScaling = .scaleNone
+        officialBadge.wantsLayer = true; officialBadge.layer?.backgroundColor = NativeStyle.blackout.cgColor
+        officialBadge.isHidden = true
         switch face {
         case .space: break
         case .invitation:
@@ -1634,7 +1659,7 @@ private final class NativeFeedbackRow: NativeView {
             dash.strokeColor = NativeStyle.border.cgColor; dash.isHidden = false
         }
         // The button around the face is the accessible, clickable element.
-        [self, tile, initial, icon, symbol, mutedBadge, voiceBadge, mentionBadge, mentionText].forEach { $0.setAccessibilityElement(false) }
+        [self, tile, initial, icon, symbol, mutedBadge, voiceBadge, officialBadge, mentionBadge, mentionText].forEach { $0.setAccessibilityElement(false) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1644,6 +1669,8 @@ private final class NativeFeedbackRow: NativeView {
         dot.backgroundColor = NativeStyle.text.cgColor
         mentionBadge.layer?.borderColor = NativeStyle.blackout.cgColor
         mutedBadge.layer?.backgroundColor = NativeStyle.blackout.cgColor
+        officialBadge.layer?.backgroundColor = NativeStyle.blackout.cgColor
+        officialBadge.contentTintColor = NativeStyle.accentBright
         refreshRing()
     }
 
@@ -1663,7 +1690,8 @@ private final class NativeFeedbackRow: NativeView {
     static func of(_ button: NSButton) -> NativeRailFace? { button.subviews.lazy.compactMap { $0 as? NativeRailFace }.first }
 
     func update(name: String, picture: CaperPicture?, selected: Bool = false, unread: Bool = false,
-                mentions: Int = 0, muted: Bool = false, voice: Voice? = nil) {
+                mentions: Int = 0, muted: Bool = false, voice: Voice? = nil, official: Bool = false) {
+        officialBadge.isHidden = !official
         initial.stringValue = String(name.prefix(1)).uppercased()
         icon.isHidden = picture == nil
         // No initial of its own: the tile's larger initial shows until the icon loads.
@@ -1732,13 +1760,14 @@ private final class NativeFeedbackRow: NativeView {
         dash.frame = tile.bounds
         dash.path = CGPath(roundedRect: tile.bounds.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 12.5, cornerHeight: 12.5, transform: nil)
         dot.frame = NSRect(x: 1, y: y + side / 2 - 2.5, width: 5, height: 5)
-        mutedBadge.layer?.cornerRadius = 8; voiceBadge.layer?.cornerRadius = 9
+        mutedBadge.layer?.cornerRadius = 8; voiceBadge.layer?.cornerRadius = 9; officialBadge.layer?.cornerRadius = 8.5
         CATransaction.commit()
         initial.frame = NSRect(x: 0, y: (side - 20) / 2, width: side, height: 20)
         icon.frame = tile.bounds
         symbol.frame = tile.bounds
         mutedBadge.frame = NSRect(x: x - 4, y: y - 4, width: 16, height: 16)
         voiceBadge.frame = NSRect(x: x + side - 15, y: y - 3, width: 18, height: 18)
+        officialBadge.frame = NSRect(x: x - 4, y: y + side - 13, width: 17, height: 17)
         let width = max(18, mentionText.intrinsicContentSize.width + 8)
         mentionBadge.frame = NSRect(x: x + side - width + 3, y: y + side - 15, width: width, height: 18)
         mentionText.frame = NSRect(x: 0, y: 2, width: width, height: 14)

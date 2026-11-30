@@ -962,6 +962,8 @@ pub struct Ui {
     pub members_drawer: gtk::Revealer,
     pub members_backdrop: gtk::Box,
     pub space_name: gtk::Label,
+    /// The official Caper space's check beside its name.
+    pub space_official: gtk::Image,
     pub space_header: gtk::Button,
     pub new_channel: gtk::Button,
     /// Owners: egui's "Channel options" (…): Create channel, Collapse channels.
@@ -1027,6 +1029,8 @@ pub struct Ui {
     pub members_close: gtk::Button,
     pub member_search: gtk::SearchEntry,
     pub members: gtk::ListBox,
+    /// The member list's scroller: its end loads a large space's next page.
+    pub members_scroll: gtk::ScrolledWindow,
     pub list: List,
     pub error: gtk::Label,
     /// The banner's way to try again: Retry, Try again or Retry session.
@@ -1309,6 +1313,15 @@ impl Ui {
         space_name.set_ellipsize(pango::EllipsizeMode::End);
         space_name.set_hexpand(true);
         header_line.append(&space_name);
+        // Named, unlike other icons: it says something the name doesn't.
+        let space_official: gtk::Image = crate::app::named("GtkImage", "Official");
+        if let Some(texture) = images.icon(Icon::BadgeCheck, "#77a659") {
+            space_official.set_paintable(Some(&texture));
+        }
+        space_official.set_pixel_size(16);
+        space_official.set_tooltip_text(Some("Official Caper space"));
+        space_official.set_visible(false);
+        header_line.append(&space_official);
         header_line.append(&images.icon_image(Icon::ChevronDown, "#b9bcbe", 16));
         space_header.set_child(Some(&header_line));
         space_header.set_hexpand(true);
@@ -1768,13 +1781,12 @@ impl Ui {
         let members: gtk::ListBox = crate::app::named("GtkListBox", "Members");
         members.set_selection_mode(gtk::SelectionMode::None);
         members.add_css_class("member-list");
-        members_panel.append(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .vexpand(true)
-                .child(&members)
-                .build(),
-        );
+        let members_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&members)
+            .build();
+        members_panel.append(&members_scroll);
         let thread_panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
         thread_panel.add_css_class("thread");
         thread_panel.set_size_request(300, -1);
@@ -1948,6 +1960,7 @@ impl Ui {
             members_drawer,
             members_backdrop,
             space_name,
+            space_official,
             space_header,
             new_channel,
             channel_options,
@@ -1996,6 +2009,7 @@ impl Ui {
             members_close,
             member_search,
             members,
+            members_scroll,
             list,
             error,
             error_retry,

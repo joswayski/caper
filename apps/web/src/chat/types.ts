@@ -160,6 +160,8 @@ export interface ChatMessage {
     suppressEmbeds?: boolean;
     /** A KLIPY GIF or sticker; render it only through `gifOf`. */
     gif?: unknown;
+    /** "joined": the server announced the author joining the space; `text` is a fallback. */
+    event?: string;
   };
   createdAt: string;
   clientMessageId: string;

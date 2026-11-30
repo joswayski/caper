@@ -60,6 +60,17 @@ public final class AppModel {
     private var voiceActivityRefreshing = false
     public var invitations: [Space] = []
     public var notificationInvitation: Space?
+    /// The one-time offer to join the official Caper space, waiting to be
+    /// shown. The workspace presents it (and clears this) like an invitation.
+    /// Closing it without Join space or Not now answers nothing, so it shows
+    /// again next launch.
+    public var officialSpaceOffer: OfficialSpaceOffer?
+    /// A short confirmation, such as "You joined Caper. Find it in your
+    /// spaces.", shown by the conversation's status; it clears itself.
+    public private(set) var spaceNotice: String?
+    @ObservationIgnored private var spaceNoticeClear: Task<Void, Never>?
+    /// The account generation the offer was last asked for: once per sign-in.
+    @ObservationIgnored private var officialOfferGeneration: Int?
     public var notificationChannelInvitation: ChannelInvitation?
     var activityItems: [ActivityItem] = []
     var activityFilter: ActivityFilter = .all { didSet { if activityFilter != oldValue { activityLoaded = false } } }
@@ -1220,6 +1231,7 @@ public final class AppModel {
         stopProfileUpdates()
         account = nil; spaces = []; invitations = []; pendingMembers = []; detail = nil
         notificationInvitation = nil; notificationChannelInvitation = nil
+        officialSpaceOffer = nil; spaceNoticeClear?.cancel(); spaceNoticeClear = nil; spaceNotice = nil
         directMessages = []; directMessagesError = nil; selectedDirectMessageID = nil; people = nil; messageRequestsOpen = nil
         blockedAccounts = []; blockedIDs = []; blocksLoaded = false; blocksError = nil
         directMessagePrivacy = nil; privacyError = nil; chat.setBlockedAuthors([])
@@ -1336,6 +1348,7 @@ public final class AppModel {
             self.spaces = self.fetchedSpaces(response.spaces, order: order)
             self.invitations = response.invitations
             self.spacesLoaded = true
+            self.checkOfficialSpaceOffer(generation: attempt)
             // A tapped push opens its channel instead of the usual space.
             let route = self.pendingNotificationRoute
             self.pendingNotificationRoute = nil
@@ -2543,7 +2556,11 @@ public final class AppModel {
             }
             if detail.space.demo == true { await self.presence.stop() }
             // A private channel's readers lead the member list.
-            else { await self.presence.watch(spaceID: detail.space.id, members: detail.memberOrder(channelID: selectedChannelID)) }
+            // A large space's payload lists only its first page; the rest load as the list scrolls.
+            else {
+                await self.presence.watch(spaceID: detail.space.id, members: detail.memberOrder(channelID: selectedChannelID),
+                                          memberCount: detail.membersPaged ? detail.memberCount : nil, after: detail.members.last?.username)
+            }
             guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
             await voicePresence.watch(spaceID: detail.space.id, channels: detail.channels.filter(\.joined), demo: detail.space.demo == true)
             guard navigationGeneration == navigation, generation == attempt, navigationCacheEpoch == cacheEpoch else { return }
@@ -2951,6 +2968,70 @@ public final class AppModel {
         return code
     }
 
+    /// Where the open space's "joined the space" messages go (owner only): a
+    /// public channel's id, or nil for Off. The space's detail keeps the
+    /// channel the server saved.
+    public func setJoinChannel(_ channelID: String?) async throws {
+        guard let id = detail?.space.id, isOwner else { throw CancellationError() }
+        let attempt = generation
+        let saved = try await api.setJoinChannel(spaceID: id, channelID: channelID)
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        detailSnapshot?.joinChannelId = saved
+    }
+
+    // MARK: The official Caper space
+
+    /// After the space list loads (right after onboarding, or on the next
+    /// launch for older accounts): asks once whether to offer the official
+    /// space. Best effort; a failure shows nothing.
+    private func checkOfficialSpaceOffer(generation attempt: Int) {
+        guard officialOfferGeneration != attempt else { return }
+        officialOfferGeneration = attempt
+        let api = api
+        Task { [weak self] in
+            guard let offer = try? await api.officialSpace(), let self, self.generation == attempt, self.account != nil,
+                  offer.shows, let space = offer.space, !self.spaces.contains(where: { $0.id == space.id }) else { return }
+            self.officialSpaceOffer = offer
+        }
+    }
+
+    /// Join space on the offer, which also answers it. The space joins the
+    /// rail; an account with no other space opens it at its landing channel,
+    /// and anyone else stays where they are with a short notice.
+    public func joinOfficialSpace() async throws {
+        membershipChanges += 1; defer { membershipChanges -= 1; membershipRevision += 1 }
+        let attempt = generation
+        let result = try await api.joinOfficialSpace()
+        guard generation == attempt, account != nil else { throw CancellationError() }
+        let first = spaces.allSatisfy { $0.demo == true }
+        invitations.removeAll { $0.id == result.space.id }
+        if let index = spaces.firstIndex(where: { $0.id == result.space.id }) { spaces[index] = result.space }
+        else { spaces.append(result.space) }
+        spacesLoaded = true
+        if first { await navigate(space: result.space, channelID: result.channelId) }
+        else { showSpaceNotice(OfficialSpace.joinedNotice(result.space)) }
+    }
+
+    /// Not now: the offer doesn't come back on any device.
+    public func dismissOfficialSpace() async throws {
+        let attempt = generation
+        try await api.dismissOfficialSpace()
+        guard generation == attempt else { throw CancellationError() }
+    }
+
+    func showSpaceNotice(_ text: String) {
+        spaceNotice = text
+        spaceNoticeClear?.cancel()
+        spaceNoticeClear = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.spaceNotice = nil
+        }
+    }
+
+    public func dismissSpaceNotice() {
+        spaceNoticeClear?.cancel(); spaceNoticeClear = nil; spaceNotice = nil
+    }
+
     public func declineInvitation(_ invitation: Space) async throws {
         membershipChanges += 1; defer { membershipChanges -= 1; membershipRevision += 1 }
         let attempt = generation
@@ -2967,6 +3048,8 @@ public final class AppModel {
         try await api.removeSpaceMember(spaceID: detail.space.id, memberID: member.id)
         guard generation == attempt, self.detail?.space.id == detail.space.id else { throw CancellationError() }
         detail = detail.with(members: detail.members.filter { $0.id != member.id })
+        // A removal can't make a small space look paged.
+        if let count = detail.memberCount { detail.memberCount = max(0, count - 1) }
         replace(detail: detail)
     }
 

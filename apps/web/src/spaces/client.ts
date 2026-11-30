@@ -12,6 +12,8 @@ export interface Space extends SpaceIcon {
   ownerId: string;
   inviter?: { username: string; displayName: string };
   demo?: boolean;
+  /** The official Caper space, shown with an Official badge. */
+  official?: boolean;
 }
 
 export interface Channel {
@@ -533,6 +535,10 @@ export interface SpaceDetail {
   /** Private channels you can read: the ids of everyone who can read them (owner and grants). */
   channelMembers?: Record<string, string[]>;
   channelInvitations?: ChannelInvitation[];
+  /** Everyone in the space; `members` is its first page when this is larger. */
+  memberCount?: number;
+  /** The public channel "joined the space" messages go to; null when they're off. */
+  joinChannelId?: string | null;
 }
 
 export class SpacesApiError extends Error {
@@ -617,6 +623,37 @@ export function getSpace(spaceId: string) {
   );
 }
 
+/** Where "joined the space" messages go (owner only); null turns them off. */
+export function setJoinChannel(spaceId: string, channelId: string | null) {
+  return request<{ channelId: string | null }>(`/api/spaces/${pathId(spaceId)}/join-channel`, {
+    method: "PUT",
+    body: JSON.stringify({ channelId }),
+  });
+}
+
+export interface OfficialSpace {
+  space: Space | null;
+  memberCount?: number;
+  member?: boolean;
+  /** Show the one-time "Join the official Caper space" offer. */
+  offer?: boolean;
+}
+
+export function getOfficialSpace() {
+  return request<OfficialSpace>("/api/official-space");
+}
+
+export function joinOfficialSpace() {
+  return request<{ space: Space; channelId: string | null; joined: boolean }>("/api/official-space/join", {
+    method: "POST",
+  });
+}
+
+/** "Not now": the offer doesn't come back on any device. */
+export function dismissOfficialSpace() {
+  return request<void>("/api/official-space/dismiss", { method: "POST" });
+}
+
 export function createSpace(name: string) {
   return request<Space>("/api/spaces", { method: "POST", body: JSON.stringify({ name: name.trim() }) });
 }
@@ -682,8 +719,18 @@ export function deleteChannel(spaceId: string, channelId: string) {
   return request<void>(`/api/spaces/${pathId(spaceId)}/channels/${pathId(channelId)}`, { method: "DELETE" });
 }
 
-export function listSpaceMembers(spaceId: string) {
-  return withPeople(request<{ members: Member[] }>(`/api/spaces/${pathId(spaceId)}/members`), (value) => value.members);
+/** One page of members (owner first, then by username); `next` continues it. `q` searches the whole space. */
+export function listSpaceMembers(spaceId: string, page: { after?: string; q?: string } = {}) {
+  const params = new URLSearchParams();
+  if (page.after) params.set("after", page.after);
+  if (page.q) params.set("q", page.q);
+  const search = params.size ? `?${params}` : "";
+  return withPeople(
+    request<{ members: Member[]; next: string | null; memberCount: number }>(
+      `/api/spaces/${pathId(spaceId)}/members${search}`,
+    ),
+    (value) => value.members,
+  );
 }
 
 export function addSpaceMember(spaceId: string, username: string) {
@@ -777,7 +824,7 @@ export interface InviteLink {
 
 export interface InvitePreview {
   code: string;
-  space: SpaceIcon & { name: string };
+  space: SpaceIcon & { name: string; official?: boolean };
   channel: { name: string } | null;
   inviter: InvitePerson;
   memberCount: number;

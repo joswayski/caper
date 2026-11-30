@@ -638,8 +638,20 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         glowSpaces = spaces; glowSelected = selectedSpace
         updateGlow()
 
-        spaceName.text = detail.map { $0.space.demo == true ? "Caper" : $0.space.name } ?? ""
-        spaceMenu.accessibilityLabel = spaceName.text
+        let shownName = detail.map { $0.space.demo == true ? "Caper" : $0.space.name } ?? ""
+        if detail?.space.isOfficial == true, let seal = UIImage(systemName: OfficialSpace.symbol,
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))?.withTintColor(UIKitStyle.terracottaBright, renderingMode: .alwaysOriginal) {
+            // The official Caper space: a check seal in the botanical accent beside its name.
+            let title = NSMutableAttributedString(string: shownName + " ", attributes: [
+                .font: spaceName.font ?? UIKitStyle.font(15, .bold), .foregroundColor: spaceName.textColor ?? UIKitStyle.text,
+            ])
+            title.append(NSAttributedString(attachment: NSTextAttachment(image: seal)))
+            spaceName.attributedText = title
+            spaceMenu.accessibilityLabel = "\(shownName), official"
+        } else {
+            spaceName.text = shownName
+            spaceMenu.accessibilityLabel = shownName
+        }
         let menuable = live && detail?.space.demo != true && model.account != nil
         spaceMenu.isEnabled = menuable
         spaceChevron.isHidden = !menuable
@@ -890,7 +902,12 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             // The glow marks the selection; a thin ring only where it can't draw.
             tile.layer.borderWidth = isSelected && !SpaceGlowView.available ? 1.5 : 0
             tile.layer.borderColor = UIKitStyle.terracotta.cgColor
-            tile.accessibilityLabel = name
+            if space.isOfficial {
+                let badge = NativeSpaceTile.officialBadge()
+                badge.frame = CGRect(x: -3, y: 29, width: 18, height: 18)
+                tile.addSubview(badge)
+            }
+            tile.accessibilityLabel = space.isOfficial ? "\(name), official" : name
             tile.accessibilityValue = [isSelected ? "Selected" : "", unreadSpaces.contains(space.id) ? "Unread messages" : ""]
                 .filter { !$0.isEmpty }.joined(separator: ", ")
             if isSelected { tile.accessibilityTraits.insert(.selected) }

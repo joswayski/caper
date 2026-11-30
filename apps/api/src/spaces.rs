@@ -11,6 +11,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 mod invite_links;
 mod joining;
+mod official;
 mod unread;
 mod voice_activity;
 pub(crate) use invite_links::{accept as accept_invite_link, preview as preview_invite_link};
@@ -20,6 +21,8 @@ use joining::{add_channel_member, remove_channel_member};
 mod invite_links_tests;
 #[cfg(test)]
 mod joining_tests;
+#[cfg(test)]
+mod official_tests;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -271,6 +274,9 @@ struct Space {
     owner_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     icon_asset: Option<String>,
+    /// The official Caper space, shown with an Official badge.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    official: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -352,6 +358,39 @@ struct MemberInput {
     username: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JoinChannelInput {
+    channel_id: Option<String>,
+}
+
+/// Where "joined the space" messages go: a public channel, or `null` for none.
+async fn set_join_channel(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(space): Path<String>,
+    Json(input): Json<JoinChannelInput>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
+    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let channel: Option<i64> = match &input.channel_id {
+        Some(channel) => Some(
+            sqlx::query_scalar("SELECT id FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND NOT private")
+                .bind(channel).bind(space_id).fetch_optional(&mut *tx).await.map_err(database_error)?
+                .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "join messages need a public channel"))?,
+        ),
+        None => None,
+    };
+    sqlx::query("UPDATE public.spaces SET join_channel_id=$2 WHERE id=$1")
+        .bind(space_id)
+        .bind(channel)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(Json(json!({ "channelId": input.channel_id })))
+}
+
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/spaces", get(list_spaces).post(create_space))
@@ -366,6 +405,10 @@ pub(crate) fn routes() -> Router<AppState> {
             "/api/spaces/{space}",
             get(get_space).patch(rename_space).delete(delete_space),
         )
+        .route("/api/spaces/{space}/join-channel", put(set_join_channel))
+        .route("/api/official-space", get(official::offer))
+        .route("/api/official-space/join", post(official::join))
+        .route("/api/official-space/dismiss", post(official::dismiss))
         .route("/api/spaces/{space}/channels", post(create_channel))
         .route("/api/spaces/{space}/categories", post(create_category))
         .route(
@@ -498,8 +541,8 @@ async fn list_spaces(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<Value>, ApiError> {
-    let spaces: Vec<Space> = sqlx::query_as::<_, (String, String, String, Option<String>)>(
-        "SELECT s.external_id, s.name, owner.external_id, s.icon_asset
+    let spaces: Vec<Space> = sqlx::query_as::<_, (String, String, String, Option<String>, bool)>(
+        "SELECT s.external_id, s.name, owner.external_id, s.icon_asset, s.official
          FROM public.space_members sm JOIN public.spaces s ON s.id = sm.space_id
          JOIN public.users owner ON owner.id = s.owner_id
          WHERE sm.user_id = $1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
@@ -510,11 +553,12 @@ async fn list_spaces(
     .await
     .map_err(database_error)?
     .into_iter()
-    .map(|(id, name, owner_id, icon_asset)| Space {
+    .map(|(id, name, owner_id, icon_asset, official)| Space {
         id,
         name,
         owner_id,
         icon_asset,
+        official,
     })
     .collect();
     // Owners are the only inviters; share their public identity, never the member list.
@@ -620,6 +664,12 @@ async fn create_space(
         .fetch_one(&mut *tx)
         .await
         .map_err(database_error)?;
+    sqlx::query("UPDATE public.spaces SET join_channel_id=$2 WHERE id=$1")
+        .bind(internal)
+        .bind(general)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
     sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) VALUES($1,$2)")
         .bind(general)
         .bind(principal.user.id)
@@ -634,6 +684,7 @@ async fn create_space(
             name,
             owner_id: principal.user.external_id,
             icon_asset: None,
+            official: false,
         }),
     ))
 }
@@ -644,8 +695,10 @@ async fn get_space(
     Path(space): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    let row: (i64, String, String, String, Option<String>) = sqlx::query_as(
-        "SELECT s.id,s.name,s.external_id,o.external_id,s.icon_asset FROM public.spaces s
+    let row: (i64, String, String, String, Option<String>, bool, Option<String>) = sqlx::query_as(
+        "SELECT s.id,s.name,s.external_id,o.external_id,s.icon_asset,s.official,
+                (SELECT c.external_id FROM public.channels c WHERE c.id=s.join_channel_id AND c.deleted_at IS NULL AND NOT c.private)
+         FROM public.spaces s
          JOIN public.users o ON o.id=s.owner_id
          WHERE s.external_id=$1 AND s.deleted_at IS NULL AND NOT s.demo
            AND EXISTS (SELECT 1 FROM public.space_members WHERE space_id=s.id AND user_id=$2 AND deleted_at IS NULL)",
@@ -695,7 +748,8 @@ async fn get_space(
          ORDER BY i.updated_at,c.id"
     ).bind(row.0).bind(principal.user.id).fetch_all(pool).await.map_err(database_error)?
         .into_iter().map(|(id,name,username,display_name)|json!({"channel":Channel{id,space_id:space.clone(),name,private:true,joined:false,category_id:None},"inviter":{"username":username,"displayName":display_name}})).collect();
-    let members = members(pool, row.0).await?;
+    let members = members(pool, row.0, None, None, MEMBER_PAGE).await?;
+    let member_count = member_count(pool, row.0).await?;
     // Who can read each private channel you can see (the owner and its grants),
     // so member lists can lead with the channel's own people.
     let channel_members: serde_json::Map<String, Value> = sqlx::query_as::<_, (String, Vec<String>)>(
@@ -718,7 +772,7 @@ async fn get_space(
     .map(|(channel, ids)| (channel, json!(ids)))
     .collect();
     Ok(Json(
-        json!({"space":Space{id:row.2,name:row.1,owner_id:row.3,icon_asset:row.4},"channels":channels,"categories":categories,"members":members,"channelMembers":channel_members,"channelInvitations":invitations}),
+        json!({"space":Space{id:row.2,name:row.1,owner_id:row.3,icon_asset:row.4,official:row.5},"channels":channels,"categories":categories,"members":members,"channelMembers":channel_members,"channelInvitations":invitations,"joinChannelId":row.6,"memberCount":member_count}),
     ))
 }
 
@@ -729,8 +783,8 @@ async fn rename_space(
     Json(input): Json<NameInput>,
 ) -> Result<Json<Space>, ApiError> {
     let name = space_name(&input.name)?;
-    let row: Option<(i64, String, String, Option<String>)> = sqlx::query_as(
-        "UPDATE public.spaces SET name=$3 WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo RETURNING id,external_id,(SELECT external_id FROM public.users WHERE id=$2),icon_asset",
+    let row: Option<(i64, String, String, Option<String>, bool)> = sqlx::query_as(
+        "UPDATE public.spaces SET name=$3 WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo RETURNING id,external_id,(SELECT external_id FROM public.users WHERE id=$2),icon_asset,official",
     )
     .bind(&space)
     .bind(principal.user.id)
@@ -738,21 +792,22 @@ async fn rename_space(
     .fetch_optional(pool(&state)?)
     .await
     .map_err(database_error)?;
-    let (internal, id, owner_id, icon_asset) = row.ok_or_else(not_found)?;
+    let (internal, id, owner_id, icon_asset, official) = row.ok_or_else(not_found)?;
     crate::profiles::space_changed(&state, internal);
     Ok(Json(Space {
         id,
         name,
         owner_id,
         icon_asset,
+        official,
     }))
 }
 
 /// A space as the spaces list shows it, for picture changes.
 pub(crate) async fn summary(pool: &PgPool, space: i64) -> Result<Value, ApiError> {
-    let (id, name, owner_id, icon_asset): (String, String, String, Option<String>) =
+    let (id, name, owner_id, icon_asset, official): (String, String, String, Option<String>, bool) =
         sqlx::query_as(
-            "SELECT s.external_id,s.name,o.external_id,s.icon_asset FROM public.spaces s
+            "SELECT s.external_id,s.name,o.external_id,s.icon_asset,s.official FROM public.spaces s
              JOIN public.users o ON o.id=s.owner_id WHERE s.id=$1 AND s.deleted_at IS NULL",
         )
         .bind(space)
@@ -765,6 +820,7 @@ pub(crate) async fn summary(pool: &PgPool, space: i64) -> Result<Value, ApiError
         name,
         owner_id,
         icon_asset,
+        official,
     }))
 }
 
@@ -1007,13 +1063,35 @@ async fn delete_channel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MembersQuery {
+    after: Option<String>,
+    q: Option<String>,
+    limit: Option<i64>,
+}
+
+/// A page of members: `next` is the cursor for the following page, null at the end.
 async fn list_members(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     Path(space): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<MembersQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let id = accessible_space(pool(&state)?, &space, principal.user.id).await?;
-    Ok(Json(json!({"members":members(pool(&state)?,id).await?})))
+    let pool = pool(&state)?;
+    let id = accessible_space(pool, &space, principal.user.id).await?;
+    let limit = query.limit.unwrap_or(MEMBER_PAGE).clamp(1, MEMBER_PAGE);
+    let search = query.q.as_deref().filter(|q| !q.trim().is_empty());
+    if search.is_some_and(|q| q.chars().count() > 64) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "search too long"));
+    }
+    let page = members(pool, id, query.after.as_deref(), search, limit).await?;
+    let next = (page.len() as i64 == limit)
+        .then(|| page.last().map(|member| member.username.clone()))
+        .flatten();
+    Ok(Json(
+        json!({"members":page,"next":next,"memberCount":member_count(pool, id).await?}),
+    ))
 }
 
 async fn add_space_member(
@@ -1171,8 +1249,8 @@ async fn accept_invitation(
 ) -> Result<Json<Space>, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
     // The same space -> recipient lock order as invitation/removal operations.
-    let (id,name,owner,owner_id,icon_asset): (i64,String,i64,String,Option<String>) = sqlx::query_as(
-        "SELECT s.id,s.name,s.owner_id,o.external_id,s.icon_asset FROM public.spaces s JOIN public.users o ON o.id=s.owner_id
+    let (id,name,owner,owner_id,icon_asset,official): (i64,String,i64,String,Option<String>,bool) = sqlx::query_as(
+        "SELECT s.id,s.name,s.owner_id,o.external_id,s.icon_asset,s.official FROM public.spaces s JOIN public.users o ON o.id=s.owner_id
          WHERE s.external_id=$1 AND s.deleted_at IS NULL AND NOT s.demo FOR UPDATE OF s",
     ).bind(&space).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
     // Invitation changes are serialized on the space row held above. Check for
@@ -1202,12 +1280,16 @@ async fn accept_invitation(
         .bind(id).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
     sqlx::query("UPDATE public.space_invitations SET status='accepted',updated_at=now(),removed_at=NULL WHERE space_id=$1 AND user_id=$2")
         .bind(id).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
+    official::quiet(&mut tx, id, principal.user.id).await?;
+    let announced = crate::chat::announce_join(&mut tx, id, principal.user.id).await?;
     tx.commit().await.map_err(database_error)?;
+    crate::chat::wake(&state, announced);
     Ok(Json(Space {
         id: space,
         name,
         owner_id,
         icon_asset,
+        official,
     }))
 }
 
@@ -1448,9 +1530,52 @@ async fn ensure_invitee_allows(
     Ok(())
 }
 
-async fn members(pool: &PgPool, space: i64) -> Result<Vec<Member>, ApiError> {
-    Ok(sqlx::query_as::<_,(String,i16,Option<String>,String,String,bool,bool)>("SELECT u.external_id,u.avatar_id,u.avatar_asset,u.username,u.display_name,s.owner_id=u.id,EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL) FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id JOIN public.spaces s ON s.id=sm.space_id WHERE sm.space_id=$1 AND sm.deleted_at IS NULL AND u.deleted_at IS NULL ORDER BY (s.owner_id=u.id) DESC,lower(u.username),u.id")
-        .bind(space).fetch_all(pool).await.map_err(database_error)?.into_iter().map(|(id,avatar_id,avatar_asset,username,display_name,owner,admin)|Member{id,avatar_id,avatar_asset,username,display_name,owner,admin}).collect())
+/// How many members a space sends at once, like Discord's lazy member list:
+/// the space payload carries the first page with `memberCount`, and clients
+/// load later pages or search with `GET /api/spaces/{space}/members`. Live
+/// presence for "all members" covers the same first page.
+pub(crate) const MEMBER_PAGE: i64 = 200;
+
+/// One page of a space's members: the owner first, then by username. `after`
+/// is the previous page's last username; `query` matches a username prefix or
+/// any part of a display name.
+async fn members(
+    pool: &PgPool,
+    space: i64,
+    after: Option<&str>,
+    query: Option<&str>,
+    limit: i64,
+) -> Result<Vec<Member>, ApiError> {
+    // Usernames are stored lowercase, so they order and page without lower().
+    let pattern = query.map(|query| {
+        query
+            .trim()
+            .to_lowercase()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    });
+    Ok(sqlx::query_as::<_,(String,i16,Option<String>,String,String,bool,bool)>(
+        "SELECT u.external_id,u.avatar_id,u.avatar_asset,u.username,u.display_name,s.owner_id=u.id,EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)
+         FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id JOIN public.spaces s ON s.id=sm.space_id
+         WHERE sm.space_id=$1 AND sm.deleted_at IS NULL AND u.deleted_at IS NULL
+           AND ($2::text IS NULL OR (u.id<>s.owner_id AND u.username>$2))
+           AND ($3::text IS NULL OR u.username LIKE $3||'%' OR lower(u.display_name) LIKE '%'||$3||'%')
+         ORDER BY (s.owner_id=u.id) DESC,u.username,u.id LIMIT $4")
+        .bind(space).bind(after).bind(pattern).bind(limit)
+        .fetch_all(pool).await.map_err(database_error)?.into_iter()
+        .map(|(id,avatar_id,avatar_asset,username,display_name,owner,admin)|Member{id,avatar_id,avatar_asset,username,display_name,owner,admin}).collect())
+}
+
+async fn member_count(pool: &PgPool, space: i64) -> Result<i64, ApiError> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
+         WHERE sm.space_id=$1 AND sm.deleted_at IS NULL AND u.deleted_at IS NULL",
+    )
+    .bind(space)
+    .fetch_one(pool)
+    .await
+    .map_err(database_error)
 }
 
 fn constraint_or_database(error: sqlx::Error, message: &'static str) -> ApiError {
@@ -2326,7 +2451,13 @@ mod tests {
             json!({"id":consent,"name":"Consent","ownerId":owner.user.external_id,
                 "inviter":{"username":"owner","displayName":"Space Host"}})
         );
-        assert_eq!(members(&pool, consent_id).await.unwrap().len(), 1);
+        assert_eq!(
+            members(&pool, consent_id, None, None, MEMBER_PAGE)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(
             get_space(
                 State(state.clone()),

@@ -31,6 +31,15 @@ final class RootViewController: UIViewController {
         observer.start { [weak self] in self?.render() }
         saver.start { [weak self] in self?.scheduleSave() }
         deliveries.start { [weak self] in self?.deliver() }
+        // An official space offer that arrived under another dialog shows once it closes.
+        NotificationCenter.default.addObserver(self, selector: #selector(presentationClosed), name: CaperFocus.presentationClosed, object: nil)
+    }
+
+    @objc private func presentationClosed() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.model.officialSpaceOffer != nil, self.presentedViewController == nil else { return }
+            self.deliver()
+        }
     }
 
     /// As CaperView does: an opened invite link, or a tapped invitation
@@ -40,6 +49,8 @@ final class RootViewController: UIViewController {
         if model.deliverableInviteLink != nil, let link = model.takeInviteLink() { item = .joinInvite(link) }
         else if let invitation = model.notificationInvitation { model.notificationInvitation = nil; item = .invitation(invitation) }
         else if let invitation = model.notificationChannelInvitation { model.notificationChannelInvitation = nil; item = .channelInvitation(invitation) }
+        // The official space offer never replaces an open dialog; it waits for that dialog to close.
+        else if let offer = model.officialSpaceOffer, presentedViewController == nil { model.officialSpaceOffer = nil; item = .officialSpace(offer) }
         else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

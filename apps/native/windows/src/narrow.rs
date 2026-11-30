@@ -636,7 +636,7 @@ impl App {
                     .channel_voice(self.c.channel)
                     .map(|(n, _)| format!(" · {n} in voice"))
                     .unwrap_or_default();
-                format!("{} members{voice}", self.c.listed_members)
+                format!("{} members{voice}", self.member_count())
             } else {
                 "Direct message".into()
             };

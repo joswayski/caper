@@ -20,7 +20,10 @@ internal fun directUnread(conversation: DirectConversation): Boolean = !conversa
 internal fun collapsesFor(message: ChatMessage, blocked: Set<String>, selfId: String?): Boolean =
     !message.author.isGuest && message.author.id != selfId && message.author.id in blocked
 
-/** Do not invent a boundary at a truncated latest page. Older paging can reveal it later. */
+/**
+ * Do not invent a boundary at a truncated latest page. Older paging can reveal it later.
+ * A "joined the space" line is never the boundary: it never counts as unread.
+ */
 internal fun channelNewMessagesId(messages: List<ChatMessage>, entry: UnreadChannel?, hasOlder: Boolean, blocked: Set<String>, selfId: String?): String? {
     val read = entry?.readSeq?.toBigIntegerOrNull() ?: return null
     val last = entry.lastSeq.toBigIntegerOrNull() ?: return null
@@ -28,7 +31,7 @@ internal fun channelNewMessagesId(messages: List<ChatMessage>, entry: UnreadChan
     if (hasOlder && first > read + BigInteger.ONE) return null
     return messages.firstOrNull {
         val seq = it.seq.toBigIntegerOrNull() ?: read
-        seq > read && seq <= last && it.deletedAt == null && it.author.id != selfId && !collapsesFor(it, blocked, selfId)
+        seq > read && seq <= last && it.deletedAt == null && !isJoin(it) && it.author.id != selfId && !collapsesFor(it, blocked, selfId)
     }?.id
 }
 

@@ -797,6 +797,15 @@ impl App {
         match who {
             list::Who::Author => Some(author(m.author)),
             list::Who::Quote => m.reply_to.map(|r| author(r.author)),
+            // The `k`th person on a join line, from their own announcement.
+            list::Who::Join(k) => {
+                let i = *self.ids.rows.get(id)?;
+                let Some(crate::model::Join::Line(people)) = &self.c.messages.get(i)?.join else {
+                    return None;
+                };
+                let joined = self.live.as_ref()?.message(&people.get(k)?.0)?;
+                Some(author(joined.author))
+            }
             list::Who::Mention(s, e) => {
                 let text = String::from_utf16_lossy(row.plain16.get(s..e)?);
                 let (_, entry) = caper_client::mentions::highlights(&text, &m.content.mentions)

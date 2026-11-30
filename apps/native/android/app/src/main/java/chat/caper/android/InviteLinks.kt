@@ -197,6 +197,27 @@ import kotlinx.coroutines.delay
 }
 
 /**
+ * Web's JoinMessageSettings: where "joined the space" lines go, or Off. Only public channels, since
+ * everyone in the space should see them. A change saves at once.
+ */
+@Composable internal fun JoinMessageSection(detail: SpaceDetail, viewModel: CaperViewModel) {
+    val publicChannels = detail.channels.filter { !it.private && !it.direct }
+    var saving by remember(detail.space.id) { mutableStateOf(false) }
+    var error by remember(detail.space.id) { mutableStateOf<String?>(null) }
+    Text("Join messages", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("Say hello when someone joins: a quiet line in this channel that never notifies anyone or counts as unread.", color = TextMuted, fontSize = 11.sp)
+    InviteChoice(
+        "Post in", listOf<Pair<String?, String>>(null to "Off") + publicChannels.map { it.id to "#${it.name}" },
+        detail.joinChannelId?.takeIf { id -> publicChannels.any { it.id == id } }, !saving,
+    ) { channelId ->
+        if (channelId == detail.joinChannelId) return@InviteChoice
+        saving = true; error = null
+        viewModel.changeJoinChannel(channelId, { saving = false }) { error = it; saving = false }
+    }
+    error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) }
+}
+
+/**
  * Manage space's "Invite link" section (web's InviteLinkManager): expiry, use limit and landing
  * channel, Create link, then the live links with Copy and Revoke.
  */
@@ -411,6 +432,8 @@ internal class JoinInviteState(opened: InviteLinkRequest?) {
             Button({ join.submit(viewModel) }, enabled = !checking && valid, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { PendingLabel("Continue", "Checking…", checking) }
         }
     } else {
+        // The title names the space; the official Caper space says so under it.
+        if (shown.space.official) OfficialPill()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Avatar(shown.inviter.displayName, 28.dp, avatarId = shown.inviter.avatarId,
                 avatarAsset = shown.inviter.avatarAsset, avatarUrl = shown.inviter.avatarUrl)

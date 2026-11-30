@@ -111,6 +111,19 @@ pub struct Message {
     pub forward_revealed: std::collections::HashSet<String>,
     /// Cards for the message links in its text, as web's `MessageLinkCards`.
     pub links: Vec<LinkCard>,
+    /// A "joined the space" announcement in the channel
+    /// (`caper_client::joins`): drawn as one quiet line, never a message.
+    pub join: Option<Join>,
+}
+
+/// A join announcement's row: the line heading its run, naming each person
+/// (their announcement's id and name) in `spans`; or a later member of a
+/// run, kept as an empty row so `Ids::rows` and paging stay one row per
+/// message.
+#[derive(Clone, PartialEq)]
+pub enum Join {
+    Line(Vec<(String, String)>),
+    Hidden,
 }
 
 /// A message link's card.
@@ -152,6 +165,8 @@ pub struct Space {
     pub name: String,
     /// Its uploaded icon, drawn instead of its initial.
     pub icon: crate::avatars::Avatar,
+    /// The official Caper space: a check on its tile and beside its name.
+    pub official: bool,
 }
 
 /// The open DM: its peer's name, whether it is your own (notes to
@@ -573,6 +588,7 @@ impl Conversation {
         .map(|n| Space {
             name: (*n).into(),
             icon: crate::avatars::Avatar::default(),
+            official: false,
         })
         .collect();
         let mut demo = Demo {
@@ -713,6 +729,7 @@ impl Conversation {
             forward: None,
             forward_revealed: Default::default(),
             links: Vec::new(),
+            join: None,
         });
     }
 }
@@ -751,6 +768,7 @@ impl Conversation {
             forward: None,
             forward_revealed: Default::default(),
             links: Vec::new(),
+            join: None,
         });
     }
 }

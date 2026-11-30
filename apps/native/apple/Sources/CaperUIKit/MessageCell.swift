@@ -1294,6 +1294,95 @@ final class BlockedRunCell: UICollectionViewCell {
     }
 }
 
+/// What a "joined the space" line shows (`JoinRuns`); Equatable so an unchanged run isn't reconfigured.
+struct JoinRunState: Equatable {
+    let key: String
+    let run: JoinRuns.Run
+
+    init(run: JoinRuns.Run) {
+        key = "join-\(run.first)"; self.run = run
+    }
+}
+
+/// (Person-plus icon) "Ana, Ben and 3 others joined the space." and the
+/// time: one quiet line under the avatar column. Each name opens that
+/// person's profile card; there are no actions, reactions or replies.
+final class JoinRunCell: UICollectionViewCell, UITextViewDelegate {
+    static let reuse = "join-run"
+    private static let scheme = "caper-join"
+    private let icon = UIImageView(image: UIImage(systemName: "person.badge.plus",
+                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+    private let text = UITextView()
+    private var people: [ChatMessage] = []
+    private var open: ((String) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        icon.tintColor = UIKitStyle.terracottaBright
+        icon.contentMode = .center
+        icon.isAccessibilityElement = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        text.isEditable = false; text.isScrollEnabled = false; text.backgroundColor = .clear
+        text.textContainerInset = .zero; text.textContainer.lineFragmentPadding = 0
+        text.adjustsFontForContentSizeCategory = true
+        text.linkTextAttributes = [.foregroundColor: UIKitStyle.text]
+        text.delegate = self
+        text.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(icon); contentView.addSubview(text)
+        NSLayoutConstraint.activate([
+            // Centred under the 34-point avatar column (18 from the edge).
+            icon.centerXAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 35),
+            icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20),
+            icon.centerYAnchor.constraint(equalTo: text.topAnchor, constant: 10),
+            text.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 62),
+            text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
+            text.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            text.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8).withPriority(.init(999)),
+            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(_ state: JoinRunState, open: @escaping (_ messageID: String) -> Void) {
+        self.open = open
+        people = state.run.people
+        let line = NSMutableAttributedString()
+        var person = 0
+        for part in JoinRuns.parts(state.run.people) {
+            if part.author != nil {
+                line.append(NSAttributedString(string: part.text, attributes: [
+                    .font: UIKitStyle.font(13, .bold), .foregroundColor: UIKitStyle.text,
+                    .link: URL(string: "\(Self.scheme):\(person)")!,
+                ]))
+                person += 1
+            } else {
+                line.append(NSAttributedString(string: part.text, attributes: [.font: UIKitStyle.font(13), .foregroundColor: UIKitStyle.muted]))
+            }
+        }
+        line.append(NSAttributedString(string: "  " + NativePresentation.time(state.run.people[0].createdAt),
+                                       attributes: [.font: UIKitStyle.font(10), .foregroundColor: UIKitStyle.muted]))
+        text.attributedText = line
+        text.accessibilityLabel = JoinRuns.sentence(state.run.people)
+        text.accessibilityCustomActions = JoinRuns.parts(state.run.people).compactMap { $0.author }.enumerated().map { index, author in
+            UIAccessibilityCustomAction(name: "Open profile for \(author.name)") { [weak self] _ in self?.openPerson(index) ?? false }
+        }
+        accessibilityIdentifier = state.key
+    }
+
+    @discardableResult private func openPerson(_ index: Int) -> Bool {
+        guard people.indices.contains(index) else { return false }
+        open?(people[index].id); return true
+    }
+
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+        guard case let .link(url) = textItem.content, url.scheme == Self.scheme,
+              let index = URLComponents(url: url, resolvingAgainstBaseURL: false).flatMap({ Int($0.path) }) else { return nil }
+        return UIAction { [weak self] _ in _ = self?.openPerson(index) }
+    }
+
+    func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? { nil }
+}
+
 final class DayDividerCell: UICollectionViewCell {
     static let reuse = "day"
     private let label = UIKitStyle.label(size: 10, weight: .bold, color: UIKitStyle.muted)

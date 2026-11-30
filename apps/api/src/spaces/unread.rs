@@ -57,6 +57,8 @@ pub(super) async fn list(
           JOIN public.users author ON author.id=cs.user_id AND author.deleted_at IS NULL
           WHERE v.joined AND m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
             AND (m.thread_root_id IS NULL OR m.broadcast) AND cs.user_id<>$1
+            -- Join messages never count as unread.
+            AND m.payload->'content'->>'event' IS NULL
             AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
             AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
                  WHERE b.blocker_id=$1 AND b.blocked_id=cs.user_id AND b.deleted_at IS NULL)

@@ -4,6 +4,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -17,6 +18,7 @@ import {
   ArrowLeft,
   Ban,
   Bell,
+  BadgeCheck,
   BellOff,
   ChevronDown,
   ChevronsDownUp,
@@ -86,6 +88,7 @@ import FeedbackInbox from "./FeedbackInbox";
 import NotificationsInbox, { type PreloadedInbox } from "./NotificationsInbox";
 import { listInbox, type InboxItem } from "./client";
 import { InviteLinkManager, JoinInviteLinkForm, VanityLinkSettings } from "./InviteLinks";
+import { OfficialBadge, OfficialSpaceOffer } from "./OfficialSpace";
 import { block, refreshBlocks, unblock, useBlockedIds } from "./blocks";
 import { DirectNotificationItems, LevelNotificationItems } from "./NotificationMenu";
 import {
@@ -111,6 +114,9 @@ import { transitionBrowse } from "./browseTransition";
 import { QuickSwitcher, ShortcutHelp, type SwitcherItem } from "./QuickSwitcher";
 import { adjacentConversation, primaryModifier } from "./shortcuts";
 import {
+  getOfficialSpace,
+  setJoinChannel,
+  type OfficialSpace,
   beforeSpaces,
   acceptChannelInvitation,
   acceptDirectRequest,
@@ -1297,6 +1303,9 @@ function ManageSpaceDialog({
         channelId={inviteChannelId}
       />
       {!inviteOnly && <VanityLinkSettings spaceId={detail.space.id} />}
+      {!inviteOnly && (
+        <JoinMessageSettings detail={detail} onChanged={(joinChannelId) => onChanged({ ...detail, joinChannelId })} />
+      )}
       <MemberManager
         inviteOnly={inviteOnly}
         members={members}
@@ -2127,6 +2136,59 @@ function InvitationDialog({
   );
 }
 
+/** Where "joined the space" messages go, or Off. Only public channels: everyone in the space should see them. */
+function JoinMessageSettings({
+  detail,
+  onChanged,
+}: {
+  detail: SpaceDetail;
+  onChanged: (joinChannelId: string | null) => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const id = useId();
+  const publicChannels = detail.channels.filter((channel) => !channel.private);
+  return (
+    <section className="member-manager join-messages">
+      <div className="dialog-section-heading">
+        <h3>Join messages</h3>
+      </div>
+      <p className="channel-name-guidance">
+        Say hello when someone joins: a quiet line in this channel that never notifies anyone or counts as unread.
+      </p>
+      <label htmlFor={id} className="join-messages-field">
+        Post in
+        <select
+          id={id}
+          value={detail.joinChannelId ?? ""}
+          disabled={pending}
+          onChange={(event) => {
+            const next = event.target.value || null;
+            setPending(true);
+            setError(undefined);
+            setJoinChannel(detail.space.id, next)
+              .then((result) => onChanged(result.channelId))
+              .catch((reason) => setError(friendlyError(reason)))
+              .finally(() => setPending(false));
+          }}
+        >
+          <option value="">Off</option>
+          {publicChannels.map((channel) => (
+            <option key={channel.id} value={channel.id}>
+              #{channel.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {error && (
+        <p className="space-form-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function BrowseChannelsDialog({
   detail,
   unread,
@@ -2369,6 +2431,7 @@ const SpaceRailItem = memo(function SpaceRailItem({
   };
   const label = [
     space.name,
+    space.official && "official",
     unread && "unread messages",
     mentionCount > 0 && `${mentionCount} ${mentionCount === 1 ? "mention" : "mentions"}`,
     muted && "muted",
@@ -2430,6 +2493,7 @@ const SpaceRailItem = memo(function SpaceRailItem({
         }}
       >
         <SpaceIcon space={space} />
+        {space.official && <BadgeCheck className="space-rail-official" aria-hidden="true" />}
         {mentionCount > 0 && (
           <i className="space-mentions" aria-hidden="true">
             {mentionCount > 99 ? "99+" : mentionCount}
@@ -3004,6 +3068,8 @@ export default function Spaces({
   const profiles = useSyncExternalStore(subscribeProfiles, getProfiles, getServerProfiles);
   const [spaces, setSpaces] = useState<Space[]>(initialSpaceList?.spaces ?? []);
   const [invitations, setInvitations] = useState<Space[]>(initialSpaceList?.invitations ?? []);
+  /** The one-time official space offer, once the server says to show it. */
+  const [officialOffer, setOfficialOffer] = useState<OfficialSpace & { space: Space }>();
   const [unreadSpaces, setUnreadSpaces] = useState<UnreadSpace[]>([]);
   const [feedbackWaiting, setFeedbackWaiting] = useState(0);
   const [inboxOpen, setInboxOpen] = useState(false);
@@ -3875,6 +3941,12 @@ export default function Spaces({
         setLimits(result.limits);
         // Opening the landing channel must not wait for the independent DM list.
         setLoading(false);
+        // Best effort: without an answer the offer simply waits for the next visit.
+        void getOfficialSpace()
+          .then((official) => {
+            if (current && official.offer && official.space) setOfficialOffer({ ...official, space: official.space });
+          })
+          .catch(() => undefined);
         if (![...result.spaces, ...(result.invitations ?? [])].some((space) => space.id === selected.spaceId))
           choose(result.spaces[0]?.id, undefined, true, selected.dmId, selected.visit);
         try {
@@ -4494,6 +4566,20 @@ export default function Spaces({
         setInvitations(result.invitations ?? []);
       })
       .catch(() => undefined);
+  // Joining adds the official space to the rail; someone already in a space,
+  // such as one an invite brought them to, stays where they are.
+  const officialDialog = officialOffer && (
+    <OfficialSpaceOffer
+      offer={officialOffer}
+      onClose={() => setOfficialOffer(undefined)}
+      onJoined={(space, channelId) => {
+        setOfficialOffer(undefined);
+        setSpaces((items) => [...items.filter((item) => item.id !== space.id), space]);
+        if (!spaces.length) choose(space.id, channelId ?? undefined);
+        else setNotice(`You joined ${space.name}. Find it in your spaces.`);
+      }}
+    />
+  );
   const acceptedInvitation = (space: Space, replace: boolean) => {
     setInvitations((items) => items.filter((item) => item.id !== space.id));
     setSpaces((items) => [...items.filter((item) => item.id !== space.id), space]);
@@ -4633,6 +4719,7 @@ export default function Spaces({
           {!canCreateSpace && <small>You have reached your space limit.</small>}
           <FirstSpaceLogout />
         </section>
+        {officialDialog}
       </main>
     );
   if (!detail && !error) return <SpacesLoading />;
@@ -5124,6 +5211,7 @@ export default function Spaces({
               >
                 <summary aria-label={`${detail.space.name} actions${spaceMuted ? ", muted" : ""}`}>
                   <h1 title={detail.space.name}>{detail.space.name}</h1>
+                  {detail.space.official && <OfficialBadge compact />}
                   {spaceMuted && (
                     <span className="space-muted" title="Muted">
                       <BellOff aria-hidden="true" />
@@ -5595,6 +5683,7 @@ export default function Spaces({
                   spaceId={detail.space.id}
                   snapshots={presenceSnapshots}
                   members={detail.members}
+                  memberCount={detail.memberCount}
                   channel={
                     channel.private && detail.channelMembers?.[channel.id]
                       ? { name: channel.name, memberIds: detail.channelMembers[channel.id] }
@@ -5662,6 +5751,7 @@ export default function Spaces({
           onDeleted={forgetSpace}
         />
       )}
+      {officialDialog}
       {dialog === "leave-space" && account && (
         <LeaveSpaceDialog
           space={detail.space}

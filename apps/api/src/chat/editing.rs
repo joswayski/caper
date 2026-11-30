@@ -172,6 +172,12 @@ async fn persist_edit_with(
             "only the author can edit this message",
         ));
     };
+    if payload["content"].get("event").is_some() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "join messages can't be edited",
+        ));
+    }
     let revision = payload["revision"].as_i64().unwrap_or(1) as i32;
     // A lost HTTP response may be retried. Accept exactly that result without
     // appending another version/event; never silently overwrite a newer edit.

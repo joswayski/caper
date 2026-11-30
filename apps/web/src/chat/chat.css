@@ -6024,9 +6024,54 @@ a.chat-draft-preview {
 .chat-blocked-hidden {
   height: 1px;
 }
+/* "Ana and Ben joined the space.": one quiet line in the message gutter, its
+   icon under the avatars, the names opening their profile cards. */
+.chat-join {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 18px 6px 27px;
+  color: var(--text-muted);
+  font-size: 0.86rem;
+}
+.chat-join > svg {
+  flex: 0 0 auto;
+  color: var(--accent-bright);
+}
+.chat-join > p {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-join > time {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+.chat-join-name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .chat-join-name:hover {
+    text-decoration: underline;
+  }
+}
+.chat-join-name:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
 /* The icon stays centered under the narrower rows' avatars. */
 @media (max-width: 760px) {
-  .chat-blocked-run {
+  .chat-blocked-run,
+  .chat-join {
     padding-inline: 23px 14px;
   }
 }

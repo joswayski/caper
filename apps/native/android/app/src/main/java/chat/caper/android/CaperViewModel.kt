@@ -514,6 +514,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 syncProfileFeed()
                 refreshBlocks()
                 refreshNotificationSettings()
+                checkOfficialSpace(requestAccountGeneration)
                 createChatSession(requestAccountGeneration)
                 if (requestAccountGeneration != accountGeneration) return@launch
                 checkUploads(requestAccountGeneration)
@@ -4123,6 +4124,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     mutable.value = mutable.value.copy(presence = statuses, presenceLoading = false, presenceLive = true)
                 }
             } },
+            onExtraPresence = { snapshot -> viewModelScope.launch {
+                if (!participating || generation != request) return@launch
+                val pages = mutable.value.selectedSpace?.let { currentMemberPages(it, mutable.value.memberPages) }
+                if (pages == null || pages.spaceId != presenceSpace) return@launch
+                mutable.value = mutable.value.copy(memberPages = pages.copy(statuses = pages.statuses + snapshot.members.associate { it.userId to it.status }))
+            } },
             onMedia = { channelId, people, sessionStartedAt -> viewModelScope.launch {
                 if (participating && generation == request && (channelId.isEmpty() && mutable.value.selectedSpace?.space?.demo == true ||
                     (mutable.value.selectedSpace?.channels?.any { it.id == channelId } == true || visitedVoiceChannel() == channelId ||
@@ -4185,6 +4192,62 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val detail = mutable.value.selectedSpace ?: return
         if (detail.space.demo || accountToken == null || detail.members.isEmpty()) return
         gateway?.watchPresence(detail.space.id, allMembers = true, force = force)
+        watchExtraPresence()
+    }
+
+    /**
+     * Live status by id for members a large space's list loaded past its first page (which `allMembers` covers),
+     * at most [EXTRA_WATCHED] in subscriptions of [PRESENCE_CHUNK]; none for a small space.
+     */
+    private fun watchExtraPresence() {
+        val detail = mutable.value.selectedSpace ?: return
+        if (detail.space.demo || accountToken == null) return
+        val ids = currentMemberPages(detail, mutable.value.memberPages)?.watched(detail.members.mapTo(HashSet()) { it.id }).orEmpty()
+        gateway?.watchExtraPresence(detail.space.id, presenceChunks(ids))
+    }
+
+    /** A large space's member list reached its end (or Show more members): the next page, once at a time. */
+    fun loadMoreMembers() {
+        val detail = mutable.value.selectedSpace ?: return
+        val pages = currentMemberPages(detail, mutable.value.memberPages) ?: return
+        val after = pages.next ?: return
+        val token = accountToken ?: return
+        if (pages.loading) return
+        val account = accountGeneration
+        mutable.value = mutable.value.copy(memberPages = pages.copy(loading = true))
+        viewModelScope.launch {
+            val page = try { api.memberPage(token, detail.space.id, after = after) }
+                catch (error: CancellationException) { throw error } catch (_: Throwable) { null }
+            val selected = mutable.value.selectedSpace ?: return@launch
+            val current = currentMemberPages(selected, mutable.value.memberPages)
+            if (account != accountGeneration || current?.spaceId != detail.space.id || current.next != after) return@launch
+            // A failed page just stops loading: Show more members tries again.
+            mutable.value = mutable.value.copy(memberPages = if (page == null) current.copy(loading = false)
+                else current.appended(page, selected.members.mapTo(HashSet()) { it.id }))
+            watchExtraPresence()
+        }
+    }
+
+    /** A large space's member search, already debounced: the server searches the whole space; blank ends it. */
+    fun searchMembers(query: String) {
+        val detail = mutable.value.selectedSpace ?: return
+        val pages = currentMemberPages(detail, mutable.value.memberPages) ?: return
+        val key = searchKey(query)
+        if (key == pages.query) return
+        mutable.value = mutable.value.copy(memberPages = pages.copy(query = key, found = null))
+        if (key.isEmpty()) return watchExtraPresence()
+        val token = accountToken ?: return
+        val account = accountGeneration
+        viewModelScope.launch {
+            // A failed search shows no matches, as on web.
+            val found = try { api.memberPage(token, detail.space.id, query = key).members }
+                catch (error: CancellationException) { throw error } catch (_: Throwable) { emptyList() }
+            val selected = mutable.value.selectedSpace ?: return@launch
+            val current = currentMemberPages(selected, mutable.value.memberPages)
+            if (account != accountGeneration || current?.spaceId != detail.space.id || current.query != key) return@launch
+            mutable.value = mutable.value.copy(memberPages = current.copy(found = found))
+            watchExtraPresence()
+        }
     }
 
     private fun receiveTyping(author: ChatAuthor, active: Boolean, revision: String) {
@@ -5008,6 +5071,60 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
     private fun inviteError(error: Throwable): String =
         if (error is ApiException && error.status == 404) INVALID_INVITE_LINK else message(error)
+    /** Best effort, after the spaces list loads: a failure just waits for the next launch. */
+    private fun checkOfficialSpace(request: Long) {
+        val token = accountToken ?: return
+        viewModelScope.launch {
+            val official = try { api.officialSpace(token) } catch (error: CancellationException) { throw error } catch (_: Throwable) { return@launch }
+            if (request == accountGeneration && official.offer && official.space != null) mutable.value = mutable.value.copy(officialOffer = official)
+        }
+    }
+    /** Closed without answering: the server asks again next launch. */
+    fun closeOfficialOffer() { mutable.value = mutable.value.copy(officialOffer = null) }
+    /**
+     * Join space or Not now, which answers the offer on every device. Joining adds the space to the rail;
+     * an account without spaces opens it at its landing channel, anyone else stays where they are.
+     */
+    fun answerOfficialOffer(join: Boolean, failed: (String) -> Unit) {
+        val token = accountToken ?: return
+        val account = accountGeneration
+        viewModelScope.launch {
+            membershipChanges++
+            try {
+                if (!join) {
+                    api.dismissOfficialSpace(token)
+                    if (account == accountGeneration) closeOfficialOffer()
+                    return@launch
+                }
+                val result = api.joinOfficialSpace(token)
+                if (account != accountGeneration) return@launch
+                val current = mutable.value
+                val first = current.spaces.none { !it.demo }
+                mutable.value = current.copy(officialOffer = null, spaces = current.spaces.filter { it.id != result.space.id } + result.space)
+                if (first) selectSpace(result.space.id, result.channelId)
+                else mutable.value = mutable.value.copy(error = "You joined ${result.space.name}. Find it in your spaces.")
+            } catch (error: CancellationException) { throw error }
+            catch (error: Throwable) { if (account == accountGeneration) failed(message(error)) }
+            finally { membershipChanges--; membershipRevision++ }
+        }
+    }
+    /** The owner's "Join messages" choice: a public channel, or null for Off; [done] gets the channel now in effect. */
+    fun changeJoinChannel(channelId: String?, done: (String?) -> Unit, failed: (String) -> Unit) {
+        val detail = mutable.value.selectedSpace ?: return
+        val context = AdminMutationContext(accountGeneration, detail.space.id)
+        viewModelScope.launch {
+            val result = try { api.setJoinChannel(requireAccountToken(), detail.space.id, channelId).channelId }
+            catch (error: CancellationException) { throw error }
+            catch (error: Throwable) {
+                if (context.isCurrent(accountGeneration, mutable.value.selectedSpace)) failed(message(error))
+                return@launch
+            }
+            val selected = mutable.value.selectedSpace ?: return@launch
+            if (!context.isCurrent(accountGeneration, selected)) return@launch
+            mutable.value = mutable.value.copy(selectedSpace = selected.copy(joinChannelId = result))
+            done(result)
+        }
+    }
     /**
      * Moves the spaces rail to [spaceIds] (top to bottom) at once, then saves it for this account. The revision
      * bump keeps a membership refresh fetched before the move from restoring the old order; one runs again after.

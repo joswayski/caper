@@ -1091,6 +1091,28 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(link.channel?.id, "Channel12345")
     }
 
+    func testSpaceMemberPageSendsCursorAndSearch() async throws {
+        var queries: [[URLQueryItem]] = []
+        MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/api/spaces/Space1234567/members")
+            XCTAssertFalse(request.url!.absoluteString.contains("+"))
+            queries.append(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems ?? [])
+            return (200, Data(#"{"members":[{"id":"Member123456","username":"zed","displayName":"Zed","owner":false}],"next":"zed","memberCount":801}"#.utf8))
+        }
+        let api = client()
+        let page = try await api.spaceMemberPage(spaceID: "Space1234567", after: "user199")
+        XCTAssertEqual(page.members.map(\.username), ["zed"])
+        XCTAssertEqual(page.next, "zed")
+        XCTAssertEqual(page.memberCount, 801)
+        _ = try await api.spaceMemberPage(spaceID: "Space1234567", query: "a+b c")
+        XCTAssertEqual(queries.count, 2)
+        XCTAssertEqual(queries[0].map(\.name), ["after"])
+        XCTAssertEqual(queries[0].first?.value, "user199")
+        XCTAssertEqual(queries[1].map(\.name), ["q"])
+        XCTAssertEqual(queries[1].first?.value, "a+b c")
+    }
+
     func testInviteLinkEndpoints() async throws {
         let spaceID = "Space1234567"
         let code = "aB3dE5gH9k"

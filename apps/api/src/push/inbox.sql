@@ -39,6 +39,8 @@ WITH visible AS (
         SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
         WHERE (p.id=m.thread_root_id OR p.thread_root_id=m.thread_root_id) AND ps.user_id=$1) AS mine) participation
     WHERE author.user_id<>$1
+        -- "Joined the space" messages are never activity.
+        AND m.payload->'content'->>'event' IS NULL
         AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=author.user_id AND b.deleted_at IS NULL)
         AND (NOT v.muted OR mention.mentioned)
         AND ((v.joined AND (m.thread_root_id IS NULL OR m.broadcast)) OR mention.mentioned

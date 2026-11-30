@@ -533,7 +533,7 @@ import CaperCore
             view.addSubview(incomingCall)
             invitationObservation.start(reading: { [weak self] in
                 (self?.model.notificationInvitation?.id, self?.model.notificationChannelInvitation?.id,
-                 self?.model.deliverableInviteLink?.id)
+                 self?.model.deliverableInviteLink?.id, self?.model.officialSpaceOffer?.space?.id)
             }, update: { [weak self] _ in
                 guard let self else { return }; self.dialogs.presentInvitations(in: self)
             })
@@ -1099,6 +1099,8 @@ import CaperCore
                 : model.previewingChannel ? "Preview · Join #\(chat.channelName) to interact with people here" : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
                     : chat.typingNames.count > 2 ? "Several people are typing…"
                     : "\(chat.typingNames.joined(separator: " and ")) \(chat.typingNames.count == 1 ? "is" : "are") typing…")
+        // A short confirmation, such as joining the official space, shows here for a few seconds.
+        if error == nil, !inThread, let notice = model.spaceNotice { status.stringValue = notice }
         // Who is typing is announced politely when it starts or changes, like
         // web's role="status", without moving VoiceOver's focus.
         let typingShown = !inThread && error == nil && !chat.typingNames.isEmpty && status.stringValue.hasSuffix(" typing…") ? status.stringValue : ""

@@ -3,12 +3,19 @@ import { Search, X } from "lucide-react";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
 import { watchPresence } from "../gateway/client";
-import type { Member, Space } from "./client";
+import { listSpaceMembers, type Member, type Space } from "./client";
 import type { ChatAuthor } from "../chat/types";
 import MentionCard, { type MentionCardTarget } from "../chat/MentionCard";
 import { mentionCardPerson } from "../chat/mentions";
 
 type Status = "online" | "idle" | "offline";
+
+/**
+ * Live presence beyond the first page, in subscriptions of 100: a gateway
+ * connection allows 32 subscriptions, so loaded members past this many show
+ * without a status, under "More members".
+ */
+const EXTRA_WATCHED = 400;
 
 /** A private channel's readers lead its member list; the rest of the space follows. */
 export function memberGroups(members: Member[], channelMemberIds?: readonly string[]) {
@@ -25,6 +32,7 @@ export default function MemberPresence({
   spaceId,
   snapshots,
   members,
+  memberCount,
   channel,
   demo,
   accountId,
@@ -35,7 +43,10 @@ export default function MemberPresence({
 }: {
   spaceId: string;
   snapshots: Map<string, Record<string, Status>>;
+  /** The space payload's first page of members. */
   members: Member[];
+  /** Everyone in the space; more than `members` means later pages load from the server. */
+  memberCount?: number;
   /** A private channel: its readers lead the list in their own group. */
   channel?: { name: string; memberIds: readonly string[] };
   demo?: boolean;
@@ -63,10 +74,83 @@ export default function MemberPresence({
         : snapshots.get(spaceId);
   const [profile, setProfile] = useState<MentionCardTarget>();
   const filter = query.trim().toLocaleLowerCase();
-  const visible = members.filter(
-    (member) =>
-      member.displayName.toLocaleLowerCase().includes(filter) || member.username.toLocaleLowerCase().includes(filter),
-  );
+  // A large space lists one page at a time, like Discord's lazy member list:
+  // later pages load as the list scrolls, and search asks the server.
+  const paged = !demo && (memberCount ?? 0) > members.length;
+  const [more, setMore] = useState<{ spaceId: string; members: Member[]; next: string | null; loading?: boolean }>();
+  const extra = more?.spaceId === spaceId ? more : undefined;
+  const next = extra ? extra.next : paged ? (members.at(-1)?.username ?? null) : null;
+  const [found, setFound] = useState<{ query: string; members?: Member[] }>();
+  const searched = paged && filter ? (found?.query === filter ? (found.members ?? []) : undefined) : undefined;
+  const all = extra
+    ? [...members, ...extra.members.filter((member) => !members.some((item) => item.id === member.id))]
+    : members;
+  const visible =
+    searched ??
+    all.filter(
+      (member) =>
+        member.displayName.toLocaleLowerCase().includes(filter) || member.username.toLocaleLowerCase().includes(filter),
+    );
+  const loadMore = () => {
+    if (!next || extra?.loading) return;
+    setMore({ spaceId, members: extra?.members ?? [], next, loading: true });
+    listSpaceMembers(spaceId, { after: next })
+      .then((page) =>
+        setMore((current) =>
+          current?.spaceId === spaceId
+            ? { spaceId, members: [...current.members, ...page.members], next: page.next }
+            : current,
+        ),
+      )
+      .catch(() => setMore((current) => (current?.spaceId === spaceId ? { ...current, loading: false } : current)));
+  };
+  useEffect(() => {
+    if (!paged || !filter) return;
+    const timer = setTimeout(() => {
+      listSpaceMembers(spaceId, { q: filter })
+        .then((page) => setFound({ query: filter, members: page.members }))
+        .catch(() => setFound({ query: filter, members: [] }));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [paged, filter, spaceId]);
+  // Presence for members past the first page, which "all members" covers.
+  const firstPage = new Set(members.map((member) => member.id));
+  const watched = (searched ?? extra?.members ?? [])
+    .filter((member) => !firstPage.has(member.id))
+    .slice(0, EXTRA_WATCHED)
+    .map((member) => member.id);
+  const watchedKey = watched.join(",");
+  const [extraStatuses, setExtraStatuses] = useState<Record<string, Status>>({});
+  useEffect(() => {
+    if (!watchedKey) return;
+    const ids = watchedKey.split(",");
+    const stops: (() => void)[] = [];
+    for (let start = 0; start < ids.length; start += 100)
+      stops.push(
+        watchPresence(spaceId, ids.slice(start, start + 100), (values) =>
+          setExtraStatuses((current) => ({
+            ...current,
+            ...Object.fromEntries(values.map((value) => [value.userId, value.status])),
+          })),
+        ),
+      );
+    return () => stops.forEach((stop) => stop());
+  }, [spaceId, watchedKey]);
+  const watchedIds = new Set(watched);
+  const statusOf = (member: Member) =>
+    firstPage.has(member.id) ? statuses?.[member.id] : watchedIds.has(member.id) ? extraStatuses[member.id] : undefined;
+  const loadMoreRef = useRef(loadMore);
+  loadMoreRef.current = loadMore;
+  // Mounted only when there is a next page; each page remounts it, so the
+  // observer fires again if the list still ends in view.
+  const sentinel = (element: HTMLDivElement | null) => {
+    if (!element) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) loadMoreRef.current();
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  };
   const { inChannel, others } = memberGroups(visible, channel?.memberIds);
 
   const closeSearch = () => {
@@ -83,6 +167,7 @@ export default function MemberPresence({
     setSearching(false);
     setQuery("");
     setProfile(undefined);
+    setExtraStatuses({});
   }, [spaceId]);
 
   useEffect(() => {
@@ -155,7 +240,7 @@ export default function MemberPresence({
   }, [spaceId, demo, accountId, snapshots]);
 
   const row = (member: Member) => {
-    const status = statuses?.[member.id];
+    const status = statusOf(member);
     return (
       <li key={member.id} className={status === "offline" ? "member-offline" : undefined}>
         <button
@@ -165,7 +250,7 @@ export default function MemberPresence({
           aria-haspopup="dialog"
           onClick={(event) =>
             setProfile({
-              person: mentionCardPerson(member, members, accountId),
+              person: mentionCardPerson(member, all, accountId),
               anchor: event.currentTarget,
               drawer: matchMedia("(max-width: 760px), (pointer: coarse)").matches,
             })
@@ -183,14 +268,17 @@ export default function MemberPresence({
 
   const PresenceHeading = inChannel ? "h4" : "h3";
   const presenceGroups = (members: Member[]) =>
-    (["Online", "Offline", "Status unavailable"] as const).map((label) => {
+    (["Online", "Offline", "Status unavailable", "More members"] as const).map((label) => {
       const grouped = members.filter((member) => {
-        const status = statuses?.[member.id];
+        const status = statusOf(member);
+        const unwatched = !firstPage.has(member.id) && !watchedIds.has(member.id);
         return label === "Online"
           ? status === "online" || status === "idle"
           : label === "Offline"
             ? status === "offline"
-            : !status;
+            : label === "Status unavailable"
+              ? !status && !unwatched
+              : unwatched;
       });
       if (!grouped.length) return null;
       return (
@@ -208,7 +296,7 @@ export default function MemberPresence({
     <aside id="space-member-list" className="space-member-presence" aria-label="Space members">
       <h2 className="member-presence-heading">
         <span>Members</span>
-        {!demo && <span className="section-count">{members.length}</span>}
+        {!demo && <span className="section-count">{memberCount ?? members.length}</span>}
         <button className="member-list-close" type="button" aria-label="Close member list" onClick={onClose}>
           <X aria-hidden="true" />
         </button>
@@ -262,7 +350,11 @@ export default function MemberPresence({
         ) : (
           !visible.length && (
             <p className="member-presence-connecting" role="status">
-              {filter ? "No members found." : "No members to show."}
+              {searched === undefined && paged && filter
+                ? "Searching…"
+                : filter
+                  ? "No members found."
+                  : "No members to show."}
             </p>
           )
         )}
@@ -293,6 +385,13 @@ export default function MemberPresence({
           </>
         ) : (
           presenceGroups(visible)
+        )}
+        {next && !filter && statuses !== undefined && (
+          <div ref={sentinel} key={next} className="member-load-more">
+            <button type="button" disabled={extra?.loading} onClick={loadMore}>
+              {extra?.loading ? "Loading members…" : "Show more members"}
+            </button>
+          </div>
         )}
       </div>
       {profile && (

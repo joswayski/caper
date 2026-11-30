@@ -36,6 +36,7 @@ mod invite_people;
 mod invites;
 mod jump;
 mod manage;
+mod official;
 mod overlay;
 mod playback;
 mod preview;
@@ -84,6 +85,7 @@ mod wheel;
 mod window_state;
 
 use bench::{Action, Bench};
+use caper_client::member_pages;
 use composer::Composer;
 use gfx::{Gfx, fill_round, rect, stroke_round};
 use list::Rows;
@@ -395,6 +397,12 @@ pub struct App {
     hover_channel_options: bool,
     space_options_hover: bool,
     hover_member: Option<usize>,
+    /// Show more members under the pointer.
+    member_more_hover: bool,
+    /// A large space's member list (`None` for small ones), and how far the
+    /// member list scrolled under its heading.
+    paging: Option<live::Paging>,
+    member_scroll: f32,
     /// The sidebar's DM row under the pointer.
     hover_direct: Option<directs::Spot>,
     /// The account panel's Notifications or Feedback row under the pointer.
@@ -504,6 +512,8 @@ pub struct App {
     /// The open message menu and dialog, over the conversation.
     pub menu: Option<overlay::Menu>,
     pub dialog: Option<overlay::Dialog>,
+    /// The official Caper space's offer, waiting for other dialogs to close.
+    pub official: Option<Box<caper_client::model::OfficialSpace>>,
     pub attachment_editor: Option<attachment_editor::Editor>,
     /// The media viewer over the conversation, and its media's panel.
     pub viewer: Option<viewer::Viewer>,
@@ -883,6 +893,9 @@ impl App {
                 call_ui: Default::default(),
                 space_options_hover: false,
                 hover_member: None,
+                member_more_hover: false,
+                paging: None,
+                member_scroll: 0.0,
                 hover_direct: None,
                 hover_inbox: None,
                 hover_invite: None,
@@ -949,6 +962,7 @@ impl App {
                 signin_p,
                 menu: None,
                 dialog: None,
+                official: None,
                 attachment_editor: None,
                 viewer: None,
                 web_player: None,
@@ -1064,6 +1078,7 @@ impl App {
 
     fn drain_live(&mut self) -> Result<()> {
         self.poll_file_dialog();
+        self.show_official();
         self.poll_profile_editor();
         self.poll_attachment_editor();
         self.poll_viewer();
@@ -1187,6 +1202,7 @@ impl App {
                 }
                 live::Update::Loaded(loaded) => {
                     let (c, ids) = *loaded;
+                    let space = self.ids.spaces.get(self.c.space).cloned();
                     // Unsent text stays with its channel, as in the egui client.
                     if let Some(old) = self.ids.open.clone() {
                         let text = std::mem::take(&mut self.composer.text);
@@ -1223,6 +1239,11 @@ impl App {
                     self.composer.set_text(text);
                     self.composer_changed();
                     self.member_search_follow();
+                    // Another space's member list starts at its top.
+                    if self.ids.spaces.get(self.c.space) != space.as_ref() {
+                        self.member_scroll = 0.0;
+                    }
+                    self.refresh_paging();
                     self.bar_changed();
                 }
                 live::Update::Older(older) => {
@@ -1259,6 +1280,7 @@ impl App {
                     self.open_dialog(overlay::Dialog::invitation(invitation));
                 }
                 live::Update::Invitations => self.invitations_changed(),
+                live::Update::Official(answer) => self.official_answer(answer),
                 live::Update::InvitePeople(answer) => self.invite_people_answer(*answer),
                 live::Update::ChannelSettings(id) => self.open_channel_settings(&id),
                 live::Update::Categories(sidebar) => {
@@ -1308,6 +1330,9 @@ impl App {
                         new.unread = old.unread;
                         new.revealed = old.revealed.clone();
                         new.forward_revealed.clone_from(&old.forward_revealed);
+                        if let Some(join) = &old.join {
+                            live::set_join(&mut new, join.clone());
+                        }
                         if new == *old {
                             continue;
                         }
@@ -1338,9 +1363,28 @@ impl App {
                     let mut new = live::message(&m, author, grouped, me.as_deref());
                     new.reaction_error = error;
                     new.date = date;
+                    // A join continuing a run adds its name to the run's
+                    // line and hides; another starts its own line.
+                    let row = self.c.messages.len();
+                    let head = self.ids.join_head(&m, row);
+                    if let Some(head) = head.filter(|&h| h < row) {
+                        live::join_add(&mut self.c.messages[head], &m);
+                        live::set_join(&mut new, model::Join::Hidden);
+                        if self.rows.replace(&self.g, &self.c, head)? {
+                            self.drawn = None;
+                        } else {
+                            self.redraw.push(head);
+                        }
+                    } else if caper_client::joins::is_join(&m) {
+                        live::set_join(
+                            &mut new,
+                            model::Join::Line(vec![(m.id.clone(), m.author.name.clone())]),
+                        );
+                    }
                     self.c.messages.push(new);
                     // Others' messages are counted while the toast shows.
                     if me.as_deref() != Some(m.author.id.as_str())
+                        && !caper_client::joins::is_join(&m)
                         && self
                             .live
                             .as_ref()
@@ -1372,17 +1416,14 @@ impl App {
                     message,
                     result,
                 } => self.versions_loaded(request, &message, result),
-                live::Update::Presence(online) => {
-                    // A snapshot that changes nobody's dot redraws nothing.
-                    let mut changed = !std::mem::replace(&mut self.c.presence, true);
-                    for (person, id) in self.c.members.iter_mut().zip(&self.ids.members) {
-                        let now = online.contains(id);
-                        changed |= std::mem::replace(&mut person.online, now) != now;
+                live::Update::Presence(online) => self.apply_presence(&online),
+                live::Update::Members(rebuilt) => {
+                    // A page or search's members join the list.
+                    if let Some(rebuilt) = rebuilt {
+                        let (c, ids) = *rebuilt;
+                        self.members_loaded(c, ids)?;
                     }
-                    if changed {
-                        self.dirty.members = true;
-                        self.need = true;
-                    }
+                    self.refresh_paging();
                 }
                 live::Update::Connection(state) => {
                     if self.status.as_ref().is_none_or(|(_, error)| !error) {
@@ -1661,20 +1702,26 @@ impl App {
     /// while a search hides it.
     pub fn member_rect(&self, i: usize) -> (f32, f32, f32, f32) {
         let shown = self.shown_members();
-        let online = self.shown_online(&shown);
+        let (online, more) = (self.shown_online(&shown), self.shown_watched(&shown));
         shown
             .iter()
             .position(|&k| k == i)
             .map_or((0.0, 0.0, 0.0, 0.0), |slot| {
-                self.member_slot_rect(slot, online)
+                self.member_slot_rect(slot, online, more)
             })
     }
 
-    /// The `slot`th shown member's row, with `online` of them online.
-    pub fn member_slot_rect(&self, slot: usize, online: usize) -> (f32, f32, f32, f32) {
+    /// The `slot`th shown member's row, with `online` of them online and
+    /// "More members" from slot `more`.
+    pub fn member_slot_rect(
+        &self,
+        slot: usize,
+        online: usize,
+        more: usize,
+    ) -> (f32, f32, f32, f32) {
         (
             self.members_x() + 8.0,
-            self.members_y() + self.member_slot_top(slot, online),
+            self.members_y() + self.member_slot_top(slot, online, more),
             self.member_width() - 16.0,
             MEMBER_H,
         )
@@ -2732,11 +2779,12 @@ impl App {
             }
             channel = (0..self.c.channels.len()).find(|&i| inside(self.channel_rect(i), x, y));
             // A hidden member list leaves its column to the conversation.
-            if self.members_w() > 0.0 {
+            // Rows scrolled under its heading aren't there.
+            if self.members_w() > 0.0 && y >= self.members_list_top() {
                 let shown = self.shown_members();
-                let online = self.shown_online(&shown);
+                let (online, more) = (self.shown_online(&shown), self.shown_watched(&shown));
                 member = (0..shown.len())
-                    .find(|&k| inside(self.member_slot_rect(k, online), x, y))
+                    .find(|&k| inside(self.member_slot_rect(k, online, more), x, y))
                     .map(|k| shown[k]);
             }
             // The call card covers the DM rows under it.
@@ -2864,6 +2912,12 @@ impl App {
         }
         if member != self.hover_member {
             self.hover_member = member;
+            self.dirty.members = true;
+            self.need = true;
+        }
+        let more = self.pointer.is_some_and(|(x, y)| self.on_member_more(x, y));
+        if more != self.member_more_hover {
+            self.member_more_hover = more;
             self.dirty.members = true;
             self.need = true;
         }
@@ -3260,6 +3314,7 @@ impl App {
                     self.need = true;
                 }
                 TIMER_TYPING => self.typing_tick(),
+                member_search::TIMER_MEMBER_SEARCH => self.member_search_tick(),
                 TIMER_DRAFT_SYNC => self.sync_drafts(),
                 settings::audio::TIMER_AUDIO => self.audio_tick(),
                 playback::TIMER_PLAYBACK => self.playback_tick(),
@@ -3439,6 +3494,8 @@ impl App {
                         self.press_space(i, y);
                     } else if let Some(i) = self.hover_member {
                         self.open_member_profile(i, x, y);
+                    } else if self.on_member_more(x, y) {
+                        self.load_more_members();
                     }
                 }
             }
@@ -3525,7 +3582,10 @@ impl App {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16;
-                if self.pointer.is_some_and(|(x, y)| self.in_history(x, y)) {
+                // The member list scrolls under its heading.
+                if self.pointer.is_some_and(|(x, y)| self.on_member_list(x, y)) {
+                    self.scroll_members(-f32::from(delta) / 120.0 * MEMBER_H * 3.0);
+                } else if self.pointer.is_some_and(|(x, y)| self.in_history(x, y)) {
                     let now =
                         self.wheel
                             .wheel(-f64::from(delta) / 120.0, WHEEL_STEP, files::motion());
@@ -3549,6 +3609,7 @@ impl App {
                 let hand = part
                     || self.voice_hover.is_some()
                     || self.hover_member.is_some()
+                    || self.member_more_hover
                     || self.on_call(x, y)
                     || self.voice_message_at(x, y).is_some()
                     || self.hover_channel.is_some()
@@ -5025,6 +5086,19 @@ impl App {
                     } else {
                         text::draw(dc, &l, r.left, r.top, &g.brushes.text);
                     }
+                    // The official Caper space's check on the free
+                    // bottom-left corner, as web.
+                    if space.official {
+                        let b = rect(r.left - 6.0, r.bottom - 12.0, r.left + 12.0, r.bottom + 6.0);
+                        fill_round(dc, b, 9.0, &g.brushes.blackout);
+                        icons::draw(
+                            dc,
+                            icons::Icon::BadgeCheck,
+                            rect(b.left + 2.0, b.top + 2.0, b.right - 2.0, b.bottom - 2.0),
+                            theme::terracotta_bright(),
+                            1.0,
+                        );
+                    }
                     // Voice has its own top-right corner, leaving mute,
                     // unread and mention badges unchanged.
                     if let Some(connected) = self.space_voice(i) {
@@ -5165,19 +5239,31 @@ impl App {
                 let dim_muted =
                     dc.CreateSolidColorBrush(&gfx::color(theme::text_muted(), 0.5), None)?;
                 let title = c.spaces.get(c.space).map_or("Caper", |s| s.name.as_str());
+                let official = c.spaces.get(c.space).is_some_and(|s| s.official);
                 let t = g.layout(&gfx::wide(title), &g.formats.space, 10_000.0)?;
                 emoji::apply(&t, title, 17.0, 1.0)?;
+                // The official Caper space's check follows its name, which
+                // gives up room for it.
+                let badge = if official { 22.0 } else { 0.0 };
+                let clip = (sw - if self.is_narrow() { 106.0 } else { 62.0 } - badge).max(20.0);
                 dc.PushAxisAlignedClip(
-                    &rect(
-                        20.0,
-                        0.0,
-                        (sw - if self.is_narrow() { 106.0 } else { 62.0 }).max(20.0),
-                        HEADER_H,
-                    ),
+                    &rect(20.0, 0.0, clip, HEADER_H),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
                 text::draw(dc, &t, 20.0, 16.0, &g.brushes.text);
                 dc.PopAxisAlignedClip();
+                if official {
+                    let size = gfx::metrics(&t);
+                    let x = (20.0 + size.widthIncludingTrailingWhitespace + 6.0).min(clip + 4.0);
+                    let y = 16.0 + (size.height - 16.0) / 2.0;
+                    icons::draw(
+                        dc,
+                        icons::Icon::BadgeCheck,
+                        rect(x, y, x + 16.0, y + 16.0),
+                        theme::terracotta_bright(),
+                        1.0,
+                    );
+                }
                 dc.FillRectangle(&rect(0.0, HEADER_H - 1.0, sw, HEADER_H), &g.brushes.border);
                 let label = g.layout(
                     &gfx::wide(&format!("Channels  {}", c.channels.len())),
@@ -5501,11 +5587,7 @@ impl App {
             avatars::take_due();
             let mw = self.member_width();
             let (hover, layouts) = (self.hover_member, &self.member_layouts);
-            let (shown, top0, searching) = (
-                self.shown_members(),
-                self.members_top(),
-                self.member_search.is_some(),
-            );
+            let (shown, top0) = (self.shown_members(), self.members_top());
             let x0 = self.members_x();
             let this = &*self;
             self.members.draw(s, |dc| unsafe {
@@ -5521,7 +5603,7 @@ impl App {
                     dc.FillRectangle(&rect(0.0, 0.0, 2.0, self.h), &g.brushes.terracotta);
                 }
                 let t = g.layout(
-                    &gfx::wide(&format!("Members  {}", c.listed_members)),
+                    &gfx::wide(&format!("Members  {}", this.member_count())),
                     &g.formats.section,
                     10_000.0,
                 )?;
@@ -5538,11 +5620,21 @@ impl App {
                 dc.PopAxisAlignedClip();
                 dc.FillRectangle(&rect(0.0, HEADER_H - 1.0, mw, HEADER_H), &g.brushes.border);
                 member_search::draw(g, dc, this, x0)?;
-                // As web: Online, then Offline under its own heading. Each
+                // The rows scroll under the heading and search field.
+                dc.PushAxisAlignedClip(
+                    &rect(0.0, HEADER_H + top0, mw, self.members_h()),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+                let scroll = this.member_scroll;
+                // As web: Online, then Offline under its own heading, then
+                // a large space's More members without a status. Each
                 // heading's text starts on the avatars' 16 DIP edge.
                 let online = this.shown_online(&shown);
-                let offline = shown.len() - online;
-                let label = if !c.presence {
+                let more = this.shown_watched(&shown);
+                let offline = more - online;
+                let label = if more == 0 && !shown.is_empty() {
+                    format!("{}  {}", member_pages::MORE_MEMBERS, shown.len())
+                } else if !c.presence {
                     "Everyone".to_owned()
                 } else if online > 0 || offline == 0 {
                     format!("Online  {online}")
@@ -5550,27 +5642,81 @@ impl App {
                     format!("Offline  {offline}")
                 };
                 let o = g.layout(&gfx::wide(&label), &g.formats.section, 10_000.0)?;
-                text::draw(dc, &o, 16.0, SECTION_TOP + top0 + 4.0, &g.brushes.muted);
+                text::draw(
+                    dc,
+                    &o,
+                    16.0,
+                    SECTION_TOP + top0 + 4.0 - scroll,
+                    &g.brushes.muted,
+                );
                 if c.presence && online > 0 && offline > 0 {
                     let o = g.layout(
                         &gfx::wide(&format!("Offline  {offline}")),
                         &g.formats.section,
                         10_000.0,
                     )?;
-                    let top = this.member_slot_top(online, online) - OFFLINE_H;
+                    let top = this.member_slot_top(online, online, more) - OFFLINE_H;
                     text::draw(dc, &o, 16.0, top + 8.0, &g.brushes.muted);
                 }
-                if searching && shown.is_empty() {
-                    let l = g.layout(
-                        &gfx::wide(member_search::NO_MATCH),
-                        &g.formats.quote,
-                        mw - 32.0,
+                if more > 0 && more < shown.len() {
+                    let o = g.layout(
+                        &gfx::wide(&format!(
+                            "{}  {}",
+                            member_pages::MORE_MEMBERS,
+                            shown.len() - more
+                        )),
+                        &g.formats.section,
+                        10_000.0,
                     )?;
+                    let top = this.member_slot_top(more, online, more) - OFFLINE_H;
+                    text::draw(dc, &o, 16.0, top + 8.0, &g.brushes.muted);
+                }
+                if let Some(note) = this.members_note(&shown) {
+                    let l = g.layout(&gfx::wide(note), &g.formats.quote, mw - 32.0)?;
                     text::draw(dc, &l, 16.0, MEMBER_TOP + top0 + 4.0, &g.brushes.muted);
+                }
+                if let (Some((bx, by, bw, bh)), Some(p)) = (this.member_more_rect(), &this.paging) {
+                    let r = rect(
+                        bx - x0,
+                        by - self.members_y(),
+                        bx - x0 + bw,
+                        by - self.members_y() + bh,
+                    );
+                    let loading = p.more == Some(true);
+                    if !loading && this.member_more_hover {
+                        fill_round(dc, r, RADIUS, &g.brushes.hover);
+                    }
+                    stroke_round(dc, r, RADIUS, &g.brushes.border);
+                    let l = g.layout(
+                        &gfx::wide(if loading {
+                            member_pages::LOADING
+                        } else {
+                            member_pages::SHOW_MORE
+                        }),
+                        &g.formats.section,
+                        bw,
+                    )?;
+                    l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                    let lh = gfx::metrics(&l).height;
+                    text::draw(
+                        dc,
+                        &l,
+                        r.left,
+                        r.top + (bh - lh) / 2.0,
+                        if loading {
+                            &g.brushes.muted
+                        } else {
+                            &g.brushes.text
+                        },
+                    );
                 }
                 for (slot, &i) in shown.iter().enumerate() {
                     let Some(l) = layouts.get(i) else { continue };
-                    let top = this.member_slot_top(slot, online);
+                    let top = this.member_slot_top(slot, online, more);
+                    // Only the rows in view are drawn.
+                    if top + MEMBER_H < HEADER_H || top > self.members_h() {
+                        continue;
+                    }
                     // 8 DIPs around the avatar on every side.
                     if hover == Some(i) {
                         fill_round(
@@ -5614,6 +5760,7 @@ impl App {
                         },
                     );
                 }
+                dc.PopAxisAlignedClip();
                 Ok(())
             })?;
             avatars_drawn(&mut animated.members);

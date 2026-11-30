@@ -99,9 +99,43 @@ public struct Space: Codable, Equatable, Identifiable, Sendable {
     /// The owner's custom icon (`iconAsset`/`iconUrl`); absent for the initial.
     public var iconAsset: String? = nil
     public var iconUrl: String? = nil
+    /// The official Caper space, shown with an Official badge. The server sets
+    /// it (absent otherwise, and on older servers); no owner can claim it.
+    public var official: Bool? = nil
+
+    public var isOfficial: Bool { official == true }
 
     /// The space's icon, or nil for its initial. The demo space never has one.
     public var iconPicture: CaperPicture? { demo == true ? nil : CaperPicture(asset: iconAsset, url: iconUrl) }
+}
+
+/// `GET /api/official-space`: the official Caper space (nil when there is
+/// none), its member count, and whether to show the one-time offer to join it.
+public struct OfficialSpaceOffer: Codable, Equatable, Sendable {
+    public var space: Space?
+    public var memberCount: Int? = nil
+    public var member: Bool? = nil
+    public var offer: Bool? = nil
+
+    /// Shown once: answered by Join space or Not now, on any device.
+    public var shows: Bool { offer == true && space != nil }
+}
+
+/// The official space offer's wording, shared by the Mac and iPhone sheets.
+public enum OfficialSpace {
+    public static let title = "Welcome to Caper"
+    public static let badge = "Official"
+    public static let badgeHelp = "Official Caper space"
+    public static let body = "Give feedback, ask for help and see what’s new. The Caper team is there, so if anything trips you up while you’re getting set up, just ask."
+    /// The second paragraph; `teamName` is shown bold.
+    public static let mentionLead = "Anywhere in Caper, mention "
+    public static let teamName = "@caper"
+    public static let mentionTail = " (or @feedback) in a message to send it to the team."
+    public static let symbol = "checkmark.seal.fill"
+
+    public static func heading(_ space: Space) -> String { "Join the official \(space.name) space?" }
+    public static func members(_ count: Int) -> String? { count > 0 ? "\(count) \(count == 1 ? "member" : "members")" : nil }
+    public static func joinedNotice(_ space: Space) -> String { "You joined \(space.name). Find it in your spaces." }
 }
 
 public struct Channel: Codable, Equatable, Identifiable, Sendable {
@@ -419,6 +453,16 @@ public struct SpaceDetail: Codable, Sendable {
     public let channelInvitations: [ChannelInvitation]
     /// Private channels you can read: who can read each (owner and grants).
     public let channelMembers: [String: [String]]
+    /// The public channel "joined the space" messages go to; nil when they're
+    /// off (and from servers without them).
+    public var joinChannelId: String?
+    /// Everyone in the space; `members` is only the first page when this is
+    /// larger. Nil from servers that send the whole roster.
+    public var memberCount: Int?
+
+    /// The space payload lists only the first page of a larger space, whose
+    /// later pages and search come from the members endpoint (web's `paged`).
+    public var membersPaged: Bool { space.demo != true && (memberCount ?? 0) > members.count }
 
     /// A copy with the given parts replaced and every other field kept, so a
     /// new field can't be dropped by a partial rebuild.
@@ -426,7 +470,8 @@ public struct SpaceDetail: Codable, Sendable {
               channelInvitations: [ChannelInvitation]? = nil, channelMembers: [String: [String]]? = nil) -> SpaceDetail {
         SpaceDetail(space: space ?? self.space, channels: channels ?? self.channels, categories: categories ?? self.categories,
                     members: members ?? self.members,
-                    channelInvitations: channelInvitations ?? self.channelInvitations, channelMembers: channelMembers ?? self.channelMembers)
+                    channelInvitations: channelInvitations ?? self.channelInvitations, channelMembers: channelMembers ?? self.channelMembers,
+                    joinChannelId: joinChannelId, memberCount: memberCount)
     }
 
     /// The sidebar's joined channels in order: those outside any category first
@@ -465,12 +510,12 @@ public struct SpaceDetail: Codable, Sendable {
         memberGroups(channelID: channelID).map { $0.inChannel + $0.others } ?? members
     }
 
-    private enum CodingKeys: String, CodingKey { case space, channels, categories, members, channelInvitations, channelMembers }
+    private enum CodingKeys: String, CodingKey { case space, channels, categories, members, channelInvitations, channelMembers, joinChannelId, memberCount }
     public init(space: Space, channels: [Channel], categories: [ChannelCategory] = [], members: [Member], channelInvitations: [ChannelInvitation] = [],
-                channelMembers: [String: [String]] = [:]) {
+                channelMembers: [String: [String]] = [:], joinChannelId: String? = nil, memberCount: Int? = nil) {
         self.space = space; self.channels = channels; self.categories = categories; self.members = members
         self.channelInvitations = channelInvitations
-        self.channelMembers = channelMembers
+        self.channelMembers = channelMembers; self.joinChannelId = joinChannelId; self.memberCount = memberCount
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -480,6 +525,8 @@ public struct SpaceDetail: Codable, Sendable {
         members = try values.decode([Member].self, forKey: .members)
         channelInvitations = try values.decodeIfPresent([ChannelInvitation].self, forKey: .channelInvitations) ?? []
         channelMembers = try values.decodeIfPresent([String: [String]].self, forKey: .channelMembers) ?? [:]
+        joinChannelId = try values.decodeIfPresent(String.self, forKey: .joinChannelId)
+        memberCount = try values.decodeIfPresent(Int.self, forKey: .memberCount)
     }
 }
 
@@ -641,12 +688,15 @@ public struct ChatContent: Codable, Equatable, Sendable {
     public var embeds: [ChatEmbed]?
     /// Sent with the composer's preview removed: the server makes no cards.
     public var suppressEmbeds: Bool?
+    /// `"joined"`: the server announced the author joining the space
+    /// (`JoinRuns`); `text` is the fallback older clients show.
+    public var event: String?
 
-    private enum CodingKeys: String, CodingKey { case version, type, text, attachments, mentions, gif, embeds, suppressEmbeds }
+    private enum CodingKeys: String, CodingKey { case version, type, text, attachments, mentions, gif, embeds, suppressEmbeds, event }
     public init(version: Int, type: String, text: String, attachments: [ChatAttachment]? = nil, mentions: [MessageMention] = [], gif: ChatGif? = nil,
-                embeds: [ChatEmbed]? = nil, suppressEmbeds: Bool? = nil) {
+                embeds: [ChatEmbed]? = nil, suppressEmbeds: Bool? = nil, event: String? = nil) {
         self.version = version; self.type = type; self.text = text; self.attachments = attachments; self.mentions = mentions; self.gif = gif
-        self.embeds = embeds; self.suppressEmbeds = suppressEmbeds
+        self.embeds = embeds; self.suppressEmbeds = suppressEmbeds; self.event = event
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -663,6 +713,7 @@ public struct ChatContent: Codable, Equatable, Sendable {
         // Cards are decoration too: a bad card never drops the message.
         embeds = values.decodeLossyEmbeds(forKey: .embeds)
         suppressEmbeds = (try? values.decodeIfPresent(Bool.self, forKey: .suppressEmbeds)) ?? nil
+        event = (try? values.decodeIfPresent(String.self, forKey: .event)) ?? nil
     }
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -674,6 +725,7 @@ public struct ChatContent: Codable, Equatable, Sendable {
         try values.encodeIfPresent(gif, forKey: .gif)
         try values.encodeIfPresent(embeds, forKey: .embeds)
         try values.encodeIfPresent(suppressEmbeds, forKey: .suppressEmbeds)
+        try values.encodeIfPresent(event, forKey: .event)
     }
 }
 
@@ -798,6 +850,8 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     public var deletedAt: String? = nil
     public var isChannelMessage: Bool { threadRootId == nil || broadcast == true }
     public var isDeleted: Bool { deletedAt != nil }
+    /// A "joined the space" announcement by its author (`JoinRuns`).
+    public var isJoin: Bool { content.event == JoinRuns.joinedEvent }
 
     func withProfile(_ own: ChatAuthor?) -> ChatMessage {
         guard let own, !own.isGuest else { return self }

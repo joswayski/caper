@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { primaryButtonClass, Spinner } from "../account/controls";
 import AdminBadge from "../chat/AdminBadge";
+import { OfficialBadge } from "./OfficialSpace";
 import "../chat/chat.css";
 import Avatar from "../components/Avatar";
 import SpaceIcon from "../components/SpaceIcon";
@@ -115,6 +116,12 @@ export default function InvitePage({ code, state: loadedState }: { code: string;
               className={`${state.preview.space.iconUrl ? "mt-4" : "mt-14 max-[480px]:mt-[42px]"} mb-4 text-[clamp(2.2rem,7vw,3.1rem)] leading-[1.08] font-bold tracking-[-.025em] wrap-anywhere`}
             >
               {state.preview.space.name}
+              {state.preview.space.official && (
+                <>
+                  {" "}
+                  <OfficialBadge />
+                </>
+              )}
             </h1>
             <div className="flex items-center gap-2 text-content-muted">
               <span className="size-8 shrink-0 overflow-hidden rounded-[var(--radius-avatar)]" aria-hidden="true">

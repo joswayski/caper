@@ -90,7 +90,25 @@ pub struct Row {
     /// "Pinned by …" above the message's header.
     pub pin: Option<IDWriteTextLayout>,
     pub pin_y: f32,
+    /// A join run's line (`model::Join::Line`).
+    pub join: Option<JoinRow>,
 }
+
+/// A join run's line: each name's UTF-16 range in the text (in the run's
+/// order), and the time after the text (its width and position from the
+/// text's origin).
+pub struct JoinRow {
+    pub names: Vec<(u32, u32)>,
+    pub time: IDWriteTextLayout,
+    pub time_w: f32,
+    pub time_x: f32,
+    pub time_y: f32,
+}
+
+/// A join line's text size (web's 0.86rem) and the room above and below it.
+const JOIN_SIZE: f32 = 13.5;
+const JOIN_PAD: f32 = 5.0;
+const JOIN_ICON: f32 = 16.0;
 
 impl Row {
     /// The text screen readers read in the row's name: `plain`, with each
@@ -131,6 +149,8 @@ pub enum Who {
     Quote,
     /// A mention pill's range in the row's plain text (UTF-16).
     Mention(usize, usize),
+    /// The `k`th person named on a join line.
+    Join(usize),
 }
 
 /// The egui client's reply panel: the quoted author's avatar and name,
@@ -888,6 +908,34 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
     if m.deleted {
         unsafe { text.SetDrawingEffect(&g.brushes.muted, text_range(0, plain16.len()))? };
     }
+    // A join line is quiet: smaller muted text, its names (the bold runs)
+    // in the text colour, then the time.
+    let join = match &m.join {
+        Some(crate::model::Join::Line(_)) => {
+            let names: Vec<(u32, u32)> = spans
+                .iter()
+                .filter(|(_, _, k)| matches!(k, SpanKind::Bold))
+                .map(|&(s, l, _)| (s as u32, l as u32))
+                .collect();
+            unsafe {
+                let all = text_range(0, plain16.len());
+                text.SetFontSize(JOIN_SIZE, all)?;
+                text.SetDrawingEffect(&g.brushes.muted, all)?;
+                for &(s, l) in &names {
+                    text.SetDrawingEffect(&g.brushes.text, text_range(s as usize, l as usize))?;
+                }
+            }
+            let time = g.layout(&gfx::wide(&m.time), &g.formats.time, 10_000.0)?;
+            Some(JoinRow {
+                names,
+                time_w: gfx::metrics(&time).widthIncludingTrailingWhitespace,
+                time,
+                time_x: 0.0,
+                time_y: 0.0,
+            })
+        }
+        _ => None,
+    };
     emoji::apply(&text, &plain, 15.0, INLINE_EMOJI_SCALE)?;
     if !quotes.is_empty() {
         gfx::indent_quotes(&text, &plain16, &quotes)?;
@@ -1086,8 +1134,13 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
             None => None,
         },
         pin_y: 0.0,
+        join,
     };
     place(&mut row, m);
+    // A run's later joins show on its line: their rows take no room.
+    if matches!(m.join, Some(crate::model::Join::Hidden)) {
+        row.height = 0.0;
+    }
     Ok(row)
 }
 
@@ -1131,6 +1184,28 @@ fn place(row: &mut Row, m: &crate::model::Message) {
             text_h += 15.0;
         }
     }
+    if let Some(j) = &mut row.join {
+        // The time follows the line's last word, as the edited marker does,
+        // on its own line when the last one is full.
+        let (mut px, mut py) = (0.0, 0.0);
+        let mut hit = DWRITE_HIT_TEST_METRICS::default();
+        unsafe {
+            let _ = row.text.HitTestTextPosition(
+                row.plain16.len() as u32,
+                false,
+                &mut px,
+                &mut py,
+                &mut hit,
+            );
+        }
+        let line = hit.height.max(JOIN_SIZE * 1.35);
+        let time_h = gfx::metrics(&j.time).height;
+        (j.time_x, j.time_y) = (px + 8.0, hit.top + (line - time_h) / 2.0);
+        if j.time_x + j.time_w > row.width {
+            (j.time_x, j.time_y) = (0.0, text_h + 2.0);
+            text_h += time_h + 2.0;
+        }
+    }
     // The quote panel sits 4 DIPs below the row's top and 8 above the
     // message's own header, as in the egui client; positions below are from
     // the content top (`content_top`), so the panel starts above it.
@@ -1170,6 +1245,9 @@ fn place(row: &mut Row, m: &crate::model::Message) {
     if let Some(l) = &row.context {
         row.context_y = y;
         y += gfx::metrics(l).height + 2.0;
+    }
+    if row.join.is_some() {
+        y += JOIN_PAD;
     }
     row.text_y = y;
     y += text_h;
@@ -1212,7 +1290,8 @@ fn place(row: &mut Row, m: &crate::model::Message) {
     }
     let body = y.max(row.header_y + if m.grouped { 18.0 } else { AVATAR });
     let bottom = if m.grouped { 3.0 } else { 4.0 };
-    row.height = (top + body + bottom).ceil();
+    let pad = if row.join.is_some() { JOIN_PAD } else { 0.0 };
+    row.height = (top + body + bottom + pad).ceil();
 }
 
 /// The row's reaction chips, then its Retry and Dismiss buttons, with the
@@ -1383,6 +1462,19 @@ impl Rows {
         let row = self.row(i)?;
         let inside = |l: f32, t: f32, w: f32, h: f32| x >= l && x < l + w && y >= t && y < t + h;
         let top = content_top(grouped);
+        // A join line's names open their cards, like an author's.
+        if let Some(j) = &row.join {
+            let (tx, ty) = (x - BODY_X, y - (top + row.text_y));
+            if !gfx::on_text(&row.text, tx, ty) {
+                return None;
+            }
+            let p = gfx::hit_point(&row.text, tx, ty);
+            return j
+                .names
+                .iter()
+                .position(|&(s, l)| p >= s && p < s + l)
+                .map(Who::Join);
+        }
         if let Some(h) = &row.header {
             let hy = top + row.header_y;
             let name_h = gfx::metrics(&h.name).height;
@@ -1654,7 +1746,8 @@ pub fn draw_grouped_time(
     y: f32,
 ) -> Result<()> {
     let m = &c.messages[i];
-    let Some(row) = rows.row(i).filter(|_| m.grouped) else {
+    // A join line has its icon in that column instead.
+    let Some(row) = rows.row(i).filter(|_| m.grouped && m.join.is_none()) else {
         return Ok(());
     };
     // "Yesterday at 9:42 AM" → "9:42": the clock ends the header time.
@@ -1687,6 +1780,9 @@ pub fn draw_row(
     files: Option<&mut crate::files::Ctx>,
 ) -> Result<()> {
     let m = &c.messages[i];
+    if matches!(m.join, Some(crate::model::Join::Hidden)) {
+        return Ok(());
+    }
     let bitmap = if m.picture.is_some() {
         rows.picture(g, c, i)
     } else {
@@ -1943,6 +2039,30 @@ fn draw_content(
         if let Some((l, _, ex, ey)) = &row.edited {
             crate::text::draw(dc, l, BODY_X + ex, ty + ey, &g.brushes.muted);
         }
+        // A join line: the user-plus under the avatars, and its time.
+        if let Some(j) = &row.join {
+            let line = gfx::range_rects(&row.text, 0, 1)
+                .first()
+                .map_or(JOIN_SIZE * 1.35, |r| r.height);
+            let (ix, iy) = (
+                PAD_X + (AVATAR - JOIN_ICON) / 2.0,
+                ty + (line - JOIN_ICON) / 2.0,
+            );
+            crate::icons::draw(
+                dc,
+                crate::icons::Icon::UserPlus,
+                rect(ix, iy, ix + JOIN_ICON, iy + JOIN_ICON),
+                crate::theme::terracotta_bright(),
+                1.0,
+            );
+            crate::text::draw(
+                dc,
+                &j.time,
+                BODY_X + j.time_x,
+                ty + j.time_y,
+                &g.brushes.muted,
+            );
+        }
         if !row.files.list.is_empty() {
             crate::files::draw(
                 g,
@@ -2094,6 +2214,60 @@ fn draw_content(
         }
     }
     Ok(())
+}
+
+/// A join line's names, for UI Automation: each opens that person's card.
+impl crate::App {
+    pub fn joiner_count(&self, i: usize) -> usize {
+        self.rows
+            .row(i)
+            .and_then(|row| row.join.as_ref())
+            .map_or(0, |j| j.names.len())
+    }
+
+    /// The person's name, as the line shows it.
+    pub fn joiner_name(&self, i: usize, k: usize) -> String {
+        match self.c.messages.get(i).and_then(|m| m.join.as_ref()) {
+            Some(crate::model::Join::Line(people)) => people
+                .get(k)
+                .map_or_else(String::new, |(_, name)| name.clone()),
+            _ => String::new(),
+        }
+    }
+
+    /// Name `k` on row `i`'s join line in client DIPs (its first line).
+    pub fn joiner_rect(&self, i: usize, k: usize) -> Option<crate::overlay::Rect> {
+        if self.live.is_none() || i < self.rows.lo || i >= self.rows.len() {
+            return None;
+        }
+        let row = self.rows.row(i)?;
+        let &(s, l) = row.join.as_ref()?.names.get(k)?;
+        let r = *gfx::range_rects(&row.text, s, l).first()?;
+        let y = self.history_y()
+            + (self.rows.top[i] - self.scroll_top) as f32
+            + content_top(true)
+            + row.text_y;
+        Some((
+            self.list_x() + BODY_X + r.left,
+            y + r.top,
+            r.width,
+            r.height,
+        ))
+    }
+
+    /// Opens the profile card of name `k` on row `i`'s join line.
+    pub fn open_joiner(&mut self, i: usize, k: usize) {
+        let (Some((x, y, w, h)), Some(row), Some(m)) = (
+            self.joiner_rect(i, k),
+            self.rows.row(i),
+            self.c.messages.get(i),
+        ) else {
+            return;
+        };
+        if let Some((id, entry, author)) = self.person_of(&m.id, row, Who::Join(k)) {
+            self.open_profile(id, entry, author, x + w / 2.0, y + h);
+        }
+    }
 }
 
 impl crate::App {

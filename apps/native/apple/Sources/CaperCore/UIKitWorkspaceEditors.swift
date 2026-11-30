@@ -32,7 +32,10 @@ import UIKit
             }
             let links = UIKitInviteLinks(state: NativeInviteLinks(model: state.model, showsDefault: state.inviteOnly, channelID: channelID), present: { [weak self] in self?.present($0, animated: false) })
             body.addArrangedSubview(links)
-            if !state.inviteOnly { body.addArrangedSubview(UIKitVanityLink(state: NativeVanityLink(model: state.model), present: { [weak self] in self?.present($0, animated: false) })) }
+            if !state.inviteOnly {
+                body.addArrangedSubview(UIKitVanityLink(state: NativeVanityLink(model: state.model), present: { [weak self] in self?.present($0, animated: false) }))
+                body.addArrangedSubview(UIKitJoinMessages(state: NativeJoinMessages(model: state.model)))
+            }
             membership.axis = .vertical; membership.spacing = 12
             [membership, Self.label("Invite by username", size: 14, bold: true), people, invite!, results].forEach(body.addArrangedSubview)
             if !state.inviteOnly {

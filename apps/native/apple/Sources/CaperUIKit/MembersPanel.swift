@@ -10,6 +10,8 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         case label(String, Int, primary: Bool, group: String)
         case member(String, group: String)
         case note(String)
+        /// A large space's Show more members ("Loading members…" while it loads).
+        case loadMore(loading: Bool)
     }
 
     private let model: AppModel
@@ -25,6 +27,8 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
     private var dataSource: UICollectionViewDiffableDataSource<Int, Item>!
     private var members: [String: Member] = [:]
     private var quiet: Set<String> = []
+    /// A large space's loaded members past the watched ones ("More members"): no status dot.
+    private var unwatched: Set<String> = []
     private let observer = ModelObserver()
     /// Opens a member's profile, when profiles are available.
     var openProfile: ((Member) -> Void)?
@@ -157,6 +161,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         let labelCell = UICollectionView.CellRegistration<UICollectionViewListCell, Item> { cell, _, item in
             var content = UIListContentConfiguration.cell()
             var background = UIBackgroundConfiguration.clear()
+            cell.accessibilityIdentifier = nil
             switch item {
             case let .label(title, count, primary, group):
                 let text = NSMutableAttributedString(string: title + "  ", attributes: [.font: UIKitStyle.font(11, .bold)])
@@ -174,6 +179,16 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
                 content.textProperties.font = UIKitStyle.font(11)
                 content.textProperties.color = UIKitStyle.muted
                 content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
+            case let .loadMore(loading):
+                let title = loading ? "Loading members…" : "Show more members"
+                content.text = title
+                content.textProperties.font = UIKitStyle.font(12, .medium)
+                content.textProperties.color = loading ? UIKitStyle.muted : UIKitStyle.text
+                content.textProperties.alignment = .center
+                content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
+                cell.accessibilityTraits = loading ? [.button, .notEnabled] : .button
+                cell.accessibilityLabel = title
+                cell.accessibilityIdentifier = "member-load-more"
             case .member: break
             }
             cell.contentConfiguration = content
@@ -182,7 +197,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         let memberCell = UICollectionView.CellRegistration<MemberCell, Item> { [weak self] cell, _, item in
             guard let self, case let .member(id, group) = item, let member = self.members[id] else { return }
             cell.configure(member, status: self.model.presence.status(for: member), quiet: self.quiet.contains(id),
-                           raised: group == "channel", opens: self.openProfile != nil)
+                           raised: group == "channel", opens: self.openProfile != nil, unwatched: self.unwatched.contains(id))
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { collection, path, item in
             if case .member = item { return collection.dequeueConfiguredReusableCell(using: memberCell, for: path, item: item) }
@@ -425,20 +440,25 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
     private func render() {
         let presence = model.presence
         let detail = model.detail
-        count.text = detail.map { "\($0.members.count)" }
+        // A large space's payload lists only its first page; the header counts everyone.
+        count.text = detail.map { "\($0.memberCount ?? $0.members.count)" }
         var items: [Item] = []
         var shown: [String: Member] = [:]
         var quietIDs: Set<String> = []
+        var unwatchedIDs: Set<String> = []
         if detail?.members.isEmpty != false {
             items = [.note("No members to show.")]
         } else if presence.loading {
             items = [.note("Loading members…")]
+        } else if presence.searching {
+            items = [.note("Searching…")]
         } else {
             let visible = presence.visibleMembers.map { model.profiled($0) }
             if visible.isEmpty { items.append(.note("No matching members.")) }
             func sections(_ members: [Member], group: String, quiet: Bool) {
                 for section in [PresenceStatus.online, .offline, .unknown] {
                     let rows = members.filter { member in
+                        guard !presence.isUnwatched(member) else { return false }
                         let status = presence.status(for: member)
                         return section == .online ? status == .online || status == .idle : status == section
                     }
@@ -450,6 +470,16 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
                         if quiet || section == .offline { quietIDs.insert(member.id) }
                         items.append(.member(member.id, group: group))
                     }
+                }
+                // A large space's loaded members past the 400 watched by id: listed, without status.
+                let more = members.filter { presence.isUnwatched($0) }
+                guard !more.isEmpty else { return }
+                items.append(.label("More members", more.count, primary: false, group: group))
+                for member in more {
+                    shown[member.id] = member
+                    unwatchedIDs.insert(member.id)
+                    if quiet { quietIDs.insert(member.id) }
+                    items.append(.member(member.id, group: group))
                 }
             }
             if let groups = detail?.memberGroups(channelID: model.selectedChannelID) {
@@ -468,10 +498,13 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
             } else {
                 sections(visible, group: "space", quiet: false)
             }
+            // Reaching it loads the next page too; the button serves keyboards and VoiceOver.
+            if presence.canLoadMore { items.append(.loadMore(loading: presence.loadingMore)) }
         }
-        let changed = shown != members || quietIDs != quiet
+        let changed = shown != members || quietIDs != quiet || unwatchedIDs != unwatched
         members = shown
         quiet = quietIDs
+        unwatched = unwatchedIDs
         var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
         snapshot.appendSections([0])
         snapshot.appendItems(items)
@@ -480,14 +513,27 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
     }
 
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
-        guard openProfile != nil, case .member = dataSource.itemIdentifier(for: indexPath) else { return false }
-        return true
+        switch dataSource.itemIdentifier(for: indexPath) {
+        case .member: return openProfile != nil
+        case .loadMore(loading: false): return true
+        default: return false
+        }
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
+        if case .loadMore = dataSource.itemIdentifier(for: indexPath) {
+            Task { [weak self] in await self?.model.presence.loadMore() }
+            return
+        }
         guard case let .member(id, _) = dataSource.itemIdentifier(for: indexPath), let member = members[id] else { return }
         openProfile?(member)
+    }
+
+    /// The list's end came into view: a large space loads its next page (once per page; a failure waits for the button).
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        guard case .loadMore(loading: false) = dataSource.itemIdentifier(for: indexPath) else { return }
+        Task { [weak self] in await self?.model.presence.loadMoreAtEnd() }
     }
 }
 
@@ -519,7 +565,7 @@ private final class MemberCell: UICollectionViewListCell {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(_ member: Member, status: PresenceStatus, quiet: Bool, raised: Bool, opens: Bool) {
+    func configure(_ member: Member, status: PresenceStatus, quiet: Bool, raised: Bool, opens: Bool, unwatched: Bool = false) {
         avatar.show(name: member.displayName, avatarID: member.avatarId, picture: member.avatarPicture)
         name.text = member.displayName
         let offline = status == .offline
@@ -532,12 +578,13 @@ private final class MemberCell: UICollectionViewListCell {
         case .idle: dot.backgroundColor = UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1)
         case .offline, .unknown: dot.backgroundColor = UIKitStyle.border
         }
+        dot.isHidden = unwatched
         var background = UIBackgroundConfiguration.clear()
         if raised { background.backgroundColor = UIKitStyle.sidebarRaised }
         backgroundConfiguration = background
         let state = status == .online ? "online" : status == .idle ? "idle" : status == .offline ? "offline" : "status unavailable"
         accessibilityLabel = opens ? "Open profile for \(member.displayName)" : member.displayName
-        accessibilityValue = state
+        accessibilityValue = unwatched ? nil : state
         accessibilityIdentifier = "member-\(member.username)"
         accessibilityTraits = opens ? .button : .staticText
     }

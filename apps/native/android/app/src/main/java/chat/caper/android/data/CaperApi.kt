@@ -124,6 +124,17 @@ class CaperApi(
         } catch (error: ApiException) { if (error.status == 404) null else throw error }
     }
     suspend fun space(token: String, id: String): SpaceDetail = get("/api/spaces/${id.pathId()}", token)
+    /** Where "joined the space" messages go (owner only): a public channel, or null to turn them off. */
+    suspend fun setJoinChannel(token: String, space: String, channelId: String?): JoinChannel = request(
+        "/api/spaces/${space.pathId()}/join-channel", "PUT", token,
+        buildJsonObject { put("channelId", channelId?.pathId()) }.toString(),
+    )
+    /** The official Caper space and whether to offer it; `space` is null when there is none. */
+    suspend fun officialSpace(token: String): OfficialSpace = get("/api/official-space", token)
+    /** Joins the official space (or reopens it for a member) and answers the offer. */
+    suspend fun joinOfficialSpace(token: String): OfficialSpaceJoin = post("/api/official-space/join", token = token)
+    /** "Not now": the offer doesn't come back on any device. */
+    suspend fun dismissOfficialSpace(token: String) { request<Unit>("/api/official-space/dismiss", "POST", token) }
     /** DMs and group DMs (`groups=1`), by latest activity; rows with neither a peer nor a group are dropped. */
     suspend fun directConversations(token: String): DirectConversationList = get<DirectConversationList>("/api/dms?groups=1", token)
         .let { list -> list.copy(conversations = list.conversations.filter { it.peer != null || it.group != null }) }
@@ -622,6 +633,12 @@ class CaperApi(
         request<Unit>("/api/spaces/${space.pathId()}/channels/${channel.pathId()}/invitation", "DELETE", token)
     }
     suspend fun spaceMembers(token: String, space: String): MemberList = get("/api/spaces/${space.pathId()}/members", token)
+    /** One page of members (owner first, then by username) after [after], or a whole-space search for [query]. */
+    suspend fun memberPage(token: String, space: String, after: String? = null, query: String? = null): MemberPage {
+        val params = listOfNotNull(after?.let { "after=${java.net.URLEncoder.encode(it, "UTF-8")}" },
+            query?.takeIf { it.isNotBlank() }?.let { "q=${java.net.URLEncoder.encode(it, "UTF-8")}" })
+        return get("/api/spaces/${space.pathId()}/members" + if (params.isEmpty()) "" else params.joinToString("&", "?"), token)
+    }
     suspend fun addSpaceMember(token: String, space: String, username: String): Member = post(
         "/api/spaces/${space.pathId()}/members", buildJsonObject { put("username", username.trim()) }, token,
     )

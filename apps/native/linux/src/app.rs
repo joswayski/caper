@@ -69,6 +69,8 @@ mod members;
 mod narrow;
 #[path = "notify.rs"]
 mod notify;
+#[path = "official.rs"]
+mod official;
 #[path = "panes.rs"]
 mod panes;
 #[path = "picture.rs"]
@@ -306,6 +308,10 @@ struct State {
     /// The newest sequence each conversation was marked read through.
     read_through: HashMap<String, u64>,
     presence: HashMap<String, String>,
+    /// A large space's member list past its first page, and the members
+    /// last watched by id (`caper_client::member_pages`).
+    member_pages: Option<caper_client::member_pages::MemberPages>,
+    member_watch: Option<(String, Vec<String>)>,
     typers: HashMap<String, Typer>,
     typing_sent: Option<Instant>,
     typing_edited: Option<Instant>,
@@ -396,6 +402,8 @@ struct State {
     profile_setup: bool,
     /// The open profile card's state.
     card: Option<profile::CardState>,
+    /// The one-time offer to join the official Caper space.
+    official: official::Offer,
     /// People you blocked (`GET /api/blocks`), once loaded.
     blocks: Option<Vec<caper_client::model::BlockedAccount>>,
     block_busy: bool,
@@ -679,6 +687,7 @@ struct RailSpaceKey {
     icon_asset: Option<String>,
     unread: bool,
     voice: u8,
+    official: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -701,6 +710,7 @@ pub struct App {
     shown_thread_preview: RefCell<Option<String>>,
     admin_window: RefCell<Option<admin::AdminWindow>>,
     confirm_window: RefCell<Option<admin::ConfirmWindow>>,
+    official_window: RefCell<Option<official::OfficialWindow>>,
     images: Rc<Images>,
     worker: Worker<Wakes>,
     state: RefCell<State>,
@@ -740,6 +750,8 @@ pub struct App {
     request_ids: RefCell<Vec<String>>,
     /// What the member list shows.
     members_shown: RefCell<members::Shown>,
+    /// A paged member search waiting for typing to pause.
+    member_search_timer: RefCell<Option<glib::SourceId>>,
     activity: Cell<Instant>,
     /// The typing timer runs only while someone types.
     ticking: Cell<bool>,
@@ -1025,6 +1037,7 @@ pub fn start(
         pending_invite: RefCell::new(launch_invite),
         web_player: RefCell::default(),
         members_shown: RefCell::default(),
+        member_search_timer: RefCell::default(),
         activity: Cell::new(Instant::now()),
         ticking: Cell::new(false),
         draft_timer: Cell::new(false),
@@ -1044,6 +1057,7 @@ pub fn start(
         api: api.clone(),
         admin_window: RefCell::default(),
         confirm_window: RefCell::default(),
+        official_window: RefCell::default(),
         prefs,
         quitting: Cell::new(false),
         closed_away: Cell::new(false),
@@ -1300,6 +1314,17 @@ impl App {
         let app = self.clone();
         ui.member_search
             .connect_search_changed(move |_| app.render_members());
+        // A large space's search asks the server once typing pauses.
+        let app = self.clone();
+        ui.member_search
+            .connect_changed(move |_| app.schedule_member_search());
+        // Reaching the end of a large space's list loads its next page.
+        let app = self.clone();
+        ui.members_scroll.connect_edge_reached(move |_, edge| {
+            if edge == gtk::PositionType::Bottom {
+                app.load_more_members();
+            }
+        });
         let app = self.clone();
         ui.member_search.connect_stop_search(move |entry| {
             entry.set_text("");
@@ -1779,6 +1804,7 @@ impl App {
         state.set_spaces(spaces);
         state.page = Some(Page::Chat);
         state.layout += 1;
+        self.check_official_space(state);
         // The DM list arrives with the account (`SignedInDirects`).
         self.refresh_unread(state);
         if let Some(token) = state.token.clone() {
@@ -3029,8 +3055,18 @@ impl App {
             | AccountResult::InviteLinkCreated { .. }
             | AccountResult::InviteLinkRevoked { .. }
             | AccountResult::VanityLink { .. }
+            | AccountResult::JoinChannel { .. }
             | AccountResult::InvitePreview { .. }
             | AccountResult::InviteJoined { .. }) => self.invite_result(state, result),
+            result @ (AccountResult::OfficialSpace(_)
+            | AccountResult::OfficialSpaceJoined(_)
+            | AccountResult::OfficialSpaceDismissed(_)) => self.official_result(state, result),
+            AccountResult::MemberPage {
+                space,
+                after,
+                query,
+                result,
+            } => self.member_page(state, &space, after, query, result),
             AccountResult::Invitation {
                 space,
                 user,
@@ -4968,7 +5004,9 @@ impl App {
                         && matches!(
                             event,
                             Event::Gateway(
-                                GatewayEvent::Typing { .. } | GatewayEvent::Presence { .. }
+                                GatewayEvent::Typing { .. }
+                                    | GatewayEvent::Presence { .. }
+                                    | GatewayEvent::ExtraPresence { .. }
                             )
                         ),
                 );
@@ -5110,6 +5148,7 @@ impl App {
         self.render_group();
         self.start_membership_refresh();
         self.render_admin();
+        self.render_official();
         self.receive_voice();
         // A file that finished uploading joins its synced draft.
         self.sync_drafts(&mut self.state.borrow_mut());
@@ -6591,6 +6630,16 @@ impl App {
                     .collect();
                 Ok(Apply::Duplicate)
             }
+            GatewayEvent::ExtraPresence {
+                generation,
+                space,
+                members,
+            } if generation == state.generation => {
+                if let Some(pages) = state.member_pages.as_mut().filter(|p| p.space == space) {
+                    pages.presence(members);
+                }
+                Ok(Apply::Duplicate)
+            }
             GatewayEvent::Resync {
                 generation,
                 channel,
@@ -7134,6 +7183,7 @@ impl App {
                             && author.as_deref() != Some(message.author.id.as_str())
                             && me.as_deref() != Some(message.author.id.as_str())
                             && !blocked.contains(&message.author.id)
+                            && !caper_client::joins::is_join(message)
                     })
                 && let Some(index) = main.iter().position(|row| row.id == first.id)
             {
@@ -7502,6 +7552,7 @@ impl App {
                         icon_asset,
                         unread: space_unread(&space.id),
                         voice: voice_state(&space.id),
+                        official: space.official,
                     }
                 })
                 .collect(),
@@ -7536,6 +7587,9 @@ impl App {
                     "Voice active in this space"
                 });
                 let mut name = space.name.clone();
+                if space.official {
+                    name.push_str(", official");
+                }
                 if let Some(voice) = voice {
                     name.push_str(&format!(", {}", voice.to_lowercase()));
                 }
@@ -7577,6 +7631,21 @@ impl App {
                     dot.set_valign(gtk::Align::Center);
                     dot.set_can_target(false);
                     overlay.add_overlay(&dot);
+                }
+                // The official Caper space's check, on the free bottom-left
+                // corner, as web.
+                if space.official {
+                    let badge = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    badge.add_css_class("rail-official");
+                    badge.append(
+                        &self
+                            .images
+                            .icon_image(Icon::BadgeCheck, official::ACCENT, 14),
+                    );
+                    badge.set_halign(gtk::Align::Start);
+                    badge.set_valign(gtk::Align::End);
+                    badge.set_can_target(false);
+                    overlay.add_overlay(&badge);
                 }
                 if let Some(voice) = voice {
                     let badge = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -7644,6 +7713,8 @@ impl App {
         let detail = state.detail.as_ref();
         ui.space_name
             .set_label(detail.map_or("", |detail| detail.space.name.as_str()));
+        ui.space_official
+            .set_visible(detail.is_some_and(|detail| detail.space.official));
         clear_list(&ui.channels);
         self.room_timers.borrow_mut().clear();
         let mut ids = Vec::new();
@@ -7995,8 +8066,12 @@ fn last_editable<'a>(
             Some(root) => message.id == root || message.thread_root_id.as_deref() == Some(root),
             None => message.is_channel_message(),
         })
+        // A join announcement can't be edited.
         .filter(|message| {
-            message.author.id == author && !message.is_deleted() && message.forward.is_none()
+            message.author.id == author
+                && !message.is_deleted()
+                && message.forward.is_none()
+                && !caper_client::joins::is_join(message)
         })
         .last()
 }

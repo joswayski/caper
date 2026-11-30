@@ -132,6 +132,13 @@ pub struct InvitePeople {
     pub vanity_error: Option<String>,
     /// Changing or turning off the live name awaits confirmation (true: off).
     pub vanity_confirm: Option<bool>,
+    /// Manage space's Join messages: the public channel they post in
+    /// (`None`: off), whether the choices show, a change in flight and why
+    /// the last one failed.
+    pub join_channel: Option<String>,
+    pub join_open: bool,
+    pub join_pending: bool,
+    pub join_error: Option<String>,
 }
 
 impl InvitePeople {
@@ -187,6 +194,10 @@ impl InvitePeople {
             vanity_pending: false,
             vanity_error: None,
             vanity_confirm: None,
+            join_channel: None,
+            join_open: false,
+            join_pending: false,
+            join_error: None,
         }
     }
 
@@ -220,6 +231,11 @@ pub enum Answer {
     },
     /// The vanity link's name after a load or change.
     Vanity {
+        space: String,
+        result: std::result::Result<Option<String>, String>,
+    },
+    /// The channel join messages post in after a change (`None`: off).
+    JoinChannel {
         space: String,
         result: std::result::Result<Option<String>, String>,
     },
@@ -651,6 +667,16 @@ impl Dialog {
                     Err(e) => ip.vanity_error = Some(e),
                 }
             }
+            Answer::JoinChannel { space, result } if space == ip.space => {
+                ip.join_pending = false;
+                match result {
+                    Ok(channel) => {
+                        ip.join_channel = channel;
+                        ip.join_error = None;
+                    }
+                    Err(e) => ip.join_error = Some(e),
+                }
+            }
             Answer::Invitations(members) => ip.invitations = members,
             Answer::Invited(member) => {
                 ip.invitations.retain(|m| m.id != member.id);
@@ -895,6 +921,7 @@ impl Dialog {
         }
         if matches!(ip.manage, Some(Manage::Space)) {
             y = self.relayout_vanity(g, inner, y, &mut parts)? + 22.0;
+            y = self.relayout_join(g, inner, y, &mut parts)? + 22.0;
         }
         if self.members_shown() {
             if !ip.invitations.is_empty() {

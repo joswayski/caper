@@ -131,6 +131,9 @@ pub struct Row {
     /// A run of blocked authors' messages: its key, "N blocked messages"
     /// and whether it is shown. Such a row draws only that notice.
     pub blocked_run: Option<(String, String, bool)>,
+    /// A run of "joined the space" announcements (`caper_client::joins`),
+    /// shown at its first message. Such a row draws only that line.
+    pub join: Option<JoinLine>,
     /// Written by someone you blocked (inside a run you chose to show).
     pub blocked: bool,
     /// A forward: its card, with the original when it is still available.
@@ -141,6 +144,41 @@ pub struct Row {
     /// It just arrived at the live end while you watched: it fades and
     /// rises into place (`mark_arrivals`).
     pub arriving: bool,
+}
+
+/// "Ana, Ben and 3 others joined the space.": the people in the run, the
+/// line as Pango markup (each shown name a link to their profile card) and
+/// as plain text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinLine {
+    pub people: Vec<Author>,
+    pub markup: String,
+    pub text: String,
+}
+
+/// A join line's name links: the person's index in `JoinLine::people`.
+const JOIN_LINK: &str = "caper-join:";
+
+impl JoinLine {
+    pub fn new(people: Vec<Author>) -> Self {
+        use caper_client::joins::{Piece, pieces};
+        let mut markup = String::new();
+        for piece in pieces(people.len()) {
+            match piece {
+                Piece::Name(k) => markup.push_str(&format!(
+                    "<a href=\"{JOIN_LINK}{k}\"><b>{}</b></a>",
+                    glib::markup_escape_text(&people[k].name)
+                )),
+                Piece::Text(text) => markup.push_str(&glib::markup_escape_text(&text)),
+            }
+        }
+        let names: Vec<&str> = people.iter().map(|person| person.name.as_str()).collect();
+        Self {
+            text: caper_client::joins::sentence(&names),
+            markup,
+            people,
+        }
+    }
 }
 
 /// A message link's card.
@@ -368,6 +406,9 @@ impl Row {
         if let Some((_, notice, _)) = &self.blocked_run {
             return notice.clone();
         }
+        if let Some(join) = &self.join {
+            return format!("{}, {}", join.text, self.time);
+        }
         let text = self.markup.plain();
         let files = self.content.attachments.len() + usize::from(self.content.gif.is_some());
         let mut parts = vec![self.author.clone(), self.time.clone()];
@@ -439,10 +480,22 @@ impl Row {
             offers: Offers::default(),
             content: crate::content::Content::default(),
             blocked_run: Some((key, label, shown)),
+            join: None,
             blocked: false,
             forward: None,
             links: Vec::new(),
             arriving: false,
+        }
+    }
+
+    /// The line for a run of joins, at its first message (`first`).
+    fn join(first: &Message, people: Vec<Author>, time: String) -> Self {
+        Self {
+            id: first.id.clone(),
+            time,
+            blocked_run: None,
+            join: Some(JoinLine::new(people)),
+            ..Self::notice(String::new(), String::new(), false, &first.author)
         }
     }
 }
@@ -904,6 +957,20 @@ pub fn build<'a>(
             }
         }
     }
+    // Runs of "joined the space" announcements, in the channel only: each
+    // shows as one line at its first shown message.
+    let mut join_run = vec![None; messages.len()];
+    let join_runs = if viewer.in_thread {
+        Vec::new()
+    } else {
+        caper_client::joins::runs(&messages)
+    };
+    for (run, range) in join_runs.iter().enumerate() {
+        for index in range.clone() {
+            join_run[index] = Some(run);
+        }
+    }
+    let mut joins_shown = HashSet::new();
     let mut separate_next = false;
     for step in plan {
         let (index, blocked) = match step {
@@ -915,6 +982,32 @@ pub fn build<'a>(
             Step::Message(index, blocked) => (index, blocked),
         };
         let message = messages[index];
+        if let Some(run) = join_run[index].filter(|_| !blocked) {
+            if joins_shown.insert(run) {
+                let people = join_runs[run]
+                    .clone()
+                    .map(|index| messages[index])
+                    .filter(|message| {
+                        !caper_client::blocking::hidden(message, viewer.blocked, viewer.me)
+                    })
+                    .map(|message| message.author.clone())
+                    .collect();
+                let (time, this_day) = when(&message.created_at);
+                let row = Row::join(message, people, time);
+                push(
+                    &mut rows,
+                    &message.id,
+                    &message.author,
+                    &message.created_at,
+                    row,
+                    this_day,
+                    true,
+                );
+                // Never grouped with the messages around it.
+                separate_next = true;
+            }
+            continue;
+        }
         let separate = std::mem::take(&mut separate_next);
         let key = Key::new(message, blocked, viewer, &fresh);
         let (key, row, this_day) = match old.remove(&message.id) {
@@ -974,6 +1067,7 @@ pub fn build<'a>(
             offers: Offers::default(),
             content: draft.content,
             blocked_run: None,
+            join: None,
             blocked: false,
             forward: None,
             links: Vec::new(),
@@ -1155,6 +1249,7 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
             thread: act && !viewer.in_thread && message.thread_root_id.is_none(),
         },
         blocked_run: None,
+        join: None,
         blocked,
         arriving: false,
         forward: message
@@ -1348,6 +1443,11 @@ struct Widgets {
     blocked: gtk::Box,
     blocked_label: gtk::Label,
     blocked_toggle: gtk::Button,
+    /// A join run's line: its names (links) and time; `connect` adds the
+    /// icon before them.
+    join: gtk::Box,
+    join_text: gtk::Label,
+    join_time: gtk::Label,
     row: RefCell<Option<Row>>,
 }
 
@@ -1689,10 +1789,25 @@ fn build_widgets() -> Widgets {
     blocked_toggle.add_css_class("inline");
     blocked.append(&blocked_label);
     blocked.append(&blocked_toggle);
+    let join = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    join.add_css_class("join-line");
+    let join_text = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .css_classes(["join-text"])
+        .build();
+    let join_time = gtk::Label::builder()
+        .css_classes(["time"])
+        .valign(gtk::Align::Center)
+        .build();
+    join.append(&join_text);
+    join.append(&join_time);
     root.append(&beginning);
     root.append(&blocked);
     root.append(&day_row);
     root.append(&unread);
+    root.append(&join);
     // The message itself, below any day rule or divider: what a mention or
     // focus wash covers, edge to edge as desktop.
     let message = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1743,6 +1858,9 @@ fn build_widgets() -> Widgets {
         blocked,
         blocked_label,
         blocked_toggle,
+        join,
+        join_text,
+        join_time,
         notice,
         card: overlay.clone(),
         root,
@@ -2127,6 +2245,32 @@ fn connect(widgets: &Rc<Widgets>, images: &Rc<Images>, handler: &Handler) {
             toggle(Action::ExpandQuote(id));
         }
     });
+    // A join line: its icon under the avatars, and each name opening that
+    // person's profile card, as an author's name does.
+    let icon = images.icon_image(Icon::UserPlus, "#77a659", 16);
+    icon.set_valign(gtk::Align::Center);
+    widgets.join.prepend(&icon);
+    let (weak, profile) = (Rc::downgrade(widgets), handler.clone());
+    widgets.join_text.connect_activate_link(move |label, uri| {
+        let Some(k) = uri
+            .strip_prefix(JOIN_LINK)
+            .and_then(|k| k.parse::<usize>().ok())
+        else {
+            return glib::Propagation::Proceed;
+        };
+        let person = weak.upgrade().and_then(|widgets| {
+            let row = widgets.row.borrow();
+            row.as_ref()?.join.as_ref()?.people.get(k).cloned()
+        });
+        if let Some(person) = person.filter(|person| !person.is_guest) {
+            profile(Action::Profile {
+                id: person.id.clone(),
+                author: Some(person),
+                anchor: label.clone().upcast(),
+            });
+        }
+        glib::Propagation::Stop
+    });
     let (weak, toggle) = (Rc::downgrade(widgets), handler.clone());
     widgets.blocked_toggle.connect_clicked(move |_| {
         let key = weak.upgrade().and_then(|widgets| {
@@ -2254,6 +2398,9 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     if row.blocked {
         classes.push("blocked");
     }
+    if row.join.is_some() {
+        classes.push("join");
+    }
     // Kept while it arrives: the same entrance continues through re-fills.
     // Kept while it arrives: the same entrance continues through re-fills.
     if row.arriving {
@@ -2290,7 +2437,26 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         .show(row.focused.filter(|_| row.blocked_run.is_none()));
     widgets.beginning.set_visible(row.beginning);
     widgets.blocked.set_visible(row.blocked_run.is_some());
-    widgets.card.set_visible(row.blocked_run.is_none());
+    widgets.join.set_visible(row.join.is_some());
+    widgets
+        .card
+        .set_visible(row.blocked_run.is_none() && row.join.is_none());
+    if let Some(join) = &row.join {
+        // One quiet line: no avatar, actions, reactions or replies.
+        widgets.join_text.set_markup(&join.markup);
+        widgets.join_time.set_label(&row.time);
+        widgets.day_row.set_visible(row.day.is_some());
+        widgets
+            .day
+            .set_label(row.day.as_deref().unwrap_or_default());
+        widgets.unread.set_visible(false);
+        widgets.notice.set_visible(false);
+        widgets.reply.set_visible(false);
+        widgets.quote_more.set_visible(false);
+        widgets.footer.set_visible(false);
+        widgets.thread_context.set_visible(false);
+        return;
+    }
     if let Some((_, label, shown)) = &row.blocked_run {
         widgets.blocked_label.set_label(&format!("⊘ {label} —"));
         widgets
@@ -2790,6 +2956,7 @@ mod tests {
             offers: Offers::default(),
             content: Default::default(),
             blocked_run: None,
+            join: None,
             blocked: false,
             forward: None,
             links: Vec::new(),

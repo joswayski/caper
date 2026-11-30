@@ -36,14 +36,24 @@ final class NativeSpaceTile: UIButton {
     private let mentions = UIKitStyle.label(size: 11, weight: .bold)
     private let muted = UIImageView(image: UIKitStyle.icon("bell-off"))
     private let voice = UIImageView(image: UIKitStyle.icon("volume-2"))
+    /// The official Caper space's check seal, on the tile's bottom-left corner.
+    private let official = NativeSpaceTile.officialBadge()
     private let observer = ModelObserver()
+    /// A check seal in the botanical accent on the rail's backdrop, as web's `space-rail-official`.
+    static func officialBadge() -> UIImageView {
+        let badge = UIImageView(image: UIImage(systemName: OfficialSpace.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)))
+        badge.tintColor = UIKitStyle.terracottaBright; badge.backgroundColor = UIKitStyle.blackout
+        badge.contentMode = .center; badge.layer.cornerRadius = 9; badge.isUserInteractionEnabled = false
+        badge.isAccessibilityElement = false
+        return badge
+    }
     init(model: AppModel, space: Space) {
         self.model = model; self.space = space
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         avatar.isUserInteractionEnabled = false; addSubview(avatar)
         NSLayoutConstraint.activate([avatar.centerXAnchor.constraint(equalTo: centerXAnchor), avatar.centerYAnchor.constraint(equalTo: centerYAnchor)])
-        [unread, mentions, muted, voice].forEach { $0.isUserInteractionEnabled = false; addSubview($0) }
+        [unread, mentions, muted, voice, official].forEach { $0.isUserInteractionEnabled = false; addSubview($0) }
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
         mentions.translatesAutoresizingMaskIntoConstraints = true; mentions.textAlignment = .center
         mentions.backgroundColor = UIKitStyle.terracotta; mentions.layer.cornerRadius = 9; mentions.clipsToBounds = true
@@ -70,6 +80,7 @@ final class NativeSpaceTile: UIButton {
         mentions.frame = CGRect(x: bounds.width - width + 3, y: bounds.height - 15, width: width, height: 18)
         muted.frame = CGRect(x: -3, y: -3, width: 18, height: 18)
         voice.frame = CGRect(x: bounds.width - 15, y: -3, width: 18, height: 18)
+        official.frame = CGRect(x: -3, y: bounds.height - 15, width: 18, height: 18)
     }
     private func render() {
         let selected = model.selectedSpaceID == space.id
@@ -82,13 +93,14 @@ final class NativeSpaceTile: UIButton {
         avatar.show(name: name, avatarID: nil, picture: space.iconPicture); avatar.alpha = isMuted ? 0.55 : 1
         unread.isHidden = activity == nil; mentions.isHidden = count == 0; mentions.text = count > 99 ? "99+" : "\(count)"
         muted.isHidden = !isMuted; voice.isHidden = !voiceActive
+        official.isHidden = !space.isOfficial
         voice.backgroundColor = connected ? UIColor(CaperTheme.voiceSessionGreen) : UIKitStyle.blackout
         // A hovered space gets a brighter ring.
         let lifted = pointerOver && !selected
         let ringed = selected && !SpaceGlowView.available
         layer.borderWidth = ringed ? 1.5 : lifted ? 1 : 0
         layer.borderColor = (ringed ? UIKitStyle.terracotta : UIKitStyle.text.withAlphaComponent(0.26)).cgColor
-        accessibilityLabel = name
+        accessibilityLabel = space.isOfficial ? "\(name), official" : name
         accessibilityValue = [model.openingSpaceID == space.id ? "Opening" : selected ? "Selected" : "",
             activity != nil ? "Unread messages" : "", count > 0 ? "\(count) \(count == 1 ? "mention" : "mentions")" : "",
             isMuted ? "Muted" : "", connected ? "Connected to voice" : voiceActive ? "Voice active" : ""].filter { !$0.isEmpty }.joined(separator: ", ")

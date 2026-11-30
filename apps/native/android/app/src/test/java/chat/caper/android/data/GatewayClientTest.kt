@@ -43,6 +43,48 @@ class GatewayClientTest {
         }
     }
 
+    @Test fun `extra presence watches by id in at most four subscriptions and keeps unchanged ones`() {
+        val server = MockWebServer()
+        val incoming = ArrayBlockingQueue<String>(32)
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.send("""{"type":"hello","serverTime":1}""") }
+            override fun onMessage(webSocket: WebSocket, text: String) { incoming.add(text) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
+        }))
+        val gateway = GatewayClient(server.url("/").toString().trimEnd('/'), null, "channel", "0",
+            onMessage = {}, onAccessDenied = {}, onResync = {})
+        fun frame() = Json.parseToJsonElement(incoming.poll(2, TimeUnit.SECONDS)!!).jsonObject
+        try {
+            val first = (0 until 100).map { "a$it" }
+            gateway.watchExtraPresence("space", listOf(first, listOf("b1")))
+            gateway.start()
+            val frames = (0..2).map { frame() }.filter { it["kind"]?.jsonPrimitive?.content == "presence" }
+            assertEquals(2, frames.size)
+            assertTrue(frames.all { it["spaceId"]?.jsonPrimitive?.content == "space" && !it.containsKey("allMembers") })
+            assertEquals(setOf(100, 1), frames.map { it["userIds"]!!.toString().count { c -> c == ',' } + 1 }.toSet())
+            val firstId = frames.first { it["userIds"]!!.toString().contains("a0") }["id"]!!.jsonPrimitive.content
+            val secondId = frames.first { it["userIds"]!!.toString().contains("b1") }["id"]!!.jsonPrimitive.content
+            // An appended page keeps the full group's subscription and replaces only the changed one.
+            gateway.watchExtraPresence("space", listOf(first, listOf("b1", "b2")))
+            val change = listOf(frame(), frame())
+            assertEquals(secondId, change.single { it["type"]?.jsonPrimitive?.content == "unsubscribe" }["id"]?.jsonPrimitive?.content)
+            val added = change.single { it["type"]?.jsonPrimitive?.content == "subscribe" }
+            assertTrue(added["userIds"]!!.toString().contains("b2"))
+            assertNull(incoming.poll(250, TimeUnit.MILLISECONDS))
+            // Over the limit is refused before anything is sent.
+            assertThrows(IllegalArgumentException::class.java) { gateway.watchExtraPresence("space", List(5) { listOf("c$it") }) }
+            assertThrows(IllegalArgumentException::class.java) { gateway.watchExtraPresence("space", listOf((0..100).map { "d$it" })) }
+            assertNull(incoming.poll(250, TimeUnit.MILLISECONDS))
+            // Empty stops them all.
+            gateway.watchExtraPresence("space", emptyList())
+            val stopped = setOf(frame(), frame()).map { it["id"]?.jsonPrimitive?.content }.toSet()
+            assertEquals(setOf(firstId, added["id"]?.jsonPrimitive?.content), stopped)
+        } finally {
+            gateway.close()
+            server.close()
+        }
+    }
+
     @Test fun `reaction protocol validates shape channel and sequence`() {
         fun event(seq: String = "2", channel: String = "channel") = Json.parseToJsonElement(
             """{"type":"message.reactions","schemaVersion":1,"channelId":"$channel","seq":"$seq","messageId":"message","reactions":[{"emoji":"👍","authorIds":["author"]}]}""",

@@ -92,6 +92,8 @@ import AppKit
         header.titleLabel.stringValue = state.preview?.space.name ?? "Join with invite link"
         header.detailLabel?.isHidden = state.preview != nil
         guard let value = state.preview, previewID != value.code else { return }; previewID = value.code
+        // The official Caper space wears its Official pill, as on web's invite page.
+        if value.space.official == true { preview.addArrangedSubview(AppKitOfficialBadge.pill()) }
         let avatar = AppKitAvatar(); avatar.update(name: value.inviter.displayName, avatarId: value.inviter.avatarId, picture: value.inviter.avatarPicture)
         avatar.widthAnchor.constraint(equalToConstant: 28).isActive = true; avatar.heightAnchor.constraint(equalToConstant: 28).isActive = true
         let invited = AppKitKit.label("", size: 13, color: AppKitKit.muted)
@@ -155,6 +157,8 @@ import UIKit
         // A previewed link is titled with its space, as on web's invite page.
         setTitle(state.preview?.space.name ?? "Join with invite link")
         guard let value = state.preview, previewID != value.code else { return }; previewID = value.code; field.resignFirstResponder()
+        // The official Caper space wears its Official pill, as on web's invite page.
+        if value.space.official == true { preview.addArrangedSubview(UIStackView(arrangedSubviews: [UIKitOfficialBadge.pill(), UIView()])) }
         let avatar = UIKitAvatar(side: 28); avatar.show(name: value.inviter.displayName, avatarID: value.inviter.avatarId, picture: value.inviter.avatarPicture)
         let invited = Self.label("", size: 13)
         let font = { (bold: Bool) in UIFontMetrics(forTextStyle: .body).scaledFont(for:

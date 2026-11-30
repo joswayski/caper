@@ -27,6 +27,9 @@ enum PendingAction { case retry, edit, dismiss }
     private var rowIDs: [String] { entries.map(key) + (activePending.map { [$0.id] } ?? []) }
     private var blocked: Set<String> = []
     private var revealed: Set<String> = []
+    /// Channel "joined the space" runs by message id (`JoinRuns`): the first
+    /// message shows the line, and the rest stay one-point rows.
+    private var joinRuns: [String: JoinRuns.Run] = [:]
     private var rows: [String: MessageCell] = [:]
     private var rendering = false
     private var conversationID: String?
@@ -198,6 +201,10 @@ enum PendingAction { case retry, edit, dismiss }
             if case let .blocked(run) = entry, run.revealed { return [entry] + run.messages.map(TimelineEntry.message) }
             return [entry]
         }
+        // Blocked authors' joins stay in their blocked runs; threads have no join lines.
+        let hiddenIDs = blocked.isEmpty ? Set<String>()
+            : Set(messages.filter { BlockedMessages.isHidden($0, blocked: blocked, viewerID: viewerID) }.map(\.id))
+        let nextJoins: [String: JoinRuns.Run] = inThread ? [:] : JoinRuns.runs(messages, hidden: hiddenIDs)
         let oldActivePending = activePending
         let oldPendingAuthor = self.pendingAuthor
         let oldEntriesEmpty = entries.isEmpty
@@ -221,12 +228,14 @@ enum PendingAction { case retry, edit, dismiss }
                     || self.pinErrors[$0] != pinErrors[$0]
                     || self.pendingPins.contains($0) != pendingPins.contains($0)
             } ?? false
+            // A join that starts, joins or leaves a run changes its line.
+            let joinChanged = messageID.map { self.joinRuns[$0] != nextJoins[$0] } ?? false
             // Deleting or inserting a predecessor (or pending send) can change
             // grouping even when this message itself has not changed.
             if entries[oldIndex] != entry || oldPredecessor != predecessor
                 || continues(at: oldIndex, in: entries, pending: oldActivePending, author: oldPendingAuthor)
                     != continues(at: index, in: next, pending: nextActivePending, author: pendingAuthor)
-                || errorsChanged || self.canInteract != canInteract { invalid.insert(id) }
+                || errorsChanged || joinChanged || self.canInteract != canInteract { invalid.insert(id) }
         }
         // A message link's card answered: rows quoting links rebuild theirs.
         let linkCards = MessageLinkCards.shared.revision
@@ -259,6 +268,7 @@ enum PendingAction { case retry, edit, dismiss }
         self.canEditPending = canEditPending
         self.messages = messages
         entries = next
+        joinRuns = nextJoins
         self.blocked = blocked
         self.conversationID = conversationID
         self.viewerID = viewerID
@@ -587,6 +597,11 @@ enum PendingAction { case retry, edit, dismiss }
         var focused = false
         switch entry {
         case .message(let message):
+            if let run = joinRuns[message.id] {
+                focused = focusedID != nil && message.id == focusedID
+                row.configure(joinRun: run, messageID: message.id, day: day)
+                break
+            }
             let predecessor: ChatMessage? = if case .message(let prior) = previous { prior } else { nil }
             let revealedBlocked = BlockedMessages.isHidden(message, blocked: blocked, viewerID: viewerID)
             // The root is not a predecessor of its first reply.
@@ -775,6 +790,12 @@ enum PendingAction { case retry, edit, dismiss }
     private var jumpStart: Date?
     private var jumpFade: Task<Void, Never>?
     private let blockedBar = CALayer()
+    /// A "joined the space" line (`JoinRuns`): its run, shown by the first
+    /// message in it. A later join in the run is folded into a one-point row.
+    private var joinRun: JoinRuns.Run?
+    private var joinFolded = false
+    private var joinTextHeight: CGFloat = 20
+    private let joinIcon = NSImageView()
     private var blockedRun: BlockedRun?
     private var revealedBlocked = false
     private var toggleBlocked: (() -> Void)?
@@ -799,7 +820,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var dividerHeight: CGFloat { dayHeight + unreadHeight }
     /// Inter-group breathing room sits outside `messageBounds` so hover, mention,
     /// reply and pin highlights stay vertically symmetric on every row.
-    private var groupGap: CGFloat { (grouped || blockedRun != nil || dividerHeight > 0) ? 0 : 12 }
+    private var groupGap: CGFloat { (grouped || blockedRun != nil || joinRun != nil || dividerHeight > 0) ? 0 : 12 }
     private var topInset: CGFloat { dividerHeight + groupGap }
     private var messageBounds: NSRect {
         NSRect(x: 0, y: topInset, width: bounds.width, height: max(0, bounds.height - topInset))
@@ -882,7 +903,15 @@ enum PendingAction { case retry, edit, dismiss }
         thread.isHidden = true; thread.alignment = .left; thread.contentInset(6)
         thread.font = NativeStyle.font(11, bold: true); thread.contentTintColor = NativeStyle.accent
         thread.layer?.backgroundColor = NSColor.clear.cgColor
-        [body, author, adminBadge, guestBadge, timestamp, avatar, day, unread, authorAction, avatarAction, blockedToggle, edited, controls,
+        joinIcon.image = NSImage(systemSymbolName: "person.badge.plus", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        joinIcon.contentTintColor = NativeStyle.accentBright; joinIcon.imageScaling = .scaleNone
+        joinIcon.setAccessibilityElement(false); joinIcon.isHidden = true
+        body.openJoinPerson = { [weak self] index in
+            guard let self, let run = self.joinRun, run.people.indices.contains(index) else { return }
+            self.openAuthor?(run.people[index].author, self.body)
+        }
+        [body, author, adminBadge, guestBadge, timestamp, avatar, day, unread, authorAction, avatarAction, blockedToggle, edited, controls, joinIcon,
             reactionFailure, retryReaction, dismissReaction, pinnedBy, pinFailure, retryPin, dismissPin,
             pendingFailure, retrySend, editPending, dismissPending, thread].forEach { addSubview($0) }
         controls.action = { [weak self] action, anchor in
@@ -1028,7 +1057,12 @@ enum PendingAction { case retry, edit, dismiss }
             layer?.backgroundColor = NSColor.clear.cgColor
         } else if let blockedRun {
             layer?.backgroundColor = blockedRun.revealed ? NativeStyle.surface.cgColor : NSColor.clear.cgColor
+        } else if let joinRun {
+            body.linkTextAttributes = Self.joinLinkAttributes
+            body.textStorage?.setAttributedString(joinFolded ? NSAttributedString() : joinText(joinRun))
+            layer?.backgroundColor = NSColor.clear.cgColor
         }
+        joinIcon.contentTintColor = NativeStyle.accentBright
         body.needsDisplay = true
     }
 
@@ -1036,7 +1070,8 @@ enum PendingAction { case retry, edit, dismiss }
         guard self.pending != pending || self.pendingAuthor != author || self.grouped != grouped
             || self.day.stringValue != (day ?? "") || self.pendingErrorText != error
             || self.pendingRejected != rejected || self.pendingUploadFailed != uploadFailed
-            || self.pendingCanEdit != canEdit || self.message != nil || self.blockedRun != nil else { return }
+            || self.pendingCanEdit != canEdit || self.message != nil || self.blockedRun != nil || joinRun != nil else { return }
+        leaveJoin()
         if self.pending?.replyTo != pending.replyTo || self.message != nil {
             quote?.removeFromSuperview()
             quote = makePendingReply?(pending)
@@ -1120,11 +1155,13 @@ enum PendingAction { case retry, edit, dismiss }
     func configure(_ message: ChatMessage, grouped: Bool, continued: Bool = false, day: String?, newMessages: Bool = false, viewerID: String?, revealedBlocked: Bool, canInteract: Bool, inThread: Bool, inPins: Bool = false, reactionError: String?, pinError: String?, pinPending: Bool, react: ((String, String) -> Void)?) {
         let wasPending = self.pending != nil
         let linkCards = MessageLinkCards.shared.cards(for: message).map { $0.card }
-        guard wasPending || self.message != message || self.linkCards != linkCards || self.grouped != grouped || self.continued != continued || self.day.stringValue != (day ?? "") || unread.isHidden == newMessages || self.viewerID != viewerID || self.revealedBlocked != revealedBlocked || self.canInteract != canInteract || reactionFailure.stringValue != (reactionError ?? "") || pinFailure.stringValue != (pinError ?? "") || self.pinPending != pinPending else { return }
+        let wasJoin = joinRun != nil
+        guard wasPending || wasJoin || self.message != message || self.linkCards != linkCards || self.grouped != grouped || self.continued != continued || self.day.stringValue != (day ?? "") || unread.isHidden == newMessages || self.viewerID != viewerID || self.revealedBlocked != revealedBlocked || self.canInteract != canInteract || reactionFailure.stringValue != (reactionError ?? "") || pinFailure.stringValue != (pinError ?? "") || self.pinPending != pinPending else { return }
+        leaveJoin()
         let range = body.selectedRange()
         // Another message, or edited text, hides its spoilers again.
         if self.message?.id != message.id || self.message?.content.text != message.content.text { revealedSpoilers = [] }
-        if wasPending || self.message?.replyTo != message.replyTo || self.message?.isDeleted != message.isDeleted {
+        if wasPending || wasJoin || self.message?.replyTo != message.replyTo || self.message?.isDeleted != message.isDeleted {
             quote?.removeFromSuperview()
             quote = makeReply?(message)
             if let quote {
@@ -1132,7 +1169,7 @@ enum PendingAction { case retry, edit, dismiss }
                 addSubview(quote, positioned: .below, relativeTo: controls)
             }
         }
-        if wasPending || self.message?.content.attachments != message.content.attachments || self.message?.content.gif != message.content.gif
+        if wasPending || wasJoin || self.message?.content.attachments != message.content.attachments || self.message?.content.gif != message.content.gif
             || self.message?.content.embeds != message.content.embeds || self.message?.forward != message.forward || self.message?.isDeleted != message.isDeleted
             || self.linkCards != linkCards {
             attachments?.removeFromSuperview()
@@ -1324,7 +1361,8 @@ enum PendingAction { case retry, edit, dismiss }
 
     func configure(_ run: BlockedRun, day: String?, toggle: @escaping () -> Void) {
         toggleBlocked = toggle
-        guard blockedRun != run || self.day.stringValue != (day ?? "") || pending != nil else { return }
+        guard blockedRun != run || self.day.stringValue != (day ?? "") || pending != nil || joinRun != nil else { return }
+        leaveJoin()
         blockedRun = run; message = nil; pending = nil; pendingAuthor = nil; pendingErrorText = nil
         grouped = true; continued = false; showsAdmin = false; showsGuest = false
         self.day.stringValue = day ?? ""; self.day.isHidden = day == nil
@@ -1357,9 +1395,107 @@ enum PendingAction { case retry, edit, dismiss }
         needsLayout = true
     }
 
+    /// A "joined the space" line: a person-plus icon under the avatar column,
+    /// the names (each opening that person's profile card), " joined the
+    /// space." and the time. No avatar, actions, reactions or hover tools. A
+    /// join folded into an earlier one's line is a one-point row, so history
+    /// paging and anchoring keep a row for every message.
+    func configure(joinRun run: JoinRuns.Run, messageID: String, day: String?) {
+        let folded = run.first != messageID
+        let shownDay = folded ? nil : day
+        guard joinRun != run || joinFolded != folded || self.day.stringValue != (shownDay ?? "") || pending != nil
+            || message != nil || blockedRun != nil else { return }
+        joinRun = run; joinFolded = folded
+        message = nil; pending = nil; pendingAuthor = nil; pendingErrorText = nil; blockedRun = nil; revealedBlocked = false
+        grouped = true; continued = false; showsAdmin = false; showsGuest = false
+        linkCards = []
+        self.day.stringValue = shownDay ?? ""; self.day.isHidden = shownDay == nil
+        self.day.setAccessibilityIdentifier("date-\(messageID)")
+        unread.isHidden = true
+        setAccessibilityIdentifier("join-\(messageID)")
+        setAccessibilityHelp(nil)
+        authorAction.isHidden = true; avatarAction.isHidden = true
+        adminBadge.isHidden = true; guestBadge.isHidden = true
+        avatar.update(name: "", avatarId: nil, picture: nil)
+        controls.isHidden = true; edited.isHidden = true; blockedToggle.isHidden = true
+        hovered = false; menuOpen = false; actionActive = false; activeMenu = nil
+        controls.setMenuOpen(false); controls.setReactionPickerOpen(false)
+        reactionFailure.isHidden = true; retryReaction.isHidden = true; dismissReaction.isHidden = true
+        pinnedBy.isHidden = true; pinFailure.isHidden = true; retryPin.isHidden = true; dismissPin.isHidden = true
+        pendingFailure.isHidden = true; retrySend.isHidden = true; editPending.isHidden = true; dismissPending.isHidden = true
+        reactions.forEach { $0.removeFromSuperview() }; reactions = []
+        attachments?.removeFromSuperview(); attachments = nil; attachmentHeight = 0
+        quote?.removeFromSuperview(); quote = nil; quoteHeight = 0
+        thread.isHidden = true
+        joinIcon.isHidden = folded; body.isHidden = folded
+        body.linkTextAttributes = Self.joinLinkAttributes
+        body.textStorage?.setAttributedString(folded ? NSAttributedString() : joinText(run))
+        body.configureMentions([])
+        body.setAccessibilityIdentifier("join-line-\(messageID)")
+        if !folded {
+            // VoiceOver reads the sentence and offers each named person's card.
+            let named = JoinRuns.parts(run.people).compactMap { $0.author }
+            body.setAccessibilityCustomActions(named.map { person in
+                NSAccessibilityCustomAction(name: "Open profile for \(person.name)") { [weak self] in
+                    guard let self else { return false }
+                    self.openAuthor?(person, self.body); return true
+                }
+            })
+        } else { body.setAccessibilityCustomActions([]) }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer?.backgroundColor = NSColor.clear.cgColor
+        blockedBar.isHidden = true; mentionTint.isHidden = true; hoverTint.isHidden = true; mentionBar.isHidden = true
+        CATransaction.commit()
+        needsLayout = true
+    }
+
+    /// Back from a join line to an ordinary row: the next configure fills it in.
+    private func leaveJoin() {
+        guard joinRun != nil else { return }
+        joinRun = nil; joinFolded = false; joinIcon.isHidden = true
+        body.linkTextAttributes = [.foregroundColor: NativeStyle.link, .cursor: NSCursor.pointingHand]
+        body.setAccessibilityCustomActions([])
+    }
+
+    /// Named people are links the text view opens as profile cards; the
+    /// names keep the text colour, emphasized, rather than link blue.
+    private static var joinLinkAttributes: [NSAttributedString.Key: Any] {
+        [.foregroundColor: NativeStyle.text, .cursor: NSCursor.pointingHand]
+    }
+    private var joinTextX: CGFloat { compact ? 24 : textInset }
+    private var joinTextWidth: CGFloat { max(40, layoutWidth - joinTextX - 20) }
+
+    private func joinText(_ run: JoinRuns.Run) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        var person = 0
+        for part in JoinRuns.parts(run.people) {
+            if part.author != nil {
+                text.append(NSAttributedString(string: part.text, attributes: [
+                    .font: NativeStyle.font(13, bold: true), .foregroundColor: NativeStyle.text,
+                    .link: MessageTextView.joinLink(person),
+                ]))
+                person += 1
+            } else {
+                text.append(NSAttributedString(string: part.text, attributes: [.font: NativeStyle.font(13), .foregroundColor: NativeStyle.muted]))
+            }
+        }
+        // Names map back to people by their order in the run's named parts.
+        text.append(NSAttributedString(string: "  " + NativePresentation.time(run.people[0].createdAt),
+                                       attributes: [.font: NativeStyle.font(10), .foregroundColor: NativeStyle.muted]))
+        return text
+    }
+
     func measuredHeight(width: CGFloat) -> CGFloat {
         layoutWidth = width
         if blockedRun != nil { return dayHeight + 48 }
+        if joinRun != nil {
+            guard !joinFolded else { return 1 }
+            body.textContainer?.containerSize = NSSize(width: joinTextWidth, height: .greatestFiniteMagnitude)
+            body.layoutManager?.ensureLayout(for: body.textContainer!)
+            let nativeHeight = body.layoutManager?.usedRect(for: body.textContainer!).height ?? 0
+            joinTextHeight = max(20, max(NativePresentation.textHeight(body.attributedString(), width: joinTextWidth), ceil(nativeHeight)))
+            return dayHeight + max(36, joinTextHeight + 12)
+        }
         let textWidth = max(40, width - textInset - 20)
         body.textContainer?.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
         let text = body.attributedString()
@@ -1422,6 +1558,13 @@ enum PendingAction { case retry, edit, dismiss }
         if blockedRun != nil {
             // The label stays 18 points in, padded 10 inside its hover wash.
             blockedToggle.frame = NSRect(x: 8, y: inset + 4, width: bounds.width - 26, height: 36)
+            return
+        }
+        if joinRun != nil {
+            // The icon under the avatar column, then the names and the time.
+            let top = inset + max(6, (bounds.height - inset - joinTextHeight) / 2)
+            body.frame = NSRect(x: joinTextX, y: top, width: joinTextWidth, height: joinTextHeight)
+            joinIcon.frame = NSRect(x: compact ? 2 : 29, y: top + 1, width: 18, height: 18)
             return
         }
         let textWidth = max(40, bounds.width - textInset - 20)
@@ -1636,6 +1779,10 @@ enum PendingAction { case retry, edit, dismiss }
     var typeToCompose: ((NSEvent) -> Bool)?
     /// Reveals hidden spoiler groups (a click, or VoiceOver's "Spoiler, reveal").
     var revealSpoilers: ((Set<Int>) -> Void)?
+    /// A name on a "joined the space" line: its index among the line's named people.
+    var openJoinPerson: ((Int) -> Void)?
+    static let joinScheme = "caper-join"
+    static func joinLink(_ index: Int) -> URL { URL(string: "\(joinScheme):\(index)")! }
     private var people: [String: MessageMention] = [:]
 
     // Read-only message bodies are drag sources, never destinations. Let the
@@ -1712,6 +1859,10 @@ enum PendingAction { case retry, edit, dismiss }
 
     override func clicked(onLink link: Any, at charIndex: Int) {
         let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
+        if let url, url.scheme == Self.joinScheme {
+            if let index = URLComponents(url: url, resolvingAgainstBaseURL: false).flatMap({ Int($0.path) }) { openJoinPerson?(index) }
+            return
+        }
         if let url, openMessageLink?(url) == true { return }
         super.clicked(onLink: link, at: charIndex)
     }

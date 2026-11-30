@@ -660,3 +660,118 @@ async fn unread_navigation_tracks_only_visible_messages_and_monotonic_channel_re
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback CHAT_TEST_DATABASE_URL"]
+async fn member_lists_page_and_search_on_the_server() {
+    let options =
+        PgConnectOptions::from_str(&std::env::var("CHAT_TEST_DATABASE_URL").unwrap()).unwrap();
+    assert!(matches!(options.get_host(), "localhost" | "127.0.0.1"));
+    let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
+    let database = format!("member_pages_test_{}", Uuid::new_v4().simple());
+    admin
+        .execute(format!("CREATE DATABASE {database}").as_str())
+        .await
+        .unwrap();
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(options.database(&database))
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    // The owner sorts last by username but always leads the first page.
+    let owner: i64 = sqlx::query_scalar("INSERT INTO public.users(external_id,username,display_name) VALUES('zowner123456','zowner','Owner') RETURNING id")
+        .fetch_one(&pool).await.unwrap();
+    let space: i64 = sqlx::query_scalar("INSERT INTO public.spaces(external_id,name,owner_id) VALUES('space1234567','Big',$1) RETURNING id")
+        .bind(owner).fetch_one(&pool).await.unwrap();
+    sqlx::query(
+        "WITH people AS (
+           INSERT INTO public.users(external_id,username,display_name)
+           SELECT 'z' || lpad(n::text, 11, '0'), 'm' || lpad(n::text, 3, '0'), 'Person ' || n
+           FROM generate_series(0, 249) n
+           UNION ALL SELECT 'zunderscore1','a_b','Under Score'
+           UNION ALL SELECT 'zplainletter','axb','Plain Letter'
+           RETURNING id)
+         INSERT INTO public.space_members(space_id,user_id)
+         SELECT $1, id FROM people UNION ALL SELECT $1, $2",
+    )
+    .bind(space)
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut state = AppState::with_database(
+        Config::test(false),
+        Arc::new(Cloudflare::new()),
+        Some(pool.clone()),
+    );
+    state.auth = crate::auth::AuthVerifier::new();
+    let viewer = principal(owner, "zowner");
+    let page = |after: Option<&str>, q: Option<&str>, limit: Option<i64>| {
+        let (state, viewer) = (state.clone(), viewer.clone());
+        let query = MembersQuery {
+            after: after.map(str::to_owned),
+            q: q.map(str::to_owned),
+            limit,
+        };
+        async move {
+            list_members(
+                State(state),
+                Extension(viewer),
+                Path("space1234567".into()),
+                axum::extract::Query(query),
+            )
+            .await
+            .unwrap()
+            .0
+        }
+    };
+    let names = |value: &Value| -> Vec<String> {
+        value["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|member| member["username"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // The space payload carries one page and the whole count.
+    let detail = get_space(
+        State(state.clone()),
+        Extension(viewer.clone()),
+        Path("space1234567".into()),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(detail["memberCount"], 253);
+    assert_eq!(detail["members"].as_array().unwrap().len(), 200);
+    assert_eq!(detail["members"][0]["username"], "zowner");
+    assert_eq!(detail["members"][1]["username"], "a_b");
+
+    // Pages follow on from the last username, without repeating the owner.
+    let first = page(None, None, None).await;
+    assert_eq!(names(&first), names(&detail));
+    let next = first["next"].as_str().unwrap().to_owned();
+    assert_eq!(next, "m196");
+    let second = page(Some(&next), None, None).await;
+    assert_eq!(second["next"], Value::Null);
+    let rest = names(&second);
+    assert_eq!(rest.len(), 53);
+    assert_eq!(rest.first().unwrap(), "m197");
+    assert!(!rest.contains(&"zowner".to_owned()));
+    // Limits are capped at a page.
+    assert_eq!(names(&page(None, None, Some(10_000)).await).len(), 200);
+
+    // Search: a username prefix, or any part of a display name, any case.
+    assert_eq!(
+        names(&page(None, Some("m24"), None).await),
+        [
+            "m240", "m241", "m242", "m243", "m244", "m245", "m246", "m247", "m248", "m249"
+        ]
+    );
+    assert_eq!(names(&page(None, Some("ON 17"), None).await)[0], "m017");
+    // LIKE wildcards in a search are literal characters.
+    assert_eq!(names(&page(None, Some("a_"), None).await), ["a_b"]);
+    assert!(names(&page(None, Some("%"), None).await).is_empty());
+}

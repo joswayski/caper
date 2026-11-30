@@ -199,6 +199,9 @@ import UniformTypeIdentifiers
                 (holder.value as? UIKitWorkspaceFrame)?.replace(with: UIKitHosting.leaveGroup(model: model, id: id, close: close))
             }
         case .leaveGroup(let id): native = leaveGroup(model: model, id: id, close: close)
+        case .officialSpace(let offer):
+            if let space = offer.space { native = UIKitOfficialSpaceOffer(model: model, offer: offer, space: space, close: close) }
+            else { native = UIKitMessageDialog(title: OfficialSpace.title, close: close) }
         case .leaveSpace:
             native = UIKitConfirmationDialog(title: "Leave \(model.detail?.space.name ?? "space")?",
                 detail: "You will lose access to its channels and conversations. An owner can add you again later.",

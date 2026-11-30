@@ -1017,8 +1017,11 @@ async fn presence_subscription(
                 identity.check(state).await?;
                 // Anchor authorization on the space, not the returned members: an empty
                 // roster must never let a removed requester keep a subscription alive.
-                let permitted: Option<Vec<String>> = sqlx::query_scalar("SELECT ARRAY(SELECT u.external_id FROM public.space_members m JOIN public.users u ON u.id=m.user_id WHERE m.space_id=s.id AND m.deleted_at IS NULL AND u.deleted_at IS NULL AND ($4 OR u.external_id=ANY($2)) ORDER BY u.external_id) FROM public.spaces s WHERE s.external_id=$1 AND s.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members own WHERE own.space_id=s.id AND own.user_id=$3 AND own.deleted_at IS NULL)")
-                    .bind(space).bind(&sub.user_ids).bind(user).bind(sub.all_members).fetch_optional(&state.chat.pool).await
+                // "All members" is the space's first member page, the one its
+                // payload lists (owner first, then by username); clients watch
+                // later pages they load by id. Its cost never grows with the space.
+                let permitted: Option<Vec<String>> = sqlx::query_scalar("SELECT ARRAY(SELECT u.external_id FROM public.space_members m JOIN public.users u ON u.id=m.user_id WHERE m.space_id=s.id AND m.deleted_at IS NULL AND u.deleted_at IS NULL AND ($4 OR u.external_id=ANY($2)) ORDER BY (u.id=s.owner_id) DESC,u.username,u.id LIMIT $5) FROM public.spaces s WHERE s.external_id=$1 AND s.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members own WHERE own.space_id=s.id AND own.user_id=$3 AND own.deleted_at IS NULL)")
+                    .bind(space).bind(&sub.user_ids).bind(user).bind(sub.all_members).bind(crate::spaces::MEMBER_PAGE).fetch_optional(&state.chat.pool).await
                     .map_err(|error| {
                         tracing::warn!(event_name = "presence_roster_failed", %error, "presence roster check failed");
                         chat::unavailable()

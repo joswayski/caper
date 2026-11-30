@@ -46,7 +46,7 @@ import { Arrivals, useArrivalTap } from "./arrivals.ts";
 import { haptics } from "../haptics.ts";
 import { useTimelineMotion } from "./useTimelineMotion.ts";
 import { dateDivider, dayFormatter, messageDateTimeFormatter } from "./dates.ts";
-import { channelNewMessagesId, groupsWithPrevious } from "./grouping.ts";
+import { channelNewMessagesId, groupsWithPrevious, joinRuns } from "./grouping.ts";
 import { replyReference, ReplyContext, ReplyDraft } from "./Replies.tsx";
 import MessageRow, {
   AuthorAvatar,
@@ -1644,6 +1644,7 @@ export default function Chat({
   const typingNames = state.typingAuthors.filter((author) => !blockedIds.has(author.id)).map((author) => author.name);
   const ownId = state.author?.id;
   const channelRuns = useMemo(() => blockedRuns(messages, blockedIds, ownId), [messages, blockedIds, ownId]);
+  const channelJoins = useMemo(() => joinRuns(channelMessages), [channelMessages]);
   const threadRootId = state.thread?.rootId;
   const threadRuns = useMemo(() => {
     if (!threadRootId || !blockedIds.size) return new Map<string, BlockedRun>();
@@ -1970,6 +1971,7 @@ export default function Chat({
           runFirst={run?.first}
           runCount={run?.count}
           runShown={!!run && revealedRuns.has(run.first)}
+          joinRun={inThread || pending ? undefined : channelJoins.get(message.clientMessageId)}
           grouped={joinsPrevious(inThread ? previousInThread : messages[index - 1], message, inThread)}
           // The row above a follow-up gives up its bottom padding so the run reads as one block.
           continued={joinsPrevious(message, inThread ? nextInThread : messages[index + 1], inThread)}

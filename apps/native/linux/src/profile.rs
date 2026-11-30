@@ -716,10 +716,19 @@ impl super::State {
     /// nothing else knows them.
     pub(super) fn profile_of(&self, id: &str, author: Option<&Author>) -> Option<Profile> {
         let me = self.account.as_ref().map(|account| account.id.as_str());
-        let members = self
+        let listed = self
             .detail
             .as_ref()
             .map_or(&[][..], |detail| detail.members.as_slice());
+        // A large space's later pages and search results know people too.
+        let paged: Vec<caper_client::model::Member>;
+        let members = match &self.member_pages {
+            Some(pages) => {
+                paged = listed.iter().chain(pages.known()).cloned().collect();
+                &paged[..]
+            }
+            None => listed,
+        };
         let people = self.people.as_deref().unwrap_or_default();
         let mut profile = match author {
             Some(author) => Some(mentions::author_profile(
@@ -840,7 +849,13 @@ impl super::State {
         let member_of_open = self
             .detail
             .as_ref()
-            .filter(|detail| detail.members.iter().any(|member| member.id == id))
+            .filter(|detail| {
+                detail
+                    .members
+                    .iter()
+                    .chain(self.member_pages.iter().flat_map(|pages| pages.known()))
+                    .any(|member| member.id == id)
+            })
             .map(|detail| detail.space.id.as_str());
         self.spaces
             .iter()

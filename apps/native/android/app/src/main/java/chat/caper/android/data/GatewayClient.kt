@@ -16,6 +16,11 @@ internal fun reactionSequence(event: JsonObject, channelId: String): String {
 internal fun pinSequence(event: JsonObject, channelId: String): String =
     Json.decodeFromJsonElement(PinUpdate.serializer(), event).validated(channelId).seq
 
+/**
+ * [GatewayClient.watchExtraPresence]'s most subscriptions. A connection allows 32 and closes past that:
+ * chat, profiles, presence and up to 24 voice channels ([GatewayClient.watchMedia]) leave room for these 4.
+ */
+internal const val MAX_EXTRA_PRESENCE = EXTRA_WATCHED / PRESENCE_CHUNK
 /** The fixed ID of the account-wide `profiles` subscription. */
 internal const val PROFILES_SUBSCRIPTION = "profiles"
 internal const val PROFILES_SUBSCRIBE = """{"type":"subscribe","id":"$PROFILES_SUBSCRIPTION","kind":"profiles"}"""
@@ -58,6 +63,8 @@ class GatewayClient(
     private val onEdit: (EditUpdate) -> Unit = {},
     private val onTyping: (ChatAuthor, Boolean, String) -> Unit = { _, _, _ -> },
     private val onPresence: (PresenceSnapshot) -> Unit = {},
+    /** A snapshot of one [watchExtraPresence] subscription: members past the space's first page, by id. */
+    private val onExtraPresence: (PresenceSnapshot) -> Unit = {},
     private val onMedia: (String, List<Participant>, Long?) -> Unit = { _, _, _ -> },
     private val onMediaDenied: (String) -> Unit = {}, private val onMediaDisconnected: () -> Unit = {},
     private val onAccessDenied: () -> Unit, private val onResync: () -> Unit,
@@ -77,6 +84,8 @@ class GatewayClient(
         val mediaPosition: MutableMap<String, Long> = mutableMapOf(),
         val mediaSeen: MutableSet<String> = mutableSetOf(),
         var pendingPresence: PresenceSnapshot? = null, var heartbeat: Job? = null,
+        /** A candidate's [extraPresence] snapshots, applied once it takes over. */
+        val pendingExtraPresence: MutableMap<String, PresenceSnapshot> = mutableMapOf(),
         var watchdog: Job? = null, var catchup: Job? = null,
     )
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -85,6 +94,9 @@ class GatewayClient(
     private var presenceSpaceId: String? = null
     private var presenceUserIds = emptyList<String>()
     private var presenceAllMembers = false
+    /** [watchExtraPresence]'s subscriptions: id to the member ids it watches, all in [extraPresenceSpaceId]. */
+    private val extraPresence = mutableMapOf<String, List<String>>()
+    private var extraPresenceSpaceId: String? = null
     private val mediaSubscriptions = mutableMapOf<String, String>()
     private val mediaRevisions = mutableMapOf<String, Long>()
     private var active: Stream? = null
@@ -121,6 +133,26 @@ class GatewayClient(
             if (stream.hello) old?.let { stream.socket.send("""{"type":"unsubscribe","id":"$it"}""") }
             old?.let { stream.subscribed.remove(it) }
             if (stream.hello) sendPresenceSubscription(stream.socket)
+        }
+    }
+
+    /**
+     * Live status by id for members past the space's first page, which `allMembers` covers: each of [groups]
+     * (1 to 100 ids) is one subscription, at most [MAX_EXTRA_PRESENCE]. Unchanged groups keep their subscription;
+     * an empty list stops them all. Their snapshots go to `onExtraPresence`.
+     */
+    @Synchronized fun watchExtraPresence(spaceId: String, groups: List<List<String>>) {
+        require(groups.size <= MAX_EXTRA_PRESENCE && groups.all { it.size in 1..100 }) { "Too many presence subscriptions." }
+        val desired = groups.map { it.distinct() }.distinct()
+        val stale = if (spaceId != extraPresenceSpaceId) extraPresence.keys.toList() else extraPresence.filterValues { it !in desired }.keys.toList()
+        stale.forEach { id ->
+            extraPresence.remove(id)
+            streams().forEach { s -> if (s.hello) s.socket.send("""{"type":"unsubscribe","id":"$id"}"""); s.subscribed.remove(id); s.pendingExtraPresence.remove(id) }
+        }
+        extraPresenceSpaceId = spaceId
+        desired.filter { it !in extraPresence.values }.forEach { ids ->
+            val id = UUID.randomUUID().toString(); extraPresence[id] = ids
+            streams().filter { it.hello }.forEach { sendExtraPresenceSubscription(it.socket, id, ids) }
         }
     }
 
@@ -179,6 +211,7 @@ class GatewayClient(
                 // `embeds`: this client draws link cards, so the gateway may send `message.embeds`.
                 s.socket.send("""{"type":"subscribe","id":"$subscriptionId","kind":"chat","channelId":"$channelId","after":"$cursor","embeds":true}""")
                 presenceSubscriptionId?.let { sendPresenceSubscription(s.socket) }
+                extraPresence.forEach { (id, ids) -> sendExtraPresenceSubscription(s.socket, id, ids) }
                 mediaSubscriptions.forEach { (id, channel) -> s.mediaPosition[id] = -1; sendMediaSubscription(s.socket, id, channel) }
                 if (profilesWanted) s.socket.send(PROFILES_SUBSCRIBE)
                 s.heartbeat = scope.launch { while (true) { delay(heartbeatIntervalMs); val age = (System.currentTimeMillis() - lastActivityAt).coerceAtLeast(0); s.socket.send("""{"type":"heartbeat","activityAgeMs":$age}""") } }
@@ -188,7 +221,7 @@ class GatewayClient(
             "migrating" -> if (s === active) open(true) else fail(s, false)
             "subscribed" -> {
                 val id = frame["id"]?.jsonPrimitive?.content ?: return
-                if (id == subscriptionId) s.chatSubscribed = true else if (id == presenceSubscriptionId || id in mediaSubscriptions) s.subscribed.add(id)
+                if (id == subscriptionId) s.chatSubscribed = true else if (id == presenceSubscriptionId || id in mediaSubscriptions || id in extraPresence) s.subscribed.add(id)
                 if (s === active && id == subscriptionId) mutableStatus.value = GatewayStatus.LIVE
                 maybePromote(s)
             }
@@ -291,6 +324,11 @@ class GatewayClient(
         } else if (id == presenceSubscriptionId && event["type"]?.jsonPrimitive?.content == "snapshot") {
             val snapshot = json.decodeFromJsonElement(PresenceSnapshot.serializer(), event)
             if (s === active) onPresence(snapshot) else { s.pendingPresence = snapshot; maybePromote(s) }
+        } else if (id in extraPresence) {
+            if (event["type"]?.jsonPrimitive?.content != "snapshot") return
+            val snapshot = json.decodeFromJsonElement(PresenceSnapshot.serializer(), event)
+            // Optional for a handoff: a candidate keeps the latest and hands it over when it takes over.
+            if (s === active) onExtraPresence(snapshot) else s.pendingExtraPresence[id] = snapshot
         } else {
             val channel = mediaSubscriptions[id] ?: return
             if (event["type"]?.jsonPrimitive?.content != "snapshot") return
@@ -309,6 +347,8 @@ class GatewayClient(
     private fun receiveError(s: Stream, frame: JsonObject) {
         val id = frame["id"]?.jsonPrimitive?.content ?: return
         if (id == PROFILES_SUBSCRIPTION) { profilesWanted = false; return }
+        // Extra members' status is best effort: a refused subscription just ends, never the stream.
+        if (id in extraPresence) { extraPresence.remove(id); streams().forEach { it.subscribed.remove(id); it.pendingExtraPresence.remove(id) }; return }
         val denied = frame["status"]?.jsonPrimitive?.content?.toIntOrNull() in setOf(401, 403, 404)
         if (s === candidate) return fail(s, false)
         if (id in mediaSubscriptions && denied) { val channel = mediaSubscriptions.remove(id) ?: return; mediaRevisions.remove(id); onMedia(channel, emptyList(), null); onMediaDenied(channel) }
@@ -323,7 +363,9 @@ class GatewayClient(
             (presenceSubscriptionId != null && s.pendingPresence == null) ||
             mediaSubscriptions.keys.any { (s.mediaPosition[it] ?: -1) < (mediaRevisions[it] ?: -1) }) return
         val old = active; candidate = null; active = s; s.catchup?.cancel(); mutableStatus.value = GatewayStatus.LIVE
-        s.pendingPresence?.let(onPresence); s.pendingPresence = null; old?.let { dispose(it, "migration complete", graceful = true) }
+        s.pendingPresence?.let(onPresence); s.pendingPresence = null
+        s.pendingExtraPresence.filterKeys { it in extraPresence }.values.forEach(onExtraPresence); s.pendingExtraPresence.clear()
+        old?.let { dispose(it, "migration complete", graceful = true) }
     }
 
     fun sendTyping(chatToken: String, typing: Boolean) { active?.socket?.send(buildJsonObject {
@@ -332,6 +374,8 @@ class GatewayClient(
     }.toString()) }
     private fun sendPresenceSubscription(ws: WebSocket) { val id = presenceSubscriptionId ?: return; val space = presenceSpaceId ?: return
         ws.send(buildJsonObject { put("type", "subscribe"); put("id", id); put("kind", "presence"); put("spaceId", space); if (presenceAllMembers) put("allMembers", true) else putJsonArray("userIds") { presenceUserIds.forEach { add(it) } } }.toString()) }
+    private fun sendExtraPresenceSubscription(ws: WebSocket, id: String, ids: List<String>) { val space = extraPresenceSpaceId ?: return
+        ws.send(buildJsonObject { put("type", "subscribe"); put("id", id); put("kind", "presence"); put("spaceId", space); putJsonArray("userIds") { ids.forEach { add(it) } } }.toString()) }
     private fun armWatchdog(s: Stream, timeout: Long) { s.watchdog?.cancel(); s.watchdog = scope.launch { delay(timeout); fail(s, false) } }
     private fun dispose(s: Stream, reason: String, graceful: Boolean = false) {
         s.heartbeat?.cancel(); s.watchdog?.cancel(); s.catchup?.cancel()

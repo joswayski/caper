@@ -4,7 +4,7 @@ use crate::invites::{InviteLink, InviteLinks, InvitePreview, JoinedInvite};
 use crate::model::{
     Account, Blocks, Channel, ChatSession, DirectConversation, DirectConversations, History,
     Member, Members, Message, NotificationLevel, NotificationOverride, NotificationSettings,
-    People, Person, Privacy, ReactionUpdate, Reactors, Space, SpaceDetail, Spaces,
+    OfficialSpace, People, Person, Privacy, ReactionUpdate, Reactors, Space, SpaceDetail, Spaces,
 };
 use crate::notifications::{Change, Scope};
 use crate::uploads::UploadError;
@@ -1157,6 +1157,28 @@ impl Api {
         self.request(Method::GET, &path, Some(token), None, None)
     }
 
+    /// A page of the space's members after `after` (the previous page's
+    /// `next`), or the members matching `query` across the whole space.
+    pub fn member_page(
+        &self,
+        token: &str,
+        space: &str,
+        after: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<crate::model::MemberPage, ApiError> {
+        let mut url = self
+            .base
+            .join(&format!("api/spaces/{space}/members"))
+            .expect("valid API path");
+        if let Some(after) = after {
+            url.query_pairs_mut().append_pair("after", after);
+        }
+        if let Some(query) = query.filter(|query| !query.is_empty()) {
+            url.query_pairs_mut().append_pair("q", query);
+        }
+        self.request(Method::GET, url.as_str(), Some(token), None, None)
+    }
+
     pub fn add_member(
         &self,
         token: &str,
@@ -1351,6 +1373,54 @@ impl Api {
         checked(self.raw(
             Method::DELETE,
             &format!("api/spaces/{space}/vanity-link"),
+            Some(token),
+            None,
+            None,
+        )?)
+        .map(|_| ())
+    }
+
+    /// Where "joined the space" messages go (owner only); `None` turns them
+    /// off. Answers with the channel saved.
+    pub fn set_join_channel(
+        &self,
+        token: &str,
+        space: &str,
+        channel: Option<&str>,
+    ) -> Result<Option<String>, ApiError> {
+        self.request::<JoinChannel>(
+            Method::PUT,
+            &format!("api/spaces/{space}/join-channel"),
+            Some(token),
+            None,
+            Some(json!({ "channelId": channel })),
+        )
+        .map(|value| value.channel_id)
+    }
+
+    /// The official Caper space and whether to offer it (`space` is `None`
+    /// when there is none).
+    pub fn official_space(&self, token: &str) -> Result<OfficialSpace, ApiError> {
+        self.request(Method::GET, "api/official-space", Some(token), None, None)
+    }
+
+    /// Joins the official space, which also answers the offer: its `space`
+    /// and the channel to open (`joined` is not needed).
+    pub fn join_official_space(&self, token: &str) -> Result<JoinedInvite, ApiError> {
+        self.request(
+            Method::POST,
+            "api/official-space/join",
+            Some(token),
+            None,
+            None,
+        )
+    }
+
+    /// "Not now": the offer doesn't come back on any device.
+    pub fn dismiss_official_space(&self, token: &str) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::POST,
+            "api/official-space/dismiss",
             Some(token),
             None,
             None,
@@ -2204,6 +2274,12 @@ fn friendly_error(message: &str) -> String {
 #[derive(serde::Deserialize)]
 struct VanityLink {
     code: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JoinChannel {
+    channel_id: Option<String>,
 }
 
 /// Invite codes go into a path only after the shared format check.

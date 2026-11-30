@@ -157,6 +157,7 @@ impl Dialog {
             (Kind::Invitation, true) => "Declining\u{2026}",
             (Kind::Invitation, false) => "Decline",
             (Kind::Update, _) => "Later",
+            (Kind::Official, _) => self.official_cancel(),
             _ => "Cancel",
         }
     }
@@ -165,8 +166,9 @@ impl Dialog {
     pub fn preview_label(&self) -> String {
         self.invite.as_ref().map_or_else(String::new, |p| {
             format!(
-                "{}, {} {}",
+                "{}{}, {} {}",
                 p.space.name,
+                if p.space.official { ", official" } else { "" },
                 invites::invited_line(p).0,
                 invites::members_line(p)
             )
@@ -210,10 +212,22 @@ impl Dialog {
         gfx::metrics(by).height.max(AVATAR)
     }
 
+    /// The official Caper space's pill above the preview, and its gap.
+    fn pill_room(&self) -> f32 {
+        if self.invite.as_ref().is_some_and(|p| p.space.official) {
+            crate::official::PILL_H + MEMBERS_GAP
+        } else {
+            0.0
+        }
+    }
+
     pub(crate) fn preview_height(&self, g: &Gfx, w: f32) -> Result<f32> {
         Ok(match self.preview_layouts(g, w)? {
             Some((by, members)) => {
-                Self::by_height(&by) + MEMBERS_GAP + gfx::metrics(&members).height
+                self.pill_room()
+                    + Self::by_height(&by)
+                    + MEMBERS_GAP
+                    + gfx::metrics(&members).height
             }
             None => 0.0,
         })
@@ -225,6 +239,11 @@ impl Dialog {
         let (Some(p), Some((by, members))) = (&self.invite, self.preview_layouts(g, r.2)?) else {
             return Ok(());
         };
+        // The title is the space's name; the official one says so.
+        if p.space.official {
+            crate::official::draw_pill(g, dc, x, y)?;
+        }
+        let y = y + self.pill_room();
         let row = Self::by_height(&by);
         let inviter = &p.inviter;
         let face = crate::live::person(

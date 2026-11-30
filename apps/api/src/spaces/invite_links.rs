@@ -419,6 +419,7 @@ pub(super) async fn revoke_link(
 type PreviewRow = (
     String,
     Option<String>,
+    bool,
     Option<String>,
     String,
     String,
@@ -452,7 +453,7 @@ pub(crate) async fn preview(
     };
     let row: Option<PreviewRow> =
         sqlx::query_as(&format!(
-            "SELECT s.name,s.icon_asset,c.name,u.username,u.display_name,u.avatar_id,u.avatar_asset,
+            "SELECT s.name,s.icon_asset,s.official,c.name,u.username,u.display_name,u.avatar_id,u.avatar_asset,
                 EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL),
                 (SELECT count(*) FROM public.space_members sm JOIN public.users mu ON mu.id=sm.user_id
                  WHERE sm.space_id=s.id AND sm.deleted_at IS NULL AND mu.deleted_at IS NULL),
@@ -471,6 +472,7 @@ pub(crate) async fn preview(
     let (
         space,
         icon_asset,
+        official,
         channel,
         username,
         display_name,
@@ -484,6 +486,9 @@ pub(crate) async fn preview(
     let mut space = json!({"name": space});
     if let Some(icon) = icon_asset {
         space["iconAsset"] = json!(icon);
+    }
+    if official {
+        space["official"] = json!(true);
     }
     Ok(Json(json!({
         "code": code,
@@ -515,15 +520,16 @@ pub(crate) async fn accept(
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
     // Space first, matching the space -> recipient lock order used by
     // invitation and removal paths; then the link row for its use counter.
-    let (space_id, space, name, owner_id, owner, icon_asset): (
+    let (space_id, space, name, owner_id, owner, icon_asset, official): (
         i64,
         String,
         String,
         String,
         i64,
         Option<String>,
+        bool,
     ) = sqlx::query_as(
-            "SELECT s.id,s.external_id,s.name,o.external_id,s.owner_id,s.icon_asset FROM public.spaces s
+            "SELECT s.id,s.external_id,s.name,o.external_id,s.owner_id,s.icon_asset,s.official FROM public.spaces s
          JOIN public.users o ON o.id=s.owner_id
          WHERE s.id=(SELECT space_id FROM public.space_invite_links WHERE code=$1)
            AND s.deleted_at IS NULL AND NOT s.demo FOR UPDATE OF s",
@@ -594,6 +600,10 @@ pub(crate) async fn accept(
         sqlx::query("UPDATE public.space_invitations SET status='accepted',updated_at=now(),removed_at=NULL WHERE space_id=$1 AND user_id=$2 AND status='pending'")
             .bind(space_id).bind(user).execute(&mut *tx).await.map_err(database_error)?;
     }
+    if !member {
+        super::official::quiet(&mut tx, space_id, user).await?;
+    }
+    let announced = !member && crate::chat::announce_join(&mut tx, space_id, user).await?;
     if let Some(channel) = channel_id {
         sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
             .bind(channel).bind(user).execute(&mut *tx).await.map_err(database_error)?;
@@ -609,8 +619,9 @@ pub(crate) async fn accept(
         None => None,
     };
     tx.commit().await.map_err(database_error)?;
+    crate::chat::wake(&state, announced);
     Ok(Json(json!({
-        "space": Space { id: space, name, owner_id, icon_asset },
+        "space": Space { id: space, name, owner_id, icon_asset, official },
         "channelId": channel,
         "joined": !member,
     })))

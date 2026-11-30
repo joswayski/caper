@@ -61,6 +61,12 @@ import Observation
                 let notice = row([label(error, error: true), dismiss]); notice.accessibilityIdentifier = "voice-error-inline"
                 rows.append(notice)
             }
+            if let text = model.spaceNotice {
+                let note = label(text, id: "space-notice"); note.textColor = UIColor(CaperTheme.muted)
+                let dismiss = UIKitMessageDialog.button("×") { [model] in model.dismissSpaceNotice() }; dismiss.accessibilityLabel = "Dismiss"
+                dismiss.widthAnchor.constraint(equalToConstant: 44).isActive = true
+                rows.append(row([note, dismiss]))
+            }
             if let peer = model.selectedDirectMessage?.peer, peer.id != model.account?.id, model.selectedDirectMessage?.status == .outgoing {
                 rows.append(label(MessageRequests.waitingNotice(for: peer), id: "message-request-waiting"))
             }

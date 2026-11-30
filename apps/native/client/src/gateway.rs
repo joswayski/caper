@@ -96,6 +96,13 @@ pub enum GatewayEvent {
         space: String,
         members: Vec<Presence>,
     },
+    /// A snapshot of one subscription by id (`GatewayControl::watch_extra`):
+    /// members past the space's first page (`member_pages`).
+    ExtraPresence {
+        generation: u64,
+        space: String,
+        members: Vec<Presence>,
+    },
     VoiceRoster {
         generation: u64,
         channel: String,
@@ -190,14 +197,39 @@ pub fn profiles_event(frame: &Value) -> Option<ProfileEvent> {
     }
 }
 
+/// Members watched by id (`member_pages::watched`), with a version that
+/// changes with them.
+#[derive(Default)]
+struct ExtraWatch {
+    version: u64,
+    ids: Vec<String>,
+}
+
+/// At least this long between changes to the subscriptions by id: the
+/// gateway reads at most 60 frames per 10 seconds and closes past that, and
+/// each change can unsubscribe and subscribe four.
+const EXTRA_EVERY: Duration = Duration::from_secs(2);
+
 pub struct GatewayControl {
     stop: Arc<AtomicBool>,
     activity: Arc<Mutex<Instant>>,
+    extra: Arc<Mutex<ExtraWatch>>,
 }
 
 impl GatewayControl {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+    /// Watches `ids` by id in the presence space, besides its first page
+    /// (at most `member_pages::EXTRA_WATCHED`); empty stops. Kept through
+    /// reconnects.
+    pub fn watch_extra(&self, ids: Vec<String>) {
+        if let Ok(mut extra) = self.extra.lock()
+            && extra.ids != ids
+        {
+            extra.version += 1;
+            extra.ids = ids;
+        }
     }
     pub fn activity(&self) {
         if let Ok(mut activity) = self.activity.lock() {
@@ -221,6 +253,8 @@ pub fn spawn(
     let stopped = stop.clone();
     let activity = Arc::new(Mutex::new(Instant::now()));
     let thread_activity = activity.clone();
+    let extra = Arc::new(Mutex::new(ExtraWatch::default()));
+    let thread_extra = extra.clone();
     let mut url = base.join("api/chat/events").expect("constant gateway path");
     url.set_scheme(if base.scheme() == "https" {
         "wss"
@@ -240,9 +274,14 @@ pub fn spawn(
             events,
             stopped,
             thread_activity,
+            thread_extra,
         )
     });
-    GatewayControl { stop, activity }
+    GatewayControl {
+        stop,
+        activity,
+        extra,
+    }
 }
 
 struct ChatStream {
@@ -252,6 +291,8 @@ struct ChatStream {
     ready: bool,
     media_revisions: BTreeMap<String, u64>,
     presence: Option<Vec<Presence>>,
+    /// A replacement's snapshots by id, sent once it takes over.
+    extra_presence: BTreeMap<String, Vec<Presence>>,
 }
 
 impl ChatStream {
@@ -263,8 +304,37 @@ impl ChatStream {
             ready: false,
             media_revisions: BTreeMap::new(),
             presence: None,
+            extra_presence: BTreeMap::new(),
         }
     }
+}
+
+/// Subscriptions by id: each one's id and the members it watches.
+type Extras = Vec<(String, Vec<String>)>;
+
+/// The subscriptions by id for `ids`, in `member_pages::chunks`: a chunk
+/// that didn't change keeps its subscription. Also the ids to unsubscribe
+/// and the positions in the result to subscribe.
+fn rechunk(current: &[(String, Vec<String>)], ids: &[String]) -> (Extras, Vec<String>, Vec<usize>) {
+    let mut next = Vec::new();
+    let mut unsubscribe = Vec::new();
+    let mut subscribe = Vec::new();
+    for (k, chunk) in crate::member_pages::chunks(ids).into_iter().enumerate() {
+        match current.get(k) {
+            Some((id, watched)) if *watched == chunk => next.push((id.clone(), chunk)),
+            old => {
+                unsubscribe.extend(old.map(|(id, _)| id.clone()));
+                subscribe.push(next.len());
+                next.push((uuid::Uuid::new_v4().to_string(), chunk));
+            }
+        }
+    }
+    unsubscribe.extend(current.iter().skip(next.len()).map(|(id, _)| id.clone()));
+    (next, unsubscribe, subscribe)
+}
+
+fn extra_subscription(id: &str, space: &str, ids: &[String]) -> Value {
+    json!({"type":"subscribe", "id":id, "kind":"presence", "spaceId":space, "userIds":ids})
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -279,6 +349,7 @@ fn run(
     events: Sender<GatewayEvent>,
     stop: Arc<AtomicBool>,
     activity: Arc<Mutex<Instant>>,
+    extra: Arc<Mutex<ExtraWatch>>,
 ) {
     let mut attempt = 0_u32;
     while !stop.load(Ordering::Relaxed) {
@@ -305,6 +376,7 @@ fn run(
             &events,
             &stop,
             &activity,
+            &extra,
             &mut live,
         );
         // A connection that went live starts the backoff over: a drop after
@@ -358,6 +430,7 @@ fn connect_once(
     events: &Sender<GatewayEvent>,
     stop: &Arc<AtomicBool>,
     activity: &Mutex<Instant>,
+    extra: &Mutex<ExtraWatch>,
     live: &mut bool,
 ) -> Result<(), Failure> {
     let mut active = ChatStream::new(Connection::open(url, token.as_deref(), stop)?, cursor);
@@ -373,6 +446,13 @@ fn connect_once(
         .take(MAX_MEDIA_CHANNELS)
         .map(|channel| (uuid::Uuid::new_v4().to_string(), (channel, None::<u64>)))
         .collect();
+    // Members past the first page, watched by id in the presence space:
+    // subscribed after each `hello`, then kept in step with `extra`.
+    let (mut extra_version, mut extras) = match (presence, extra.lock()) {
+        (Some(_), Ok(watch)) => (watch.version, rechunk(&[], &watch.ids).0),
+        _ => (0, Vec::new()),
+    };
+    let mut extra_at = Instant::now();
     loop {
         if stop.load(Ordering::Relaxed) {
             active.connection.close();
@@ -380,6 +460,51 @@ fn connect_once(
                 candidate.connection.close();
             }
             return Ok(());
+        }
+        // Watched members changed: only the chunks that changed subscribe
+        // again, at most every EXTRA_EVERY.
+        if let Some((space, _)) = presence
+            && extra_at.elapsed() >= EXTRA_EVERY
+            && let Some(ids) = extra
+                .lock()
+                .ok()
+                .filter(|watch| watch.version != extra_version)
+                .map(|watch| {
+                    extra_version = watch.version;
+                    watch.ids.clone()
+                })
+        {
+            extra_at = Instant::now();
+            let (next, unsubscribe, subscribe) = rechunk(&extras, &ids);
+            let resubscribe = |stream: &mut ChatStream| -> Result<(), Failure> {
+                for id in &unsubscribe {
+                    stream.subscribed.remove(id);
+                    stream.extra_presence.remove(id);
+                }
+                if !stream.connection.hello {
+                    return Ok(());
+                }
+                for id in &unsubscribe {
+                    stream
+                        .connection
+                        .send(json!({"type":"unsubscribe", "id":id}))?;
+                }
+                for &k in &subscribe {
+                    let (id, ids) = &next[k];
+                    stream.connection.send(extra_subscription(id, space, ids))?;
+                }
+                Ok(())
+            };
+            resubscribe(&mut active)?;
+            if let Some(stream) = &mut candidate
+                && resubscribe(stream).is_err()
+            {
+                if let Some(mut failed) = candidate.take() {
+                    failed.connection.close();
+                }
+                retry_at = Instant::now() + Duration::from_millis(250);
+            }
+            extras = next;
         }
         if migrating && candidate.is_none() && opening.is_none() && Instant::now() >= retry_at {
             opening = Some(ConnectionAttempt::start(url, token.as_deref()));
@@ -426,6 +551,7 @@ fn connect_once(
                         channel,
                         cursor,
                         presence,
+                        &extras,
                         media.epoch,
                         &mut media_subscriptions,
                         events,
@@ -482,6 +608,15 @@ fn connect_once(
                     members,
                 });
             }
+            if let Some((space, _)) = presence {
+                for (_, members) in std::mem::take(&mut active.extra_presence) {
+                    let _ = events.send(GatewayEvent::ExtraPresence {
+                        generation,
+                        space: space.clone(),
+                        members,
+                    });
+                }
+            }
             old.connection.close();
             migrating = false;
         }
@@ -499,10 +634,14 @@ fn receive_frame(
     channel: &str,
     cursor: &mut String,
     presence: Option<&(String, Vec<String>)>,
+    extras: &[(String, Vec<String>)],
     media_epoch: u64,
     media_subscriptions: &mut BTreeMap<String, (&MediaChannel, Option<u64>)>,
     events: &Sender<GatewayEvent>,
 ) -> Result<bool, Failure> {
+    let extra = value["id"]
+        .as_str()
+        .is_some_and(|id| extras.iter().any(|(extra, _)| extra == id));
     match value["type"].as_str() {
         Some("hello") if !stream.connection.hello => {
             stream.connection.hello = true;
@@ -521,6 +660,9 @@ fn receive_frame(
                     frame["userIds"] = json!(users);
                 }
                 stream.connection.send(frame)?;
+                for (id, ids) in extras {
+                    stream.connection.send(extra_subscription(id, space, ids))?;
+                }
             }
             for (id, (channel, _)) in media_subscriptions.iter() {
                 let mut frame = json!({"type":"subscribe", "id":id, "kind":"media"});
@@ -863,6 +1005,29 @@ fn receive_frame(
                 }
             }
         }
+        // Members watched by id: a malformed snapshot or an ended
+        // subscription leaves their last statuses, never the chat.
+        Some("event") if extra => {
+            let event = &value["event"];
+            if event["type"] == "snapshot"
+                && let Some((space, _)) = presence
+                && let Ok(members) =
+                    <Vec<Presence> as serde::Deserialize>::deserialize(&event["members"])
+            {
+                if replacement {
+                    stream
+                        .extra_presence
+                        .insert(value["id"].as_str().unwrap_or_default().into(), members);
+                } else {
+                    let _ = events.send(GatewayEvent::ExtraPresence {
+                        generation,
+                        space: space.clone(),
+                        members,
+                    });
+                }
+            }
+        }
+        Some("error") if extra => {}
         Some("event")
             if presence_subscription
                 .as_ref()
@@ -1504,6 +1669,132 @@ mod tests {
             )),
             "the ended presence is reported, not ignored"
         );
+        control.stop();
+    }
+
+    #[test]
+    fn rechunking_keeps_unchanged_subscriptions() {
+        let ids: Vec<String> = (0..250).map(|k| format!("u{k}")).collect();
+        let (first, unsubscribe, subscribe) = rechunk(&[], &ids);
+        assert_eq!(first.len(), 3);
+        assert!(unsubscribe.is_empty());
+        assert_eq!(subscribe, [0, 1, 2]);
+        // A page more fills the last chunk and adds two; the full ones stay.
+        let more: Vec<String> = (0..520).map(|k| format!("u{k}")).collect();
+        let (next, unsubscribe, subscribe) = rechunk(&first, &more);
+        assert_eq!(next.len(), 4, "at most four subscriptions");
+        assert_eq!((&next[0].0, &next[1].0), (&first[0].0, &first[1].0));
+        assert_eq!(unsubscribe, [first[2].0.clone()]);
+        assert_eq!(subscribe, [2, 3]);
+        let (none, unsubscribe, subscribe) = rechunk(&next, &[]);
+        assert!(none.is_empty() && subscribe.is_empty());
+        assert_eq!(unsubscribe.len(), 4);
+    }
+
+    #[test]
+    fn members_past_the_first_page_are_watched_by_id_and_follow_changes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (step_tx, step) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(8)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let send = |socket: &mut tungstenite::WebSocket<std::net::TcpStream>, frame: Value| {
+                socket
+                    .send(WsMessage::Text(frame.to_string().into()))
+                    .unwrap()
+            };
+            send(&mut socket, json!({"type":"hello"}));
+            let read = |socket: &mut tungstenite::WebSocket<std::net::TcpStream>| loop {
+                let frame: Value =
+                    serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+                if frame["type"] != "heartbeat" && frame["type"] != "activity" {
+                    return frame;
+                }
+            };
+            let (mut chat, mut all, mut extras) = (None, None, Vec::new());
+            while chat.is_none() || all.is_none() || extras.len() < 2 {
+                let frame = read(&mut socket);
+                match (frame["kind"].as_str(), frame.get("userIds")) {
+                    (Some("chat"), _) => chat = Some(frame["id"].clone()),
+                    (Some("presence"), None) => all = Some(frame["id"].clone()),
+                    (Some("presence"), Some(ids)) => {
+                        assert_eq!(frame["spaceId"], "space");
+                        assert!(frame.get("allMembers").is_none());
+                        extras.push((frame["id"].clone(), ids.as_array().unwrap().len()));
+                    }
+                    _ => panic!("unexpected {frame}"),
+                }
+            }
+            assert_eq!(
+                extras.iter().map(|(_, n)| *n).collect::<Vec<_>>(),
+                [100, 50]
+            );
+            let snapshot = |id: &Value, user: &str| {
+                json!({"type":"event","id":id,"event":{"type":"snapshot",
+                    "members":[{"userId":user,"status":"online"}]}})
+            };
+            send(
+                &mut socket,
+                json!({"type":"event","id":all,"event":{"type":"snapshot","members":[]}}),
+            );
+            send(&mut socket, json!({"type":"subscribed","id":all}));
+            send(&mut socket, json!({"type":"subscribed","id":chat}));
+            send(&mut socket, snapshot(&extras[0].0, "u7"));
+            step.recv().unwrap();
+            // Only the second chunk went away: it alone is unsubscribed.
+            let frame = read(&mut socket);
+            assert_eq!(frame, json!({"type":"unsubscribe","id":extras[1].0}));
+            // An ended subscription by id leaves the chat alone.
+            send(
+                &mut socket,
+                json!({"type":"error","id":extras[0].0,"status":503}),
+            );
+            send(&mut socket, snapshot(&extras[0].0, "u8"));
+            step.recv().unwrap();
+        });
+        let (events, incoming) = mpsc::channel();
+        let control = spawn(
+            &url::Url::parse(&format!("http://{address}")).unwrap(),
+            Some("account-secret".into()),
+            5,
+            "text".into(),
+            "1".into(),
+            Some(("space".into(), Vec::new())),
+            MediaWatch::default(),
+            events,
+        );
+        let ids: Vec<String> = (0..150).map(|k| format!("u{k}")).collect();
+        control.watch_extra(ids.clone());
+        let extra = |incoming: &mpsc::Receiver<GatewayEvent>| loop {
+            match incoming.recv_timeout(Duration::from_secs(10)).unwrap() {
+                GatewayEvent::ExtraPresence {
+                    generation,
+                    space,
+                    members,
+                } => break (generation, space, members),
+                GatewayEvent::Status {
+                    online: false,
+                    detail,
+                    ..
+                } if detail != "Connecting…" => {
+                    panic!("went offline: {detail}")
+                }
+                _ => {}
+            }
+        };
+        let (generation, space, members) = extra(&incoming);
+        assert_eq!((generation, space.as_str()), (5, "space"));
+        assert_eq!(members[0].user_id, "u7");
+        control.watch_extra(ids[..100].to_vec());
+        step_tx.send(()).unwrap();
+        let (_, _, members) = extra(&incoming);
+        assert_eq!(members[0].user_id, "u8");
+        step_tx.send(()).unwrap();
+        server.join().unwrap();
         control.stop();
     }
 

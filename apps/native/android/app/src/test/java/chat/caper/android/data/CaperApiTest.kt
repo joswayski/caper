@@ -116,6 +116,51 @@ class CaperApiTest {
         assertTrue(runCatching { api.orderSpaces("account-secret", listOf("space0000001")) }.isFailure)
     }
 
+    @Test fun `official space offer, join, dismiss and the join channel use their routes`() = runTest {
+        val api = CaperApi(baseUrl = server.url("/").toString())
+        server.enqueue(MockResponse().setBody("""{"space":{"id":"space0000001","name":"Caper","ownerId":"owner0000001","official":true},"memberCount":4,"member":false,"offer":true}"""))
+        val offer = api.officialSpace("account-secret")
+        assertTrue(offer.offer && offer.space!!.official)
+        server.takeRequest().let { assertEquals("GET", it.method); assertEquals("/api/official-space", it.path); assertEquals("Bearer account-secret", it.headers["Authorization"]) }
+        server.enqueue(MockResponse().setBody("""{"space":{"id":"space0000001","name":"Caper","ownerId":"owner0000001","official":true},"channelId":"channel00001","joined":true}"""))
+        val joined = api.joinOfficialSpace("account-secret")
+        assertEquals("channel00001", joined.channelId)
+        assertTrue(joined.space.official)
+        server.takeRequest().let { assertEquals("POST", it.method); assertEquals("/api/official-space/join", it.path) }
+        server.enqueue(MockResponse().setResponseCode(204))
+        api.dismissOfficialSpace("account-secret")
+        server.takeRequest().let { assertEquals("POST", it.method); assertEquals("/api/official-space/dismiss", it.path) }
+        server.enqueue(MockResponse().setBody("""{"channelId":"channel00001"}"""))
+        assertEquals("channel00001", api.setJoinChannel("account-secret", "space0000001", "channel00001").channelId)
+        server.takeRequest().let {
+            assertEquals("PUT", it.method); assertEquals("/api/spaces/space0000001/join-channel", it.path)
+            assertEquals("""{"channelId":"channel00001"}""", it.body.readUtf8())
+        }
+        server.enqueue(MockResponse().setBody("""{"channelId":null}"""))
+        assertNull(api.setJoinChannel("account-secret", "space0000001", null).channelId)
+        assertEquals("""{"channelId":null}""", server.takeRequest().body.readUtf8())
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"you can't join this space; ask the owner to invite you"}"""))
+        assertEquals(403, (runCatching { api.joinOfficialSpace("account-secret") }.exceptionOrNull() as ApiException).status)
+    }
+
+    @Test fun `member pages send the cursor and search as encoded query parameters`() = runTest {
+        val api = CaperApi(baseUrl = server.url("/").toString())
+        server.enqueue(MockResponse().setBody("""{"members":[{"id":"member00001","username":"ben","displayName":"Ben","owner":false}],"next":"ben","memberCount":900}"""))
+        val page = api.memberPage("account-secret", "space0000001", after = "ana_b")
+        assertEquals("ben", page.next)
+        assertEquals(900, page.memberCount)
+        server.takeRequest().let {
+            assertEquals("GET", it.method); assertEquals("/api/spaces/space0000001/members?after=ana_b", it.path)
+            assertEquals("Bearer account-secret", it.headers["Authorization"])
+        }
+        server.enqueue(MockResponse().setBody("""{"members":[],"next":null,"memberCount":900}"""))
+        assertNull(api.memberPage("account-secret", "space0000001", query = "zoë & co").next)
+        assertEquals("/api/spaces/space0000001/members?q=zo%C3%AB+%26+co", server.takeRequest().path)
+        server.enqueue(MockResponse().setBody("""{"members":[],"next":null}"""))
+        api.memberPage("account-secret", "space0000001", query = "  ")
+        assertEquals("a blank search sends no q", "/api/spaces/space0000001/members", server.takeRequest().path)
+    }
+
     @Test fun `thread unread uses account authentication and acknowledges an exact decimal sequence`() = runTest {
         val api = CaperApi(baseUrl = server.url("/").toString())
         server.enqueue(MockResponse().setBody("""{"threads":[{"rootId":"message00000001","seq":"9007199254740993"}]}"""))

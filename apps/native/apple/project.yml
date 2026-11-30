@@ -427,6 +427,8 @@ targets:
       - Tests/CaperCoreTests/ProfileUpdatesTests.swift
       - Tests/CaperCoreTests/LiveNowTests.swift
       - Tests/CaperCoreTests/VoiceMessageTests.swift
+      - Tests/CaperCoreTests/JoinRunsTests.swift
+      - Tests/CaperCoreTests/MemberPagesTests.swift
     dependencies:
       - target: CaperCoreIOS
       - target: CaperRTCBridgeIOS

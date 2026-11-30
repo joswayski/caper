@@ -31,7 +31,10 @@ import AppKit
                 let icon = AppKitSpaceIcon(model: model); self.icon = icon; rows += [AppKitKit.divider(), icon]
             }
             rows += [AppKitInviteLinks(state: NativeInviteLinks(model: model, showsDefault: inviteOnly, channelID: channelID)), AppKitKit.divider()]
-            if !inviteOnly { rows += [AppKitVanityLink(state: NativeVanityLink(model: model)), AppKitKit.divider()] }
+            if !inviteOnly {
+                rows += [AppKitVanityLink(state: NativeVanityLink(model: model)), AppKitKit.divider(),
+                         AppKitJoinMessages(state: NativeJoinMessages(model: model)), AppKitKit.divider()]
+            }
             rows += [membership,
                 Self.heading("Invite by username"), people, invite, results]
             if !inviteOnly {

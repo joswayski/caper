@@ -345,6 +345,10 @@ pub struct Space {
     pub inviter: Option<Inviter>,
     #[serde(default)]
     pub demo: bool,
+    /// The official Caper space, shown with an Official badge. Only the
+    /// server sets it; old servers omit it.
+    #[serde(default)]
+    pub official: bool,
     /// A custom icon replacing the initial: `iconAsset` is its stable cache
     /// key and `iconUrl` its signed URL. Old servers omit both.
     #[serde(default)]
@@ -901,6 +905,42 @@ pub struct SpaceDetail {
     /// Private channels you can read: who can read each (owner and grants).
     #[serde(default)]
     pub channel_members: std::collections::BTreeMap<String, Vec<String>>,
+    /// The public channel "joined the space" messages go to; `None` when
+    /// they're off (and on old servers).
+    #[serde(default)]
+    pub join_channel_id: Option<String>,
+    /// Everyone in the space. `members` holds only the first page when
+    /// this is larger (`member_pages`); old servers send none.
+    #[serde(default)]
+    pub member_count: Option<i64>,
+}
+
+/// `GET /api/spaces/{id}/members`: a page of members (or a search's
+/// results), the next page's `after` (`None` at the end) and everyone in
+/// the space.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberPage {
+    pub members: Vec<Member>,
+    #[serde(default)]
+    pub next: Option<String>,
+    #[serde(default)]
+    pub member_count: Option<i64>,
+}
+
+/// `GET /api/official-space`: the official Caper space (`None` when there
+/// is none), how many members it has, whether you are one, and whether to
+/// show the one-time offer to join it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialSpace {
+    pub space: Option<Space>,
+    #[serde(default)]
+    pub member_count: u64,
+    #[serde(default)]
+    pub member: bool,
+    #[serde(default)]
+    pub offer: bool,
 }
 
 impl SpaceDetail {
@@ -1027,6 +1067,10 @@ pub struct Content {
         skip_serializing_if = "Option::is_none"
     )]
     pub gif: Option<crate::klipy::Gif>,
+    /// `"joined"`: the server announced its author joining the space
+    /// (`crate::joins`); `text` is the fallback older clients show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -3770,6 +3814,7 @@ mod tests {
                 gif: None,
                 embeds: Vec::new(),
                 suppress_embeds: false,
+                event: None,
             },
             reactions: Vec::new(),
             reaction_seq: None,

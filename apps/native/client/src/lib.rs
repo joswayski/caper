@@ -29,6 +29,7 @@ pub mod gateway;
 pub mod grouping;
 pub mod host;
 pub mod invites;
+pub mod joins;
 pub mod jump;
 pub mod klipy;
 pub mod link_cards;
@@ -39,6 +40,7 @@ pub mod media;
 #[path = "../../desktop/voice-spike/src/media_gateway.rs"]
 pub mod media_gateway;
 pub mod media_proxy;
+pub mod member_pages;
 pub mod mentions;
 /// Message links (`caper.chat/m/<channel>/<message>`, `caper://m/...`), shared by every client.
 #[path = "../../../../shared/messages/message_links.rs"]

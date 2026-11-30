@@ -13,6 +13,7 @@ interface Groupable {
   createdAt: string;
   threadRootId?: string | null;
   replyTo?: object;
+  content?: { event?: string };
 }
 
 export function groupsWithPrevious(
@@ -21,7 +22,7 @@ export function groupsWithPrevious(
   { inThread = false }: { inThread?: boolean } = {},
 ) {
   if (!previous?.author || !message.author || previous.author.id !== message.author.id) return false;
-  if (message.replyTo) return false;
+  if (message.replyTo || isJoin(previous) || isJoin(message)) return false;
   // A "Replied to a thread" broadcast keeps its own header above its context line.
   if (!inThread && message.threadRootId) return false;
   const before = new Date(previous.createdAt);
@@ -29,6 +30,45 @@ export function groupsWithPrevious(
   const gap = after.valueOf() - before.valueOf();
   if (!Number.isFinite(gap) || Math.abs(gap) > GROUP_WINDOW_MS) return false;
   return before.toDateString() === after.toDateString();
+}
+
+/** A "joined the space" message, which the server posts for a newcomer. */
+export function isJoin(message: { content?: { event?: string } }) {
+  return message.content?.event === "joined";
+}
+
+export const JOIN_RUN_MS = 10 * 60_000;
+
+/**
+ * Consecutive join messages, each within ten minutes of the one before and on
+ * the same day, show as one line: "Ana, Ben and 3 others joined the space."
+ * Maps each join's `clientMessageId` to its run; the run's first message shows
+ * it, and the rest stay one-pixel list items, so history paging is unchanged.
+ */
+export function joinRuns<T extends { clientMessageId: string; createdAt: string; content?: { event?: string } }>(
+  messages: readonly T[],
+) {
+  const runs = new Map<string, { first: string; people: T[] }>();
+  let run: { first: string; people: T[] } | undefined;
+  let last: T | undefined;
+  for (const message of messages) {
+    if (!isJoin(message)) {
+      run = undefined;
+      continue;
+    }
+    const gap = last ? new Date(message.createdAt).valueOf() - new Date(last.createdAt).valueOf() : NaN;
+    if (
+      !run ||
+      !last ||
+      !(gap >= 0 && gap <= JOIN_RUN_MS) ||
+      new Date(last.createdAt).toDateString() !== new Date(message.createdAt).toDateString()
+    )
+      run = { first: message.clientMessageId, people: [] };
+    run.people.push(message);
+    runs.set(message.clientMessageId, run);
+    last = message;
+  }
+  return runs;
 }
 
 /** Keep the entry boundary out of truncated history rather than labeling its first loaded row. */
@@ -46,6 +86,7 @@ export function channelNewMessagesId(
     (message) =>
       isChannelMessage(message) &&
       !message.deletedAt &&
+      !isJoin(message) &&
       message.author.id !== viewerId &&
       !blockedAuthor(message.author, blocked, viewerId) &&
       BigInt(message.seq) > read &&

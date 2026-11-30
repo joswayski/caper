@@ -99,6 +99,8 @@ pub enum Id {
     Control(usize, Action),
     Members,
     Member(usize),
+    /// A large space's Show more members, after its last member.
+    MemberMore,
     /// The member list's Search members, its field and Clear and close.
     MemberSearch(SPartM),
     Resize(crate::panes::Pane),
@@ -141,6 +143,8 @@ pub enum Id {
     Original(usize),
     /// Row `i`'s "(edited)" marker, which opens its message history.
     Edited(usize),
+    /// Person `k` named on join line `i`, which opens their profile card.
+    Joiner(usize, usize),
     /// Row `i`'s attachment `k`.
     File(usize, usize),
     Video(crate::video::Control),
@@ -562,7 +566,7 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             .filter(|(_, y, _, h)| *y + *h > a.history_y())
             .map(|_| Id::Older)
             .into_iter()
-            .chain(a.visible_rows().map(Id::Row))
+            .chain(a.visible_rows().map(Id::Row).filter(|&id| exists(a, id)))
             .chain(a.foot_rect().map(|_| Id::Newer))
             .chain(a.jump_rect().into_iter().flat_map(|_| [Id::JumpLabel, Id::Jump]))
             .collect(),
@@ -571,6 +575,7 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             .filter(|p| a.member_search_rect(*p).is_some())
             .map(Id::MemberSearch)
             .chain(a.shown_members().into_iter().map(Id::Member))
+            .chain(a.member_more_rect().map(|_| Id::MemberMore))
             .collect(),
         // The error's text reads before its Retry reaction and Dismiss.
         Id::Row(i) => a
@@ -589,6 +594,7 @@ fn children(a: &App, id: Id) -> Vec<Id> {
                     .map(move |k| Id::Spoiler(i, k)),
             )
             .chain(a.edited_rect(i).map(|_| Id::Edited(i)))
+            .chain((0..a.joiner_count(i)).map(move |k| Id::Joiner(i, k)))
             .chain(a.file_ids(i).into_iter().map(move |k| Id::File(i, k)))
             .chain(a.video_controls(false,i).into_iter().map(Id::Video))
             .chain((0..a.embed_parts(i).len()).map(move |k| Id::Embed(i, k)))
@@ -645,6 +651,7 @@ fn parent(id: Id) -> Option<Id> {
         Id::Older | Id::Newer | Id::JumpLabel | Id::Jump => Id::History,
         Id::Original(i)
         | Id::Edited(i)
+        | Id::Joiner(i, _)
         | Id::File(i, _)
         | Id::Embed(i, _)
         | Id::Spoiler(i, _)
@@ -654,7 +661,7 @@ fn parent(id: Id) -> Option<Id> {
         Id::Suggestion(_) => Id::Suggest,
         Id::Pick(_) => Id::Picker,
         Id::Gif(_) => Id::Gifs,
-        Id::Member(_) | Id::MemberSearch(_) => Id::Members,
+        Id::Member(_) | Id::MemberSearch(_) | Id::MemberMore => Id::Members,
         Id::ThreadPart(
             TPart::Chip(i, _)
             | TPart::Add(i)
@@ -728,7 +735,14 @@ fn exists(a: &App, id: Id) -> bool {
         return false;
     }
     match id {
-        Id::Row(i) => a.visible_rows().contains(&i),
+        // A run's later joins show on its line, not as rows of their own.
+        Id::Row(i) => {
+            a.visible_rows().contains(&i)
+                && !matches!(
+                    a.c.messages.get(i).and_then(|m| m.join.as_ref()),
+                    Some(crate::model::Join::Hidden)
+                )
+        }
         Id::Control(i, action) => {
             a.visible_rows().contains(&i) && a.row_controls(i).iter().any(|(c, _)| *c == action)
         }
@@ -766,6 +780,7 @@ fn exists(a: &App, id: Id) -> bool {
         Id::AccountItem(k) => a.account_menu.is_some() && a.account_items().contains(&k),
         Id::Direct(k) => k < a.direct_rows().len(),
         Id::Member(i) => a.shown_members().contains(&i),
+        Id::MemberMore => a.member_more_rect().is_some(),
         Id::MemberSearch(p) => a.member_search_rect(p).is_some(),
         Id::Resize(p) => a.pane_rect(p).is_some(),
         Id::Narrow(p) => a.narrow_rect(p).is_some(),
@@ -815,6 +830,7 @@ fn exists(a: &App, id: Id) -> bool {
             a.dialog.is_none() && a.forward_parts(false, i).iter().any(|(q, _, _)| *q == p)
         }
         Id::Edited(i) => a.dialog.is_none() && a.edited_rect(i).is_some(),
+        Id::Joiner(i, k) => a.dialog.is_none() && a.joiner_rect(i, k).is_some(),
         Id::File(i, k) => a.dialog.is_none() && a.file_rect(i, k).is_some(),
         Id::Video(c) => a.dialog.is_none() && a.video_rect(c).is_some(),
         Id::BoxPart(p) => {
@@ -852,6 +868,9 @@ fn name(a: &App, id: Id) -> String {
         Id::Space(i) => {
             let (unread, mentions) = a.badges().0.get(i).copied().unwrap_or_default();
             let mut n = c.spaces[i].name.clone();
+            if c.spaces[i].official {
+                n.push_str(", official");
+            }
             if unread {
                 n.push_str(", unread messages");
             }
@@ -932,9 +951,13 @@ fn name(a: &App, id: Id) -> String {
         .into(),
         Id::Voice(p) => a.voice_name(p),
         // egui's names for these buttons.
-        Id::SpaceOptions => format!(
-            "{} actions",
-            a.c.spaces.get(a.c.space).map_or("", |s| s.name.as_str())
+        // The official Caper space's check reads with its name.
+        Id::SpaceOptions => a.c.spaces.get(a.c.space).map_or_else(
+            || " actions".into(),
+            |s| {
+                let official = if s.official { ", official" } else { "" };
+                format!("{}{official} actions", s.name)
+            },
         ),
         Id::ChannelOptions(i) => format!(
             "Channel options for {}",
@@ -976,12 +999,29 @@ fn name(a: &App, id: Id) -> String {
         Id::ReactionError(i) => a.row_error(i).map(|(e, _)| e).unwrap_or_default(),
         Id::Control(_, Action::Dismiss) => "Dismiss".into(),
         // A search names what it found, including that nothing matched.
+        // A large space names everyone in it, and what its search found.
+        Id::Members if a.paging.is_some() => {
+            let shown = a.shown_members();
+            match a.members_note(&shown) {
+                Some(note) => format!("Members, {}, {note}", a.member_count()),
+                None if a.member_search.is_some() => {
+                    format!("Members, {}, {} match", a.member_count(), shown.len())
+                }
+                None => format!("Members, {}", a.member_count()),
+            }
+        }
         Id::Members => match a.shown_members().len() {
             n if n == c.listed_members => format!("Members, {}", c.members.len()),
             0 => format!("Members, {}", crate::member_search::NO_MATCH),
             n => format!("Members, {n} of {} match", c.listed_members),
         },
         Id::MemberSearch(p) => App::member_search_name(p).into(),
+        // Past the members a large space watches: no status to read.
+        Id::Member(i) if a.unwatched_member(i) => format!(
+            "{}, {}",
+            c.members[i].name,
+            caper_client::member_pages::MORE_MEMBERS
+        ),
         Id::Member(i) => format!(
             "{}, {}",
             c.members[i].name,
@@ -991,6 +1031,12 @@ fn name(a: &App, id: Id) -> String {
                 "offline"
             }
         ),
+        Id::MemberMore => if a.paging.as_ref().is_some_and(|p| p.more == Some(true)) {
+            caper_client::member_pages::LOADING
+        } else {
+            caper_client::member_pages::SHOW_MORE
+        }
+        .into(),
         Id::Composer => format!("Message {}", c.place()),
         Id::Menu => a
             .menu
@@ -1041,6 +1087,7 @@ fn name(a: &App, id: Id) -> String {
             .find(|(q, _, _)| *q == p)
             .map_or_else(String::new, |(_, _, name)| name),
         Id::Edited(_) => "Message history".into(),
+        Id::Joiner(i, k) => a.joiner_name(i, k),
         Id::File(i, k) => a.file_label(i, k),
         Id::Video(c) => a.video_name(c),
         Id::BoxPart(p) => a.box_part_label(p),
@@ -1090,6 +1137,8 @@ fn name(a: &App, id: Id) -> String {
                 DPart::Field if d.kind == Kind::JoinInvite => "Invite link".into(),
                 DPart::Field if d.kind == Kind::InvitePeople => "Exact username".into(),
                 DPart::Line(k) if d.kind == Kind::Update => d.update_line(k),
+                DPart::Line(k) if d.kind == Kind::Official => d.official_line(k),
+                DPart::Preview if d.kind == Kind::Official => d.official_heading_label(),
                 DPart::Release => d.update_version(),
                 DPart::Changes => caper_client::updates::CHANGES_LABEL.into(),
                 DPart::Heading(k) => d.invite_heading(k),
@@ -1109,7 +1158,7 @@ fn name(a: &App, id: Id) -> String {
                 DPart::Label if d.kind == Kind::InvitePeople => d.manage_label().into(),
                 DPart::Hint if d.kind == Kind::InvitePeople => d.manage_hint(),
                 DPart::SaveName => "Save name".into(),
-                DPart::Vanity(k) => d.vanity_label(k).into(),
+                DPart::Vanity(k) => d.vanity_name(k),
                 DPart::VanityText(k) => d.vanity_text(k),
                 DPart::Member(k) if d.kind == Kind::StartDirect => d.chosen_name(k),
                 DPart::Member(k) => d.member_name(k),
@@ -1185,6 +1234,10 @@ fn name(a: &App, id: Id) -> String {
 fn row_name(c: &crate::model::Conversation, i: usize, text: Option<String>) -> String {
     let m = &c.messages[i];
     let mut text = text.unwrap_or_default();
+    // A join line reads as its sentence and time.
+    if m.join.is_some() {
+        return format!("{text}, {}", m.time);
+    }
     // An image-only message would otherwise read "Maya, 10:56 AM: ".
     if text.trim().is_empty() {
         text = m
@@ -1269,7 +1322,7 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         Id::Gif(GPart::Search) => UIA_EditControlTypeId,
         Id::Gif(_) => UIA_ButtonControlTypeId,
         Id::Reply => UIA_TextControlTypeId,
-        Id::Older | Id::Newer | Id::Jump => UIA_ButtonControlTypeId,
+        Id::Older | Id::Newer | Id::Jump | Id::MemberMore => UIA_ButtonControlTypeId,
         Id::JumpLabel => UIA_TextControlTypeId,
         Id::Original(_) | Id::Embed(..) => UIA_HyperlinkControlTypeId,
         Id::Forward(_, ForwardPart::Body)
@@ -1278,6 +1331,7 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         | Id::ThreadPart(TPart::Forward(_, ForwardPart::Link(_))) => UIA_HyperlinkControlTypeId,
         Id::Forward(..) => UIA_ButtonControlTypeId,
         Id::Edited(_) | Id::File(..) | Id::Spoiler(..) | Id::BoxPart(_) => UIA_ButtonControlTypeId,
+        Id::Joiner(..) => UIA_HyperlinkControlTypeId,
         Id::Video(c) => match c.part {
             crate::video::Part::Seek | crate::video::Part::Volume => UIA_SliderControlTypeId,
             crate::video::Part::Time => UIA_TextControlTypeId,
@@ -1497,6 +1551,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
         ),
         Id::Reply => (19, 0),
         Id::Older => (20, 0),
+        Id::MemberMore => (11, 0),
         Id::Newer => (26, 0),
         Id::Jump => (97, 0),
         Id::JumpLabel => (97, 1),
@@ -1506,6 +1561,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
             (70 + kind as i32, i * 8192 + k)
         }
         Id::Edited(i) => (28, i),
+        Id::Joiner(i, k) => (89, i * 1024 + k.min(1023)),
         Id::File(i, k) => (29, i * 16 + k.min(15)),
         Id::Video(c) => (
             56 + i32::from(c.thread) * 2 + i32::from(c.forward),
@@ -1677,6 +1733,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         }
         Id::Members => (a.members_x(), a.members_y(), a.members_w(), a.members_h()),
         Id::Member(i) => a.member_rect(i),
+        Id::MemberMore => a.member_more_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::MemberSearch(p) => a.member_search_rect(p).unwrap_or_default(),
         Id::Composer => a.box_rect(),
         Id::AttachmentEditor(p) => a
@@ -1767,6 +1824,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
             .find(|(q, _, _)| *q == p)
             .map_or((0.0, 0.0, 0.0, 0.0), |(_, r, _)| r),
         Id::Edited(i) => a.edited_rect(i).unwrap_or((0.0, 0.0, 0.0, 0.0)),
+        Id::Joiner(i, k) => a.joiner_rect(i, k).unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::File(i, k) => a.file_rect(i, k).unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::Video(c) => a.video_rect(c).unwrap_or_default(),
         Id::BoxPart(p) => a.box_part_rect(p).unwrap_or((0.0, 0.0, 0.0, 0.0)),
@@ -1954,10 +2012,12 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             | Id::Tool(..)
             | Id::ReplyCancel
             | Id::Older
+            | Id::MemberMore
             | Id::Newer
             | Id::Jump
             | Id::Original(_)
             | Id::Edited(_)
+            | Id::Joiner(..)
             | Id::File(..)
             | Id::Embed(..)
             | Id::Spoiler(..)
@@ -2300,6 +2360,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                         a.live.as_ref().is_some_and(|l| l.can_attach())
                     }
                     (Id::Newer, _) => a.foot_head().enabled,
+                    (Id::MemberMore, _) => a.paging.as_ref().is_some_and(|p| p.more == Some(false)),
                     (Id::Older, _) => a.live.as_ref().is_some_and(|l| {
                         matches!(
                             l.older(),
@@ -2604,11 +2665,13 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::Gif(part) => a.gifs_activate(part),
                 Id::ReplyCancel => a.cancel_reply(),
                 Id::Older => a.load_older(),
+                Id::MemberMore => a.load_more_members(),
                 Id::Newer => a.foot_activate(),
                 Id::Jump => a.jump_activate(),
                 Id::Original(i) => a.view_original_of(i),
                 Id::Forward(i, p) => a.forward_activate(false, i, p),
                 Id::Edited(i) => a.open_history_of(i),
+                Id::Joiner(i, k) => a.open_joiner(i, k),
                 Id::File(i, k) => a.file_activate(i, k, false),
                 Id::Video(c) if a.video_enabled(c) => a.video_activate(c),
                 Id::BoxPart(p) => a.box_activate(p),

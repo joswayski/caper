@@ -239,11 +239,17 @@ pub enum Update {
     Profile(Option<(String, bool)>),
     /// Online account ids in the open space.
     Presence(HashSet<String>),
+    /// A large space's member list loaded a page or a search answered:
+    /// the history rebuilt with them listed (`None` without a channel), and
+    /// `Live::paging` changed.
+    Members(Option<Box<(Conversation, Ids)>>),
     /// The gateway's state while not live ("Connecting…"); None once live.
     Connection(Option<String>),
     Failed(String),
     /// A send was confirmed: a waiting resend's note can go.
     SendConfirmed,
+    /// The official Caper space's offer, or its answer.
+    Official(crate::official::Answer),
 }
 
 fn invite_answer(answer: crate::invite_people::Answer) -> Update {
@@ -265,6 +271,20 @@ const MEMBERSHIP_EVERY: Duration = Duration::from_secs(15);
 const ORDER_SPACES: u64 = 1 << 63;
 const ORDER_FAILED: &str = "Couldn't save the new order of your spaces.";
 
+/// A large space's member list (`Live::paging`, `caper_client::member_pages`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Paging {
+    /// A search shows: who the server found (account ids), `None` while it
+    /// answers ("Searching…").
+    pub found: Option<Option<HashSet<String>>>,
+    /// Listed members nothing watches: under "More members", no status.
+    pub unwatched: HashSet<String>,
+    /// "Show more members", and whether a page loads.
+    pub more: Option<bool>,
+    /// Everyone in the space, for the heading.
+    pub count: usize,
+}
+
 /// Server ids behind the displayed conversation.
 #[derive(Clone, Default)]
 pub struct Ids {
@@ -283,6 +303,9 @@ pub struct Ids {
     pub rows: HashMap<String, usize>,
     /// The newest row's local day, for the next date divider.
     last_date: Option<String>,
+    /// The join run the newest row continues: its line's row and its
+    /// latest join's time (`caper_client::joins`).
+    join_run: Option<(usize, String)>,
 }
 
 /// A timestamp's local day (its key) and divider label, as the egui client
@@ -325,13 +348,79 @@ impl Ids {
         // new local day; it also ends the group above.
         let date =
             date_label(&m.created_at).filter(|(key, _)| self.last_date.as_ref() != Some(key));
-        let grouped = date.is_none() && grouping::grouped(self.last.as_ref(), &row);
-        self.last = Some(row);
+        // A join announcement never groups with the messages around it.
+        let join = caper_client::joins::is_join(m);
+        let grouped = !join && date.is_none() && grouping::grouped(self.last.as_ref(), &row);
+        self.last = (!join).then_some(row);
         let date = date.map(|(key, label)| {
             self.last_date = Some(key);
             label
         });
         Some((author, grouped, date))
+    }
+
+    /// For channel message `m`, just placed at row `row`: the row of the
+    /// join line it joins (it then shows there and hides here), or `None`
+    /// when it starts a line or isn't a join. Any other message ends the
+    /// run.
+    pub fn join_head(&mut self, m: &core::Message, row: usize) -> Option<usize> {
+        if !caper_client::joins::is_join(m) {
+            self.join_run = None;
+            return None;
+        }
+        match &mut self.join_run {
+            Some((head, last)) if caper_client::joins::continues(last, &m.created_at) => {
+                last.clone_from(&m.created_at);
+                Some(*head)
+            }
+            _ => {
+                self.join_run = Some((row, m.created_at.clone()));
+                None
+            }
+        }
+    }
+}
+
+/// Shows `row` as `join`: a run's line, its names emphasised (web's
+/// "Ana, Ben and 3 others joined the space."), or a hidden member. Either
+/// way it has no header, reactions or other parts.
+pub fn set_join(row: &mut model::Message, join: model::Join) {
+    use caper_client::joins::{Piece, pieces};
+    row.spans = match &join {
+        model::Join::Line(people) => pieces(people.len())
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Name(k) => Span::Rich {
+                    text: people[k].1.clone(),
+                    style: crate::formatting::BOLD,
+                    mention: false,
+                    href: None,
+                },
+                Piece::Text(text) => Span::Text(text),
+            })
+            .collect(),
+        model::Join::Hidden => Vec::new(),
+    };
+    row.grouped = true;
+    row.edited_inline = false;
+    row.reactions.clear();
+    row.reply = None;
+    row.thread_replies = None;
+    row.thread_context = false;
+    row.pinned_by = None;
+    row.attachments.clear();
+    row.embeds.clear();
+    row.forward = None;
+    row.links.clear();
+    row.join = Some(join);
+}
+
+/// Adds join announcement `m` to the run whose line is `line`.
+pub fn join_add(line: &mut model::Message, m: &core::Message) {
+    if let Some(model::Join::Line(people)) = &line.join {
+        let mut people = people.clone();
+        people.push((m.id.clone(), m.author.name.clone()));
+        set_join(line, model::Join::Line(people));
     }
 }
 
@@ -403,6 +492,13 @@ pub struct Live {
     author: Option<core::Author>,
     /// The open space, for rebuilding the conversation after an older page.
     detail: Option<core::SpaceDetail>,
+    /// A large space's member list past its first page, the members last
+    /// watched by id, the search the list shows, and who the first page's
+    /// presence says is online (`caper_client::member_pages`).
+    member_pages: Option<caper_client::member_pages::MemberPages>,
+    member_watch: Option<(String, Vec<String>)>,
+    member_query: String,
+    online_first: HashSet<String>,
     /// Older history: whether the server has more, a request in flight,
     /// and why the last one failed.
     pub has_more: bool,
@@ -778,6 +874,10 @@ impl Live {
             request: 0,
             author: None,
             detail: None,
+            member_pages: None,
+            member_watch: None,
+            member_query: String::new(),
+            online_first: HashSet::new(),
             has_more: false,
             loading_older: false,
             older_error: None,
@@ -1436,6 +1536,83 @@ impl Live {
                 }
                 return;
             }
+            AccountResult::JoinChannel { space, result } => {
+                if let (Ok(channel), Some(d)) = (&result, self.detail.as_mut())
+                    && d.space.id == space
+                {
+                    d.join_channel_id.clone_from(channel);
+                }
+                out.push(invite_answer(crate::invite_people::Answer::JoinChannel {
+                    space,
+                    result,
+                }));
+                return;
+            }
+            AccountResult::MemberPage {
+                space,
+                after,
+                query,
+                result,
+            } => {
+                let first = self
+                    .detail
+                    .as_ref()
+                    .filter(|d| d.space.id == space)
+                    .map_or(&[][..], |d| d.members.as_slice());
+                let Some(pages) = self.member_pages.as_mut().filter(|p| p.space == space) else {
+                    return;
+                };
+                let changed = match (query, after) {
+                    (Some(query), _) => pages.search_answered(&query, result),
+                    (None, Some(after)) => pages.page_loaded(first, &after, result),
+                    (None, None) => false,
+                };
+                if changed {
+                    out.push(Update::Members(self.rebuilt().map(Box::new)));
+                }
+                return;
+            }
+            // Best effort: no answer leaves the offer for the next launch.
+            AccountResult::OfficialSpace(Ok(official)) => {
+                if official.offer && official.space.is_some() {
+                    out.push(Update::Official(crate::official::Answer::Offer(Box::new(
+                        official,
+                    ))));
+                }
+                return;
+            }
+            AccountResult::OfficialSpaceJoined(Ok(joined)) => {
+                let space = joined.space;
+                // An account already in a space (one an invite brought it
+                // to, say) stays where it is.
+                let stayed = self
+                    .spaces
+                    .as_ref()
+                    .is_some_and(|s| s.spaces.iter().any(|s| s.id != space.id));
+                if let Some(s) = &mut self.spaces {
+                    match s.spaces.iter_mut().find(|s| s.id == space.id) {
+                        Some(existing) => *existing = space.clone(),
+                        None => s.spaces.push(space.clone()),
+                    }
+                }
+                if !stayed {
+                    self.navigate(Some(space.id.clone()), joined.channel_id);
+                }
+                out.push(Update::Official(crate::official::Answer::Joined {
+                    space: Box::new(space),
+                    stayed,
+                }));
+                return;
+            }
+            AccountResult::OfficialSpaceDismissed(Ok(())) => {
+                out.push(Update::Official(crate::official::Answer::Dismissed));
+                return;
+            }
+            AccountResult::OfficialSpaceJoined(Err(e))
+            | AccountResult::OfficialSpaceDismissed(Err(e)) => {
+                out.push(Update::Official(crate::official::Answer::Failed(e)));
+                return;
+            }
             AccountResult::InviteJoined { request, result } => {
                 if request == self.invite_request {
                     let result = result.map(|joined| {
@@ -1596,6 +1773,8 @@ impl Live {
         });
         self.token = Some(token);
         self.check_klipy();
+        // Whether to offer the official Caper space, once the spaces are in.
+        self.account(AccountOperation::LoadOfficialSpace);
         // The DM list arrives with the account (`SignedInDirects`).
         // Blocked people's DMs show the blocked bar; muted ones their bell.
         self.load_blocks();
@@ -1627,6 +1806,7 @@ impl Live {
                 false,
                 None,
                 None,
+                &[],
             ))));
         }
         self.spaces = Some(spaces);
@@ -1748,10 +1928,15 @@ impl Live {
         author: Option<&core::Author>,
     ) -> Option<caper_client::mentions::Profile> {
         let me = self.account_id.as_deref();
-        let members = self
+        // A large space's later pages and search results know people too.
+        let members: Vec<core::Member> = self
             .detail
-            .as_ref()
-            .map_or(&[][..], |d| d.members.as_slice());
+            .iter()
+            .flat_map(|d| &d.members)
+            .chain(self.member_pages.iter().flat_map(|p| p.known()))
+            .cloned()
+            .collect();
+        let members = members.as_slice();
         let mut profile = match author {
             Some(a) => Some(mentions::author_profile(
                 a,
@@ -2022,7 +2207,12 @@ impl Live {
         let member_of_open = self
             .detail
             .as_ref()
-            .filter(|d| d.members.iter().any(|m| m.id == id))
+            .filter(|d| {
+                d.members
+                    .iter()
+                    .chain(self.member_pages.iter().flat_map(|p| p.known()))
+                    .any(|m| m.id == id)
+            })
             .map(|d| d.space.id.as_str());
         self.spaces
             .iter()
@@ -3190,6 +3380,7 @@ impl Live {
             true,
             None,
             self.direct_head(),
+            &[],
         );
         let mut about = vec![(false, None); c.messages.len()];
         for m in &pins {
@@ -3228,9 +3419,138 @@ impl Live {
         self.detail.as_ref().map_or_else(HashMap::new, |d| {
             d.members
                 .iter()
+                .chain(self.member_pages.iter().flat_map(|p| p.known()))
                 .map(|m| (m.id.as_str(), m.username.as_str()))
                 .collect()
         })
+    }
+
+    /// The open space's pages past its first (`member_pages`), when they
+    /// belong to it: listed after the first page.
+    fn extra_members(&self) -> Vec<core::Member> {
+        match (&self.member_pages, &self.detail) {
+            (Some(pages), Some(d)) if pages.space == d.space.id => pages.known().cloned().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Who is online: the first page's presence, and the members watched
+    /// by id that aren't offline.
+    pub fn online(&self) -> HashSet<String> {
+        let mut online = self.online_first.clone();
+        if let (Some(pages), Some((_, watched))) = (&self.member_pages, &self.member_watch) {
+            online.extend(
+                watched
+                    .iter()
+                    .filter(|id| pages.statuses.get(*id).is_some_and(|s| s != "offline"))
+                    .cloned(),
+            );
+        }
+        online
+    }
+
+    /// A large space's member list for search `query` (`None` for small
+    /// spaces): keeps its pages with the open space and watches the members
+    /// it shows by id.
+    pub fn paging(&mut self, query: &str) -> Option<Paging> {
+        use caper_client::member_pages::{self, MemberPages, search_key};
+        let detail = self.detail.as_ref().filter(|_| self.token.is_some());
+        MemberPages::follow(&mut self.member_pages, detail);
+        self.member_query = query.to_owned();
+        let paging = match (&self.member_pages, detail) {
+            (Some(pages), Some(d)) => {
+                let watched = pages.watched(&d.members, query);
+                let first: HashSet<&str> = d.members.iter().map(|m| m.id.as_str()).collect();
+                let searching = !search_key(query).is_empty();
+                Some((
+                    Paging {
+                        found: searching.then(|| {
+                            pages
+                                .results(query)
+                                .map(|found| found.iter().map(|m| m.id.clone()).collect())
+                        }),
+                        unwatched: pages
+                            .known()
+                            .map(|m| m.id.as_str())
+                            .filter(|id| {
+                                !first.contains(id) && !watched.iter().any(|w| w.as_str() == *id)
+                            })
+                            .map(str::to_owned)
+                            .collect(),
+                        more: pages
+                            .next
+                            .as_ref()
+                            .filter(|_| !searching)
+                            .map(|_| pages.loading),
+                        count: member_pages::count(d),
+                    },
+                    (pages.space.clone(), watched),
+                ))
+            }
+            _ => None,
+        };
+        let (paging, watch) = match paging {
+            Some((paging, watch)) => (Some(paging), Some(watch)),
+            None => (None, None),
+        };
+        let watch = watch.filter(|(_, ids)| !ids.is_empty());
+        if watch != self.member_watch {
+            let command = match (&watch, &self.member_watch) {
+                (Some((space, ids)), _) => Some((space.clone(), ids.clone())),
+                (None, Some((space, _))) => Some((space.clone(), Vec::new())),
+                (None, None) => None,
+            };
+            if let Some((space, ids)) = command {
+                self.worker.send(Command::WatchPresence { space, ids });
+            }
+            self.member_watch = watch;
+        }
+        paging
+    }
+
+    /// A large space's next page of members (its list reached the end, or
+    /// Show more members), unless one loads, everyone loaded or a search
+    /// shows instead. Whether one started.
+    pub fn load_more_members(&mut self) -> bool {
+        if !caper_client::member_pages::search_key(&self.member_query).is_empty() {
+            return false;
+        }
+        let Some(pages) = self.member_pages.as_mut() else {
+            return false;
+        };
+        let space = pages.space.clone();
+        let Some(after) = pages.load_more() else {
+            return false;
+        };
+        self.account(AccountOperation::LoadMemberPage {
+            space,
+            after: Some(after),
+            query: None,
+        });
+        true
+    }
+
+    /// A large space's search, once typing paused (`SEARCH_DELAY`).
+    pub fn search_members(&mut self, query: &str) {
+        let Some(pages) = self.member_pages.as_mut() else {
+            return;
+        };
+        let space = pages.space.clone();
+        let before = pages.known().count();
+        let key = pages.search(query);
+        // The last search's results leave the list with it.
+        let dropped = pages.known().count() != before;
+        if let Some(key) = key {
+            self.account(AccountOperation::LoadMemberPage {
+                space,
+                after: None,
+                query: Some(key),
+            });
+        }
+        if dropped {
+            let rebuilt = self.rebuilt().map(Box::new);
+            self.queued.push(Update::Members(rebuilt));
+        }
     }
 
     pub fn retry_reactors(&mut self, id: &str) {
@@ -3648,6 +3968,7 @@ impl Live {
             false,
             self.unread_row().as_deref(),
             self.direct_head(),
+            &self.extra_members(),
         ))
     }
 
@@ -3774,6 +4095,7 @@ impl Live {
             true,
             None,
             self.direct_head(),
+            &[],
         );
         Some((c, ids, count))
     }
@@ -4579,14 +4901,16 @@ impl Live {
             .map(|c| (c.id.clone(), c.name.clone()))
             .collect();
         let channel = channel.filter(|id| public.iter().any(|(p, _)| p == id));
-        Some(crate::invite_people::InvitePeople::new(
+        let mut ip = crate::invite_people::InvitePeople::new(
             d.space.id.clone(),
             d.space.name.clone(),
             channel,
             public,
             prefix,
             d.members.clone(),
-        ))
+        );
+        ip.join_channel.clone_from(&d.join_channel_id);
+        Some(ip)
     }
 
     /// Group settings for group DM `id` (its name and members), or its
@@ -4837,6 +5161,7 @@ impl Live {
             false,
             None,
             self.direct_head(),
+            &[],
         ))
     }
 
@@ -5170,6 +5495,7 @@ impl Live {
                         false,
                         None,
                         None,
+                        &[],
                     ))));
                 }
                 let next = self
@@ -5721,6 +6047,7 @@ impl Live {
                 self.in_channel(m)
                     && core::sequence(&m.seq).is_ok_and(|s| s > read && s <= last)
                     && self.me.as_deref() != Some(m.author.id.as_str())
+                    && !caper_client::joins::is_join(m)
             })
             .map(|m| m.id.clone())
     }
@@ -6053,6 +6380,7 @@ impl Live {
                         false,
                         unread.as_deref(),
                         self.direct_head(),
+                        &self.extra_members(),
                     );
                     // Whether each joined channel's voice can be joined,
                     // once per account (egui's `refresh_media_status`).
@@ -6817,13 +7145,22 @@ impl Live {
                 members,
                 ..
             }) if generation == current => {
-                out.push(Update::Presence(
-                    members
-                        .into_iter()
-                        .filter(|p| p.status != "offline")
-                        .map(|p| p.user_id)
-                        .collect(),
-                ));
+                self.online_first = members
+                    .into_iter()
+                    .filter(|p| p.status != "offline")
+                    .map(|p| p.user_id)
+                    .collect();
+                out.push(Update::Presence(self.online()));
+            }
+            Event::Gateway(gateway::GatewayEvent::ExtraPresence {
+                generation,
+                space,
+                members,
+            }) if generation == current => {
+                if let Some(pages) = self.member_pages.as_mut().filter(|p| p.space == space) {
+                    pages.presence(members);
+                    out.push(Update::Presence(self.online()));
+                }
             }
             Event::Gateway(gateway::GatewayEvent::Status {
                 generation,
@@ -7380,7 +7717,9 @@ fn link_cards(m: &core::Message) -> Vec<model::LinkCard> {
     })
 }
 
-/// The displayed conversation for one channel's history.
+/// The displayed conversation for one channel's history. `extra` lists a
+/// large space's members past its first page (`member_pages`) after it.
+#[allow(clippy::too_many_arguments)]
 pub fn conversation(
     spaces: &core::Spaces,
     detail: Option<&core::SpaceDetail>,
@@ -7390,13 +7729,18 @@ pub fn conversation(
     thread: bool,
     unread: Option<&str>,
     direct: Option<model::Direct>,
+    extra: &[core::Member],
 ) -> (Conversation, Ids) {
     // A DM lists no members: its authors are known from its messages.
-    let order = if direct.is_some() {
+    let mut order = if direct.is_some() {
         Vec::new()
     } else {
         detail.map_or_else(Vec::new, |d| d.member_order(channel))
     };
+    if direct.is_none() && !extra.is_empty() {
+        let mut listed: HashSet<&str> = order.iter().map(|&m| m.id.as_str()).collect();
+        order.extend(extra.iter().filter(|m| listed.insert(m.id.as_str())));
+    }
     let mut ids = Ids {
         members: order.iter().map(|m| m.id.clone()).collect(),
         spaces: spaces.spaces.iter().map(|s| s.id.clone()).collect(),
@@ -7425,6 +7769,20 @@ pub fn conversation(
         if thread {
             row.thread_replies = None;
             row.thread_context = false;
+        } else if caper_client::joins::is_join(m) {
+            // A run of joins shows as one line at its first.
+            match ids.join_head(m, out.len()) {
+                Some(head) => {
+                    join_add(&mut out[head], m);
+                    set_join(&mut row, model::Join::Hidden);
+                }
+                None => set_join(
+                    &mut row,
+                    model::Join::Line(vec![(m.id.clone(), m.author.name.clone())]),
+                ),
+            }
+        } else {
+            ids.join_head(m, out.len());
         }
         out.push(row);
     }
@@ -7482,6 +7840,7 @@ pub fn conversation(
         .map(|s| model::Space {
             name: s.name.clone(),
             icon: crate::avatars::Avatar::icon(s),
+            official: s.official,
         })
         .collect();
     let mut c = Conversation::live(spaces, space, channels, selected, members, out);
@@ -7621,7 +7980,13 @@ pub fn last_editable<'a>(
             Some(root) => m.id == root || m.thread_root_id.as_deref() == Some(root),
             None => m.is_channel_message(),
         })
-        .filter(|m| m.author.id == me && !m.is_deleted() && m.forward.is_none())
+        // A join announcement can't be edited.
+        .filter(|m| {
+            m.author.id == me
+                && !m.is_deleted()
+                && m.forward.is_none()
+                && !caper_client::joins::is_join(m)
+        })
         .last()
 }
 
@@ -7728,6 +8093,7 @@ pub fn message(
         forward: m.forward.clone().filter(|_| !deleted),
         forward_revealed: Default::default(),
         links: link_cards(m),
+        join: None,
     }
 }
 
@@ -8542,7 +8908,7 @@ mod tests {
             invitations: Vec::new(),
             limits: None,
         };
-        let (empty, ids) = conversation(&spaces, None, None, &[], None, false, None, None);
+        let (empty, ids) = conversation(&spaces, None, None, &[], None, false, None, None, &[]);
         assert!(empty.spaces.is_empty() && empty.channels.is_empty() && empty.members.is_empty());
         assert!(!empty.has_conversation());
         assert_eq!(ids.open, None);
@@ -8562,6 +8928,7 @@ mod tests {
                 own: false,
                 note: "".into(),
             }),
+            &[],
         );
         assert!(direct.has_conversation());
         assert!(direct.spaces.is_empty() && direct.channels.is_empty());

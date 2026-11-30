@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Ban, MoreHorizontal, Pin, SmilePlus } from "lucide-react";
+import { Ban, MoreHorizontal, Pin, SmilePlus, UserPlus } from "lucide-react";
 import { Reply, Thread } from "../../../../shared/message-icons.ts";
 import MessageReactions, { type ReactionSave } from "./MessageReactions.tsx";
 import { preloadReactionPicker, useQuickReactions } from "./MessageActions.tsx";
@@ -295,6 +295,8 @@ export interface MessageRowProps {
   divider?: string;
   /** The blocked run this message belongs to, by its first message. */
   runFirst?: string;
+  /** The run of "joined the space" messages this one belongs to; its first message shows it. */
+  joinRun?: { first: string; people: ChatMessage[] };
   runCount?: number;
   runShown: boolean;
   grouped: boolean;
@@ -345,6 +347,7 @@ function MessageRowView({
   runFirst,
   runCount = 0,
   runShown,
+  joinRun,
   grouped,
   continued,
   newMessages,
@@ -437,6 +440,55 @@ function MessageRowView({
             Show
           </button>
         </div>
+      </div>
+    );
+  }
+  if (joinRun) {
+    // Every join stays one list item, so history paging is unchanged.
+    if (joinRun.first !== message.clientMessageId) return <div className="chat-blocked-hidden" />;
+    const people = joinRun.people;
+    const shown = people.length > 3 ? people.slice(0, 2) : people;
+    const others = people.length - shown.length;
+    const joiner = (person: ChatMessage) => (
+      <button
+        key={person.clientMessageId}
+        type="button"
+        className="chat-join-name"
+        onClick={(event) => actions.openAuthor(person.author, event.currentTarget)}
+      >
+        {person.author.name}
+      </button>
+    );
+    return (
+      <div data-motion-key={message.clientMessageId}>
+        {divider && (
+          <div className="chat-date-divider">
+            <time dateTime={message.createdAt}>{divider}</time>
+          </div>
+        )}
+        {newMessages && (
+          <div className="chat-date-divider chat-new-messages" role="separator" aria-label="New messages">
+            <span>New messages</span>
+          </div>
+        )}
+        <article
+          ref={row}
+          className={`chat-join${arriving ? " chat-message-arrive" : ""}${jumpAt !== undefined ? " chat-message-jump-target" : ""}`}
+          data-message-key={message.clientMessageId}
+          data-message-id={"id" in message ? message.id : undefined}
+        >
+          <UserPlus size={16} aria-hidden="true" />
+          <p>
+            {shown.map((person, index) => (
+              <Fragment key={person.clientMessageId}>
+                {index > 0 && (index === shown.length - 1 && !others ? " and " : ", ")}
+                {joiner(person)}
+              </Fragment>
+            ))}
+            {others > 0 && ` and ${others} others`} joined the space.
+          </p>
+          {hydrated && <time dateTime={message.createdAt}>{timeFormatter.format(new Date(message.createdAt))}</time>}
+        </article>
       </div>
     );
   }

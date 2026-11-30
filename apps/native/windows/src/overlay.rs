@@ -356,6 +356,9 @@ pub enum Kind {
     Reactions,
     Forward,
     ForwardConversation,
+    /// "Welcome to Caper": the one-time offer to join the official Caper
+    /// space (`official`).
+    Official,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -422,7 +425,9 @@ pub enum Part {
     SaveName,
     /// Manage space's vanity link: its Save or Change, Copy and Turn off
     /// (`space_settings::VANITY_*`), and its heading, guidance, the link's
-    /// host before the name, and why it failed.
+    /// host before the name, and why it failed. Its Join messages section
+    /// uses them too (`space_settings::JOIN_*`): the Post in picker and its
+    /// choices, and its heading, guidance and error.
     Vanity(u8),
     VanityText(u8),
     Member(usize),
@@ -495,7 +500,8 @@ impl Part {
             Self::LinkRevoke(k) => 90_000 + k,
             Self::SaveName => 30_206,
             Self::Vanity(k) => 30_600 + k as usize,
-            Self::VanityText(k) => 30_700 + k as usize,
+            // Clear of `Vanity`'s range, which Join messages' choices fill.
+            Self::VanityText(k) => 31_000 + k as usize,
             Self::Unsaved => 30_207,
             Self::Reset => 30_208,
             Self::SaveChanges => 30_209,
@@ -639,6 +645,8 @@ pub struct Dialog {
     /// (id, title), and the one chosen.
     pub categories: Vec<(String, String)>,
     pub category_choice: Option<String>,
+    /// The official Caper space offered (`Kind::Official`).
+    pub official: Option<Box<core::OfficialSpace>>,
     /// A confirmation's keyboard focus, Cancel or its action: Cancel
     /// first, as web's dialog autofocuses it.
     pub button: Option<Part>,
@@ -735,6 +743,7 @@ impl Dialog {
             category: None,
             categories: Vec::new(),
             category_choice: None,
+            official: None,
             button: matches!(
                 kind,
                 Kind::Delete | Kind::Block | Kind::LeaveSpace | Kind::LeaveChannel
@@ -755,6 +764,7 @@ impl Dialog {
             Kind::Reactions => "Reactions".into(),
             Kind::Forward => "Forward message".into(),
             Kind::ForwardConversation => "Forwarded conversation".into(),
+            Kind::Official => "Welcome to Caper".into(),
             Kind::Edit => "Edit message".into(),
             Kind::Delete => "Delete message?".into(),
             Kind::History => "Message history".into(),
@@ -809,7 +819,7 @@ impl Dialog {
             ),
             Kind::JoinInvite | Kind::Invitation => self.invite_note(),
             Kind::Category => self.category_note(),
-            Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation => String::new(),
+            Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation | Kind::Official => String::new(),
             Kind::InvitePeople => self.invite_people_note(),
             Kind::Update => self.update_note(),
             Kind::LeaveSpace => "You will lose access to its channels and conversations. An owner can add you again later.".into(),
@@ -1005,6 +1015,7 @@ impl Dialog {
             (Kind::Profile, _) => "Save profile",
             (Kind::Forward, _) => "Forward",
             (Kind::ForwardConversation, _) => "Close",
+            (Kind::Official, _) => self.official_primary(),
         }
     }
 
@@ -1072,6 +1083,7 @@ impl Dialog {
                         Kind::Update => true,
                         Kind::Profile => self.profile_enabled(part),
                         Kind::Forward | Kind::ForwardConversation => self.forward_enabled(part),
+                        Kind::Official => true,
                     }
             }
             Part::Copy
@@ -1279,6 +1291,9 @@ impl Dialog {
                 ));
             }
             y += height(&note);
+        }
+        if self.kind == Kind::Official {
+            y = self.relayout_official(g, inner, y, &mut parts)?;
         }
         if self.kind == Kind::JoinInvite {
             y += 12.0;
@@ -1643,7 +1658,13 @@ impl Dialog {
                     {
                         self.draw_category_part(g, dc, *part, (x, y, pw, ph))?
                     }
+                    Part::Preview if self.kind == Kind::Official => {
+                        self.draw_official_head(g, dc, (x, y, pw, ph))?
+                    }
                     Part::Preview => self.draw_preview(g, dc, (x, y, pw, ph))?,
+                    Part::Line(k) if self.kind == Kind::Official => {
+                        self.draw_official_line(g, dc, *k, (x, y, pw, ph))?
+                    }
                     Part::Line(k) if self.kind == Kind::Update => {
                         if let Some((line, s)) = self.update_shown.get(*k as usize) {
                             let l = layout(g, s, crate::updates::line_format(g, *line), pw)?;
@@ -2035,7 +2056,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 impl App {
     /// Opens row `i`'s actions menu under its toolbar.
     pub fn open_menu(&mut self, i: usize) {
-        let Some(row) = self.c.messages.get(i) else {
+        // A join line has no actions menu.
+        let Some(row) = self.c.messages.get(i).filter(|m| m.join.is_none()) else {
             return;
         };
         let Some((id, items)) = self.message_items(&row.id, row.pinned_by.is_some(), false) else {
@@ -2463,6 +2485,10 @@ impl App {
         }
         if d.kind == Kind::Update {
             return self.update_activate(part);
+        }
+        // Join space and Not now answer the offer; closing it doesn't.
+        if d.kind == Kind::Official && matches!(part, Part::Primary | Part::Cancel) {
+            return self.official_activate(part);
         }
         if d.kind == Kind::InvitePeople
             && !matches!(

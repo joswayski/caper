@@ -104,6 +104,16 @@ struct Vanity {
     error: Option<String>,
 }
 
+/// Manage space's "Join messages" (web's JoinMessageSettings): the space,
+/// a change in flight and why the last one failed. The chosen channel is
+/// the open space's `join_channel_id`.
+#[derive(Default)]
+struct JoinMessages {
+    space: Option<String>,
+    pending: bool,
+    error: Option<String>,
+}
+
 /// The open space's invite links.
 #[derive(Default)]
 struct Links {
@@ -156,6 +166,7 @@ pub(super) struct Admin {
     clear_member: bool,
     links: Links,
     vanity: Vanity,
+    join_messages: JoinMessages,
     join: Join,
     /// Advanced when lists change, so they redraw.
     revision: u64,
@@ -409,6 +420,14 @@ pub(super) struct AdminWindow {
     category: Option<(gtk::DropDown, Vec<Option<String>>)>,
     /// The category dialog's emoji choice.
     emoji: Option<EmojiChoice>,
+    join_messages: Option<JoinRow>,
+}
+
+/// Manage space's "Post in" picker: Off, then each public channel.
+struct JoinRow {
+    picker: gtk::DropDown,
+    channels: Rc<Vec<Option<String>>>,
+    error: gtk::Label,
 }
 
 /// The category dialog's emoji: Add or Change opens the picker; the chosen
@@ -1049,6 +1068,10 @@ impl App {
             space: Some(space.clone()),
             ..Vanity::default()
         };
+        state.admin.join_messages = JoinMessages {
+            space: Some(space.clone()),
+            ..JoinMessages::default()
+        };
         self.account_op(
             state,
             AccountOperation::VanityLink {
@@ -1669,6 +1692,24 @@ impl App {
                     Err(error) => vanity.error = Some(error),
                 }
             }
+            AccountResult::JoinChannel { space, result }
+                if state.admin.join_messages.space.as_deref() == Some(space.as_str()) =>
+            {
+                state.admin.join_messages.pending = false;
+                match result {
+                    Ok(channel) => {
+                        state.admin.join_messages.error = None;
+                        if let Some(detail) = state
+                            .detail
+                            .as_mut()
+                            .filter(|detail| detail.space.id == space)
+                        {
+                            detail.join_channel_id = channel;
+                        }
+                    }
+                    Err(error) => state.admin.join_messages.error = Some(error),
+                }
+            }
             AccountResult::InvitePreview { request, result }
                 if request == state.admin.join.request =>
             {
@@ -2040,6 +2081,7 @@ impl App {
             vanity: None,
             category: None,
             emoji: None,
+            join_messages: None,
         };
         let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         match &dialog {
@@ -2077,6 +2119,8 @@ impl App {
                     self.build_custom_links(&state, &body, &mut widgets);
                     body.append(&separator());
                     self.build_vanity(&body, &mut widgets);
+                    body.append(&separator());
+                    self.build_join_messages(&state, &body, &mut widgets);
                     body.append(&separator());
                     let invited = gtk::Box::new(gtk::Orientation::Vertical, 6);
                     body.append(&invited);
@@ -2632,6 +2676,80 @@ impl App {
                 change: Some(name),
             },
         );
+    }
+
+    /// "Join messages": where "joined the space" lines go, or Off. Only
+    /// public channels: everyone in the space should see them. A change
+    /// saves at once.
+    fn build_join_messages(
+        self: &Rc<Self>,
+        state: &State,
+        body: &gtk::Box,
+        widgets: &mut AdminWindow,
+    ) {
+        let Some(detail) = state.detail.as_ref() else {
+            return;
+        };
+        body.append(&heading("Join messages"));
+        body.append(&hint(
+            "Say hello when someone joins: a quiet line in this channel that never notifies anyone or counts as unread.",
+        ));
+        let field = label("Post in", &["field", "plain"]);
+        body.append(&field);
+        let mut channels = vec![None];
+        let mut names = vec!["Off".to_owned()];
+        for channel in detail.channels.iter().filter(|channel| !channel.private) {
+            channels.push(Some(channel.id.clone()));
+            names.push(format!("#{}", channel.name));
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let picker = gtk::DropDown::from_strings(&names);
+        picker.set_halign(gtk::Align::Start);
+        field.set_mnemonic_widget(Some(&picker));
+        picker.set_selected(
+            channels
+                .iter()
+                .position(|id| *id == detail.join_channel_id)
+                .unwrap_or(0) as u32,
+        );
+        body.append(&picker);
+        let error = label("", &["error"]);
+        error.set_wrap(true);
+        error.set_visible(false);
+        body.append(&error);
+        let channels = Rc::new(channels);
+        let (weak, choices) = (Rc::downgrade(self), channels.clone());
+        picker.connect_selected_notify(move |picker| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let channel = choices.get(picker.selected() as usize).cloned().flatten();
+            // Busy while `update_admin` puts the saved choice back.
+            let Ok(mut state) = app.state.try_borrow_mut() else {
+                return;
+            };
+            let Some(space) = state.admin.join_messages.space.clone() else {
+                return;
+            };
+            let saved = state
+                .detail
+                .as_ref()
+                .filter(|detail| detail.space.id == space)
+                .map(|detail| detail.join_channel_id.clone());
+            if state.admin.join_messages.pending || saved.as_ref() == Some(&channel) {
+                return;
+            }
+            state.admin.join_messages.pending = true;
+            state.admin.join_messages.error = None;
+            app.account_op(&state, AccountOperation::JoinChannel { space, channel });
+            drop(state);
+            app.update_admin();
+        });
+        widgets.join_messages = Some(JoinRow {
+            picker,
+            channels,
+            error,
+        });
     }
 
     fn build_custom_links(
@@ -3221,6 +3339,19 @@ impl App {
             row.off.set_sensitive(!vanity.pending);
             set_error(&row.error, vanity.error.as_deref());
         }
+        if let Some(row) = &widgets.join_messages {
+            let join = &admin.join_messages;
+            row.picker.set_sensitive(!join.pending);
+            // A failed change goes back to the saved channel.
+            if !join.pending
+                && let Some(saved) = state.detail.as_ref().map(|detail| &detail.join_channel_id)
+                && let Some(index) = row.channels.iter().position(|id| id == saved)
+                && row.picker.selected() != index as u32
+            {
+                row.picker.set_selected(index as u32);
+            }
+            set_error(&row.error, join.error.as_deref());
+        }
         if let Some(entry) = &widgets.name {
             entry.set_sensitive(!busy);
         }
@@ -3755,6 +3886,12 @@ impl App {
             return;
         };
         root.set_visible(true);
+        // The dialog is titled with the space; the official one says so.
+        if preview.space.official {
+            let pill = super::official::pill(&self.images);
+            pill.set_halign(gtk::Align::Start);
+            root.append(&pill);
+        }
         // As on web's invite page: the inviter's avatar and sentence, its name
         // and channel emphasised, then the membership line.
         let inviter = &preview.inviter;

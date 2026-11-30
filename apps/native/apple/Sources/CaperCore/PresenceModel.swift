@@ -3,7 +3,7 @@ import Observation
 
 @MainActor @Observable
 public final class PresenceModel {
-    public var query = ""
+    public var query = "" { didSet { if query != oldValue { searchMembers() } } }
     public var online = false
     public var error: String?
     public private(set) var statuses: [String: PresenceStatus] = [:]
@@ -25,25 +25,72 @@ public final class PresenceModel {
     private var generation = 0
     private var spaceID: String?
     private var members: [Member] = []
+    /// A large space's later pages and server search; nil for a space whose
+    /// payload lists everyone (and old servers), which behaves as before.
+    private var pages: MemberPages?
+    /// The first page's ids, which the space subscription covers.
+    private var firstPage: Set<String> = []
+    /// Live status of later pages' members, from id subscriptions.
+    private var extraStatuses: [String: PresenceStatus] = [:]
+    private var watchedIDs: Set<String> = []
+    private struct ExtraSubscription { let id: String; let spaceID: String; let ids: [String] }
+    @ObservationIgnored private var extraSubscriptions: [ExtraSubscription] = []
+    /// Subscription changes run one after another, each applying the latest wanted set.
+    @ObservationIgnored private var extraTask: Task<Void, Never>?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    /// The cursor the list's end last loaded, so a failed page waits for Show more members.
+    @ObservationIgnored private var endLoaded: String?
 
     public init(api: APIClient) {
         self.api = api
     }
 
     public var visibleMembers: [Member] {
-        let filter = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return members.filter { filter.isEmpty || $0.displayName.localizedCaseInsensitiveContains(filter) || $0.username.localizedCaseInsensitiveContains(filter) }
+        MemberPages.shown(members: members, pages: pages, query: query) ?? []
     }
 
-    public func status(for member: Member) -> PresenceStatus { statuses[member.id] ?? .unknown }
+    /// The list is a large space's first page; later pages and search come from the server.
+    public var paged: Bool { pages != nil }
+    /// A paged search the server hasn't answered yet ("Searching…").
+    public var searching: Bool {
+        guard let pages, !MemberPages.searchKey(query).isEmpty else { return false }
+        return pages.results(for: query) == nil
+    }
+    /// More members to load (Show more members); hidden while searching.
+    public var canLoadMore: Bool { pages?.next != nil && MemberPages.searchKey(query).isEmpty }
+    public var loadingMore: Bool { pages?.loading == true }
 
-    public func watch(spaceID: String, members: [Member]) async {
+    public func status(for member: Member) -> PresenceStatus {
+        if pages == nil || firstPage.contains(member.id) { return statuses[member.id] ?? .unknown }
+        return extraStatuses[member.id] ?? .unknown
+    }
+
+    /// A loaded member past the watched ones: listed under "More members" with no status.
+    public func isUnwatched(_ member: Member) -> Bool {
+        pages != nil && !firstPage.contains(member.id) && !watchedIDs.contains(member.id)
+    }
+
+    /// `memberCount` larger than `members` pages the list; `after` is the
+    /// first page's last username in server order (default: the last member).
+    public func watch(spaceID: String, members: [Member], memberCount: Int? = nil, after: String? = nil) async {
         let sameSpace = self.spaceID == spaceID
         self.members = members
+        let ids = Set(members.map(\.id))
+        if firstPage != ids { firstPage = ids }
+        let paged = (memberCount ?? 0) > members.count
         // Channels share the space roster. Refresh names/avatars without
         // dropping live statuses or restarting the unchanged subscription.
-        if sameSpace { return }
+        if sameSpace {
+            if !paged { if pages != nil { searchTask?.cancel(); pages = nil } }
+            else if pages == nil { pages = MemberPages(spaceID: spaceID, next: after ?? members.last?.username); searchMembers() }
+            syncExtraPresence()
+            return
+        }
+        searchTask?.cancel(); searchTask = nil
+        pages = nil; endLoaded = nil
         query = ""
+        extraStatuses = [:]; watchedIDs = []
+        if paged { pages = MemberPages(spaceID: spaceID, next: after ?? members.last?.username) }
         generation += 1
         let attempt = generation
         let previous = subscriptionID
@@ -53,8 +100,101 @@ public final class PresenceModel {
         loading = snapshots[spaceID] == nil
         retries = 0
         scheduleRetry(generation: attempt, after: .seconds(10))
+        syncExtraPresence()
         if let previous { await gateway.unsubscribe(previous) }
         await subscribe(generation: attempt)
+    }
+
+    /// The next page of a large space (its list's end, or Show more members), one at a time.
+    public func loadMore() async {
+        guard let spaceID, var current = pages, current.spaceID == spaceID, let next = current.next, !current.loading else { return }
+        current.loading = true
+        pages = current
+        let attempt = generation
+        let page = try? await api.spaceMemberPage(spaceID: spaceID, after: next)
+        guard generation == attempt, self.spaceID == spaceID, var latest = pages, latest.spaceID == spaceID, latest.next == next else { return }
+        // A failed page just stops loading: Show more members tries again.
+        if let page { latest = latest.appended(page, firstPage: firstPage) } else { latest.loading = false }
+        pages = latest
+        syncExtraPresence()
+    }
+
+    /// The list's end came into view: loads the next page once per cursor.
+    public func loadMoreAtEnd() async {
+        guard let next = pages?.next, next != endLoaded else { return }
+        endLoaded = next
+        await loadMore()
+    }
+
+    /// A paged list searches the server, debounced like web.
+    private func searchMembers() {
+        guard var current = pages else { return }
+        let key = MemberPages.searchKey(query)
+        guard key != current.query else { return }
+        searchTask?.cancel(); searchTask = nil
+        current.query = key; current.found = nil
+        pages = current
+        syncExtraPresence()
+        guard !key.isEmpty else { return }
+        let spaceID = current.spaceID
+        searchTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            guard let self else { return }
+            // A failed search shows an empty list.
+            let found = (try? await self.api.spaceMemberPage(spaceID: spaceID, query: key))?.members ?? []
+            guard !Task.isCancelled, self.spaceID == spaceID, var latest = self.pages, latest.spaceID == spaceID, latest.query == key else { return }
+            latest.found = found
+            self.pages = latest
+            self.syncExtraPresence()
+        }
+    }
+
+    /// Watches the wanted later-page members by id, in subscriptions of
+    /// `MemberPages.chunk`; this socket's only other one is the first page's.
+    private func syncExtraPresence() {
+        let previous = extraTask
+        extraTask = Task { [weak self] in
+            await previous?.value
+            await self?.applyExtraPresence()
+        }
+    }
+
+    private func applyExtraPresence() async {
+        let space = spaceID
+        let wanted: [String] = space == nil ? [] : (pages?.watched(firstPage: firstPage) ?? [])
+        let ids = Set(wanted)
+        if watchedIDs != ids { watchedIDs = ids }
+        let chunks = MemberPages.chunks(wanted)
+        // Unchanged leading chunks keep their subscriptions: a new page only adds.
+        var kept = 0
+        while kept < extraSubscriptions.count, kept < chunks.count,
+              extraSubscriptions[kept].spaceID == space, extraSubscriptions[kept].ids == chunks[kept] { kept += 1 }
+        let stale = extraSubscriptions[kept...]
+        extraSubscriptions.removeSubrange(kept...)
+        for subscription in stale { await gateway.unsubscribe(subscription.id) }
+        guard let space else { return }
+        for chunk in chunks.dropFirst(kept) {
+            let id = await gateway.subscribePresence(spaceID: space, userIDs: chunk) { [weak self] event in
+                self?.receiveExtra(event, spaceID: space, ids: chunk)
+            }
+            extraSubscriptions.append(ExtraSubscription(id: id, spaceID: space, ids: chunk))
+        }
+    }
+
+    private func receiveExtra(_ event: [String: Any], spaceID space: String, ids: [String]) {
+        guard spaceID == space else { return }
+        if event["type"] as? String == "subscription.error" {
+            for id in ids { extraStatuses[id] = nil }
+            return
+        }
+        guard event["type"] as? String == "snapshot", let rawMembers = event["members"] as? [[String: Any]] else { return }
+        var next = extraStatuses
+        for value in rawMembers {
+            guard let id = value["userId"] as? String, watchedIDs.contains(id),
+                  let rawStatus = value["status"] as? String, let status = PresenceStatus(rawValue: rawStatus) else { continue }
+            next[id] = status
+        }
+        if next != extraStatuses { extraStatuses = next }
     }
 
     private func scheduleRetry(generation attempt: Int, after delay: Duration) {
@@ -80,8 +220,12 @@ public final class PresenceModel {
         subscriptionID = nil; spaceID = nil; members = []; statuses = [:]
         snapshots = [:]; loading = false
         retryTask?.cancel(); retryTask = nil
+        searchTask?.cancel(); searchTask = nil
+        pages = nil; firstPage = []; extraStatuses = [:]; watchedIDs = []; endLoaded = nil
         query = ""; online = false; error = nil
+        syncExtraPresence()
         if let previous { await gateway.unsubscribe(previous) }
+        await extraTask?.value
     }
 
     private func subscribe(generation attempt: Int) async {

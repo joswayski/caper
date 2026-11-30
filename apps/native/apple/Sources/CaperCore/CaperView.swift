@@ -834,6 +834,8 @@ public enum WorkspaceSheet: Identifiable {
     case groupSettings(String), leaveGroup(String)
     /// A new channel preselected in a category, a new category, and a category's settings.
     case createChannelIn(ChannelCategory), createCategory, editCategory(ChannelCategory)
+    /// The one-time offer to join the official Caper space.
+    case officialSpace(OfficialSpaceOffer)
     public var id: String {
         switch self {
         case .invitePeople(let spaceID, let channelID): "invite-people-\(spaceID)-\(channelID ?? "default")"
@@ -858,6 +860,7 @@ public enum WorkspaceSheet: Identifiable {
         case .createChannelIn(let category): "create-channel-\(category.id)"
         case .createCategory: "create-category"
         case .editCategory(let category): "edit-category-\(category.id)"
+        case .officialSpace: "official-space"
         }
     }
 }
@@ -7884,8 +7887,8 @@ struct WorkspaceSheetView: View {
             case .connection: ScrollView { ConnectionDetailsView(voice: model.voice, close: close) }
             case .privacy: PrivacySheet(model: model, close: close)
             case .notifications: NotificationsSheet(model: model, close: close)
-            // The SwiftUI comparison app opens no group or category dialogs (fixture benchmark only).
-            case .groupSettings, .createCategory, .editCategory: EmptyView()
+            // The SwiftUI comparison app opens no group or category dialogs or offers (fixture benchmark only).
+            case .groupSettings, .createCategory, .editCategory, .officialSpace: EmptyView()
             case .createChannelIn: ChannelEditor(model: model, channel: nil, close: close)
             case .leaveGroup(let id):
                 ConfirmationSheet(title: GroupDirect.leaveTitle(model.directMessages.first { $0.id == id }), detail: GroupDirect.leaveDetail,

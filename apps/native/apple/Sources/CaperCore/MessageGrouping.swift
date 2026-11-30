@@ -24,9 +24,11 @@ enum MessageGrouping {
     /// same account wrote both within five minutes on the same local day (no
     /// date divider between them). A "Replied to a thread" broadcast in the
     /// channel keeps its full header; in its thread it is an ordinary reply.
+    /// A "joined the space" line (`JoinRuns`) never groups either way.
     static func isGrouped(_ message: ChatMessage, after previous: ChatMessage?, inThread: Bool,
                           calendar: Calendar = .current) -> Bool {
-        guard let previous, message.replyTo == nil, inThread || message.threadRootId == nil else { return false }
+        guard let previous, message.replyTo == nil, inThread || message.threadRootId == nil,
+              !message.isJoin, !previous.isJoin else { return false }
         return follows(authorID: message.author.id, at: ChatTimestamp.date(message.createdAt),
                        previousAuthorID: previous.author.id, previousDate: ChatTimestamp.date(previous.createdAt),
                        calendar: calendar)
@@ -34,7 +36,7 @@ enum MessageGrouping {
 
     static func isGrouped(_ pending: PendingMessage, author: ChatAuthor?, after previous: ChatMessage?, inThread: Bool,
                           calendar: Calendar = .current) -> Bool {
-        guard let previous, pending.replyTo == nil, inThread || pending.threadRootId == nil else { return false }
+        guard let previous, pending.replyTo == nil, inThread || pending.threadRootId == nil, !previous.isJoin else { return false }
         return follows(authorID: author?.id, at: ChatTimestamp.date(pending.createdAt),
                        previousAuthorID: previous.author.id, previousDate: ChatTimestamp.date(previous.createdAt),
                        calendar: calendar)
@@ -50,6 +52,8 @@ enum MessageGrouping {
         var previous: (id: String, authorID: String, date: Date?)?
         func visit(_ message: ChatMessage) {
             if message.id == breakBeforeID { previous = nil }
+            // A join line stands alone: nothing groups under it.
+            if message.isJoin { previous = nil; return }
             let date = ChatTimestamp.date(message.createdAt)
             if let previous, message.replyTo == nil, inThread || message.threadRootId == nil,
                follows(authorID: message.author.id, at: date, previousAuthorID: previous.authorID,
@@ -96,7 +100,7 @@ enum ChannelUnreadDivider {
                       || Sequence.isSuccessor($0.seq, of: readSeq)
               }) else { return nil }
         return messages.first {
-            $0.isChannelMessage && !$0.isDeleted && $0.author.id != viewerID && !blocked.contains($0.author.id)
+            $0.isChannelMessage && !$0.isDeleted && !$0.isJoin && $0.author.id != viewerID && !blocked.contains($0.author.id)
                 && (try? Sequence.compare($0.seq, readSeq)) == .orderedDescending
                 && (try? Sequence.compare($0.seq, lastSeq)).map { $0 != .orderedDescending } == true
         }?.id

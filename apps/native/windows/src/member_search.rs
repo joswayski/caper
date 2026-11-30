@@ -6,9 +6,10 @@
 use crate::composer::{Composer, LINE};
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
+use crate::model::Conversation;
 use crate::overlay::Rect;
 use crate::theme::*;
-use crate::{App, EV_FOCUS, EV_SCREEN, EV_TEXT, TIMER_CARET};
+use crate::{App, EV_FOCUS, EV_SCREEN, EV_TEXT, TIMER_CARET, TIMER_LIVE, live};
 use windows::Win32::Foundation::{LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -22,6 +23,10 @@ const FIELD_H: f32 = 32.0;
 const BUTTON: f32 = 28.0;
 pub const PLACEHOLDER: &str = "Search members";
 pub const NO_MATCH: &str = "No members match your search.";
+/// Show more members' height, inside a member row's.
+pub const MORE_H: f32 = 32.0;
+/// A large space's search, once typing pauses (`member_pages::SEARCH_DELAY`).
+pub const TIMER_MEMBER_SEARCH: usize = 58;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
@@ -119,13 +124,27 @@ impl App {
     }
 
     /// The listed members that show, in order (indices into `c.members`):
-    /// with presence, online ones first, as web's Online and Offline.
+    /// with presence, online ones first, as web's Online and Offline; a
+    /// large space's members nothing watches last, under "More members".
     pub fn shown_members(&self) -> Vec<usize> {
         let mut shown = self.matching_members();
         if self.c.presence {
-            shown.sort_by_key(|&i| !self.c.members[i].online);
+            shown.sort_by_key(|&i| (self.unwatched_member(i), !self.c.members[i].online));
+        } else if self.paging.is_some() {
+            shown.sort_by_key(|&i| self.unwatched_member(i));
         }
         shown
+    }
+
+    /// Whether listed member `i` is past those a large space watches
+    /// (`member_pages::EXTRA_WATCHED`): no status, under "More members".
+    pub fn unwatched_member(&self, i: usize) -> bool {
+        self.paging.as_ref().is_some_and(|p| {
+            self.ids
+                .members
+                .get(i)
+                .is_some_and(|id| p.unwatched.contains(id))
+        })
     }
 
     /// How many of `shown` (from `shown_members`) are online.
@@ -133,20 +152,228 @@ impl App {
         shown.iter().filter(|&&i| self.c.members[i].online).count()
     }
 
+    /// Where "More members" starts in `shown` (its length without them).
+    pub fn shown_watched(&self, shown: &[usize]) -> usize {
+        shown.len() - shown.iter().filter(|&&i| self.unwatched_member(i)).count()
+    }
+
     /// The top of the `slot`th shown member's row in the member list, with
-    /// `online` of them online: the Offline heading's band sits above the
-    /// first offline row when online ones precede it.
-    pub fn member_slot_top(&self, slot: usize, online: usize) -> f32 {
-        let band = if self.c.presence && online > 0 && slot >= online {
-            OFFLINE_H
+    /// `online` of them online and "More members" from slot `more`: the
+    /// Offline heading's band sits above the first offline row when online
+    /// ones precede it, and More members' above its first. The list
+    /// scrolls under its heading (`member_scroll`).
+    pub fn member_slot_top(&self, slot: usize, online: usize, more: usize) -> f32 {
+        let mut band = 0.0;
+        if self.c.presence && online > 0 && slot >= online && online < more {
+            band += OFFLINE_H;
+        }
+        if more > 0 && slot >= more {
+            band += OFFLINE_H;
+        }
+        MEMBER_TOP + self.members_top() + MEMBER_H * slot as f32 + band - self.member_scroll
+    }
+
+    /// Who is online in the open space (`live::Update::Presence`). A
+    /// snapshot that changes nobody's dot redraws nothing.
+    pub fn apply_presence(&mut self, online: &std::collections::HashSet<String>) {
+        let mut changed = !std::mem::replace(&mut self.c.presence, true);
+        for (person, id) in self.c.members.iter_mut().zip(&self.ids.members) {
+            let now = online.contains(id);
+            changed |= std::mem::replace(&mut person.online, now) != now;
+        }
+        if changed {
+            self.dirty.members = true;
+            self.need = true;
+        }
+    }
+
+    /// A large space's page or search answered (`live::Update::Members`):
+    /// the rebuilt conversation lists them. When it shows the same
+    /// messages, only the members change: the shown messages keep their
+    /// state and take the new author indices; otherwise it applies as an
+    /// older page would.
+    pub fn members_loaded(&mut self, mut c: Conversation, ids: live::Ids) -> Result<()> {
+        let same = c
+            .messages
+            .iter()
+            .map(|m| &m.id)
+            .eq(self.c.messages.iter().map(|m| &m.id));
+        if !same {
+            return self.prepend_history(c, ids);
+        }
+        for (new, old) in c.messages.iter_mut().zip(self.c.messages.drain(..)) {
+            let author = new.author;
+            *new = old;
+            new.author = author;
+        }
+        c.presence = self.c.presence;
+        let (channels, members) = crate::side_layouts(&self.g, &c)?;
+        self.channel_layouts = channels;
+        self.member_layouts = members;
+        self.c = c;
+        self.ids = ids;
+        if let Some(online) = self.live.as_ref().map(live::Live::online) {
+            self.apply_presence(&online);
+        }
+        self.hover_member = None;
+        self.dirty.members = true;
+        self.need = true;
+        Ok(())
+    }
+
+    /// Where the member list's rows start (client DIPs): they scroll
+    /// under the heading and the search field above.
+    pub fn members_list_top(&self) -> f32 {
+        self.members_y() + HEADER_H + self.members_top()
+    }
+
+    /// Whether (`x`, `y`) is over the member list's rows.
+    pub fn on_member_list(&self, x: f32, y: f32) -> bool {
+        self.members_w() > 0.0
+            && contains(
+                (
+                    self.members_x(),
+                    self.members_list_top(),
+                    self.member_width(),
+                    self.members_y() + self.members_h() - self.members_list_top(),
+                ),
+                x,
+                y,
+            )
+    }
+
+    /// The listed members' whole height under the heading, unscrolled,
+    /// with Show more members after them.
+    fn members_content_h(&self) -> f32 {
+        let shown = self.shown_members();
+        let button = if self.member_more_shown() {
+            MEMBER_H
         } else {
             0.0
         };
-        MEMBER_TOP + self.members_top() + MEMBER_H * slot as f32 + band
+        self.members_end_top(&shown) + button + self.member_scroll + 8.0
+    }
+
+    /// The top of the list's end, under the last of `shown`, with the
+    /// headings' bands above it.
+    fn members_end_top(&self, shown: &[usize]) -> f32 {
+        let (online, more) = (self.shown_online(shown), self.shown_watched(shown));
+        let mut band = 0.0;
+        if self.c.presence && online > 0 && online < more {
+            band += OFFLINE_H;
+        }
+        if more > 0 && more < shown.len() {
+            band += OFFLINE_H;
+        }
+        MEMBER_TOP + self.members_top() + MEMBER_H * shown.len() as f32 + band - self.member_scroll
+    }
+
+    /// The heading's count: everyone in a large space, else those listed.
+    pub fn member_count(&self) -> usize {
+        self.paging
+            .as_ref()
+            .map_or(self.c.listed_members, |p| p.count)
+    }
+
+    /// What an empty list says instead: a large space's search the server
+    /// hasn't answered, or a search that matched nobody.
+    pub fn members_note(&self, shown: &[usize]) -> Option<&'static str> {
+        if !shown.is_empty() {
+            return None;
+        }
+        if self
+            .paging
+            .as_ref()
+            .is_some_and(|p| p.found.as_ref().is_some_and(Option::is_none))
+        {
+            Some(caper_client::member_pages::SEARCHING)
+        } else {
+            self.member_search.as_ref().map(|_| NO_MATCH)
+        }
+    }
+
+    /// Whether (`x`, `y`) is on Show more members while it can load.
+    pub fn on_member_more(&self, x: f32, y: f32) -> bool {
+        self.paging.as_ref().is_some_and(|p| p.more == Some(false))
+            && y >= self.members_list_top()
+            && self.member_more_rect().is_some_and(|r| contains(r, x, y))
+    }
+
+    /// Show more members: a large space with another page, not searching.
+    pub fn member_more_shown(&self) -> bool {
+        self.paging.as_ref().is_some_and(|p| p.more.is_some())
+    }
+
+    /// Show more members' rect, after the last shown member.
+    pub fn member_more_rect(&self) -> Option<Rect> {
+        if !self.member_more_shown() || self.members_w() <= 0.0 {
+            return None;
+        }
+        let top = self.members_end_top(&self.shown_members());
+        Some((
+            self.members_x() + 16.0,
+            self.members_y() + top + 7.0,
+            self.member_width() - 32.0,
+            MORE_H,
+        ))
+    }
+
+    /// Scrolls the member list by `dy` DIPs; nearing its end loads a large
+    /// space's next page.
+    pub fn scroll_members(&mut self, dy: f32) {
+        let max = (self.members_content_h() - self.members_h()).max(0.0);
+        let to = (self.member_scroll + dy).clamp(0.0, max);
+        if to != self.member_scroll {
+            self.member_scroll = to;
+            self.hover_member = None;
+            self.dirty.members = true;
+            self.need = true;
+        }
+        if self.member_scroll >= max - MEMBER_H * 4.0 {
+            self.load_more_members();
+        }
+    }
+
+    /// The next page of a large space's members.
+    pub fn load_more_members(&mut self) {
+        if self.live.as_mut().is_some_and(|l| l.load_more_members()) {
+            self.refresh_paging();
+        }
+    }
+
+    /// The member list's paging after its space, pages or search changed.
+    pub fn refresh_paging(&mut self) {
+        let query = self
+            .member_search
+            .as_ref()
+            .map(|s| String::from_utf16_lossy(&s.field.text))
+            .unwrap_or_default();
+        let paging = self.live.as_mut().and_then(|l| l.paging(&query));
+        if paging != self.paging {
+            self.paging = paging;
+            self.hover_member = None;
+            self.dirty.members = true;
+            self.need = true;
+        }
+        let max = (self.members_content_h() - self.members_h()).max(0.0);
+        if self.member_scroll > max {
+            self.member_scroll = max;
+            self.dirty.members = true;
+            self.need = true;
+        }
     }
 
     fn matching_members(&self) -> Vec<usize> {
         let all = 0..self.c.listed_members;
+        // A large space's search shows whom the server found.
+        if let Some(found) = self.paging.as_ref().and_then(|p| p.found.as_ref()) {
+            let Some(found) = found else {
+                return Vec::new();
+            };
+            return all
+                .filter(|&i| self.ids.members.get(i).is_some_and(|id| found.contains(id)))
+                .collect();
+        }
         let Some(s) = &self.member_search else {
             return all.collect();
         };
@@ -197,6 +424,24 @@ impl App {
         self.dirty.members = true;
         self.events |= EV_SCREEN;
         self.need = true;
+        if self.paging.is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_MEMBER_SEARCH);
+            }
+            if let Some(live) = &mut self.live {
+                live.search_members("");
+            }
+            self.refresh_paging();
+            self.live_soon();
+        }
+    }
+
+    /// Lets `Live`'s queued updates (a rebuilt member list) apply on the
+    /// next turn of the message loop.
+    fn live_soon(&self) {
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_LIVE, 1, None);
+        }
     }
 
     /// Clear and close and Escape give the keyboard back to the composer,
@@ -264,9 +509,40 @@ impl App {
         if text {
             self.hover_member = None;
             self.events |= EV_TEXT | EV_SCREEN;
+            // A large space asks the server once typing pauses; it shows
+            // "Searching…" until then.
+            if self.paging.is_some() {
+                self.member_scroll = 0.0;
+                unsafe {
+                    SetTimer(
+                        Some(self.hwnd),
+                        TIMER_MEMBER_SEARCH,
+                        caper_client::member_pages::SEARCH_DELAY.as_millis() as u32,
+                        None,
+                    );
+                }
+                self.refresh_paging();
+            }
         }
         self.dirty.members = true;
         self.need = true;
+    }
+
+    /// Typing paused: a large space's search asks the server.
+    pub fn member_search_tick(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_MEMBER_SEARCH);
+        }
+        let query = self
+            .member_search
+            .as_ref()
+            .map(|s| String::from_utf16_lossy(&s.field.text))
+            .unwrap_or_default();
+        if let Some(live) = &mut self.live {
+            live.search_members(&query);
+        }
+        self.refresh_paging();
+        self.live_soon();
     }
 
     pub fn member_search_activate(&mut self, p: Part) {

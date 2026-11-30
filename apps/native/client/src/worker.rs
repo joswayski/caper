@@ -472,6 +472,13 @@ pub enum Command {
     },
     Activity,
     StopGateway,
+    /// Live status for members past `space`'s first page, by id
+    /// (`member_pages::watched`), on the open conversation's gateway. Kept
+    /// across its reconnects while the space stays; empty stops watching.
+    WatchPresence {
+        space: String,
+        ids: Vec<String>,
+    },
     StartNotifications {
         epoch: u64,
         token: String,
@@ -542,6 +549,25 @@ pub enum AccountOperation {
         space: String,
         request: u64,
         change: Option<Option<String>>,
+    },
+    /// An owner's choice of channel for "joined the space" messages; `None`
+    /// turns them off.
+    JoinChannel {
+        space: String,
+        channel: Option<String>,
+    },
+    /// `GET /api/official-space`, after the spaces list loads: whether to
+    /// show the one-time offer to join the official Caper space.
+    LoadOfficialSpace,
+    /// The offer's Join space and Not now (each answers it on every device).
+    JoinOfficialSpace,
+    DismissOfficialSpace,
+    /// A large space's next page of members after `after`, or the members
+    /// matching `query` (`member_pages`).
+    LoadMemberPage {
+        space: String,
+        after: Option<String>,
+        query: Option<String>,
     },
     /// The "Join with invite link" preview and join; `request` drops answers
     /// for an input the person has since changed or a dialog they closed.
@@ -632,6 +658,22 @@ pub enum AccountResult {
         space: String,
         request: u64,
         result: Result<Option<String>, String>,
+    },
+    /// The channel join messages go to after a change; `None` when off.
+    JoinChannel {
+        space: String,
+        result: Result<Option<String>, String>,
+    },
+    OfficialSpace(Result<crate::model::OfficialSpace, String>),
+    /// The joined official space and the channel to open.
+    OfficialSpaceJoined(Result<JoinedInvite, String>),
+    OfficialSpaceDismissed(Result<(), String>),
+    /// `LoadMemberPage`'s answer, with what it asked for.
+    MemberPage {
+        space: String,
+        after: Option<String>,
+        query: Option<String>,
+        result: Result<crate::model::MemberPage, String>,
     },
     InvitePreview {
         request: u64,
@@ -1583,6 +1625,9 @@ fn manage<H: Host>(
     visible: Arc<Mutex<Option<(String, Instant)>>>,
 ) {
     let mut gateway: Option<gateway::GatewayControl> = None;
+    // `WatchPresence`'s members, and the space the open gateway watches.
+    let mut extra_presence: Option<(String, Vec<String>)> = None;
+    let mut presence_space: Option<String> = None;
     let mut notifications: Option<(u64, crate::os_notifications::Control)> = None;
     let badge = Arc::new(crate::app_badge::Badge::new(api.clone(), host.clone()));
     let mut credential_generation = 0;
@@ -1736,8 +1781,17 @@ fn manage<H: Host>(
                 if let Some(control) = gateway.take() {
                     control.stop();
                 }
+                // Another space's members aren't watched; the same space's
+                // stay watched through the new connection.
+                presence_space = presence.as_ref().map(|(space, _)| space.clone());
+                if extra_presence
+                    .as_ref()
+                    .is_some_and(|(space, _)| Some(space) != presence_space.as_ref())
+                {
+                    extra_presence = None;
+                }
                 let (gateway_tx, gateway_rx) = mpsc::channel();
-                gateway = Some(gateway::spawn(
+                let control = gateway::spawn(
                     api.base(),
                     token,
                     generation,
@@ -1746,7 +1800,11 @@ fn manage<H: Host>(
                     presence,
                     media,
                     gateway_tx,
-                ));
+                );
+                if let Some((_, ids)) = &extra_presence {
+                    control.watch_extra(ids.clone());
+                }
+                gateway = Some(control);
                 let events = events.clone();
                 let host = host.clone();
                 thread::spawn(move || {
@@ -1759,6 +1817,14 @@ fn manage<H: Host>(
                 if let Some(control) = gateway.take() {
                     control.stop();
                 }
+            }
+            Command::WatchPresence { space, ids } => {
+                if presence_space.as_ref() == Some(&space)
+                    && let Some(control) = &gateway
+                {
+                    control.watch_extra(ids.clone());
+                }
+                extra_presence = (!ids.is_empty()).then_some((space, ids));
             }
             Command::Activity => {
                 if let Some(control) = &gateway {
@@ -2935,6 +3001,7 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
         },
         Command::Connect { .. }
         | Command::StopGateway
+        | Command::WatchPresence { .. }
         | Command::StartNotifications { .. }
         | Command::StopNotifications
         | Command::Activity
@@ -3086,6 +3153,33 @@ fn execute_account(api: &Api, token: &str, operation: AccountOperation) -> Accou
             .map_err(text),
             space,
             request,
+        },
+        AccountOperation::JoinChannel { space, channel } => AccountResult::JoinChannel {
+            result: api
+                .set_join_channel(token, &space, channel.as_deref())
+                .map_err(text),
+            space,
+        },
+        AccountOperation::LoadOfficialSpace => {
+            AccountResult::OfficialSpace(api.official_space(token).map_err(text))
+        }
+        AccountOperation::JoinOfficialSpace => {
+            AccountResult::OfficialSpaceJoined(api.join_official_space(token).map_err(text))
+        }
+        AccountOperation::DismissOfficialSpace => {
+            AccountResult::OfficialSpaceDismissed(api.dismiss_official_space(token).map_err(text))
+        }
+        AccountOperation::LoadMemberPage {
+            space,
+            after,
+            query,
+        } => AccountResult::MemberPage {
+            result: api
+                .member_page(token, &space, after.as_deref(), query.as_deref())
+                .map_err(text),
+            space,
+            after,
+            query,
         },
         AccountOperation::PreviewInvite { request, code } => AccountResult::InvitePreview {
             request,

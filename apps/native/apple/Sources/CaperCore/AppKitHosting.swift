@@ -83,6 +83,9 @@ import SwiftUI
         } else if let invitation = model.notificationChannelInvitation {
             show(.channelInvitation(invitation), in: parent)
             if host != nil { model.notificationChannelInvitation = nil }
+        } else if let offer = model.officialSpaceOffer {
+            show(.officialSpace(offer), in: parent)
+            if host != nil { model.officialSpaceOffer = nil }
         }
     }
 
@@ -317,6 +320,9 @@ import SwiftUI
                 detail: GroupDirect.leaveDetail, action: "Leave group", pendingLabel: "Leaving…", close: close) { [model] in
                 try await model.leaveGroup(id: id)
             }
+        case .workspace(.officialSpace(let offer)):
+            guard let space = offer.space else { return nil }
+            return AppKitOfficialSpaceOffer(model: model, offer: offer, space: space, close: close)
         case .workspace(.leaveSpace):
             return AppKitConfirmationDialog(title: "Leave \(model.detail?.space.name ?? "space")?",
                 detail: "You will lose access to its channels and conversations. An owner can add you again later.",

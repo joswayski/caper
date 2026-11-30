@@ -19,6 +19,8 @@ public struct InvitePreview: Codable, Equatable, Sendable {
         public let name: String
         public var iconAsset: String? = nil
         public var iconUrl: String? = nil
+        /// The official Caper space, shown with an Official badge.
+        public var official: Bool? = nil
         /// The space's icon, or nil for its initial.
         public var iconPicture: CaperPicture? { CaperPicture(asset: iconAsset, url: iconUrl) }
     }

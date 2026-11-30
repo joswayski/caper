@@ -2508,7 +2508,8 @@ html[data-resizing-sections] * {
   margin-top: 12px;
 }
 .invite-link-options label,
-.invite-link-expiry > span {
+.invite-link-expiry > span,
+.join-messages-field {
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -2529,7 +2530,8 @@ html[data-resizing-sections] * {
   width: 4.5em;
   flex: none;
 }
-.invite-link-options :is(select, input) {
+.invite-link-options :is(select, input),
+.join-messages-field select {
   width: 100%;
   height: 42px;
   padding: 0 8px;
@@ -2541,7 +2543,12 @@ html[data-resizing-sections] * {
   font-size: 0.8rem;
   font-weight: 500;
 }
-.invite-link-options :is(select, input):focus {
+.join-messages-field {
+  max-width: 280px;
+  margin-top: 12px;
+}
+.invite-link-options :is(select, input):focus,
+.join-messages-field select:focus {
   border-color: var(--terracotta);
   outline: 2px solid rgb(var(--accent-rgb) / 0.22);
 }
@@ -3999,4 +4006,100 @@ html[data-resizing-sections] * {
 /* Phones fold header actions into the title menu, but keep calling in reach. */
 .chat-heading .voice-actions .call-toggle {
   display: grid;
+}
+
+/* The official Caper space: a check on its rail tile's free corner, beside its
+   name in the header, and on the offer. Neutral chrome with the botanical
+   accent, so it reads as a mark rather than an action. */
+.space-rail .space-rail-official {
+  position: absolute;
+  left: -5px;
+  bottom: -5px;
+  width: 20px;
+  height: 20px;
+  padding: 2px;
+  border: 2px solid var(--blackout);
+  border-radius: 50%;
+  color: var(--accent-bright);
+  background: var(--blackout);
+}
+.official-badge-icon {
+  display: grid;
+  flex: 0 0 auto;
+  color: var(--accent-bright);
+}
+.official-badge-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.official-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px 2px 5px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-pill);
+  background: var(--accent-surface);
+  color: var(--accent-soft-text);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  vertical-align: 0.2em;
+  white-space: nowrap;
+}
+.official-badge svg {
+  width: 13px;
+  height: 13px;
+  color: var(--accent-bright);
+}
+.official-offer-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 30%;
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+.official-offer p + p {
+  margin-top: 10px;
+}
+.official-offer strong {
+  color: var(--text);
+}
+.official-offer .official-offer-members {
+  margin-top: 4px;
+  font-size: 0.78rem;
+}
+
+/* A large space's member list: the next page loads as this comes into view;
+   the button is there for keyboards and when observers don't fire. */
+.member-load-more {
+  padding: 8px;
+}
+.member-load-more button {
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .member-load-more button:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+}
+.member-load-more button:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 2px;
 }

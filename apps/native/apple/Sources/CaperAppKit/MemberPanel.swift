@@ -36,6 +36,10 @@ import CaperCore
         var status: PresenceStatus = .unknown
         var quiet = false
         var raised = false
+        /// A loaded member past the watched ones ("More members"): no status dot.
+        var unwatched = false
+        /// A large space's Show more members control.
+        var loadMore = false
     }
 
     init(model: AppModel) {
@@ -145,7 +149,8 @@ import CaperCore
         let presence = model.presence
         let previous = entries
         let demo = model.detail?.space.demo == true
-        count.stringValue = demo ? "" : "\(model.detail?.members.count ?? 0)"
+        // A large space's payload lists only its first page; the header counts everyone.
+        count.stringValue = demo ? "" : "\(model.detail.map { $0.memberCount ?? $0.members.count } ?? 0)"
         searchButton.isHidden = searching || demo
         if search.stringValue != presence.query {
             search.stringValue = presence.query
@@ -155,6 +160,7 @@ import CaperCore
         if demo { append("General is open to everyone. People in voice appear in the channel sidebar.", height: 70) }
         else if model.detail?.members.isEmpty != false { append("No members to show.", height: 32) }
         else if presence.loading { append("Loading members…", height: 32) }
+        else if presence.searching { append("Searching…", height: 32) }
         else {
             let visible = presence.visibleMembers
             if visible.isEmpty { append("No matching members.", height: 32) }
@@ -172,6 +178,10 @@ import CaperCore
                     appendSections(rest, quiet: true)
                 }
             } else { appendSections(visible) }
+            // Reaching it loads the next page too; the button serves keyboards and VoiceOver.
+            if presence.canLoadMore {
+                append(presence.loadingMore ? "Loading members…" : "Show more members", height: MemberLoadMore.height, loadMore: true)
+            }
         }
         // A presence snapshot changes few rows, if any: unchanged rows keep
         // their views, and their avatars keep their decoded frames and motion.
@@ -182,19 +192,23 @@ import CaperCore
     }
 
     private func append(_ text: String, height: CGFloat = MemberHeading.height, member: Member? = nil,
-                        status: PresenceStatus = .unknown, quiet: Bool = false, raised: Bool = false) {
+                        status: PresenceStatus = .unknown, quiet: Bool = false, raised: Bool = false,
+                        unwatched: Bool = false, loadMore: Bool = false) {
         let y = entries.last.map { $0.y + $0.height } ?? 4
         // A heading after member rows starts a new group 12 points below them,
         // as web's sections; the gap belongs to the heading, so a raised group's
         // wash stays continuous.
         let gap: CGFloat = member == nil && entries.last?.member != nil ? MemberHeading.gap : 0
-        entries.append(Entry(y: y, height: height + gap, text: text, member: member, status: status, quiet: quiet, raised: raised))
+        entries.append(Entry(y: y, height: height + gap, text: text, member: member, status: status, quiet: quiet, raised: raised,
+                             unwatched: unwatched, loadMore: loadMore))
     }
 
     private func appendSections(_ members: [Member], quiet: Bool = false, raised: Bool = false) {
+        let presence = model.presence
         for section in [PresenceStatus.online, .offline, .unknown] {
             let rows = members.filter {
-                let status = model.presence.status(for: $0)
+                guard !presence.isUnwatched($0) else { return false }
+                let status = presence.status(for: $0)
                 return section == .online ? status == .online || status == .idle : status == section
             }
             guard !rows.isEmpty else { continue }
@@ -202,9 +216,17 @@ import CaperCore
             append("\(label)  \(rows.count)", raised: raised)
             for snapshot in rows {
                 let member = model.profiled(snapshot)
-                append(member.displayName, height: MemberRow.height, member: member, status: model.presence.status(for: member),
+                append(member.displayName, height: MemberRow.height, member: member, status: presence.status(for: member),
                     quiet: quiet, raised: raised)
             }
+        }
+        // A large space's loaded members past the 400 watched by id: listed, without status.
+        let unwatched = members.filter { presence.isUnwatched($0) }
+        guard !unwatched.isEmpty else { return }
+        append("More members  \(unwatched.count)", raised: raised)
+        for snapshot in unwatched {
+            let member = model.profiled(snapshot)
+            append(member.displayName, height: MemberRow.height, member: member, quiet: quiet, raised: raised, unwatched: true)
         }
     }
 
@@ -231,14 +253,23 @@ import CaperCore
         while end < entries.count, entries[end].y < clip.maxY { end += 1 }
         let range = low..<end
         for index in Array(realized.keys) where !range.contains(index) { realized.removeValue(forKey: index)?.removeFromSuperview() }
+        // The list's end is in view: a large space loads its next page (once per page; a failure waits for the button).
+        if let last = entries.last, last.loadMore, range.contains(entries.count - 1), !model.presence.loadingMore {
+            Task { [weak self] in await self?.model.presence.loadMoreAtEnd() }
+        }
         for index in range {
             let entry = entries[index]
             let row: NSView
             if let existing = realized[index] { row = existing }
             else {
                 if let member = entry.member {
-                    row = MemberRow(member: member, status: entry.status, quiet: entry.quiet, raised: entry.raised) { [weak self] view in
+                    row = MemberRow(member: member, status: entry.status, quiet: entry.quiet, raised: entry.raised,
+                                    unwatched: entry.unwatched) { [weak self] view in
                         self?.openProfile?(member, view)
+                    }
+                } else if entry.loadMore {
+                    row = MemberLoadMore(entry.text, loading: model.presence.loadingMore, raised: entry.raised) { [weak self] in
+                        guard let self else { return }; Task { await self.model.presence.loadMore() }
                     }
                 } else {
                     row = MemberHeading(entry.text, raised: entry.raised)
@@ -277,6 +308,26 @@ private final class MemberHeading: NativeView {
     }
 }
 
+/// Show more members: the next page of a large space, in the bottom
+/// `height` points of its entry like a heading.
+private final class MemberLoadMore: NativeView {
+    static let height: CGFloat = 36
+    private let button: NativeButton
+    init(_ title: String, loading: Bool, raised: Bool, action: @escaping () -> Void) {
+        button = NativeButton(title, action: action)
+        super.init(raised ? NativeStyle.sidebarRaised : .clear)
+        button.font = NativeStyle.font(12)
+        button.isEnabled = !loading
+        button.setAccessibilityIdentifier("member-load-more")
+        addSubview(button)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func layout() {
+        super.layout()
+        button.frame = NSRect(x: 0, y: bounds.height - Self.height + 4, width: bounds.width, height: Self.height - 8)
+    }
+}
+
 private final class MemberRow: NativeView {
     static let height: CGFloat = 44
     private let avatar = NativeAvatar()
@@ -289,7 +340,7 @@ private final class MemberRow: NativeView {
         guard let self else { return }; self.open(self)
     }
 
-    init(member: Member, status: PresenceStatus, quiet: Bool, raised: Bool, open: @escaping (NSView) -> Void) {
+    init(member: Member, status: PresenceStatus, quiet: Bool, raised: Bool, unwatched: Bool = false, open: @escaping (NSView) -> Void) {
         self.status = status
         self.raised = raised
         self.open = open
@@ -305,12 +356,13 @@ private final class MemberRow: NativeView {
         alphaValue = status == .offline ? 0.6 : 1
         badge.cornerRadius = 5; badge.borderWidth = 2
         badge.zPosition = 1
+        badge.isHidden = unwatched
         layer?.addSublayer(badge)
         applyBadgeColors()
         setAccessibilityElement(true); setAccessibilityRole(.group)
         setAccessibilityIdentifier("member-\(member.id)")
         let label = status == .online ? "Online" : status == .idle ? "Idle" : status == .offline ? "Offline" : "Status unavailable"
-        setAccessibilityLabel("\(member.displayName), \(label)")
+        setAccessibilityLabel(unwatched ? member.displayName : "\(member.displayName), \(label)")
         name.setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

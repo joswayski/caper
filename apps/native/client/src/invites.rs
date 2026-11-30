@@ -126,6 +126,9 @@ pub struct LinkChannel {
 #[serde(rename_all = "camelCase")]
 pub struct SpaceName {
     pub name: String,
+    /// The official Caper space: the preview shows an Official pill.
+    #[serde(default)]
+    pub official: bool,
     /// The space's custom icon; old servers omit it.
     #[serde(default)]
     pub icon_asset: Option<String>,

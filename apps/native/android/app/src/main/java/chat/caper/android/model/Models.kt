@@ -38,11 +38,24 @@ val DEFAULT_QUICK_REACTIONS = listOf("👍", "❤️", "😂")
 @Serializable data class Challenge(val challengeId: String)
 @Serializable data class VerifyResult(val account: Account, val token: String)
 @Serializable data class Inviter(val username: String, val displayName: String)
-/** [iconAsset]/[iconUrl]: the owner's icon in place of the initial (see [pictureOf]). */
+/**
+ * [iconAsset]/[iconUrl]: the owner's icon in place of the initial (see [pictureOf]).
+ * [official]: the official Caper space, shown with an Official badge; only the server sets it.
+ */
 @Serializable data class Space(
     val id: String, val name: String, val ownerId: String = "", val demo: Boolean = false, val inviter: Inviter? = null,
     val iconAsset: String? = null, val iconUrl: String? = null,
+    val official: Boolean = false,
 )
+/**
+ * `GET /api/official-space`: [space] is null when there is none. [offer]: show the one-time
+ * "Join the official Caper space" offer; Join or Not now answers it on every device.
+ */
+@Serializable data class OfficialSpace(val space: Space? = null, val memberCount: Int = 0, val member: Boolean = false, val offer: Boolean = false)
+/** `POST /api/official-space/join`: [joined] is false when you already belonged. */
+@Serializable data class OfficialSpaceJoin(val space: Space, val channelId: String? = null, val joined: Boolean = true)
+/** `PUT /api/spaces/{id}/join-channel`: where "joined the space" messages now go, null when off. */
+@Serializable data class JoinChannel(val channelId: String? = null)
 @Serializable data class SpaceList(val spaces: List<Space>, val invitations: List<Space> = emptyList(), val limits: SpaceLimits)
 @Serializable data class SpaceLimits(val ownedSpaces: Int, val totalSpaces: Int, val channelsPerSpace: Int)
 /** [mentionCount]: unread messages that @mention or reply to the reader. */
@@ -187,8 +200,8 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
     val admin: Boolean = false,
 )
 @Serializable data class InviteNamed(val name: String)
-/** The previewed space: its name and, when the owner set one, its icon. */
-@Serializable data class InviteSpace(val name: String, val iconAsset: String? = null, val iconUrl: String? = null)
+/** The previewed space: its name and, when the owner set one, its icon; [official] for the official Caper space. */
+@Serializable data class InviteSpace(val name: String, val iconAsset: String? = null, val iconUrl: String? = null, val official: Boolean = false)
 /** `GET /api/invites/{code}`: what a live link shares before joining. [channel] is its public landing channel. */
 @Serializable data class InvitePreview(
     val code: String,
@@ -228,6 +241,13 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
     val channelMembers: Map<String, List<String>> = emptyMap(),
     /** In display order. */
     val categories: List<ChannelCategory> = emptyList(),
+    /** The public channel "joined the space" messages go to; null when they're off. */
+    val joinChannelId: String? = null,
+    /**
+     * Everyone in the space. When larger than [members] (the first page: owner first, then by username),
+     * the member list pages and searches through `GET /api/spaces/{id}/members`. Old servers omit it.
+     */
+    val memberCount: Int? = null,
 ) {
     /** [channel]'s category when the space lists it; otherwise the channel has none. */
     fun categoryOf(channel: Channel): ChannelCategory? = categories.firstOrNull { it.id == channel.categoryId }
@@ -280,6 +300,8 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
     @Serializable(with = TolerantFlagSerializer::class) val suppressEmbeds: Boolean = false,
     /** A KLIPY GIF or sticker shown under the text; null when absent or invalid (the text shows alone). */
     @Serializable(with = TolerantGifSerializer::class) val gif: KlipyGif? = null,
+    /** `joined`: the server announced the author joining the space; [text] is the fallback for older clients. */
+    val event: String? = null,
 )
 
 /** A file on a message. URLs are signed per response and expire in 1–2 hours. */
@@ -541,6 +563,8 @@ data class ThreadUi(val rootId: String, val loading: Boolean = true, val hasMore
 @Serializable data class DictationResult(val text: String = "")
 @Serializable data class ErrorBody(val error: String? = null, val code: String? = null, val attemptsRemaining: Int? = null)
 @Serializable data class MemberList(val members: List<Member>, val invitations: List<Member> = emptyList())
+/** One page of `GET /api/spaces/{id}/members?after=&q=`: [next] is the following page's `after`, null at the end. */
+@Serializable data class MemberPage(val members: List<Member>, val next: String? = null, val memberCount: Int? = null)
 @Serializable data class PresenceMember(val userId: String, val status: String)
 @Serializable data class PresenceSnapshot(val members: List<PresenceMember>)
 data class TypingAuthor(val author: ChatAuthor, val revision: Long, val expiresAt: Long, val typing: Boolean)
@@ -690,6 +714,8 @@ data class AppUiState(
     val invitations: List<Space> = emptyList(),
     val notificationInvitation: Space? = null,
     val notificationBrowseSpace: String? = null,
+    /** The one-time official space offer to show, once the server says to (its [OfficialSpace.space] is set). */
+    val officialOffer: OfficialSpace? = null,
     val limits: SpaceLimits? = null,
     val selectedSpace: SpaceDetail? = null,
     val selectedChannel: Channel? = null,
@@ -747,6 +773,8 @@ data class AppUiState(
     val presence: Map<String, String> = emptyMap(),
     val presenceLoading: Boolean = false,
     val presenceLive: Boolean = false,
+    /** A large space's member list past its first page; read it through `currentMemberPages`, which drops another space's. */
+    val memberPages: chat.caper.android.data.MemberPages? = null,
     val voiceRosters: Map<String, List<Participant>> = emptyMap(),
     val voiceSessionStartedAt: Map<String, Long> = emptyMap(),
     val deniedVoiceChannels: Set<String> = emptySet(),

@@ -1775,6 +1775,45 @@ popover.pins > contents {
   padding: 6px 22px;
 }
 
+/* "Ana and Ben joined the space.": one quiet line, its icon under the
+   avatars and the names (profile links) in the text colour, as web. */
+.message.join.flush:not(.grouped) {
+  padding-top: 0;
+}
+
+.join-line {
+  min-height: 24px;
+  padding: 6px 0 6px 9px;
+}
+
+.join-text {
+  color: @caper_text_muted;
+  font-size: 13px;
+}
+
+.join-text link {
+  color: @caper_text;
+}
+
+/* The official Caper space: a check on its rail tile's free corner, and
+   the "Official" pill on the invite preview and the offer. */
+.rail-official {
+  margin: 0 0 0 7px;
+  padding: 2px;
+  border-radius: 9999px;
+  background: @caper_blackout;
+}
+
+.official-badge {
+  padding: 2px 7px 2px 5px;
+  border: 1px solid @caper_accent_border;
+  border-radius: 9999px;
+  background: @caper_accent_surface;
+  color: @caper_accent_soft_text;
+  font-size: 11px;
+  font-weight: 700;
+}
+
 .message.blocked {
   background: @caper_surface;
   box-shadow: inset 2px 0 @caper_border;

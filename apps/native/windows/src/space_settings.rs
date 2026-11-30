@@ -34,6 +34,17 @@ pub const VANITY_GUIDE: u8 = 1;
 pub const VANITY_PREFIX: u8 = 2;
 pub const VANITY_ERROR: u8 = 3;
 pub const VANITY_CONFIRM: u8 = 4;
+/// Join messages, on the same parts: `Part::Vanity(JOIN_PICKER)` is Post
+/// in and `Part::Vanity(JOIN_CHOICE + k)` its choice `k` (Off, then each
+/// public channel); `Part::VanityText` holds its heading, guidance and
+/// error.
+pub const JOIN_PICKER: u8 = 10;
+pub const JOIN_CHOICE: u8 = 20;
+pub const JOIN_HEAD: u8 = 10;
+pub const JOIN_GUIDE: u8 = 11;
+pub const JOIN_ERROR: u8 = 12;
+const JOIN_W: f32 = 280.0;
+const JOIN_ROW_H: f32 = 32.0;
 
 pub const OWNER_NOTE: &str = "Only the owner can change this space and its membership.";
 pub const UNSAVED: &str = "You have unsaved changes.";
@@ -567,6 +578,7 @@ impl Dialog {
                 (x, y, w, h),
                 Tone::Primary,
             )?,
+            Part::Vanity(k) if k >= JOIN_PICKER => self.draw_join(g, dc, k, (x, y, w, h))?,
             Part::Vanity(k) => self.icon_button(
                 g,
                 dc,
@@ -582,8 +594,8 @@ impl Dialog {
             )?,
             Part::VanityText(k) => {
                 let (format, brush) = match k {
-                    VANITY_HEAD => (&g.formats.direct_name, &g.brushes.text),
-                    VANITY_ERROR => (&g.formats.error, &g.brushes.error),
+                    VANITY_HEAD | JOIN_HEAD => (&g.formats.direct_name, &g.brushes.text),
+                    VANITY_ERROR | JOIN_ERROR => (&g.formats.error, &g.brushes.error),
                     VANITY_CONFIRM => (&g.formats.dialog_note, &g.brushes.text),
                     _ => (&g.formats.direct_note, &g.brushes.muted),
                 };
@@ -833,6 +845,9 @@ impl Dialog {
         let Some(ip) = self.inviting.as_deref() else {
             return false;
         };
+        if k >= JOIN_PICKER {
+            return !ip.join_pending;
+        }
         match k {
             VANITY_SAVE => {
                 ip.vanity_loaded
@@ -867,6 +882,9 @@ impl Dialog {
             return String::new();
         };
         match k {
+            JOIN_HEAD => "Join messages".into(),
+            JOIN_GUIDE => "Say hello when someone joins: a quiet line in this channel that never notifies anyone or counts as unread.".into(),
+            JOIN_ERROR => ip.join_error.clone().unwrap_or_default(),
             VANITY_HEAD => "Vanity link".into(),
             VANITY_GUIDE => "A short link that never expires. Names you use stay reserved for this space, so no other space can take them.".into(),
             VANITY_PREFIX => {
@@ -929,6 +947,9 @@ impl Dialog {
         k: u8,
         hwnd: windows::Win32::Foundation::HWND,
     ) -> Option<AccountOperation> {
+        if k >= JOIN_PICKER {
+            return self.join_activate(k);
+        }
         let draft = self.vanity_draft();
         let changed = self.vanity_changed();
         let ip = self.inviting.as_deref_mut()?;
@@ -998,6 +1019,214 @@ impl Dialog {
             space: ip.space.clone(),
             request,
             change: Some((!off).then_some(draft)),
+        })
+    }
+}
+
+/// Manage space's Join messages (web's JoinMessageSettings): where
+/// "joined the space" lines post, or Off. Only public channels, since
+/// everyone in the space should see them; a choice saves at once.
+impl Dialog {
+    /// Off, then each public channel as "#name".
+    fn join_choices(&self) -> Vec<(Option<String>, String)> {
+        let Some(ip) = self.inviting.as_deref() else {
+            return Vec::new();
+        };
+        std::iter::once((None, "Off".to_owned()))
+            .chain(
+                ip.public
+                    .iter()
+                    .map(|(id, name)| (Some(id.clone()), format!("#{name}"))),
+            )
+            .collect()
+    }
+
+    fn join_label(&self) -> String {
+        let current = self
+            .inviting
+            .as_deref()
+            .and_then(|ip| ip.join_channel.clone());
+        self.join_choices()
+            .into_iter()
+            .find(|(id, _)| *id == current)
+            .map_or_else(|| "Off".into(), |(_, label)| label)
+    }
+
+    /// A vanity or Join messages part's accessible name.
+    pub fn vanity_name(&self, k: u8) -> String {
+        if k == JOIN_PICKER {
+            return format!("Post in: {}", self.join_label());
+        }
+        if k >= JOIN_CHOICE {
+            let current = self
+                .inviting
+                .as_deref()
+                .and_then(|ip| ip.join_channel.clone());
+            return self
+                .join_choices()
+                .get((k - JOIN_CHOICE) as usize)
+                .map_or_else(String::new, |(id, label)| {
+                    if *id == current {
+                        format!("{label}, selected")
+                    } else {
+                        label.clone()
+                    }
+                });
+        }
+        self.vanity_label(k).into()
+    }
+
+    /// The heading, guidance, Post in and, while open, its choices, then
+    /// why the last change failed, from `y`.
+    pub(crate) fn relayout_join(
+        &self,
+        g: &Gfx,
+        inner: f32,
+        mut y: f32,
+        parts: &mut Vec<(Part, Rect)>,
+    ) -> Result<f32> {
+        let Some(ip) = self.inviting.as_deref() else {
+            return Ok(y);
+        };
+        let text = |parts: &mut Vec<(Part, Rect)>, k: u8, format, y: f32| -> Result<f32> {
+            let h = height(&layout(g, &self.vanity_text(k), format, inner)?);
+            parts.push((Part::VanityText(k), (0.0, y, inner, h)));
+            Ok(h)
+        };
+        y += text(parts, JOIN_HEAD, &g.formats.direct_name, y)? + 6.0;
+        y += text(parts, JOIN_GUIDE, &g.formats.direct_note, y)? + 10.0;
+        let w = inner.min(JOIN_W);
+        parts.push((Part::Vanity(JOIN_PICKER), (0.0, y, w, CONTROL_H)));
+        y += CONTROL_H;
+        if ip.join_open {
+            y += 4.0;
+            // At most 235 choices fit the part numbers; spaces have fewer
+            // channels than that.
+            for k in 0..self
+                .join_choices()
+                .len()
+                .min((u8::MAX - JOIN_CHOICE) as usize)
+            {
+                parts.push((Part::Vanity(JOIN_CHOICE + k as u8), (0.0, y, w, JOIN_ROW_H)));
+                y += JOIN_ROW_H;
+            }
+        }
+        if ip.join_error.is_some() {
+            y += 8.0;
+            y += text(parts, JOIN_ERROR, &g.formats.error, y)?;
+        }
+        Ok(y)
+    }
+
+    /// Post in, as Custom links' Opens in draws it, and its choices, the
+    /// saved one checked.
+    fn draw_join(&self, g: &Gfx, dc: &ID2D1DeviceContext, k: u8, (x, y, w, h): Rect) -> Result<()> {
+        let Some(ip) = self.inviting.as_deref() else {
+            return Ok(());
+        };
+        let enabled = self.vanity_enabled(k);
+        let lit = enabled && self.hover == Some(Part::Vanity(k));
+        // The keyboard's ring, as buttons draw it.
+        if self.button == Some(Part::Vanity(k)) {
+            crate::gfx::stroke_round(
+                dc,
+                rect(x - 3.0, y - 3.0, x + w + 3.0, y + h + 3.0),
+                10.0,
+                &g.brushes.terracotta,
+            );
+        }
+        if k == JOIN_PICKER {
+            let body = rect(x, y, x + w, y + h);
+            crate::gfx::fill_round(dc, body, 7.0, &g.brushes.composer);
+            let edge = if ip.join_open || lit {
+                g.solid(crate::theme::terracotta_bright())?
+            } else {
+                g.brushes.border.clone()
+            };
+            crate::gfx::stroke_round(dc, body, 7.0, &edge);
+            let l = layout(
+                g,
+                &self.join_label(),
+                &g.formats.composer,
+                (w - 40.0).max(1.0),
+            )?;
+            let brush = if enabled {
+                &g.brushes.text
+            } else {
+                &g.brushes.muted
+            };
+            text::draw(
+                dc,
+                &l,
+                x + crate::overlay::FIELD_PAD_X,
+                y + (h - height(&l)) / 2.0,
+                brush,
+            );
+            let (cx, cy) = (x + w - 18.0, y + h / 2.0);
+            crate::icons::draw(
+                dc,
+                Icon::ChevronDown,
+                rect(cx - 7.0, cy - 7.0, cx + 7.0, cy + 7.0),
+                crate::theme::text_muted(),
+                if enabled { 1.0 } else { 0.5 },
+            );
+            return Ok(());
+        }
+        if lit {
+            crate::gfx::fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+        }
+        let choices = self.join_choices();
+        let Some((id, label)) = choices.get((k - JOIN_CHOICE) as usize) else {
+            return Ok(());
+        };
+        if *id == ip.join_channel {
+            crate::icons::draw(
+                dc,
+                Icon::Check,
+                rect(x + 8.0, y + h / 2.0 - 7.0, x + 22.0, y + h / 2.0 + 7.0),
+                crate::theme::text(),
+                1.0,
+            );
+        }
+        let l = layout(g, label, &g.formats.dialog_note, (w - 36.0).max(1.0))?;
+        text::draw(
+            dc,
+            &l,
+            x + 30.0,
+            y + (h - height(&l)) / 2.0,
+            &g.brushes.text,
+        );
+        Ok(())
+    }
+
+    /// Post in opens or closes its choices; a choice closes them and saves
+    /// it, unless it is already the saved one.
+    fn join_activate(&mut self, k: u8) -> Option<AccountOperation> {
+        let channel = if k >= JOIN_CHOICE {
+            Some(
+                self.join_choices()
+                    .get((k - JOIN_CHOICE) as usize)?
+                    .0
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        let ip = self.inviting.as_deref_mut()?;
+        ip.focus = None;
+        let Some(channel) = channel else {
+            ip.join_open = !ip.join_open;
+            return None;
+        };
+        ip.join_open = false;
+        if ip.join_pending || channel == ip.join_channel {
+            return None;
+        }
+        ip.join_pending = true;
+        ip.join_error = None;
+        Some(AccountOperation::JoinChannel {
+            space: ip.space.clone(),
+            channel,
         })
     }
 }

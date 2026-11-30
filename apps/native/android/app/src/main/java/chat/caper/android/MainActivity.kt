@@ -213,6 +213,11 @@ import chat.caper.android.data.directUnread
 import chat.caper.android.data.collapsesFor
 import chat.caper.android.data.groupBlocked
 import chat.caper.android.data.groupsWithPrevious
+import chat.caper.android.data.JoinRun
+import chat.caper.android.data.isJoin
+import chat.caper.android.data.joinRuns
+import chat.caper.android.data.currentMemberPages
+import chat.caper.android.data.shownMembers
 import chat.caper.android.data.messageLinkRanges
 import chat.caper.android.data.resendLabel
 import chat.caper.android.data.resendSecondsLeft
@@ -338,6 +343,8 @@ private sealed interface Overlay {
     /** "Join with invite link" for a link opened from another app, already loading its preview. */
     data class OpenedInviteLink(val request: InviteLinkRequest) : Overlay
     data class Invitation(val space: Space) : Overlay
+    /** The one-time offer to join the official Caper space ([AppUiState.officialOffer]). */
+    data object OfficialOffer : Overlay
     data object ManageSpace : Overlay
     data class InvitePeople(val initialChannelId: String? = null) : Overlay
     /** [category]: the new channel is listed under it. */
@@ -449,6 +456,11 @@ internal data class VoiceJoinIntent(
         if (overlay.let { it == Overlay.ManageSpace || it is Overlay.InvitePeople || it is Overlay.CreateChannel || it is Overlay.EditCategory || it == Overlay.LeaveSpace || it is Overlay.ManageChannel || it is Overlay.LeaveChannel }) overlay = null
     }
     LaunchedEffect(state.invitations) { (overlay as? Overlay.Invitation)?.let { shown -> if (state.invitations.none { it.id == shown.space.id }) overlay = null } }
+    // The official space offer waits for the workspace and any open dialog (an opened invite link first), and closes once answered.
+    LaunchedEffect(state.officialOffer, overlay, settingsPage, workspaceReady) {
+        if (state.officialOffer == null) { if (overlay == Overlay.OfficialOffer) overlay = null }
+        else if (overlay == null && settingsPage == null && workspaceReady) overlay = Overlay.OfficialOffer
+    }
     var navigationOpen by remember { mutableStateOf(false) }
     LaunchedEffect(state.notificationInvitation, state.notificationBrowseSpace, state.selectedSpace?.space?.id) {
         state.notificationInvitation?.let { overlay = Overlay.Invitation(it); viewModel.consumeNotificationInvitation() }
@@ -588,6 +600,8 @@ internal data class VoiceJoinIntent(
                 viewModel.leaveChannel(shown.channel); overlay = null
             }
         }
+        // Closing without answering asks again next launch.
+        Overlay.OfficialOffer -> state.officialOffer?.let { offer -> OfficialSpaceOfferDialog(offer, viewModel) { viewModel.closeOfficialOffer(); overlay = null } }
         Overlay.LeaveSpace -> ConfirmDialog("Leave ${state.selectedSpace?.space?.name}?", "You will lose access to its channels and conversations. An owner can add you again later.", "Leave space", state.busy, { overlay = null }, pendingLabel = "Leaving…", error = state.error, focusCancel = true) { viewModel.leaveCurrentSpace { overlay = null } }
         // From Settings, closing returns to Settings; from the account bar, to the composer.
         Overlay.Profile -> ProfileEditor(state, viewModel) { overlay = null; if (settingsPage == null) viewModel.returnFocusToComposer(null) }
@@ -1078,7 +1092,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                             // The rail's gesture handles press and hold (the menu) and dragging; this is the tap.
                             .alpha(if (muted) MUTED_ALPHA else 1f).clip(shape).hoverable(interaction).clickable(interactionSource = interaction, indication = null, role = Role.Button) { afterOpen = null; viewModel.selectSpace(space.id) }
                             .semantics {
-                                contentDescription = space.name; if (selected) this.selected = true; stateDescription = listOfNotNull(if (unread) "Unread messages" else null, mentionLabel, if (muted) "Muted" else null, if (connected) "Connected to voice" else if (voiceActive) "Voice active" else null).joinToString(", ")
+                                contentDescription = if (space.official) "${space.name}, official" else space.name; if (selected) this.selected = true; stateDescription = listOfNotNull(if (unread) "Unread messages" else null, mentionLabel, if (muted) "Muted" else null, if (connected) "Connected to voice" else if (voiceActive) "Voice active" else null).joinToString(", ")
                                 if (movable) {
                                     onLongClick("Space actions") { openMenu(space.id); true }
                                     customActions = listOfNotNull(
@@ -1117,6 +1131,10 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                         )
                     }
                     if (muted) Box(Modifier.align(Alignment.TopStart).offset(x = (-3).dp, y = (-3).dp).background(Blackout, CircleShape).padding(2.dp).clearAndSetSemantics {}) { MutedBell() }
+                    // The official Caper space: a check on the tile's free corner (the tile's label says "official").
+                    if (space.official) Box(Modifier.align(Alignment.BottomStart).offset(x = (-5).dp, y = 5.dp).size(20.dp).background(Blackout, CircleShape).padding(2.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                        OfficialBadgeIcon()
+                    }
                     if (voiceActive) Box(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp).size(18.dp).background(if (connected) VoiceSessionGreen else Blackout, CircleShape).border(2.dp, Blackout, CircleShape).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
                         Icon(painterResource(R.drawable.lucide_volume_2), null, Modifier.size(11.dp), tint = Text)
                     }
@@ -1325,9 +1343,12 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     val spaceMuted = settings?.spaceMuted(detail.space.id, now) == true
                     Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(MaterialTheme.shapes.small)
                         .clickable(role = Role.Button) { spaceMenuOpen = true; viewModel.refreshNotificationSettings() }
-                        .semantics(mergeDescendants = true) { contentDescription = "${detail.space.name} actions"; if (spaceMuted) stateDescription = "Muted" },
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "${detail.space.name}${if (detail.space.official) ", official" else ""} actions"; if (spaceMuted) stateDescription = "Muted"
+                        },
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(detail.space.name, Modifier.weight(1f, fill = false), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (detail.space.official) OfficialBadgeIcon(Modifier.padding(start = 6.dp))
                         if (spaceMuted) MutedBell(Modifier.padding(start = 6.dp))
                         Spacer(Modifier.width(6.dp))
                         Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp), tint = TextMuted)
@@ -1731,7 +1752,7 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
 }
 
 /** One person in the member list; it takes only what it shows. */
-@Composable private fun MemberRow(member: Member, presence: String?, presenceLive: Boolean, quiet: Boolean, ring: Color, open: (Member) -> Unit) {
+@Composable private fun MemberRow(member: Member, presence: String?, presenceLive: Boolean, quiet: Boolean, ring: Color, open: (Member) -> Unit, dot: Boolean = true) {
     val offline = presence == "offline"
     val opacity = if (offline) 0.6f else 1f
     // 8dp on every side of the 30dp avatar, so a pressed row's highlight is even around it.
@@ -1740,7 +1761,8 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
         .padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.alpha(opacity)) {
             Avatar(member.displayName, 30.dp, avatarId = member.avatarId, avatarAsset = member.avatarAsset, avatarUrl = member.avatarUrl)
-            PresenceDot(presence, presenceLive, ring, Modifier.align(Alignment.BottomEnd))
+            // Members past the watched ones ("More members") show no status.
+            if (dot) PresenceDot(presence, presenceLive, ring, Modifier.align(Alignment.BottomEnd))
         }
         Spacer(Modifier.width(10.dp))
         Text(member.displayName, modifier = Modifier.alpha(opacity), color = if (quiet && !offline) TextMuted else Text, fontSize = 12.sp,
@@ -1759,15 +1781,36 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
     // A private channel's readers lead the list in their own group.
     val channel = state.selectedChannel
     val groups = remember(detail, channel?.id) { detail.memberGroups(channel?.id) }
-    val shown = remember(detail, channel?.id, query) { detail.memberOrder(channel?.id, query) }
+    // A large space lists one page at a time (web's MemberPresence): later pages load at the list's end and
+    // search asks the server. Small spaces and old servers have no pages and list as before.
+    val pages = currentMemberPages(detail, state.memberPages)
+    val paged = pages != null
+    // Null while a large space's search waits for the server.
+    val shown = remember(detail, channel?.id, query, pages) { if (pages == null) detail.memberOrder(channel?.id, query) else shownMembers(detail, pages, query) }
+    val firstPage = remember(detail.members) { detail.members.mapTo(HashSet()) { it.id } }
+    val watched = remember(pages, firstPage) { pages?.watched(firstPage)?.toHashSet().orEmpty() }
+    // The first page's status comes from the space's presence, later pages' from their id subscriptions;
+    // loaded members past those have none and list under "More members".
+    fun statusOf(member: Member): String? = if (member.id in firstPage) state.presence[member.id] else if (member.id in watched) pages?.statuses?.get(member.id) else null
+    fun unwatched(member: Member) = member.id !in firstPage && member.id !in watched
+    LaunchedEffect(query, paged) {
+        if (!paged) return@LaunchedEffect
+        if (query.isNotBlank()) delay(250)
+        viewModel.searchMembers(query)
+    }
     // Rows keep one click handler, so state changes elsewhere don't recompose them.
     val currentState by rememberUpdatedState(state)
-    val openProfile = remember(detail.space.id) { { member: Member -> profile = mentionCard(member.id, member.username, currentState) } }
+    val openProfile = remember(detail.space.id) { { member: Member ->
+        val known = currentState.selectedSpace?.members.orEmpty().any { it.id == member.id }
+        // A later page's member isn't in the space payload: their card comes from the row itself.
+        profile = if (known) mentionCard(member.id, member.username, currentState) else MentionCard(member.id, member.username, member.displayName,
+            member.avatarId, self = member.id == (currentState.account?.id ?: currentState.chatAuthorId), member.avatarAsset, member.avatarUrl, member.admin)
+    } }
     Column(modifier.background(SurfaceSidebar).then(if (compact) Modifier else Modifier)) {
         // The heading starts where the rows' avatars do (list and row insets, 8dp each).
         Row(Modifier.fillMaxWidth().height(54.dp).padding(start = 16.dp, end = if (close != null) 4.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Members", Modifier.padding(end = 6.dp), color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            if (!detail.space.demo) Text(members.size.toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
+            if (!detail.space.demo) Text((detail.memberCount ?: members.size).toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
             Spacer(Modifier.weight(1f))
             if (!detail.space.demo && !searching) IconButton({ searching = true }, Modifier.size(48.dp)) {
                 Icon(painterResource(R.drawable.lucide_search), "Search members", tint = TextMuted)
@@ -1801,20 +1844,23 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             }
             fun androidx.compose.foundation.lazy.LazyListScope.presenceSections(visible: List<Member>, quiet: Boolean, ring: Color) {
                 val sections = listOf(
-                    "Online" to visible.filter { state.presence[it.id] in listOf("online", "idle") },
-                    "Offline" to visible.filter { state.presence[it.id] == "offline" },
-                    "Status unavailable" to visible.filter { state.presence[it.id] !in listOf("online", "idle", "offline") },
+                    "Online" to visible.filter { statusOf(it) in listOf("online", "idle") },
+                    "Offline" to visible.filter { statusOf(it) == "offline" },
+                    "Status unavailable" to visible.filter { statusOf(it) !in listOf("online", "idle", "offline") && !unwatched(it) },
+                    "More members" to visible.filter(::unwatched),
                 )
                 sections.forEach { (title, rows) ->
                     if (rows.isNotEmpty()) {
                         item(key = "${quiet}-$title", contentType = "label") { GroupLabel(title, rows.size, primary = false) }
                         items(rows, key = { it.id }, contentType = { "member" }) { member ->
-                            MemberRow(member, state.presence[member.id], state.presenceLive, quiet = quiet || state.presence[member.id] == "offline", ring = ring, open = openProfile)
+                            val status = statusOf(member)
+                            MemberRow(member, status, state.presenceLive, quiet = quiet || status == "offline", ring = ring, open = openProfile, dot = !unwatched(member))
                         }
                     }
                 }
             }
-            if (groups != null) {
+            if (shown == null) item(key = "searching") { Text("Searching…", Modifier.padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = TextMuted, fontSize = 11.sp) }
+            else if (groups != null) {
                 val readers = groups.first.map { it.id }.toSet()
                 val top = shown.filter { it.id in readers }
                 val rest = shown.filter { it.id !in readers }
@@ -1830,7 +1876,16 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             } else {
                 presenceSections(shown, quiet = false, ring = SurfaceSidebar)
             }
-            if (shown.isEmpty()) item { Text("No matching members.", Modifier.padding(8.dp), color = TextMuted, fontSize = 11.sp) }
+            if (shown?.isEmpty() == true) item { Text("No matching members.", Modifier.padding(8.dp), color = TextMuted, fontSize = 11.sp) }
+            // The list's end loads the next page as it scrolls into view; the button is for keyboards and screen readers.
+            if (pages?.next != null && query.isBlank()) item(key = "load-more", contentType = "load-more") {
+                LaunchedEffect(pages.extra.size) { viewModel.loadMoreMembers() }
+                Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                    TextButton(viewModel::loadMoreMembers, enabled = !pages.loading, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors(TextMuted)) {
+                        Text(if (pages.loading) "Loading members…" else "Show more members", fontSize = 12.sp)
+                    }
+                }
+            }
         }
     }
     profile?.let { card ->
@@ -3026,6 +3081,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val selfId = state.chatAuthorId ?: state.account?.id
     val blocked = rowState.blockedIds
     val rows = remember(messages, blocked, selfId, revealedRuns) { timelineRows(groupBlocked(messages, blocked, selfId, revealedRuns)) }
+    // "Joined the space" lines in the channel timeline: each run shows once, at its first join.
+    val joins = remember(messages, blocked, selfId, inThread) { if (inThread) emptyMap() else joinRuns(messages) { collapsesFor(it, blocked, selfId) } }
     // Mark unread this visit puts the divider at that message, in the channel, DM or thread it was used in.
     val marked = state.markedUnread?.takeIf { it.channelId == state.selectedChannel?.id && it.rootId == (if (inThread) state.thread?.rootId else null) }
     val newMessagesId = marked?.messageId ?: if (!inThread && state.visit == null && !state.feedbackShown && state.selectedDirectId == null && state.selectedChannel?.direct == false)
@@ -3233,6 +3290,10 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     BlockedRunRow(row.run.messages.size, row.run.revealed) {
                         revealedRuns = if (row.run.revealed) revealedRuns - row.run.key else revealedRuns + row.run.key
                     }
+                } else if (!inThread && isJoin(message)) {
+                    // The run's later joins stay empty rows, so keys, paging and jumps are unchanged.
+                    val run = joins[message.id] ?: JoinRun(message.id, listOf(message))
+                    if (run.first == message.id) JoinRunRow(run, Modifier.arrival(arrivals, message.clientMessageId)) { mentionTarget = authorCard(it, latest) }
                 } else Column(Modifier.arrival(arrivals, message.clientMessageId).then(run {
                     // Selections and your pins are terracotta; other people's pins are faded gold.
                     val threadRoot = !inThread && threadRootId == message.id
@@ -3623,6 +3684,39 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     Modifier.fillMaxWidth().then(modifier).padding(horizontal = 14.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically, content = content,
 )
+
+/**
+ * Web's `.chat-join`: one quiet line in the message gutter, a user-plus icon under the avatars, then the
+ * names (each opens that person's profile card), "joined the space." and the time. No avatar, actions,
+ * reactions or replies.
+ */
+@Composable private fun JoinRunRow(run: JoinRun, modifier: Modifier = Modifier, openAuthor: (ChatAuthor) -> Unit) {
+    val context = LocalContext.current
+    val hour24 = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
+    val createdAt = run.people.first().createdAt
+    val name = SpanStyle(color = Text, fontWeight = FontWeight.SemiBold)
+    val styles = TextLinkStyles(name, hoveredStyle = name.copy(textDecoration = TextDecoration.Underline),
+        focusedStyle = name.copy(textDecoration = TextDecoration.Underline))
+    val line = buildAnnotatedString {
+        run.shown.forEachIndexed { index, person ->
+            if (index > 0) append(if (index == run.shown.lastIndex && run.others == 0) " and " else ", ")
+            // A guest has no profile card: their name stays plain.
+            if (person.author.isGuest) withStyle(name) { append(person.author.name) }
+            else withLink(LinkAnnotation.Clickable("join:${person.id}", styles) { openAuthor(person.author) }) { append(person.author.name) }
+        }
+        if (run.others > 0) append(" and ${run.others} others")
+        append(" joined the space.")
+    }
+    Row(modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.lucide_user_plus), null, Modifier.size(16.dp), tint = TerracottaBright)
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(line, Modifier.weight(1f, fill = false), color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp)
+        Spacer(Modifier.width(8.dp))
+        Text(timeLabel(createdAt, hour24), color = TextMuted, fontSize = 10.sp, maxLines = 1, softWrap = false)
+    }
+}
 
 @Composable private fun DateDivider(createdAt: String) {
     val label = fullDateLabel(createdAt)
@@ -5387,6 +5481,8 @@ internal fun counterTone(count: Int): Color {
         InviteLinkSettingsDisclosure(state, detail, viewModel)
         HorizontalDivider(color = Border)
         VanityLinkSection(state, detail, viewModel)
+        HorizontalDivider(color = Border)
+        JoinMessageSection(detail, viewModel)
         HorizontalDivider(color = Border)
         InviteManager(detail.members, state.pendingSpaceInvitations, state.busy, viewModel::addSpaceMember,
             { removing = it }, viewModel::cancelSpaceInvitation, channel = false,
