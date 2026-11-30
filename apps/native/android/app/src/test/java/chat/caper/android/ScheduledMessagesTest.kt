@@ -158,6 +158,9 @@ class ScheduledMessagesTest {
             sendNowNotice("Bob", tomorrow, newYork, false, now, Locale.US))
         assertEquals("Bob has Do Not Disturb on, so they won’t be notified until it ends. It was going to send Monday at 09:00.",
             sendNowNotice("Bob", tomorrow.copy(sendAt = "2026-12-07T14:00:00.000Z"), newYork, true, now, Locale.US))
+        assertEquals("It was going to send tomorrow at 9:00 AM. This can’t be undone.",
+            deleteNotice(tomorrow, newYork, false, now, Locale.US))
+        assertEquals("This can’t be undone.", deleteNotice(tomorrow.copy(status = "failed"), newYork, false, now, Locale.US))
     }
 
     @Test fun `replies and forwards say what they are and every row's text can be edited`() {

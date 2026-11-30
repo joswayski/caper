@@ -71,8 +71,8 @@ pub enum Mode {
     Menu,
     /// The date and time picker.
     Custom,
-    /// "Delete scheduled message?" for this one.
-    Confirm(String),
+    /// "Delete scheduled message?" for this one, and what it says.
+    Confirm { id: String, notice: String },
     /// "Send now?" for this one, whose one-to-one DM recipient has Do
     /// Not Disturb on, and what it says.
     SendNow { id: String, notice: String },
@@ -200,20 +200,19 @@ impl Dialog {
         let (now, hour12) = (Timestamp::now(), v.hour12);
         match p {
             Part::Title => match (&v.mode, &v.target) {
-                (Mode::Confirm(_), _) => "Delete scheduled message?".into(),
+                (Mode::Confirm { .. }, _) => "Delete scheduled message?".into(),
                 (Mode::SendNow { .. }, _) => "Send now?".into(),
                 (Mode::Custom, Target::Reschedule(_)) => "Reschedule message".into(),
                 _ => "Schedule message".into(),
             },
             Part::Note => match &v.mode {
-                Mode::Confirm(_) => "It won\u{2019}t be sent.".into(),
-                Mode::SendNow { notice, .. } => notice.clone(),
+                Mode::Confirm { notice, .. } | Mode::SendNow { notice, .. } => notice.clone(),
                 _ => v.picker.subtitle(now),
             },
             Part::Close => "Close".into(),
             Part::Cancel => "Cancel".into(),
             Part::Primary => match (&v.mode, &v.target) {
-                (Mode::Confirm(_), _) => "Delete".into(),
+                (Mode::Confirm { .. }, _) => "Delete".into(),
                 (Mode::SendNow { .. }, _) => "Send now".into(),
                 (_, Target::Reschedule(_)) => "Reschedule".into(),
                 _ => "Schedule message".into(),
@@ -364,7 +363,7 @@ impl Dialog {
                 y += BUTTON_H + 8.0;
                 text(&mut parts, &mut y, Part::Schedule(ALSO))?;
             }
-            Mode::Confirm(_) | Mode::SendNow { .. } => text(&mut parts, &mut y, Part::Note)?,
+            Mode::Confirm { .. } | Mode::SendNow { .. } => text(&mut parts, &mut y, Part::Note)?,
         }
         place_error(&mut parts, &mut y)?;
         if mode != Mode::Menu {
@@ -455,7 +454,7 @@ impl Dialog {
                     dc,
                     &name,
                     (x, y, w, h),
-                    if matches!(v.mode, Mode::Confirm(_)) {
+                    if matches!(v.mode, Mode::Confirm { .. }) {
                         Tone::Danger
                     } else {
                         Tone::Primary
@@ -648,7 +647,7 @@ impl App {
         }
         // A question about a message sent or deleted meanwhile goes.
         let asked = match &v.mode {
-            Mode::Confirm(id) | Mode::SendNow { id, .. } => Some(id),
+            Mode::Confirm { id, .. } | Mode::SendNow { id, .. } => Some(id),
             _ => None,
         };
         if asked.is_some_and(|id| live.scheduled.get(id).is_none()) {
@@ -707,7 +706,7 @@ impl App {
         let Some(v) = d.schedule.as_mut() else { return };
         match (p, v.mode.clone()) {
             (Part::Close | Part::Cancel, _) => return self.dismiss_dialog(),
-            (Part::Primary, Mode::Confirm(id)) => {
+            (Part::Primary, Mode::Confirm { id, .. }) => {
                 self.dismiss_dialog();
                 return self.change_scheduled_row(id, Change::Cancel);
             }
@@ -934,6 +933,8 @@ pub struct Inline {
     pub hover: Option<u16>,
     /// The keyboard's part: the bar, a button or the field.
     pub focus: Option<u16>,
+    /// The pointer is selecting in the field.
+    pub dragging: bool,
 }
 
 impl Inline {
@@ -1408,10 +1409,30 @@ impl App {
                 let f = &mut self.scheduled_list.field;
                 let p = f.hit(x - nx - ox, y - ny - oy - f.scroll());
                 f.move_to(p, shift);
+                self.scheduled_list.dragging = true;
                 self.scheduled_field_changed();
             }
             Some(k) => self.scheduled_list_activate(k),
             None => {}
+        }
+        true
+    }
+
+    /// Dragging from a click in the edit field selects (`scheduled_click`
+    /// starts it; the button's release ends it). False when not dragging.
+    pub fn scheduled_drag(&mut self, x: f32, y: f32) -> bool {
+        if !self.scheduled_list.dragging {
+            return false;
+        }
+        let Some((nx, ny, _, _)) = self.note_rect() else {
+            return true;
+        };
+        let (ox, oy) = self.scheduled_list.field_origin();
+        let f = &mut self.scheduled_list.field;
+        let p = f.hit(x - nx - ox, y - ny - oy - f.scroll());
+        if p != f.caret {
+            f.move_to(p, true);
+            self.scheduled_field_changed();
         }
         true
     }
@@ -1518,6 +1539,7 @@ impl App {
                     return true;
                 }
                 VK_RETURN => f.insert(&['\n' as u16]),
+                VK_UP | VK_DOWN if !ctrl => f.line_move(vk == VK_DOWN, shift),
                 _ if ctrl && vk == VIRTUAL_KEY('C' as u16) => {
                     let text = f.copied();
                     if !text.is_empty() {
@@ -1616,7 +1638,12 @@ impl App {
                 self.relayout_scheduled_now();
                 self.focus_scheduled_part(row_part(row, ROW_FIELD));
             }
-            ROW_DELETE => self.open_scheduled_card(Mode::Confirm(item.id.clone()), &item),
+            ROW_DELETE => {
+                let l = &self.scheduled_list;
+                let notice = item.delete_notice(&l.mine, Timestamp::now(), l.hour12);
+                let id = item.id.clone();
+                self.open_scheduled_card(Mode::Confirm { id, notice }, &item);
+            }
             ROW_CANCEL => self.cancel_scheduled_edit(row),
             ROW_SAVE => self.save_scheduled_edit(),
             _ => {}

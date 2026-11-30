@@ -216,6 +216,13 @@ internal fun sendNowNotice(name: String, item: ScheduledMessage, zone: ZoneId, h
     return "$name has Do Not Disturb on, so they won’t be notified until it ends. It was going to send $whenText."
 }
 
+/** Delete's question: when a pending one was going to send, and that it can't be undone. */
+internal fun deleteNotice(item: ScheduledMessage, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String {
+    val at = item.sendInstant()
+    val whenText = if (item.status != "pending" || at == Instant.MAX) "" else "It was going to send ${scheduleWhenInSentence(at, zone, hour24, now, locale)}. "
+    return "${whenText}This can’t be undone."
+}
+
 /** The account's pending and failed scheduled messages, and what is in flight for them. */
 internal data class ScheduledState(
     val items: List<ScheduledMessage> = emptyList(),

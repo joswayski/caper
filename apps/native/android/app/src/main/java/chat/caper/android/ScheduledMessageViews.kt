@@ -273,7 +273,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
         }
     }
     deleting?.let { item ->
-        ConfirmDialog("Delete scheduled message?", "It won’t be sent.", "Delete", busy = false, close = { deleting = null }, focusCancel = true) {
+        ConfirmDialog("Delete scheduled message?", deleteNotice(item, zone, hour24, now), "Delete", busy = false, close = { deleting = null }, focusCancel = true) {
             viewModel.deleteScheduled(item); deleting = null
         }
     }

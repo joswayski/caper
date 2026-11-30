@@ -1048,9 +1048,13 @@ impl App {
 
     /// Delete asks first.
     fn confirm_scheduled_delete(self: &Rc<Self>, id: String) {
+        let Some(item) = self.state.borrow().scheduled.get(&id).cloned() else {
+            return;
+        };
+        let notice = item.delete_notice(&mine(), Timestamp::now(), hour12());
         self.confirm_scheduled(
             "Delete scheduled message?",
-            "It won’t be sent.",
+            &notice,
             "Delete",
             true,
             move |app| app.change_scheduled(id.clone(), Change::Cancel),

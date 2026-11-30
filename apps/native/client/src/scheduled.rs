@@ -136,6 +136,22 @@ impl ScheduledMessage {
         !text.trim().is_empty() || !self.attachments.is_empty() || self.forward.is_some()
     }
 
+    /// Delete's question: when a pending one was going to send, and that it
+    /// can't be undone.
+    pub fn delete_notice(&self, mine: &str, now: Timestamp, hour12: bool) -> String {
+        let when = self
+            .at()
+            .filter(|_| self.status == "pending")
+            .map(|at| {
+                format!(
+                    "It was going to send {}. ",
+                    when_in_sentence(at, mine, now, hour12)
+                )
+            })
+            .unwrap_or_default();
+        format!("{when}This can\u{2019}t be undone.")
+    }
+
     /// Send now's question in a one-to-one DM whose recipient (`who`, by
     /// first name) has Do Not Disturb on.
     pub fn send_now_notice(&self, who: &str, mine: &str, now: Timestamp, hour12: bool) -> String {
@@ -1495,6 +1511,16 @@ mod tests {
                 .send_now_notice("Bob", NY, now, false),
             "Bob has Do Not Disturb on, so they won\u{2019}t be notified until it ends. \
              It was going to send Dec 8 at 09:00."
+        );
+        // Delete says when a pending one was going to send; a failed one
+        // was not going to.
+        assert_eq!(
+            item("a", "c1", "2026-12-02T14:00:00Z", "pending").delete_notice(NY, now, true),
+            "It was going to send tomorrow at 9:00 AM. This can\u{2019}t be undone."
+        );
+        assert_eq!(
+            item("a", "c1", "2026-12-02T14:00:00Z", "failed").delete_notice(NY, now, true),
+            "This can\u{2019}t be undone."
         );
     }
 }

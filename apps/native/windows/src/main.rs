@@ -3501,6 +3501,7 @@ impl App {
                 }
                 if self.playback.scrub.is_some() {
                     self.voice_message_scrub(x, false);
+                } else if self.scheduled_drag(x, y) {
                 } else if self.composer_drag {
                     let (tx, ty) = self.composer_text_origin();
                     let p = self.composer.hit(x - tx, y - ty - self.composer.scroll());
@@ -3737,6 +3738,7 @@ impl App {
                 let clicked = self.selecting && self.sel.is_none_or(|(a, b)| a == b);
                 self.selecting = false;
                 self.composer_drag = false;
+                self.scheduled_list.dragging = false;
                 if self.playback.scrub.is_some() {
                     self.voice_message_scrub(x, true);
                 }

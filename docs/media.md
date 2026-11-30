@@ -804,7 +804,9 @@ Every client offers the same flow:
    **Send now**, **Reschedule**, **Edit** and **Delete**. Edit turns the row's
    text into a field with **Cancel** and **Save** (Return saves, Escape
    cancels): it changes the text in place, keeping the time, and works for
-   every row, a forward's note included. Delete asks first. In a one-to-one DM
+   every row, a forward's note included. Delete asks first:
+   **Delete scheduled message?**, `It was going to send <when>. This can't be
+   undone.` (only the last sentence for a failed one), **Cancel** and **Delete**. In a one-to-one DM
    whose recipient has Do Not Disturb on, Send now asks first:
    **Send now?**, `Bob has Do Not Disturb on, so they won't be notified until it
    ends. It was going to send <when>.`, **Cancel** and **Send now**. Where the

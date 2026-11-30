@@ -1223,6 +1223,22 @@ impl Composer {
         p
     }
 
+    /// Up or Down in a multi-line field: the caret moves to the line above
+    /// or below at the same x, or to the start or end from the first or
+    /// last line.
+    pub fn line_move(&mut self, down: bool, extend: bool) {
+        let (x, top, h) = self.caret_pos(self.display_caret());
+        let y = if down { top + h * 1.5 } else { top - h * 0.5 };
+        let to = if y < 0.0 {
+            0
+        } else if y >= self.text_h {
+            self.text.len()
+        } else {
+            self.hit(x, y - self.scroll())
+        };
+        self.move_to(to, extend);
+    }
+
     /// The text position (a source offset) at layout point (x, y).
     pub fn hit(&self, x: f32, y: f32) -> usize {
         let p = self.shown_hit(x, y);
