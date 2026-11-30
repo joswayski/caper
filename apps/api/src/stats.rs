@@ -32,6 +32,10 @@ struct Totals {
     voice_minutes: i64,
     /// Separate calls: a channel's voice from the first join until everyone left.
     voice_calls: i64,
+    /// The calls in space voice channels, a subset of `voice_calls`.
+    channel_calls: i64,
+    /// The calls in DMs and group DMs, a subset of `voice_calls`.
+    direct_calls: i64,
     /// The five most used emoji, most first.
     #[sqlx(skip)]
     top_reactions: Vec<TopReaction>,
@@ -104,6 +108,17 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
                     count(*) FILTER (WHERE NOT a.voice) AS attachments
              FROM public.assets a JOIN live ON live.id=a.message_id
              WHERE a.deleted_at IS NULL
+         ), calls AS (
+             -- A stay that starts after every earlier stay in its channel
+             -- ended starts a new call. DM channels have no space.
+             SELECT count(*) AS voice_calls,
+                    count(*) FILTER (WHERE space_id IS NOT NULL) AS channel_calls,
+                    count(*) FILTER (WHERE space_id IS NULL) AS direct_calls
+             FROM (SELECT c.space_id, v.joined_at, max(coalesce(v.left_at, now())) OVER (
+                       PARTITION BY v.channel_id ORDER BY v.joined_at, v.id
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_end
+                   FROM public.voice_sessions v JOIN public.channels c ON c.id=v.channel_id) stays
+             WHERE previous_end IS NULL OR joined_at > previous_end
          )
          SELECT
              (SELECT count(*) FROM public.users WHERE deleted_at IS NULL AND NOT team_account) AS accounts,
@@ -116,15 +131,9 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              files.voice_messages, files.attachments,
              (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(left_at, now()) - joined_at))/60), 0)::int8
               FROM public.voice_sessions) AS voice_minutes,
-             -- A stay that starts after every earlier stay in its channel
-             -- ended starts a new call.
-             (SELECT count(*) FILTER (WHERE previous_end IS NULL OR joined_at > previous_end)
-              FROM (SELECT joined_at, max(coalesce(left_at, now())) OVER (
-                        PARTITION BY channel_id ORDER BY joined_at, id
-                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_end
-                    FROM public.voice_sessions) stays) AS voice_calls,
+             calls.voice_calls, calls.channel_calls, calls.direct_calls,
              now() AS updated_at
-         FROM files"
+         FROM files, calls"
     ))
     .fetch_one(pool)
     .await?;

@@ -15,11 +15,19 @@ export type Stats = {
   voiceMessages: number;
   attachments: number;
   voiceMinutes: number;
+  /** Calls in space voice channels and in DMs together. */
   voiceCalls: number;
+  /** Absent from older APIs. */
+  channelCalls?: number;
+  directCalls?: number;
   /** The most used emoji, most first; at most five. */
   topReactions: { emoji: string; count: number }[];
   updatedAt: string;
 };
+
+/** Small numbers read as empty rather than impressive: show each once it reaches this. */
+const SHOWN_FROM = 10;
+const shown = (value: number | undefined) => value === undefined || value >= SHOWN_FROM;
 
 export default function StatsPage({ initial }: Readonly<{ initial: Stats | null }>) {
   const [stats, setStats] = useState(initial);
@@ -80,31 +88,35 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               />
             )}
           </Stat>
-          {stats && stats.topReactions.length > 0 && (
+          {stats && stats.topReactions.some(({ count }) => shown(count)) && (
             <div className="stats-top min-w-0 border-t border-border pt-3">
               <dt className="text-sm">Top reactions</dt>
               <dd>
                 <ol className="stats-emoji mt-1">
-                  {stats.topReactions.map(({ emoji, count }) => (
-                    <li key={emoji}>
-                      <img src={emojiAsset(emojiCode(emoji))} alt={emoji} />
-                      <span className="text-sm">
-                        <span className="text-content tabular-nums">{count.toLocaleString("en-US")}</span>
-                        <span className="sr-only"> times</span>
-                      </span>
-                    </li>
-                  ))}
+                  {stats.topReactions
+                    .filter(({ count }) => shown(count))
+                    .map(({ emoji, count }) => (
+                      <li key={emoji}>
+                        <img src={emojiAsset(emojiCode(emoji))} alt={emoji} />
+                        <span className="text-sm">
+                          <span className="text-content tabular-nums">{count.toLocaleString("en-US")}</span>
+                          <span className="sr-only"> times</span>
+                        </span>
+                      </li>
+                    ))}
                 </ol>
               </dd>
             </div>
           )}
-          {/* Voice calls are recorded from November 2026; show them once there are some. */}
-          {stats && stats.voiceCalls > 0 && (
+          {/* Voice history starts in November 2026. A call is one stretch of voice in a
+              space's voice channel or a DM, from the first join until everyone left. */}
+          {stats && (
             <Stat name="Voice calls" value={stats.voiceCalls}>
               <Parts
                 parts={[
-                  [stats.voiceMinutes, stats.voiceMinutes === 1 ? "minute" : "minutes"],
-                  [averageMinutes(stats), "average per call"],
+                  [stats.channelCalls, "in voice channels"],
+                  [stats.directCalls, "in DMs"],
+                  [stats.voiceMinutes, "minutes"],
                 ]}
               />
             </Stat>
@@ -118,6 +130,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
 }
 
 function Stat({ name, value, children }: Readonly<{ name: string; value: number | undefined; children?: ReactNode }>) {
+  if (!shown(value)) return null;
   return (
     <div className="min-w-0 border-t border-border pt-3">
       <dt className="text-sm">{name}</dt>
@@ -127,12 +140,6 @@ function Stat({ name, value, children }: Readonly<{ name: string; value: number 
       {children && <dd>{children}</dd>}
     </div>
   );
-}
-
-/** Whole minutes, or tenths while calls are still short. */
-function averageMinutes({ voiceMinutes, voiceCalls }: Stats) {
-  const average = voiceMinutes / voiceCalls;
-  return average < 10 ? Math.round(average * 10) / 10 : Math.round(average);
 }
 
 /** The same way in as the homepage: join, finish setup, or open your spaces. */
@@ -150,10 +157,12 @@ function JoinLink({ account }: Readonly<{ account: Account | null }>) {
 }
 
 /** What a total carries, numbers right-aligned so the labels line up. */
-function Parts({ parts }: Readonly<{ parts: [value: number, label: string][] }>) {
+function Parts({ parts }: Readonly<{ parts: [value: number | undefined, label: string][] }>) {
+  const visible = parts.filter((part): part is [number, string] => part[0] !== undefined && part[0] >= SHOWN_FROM);
+  if (!visible.length) return null;
   return (
     <ul className="stats-parts mt-3 text-sm">
-      {parts.map(([value, label]) => (
+      {visible.map(([value, label]) => (
         <li key={label}>
           <span className="text-content tabular-nums">{value.toLocaleString("en-US")}</span> <span>{label}</span>
         </li>
