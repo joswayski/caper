@@ -530,6 +530,8 @@ public enum NotificationRoute: Equatable, Sendable {
 
     /// DMs carry `conversationId`; channels carry `spaceId` and `channelId`.
     /// Kind `feedback` also needs `messageId`; `threadRootId` is optional.
+    /// `voice.started` opens its space channel, or, for a DM call (a
+    /// `conversationId` and no `spaceId`), the DM.
     public init?(userInfo: [AnyHashable: Any]) {
         if Self.isBadgeSync(userInfo) { return nil }
         func value(_ key: String) -> String? {
@@ -538,7 +540,12 @@ public enum NotificationRoute: Equatable, Sendable {
         }
         let conversationID = value("conversationId")
         if value("kind") == "voice.started" {
-            guard conversationID == nil, let spaceID = value("spaceId"), let channelID = value("channelId") else { return nil }
+            if let conversationID {
+                guard value("spaceId") == nil, value("channelId") == nil else { return nil }
+                self = .direct(conversationID: conversationID)
+                return
+            }
+            guard let spaceID = value("spaceId"), let channelID = value("channelId") else { return nil }
             self = .channel(spaceID: spaceID, channelID: channelID)
             return
         }

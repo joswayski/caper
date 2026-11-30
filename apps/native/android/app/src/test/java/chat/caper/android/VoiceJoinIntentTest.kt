@@ -3,6 +3,10 @@ package chat.caper.android
 import chat.caper.android.model.Account
 import chat.caper.android.model.AppUiState
 import chat.caper.android.model.Channel
+import chat.caper.android.model.BlockedAccount
+import chat.caper.android.model.DirectConversation
+import chat.caper.android.model.DirectGroup
+import chat.caper.android.model.DirectPeer
 import chat.caper.android.model.SessionScreen
 import chat.caper.android.model.Space
 import chat.caper.android.model.SpaceDetail
@@ -89,6 +93,27 @@ class VoiceJoinIntentTest {
         waitingForAccess.join()
         assertEquals(0, starts)
         assertTrue(VoiceCallService.joinAuthorizationCurrent(VoiceCallService.beginJoinAuthorization()))
+    }
+
+    @Test fun `a DM's call joins wherever you are, only in DMs the server lets you call`() {
+        val maya = DirectPeer("account00002", "maya", "Maya")
+        val dm = DirectConversation("direct000001", maya, lastSeq = "1", readSeq = "1", status = "accepted")
+        val join = VoiceJoinIntent(dm.id, null, "Maya", "", account.displayName!!, account.id, accountEpoch = 7, demo = false, controlEpoch = 1)
+        val current = home().copy(directConversations = listOf(dm))
+        assertTrue("another space and channel open: Accept joins the DM's call", join.isCurrent(current, 7))
+        assertTrue(join.isCurrent(current, 7, setOf(dm.id)))
+        assertFalse("the server refused it", join.isCurrent(current, 7, emptySet()))
+        assertFalse(join.isCurrent(current, 8))
+        assertFalse("no longer listed", join.isCurrent(home(), 7))
+        assertFalse(join.isCurrent(current.copy(deniedVoiceChannels = setOf(dm.id)), 7))
+        assertFalse(join.copy(demo = true).isCurrent(current, 7))
+        for (status in listOf("incoming", "outgoing")) assertFalse("a message request either way", join.isCurrent(home().copy(directConversations = listOf(dm.copy(status = status))), 7))
+        assertFalse("you blocked them", join.isCurrent(home().copy(directConversations = listOf(dm.copy(blocked = true))), 7))
+        assertFalse("blocked elsewhere", join.isCurrent(current.copy(blocks = listOf(BlockedAccount(maya.id, maya.username, maya.displayName))), 7))
+        val notes = dm.copy(peer = DirectPeer(account.id, "fixture", "Fixture Owner"))
+        assertFalse("your notes", join.isCurrent(home().copy(directConversations = listOf(notes)), 7))
+        val group = DirectConversation("direct000001", lastSeq = "1", readSeq = "1", group = DirectGroup(title = "Design crew", members = listOf(maya)))
+        assertTrue("a group you are in", join.isCurrent(home().copy(directConversations = listOf(group)), 7))
     }
 
     private fun home() = AppUiState(

@@ -15,6 +15,9 @@ import chat.caper.android.model.*
 import chat.caper.android.push.CaperNotifications
 import chat.caper.android.push.DoNotDisturbGate
 import chat.caper.android.push.ForegroundConversation
+import chat.caper.android.push.IncomingCall
+import chat.caper.android.push.IncomingCalls
+import chat.caper.android.push.PushPayload
 import chat.caper.android.push.PushActivity
 import chat.caper.android.push.PushOffer
 import chat.caper.android.push.PushRegistration
@@ -435,6 +438,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { while (true) { delay(5 * 60_000L); if (foreground) refreshExpiringUrls() } }
         viewModelScope.launch { state.map { it.selectedChannel?.id }.distinctUntilChanged().collect { publishForegroundConversation(); refreshThreadUnread() } }
         viewModelScope.launch { PushActivity.received.collect { scheduleUnreadRefresh() } }
+        // A DM call's push while the app is open rings here, like the live event.
+        viewModelScope.launch { IncomingCalls.ringing.collect(::ringIncoming) }
+        // Joining a DM's call (Accept, the header's Call, or elsewhere) answers its ring.
+        viewModelScope.launch {
+            VoiceCallService.state.map { voice -> voice.channelId?.takeIf { voice.direct && inVoice(voice) } }.distinctUntilChanged().collect { id ->
+                if (id != null && mutable.value.incomingCall?.conversationId == id) answerIncoming()
+            }
+        }
         // Pushes check Do Not Disturb on disk, so they hold back even when this process isn't running.
         viewModelScope.launch {
             state.map { it.notificationSettings }.distinctUntilChanged().collect { settings ->
@@ -647,7 +658,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         presenceSnapshots.clear()
         // Signing out gives up every conversation's staged files.
         (mutable.value.attachmentDrafts.values.flatten() + parkedDrafts.releaseAll()).forEach { abandonDraft(it) }
-        mutable.value = mutable.value.copy(attachmentDrafts = emptyMap(), attachmentErrors = emptyMap(), pictureSaves = emptyMap())
+        mutable.value = mutable.value.copy(attachmentDrafts = emptyMap(), attachmentErrors = emptyMap(), pictureSaves = emptyMap(),
+            incomingCall = null, callJoinRequest = null)
+        incomingTimeout?.cancel(); callJoinTimeout?.cancel()
         pictureJobs.values.forEach { it.cancel() }; pictureJobs.clear()
         accountToken = null
         syncProfileFeed()
@@ -2186,6 +2199,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setForeground(active: Boolean) {
         foreground = active
+        IncomingCalls.foreground = active
         publishForegroundConversation()
         syncProfileFeed()
         if (!active) { refreshShareShortcuts(); drafts.dirtyKeys().forEach(::flushDraft); return }
@@ -2218,7 +2232,79 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var incomingTimeout: Job? = null
+    private var callJoinTimeout: Job? = null
+
+    /**
+     * Rings [call] in the app until it is answered, declined or its ring ends. Not for a call you
+     * are in, one you placed (another of your devices), or a DM you can't call; a DM not listed
+     * yet (a new group) still rings.
+     */
+    private fun ringIncoming(call: IncomingCall) {
+        val state = mutable.value
+        val account = state.account ?: return
+        if (state.screen != SessionScreen.Home || call.senderId == account.id || IncomingCalls.inCall(call.conversationId)) return
+        if (state.directConversations.firstOrNull { it.id == call.conversationId }?.callable(account.id, state.blockedIds) == false) return
+        val remaining = call.expiresAt - System.currentTimeMillis()
+        if (remaining <= 0) return
+        mutable.value = state.copy(incomingCall = call)
+        incomingTimeout?.cancel()
+        incomingTimeout = viewModelScope.launch {
+            delay(remaining)
+            if (mutable.value.incomingCall == call) mutable.value = mutable.value.copy(incomingCall = null)
+        }
+    }
+
+    /** The ring goes, in the app and in the notification shade. */
+    private fun answerIncoming() {
+        val call = mutable.value.incomingCall ?: return
+        incomingTimeout?.cancel(); incomingTimeout = null
+        mutable.value = mutable.value.copy(incomingCall = null)
+        IncomingCalls.cancel(getApplication(), call.conversationId)
+    }
+
+    /** Decline is local: the ring stops here and the call carries on without you. */
+    fun declineIncomingCall() = answerIncoming()
+
+    /** Accept: opens the DM and asks the home screen to join its call. */
+    fun acceptIncomingCall() {
+        val call = mutable.value.incomingCall ?: return
+        answerIncoming()
+        openFromNotification(call.conversationId, null, null, "voice.started")
+        requestCallJoin(call.conversationId)
+    }
+
+    /**
+     * Join [conversationId]'s call once the DM is listed (from a notification's Accept, the app may
+     * still be loading). The home screen holds the microphone permission and does the join; an
+     * unanswered request lapses after 30 s.
+     */
+    fun requestCallJoin(conversationId: String) {
+        if (!Regex("^[A-Za-z0-9]{12}$").matches(conversationId)) return
+        IncomingCalls.cancel(getApplication(), conversationId)
+        mutable.value = mutable.value.copy(callJoinRequest = conversationId)
+        callJoinTimeout?.cancel()
+        callJoinTimeout = viewModelScope.launch {
+            delay(30_000)
+            if (mutable.value.callJoinRequest == conversationId) mutable.value = mutable.value.copy(callJoinRequest = null)
+        }
+    }
+
+    /** The home screen took (or gave up) [conversationId]'s join request. */
+    fun consumeCallJoinRequest(conversationId: String) {
+        if (mutable.value.callJoinRequest != conversationId) return
+        callJoinTimeout?.cancel(); callJoinTimeout = null
+        mutable.value = mutable.value.copy(callJoinRequest = null)
+    }
+
     fun openVoiceChannel(voice: VoiceState, onOpened: () -> Unit = {}) {
+        // A DM's call opens that DM.
+        if (voice.direct && inVoice(voice)) {
+            val id = checkNotNull(voice.channelId)
+            if (mutable.value.selectedDirectId == id && mutable.value.visit == null && !mutable.value.feedbackShown) { onOpened(); return }
+            mutable.value.directConversations.firstOrNull { it.id == id }?.let { selectDirect(it); onOpened() }
+            return
+        }
         val spaceId = voice.spaceId ?: return
         val channelId = voice.channelId ?: return
         val context = VoiceNavigationContext(generation, accountGeneration, VoiceCallService.navigationEpoch(), spaceId, channelId)
@@ -2486,6 +2572,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val current = mutable.value
         channel ?: return
         if (visitedVoiceChannel() == channel.id) return checkVisitedVoice(channel.id)
+        if (channel.direct) return checkDirectCall(channel.id)
         val detail = current.selectedSpace ?: return
         if (!channel.joined || detail.channels.none { it.id == channel.id && it.joined }) return
         val spaceId = detail.space.id
@@ -2506,9 +2593,28 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     /** A visited space channel, whose voice a team member may join like a member (never a DM). */
     private fun visitedVoiceChannel(): String? = mutable.value.visit?.takeIf { !it.direct && it.spaceId != null }?.channelId
 
-    /** Voice rosters to watch: the open space's joined channels, plus a visited space channel. */
+    /** Voice rosters to watch: the open callable DM's call, a visited space channel, and the open space's joined channels. */
     private fun mediaChannels(detail: SpaceDetail?): List<String> =
-        (listOfNotNull(visitedVoiceChannel()) + detail?.channels?.filter { it.joined }?.map { it.id }.orEmpty()).distinct().take(24)
+        (listOfNotNull(mutable.value.callableDirect?.id, visitedVoiceChannel()) + detail?.channels?.filter { it.joined }?.map { it.id }.orEmpty()).distinct().take(24)
+
+    /** The demo space's single media root never applies while a DM is open. */
+    private fun mediaDemo(detail: SpaceDetail?): Boolean = detail?.space?.demo == true && mutable.value.selectedDirectId == null
+
+    /** A callable DM's media status (its call), kept while that DM stays listed and callable. */
+    private fun checkDirectCall(conversationId: String) {
+        val state = mutable.value
+        if (state.directConversations.none { it.id == conversationId && it.callable(state.account?.id, state.blockedIds) }) return
+        val token = accountToken ?: return
+        val accountRequest = accountGeneration
+        availabilityRequests[conversationId]?.cancel()
+        availabilityRequests[conversationId] = viewModelScope.launch {
+            val enabled = withTimeoutOrNull(10_000) {
+                runCatching { api.mediaStatus(token, conversationId, false).enabled }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; false }
+            } ?: false
+            if (accountRequest == accountGeneration && mutable.value.directConversations.any { it.id == conversationId })
+                mutable.value = mutable.value.copy(voiceAvailability = mutable.value.voiceAvailability + (conversationId to enabled))
+        }
+    }
 
     /** The visited channel's media status, kept while that visit stays open. */
     private fun checkVisitedVoice(channelId: String) {
@@ -2534,7 +2640,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     fun prepareVoiceJoin(channel: Channel) {
         val current = mutable.value
         val token = accountToken ?: return
-        if (current.selectedSpace?.space?.demo != false || current.voiceAvailable(channel) != true ||
+        // A DM you can call prepares its call the same way.
+        val direct = channel.direct && current.callableDirect?.id == channel.id
+        if (direct) { if (current.voiceAvailable(channel) != true || channel.id in current.deniedVoiceChannels) return }
+        else if (current.selectedSpace?.space?.demo != false || current.voiceAvailable(channel) != true ||
             !channel.joined || current.selectedSpace.channels.none { it.id == channel.id && it.joined } || channel.id in current.deniedVoiceChannels) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (preparedVoice[channel.id]?.let { now - it < 4_000 } == true) return
@@ -2567,7 +2676,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         feed = ProfileFeedClient(api.baseUrl, token,
             onProfile = { event -> viewModelScope.launch { if (request == accountGeneration) receiveProfile(event) } },
             // A notification refreshes unread state like a push does.
-            onNotification = { viewModelScope.launch { if (request == accountGeneration) scheduleUnreadRefresh() } },
+            // A DM call's event also rings, once, for what is left of its ring.
+            onNotification = { event -> viewModelScope.launch {
+                if (request != accountGeneration) return@launch
+                scheduleUnreadRefresh()
+                val now = System.currentTimeMillis()
+                val sentAt = event["createdAt"]?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+                PushPayload.parse(event)?.let { IncomingCall.from(it, sentAt, now) }?.takeIf { IncomingCalls.claim(it) }?.let(::ringIncoming)
+            } },
             onNotificationsLive = { live -> viewModelScope.launch {
                 if (profileFeed !== feed) return@launch
                 if (!live) notificationsDropped = true
@@ -2852,7 +2968,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 // The cached sidebar listing is not an authorization decision. Check fresh
                 // server access before start() synchronously replaces a healthy current call.
                 // A visited channel (its space is not yours) is checked through its own media status.
-                val accessible = if (!intent.demo && visitedVoiceChannel() == intent.channelId && mutable.value.visit?.spaceId == intent.spaceId) {
+                // A DM's call: its media status, which the server refuses for requests, notes and blocks.
+                val accessible = if (intent.spaceId == null) {
+                    val enabled = try { api.mediaStatus(checkNotNull(token), intent.channelId, false).enabled }
+                        catch (error: ApiException) { if (error.status in listOf(403, 404)) false else throw error }
+                    if (enabled) setOf(intent.channelId) else emptySet()
+                } else if (!intent.demo && visitedVoiceChannel() == intent.channelId && mutable.value.visit?.spaceId == intent.spaceId) {
                     if (api.mediaStatus(checkNotNull(token), intent.channelId, false).enabled) setOf(intent.channelId) else emptySet()
                 } else api.space(checkNotNull(token), intent.spaceId).let { detail ->
                     if (detail.space.id != intent.spaceId) emptySet() else detail.channels.filter { it.joined }.mapTo(mutableSetOf()) { it.id }
@@ -2867,7 +2988,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                         voiceRosters = mutable.value.voiceRosters - intent.channelId,
                         voiceSessionStartedAt = mutable.value.voiceSessionStartedAt - intent.channelId,
                     )
-                    onFailure("Voice is not available in this channel.")
+                    onFailure(if (intent.spaceId == null) "You can’t call in this conversation." else "Voice is not available in this channel.")
                 }
             } catch (error: Throwable) {
                 if (request == voiceAuthorizationRequest && spaceRequest == spaceAccessGeneration &&
@@ -3974,7 +4095,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             } },
             onMedia = { channelId, people, sessionStartedAt -> viewModelScope.launch {
                 if (participating && generation == request && (channelId.isEmpty() && mutable.value.selectedSpace?.space?.demo == true ||
-                    (mutable.value.selectedSpace?.channels?.any { it.id == channelId } == true || visitedVoiceChannel() == channelId) &&
+                    (mutable.value.selectedSpace?.channels?.any { it.id == channelId } == true || visitedVoiceChannel() == channelId ||
+                        mutable.value.callableDirect?.id == channelId) &&
                     channelId !in mutable.value.deniedVoiceChannels)) {
                     mutable.value = mutable.value.copy(
                         voiceRosters = mutable.value.voiceRosters + (channelId to people),
@@ -4014,7 +4136,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         connection.start()
         if (participating) watchVisiblePresence()
         val detail = mutable.value.selectedSpace
-        if (participating && (detail != null || mutable.value.visit != null)) connection.watchMedia(mediaChannels(detail), detail?.space?.demo == true)
+        if (participating && (detail != null || mutable.value.visit != null || mutable.value.callableDirect != null)) connection.watchMedia(mediaChannels(detail), mediaDemo(detail))
     }
 
     /**
@@ -4951,14 +5073,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = mutable.value.copy(
             selectedSpace = detail,
             spaces = mutable.value.spaces.map { if (it.id == detail.space.id) detail.space else it },
-            voiceRosters = mutable.value.voiceRosters.filterKeys { id -> id.isEmpty() && detail.space.demo || detail.channels.any { it.id == id } },
-            voiceSessionStartedAt = mutable.value.voiceSessionStartedAt.filterKeys { id -> id.isEmpty() && detail.space.demo || detail.channels.any { it.id == id } },
+            voiceRosters = mutable.value.voiceRosters.filterKeys { id -> id.isEmpty() && detail.space.demo || detail.channels.any { it.id == id } || id == mutable.value.selectedDirectId },
+            voiceSessionStartedAt = mutable.value.voiceSessionStartedAt.filterKeys { id -> id.isEmpty() && detail.space.demo || detail.channels.any { it.id == id } || id == mutable.value.selectedDirectId },
             deniedVoiceChannels = mutable.value.deniedVoiceChannels.filterTo(mutableSetOf()) { id -> detail.channels.any { it.id == id } },
         )
         val selected = mutable.value.selectedChannel
         if (selected != null && !selected.direct && selected.spaceId == detail.space.id && mutable.value.visit == null &&
             detail.channels.none { it.id == selected.id }) revokeChannel()
-        gateway?.watchMedia(mediaChannels(detail), detail.space.demo)
+        gateway?.watchMedia(mediaChannels(detail), mediaDemo(detail))
         watchVisiblePresence()
     }
 

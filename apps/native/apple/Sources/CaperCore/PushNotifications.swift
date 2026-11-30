@@ -185,6 +185,13 @@ public final class PushNotifications: NSObject, UIApplicationDelegate, UNUserNot
         if case .feedback? = NotificationRoute(userInfo: notification.request.content.userInfo) { model.feedbackNotificationArrived() }
         // Do Not Disturb: the server holds pushes; one already in flight stays quiet.
         if model.doNotDisturb != nil { return [] }
+        // A DM call ringing you shows the in-app card instead of a banner; the
+        // live feed may have shown it already.
+        let userInfo = notification.request.content.userInfo
+        if let call = IncomingCall(userInfo: userInfo) {
+            model.receiveIncomingCall(userInfo)
+            return model.incomingCall?.id == call.id ? [.list] : []
+        }
         if let route = NotificationRoute(userInfo: notification.request.content.userInfo), model.isShowing(route) { return [] }
         return [.banner, .list, .sound]
     }

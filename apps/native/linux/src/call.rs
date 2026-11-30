@@ -7,10 +7,12 @@
 use super::{App, State, clear};
 use crate::images::{Avatar, AvatarView, Icon};
 use crate::ui::label;
+use caper_client::calls::{self, Ring};
 use caper_client::gateway::{GatewayEvent, MAX_MEDIA_CHANNELS, MediaChannel, MediaWatch};
 use caper_client::model::VoiceOccupant;
+use caper_client::os_notifications::Alert;
 use caper_client::state::{CallContext, Phase};
-use caper_client::voice::{self, Preferences, VoiceOperation};
+use caper_client::voice::{self, Preferences, Voice, VoiceOperation};
 use caper_client::worker::{Command, LoadError};
 use gtk::{glib, prelude::*};
 use std::collections::{HashMap, HashSet};
@@ -35,6 +37,11 @@ pub(super) struct Calls {
     /// and when Join was clicked.
     pending: Option<(String, u64, u64)>,
     request: u64,
+    /// An incoming DM call, and the one its card shows.
+    ring: Option<Ring>,
+    ring_shown: Option<Instant>,
+    /// An accepted call waiting for its DM to load before joining.
+    answer: Option<String>,
 }
 
 /// Web's `voiceAction` for one channel.
@@ -50,6 +57,14 @@ fn now_ms() -> u64 {
 }
 
 impl State {
+    /// DM `id`'s call, when it can hold one (`calls::callable`).
+    fn direct_target(&self, id: &str) -> Option<CallContext> {
+        self.token.as_ref()?;
+        let me = self.account.as_ref().map(|account| account.id.as_str());
+        let direct = self.directs.iter().find(|direct| direct.id == id)?;
+        calls::callable(direct, me, |peer| self.blocked(peer)).then(|| calls::context(direct))
+    }
+
     fn join_unavailable(&self, channel: &str) -> Option<&'static str> {
         match self.calls.available.get(channel) {
             Some(true) => None,
@@ -146,6 +161,16 @@ impl App {
                 });
             }
         }
+        // The open DM's call, when it can hold one, comes first.
+        let mut channels = channels;
+        if let Some(id) = state
+            .direct
+            .clone()
+            .filter(|id| state.direct_target(id).is_some())
+        {
+            channels.insert(0, MediaChannel { id, demo: false });
+            channels.truncate(MAX_MEDIA_CHANNELS);
+        }
         MediaWatch {
             epoch: state.calls.generation,
             channels,
@@ -226,7 +251,9 @@ impl App {
         } else {
             Action::Join {
                 switching: !matches!(voice.state.phase, Phase::Idle | Phase::Failed(_)),
-                enabled: authorizing.is_none() && !connecting && state.voice_target(id).is_some(),
+                enabled: authorizing.is_none()
+                    && !connecting
+                    && (state.voice_target(id).is_some() || state.direct_target(id).is_some()),
             }
         }
     }
@@ -292,10 +319,24 @@ impl App {
             {
                 return;
             }
+            let clicked = now_ms();
+            // A DM's call joins at once: the server checks who is in it.
+            if let Some(context) = state.direct_target(channel) {
+                voice.join_direct(
+                    context,
+                    state.token.clone().unwrap_or_default(),
+                    state.name(),
+                    clicked,
+                    state.calls.starts.get(channel).copied(),
+                );
+                state.layout += 1;
+                drop((state, voice));
+                self.later_render();
+                return;
+            }
             let Some((context, space)) = state.voice_target(channel) else {
                 return;
             };
-            let clicked = now_ms();
             state.calls.request += 1;
             match space {
                 Some(space) => {
@@ -711,10 +752,12 @@ impl App {
     /// The header's Join, Switch, Joining… or Leave voice, the call card and
     /// the account bar's toggles.
     pub(super) fn render_voice(self: &Rc<Self>) {
+        self.render_ring();
         let Ok(state) = self.state.try_borrow() else {
             return;
         };
         let ui = &self.ui;
+        self.render_direct_call(&state);
         let channel = state
             .channel
             .clone()
@@ -935,7 +978,8 @@ impl App {
             if failed { "#e5735a" } else { "#6fbf8a" },
             16,
         ));
-        let name = gtk::Button::with_label(&format!("#{}", context.channel_name));
+        let direct = self.voice.borrow().direct;
+        let name = gtk::Button::with_label(&Voice::call_title(&context, direct));
         name.add_css_class("flat");
         name.add_css_class("call-channel");
         name.set_tooltip_text(Some("Open the call's chat"));
@@ -948,6 +992,10 @@ impl App {
             let Some(app) = weak.upgrade() else {
                 return;
             };
+            if direct {
+                app.open_direct(channel.clone());
+                return;
+            }
             {
                 let mut state = app.state.borrow_mut();
                 if state.channel.as_deref() == Some(&channel) && state.direct.is_none() {
@@ -1134,8 +1182,237 @@ impl App {
         super::popup(&popover, anchor.upcast_ref());
     }
 
+    /// A live `voice.started` for one of your DMs: it rings, unless you
+    /// are already in that call.
+    pub(super) fn incoming_call(&self, state: &mut State, alert: &Alert) {
+        let Some(ring) = Ring::from_alert(alert, Instant::now()) else {
+            return;
+        };
+        if ring.wanted(self.voice.borrow().state.active_channel()) {
+            state.calls.ring = Some(ring);
+            state.layout += 1;
+        }
+    }
+
+    /// The DM header's Call: a phone that calls, "2 in call · Join" while
+    /// others are in it, or Joining…; hidden in your call (its card has
+    /// the controls) and where the DM can't hold one.
+    fn render_direct_call(self: &Rc<Self>, state: &State) {
+        let button = &self.ui.direct_call;
+        let Some((id, context)) = state
+            .direct
+            .as_deref()
+            .and_then(|id| Some((id, state.direct_target(id)?)))
+        else {
+            button.set_visible(false);
+            return;
+        };
+        let action = self.action(state, id);
+        let others = state.calls.rosters.get(id).map_or(0, Vec::len);
+        let (key, text, enabled, tip) = match action {
+            Action::Leave => {
+                button.set_visible(false);
+                return;
+            }
+            Action::Joining => (
+                "Joining…".to_owned(),
+                Some("Joining…".to_owned()),
+                false,
+                format!("Connecting to {}…", context.channel_name),
+            ),
+            Action::Join { switching, enabled } => {
+                let verb = if switching { "Switch call to" } else { "Call" };
+                if others > 0 {
+                    let text = format!("{} · Join", calls::in_call(others));
+                    (
+                        format!("Join call with {}", context.channel_name),
+                        Some(text),
+                        enabled,
+                        format!("Join call with {}", context.channel_name),
+                    )
+                } else {
+                    let name = format!("{verb} {}", context.channel_name);
+                    (name.clone(), None, enabled, name)
+                }
+            }
+        };
+        if button.widget_name() != key.as_str() {
+            match &text {
+                Some(text) => crate::app::show_text(button, text),
+                None => {
+                    button.remove_css_class("text-button");
+                    button.set_child(Some(&self.images.icon_image(Icon::Phone, "#f3f4f5", 18)));
+                }
+            }
+            button.set_widget_name(&key);
+            crate::app::rename(button.upcast_ref(), &key);
+        }
+        if text.is_some() && others > 0 {
+            button.add_css_class("primary");
+            button.remove_css_class("flat");
+        } else {
+            button.remove_css_class("primary");
+            button.add_css_class("flat");
+        }
+        button.set_sensitive(enabled);
+        button.set_tooltip_text(Some(&tip));
+        button.set_visible(true);
+    }
+
+    /// The incoming call card over the window: who is calling, Accept and
+    /// Decline. It goes after `calls::RING_FOR`, once you are in that call,
+    /// or when the DM's call is seen empty.
+    fn render_ring(self: &Rc<Self>) {
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return;
+        };
+        // An accepted call joins once its DM is known.
+        if let Some(id) = state
+            .calls
+            .answer
+            .clone()
+            .filter(|id| state.direct_target(id).is_some())
+        {
+            state.calls.answer = None;
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.join_voice(&id);
+                }
+            });
+        }
+        let now = Instant::now();
+        let active = self
+            .voice
+            .borrow()
+            .state
+            .active_channel()
+            .map(str::to_owned);
+        let signed_in = state.token.is_some();
+        if state.calls.ring.as_ref().is_some_and(|ring| {
+            !signed_in
+                || ring.remaining(now).is_none()
+                || !ring.wanted(active.as_deref())
+                || state
+                    .calls
+                    .rosters
+                    .get(&ring.conversation)
+                    .is_some_and(Vec::is_empty)
+        }) {
+            state.calls.ring = None;
+        }
+        let card = &self.ui.incoming_call;
+        let Some(ring) = state.calls.ring.clone() else {
+            state.calls.ring_shown = None;
+            card.set_visible(false);
+            return;
+        };
+        if state.calls.ring_shown == Some(ring.at) {
+            return;
+        }
+        state.calls.ring_shown = Some(ring.at);
+        // The caller's picture, as the DM list has it.
+        let picture = ring.caller_id.as_deref().and_then(|caller| {
+            state
+                .directs
+                .iter()
+                .flat_map(|direct| direct.people())
+                .find(|person| person.id == caller)
+                .map(|person| (person.avatar_asset.clone(), person.avatar_url.clone()))
+        });
+        drop(state);
+        clear(card);
+        let avatar = AvatarView::new(40, false);
+        let (asset, url) = picture.unwrap_or_default();
+        avatar.set(
+            &self.images,
+            &Avatar::new(&ring.caller, ring.avatar_id, &asset, &url),
+        );
+        avatar.root.set_valign(gtk::Align::Center);
+        card.append(&avatar.root);
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_valign(gtk::Align::Center);
+        let title = label(&ring.title, &["strong"]);
+        title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title.set_max_width_chars(28);
+        text.append(&title);
+        let body = label(&ring.body, &["small", "muted"]);
+        body.set_xalign(0.0);
+        body.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        body.set_max_width_chars(28);
+        text.append(&body);
+        card.append(&text);
+        let decline: gtk::Button = crate::app::named("GtkButton", "Decline call");
+        decline.set_child(Some(&self.images.icon_image(Icon::PhoneOff, "#f3f4f5", 16)));
+        decline.set_tooltip_text(Some("Decline"));
+        decline.add_css_class("destructive-action");
+        decline.add_css_class("call-answer");
+        decline.set_valign(gtk::Align::Center);
+        let weak = Rc::downgrade(self);
+        decline.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.state.borrow_mut().calls.ring = None;
+                app.later_render();
+            }
+        });
+        card.append(&decline);
+        let accept: gtk::Button = crate::app::named("GtkButton", "Accept call");
+        accept.set_child(Some(&self.images.icon_image(Icon::Phone, "#090a0c", 16)));
+        accept.set_tooltip_text(Some("Accept"));
+        accept.add_css_class("primary");
+        accept.add_css_class("call-answer");
+        accept.set_valign(gtk::Align::Center);
+        let (weak, id) = (Rc::downgrade(self), ring.conversation.clone());
+        accept.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.accept_call(id.clone());
+            }
+        });
+        card.append(&accept);
+        card.set_visible(true);
+        // It goes on its own once it has rung long enough.
+        if let Some(left) = ring.remaining(now) {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(left, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.render();
+                }
+            });
+        }
+    }
+
+    /// Accept: open the DM, then join its call.
+    fn accept_call(self: &Rc<Self>, id: String) {
+        self.ui.window.present();
+        self.close_forward();
+        self.close_settings();
+        {
+            let mut state = self.state.borrow_mut();
+            state.calls.ring = None;
+            if state.token.is_none() {
+                return;
+            }
+            // A DM the list doesn't have yet joins once it loads.
+            state.calls.answer = Some(id.clone());
+            self.load_directs(&state);
+        }
+        self.open_direct(id);
+        self.later_render();
+    }
+
     /// Connects the header's voice button and the account bar's toggles.
     pub(super) fn connect_voice(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.ui.direct_call.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let direct = app.state.borrow().direct.clone();
+            if let Some(id) = direct {
+                app.join_voice(&id);
+            }
+        });
         let weak = Rc::downgrade(self);
         self.ui.voice_join.connect_clicked(move |_| {
             let Some(app) = weak.upgrade() else {

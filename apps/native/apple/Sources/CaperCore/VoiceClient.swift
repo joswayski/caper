@@ -109,11 +109,18 @@ public struct VoiceContext: Equatable, Sendable {
     public let channelName: String
     public let spaceID: String
     public let spaceName: String
+    /// A DM's call: `channelID` is the conversation, `channelName` the peer's
+    /// name or the group's title, and there is no space.
+    public let direct: Bool
 
-    public init(channelID: String, channelName: String, spaceID: String, spaceName: String) {
+    public init(channelID: String, channelName: String, spaceID: String, spaceName: String, direct: Bool = false) {
         self.channelID = channelID; self.channelName = channelName
         self.spaceID = spaceID; self.spaceName = spaceName
+        self.direct = direct
     }
+
+    /// How call controls name it: "#general", or a DM's name.
+    public var label: String { direct ? channelName : "#\(channelName)" }
 }
 
 @MainActor @Observable

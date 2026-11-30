@@ -833,6 +833,13 @@ pub enum Event {
         epoch: u64,
         alert: crate::os_notifications::Alert,
     },
+    /// Someone started a call in one of your DMs
+    /// (`os_notifications::Alert::direct_call`): ring, unless Do Not
+    /// Disturb holds alerts back.
+    IncomingCall {
+        epoch: u64,
+        alert: crate::os_notifications::Alert,
+    },
     /// A live notification arrived, shown or not: unread state changed.
     NotificationActivity {
         epoch: u64,
@@ -1586,6 +1593,21 @@ fn manage<H: Host>(
                             let host = host.clone();
                             move |alert, lifetime| {
                                 send(&events, &host, Event::NotificationActivity { epoch });
+                                // A call rings in the app on every device,
+                                // but never during Do Not Disturb.
+                                if alert.direct_call().is_some()
+                                    && alert.fresh()
+                                    && !crate::os_notifications::paused(chrono::Utc::now())
+                                {
+                                    send(
+                                        &events,
+                                        &host,
+                                        Event::IncomingCall {
+                                            epoch,
+                                            alert: alert.clone(),
+                                        },
+                                    );
+                                }
                                 // Do Not Disturb: unread state still updates.
                                 if alert.quiet
                                     || !alert.fresh()

@@ -106,8 +106,8 @@ class ProfileFeedTest {
     @Test(timeout = 15000) fun `live notifications refresh and report when they stop`() {
         val gateway = Gateway(2)
         val live = ArrayBlockingQueue<Boolean>(8)
-        val notified = ArrayBlockingQueue<Unit>(4)
-        val feed = ProfileFeedClient(gateway.url, "account-secret", onProfile = {}, onNotification = { notified.add(Unit) }, onNotificationsLive = { live.add(it) })
+        val notified = ArrayBlockingQueue<Map<String, String>>(4)
+        val feed = ProfileFeedClient(gateway.url, "account-secret", onProfile = {}, onNotification = { notified.add(it) }, onNotificationsLive = { live.add(it) })
         try {
             feed.start()
             val socket = gateway.socket(); gateway.subscription()
@@ -117,6 +117,10 @@ class ProfileFeedTest {
             assertEquals(true, live.poll(2, TimeUnit.SECONDS))
             socket.send("""{"type":"event","id":"notifications","event":{"type":"notification","kind":"direct.message"}}""")
             assertNotNull(notified.poll(2, TimeUnit.SECONDS))
+            // A DM call's fields arrive as strings, as in its push; nulls and nested values are left out.
+            socket.send("""{"type":"event","id":"notifications","event":{"type":"notification.created","kind":"voice.started","notificationId":"95","conversationId":"direct000001","senderAvatarId":317,"senderAvatarUrl":null,"extra":{"a":1}}}""")
+            assertEquals(mapOf("type" to "notification.created", "kind" to "voice.started", "notificationId" to "95",
+                "conversationId" to "direct000001", "senderAvatarId" to "317"), notified.poll(2, TimeUnit.SECONDS))
 
             // A drop reports it at once (timer polls speed up), and the reconnected socket goes live again.
             socket.close(1000, "restart")

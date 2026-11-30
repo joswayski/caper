@@ -7,6 +7,7 @@ internal const val CHANNEL_MESSAGES_CHANNEL = "channel_messages"
 internal const val MENTIONS_CHANNEL = "mentions"
 internal const val INVITATIONS_CHANNEL = "invitations"
 internal const val MESSAGE_REQUESTS_CHANNEL = "message_requests"
+internal const val CALLS_CHANNEL = "calls"
 
 /** Android notification channels, in the order Settings lists them. */
 internal val pushChannels = listOf(
@@ -15,6 +16,7 @@ internal val pushChannels = listOf(
     MENTIONS_CHANNEL to "Mentions",
     INVITATIONS_CHANNEL to "Invitations",
     MESSAGE_REQUESTS_CHANNEL to "Message requests",
+    CALLS_CHANNEL to "Calls",
 )
 
 /**
@@ -30,8 +32,10 @@ internal fun notificationChannelFor(kind: String, direct: Boolean): String = whe
 }
 
 /**
- * One FCM data message: a DM carries [conversationId], a channel message [spaceId] and
- * [channelId]. The server already filters mutes, levels, requests and blocks.
+ * One FCM data message (or live `notification.created` event): a DM carries [conversationId], a
+ * channel message [spaceId] and [channelId]. `voice.started` is someone joining a space channel's
+ * voice, or with [conversationId] (and no space) a DM call ringing you ([call]). The server already
+ * filters mutes, levels, requests and blocks.
  */
 internal data class PushPayload(
     val kind: String,
@@ -56,6 +60,8 @@ internal data class PushPayload(
     val consent: Boolean get() = invitation || kind == "direct.request"
     /** A message someone can answer or read from the notification itself. */
     val actionable: Boolean get() = !consent && kind != "voice.started" && messageId.isNotEmpty()
+    /** A DM call ringing you, shown as an incoming call ([IncomingCall]) rather than a message. */
+    val call: Boolean get() = kind == "voice.started" && conversationId != null
 
     /** One notification per DM or channel, tagged with its ID. */
     val tag: String get() = if (consent) "${if (invitation) "invitation" else "request"}:$notificationId" else conversationId ?: checkNotNull(channelId)
@@ -84,7 +90,6 @@ internal data class PushPayload(
             val conversationId = value("conversationId")
             val spaceId = value("spaceId")
             val channelId = value("channelId")
-            if (voice && conversationId != null) return null
             if (invitation) {
                 if (conversationId != null || spaceId == null || !externalId.matches(spaceId)) return null
                 if (kind == "space.invitation" && channelId != null) return null
@@ -123,6 +128,43 @@ internal data class PushPayload(
         private const val MAX_BODY = 1_000
 
         private fun String.limit(max: Int): String = if (codePointCount(0, length) <= max) this else substring(0, offsetByCodePoints(0, max)) + "…"
+    }
+}
+
+/**
+ * A DM call ringing you: who calls ([title], [body], [sender] and their built-in avatar), the DM to open
+ * and join ([conversationId]), and when the ring stops ([expiresAt], epoch ms). Decline is local;
+ * the server has no decline or missed-call state.
+ */
+data class IncomingCall(
+    val notificationId: String,
+    val conversationId: String,
+    val title: String,
+    val body: String,
+    val sender: String,
+    val senderId: String?,
+    val senderAvatarId: Int?,
+    val expiresAt: Long,
+) {
+    companion object {
+        /** How long an incoming call rings before it goes away by itself. */
+        const val RING_MS = 45_000L
+
+        /**
+         * [payload] as an incoming call, or null when it is not a DM call or its ring ended already.
+         * The ring runs [RING_MS] from [sentAt] (the event's creation or the push's send time), so a
+         * push delayed in a provider queue rings only for what is left; a future time counts as now.
+         */
+        internal fun from(payload: PushPayload, sentAt: Long?, now: Long): IncomingCall? {
+            if (!payload.call) return null
+            val expiresAt = (sentAt?.coerceAtMost(now) ?: now) + RING_MS
+            if (expiresAt <= now) return null
+            return IncomingCall(
+                notificationId = checkNotNull(payload.notificationId), conversationId = checkNotNull(payload.conversationId),
+                title = payload.title, body = payload.body, sender = payload.sender, senderId = payload.senderId,
+                senderAvatarId = payload.senderAvatarId, expiresAt = expiresAt,
+            )
+        }
     }
 }
 

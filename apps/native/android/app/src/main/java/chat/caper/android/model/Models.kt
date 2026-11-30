@@ -107,6 +107,13 @@ const val GROUP_MEMBER_LIMIT = 10
     fun isSelf(accountId: String?): Boolean = accountId != null && peer?.id == accountId
     /** Everyone shown for it: the peer, or the group's members. */
     val people: List<DirectPeer> get() = group?.members ?: listOfNotNull(peer)
+    /**
+     * You can call here (the DM's voice room): an accepted two-person DM or a group, never a
+     * request either way, your notes, or someone blocked. The server also refuses a DM where
+     * the other side blocked you, which only a join attempt finds out.
+     */
+    fun callable(accountId: String?, blockedIds: Set<String>): Boolean =
+        !incoming && !outgoing && !blocked && !isSelf(accountId) && (group != null || peer != null && peer.id !in blockedIds)
 }
 /** The existing group whose members are exactly [accountIds] (yours included), or null. */
 fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<String>): DirectConversation? {
@@ -765,6 +772,10 @@ data class AppUiState(
     val feedbackShown: Boolean = false,
     /** Feedback team: the open conversation is visited, not joined (see [VisitUi]). */
     val visit: VisitUi? = null,
+    /** A DM call ringing you (`voice.started` for a DM), until answered, declined or its ring time ends. */
+    val incomingCall: chat.caper.android.push.IncomingCall? = null,
+    /** Accept asked to join this DM's call; the home screen joins once the DM is listed. */
+    val callJoinRequest: String? = null,
     /** Ask Android 13+ for notification permission now; set once per account by app open. */
     val pushPrompt: Boolean = false,
     /** Your picture ([PROFILE_PICTURE_KEY]) or a space's icon (by space ID) being changed, or why that failed. */
@@ -822,7 +833,7 @@ data class AppUiState(
 
     /** Each channel's media root decides its own stable sidebar Join action. */
     fun voiceAvailable(channel: Channel): Boolean? =
-        voiceAvailability[voiceRootKey(selectedSpace?.space?.demo == true && visit?.channelId != channel.id, channel.id)]
+        voiceAvailability[voiceRootKey(!channel.direct && selectedSpace?.space?.demo == true && visit?.channelId != channel.id, channel.id)]
 
     val voiceAvailable: Boolean? get() = selectedChannel?.let(::voiceAvailable)
 
@@ -843,6 +854,9 @@ data class AppUiState(
 
     /** The open DM, when one is selected. */
     val selectedDirect: DirectConversation? get() = selectedDirectId?.let { id -> directConversations.firstOrNull { it.id == id } }
+
+    /** The open DM when you can call there (see [DirectConversation.callable]), and not a feedback visit. */
+    val callableDirect: DirectConversation? get() = selectedDirect?.takeIf { visit == null && it.callable(account?.id, blockedIds) }
 }
 
 /** The Feedback inbox (feedback team only): loaded reports, newest first, and the next page's cursor. */

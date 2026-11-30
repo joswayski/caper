@@ -382,6 +382,10 @@ pub struct Live {
     pub reactions: Reactions,
     /// Updates made on the UI thread (a reaction toggled), drained first.
     queued: Vec<Update>,
+    /// An incoming DM call (`caper_client::calls::Ring`), and an accepted
+    /// one waiting for its DM to load before it joins.
+    pub ring: Option<caper_client::calls::Ring>,
+    call_answer: Option<String>,
     /// Your edits and pin changes awaiting their reply, drawn over the
     /// server's copy (the core's projection, as in the egui client).
     mutations: core::MessageMutations,
@@ -587,6 +591,7 @@ pub enum VoiceAction {
 pub struct CallView {
     /// Connecting, reconnecting, a lost microphone or connected (None).
     pub status: Option<&'static str>,
+    /// `#channel`, or a DM call's person or group.
     pub channel: String,
     pub space: String,
     pub names: String,
@@ -747,6 +752,8 @@ impl Live {
             timeline: core::Timeline::default(),
             reactions: Reactions::default(),
             queued: Vec::new(),
+            ring: None,
+            call_answer: None,
             mutations: core::MessageMutations::default(),
             pending_pins: HashSet::new(),
             request: 0,
@@ -5243,7 +5250,9 @@ impl Live {
         } else {
             VoiceAction::Join {
                 switching: self.in_voice(),
-                enabled: authorizing.is_none() && !connecting && self.voice_target(id).is_some(),
+                enabled: authorizing.is_none()
+                    && !connecting
+                    && (self.voice_target(id).is_some() || self.direct_target(id).is_some()),
             }
         }
     }
@@ -5284,10 +5293,21 @@ impl Live {
         {
             return;
         }
+        let clicked = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        // A DM's call joins at once: the server checks who is in it.
+        if let (Some(token), Some(context)) = (self.token.clone(), self.direct_target(id)) {
+            let started = self.rosters.get(id).and_then(|(_, s)| *s);
+            let name = Some(self.account_name.clone())
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| "Guest".into());
+            self.voice
+                .join_direct(context, token, name, clicked, started);
+            self.queued.push(Update::Voice);
+            return;
+        }
         let (Some(token), Some((_, space))) = (self.token.clone(), self.voice_target(id)) else {
             return;
         };
-        let clicked = chrono::Utc::now().timestamp_millis().max(0) as u64;
         self.join_request += 1;
         self.pending_join = Some((id.to_owned(), self.voice.state.generation, clicked));
         self.worker.send(Command::CheckVoice {
@@ -5406,7 +5426,7 @@ impl Live {
                 Phase::Joining(_) => Some("Connecting\u{2026}"),
                 _ => Some("Reconnecting\u{2026}"),
             },
-            channel: call.channel_name.clone(),
+            channel: caper_client::voice::Voice::call_title(call, self.voice.direct),
             space: call.space_name.clone(),
             names: caper_client::voice::room_names(&names),
             count: names.len(),
@@ -5633,10 +5653,90 @@ impl Live {
         }
         self.poll_voice_activity();
         self.request_link_cards();
+        self.check_ring(&mut out);
         if let Ok(mut r) = self.host.requests.lock() {
             r.draining = false;
         }
         out
+    }
+
+    /// DM `id`'s call, when it can hold one (`calls::callable`).
+    fn direct_target(&self, id: &str) -> Option<CallContext> {
+        self.token.as_ref()?;
+        let direct = self.directs.iter().find(|d| d.id == id)?;
+        caper_client::calls::callable(direct, self.account_id.as_deref(), |peer| {
+            self.is_blocked(peer)
+        })
+        .then(|| caper_client::calls::context(direct))
+    }
+
+    /// The open DM's Call: what it offers, how many others are in its
+    /// call, and who it calls; None where the DM can't hold a call.
+    pub fn direct_call(&self) -> Option<(VoiceAction, usize, String)> {
+        let id = self.direct.as_deref()?;
+        let context = self.direct_target(id)?;
+        let others = self.rosters.get(id).map_or(0, |(people, _)| people.len());
+        Some((self.voice_action(id), others, context.channel_name))
+    }
+
+    /// The open DM's Call clicked: join its call.
+    pub fn call_direct(&mut self) {
+        if let Some(id) = self.direct.clone() {
+            self.join_voice(&id);
+        }
+    }
+
+    /// Accept on an incoming call: open its DM and join its call (once
+    /// the DM list has it).
+    pub fn accept_call(&mut self) {
+        let Some(ring) = self.ring.take() else {
+            return;
+        };
+        self.open_direct(ring.conversation.clone());
+        self.call_answer = Some(ring.conversation);
+        self.load_directs();
+        self.queued.push(Update::Notified);
+        self.queued.push(Update::Voice);
+    }
+
+    /// Decline: the call card goes; nothing is sent.
+    pub fn decline_call(&mut self) {
+        if self.ring.take().is_some() {
+            self.queued.push(Update::Voice);
+        }
+    }
+
+    /// Joins an accepted call once its DM is known, and stops the ring
+    /// after `calls::RING_FOR`, once you are in that call, or when the DM's
+    /// call is seen empty.
+    fn check_ring(&mut self, out: &mut Vec<Update>) {
+        if let Some(id) = self
+            .call_answer
+            .clone()
+            .filter(|id| self.direct_target(id).is_some())
+        {
+            self.call_answer = None;
+            self.join_voice(&id);
+            out.push(Update::Voice);
+        }
+        let now = Instant::now();
+        let active = self.voice.state.active_channel();
+        let Some(ring) = &self.ring else {
+            return;
+        };
+        let ended = self
+            .rosters
+            .get(&ring.conversation)
+            .is_some_and(|(people, _)| people.is_empty());
+        match ring.remaining(now) {
+            Some(left) if self.token.is_some() && ring.wanted(active) && !ended => {
+                self.host.wake_after(left)
+            }
+            _ => {
+                self.ring = None;
+                out.push(Update::Voice);
+            }
+        }
     }
 
     fn handle(&mut self, event: Event, out: &mut Vec<Update>) {
@@ -5798,17 +5898,28 @@ impl Live {
                                     || d.blocked
                                     || d.peer_id().is_some_and(|id| self.is_blocked(id)))
                         });
+                    // The open DM's call first, when it can hold one.
+                    let call = (direct && self.direct_target(&channel).is_some()).then(|| {
+                        gateway::MediaChannel {
+                            id: channel.clone(),
+                            demo: false,
+                        }
+                    });
                     let media = gateway::MediaWatch {
                         epoch: current,
-                        channels: detail
-                            .iter()
-                            .flat_map(|d| d.channels.iter().map(move |c| (d, c)))
-                            .filter(|(_, c)| c.joined && !quiet)
+                        channels: call
+                            .into_iter()
+                            .chain(
+                                detail
+                                    .iter()
+                                    .flat_map(|d| d.channels.iter().map(move |c| (d, c)))
+                                    .filter(|(_, c)| c.joined && !quiet)
+                                    .map(|(d, c)| gateway::MediaChannel {
+                                        id: c.id.clone(),
+                                        demo: d.space.demo,
+                                    }),
+                            )
                             .take(gateway::MAX_MEDIA_CHANNELS)
-                            .map(|(d, c)| gateway::MediaChannel {
-                                id: c.id.clone(),
-                                demo: d.space.demo,
-                            })
                             .collect(),
                     };
                     out.push(Update::Loaded(Box::new((conversation, ids))));
@@ -6903,6 +7014,17 @@ impl Live {
                     Some(Route::Visit(_)) | None => {}
                 }
                 out.push(Update::Notified);
+            }
+            // Someone called you in a DM: it rings unless you're in it.
+            Event::IncomingCall { epoch, alert }
+                if epoch == self.account_epoch && self.token.is_some() =>
+            {
+                if let Some(ring) = caper_client::calls::Ring::from_alert(&alert, Instant::now())
+                    && ring.wanted(self.voice.state.active_channel())
+                {
+                    self.ring = Some(ring);
+                    out.push(Update::Voice);
+                }
             }
             // Unread state changed: the badges are read again a second
             // later, once for a burst.

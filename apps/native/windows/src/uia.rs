@@ -84,6 +84,10 @@ pub enum Id {
     PinsButton,
     /// The header's Group settings, in a group DM.
     GroupButton,
+    /// The header's Call in a DM that can hold one.
+    CallButton,
+    /// An incoming call card's Decline or Accept (`ring`).
+    Ring(crate::ring::Part),
     Pins(crate::pins::Part),
     /// "Update available" above the footer (`updates`).
     UpdateDock,
@@ -419,6 +423,11 @@ fn children(a: &App, id: Id) -> Vec<Id> {
                 .chain(a.profile.as_ref().map(|_| Id::Profile))
                 .collect();
             if a.profile_emoji_open() { out.insert(0, Id::Picker); }
+            // An incoming call's card floats over the rest.
+            if a.ring_rect().is_some() {
+                out.insert(0, Id::Ring(crate::ring::Part::Accept));
+                out.insert(0, Id::Ring(crate::ring::Part::Decline));
+            }
             out.extend(a.narrow_parts().into_iter().map(Id::Narrow));
             if a.members_w() > 0.0 && !a.members_tiled() { out.push(Id::Members); }
             out.extend(crate::panes::Pane::ALL.into_iter().filter(|&p| a.pane_rect(p).is_some()).map(Id::Resize));
@@ -446,6 +455,9 @@ fn children(a: &App, id: Id) -> Vec<Id> {
                 out.extend(a.rec_parts().into_iter().map(|(p, _)| Id::Rec(p)));
             } else if a.c.has_conversation() {
                 out.push(Id::Composer);
+            }
+            if a.call_button_rect().is_some() {
+                out.push(Id::CallButton);
             }
             if a.group_button_rect().is_some() {
                 out.push(Id::GroupButton);
@@ -670,6 +682,7 @@ fn surface_shown(a: &App, id: Id) -> bool {
         | Id::Rec(_)
         | Id::MembersToggle
         | Id::GroupButton
+        | Id::CallButton
         | Id::PinsButton => {
             a.chat_shown() && !a.narrow.menu && !(a.is_narrow() && a.members_w() > 0.0)
         }
@@ -730,6 +743,8 @@ fn exists(a: &App, id: Id) -> bool {
         Id::MembersToggle => a.members_toggle_rect().is_some() && a.dialog.is_none(),
         Id::PinsButton => a.pins_button_rect().is_some() && a.dialog.is_none(),
         Id::GroupButton => a.group_button_rect().is_some() && a.dialog.is_none(),
+        Id::CallButton => a.call_button_rect().is_some() && a.dialog.is_none(),
+        Id::Ring(p) => a.ring_part_rect(p).is_some() && a.dialog.is_none(),
         Id::Pins(_) => false,
         Id::UpdateDock => a.update_dock_rect().is_some(),
         Id::AccountMenu => a.account_menu.is_some(),
@@ -883,6 +898,8 @@ fn name(a: &App, id: Id) -> String {
         Id::AccountMenu => a.account_menu_name(),
         Id::PinsButton => "Pins".into(),
         Id::GroupButton => "Group settings".into(),
+        Id::CallButton => a.call_button_name(),
+        Id::Ring(p) => a.ring_name(p),
         Id::Pins(PinPart::Card(k)) => a.pins.as_ref().map_or_else(String::new, |p| {
             row_name(&p.c, k, p.rows.row(k).map(crate::list::Row::spoken))
         }),
@@ -1273,9 +1290,11 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         | Id::Inbox(_)
         | Id::UpdateDock
         | Id::MembersToggle => UIA_ButtonControlTypeId,
-        Id::PinsButton | Id::GroupButton | Id::Pins(PinPart::Close | PinPart::Go(_)) => {
-            UIA_ButtonControlTypeId
-        }
+        Id::PinsButton
+        | Id::GroupButton
+        | Id::CallButton
+        | Id::Ring(_)
+        | Id::Pins(PinPart::Close | PinPart::Go(_)) => UIA_ButtonControlTypeId,
         Id::Pins(PinPart::Card(_)) => UIA_ListItemControlTypeId,
         Id::Pins(PinPart::Empty) | Id::ReactionError(_) => UIA_TextControlTypeId,
         Id::AccountMenu | Id::DmMenu => UIA_MenuControlTypeId,
@@ -1373,6 +1392,9 @@ fn runtime_id(id: Id) -> [i32; 3] {
         Id::MembersToggle => (39, 2),
         Id::PinsButton => (39, 3),
         Id::GroupButton => (38, 0),
+        Id::CallButton => (38, 1),
+        Id::Ring(crate::ring::Part::Decline) => (38, 2),
+        Id::Ring(crate::ring::Part::Accept) => (38, 3),
         Id::Inbox(k) => (39, 4 + k),
         // Groups 70–77 and 80–87 belong to forwarded cards (`ForwardPart`).
         Id::Pins(PinPart::Close) => (54, 0),
@@ -1590,6 +1612,8 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         Id::MembersToggle => a.members_toggle_rect().unwrap_or_default(),
         Id::PinsButton => a.pins_button_rect().unwrap_or_default(),
         Id::GroupButton => a.group_button_rect().unwrap_or_default(),
+        Id::CallButton => a.call_button_rect().unwrap_or_default(),
+        Id::Ring(p) => a.ring_part_rect(p).unwrap_or_default(),
         Id::Pins(q) => a
             .pins
             .as_ref()
@@ -1754,6 +1778,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         | Id::Rec(_)
         | Id::MembersToggle
         | Id::GroupButton
+        | Id::CallButton
         | Id::PinsButton => (a.list_x(), a.list_x() + a.chat_width()),
         _ => return r,
     };
@@ -1879,6 +1904,8 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             | Id::MembersToggle
             | Id::PinsButton
             | Id::GroupButton
+            | Id::CallButton
+            | Id::Ring(_)
             | Id::Pins(_)
             | Id::UpdateDock
             | Id::AccountItem(_)
@@ -2157,6 +2184,8 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                         | Id::MembersToggle
                         | Id::PinsButton
                         | Id::GroupButton
+                        | Id::CallButton
+                        | Id::Ring(_)
                         | Id::Pins(PinPart::Close | PinPart::Go(_))
                         | Id::UpdateDock
                         | Id::Menu
@@ -2516,6 +2545,8 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::MembersToggle => a.toggle_members(),
                 Id::PinsButton => a.open_pins(),
                 Id::GroupButton => a.open_open_group_settings(),
+                Id::CallButton => a.call_button_activate(),
+                Id::Ring(p) => a.ring_activate(p),
                 Id::MemberSearch(p) => a.member_search_activate(p),
                 Id::Pins(q) => a.pins_activate(q),
                 Id::UpdateDock => a.open_update_review(),
@@ -3551,6 +3582,8 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
         | Id::MembersToggle
         | Id::PinsButton
         | Id::GroupButton
+        | Id::CallButton
+        | Id::Ring(_)
         | Id::Pins(PinPart::Close)
         | Id::Narrow(_)
         | Id::MemberSearch(SPartM::Open | SPartM::Close)

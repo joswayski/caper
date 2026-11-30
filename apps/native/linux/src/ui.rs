@@ -946,6 +946,9 @@ pub struct Ui {
     pub output_options: gtk::Button,
     /// The header's Join voice, Switch here, Joining… or Leave voice.
     pub voice_join: gtk::Button,
+    pub direct_call: gtk::Button,
+    /// An incoming DM call: the caller, Accept and Decline.
+    pub incoming_call: gtk::Box,
     pub visit_back: gtk::Button,
     /// Team accounts: "Feedback" in the account panel, under Notifications.
     pub feedback: gtk::ListBox,
@@ -1510,6 +1513,12 @@ impl Ui {
         voice_join.set_valign(gtk::Align::Center);
         voice_join.set_visible(false);
         header.append(&voice_join);
+        // A callable DM's Call, or "2 in call · Join" (`app::call`).
+        let direct_call: gtk::Button = crate::app::named("GtkButton", "Call");
+        direct_call.add_css_class("direct-call");
+        direct_call.set_valign(gtk::Align::Center);
+        direct_call.set_visible(false);
+        header.append(&direct_call);
         let pins_button: gtk::Button = crate::app::named("GtkButton", "Pins");
         pins_button.set_child(Some(&images.icon_image(Icon::Pin, "#f3f4f5", 18)));
         pins_button.set_tooltip_text(Some("Pins"));
@@ -1843,6 +1852,14 @@ impl Ui {
         zoom_notice.set_can_target(false);
         zoom_notice.set_visible(false);
         root.add_overlay(&zoom_notice);
+        let incoming_call = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        incoming_call.add_css_class("incoming-call");
+        incoming_call.set_halign(gtk::Align::Center);
+        incoming_call.set_valign(gtk::Align::Start);
+        incoming_call.set_margin_top(64);
+        incoming_call.set_visible(false);
+        arrive(&incoming_call);
+        root.add_overlay(&incoming_call);
         window.set_child(Some(&root));
 
         Self {
@@ -1901,6 +1918,8 @@ impl Ui {
             input_options,
             output_options,
             voice_join,
+            direct_call,
+            incoming_call,
             visit_back,
             feedback,
             feedback_waiting,

@@ -295,7 +295,12 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         headerOptions.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([headerOptions.widthAnchor.constraint(equalToConstant: 44), headerOptions.heightAnchor.constraint(equalToConstant: 44)])
         headerClose.accessibilityIdentifier = "feedback-visit-close"
-        [headerPins, headerMembers, headerOptions, headerClose].forEach {
+        headerCall.accessibilityIdentifier = "dm-call"
+        headerCall.addAction(UIAction { [weak self] _ in
+            guard let model = self?.model, let channel = model.directCallChannel else { return }
+            model.prepareVoiceJoin(channel: channel)
+        }, for: .touchDown)
+        [headerCall, headerPins, headerMembers, headerOptions, headerClose].forEach {
             $0.tintColor = UIKitStyle.muted
             headerActions.addArrangedSubview($0)
         }
@@ -314,7 +319,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         heading.accessibilityTraits = .header
         heading.accessibilityIdentifier = "selected-channel-name"
         // Phones until the first wide layout (layoutHeader); the wide actions stay out.
-        header.accessibilityElements = [back, heading, titleMenu, connection]
+        header.accessibilityElements = [back, heading, titleMenu, connection, headerCall]
         titleWide = titleMenu.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12)
         avatarWide = peerAvatar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18)
         NSLayoutConstraint.activate([
@@ -349,6 +354,11 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     private let headerActions = UIStackView()
     private lazy var headerPins = IconButton(icon: "pin", label: "Pins") { [weak self] in self?.showPins() }
     private lazy var headerMembers = IconButton(icon: "users", label: "Show member list") { [weak self] in self?.toggleMembers() }
+    /// A DM's Call: joins its call (or the call already under way).
+    private lazy var headerCall = IconButton(icon: "phone", label: "Start a call") { [weak self] in
+        guard let model = self?.model, let channel = model.directCallChannel else { return }
+        ChannelVoiceAction(model: model, channel: channel).join()
+    }
     private let headerOptions = UIButton(type: .system)
     private lazy var headerClose = IconButton(icon: "x", label: "Close conversation") { [weak self] in
         guard let model = self?.model else { return }
@@ -493,8 +503,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         back.isHidden = !narrow
         chevron.isHidden = !narrow
         titleMenu.isUserInteractionEnabled = narrow
-        header.accessibilityElements = narrow ? [back, heading, titleMenu, connection]
-            : [heading, connection, headerPins, headerMembers, headerOptions, headerClose]
+        header.accessibilityElements = narrow ? [back, heading, titleMenu, connection, headerCall]
+            : [heading, connection, headerCall, headerPins, headerMembers, headerOptions, headerClose]
         voiceStrip.view.isHidden = !narrow
         timelineUnderStrip.isActive = false; timelineUnderHeader.isActive = false
         (narrow ? timelineUnderStrip : timelineUnderHeader).isActive = true
@@ -505,7 +515,19 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         let insets = view.safeAreaInsets
         // A Duo's status column holds these instead (layoutStatusColumn).
         let hidden = narrow || insets.right > insets.left || !isLive
-        headerActions.isHidden = hidden
+        // A DM's Call stays in the header on every width, until you are in (or joining) its call.
+        let call = isLive ? model.directCallChannel : nil
+        let action = call.map { ChannelVoiceAction(model: model, channel: $0) }
+        let callHidden = action == nil || action?.here == true
+        headerActions.isHidden = hidden && callHidden
+        headerCall.isHidden = callHidden
+        if let call, let action {
+            let others = VoicePresentation.occupants(model, channelID: call.id).count
+            headerCall.isEnabled = model.pendingVoiceChannelID == nil && model.voiceAvailable(in: call) != false
+            headerCall.tintColor = others > 0 ? UIColor(CaperTheme.voiceSessionGreen) : UIKitStyle.muted
+            headerCall.accessibilityLabel = others > 0 ? "Join the call, \(DirectCall.inCall(others))" : DirectCall.callTitle(call.name)
+            headerCall.accessibilityHint = action.switches ? "Leaves your current call" : nil
+        }
         // Hidden items too, so the hidden stack takes no width from the phone title.
         headerPins.isHidden = hidden
         headerMembers.isHidden = hidden || !membersAvailable
@@ -837,7 +859,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         renderHeaderActions()
         applyMembers()
         let inVoice = live ? NativeVoiceStripController.inVoice(model) : 0
-        let parts = [visit == nil ? memberSummary(live: live, channelID: channelID) : nil, inVoice > 0 ? "\(inVoice) in voice" : nil]
+        let voiceSummary = inVoice > 0 ? (direct ? DirectCall.inCall(inVoice) : "\(inVoice) in voice") : nil
+        let parts = [visit == nil ? memberSummary(live: live, channelID: channelID) : nil, voiceSummary]
         subtitle.text = parts.compactMap { $0 }.isEmpty ? nil : parts.compactMap { $0 }.joined(separator: " · ")
         // Wide headers show the name alone, as SwiftUI's.
         subtitle.isHidden = subtitle.text == nil || !narrow

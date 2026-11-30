@@ -258,6 +258,8 @@ pub struct Voice {
     pub speaker_testing: bool,
     pub speaker_failed: bool,
     pub active_space: Option<String>,
+    /// The call is a DM's (`join_direct`), named by its person or group.
+    pub direct: bool,
     /// The call's input went away and none replaced it: the call is muted
     /// and shows [`MICROPHONE_DISCONNECTED`] until an input opens again.
     pub microphone_lost: bool,
@@ -384,6 +386,7 @@ impl Voice {
             incoming,
             repaint,
             active_space: None,
+            direct: false,
             heard: Heard::default(),
             sound: None,
         }
@@ -398,12 +401,68 @@ impl Voice {
         join_started_at: u64,
         session_started_at: Option<u64>,
     ) {
+        let scoped = space.is_some();
+        self.start(
+            context,
+            space,
+            scoped,
+            token,
+            name,
+            join_started_at,
+            session_started_at,
+        );
+    }
+
+    /// Joins a DM's call: the DM's own voice room, on the same per-channel
+    /// media API as a space channel, with no space around it.
+    pub fn join_direct(
+        &mut self,
+        context: CallContext,
+        token: String,
+        name: String,
+        join_started_at: u64,
+        session_started_at: Option<u64>,
+    ) {
+        self.start(
+            context,
+            None,
+            true,
+            Some(token),
+            name,
+            join_started_at,
+            session_started_at,
+        );
+        self.direct = self.control.is_some();
+    }
+
+    /// The call's name: `#channel`, or a DM call's person or group.
+    pub fn call_title(context: &CallContext, direct: bool) -> String {
+        if direct {
+            context.channel_name.clone()
+        } else {
+            format!("#{}", context.channel_name)
+        }
+    }
+
+    /// A space channel's call (`scoped`, with `space`), a DM's (`scoped`
+    /// without one) or the demo's.
+    #[allow(clippy::too_many_arguments)]
+    fn start(
+        &mut self,
+        context: CallContext,
+        space: Option<String>,
+        scoped: bool,
+        token: Option<String>,
+        name: String,
+        join_started_at: u64,
+        session_started_at: Option<u64>,
+    ) {
         let started = Instant::now();
         self.leave();
-        let token = space.as_ref().and(token);
+        let token = token.filter(|_| scoped);
         let api = match MediaApi::new(
             &self.base,
-            space.as_ref().map(|_| context.channel_id.as_str()),
+            scoped.then_some(context.channel_id.as_str()),
             token.clone(),
         ) {
             Ok(api) => api,
@@ -446,9 +505,7 @@ impl Voice {
         let audio_intent = self.state.audio;
         let input = self.preferences.input.clone();
         let output = self.preferences.output.clone();
-        let channel_id = space
-            .as_ref()
-            .map(|_| self.state.active_channel().unwrap().to_owned());
+        let channel_id = scoped.then(|| self.state.active_channel().unwrap().to_owned());
         std::thread::spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -742,6 +799,7 @@ impl Voice {
         self.stop_mic_test();
         self.commands = None;
         self.active_space = None;
+        self.direct = false;
         self.participants.clear();
         self.snapshot_revision = None;
         self.session_started_at = None;

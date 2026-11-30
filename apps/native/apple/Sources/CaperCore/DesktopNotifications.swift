@@ -13,11 +13,12 @@ public extension Notification.Name {
 @MainActor public enum BackgroundCallNotice {
     static let identifier = "caper-background-call"
 
-    public static func post(channelName: String) {
+    /// `channelName` is how the call is named: "#general" or a DM's name.
+    public static func post(channelName: String, direct: Bool = false) {
         guard ProcessInfo.processInfo.environment["CAPER_TEST_MODE"] != "parity",
               Bundle.main.bundleURL.pathExtension == "app" else { return }
         let content = UNMutableNotificationContent()
-        content.title = "You’re still in the call in \(channelName)"
+        content.title = "You’re still in the call \(direct ? "with" : "in") \(channelName)"
         content.body = "Caper keeps running. Right-click Caper in the Dock to mute, deafen or leave the call."
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { _ in }
     }
@@ -123,6 +124,8 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
               let title = event["title"] as? String, let body = event["body"] as? String,
               let timestamp = event["createdAt"] as? String else { return }
         model.scheduleUnreadRefresh()
+        // A DM call ringing you also shows its incoming-call card.
+        model.receiveIncomingCall(event)
         // A new report for the feedback team's inbox.
         if event["kind"] as? String == NotificationRoute.feedbackKind { model.feedbackNotificationArrived() }
         // Do Not Disturb: unread state and the inbox update, but no banner.

@@ -33,6 +33,7 @@
         </provider>
         <receiver android:name=".push.NotificationDismissReceiver" android:exported="false" />
         <receiver android:name=".push.NotificationActionReceiver" android:exported="false" />
+        <receiver android:name=".push.IncomingCallReceiver" android:exported="false" />
         <!-- adjustResize: the keyboard is a window inset the composer pads for, never a pan of the whole window. -->
         <!-- Invite links open "Join with invite link". Launcher entries are the generated aliases below. -->
         <activity

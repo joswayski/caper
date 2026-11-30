@@ -49,6 +49,11 @@ pub struct Alert {
     pub body: String,
     pub created_at: String,
     pub sender_avatar_id: Option<i32>,
+    /// Who it is from, by name and account; older servers may omit them.
+    #[serde(default)]
+    pub sender: Option<String>,
+    #[serde(default)]
+    pub sender_id: Option<String>,
     pub attachment_url: Option<String>,
     pub attachment_content_type: Option<String>,
     pub attachment_size: Option<u64>,
@@ -68,6 +73,15 @@ impl Alert {
             Some("space.invitation" | "channel.invitation")
         )
     }
+    /// The DM whose call just started (`voice.started` with a
+    /// `conversationId` and no space): an incoming call. Space voice
+    /// alerts carry `spaceId` and `channelId` instead.
+    pub fn direct_call(&self) -> Option<&str> {
+        if self.kind.as_deref() != Some("voice.started") || self.space_id.is_some() {
+            return None;
+        }
+        self.conversation_id.as_deref().filter(|id| !id.is_empty())
+    }
     pub fn conversation(&self) -> Option<&str> {
         if self.invitation() || self.kind.as_deref() == Some("direct.request") {
             return None;
@@ -82,6 +96,9 @@ impl Alert {
     /// their lists (`known` false), visited in the reply's thread if it was
     /// one; then the conversation as before.
     pub fn route(&self, feedback_team: bool, known: bool) -> Option<Route> {
+        if let Some(direct) = self.direct_call() {
+            return Some(Route::Direct(direct.to_owned()));
+        }
         if self.kind.as_deref() == Some("voice.started") {
             return Some(Route::Channel {
                 space: self.space_id.clone()?,
@@ -889,6 +906,31 @@ mod tests {
                 channel: "chan00000001".into(),
             })
         );
+    }
+
+    #[test]
+    fn a_dm_call_rings_and_opens_its_dm_while_space_voice_stays_a_channel() {
+        let call = alert(json!({"kind": "voice.started", "notificationId": "95",
+            "messageId": null, "title": "Maya", "body": "Maya is calling you.",
+            "conversationId": "dm0000000001", "senderId": "member000001"}));
+        assert_eq!(call.direct_call(), Some("dm0000000001"));
+        assert_eq!(call.sender_id.as_deref(), Some("member000001"));
+        assert!(!call.actionable());
+        assert_eq!(
+            call.route(true, false),
+            Some(Route::Direct("dm0000000001".into()))
+        );
+        let space = alert(json!({"kind": "voice.started", "notificationId": "96",
+            "messageId": null, "spaceId": "space0000001", "channelId": "chan00000001"}));
+        assert_eq!(space.direct_call(), None);
+        // A message in the DM is not a call.
+        let message = alert(json!({"kind": "direct.message", "conversationId": "dm0000000001"}));
+        assert_eq!(message.direct_call(), None);
+        // Nor is a space voice alert that also names a conversation.
+        let both = alert(json!({"kind": "voice.started", "notificationId": "97",
+            "messageId": null, "spaceId": "space0000001", "channelId": "chan00000001",
+            "conversationId": "dm0000000001"}));
+        assert_eq!(both.direct_call(), None);
     }
 
     #[test]

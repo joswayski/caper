@@ -37,6 +37,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -174,8 +176,9 @@ internal fun stripFacesShown(total: Int): Int = if (total <= STRIP_FACES_MAX) to
 /** "1 person", "12 people". */
 internal fun peopleCount(count: Int): String = "$count ${if (count == 1) "person" else "people"}"
 
-/** The full list's title: "In #design · 12 people". */
-internal fun voiceListTitle(channelName: String, count: Int): String = "In #$channelName · ${peopleCount(count)}"
+/** The full list's title: "In #design · 12 people", or for a DM's call "Call with Maya · 2 people". */
+internal fun voiceListTitle(channelName: String, count: Int, direct: Boolean = false): String =
+    "${if (direct) "Call with " else "In #"}$channelName · ${peopleCount(count)}"
 
 /** Connection progress, or a lost microphone; the joined call's participant count belongs with its faces. */
 internal fun callStatusLabel(voice: VoiceState): String? = when (voice.phase) {
@@ -211,8 +214,13 @@ internal data class VoiceJoinAction(
     val enabled: Boolean,
     /** Why Join can't be pressed yet (web's tooltip), or null. */
     val unavailableLabel: String?,
+    /** A DM's call, named by the DM ([description]'s name is the peer's or the group's) rather than a channel. */
+    val direct: Boolean = false,
 ) {
     fun description(channelName: String): String = when {
+        direct && joining -> "Joining the call with $channelName"
+        direct && switch -> "Switch to the call with $channelName"
+        direct -> "Join the call with $channelName"
         joining -> "Joining voice in #$channelName"
         switch -> "Switch voice to #$channelName"
         else -> "Join voice in #$channelName"
@@ -232,7 +240,7 @@ internal fun voiceJoinAction(state: AppUiState, voice: VoiceState, pending: Voic
         !denied && available == true
     return VoiceJoinAction(
         switch = active != null && active != channel.id, joining = joining, enabled = ready && !joining,
-        unavailableLabel = if (denied) null else voiceJoinUnavailableLabel(available),
+        unavailableLabel = if (denied) null else voiceJoinUnavailableLabel(available), direct = channel.direct,
     )
 }
 
@@ -366,7 +374,8 @@ private fun Modifier.keepsTaps(): Modifier = pointerInput(Unit) { detectTapGestu
     Column(modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (call) LiveCallCard(
             voice, state.account,
-            otherSpaceName = voice.spaceName?.takeIf { voice.spaceId != null && voice.spaceId != detail?.space?.id },
+            // A DM's call is named by the DM, with "Call" where another space's name would go.
+            otherSpaceName = if (voice.direct) "Call" else voice.spaceName?.takeIf { voice.spaceId != null && voice.spaceId != detail?.space?.id },
             sessionStartedAt = callSessionStartedAt(state, voice), narrow = narrow, open = openCall, leave = leaveVoice,
         )
         room?.let { room ->
@@ -739,7 +748,7 @@ private class VoiceListRequest(val openId: String?)
  */
 @Composable internal fun VoiceCallList(voice: VoiceState, account: Account?, openId: String?, close: () -> Unit, modifier: Modifier = Modifier) {
     val people = callFaceOrder(voice.participants, voice.selfId)
-    val title = voiceListTitle(voice.channelName.orEmpty(), people.size)
+    val title = voiceListTitle(voice.channelName.orEmpty(), people.size, voice.direct)
     var open by remember(openId) { mutableStateOf(openId) }
     Column(modifier.semantics { paneTitle = title }) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -848,16 +857,18 @@ private class VoiceListRequest(val openId: String?)
         VoiceState.Phase.RECONNECTING -> "Reconnecting…"
         else -> null
     }
-    val channel = "#${voice.channelName.orEmpty()}"
+    // A DM's call is named by the DM (the peer or the group), a channel's by "#channel".
+    val channel = if (voice.direct) voice.channelName.orEmpty() else "#${voice.channelName.orEmpty()}"
+    val summary = if (voice.direct) "In a call with $channel" else "In voice in $channel"
     VoiceStripFrame(modifier, openBrowse, "Show your call") {
         Row(
             Modifier.weight(1f).clearAndSetSemantics {
-                contentDescription = listOfNotNull("In voice in $channel" + if (count > 0) ", ${peopleCount(count)}" else "", phase).joinToString(". ")
+                contentDescription = listOfNotNull(summary + if (count > 0) ", ${peopleCount(count)}" else "", phase).joinToString(". ")
             },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(painterResource(R.drawable.lucide_audio_lines), null, Modifier.size(16.dp), tint = if (phase == null) VoiceSessionGreen else VoiceAmber)
+            Icon(painterResource(if (voice.direct) R.drawable.lucide_phone else R.drawable.lucide_audio_lines), null, Modifier.size(16.dp), tint = if (phase == null) VoiceSessionGreen else VoiceAmber)
             Text(channel, Modifier.weight(1f, fill = false), color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (count > 0) VoiceStripFaces(voice, account)
             phase?.let { Text(it, Modifier.weight(1f, fill = false), color = VoiceAmber, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -908,14 +919,105 @@ private val StripFaceSize = 22.dp
     }
 }
 
-/** Phones, not in a call, reading a channel with people in its voice: how many are talking, their faces and Join. */
-@Composable internal fun VoiceJoinStrip(channelName: String, people: List<Participant>, action: VoiceJoinAction, join: () -> Unit, prepare: () -> Unit, modifier: Modifier = Modifier) {
+/**
+ * Phones, not in a call, reading a channel with people in its voice: how many are talking, their faces and Join.
+ * A DM's call shows it on every layout, as "2 in call" ([label]) with Join.
+ */
+@Composable internal fun VoiceJoinStrip(
+    channelName: String, people: List<Participant>, action: VoiceJoinAction, join: () -> Unit, prepare: () -> Unit, modifier: Modifier = Modifier,
+    label: String = "${people.size} talking",
+) {
     VoiceStripFrame(modifier, onClick = null, onClickLabel = null) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(painterResource(R.drawable.lucide_audio_lines), null, Modifier.size(16.dp), tint = VoiceSessionGreen)
-            Text("${people.size} talking", color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, style = TabularNumbers)
+            Icon(painterResource(if (action.direct) R.drawable.lucide_phone else R.drawable.lucide_audio_lines), null, Modifier.size(16.dp), tint = VoiceSessionGreen)
+            Text(label, color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, style = TabularNumbers)
             VoiceFaces(people, 3, 24.dp, VoiceStripSurface)
         }
         VoiceJoinButton(channelName, action, join, prepare)
+    }
+}
+
+/**
+ * A callable DM's header Call: calls (or joins the call already under way, or switches to it from
+ * another call). Green while you are joining or in it, and then it does nothing more; the call's
+ * controls are in the strip on phones and the call card in the sidebar.
+ */
+@Composable internal fun DirectCallButton(name: String, inCall: Boolean, action: VoiceJoinAction, othersInCall: Boolean, call: () -> Unit) {
+    val label = when {
+        inCall -> "In the call with $name"
+        action.joining || action.switch || othersInCall -> action.label(name)
+        action.enabled -> "Call $name"
+        else -> action.unavailableLabel ?: "Call $name"
+    }
+    IconButton(
+        call,
+        Modifier.size(48.dp).semantics {
+            contentDescription = label
+            if (action.joining) stateDescription = "Busy"
+        },
+        enabled = !inCall && action.enabled,
+    ) {
+        Icon(painterResource(R.drawable.lucide_phone), null, Modifier.size(20.dp), tint = when {
+            inCall || action.joining -> VoiceSessionGreen
+            action.enabled -> TextMuted
+            else -> TextMuted.copy(alpha = 0.5f)
+        })
+    }
+}
+
+/**
+ * A DM call ringing you while the app is open, over the top of the screen: the caller's face and
+ * name, what is happening ("Maya is calling you."), Decline and Accept. It arrives like other
+ * cards (still under reduced motion) and goes at once when answered or when the ring ends.
+ */
+@Composable internal fun IncomingCallCard(
+    call: chat.caper.android.push.IncomingCall,
+    avatarAsset: String?,
+    avatarUrl: String?,
+    accept: () -> Unit,
+    decline: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        modifier.entrance(MOTION_BASE, dy = (-8).dp).fillMaxWidth().semantics {
+            paneTitle = "Incoming call"
+            liveRegion = LiveRegionMode.Polite
+        },
+        shape = shape, color = SurfaceRaised, contentColor = Text, border = BorderStroke(1.dp, LiveCallBorder), shadowElevation = 8.dp,
+    ) {
+        Column(Modifier.padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+                Avatar(call.sender, 40.dp, avatarId = call.senderAvatarId, avatarAsset = avatarAsset, avatarUrl = avatarUrl)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(call.title, color = Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.lucide_phone), null, Modifier.size(12.dp), tint = VoiceSessionGreen)
+                        Spacer(Modifier.width(4.dp))
+                        Text(call.body, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                Button(
+                    decline, Modifier.heightIn(min = 44.dp), shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.buttonColors(containerColor = LeaveRed.copy(alpha = 0.12f), contentColor = LeaveRed),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                ) {
+                    Icon(painterResource(R.drawable.lucide_phone_off), null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Decline", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    accept, Modifier.heightIn(min = 44.dp), shape = MaterialTheme.shapes.small, colors = primaryButtonColors(),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                ) {
+                    Icon(painterResource(R.drawable.lucide_phone), null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Accept", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }

@@ -136,6 +136,22 @@ final class WorkspaceViewController: UIViewController {
         buildBanner()
         sidebarHandle.isHidden = true
         view.addSubview(sidebarHandle)
+        buildIncomingCall()
+    }
+
+    /// A ringing DM call, over both panes near the top; sheets cover it.
+    private lazy var incomingCall = IncomingCallView(model: model)
+    private func buildIncomingCall() {
+        view.addSubview(incomingCall)
+        let wide = incomingCall.widthAnchor.constraint(equalToConstant: 420)
+        wide.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            incomingCall.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            incomingCall.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            incomingCall.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            incomingCall.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            wide,
+        ])
     }
 
     private static func clamp(_ width: CGFloat, _ layout: WideLayout) -> CGFloat {

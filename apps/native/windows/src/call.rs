@@ -802,7 +802,7 @@ impl App {
             }
             VPart::Status => match &card {
                 Some(Card::Call(call)) => {
-                    let mut s = format!("Your call in #{} \u{b7} {}", call.channel, call.space);
+                    let mut s = format!("Your call in {} \u{b7} {}", call.channel, call.space);
                     if let Some(status) = call.status {
                         s += &format!(", {status}");
                     }
@@ -1088,7 +1088,7 @@ impl App {
                 let sl = g.layout(&gfx::wide(&state), &g.formats.direct_note, 1e6)?;
                 let sw = gfx::metrics(&sl).widthIncludingTrailingWhitespace;
                 text::draw(dc, &sl, tx + tw - sw, ty + 2.0, &g.solid(tone)?);
-                let name = format!("#{}", call.channel);
+                let name = call.channel.clone();
                 let nl = g.layout(
                     &gfx::wide(&name),
                     &g.formats.direct_unread,

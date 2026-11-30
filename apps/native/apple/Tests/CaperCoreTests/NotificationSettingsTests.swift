@@ -42,6 +42,70 @@ final class NotificationSettingsTests: XCTestCase {
                        .channel(spaceID: "space0000001", channelID: "chan00000001"))
     }
 
+    // MARK: Calls in DMs
+
+    private let directCall: [AnyHashable: Any] = [
+        "kind": "voice.started", "notificationId": "95", "conversationId": "dm0000000001", "title": "Maya",
+        "body": "Maya is calling you.", "sender": "Maya", "senderId": "acct00000002", "senderAvatarId": 7,
+        "createdAt": "2026-10-08T04:00:00.000Z",
+    ]
+
+    func testDirectCallNotificationOpensTheConversation() {
+        XCTAssertEqual(NotificationRoute(userInfo: directCall), .direct(conversationID: "dm0000000001"))
+        // A voice.started naming both a DM and a space is malformed.
+        var mixed = directCall; mixed["spaceId"] = "space0000001"; mixed["channelId"] = "chan00000001"
+        XCTAssertNil(NotificationRoute(userInfo: mixed))
+        XCTAssertNil(IncomingCall(userInfo: mixed))
+    }
+
+    func testIncomingCallParsesOnlyDirectCalls() throws {
+        let call = try XCTUnwrap(IncomingCall(userInfo: directCall))
+        XCTAssertEqual(call.id, "95")
+        XCTAssertEqual(call.conversationID, "dm0000000001")
+        XCTAssertEqual(call.title, "Maya")
+        XCTAssertEqual(call.body, "Maya is calling you.")
+        XCTAssertEqual(call.callerID, "acct00000002")
+        XCTAssertEqual(call.callerAvatarID, 7)
+        XCTAssertEqual(call.createdAt, beforeMute)
+        // A space's voice room is not a call; nor is a DM message or a call without its notification id.
+        XCTAssertNil(IncomingCall(userInfo: ["kind": "voice.started", "notificationId": "94", "spaceId": "space0000001", "channelId": "chan00000001"]))
+        XCTAssertNil(IncomingCall(userInfo: ["kind": "direct.message", "conversationId": "dm0000000001", "messageId": "m1"]))
+        var unnumbered = directCall; unnumbered.removeValue(forKey: "notificationId")
+        XCTAssertNil(IncomingCall(userInfo: unnumbered))
+        // A group call's title is "Caller · Group"; the card still names the caller.
+        var group = directCall; group["title"] = "Maya · Weekend plans"; group["body"] = "Maya started a call."
+        XCTAssertEqual(IncomingCall(userInfo: group)?.callerName, "Maya")
+    }
+
+    func testIncomingCallRingsFortyFiveSecondsAndNotWhenStale() throws {
+        let call = try XCTUnwrap(IncomingCall(userInfo: directCall))
+        XCTAssertEqual(call.remaining(at: beforeMute), 45)
+        XCTAssertEqual(call.remaining(at: beforeMute.addingTimeInterval(5)), 40)
+        // Late but current: a short ring; replayed long after: none.
+        XCTAssertEqual(call.remaining(at: beforeMute.addingTimeInterval(44)), 10)
+        XCTAssertNil(call.remaining(at: beforeMute.addingTimeInterval(80)))
+        var untimed = directCall; untimed.removeValue(forKey: "createdAt")
+        XCTAssertEqual(IncomingCall(userInfo: untimed)?.remaining(at: afterMute), 45)
+    }
+
+    func testOnlyAcceptedDirectMessagesAndGroupsAreCallable() {
+        let me = "acct00000001"
+        func peer(_ id: String) -> DirectMessagePeer { DirectMessagePeer(id: id, username: id, displayName: id) }
+        let accepted = DirectMessageConversation(id: "dm0000000001", peer: peer("acct00000002"), lastSeq: "0", readSeq: "0")
+        XCTAssertTrue(DirectCall.callable(accepted, accountID: me))
+        XCTAssertEqual(DirectCall.channel(accepted), Channel(id: "dm0000000001", spaceId: "", name: "acct00000002", private: true, joined: true))
+        for status in [DirectMessageStatus.incoming, .outgoing] {
+            let request = DirectMessageConversation(id: "dm0000000001", peer: peer("acct00000002"), lastSeq: "0", readSeq: "0", status: status)
+            XCTAssertFalse(DirectCall.callable(request, accountID: me))
+        }
+        let blocked = DirectMessageConversation(id: "dm0000000001", peer: peer("acct00000002"), lastSeq: "0", readSeq: "0", blocked: true)
+        XCTAssertFalse(DirectCall.callable(blocked, accountID: me))
+        let notes = DirectMessageConversation(id: "dm0000000003", peer: peer(me), lastSeq: "0", readSeq: "0")
+        XCTAssertFalse(DirectCall.callable(notes, accountID: me))
+        XCTAssertEqual(VoiceContext(channelID: "dm0000000001", channelName: "Maya", spaceID: "", spaceName: "", direct: true).label, "Maya")
+        XCTAssertEqual(VoiceContext(channelID: "chan00000001", channelName: "general", spaceID: "space0000001", spaceName: "Studio").label, "#general")
+    }
+
     func testSettingsDecodeEveryScope() throws {
         let settings = try decode(sampleSettings)
         XCTAssertEqual(settings.level, .all)

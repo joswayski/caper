@@ -5883,6 +5883,9 @@ impl App {
                 state.settings.notifications.apply_account(settings);
                 state.layout += 1;
             }
+            Event::IncomingCall { epoch, alert } if epoch == state.epoch => {
+                self.incoming_call(state, &alert)
+            }
             _ => {}
         }
     }

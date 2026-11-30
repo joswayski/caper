@@ -216,6 +216,7 @@ import chat.caper.android.data.notifiesCaperTeam
 import chat.caper.android.data.visitTitle
 import chat.caper.android.model.*
 import chat.caper.android.push.CaperNotifications
+import chat.caper.android.push.IncomingCalls
 import chat.caper.android.ui.*
 import chat.caper.android.voice.VoiceCallService
 import chat.caper.android.voice.VoiceState
@@ -294,6 +295,9 @@ class MainActivity : ComponentActivity() {
             intent.getStringExtra(CaperNotifications.EXTRA_MESSAGE_ID),
             intent.getStringExtra(CaperNotifications.EXTRA_THREAD_ROOT_ID),
         )
+        // An incoming call's Accept: the DM opens (above), then its call is joined.
+        if (intent.getBooleanExtra(IncomingCalls.EXTRA_ACCEPT_CALL, false))
+            intent.getStringExtra(CaperNotifications.EXTRA_CONVERSATION_ID)?.let(viewModel::requestCallJoin)
     }
 
     override fun onResume() {
@@ -340,9 +344,10 @@ private sealed interface Overlay {
     data class AudioPanelOverlay(val panel: AudioPanel) : Overlay
 }
 
+/** A join waiting for permission and authorization: a space channel's voice, or with a null [spaceId] a DM's call. */
 internal data class VoiceJoinIntent(
     val channelId: String,
-    val spaceId: String,
+    val spaceId: String?,
     val channelName: String,
     val spaceName: String,
     val displayName: String,
@@ -354,8 +359,9 @@ internal data class VoiceJoinIntent(
 ) {
     fun isCurrent(state: AppUiState, currentAccountEpoch: Long, freshChannelIds: Set<String>? = null): Boolean =
         state.screen == SessionScreen.Home && state.account?.id == accountId && currentAccountEpoch == accountEpoch &&
-            // A joined channel of the open space, or the visited space channel (feedback team).
-            (state.selectedSpace?.let { detail ->
+            // A DM you can call, wherever you are; a joined channel of the open space; or the visited space channel (feedback team).
+            (if (spaceId == null) !demo && state.directConversations.any { it.id == channelId && it.callable(state.account?.id, state.blockedIds) }
+            else state.selectedSpace?.let { detail ->
                 detail.space.id == spaceId && detail.space.demo == demo && detail.channels.any { it.id == channelId && it.joined }
             } == true || !demo && state.visit?.let { !it.direct && it.spaceId == spaceId && it.channelId == channelId } == true) &&
             channelId !in state.deniedVoiceChannels &&
@@ -672,7 +678,27 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
         val requested = pendingVoiceJoin ?: return@LaunchedEffect
         if (!requested.isCurrent(state, viewModel.accountEpoch) || !VoiceCallService.joinAuthorizationCurrent(requested.controlEpoch)) pendingVoiceJoin = null
     }
-    val joinVoiceNow: (Channel) -> Unit = { channel ->
+    val joinVoiceNow: (Channel) -> Unit = joinVoiceNow@{ channel ->
+        // A DM's call: any DM you can call, open or not (Accept may come before it opens). The
+        // authorization asks the server whether its call is available, so an unchecked status may try.
+        if (channel.direct) {
+            val direct = state.directConversations.firstOrNull { it.id == channel.id }?.takeIf { it.callable(state.account?.id, state.blockedIds) }
+                ?: return@joinVoiceNow
+            if (pendingVoiceJoin == null && voice.phase != VoiceState.Phase.CONNECTING && voice.phase != VoiceState.Phase.RECONNECTING &&
+                BuildConfig.ENABLE_NATIVE_VOICE && state.voiceAvailable(channel) != false && channel.id !in state.deniedVoiceChannels &&
+                !(inVoice(voice) && voice.channelId == channel.id)) {
+                Haptics.toggle(view, on = true)
+                voicePermissionError = null
+                pendingVoiceJoin = VoiceJoinIntent(channel.id, null, direct.title, "",
+                    state.account?.displayName ?: "Guest", state.account?.id, viewModel.accountEpoch, false,
+                    VoiceCallService.beginJoinAuthorization())
+                permission.launch(buildList {
+                    add(Manifest.permission.RECORD_AUDIO)
+                    if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+                }.toTypedArray())
+            }
+            return@joinVoiceNow
+        }
         // The open space's joined channel, or a visited space channel (feedback team).
         val visited = state.visit?.takeIf { !it.direct && it.channelId == channel.id }
         val space = state.selectedSpace?.space
@@ -704,6 +730,15 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
     val latestLeaveVoice by rememberUpdatedState(leaveVoiceNow)
     val joinVoice: (Channel) -> Unit = remember { { channel -> latestJoinVoice(channel) } }
     val leaveVoice: () -> Unit = remember { { latestLeaveVoice() } }
+    // Accept (in the app or on a notification): join that DM's call once it is listed.
+    LaunchedEffect(state.callJoinRequest, state.directConversations, state.screen) {
+        val id = state.callJoinRequest ?: return@LaunchedEffect
+        if (state.screen != SessionScreen.Home) return@LaunchedEffect
+        val direct = state.directConversations.firstOrNull { it.id == id } ?: return@LaunchedEffect
+        viewModel.consumeCallJoinRequest(id)
+        if (!direct.callable(state.account?.id, state.blockedIds)) voicePermissionError = "You can’t call in this conversation."
+        else joinVoice(Channel(id, "", direct.title, private = true, direct = true))
+    }
     Column(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val narrow = maxWidth <= 760.dp
@@ -810,6 +845,15 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                             { voicePermissionError = null }, joinVoice, pendingVoiceJoin, ::pickFiles, browseChannels, Modifier.weight(1f)) { setNavigationOpen(true) }
                         if (membersVisible && state.selectedChannel?.joined == true && state.selectedDirectId == null && state.visit == null) MemberPresencePanel(state, viewModel, Modifier.width(220.dp).fillMaxHeight(), close = { membersVisible = false })
                     }
+                }
+            }
+            // A DM call ringing you, over whatever is open; never for a call you are in.
+            state.incomingCall?.takeIf { !(inVoice(voice) && voice.channelId == it.conversationId) }?.let { call ->
+                key(call.notificationId) {
+                    // The caller's current picture when you share a DM with them; otherwise their built-in avatar.
+                    val caller = state.directConversations.firstNotNullOfOrNull { direct -> direct.people.firstOrNull { it.id == call.senderId } }
+                    IncomingCallCard(call, caller?.avatarAsset, caller?.avatarUrl, accept = viewModel::acceptIncomingCall, decline = viewModel::declineIncomingCall,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 12.dp, end = 12.dp).widthIn(max = 420.dp))
                 }
             }
         }
@@ -2106,10 +2150,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             val live = state.gateway == GatewayStatus.LIVE
             var showConnection by remember(channel.id) { mutableStateOf(false) }
             LaunchedEffect(live, channel.id) { showConnection = false; if (!live) { kotlinx.coroutines.delay(1_000); showConnection = true } }
-            // The header carries no voice (the channel list has it); phones' strip under it offers this channel's Join.
-            val channelVoice = !channel.direct && joined && BuildConfig.ENABLE_NATIVE_VOICE
-            // A visited channel is never in the (demo) space you have open.
-            val demo = visit == null && state.selectedSpace?.space?.demo == true
+            // A channel's header carries no voice (the channel list has it); phones' strip under it offers this channel's Join.
+            // A DM you can call has Call in its header, and a strip with Join while others are in its call.
+            val callable = state.callableDirect?.takeIf { channel.direct && it.id == channel.id }
+            val channelVoice = (!channel.direct && joined || callable != null) && BuildConfig.ENABLE_NATIVE_VOICE
+            // A visited channel is never in the (demo) space you have open, and a DM never is.
+            val demo = visit == null && !channel.direct && state.selectedSpace?.space?.demo == true
             val available = if (channelVoice) state.voiceAvailable(channel) else null
             // Phones compose Browse only while it shows, so the conversation asks for availability too.
             if (channelVoice) LaunchedEffect(channel.id, demo, state.account?.id, available) {
@@ -2124,7 +2170,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             }
             // Phones: who is here, under the name (web's "N members · M in voice").
             val memberCount = state.selectedSpace?.members?.size?.takeIf { !channel.direct && joined && !demo && visit == null }
-            val subtitle = headerSubtitle(memberCount, voicePeople.size)
+            val subtitle = if (channel.direct) voicePeople.size.takeIf { it > 0 }?.let { "$it in call" }.orEmpty() else headerSubtitle(memberCount, voicePeople.size)
             val title = when {
                 visit != null -> visitTitle(visit).ifEmpty { "Feedback" }
                 channel.direct -> channel.name
@@ -2158,6 +2204,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         }
                         if (subtitle.isNotEmpty()) Text(subtitle, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     } else Text(title, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (callable != null && channelVoice) DirectCallButton(channel.name, activeHere,
+                        voiceJoinAction(state, voice, pendingVoiceJoin, channel), othersInCall = voicePeople.isNotEmpty() && !activeHere) { joinVoice(channel) }
                     if (!narrow) IconButton({ showingPins = !showingPins }, Modifier.size(48.dp)) {
                         Icon(painterResource(R.drawable.lucide_pin), "Pins", Modifier.size(20.dp), tint = TextMuted)
                     }
@@ -2214,7 +2262,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 val stripSwipe = Modifier.browseSwipeRegion(LocalBrowseDrawer.current, enabled = !membersVisible && !channelMenuOpen)
                 if (inVoice(voice)) VoiceCallStrip(voice, state.account, callSessionStartedAt(state, voice), openNavigation, stripSwipe)
                 else if (voicePeople.isNotEmpty()) VoiceJoinStrip(channel.name, voicePeople, voiceJoinAction(state, voice, pendingVoiceJoin, channel),
-                    { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, stripSwipe)
+                    { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, stripSwipe,
+                    label = if (channel.direct) "${voicePeople.size} in call" else "${voicePeople.size} talking")
+            } else if (callable != null && voicePeople.isNotEmpty() && !activeHere) {
+                // Wider layouts have no row for a DM's call: its Join strip shows here too (in another call, it offers Switch).
+                VoiceJoinStrip(channel.name, voicePeople, voiceJoinAction(state, voice, pendingVoiceJoin, channel),
+                    { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, label = "${voicePeople.size} in call")
             }
             if (!joined) Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("Preview", fontWeight = FontWeight.Bold, fontSize = 12.sp)

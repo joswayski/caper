@@ -115,6 +115,7 @@ class LiveNowTest {
     @Test fun `the full list's title counts people`() {
         assertEquals("In #design · 12 people", voiceListTitle("design", 12))
         assertEquals("In #design · 1 person", voiceListTitle("design", 1))
+        assertEquals("a DM's call is named by the DM", "Call with Maya · 2 people", voiceListTitle("Maya", 2, direct = true))
     }
 
     @Test fun `your call's status is absent once connected, and says how far the connection is until then`() {

@@ -123,7 +123,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     @objc private func windowWillClose(_ notification: Notification) {
         model?.applicationActivityChanged(active: false)
         guard DesktopWindowSettings.shared.keepRunning, inCall, let call = model?.voice.context else { return }
-        BackgroundCallNotice.post(channelName: call.channelName)
+        BackgroundCallNotice.post(channelName: call.label, direct: call.direct)
     }
 
     /// The Dock icon's menu: your call's controls while you are in one. macOS

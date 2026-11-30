@@ -69,7 +69,33 @@ class PushPayloadTest {
         assertNull(payload.threadRootId)
         assertFalse(payload.consent)
         assertNull(PushPayload.parse(data - "notificationId"))
-        assertNull(PushPayload.parse(data + ("conversationId" to "direct000001")))
+        assertFalse("a space channel's voice never rings as a call", payload.call)
+        assertNull(IncomingCall.from(payload, null, 1_000))
+        assertNull("a call is a DM's or a channel's, never both", PushPayload.parse(data + ("conversationId" to "direct000001")))
+    }
+
+    private val call = mapOf(
+        "kind" to "voice.started", "notificationId" to "95", "conversationId" to "direct000001",
+        "title" to "Maya", "body" to "Maya is calling you.", "sender" to "Maya", "senderId" to "account00002", "senderAvatarId" to "317",
+    )
+
+    @Test fun `a DM's voice start is an incoming call that rings for what is left of 45 seconds`() {
+        val payload = requireNotNull(PushPayload.parse(call))
+        assertTrue(payload.call)
+        assertTrue(payload.direct)
+        assertFalse(payload.actionable)
+        val ringing = requireNotNull(IncomingCall.from(payload, sentAt = 10_000, now = 20_000))
+        assertEquals(IncomingCall("95", "direct000001", "Maya", "Maya is calling you.", "Maya", "account00002", 317, 55_000), ringing)
+        assertEquals("no send time rings in full", 65_000L, IncomingCall.from(payload, null, 20_000)?.expiresAt)
+        assertEquals("a clock ahead of this phone counts as now", 65_000L, IncomingCall.from(payload, 90_000, 20_000)?.expiresAt)
+        assertNull("a push delayed past its ring never rings", IncomingCall.from(payload, 10_000, 55_000))
+        // A group DM's call keeps its "Caller · Group" title.
+        val group = requireNotNull(PushPayload.parse(call + mapOf("title" to "Maya · Design crew", "body" to "Maya started a call.")))
+        assertEquals("Maya · Design crew", IncomingCall.from(group, null, 0)?.title)
+        assertEquals("Maya", group.sender)
+        assertNull("a DM call needs its notification ID", PushPayload.parse(call - "notificationId"))
+        assertNull(PushPayload.parse(call + ("conversationId" to "not-an-id")))
+        assertNull(PushPayload.parse(call + ("channelId" to "channel00001")))
     }
 
     @Test fun `mentions use the mentions channel and unknown kinds are plain messages`() {
@@ -78,8 +104,8 @@ class PushPayloadTest {
         assertEquals(CHANNEL_MESSAGES_CHANNEL, PushPayload.parse(channel + ("kind" to "reaction.added"))?.channel)
         assertEquals(CHANNEL_MESSAGES_CHANNEL, PushPayload.parse(channel - "kind")?.channel)
         assertEquals(DIRECT_MESSAGES_CHANNEL, PushPayload.parse(direct + ("kind" to "something.new"))?.channel)
-        assertEquals(listOf(DIRECT_MESSAGES_CHANNEL, CHANNEL_MESSAGES_CHANNEL, MENTIONS_CHANNEL, INVITATIONS_CHANNEL, MESSAGE_REQUESTS_CHANNEL), pushChannels.map { it.first })
-        assertEquals(listOf("Direct messages", "Channel messages", "Mentions", "Invitations", "Message requests"), pushChannels.map { it.second })
+        assertEquals(listOf(DIRECT_MESSAGES_CHANNEL, CHANNEL_MESSAGES_CHANNEL, MENTIONS_CHANNEL, INVITATIONS_CHANNEL, MESSAGE_REQUESTS_CHANNEL, CALLS_CHANNEL), pushChannels.map { it.first })
+        assertEquals(listOf("Direct messages", "Channel messages", "Mentions", "Invitations", "Message requests", "Calls"), pushChannels.map { it.second })
     }
 
     @Test fun `invitations have independent tags and do not require a message or grant`() {

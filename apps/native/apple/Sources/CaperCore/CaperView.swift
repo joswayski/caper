@@ -2154,11 +2154,14 @@ struct SidebarIconButton: ButtonStyle {
     }
     /// The accessible name, which also names the channel.
     public var description: String {
+        // A DM's call (no space) is named for the person or group, not "#name".
+        let name = channel.spaceId.isEmpty ? channel.name : "#\(channel.name)"
+        let room = channel.spaceId.isEmpty ? "the call with \(name)" : "voice in \(name)"
         switch title {
-        case "Joining…": return "Joining voice in #\(channel.name)"
-        case "Leaving…": return "Leaving voice in #\(channel.name)"
-        case "Switch": return "Switch voice to #\(channel.name)"
-        default: return "Join voice in #\(channel.name)"
+        case "Joining…": return "Joining \(room)"
+        case "Leaving…": return "Leaving \(room)"
+        case "Switch": return channel.spaceId.isEmpty ? "Switch your call to \(name)" : "Switch voice to \(name)"
+        default: return "Join \(room)"
         }
     }
     public var help: String {
@@ -2268,6 +2271,7 @@ public struct CallPerson: Identifiable {
     guard let channelID = voice.context?.channelID else { return nil }
     let shared = model.voicePresence.sessionStartedAt(for: channelID)
         ?? model.visitVoicePresence.sessionStartedAt(for: channelID)
+        ?? model.directCallPresence.sessionStartedAt(for: channelID)
     return voice.phase == .joining ? shared ?? voice.sessionStartedAt : voice.sessionStartedAt
 }
 

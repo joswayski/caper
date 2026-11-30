@@ -41,6 +41,7 @@ mod preview;
 mod profile;
 mod reactors;
 mod recording;
+mod ring;
 mod settings;
 mod space_settings;
 mod suggest;
@@ -430,6 +431,8 @@ pub struct App {
     pins_hover: bool,
     /// The header's Group settings is under the pointer.
     group_hover: bool,
+    /// The header's Call in a DM is under the pointer.
+    call_hover: bool,
     /// Self-updates, the version "Update available" offers, and whether
     /// it is hovered (`updates`).
     pub updates: caper_client::updates::Updates,
@@ -539,6 +542,11 @@ pub struct App {
     /// since when).
     pub jump: caper_client::jump::Jump,
     jump_p: Panel,
+    /// An incoming DM call's card (`ring`): its panel, what it last drew
+    /// and the button under the pointer.
+    ring_p: Panel,
+    ring_drawn: Option<ring::Drawn>,
+    ring_hover: Option<ring::Part>,
     jump_drawn: Option<jump::Drawn>,
     jump_hover: bool,
     pub jump_kb: bool,
@@ -666,6 +674,7 @@ impl App {
         self.drawn = None;
         self.empty_drawn = None;
         self.jump_drawn = None;
+        self.ring_drawn = None;
         self.thread_jump_drawn = None;
         self.bar_drawn = None;
         self.redraw_head = true;
@@ -714,6 +723,7 @@ impl App {
             let backdrop_p = Panel::new(&g)?;
             let typing_back_p = Panel::new(&g)?.entering(&g, motion::Kind::Fade);
             let jump_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
+            let ring_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let thread_jump_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let thread_p = Panel::new(&g)?.entering(&g, motion::Kind::Thread);
             let thread_box_p = Panel::new(&g)?.entering(&g, motion::Kind::Thread);
@@ -788,7 +798,8 @@ impl App {
             root.AddVisual(&picker_p.visual, true, &suggest_p.visual)?;
             root.AddVisual(&gifs_p.visual, true, &picker_p.visual)?;
             root.AddVisual(&dm_menu_p.visual, true, &gifs_p.visual)?;
-            root.AddVisual(&dialog_p.visual, true, &dm_menu_p.visual)?;
+            root.AddVisual(&ring_p.visual, true, &dm_menu_p.visual)?;
+            root.AddVisual(&dialog_p.visual, true, &ring_p.visual)?;
             root.AddVisual(&dialog_card_p.visual, true, &dialog_p.visual)?;
             root.AddVisual(&pins_p.visual, true, &dialog_card_p.visual)?;
             root.AddVisual(&viewer_p.visual, true, &pins_p.visual)?;
@@ -880,6 +891,7 @@ impl App {
                 pins_p,
                 pins_hover: false,
                 group_hover: false,
+                call_hover: false,
                 updates: caper_client::updates::Updates::start(|| {}, false),
                 update_dock: None,
                 update_dock_hover: false,
@@ -948,6 +960,9 @@ impl App {
                 typing_back_shown: None,
                 jump: Default::default(),
                 jump_p,
+                ring_p,
+                ring_drawn: None,
+                ring_hover: None,
                 jump_drawn: None,
                 jump_hover: false,
                 jump_kb: false,
@@ -2624,6 +2639,7 @@ impl App {
         self.track_head_hover();
         self.track_foot_hover();
         self.track_jump_hover();
+        self.track_ring_hover();
         self.track_card();
     }
 
@@ -2723,6 +2739,12 @@ impl App {
             .is_some_and(|(x, y)| self.on_group_button(x, y));
         if group != self.group_hover {
             self.group_hover = group;
+            self.dirty.header = true;
+            self.need = true;
+        }
+        let call = self.pointer.is_some_and(|(x, y)| self.on_call_button(x, y));
+        if call != self.call_hover {
+            self.call_hover = call;
             self.dirty.header = true;
             self.need = true;
         }
@@ -2919,6 +2941,12 @@ impl App {
             self.need = true;
         }
         if let Some(r) = self.autoscroll_input(msg, wp, x, y) {
+            return Some(r);
+        }
+        // An incoming call's card floats over everything but dialogs.
+        if self.dialog.is_none()
+            && let Some(r) = self.ring_input(msg, x, y)
+        {
             return Some(r);
         }
         // Ctrl +/−/0 zoom everywhere, as in egui; no field types these.
@@ -3199,6 +3227,7 @@ impl App {
                 self.pointer = None;
                 self.update_hover();
                 self.track_jump_hover();
+                self.track_ring_hover();
                 self.track_tool_hover();
                 self.track_reply_hover();
                 self.track_quote_hover();
@@ -3231,6 +3260,8 @@ impl App {
                     self.open_pins();
                 } else if self.on_group_button(x, y) {
                     self.open_open_group_settings();
+                } else if self.on_call_button(x, y) {
+                    self.call_button_activate();
                 } else if self.on_update_dock(x, y) {
                     self.open_update_review();
                 } else if let Some(part) = self.bar_at(x, y) {
@@ -3460,6 +3491,7 @@ impl App {
                             || self.on_members_toggle(x, y)
                             || self.on_pins_button(x, y)
                             || self.on_group_button(x, y)
+                            || self.on_call_button(x, y)
                             || self.on_update_dock(x, y)
                             || self.thread_link_at(x, y).is_some()
                             || self.foot_at(x, y)
@@ -5213,11 +5245,22 @@ impl App {
             let group = self
                 .group_button_rect()
                 .map(|(x, y, w, h)| (rect(x - lx, y, x - lx + w, y + h), self.group_hover));
+            // Call left of those in a DM that can hold one: a phone, or
+            // "2 in call · Join" as a primary button.
+            let call = self.call_button().map(|((x, y, w, h), text)| {
+                (
+                    rect(x - lx, y, x - lx + w, y + h),
+                    text,
+                    self.call_hover,
+                    self.call_button_enabled(),
+                )
+            });
             let status_w = (lw
                 - 200.0
                 - if toggle.is_some() { 46.0 } else { 0.0 }
                 - if pins.is_some() { 34.0 } else { 0.0 }
-                - if group.is_some() { 34.0 } else { 0.0 })
+                - if group.is_some() { 34.0 } else { 0.0 }
+                - call.as_ref().map_or(0.0, |(r, ..)| r.right - r.left + 6.0))
             .max(40.0);
             self.header.draw(s, |dc| unsafe {
                 dc.Clear(Some(&gfx::color(theme::surface_conversation(), 1.0)));
@@ -5283,6 +5326,51 @@ impl App {
                         theme::text_muted()
                     };
                     icons::draw(dc, icons::Icon::Settings, icon, color, 1.0);
+                }
+                if let Some((r, text, hover, enabled)) = &call {
+                    match text {
+                        Some(text) => {
+                            // Others are in it: a primary Join; Joining…
+                            // steps back to neutral chrome.
+                            let primary = *enabled;
+                            let fill = if primary {
+                                g.solid(if *hover {
+                                    theme::action_hover()
+                                } else {
+                                    theme::action()
+                                })?
+                            } else {
+                                g.brushes.hover.clone()
+                            };
+                            fill_round(dc, *r, theme::RADIUS, &fill);
+                            let l = g.layout(&gfx::wide(text), &g.formats.toast_button, 1e6)?;
+                            let th = gfx::metrics(&l).height;
+                            text::draw(
+                                dc,
+                                &l,
+                                r.left + 12.0,
+                                r.top + (r.bottom - r.top - th) / 2.0,
+                                if primary {
+                                    &g.brushes.on_action
+                                } else {
+                                    &g.brushes.muted
+                                },
+                            );
+                        }
+                        None => {
+                            if *hover && *enabled {
+                                fill_round(dc, *r, 6.0, &g.brushes.hover);
+                            }
+                            let icon =
+                                rect(r.left + 6.0, r.top + 6.0, r.right - 6.0, r.bottom - 6.0);
+                            let color = if *hover && *enabled {
+                                theme::text()
+                            } else {
+                                theme::text_muted()
+                            };
+                            icons::draw(dc, icons::Icon::Phone, icon, color, 1.0);
+                        }
+                    }
                 }
                 dc.FillRectangle(&rect(0.0, HEADER_H - 1.0, lw, HEADER_H), &g.brushes.border);
                 Ok(())
@@ -5630,6 +5718,7 @@ impl App {
         self.draw_drop()?;
         self.draw_autoscroll()?;
         self.draw_jump()?;
+        self.draw_ring()?;
         unsafe { self.g.dcomp.Commit()? };
         self.place_web_player();
         let showing =

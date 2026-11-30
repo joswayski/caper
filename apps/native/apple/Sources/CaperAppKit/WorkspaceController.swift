@@ -33,6 +33,9 @@ import CaperCore
     private let attachmentObservation = NativeObservation()
     private let forwardingObservation = NativeObservation()
     private let invitationObservation = NativeObservation()
+    private let callObservation = NativeObservation()
+    /// A ringing DM call, over the top of the stage.
+    private lazy var incomingCall = NativeIncomingCallCard(model: model)
     private let updateObservation = NativeObservation()
     /// The shipping app's updater; nil in the development host and thread panes.
     var updater: AppUpdater?
@@ -96,6 +99,11 @@ import CaperCore
     private lazy var groupSettings = NativeButton.icon(GroupDirect.settingsTitle, symbol: "person.3") { [weak self] in
         guard let self, let conversation = self.model.selectedDirectMessage, conversation.group != nil else { return }
         self.dialogs.show(.groupSettings(conversation.id), in: self)
+    }
+    /// A DM's Call, left of Pins: "2 in call · Join" while others are in it.
+    private lazy var callButton = NativeButton.icon("Start a call", symbol: "phone") { [weak self] in
+        guard let self, let channel = self.model.directCallChannel else { return }
+        ChannelVoiceAction(model: self.model, channel: channel).join()
     }
     /// A feedback visit's Close: back to the conversation shown before it.
     private lazy var closeVisit = NativeButton.icon("Close conversation", symbol: "xmark") { [weak self] in
@@ -217,7 +225,7 @@ import CaperCore
         if inThread { view.addSubview(stage) }
         else { [navigation, stage, members, threadDivider, membersResize, sidebarResize].forEach { view.addSubview($0) } }
         if inThread { view.setAccessibilityIdentifier("thread-pane") }
-        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, browse, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
+        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
         emptyState.isHidden = true
         emptyState.setAccessibilityElement(false)
         emptyCaper.imageScaling = .scaleProportionallyUpOrDown
@@ -233,6 +241,9 @@ import CaperCore
         browse.setAccessibilityIdentifier("open-navigation")
         pinsButton.setAccessibilityIdentifier("channel-pins")
         pinsButton.isHidden = inThread
+        callButton.setAccessibilityIdentifier("dm-call")
+        callButton.font = NativeStyle.font(12, bold: true)
+        callButton.isHidden = true
         timeline.inThread = inThread
         if inThread { timeline.setAccessibilityIdentifier("thread-timeline"); timeline.setAccessibilityLabel("Thread replies") }
         back.isHidden = !inThread; back.font = NativeStyle.font(11, bold: true)
@@ -514,6 +525,8 @@ import CaperCore
             if let updater {
                 updateObservation.start(reading: { updater.controls }) { [weak self] in self?.navigation.updates = $0 }
             }
+            callObservation.start { [weak self] in self?.updateCallButton() }
+            view.addSubview(incomingCall)
             invitationObservation.start(reading: { [weak self] in
                 (self?.model.notificationInvitation?.id, self?.model.notificationChannelInvitation?.id,
                  self?.model.deliverableInviteLink?.id)
@@ -704,8 +717,11 @@ import CaperCore
         groupSettings.frame = membersToggle.frame
         let trailingAction = !membersToggle.isHidden || !closeVisit.isHidden || !groupSettings.isHidden
         pinsButton.frame = NSRect(x: center - (trailingAction ? 88 : 48), y: 8, width: 32, height: 32)
+        let callWidth: CGFloat = callButton.isHidden || inThread ? 0
+            : callButton.imagePosition == .imageOnly ? 32 : ceil(callButton.fittingSize.width) + 16
+        callButton.frame = NSRect(x: pinsButton.frame.minX - 8 - callWidth, y: 8, width: callWidth, height: 32)
         let headerLeft: CGFloat = browse.isHidden ? 20 : 52
-        let headerRight: CGFloat = inThread ? (compactBack ? 56 : 175) : trailingAction ? 100 : 60
+        let headerRight: CGFloat = (inThread ? (compactBack ? 56 : 175) : trailingAction ? 100 : 60) + (callWidth > 0 ? callWidth + 8 : 0)
         header.frame = NSRect(x: headerLeft, y: 14, width: max(0, center - headerLeft - headerRight), height: 26)
         membersToggle.setAccessibilityLabel(visible ? "Hide members" : "Show members")
         membersToggle.toolTip = visible ? "Hide members" : "Show members"
@@ -813,7 +829,34 @@ import CaperCore
         retry.frame = NSRect(x: center - 84, y: statusY, width: 64, height: 24)
         layoutJumpToLatest()
         editRejected.frame = NSRect(x: 20, y: quoteBottom - quoteHeight - recoveryHeight, width: min(200, center - 40), height: 30)
+        if !inThread {
+            // A ringing DM call, centred near the top of the window, over the workspace (a dialog covers it).
+            let size = NativeIncomingCallCard.size
+            let cardWidth = min(size.width, max(0, view.bounds.width - 24))
+            incomingCall.frame = NSRect(x: (view.bounds.width - cardWidth) / 2, y: 12, width: cardWidth, height: size.height)
+        }
         focusComposerIfRequested()
+    }
+
+    /// A callable DM's Call: an icon, or "2 in call · Join" while others are in
+    /// its call and you are not; hidden while you are in (or joining) it.
+    private func updateCallButton() {
+        let channel = inThread ? nil : model.directCallChannel
+        let action = channel.map { ChannelVoiceAction(model: model, channel: $0) }
+        let hidden = action == nil || action?.here == true
+        if callButton.isHidden != hidden { callButton.isHidden = hidden }
+        if let channel, let action, !hidden {
+            let others = VoicePresentation.occupants(model, channelID: channel.id).count
+            let label = others > 0 ? "Join the call, \(DirectCall.inCall(others))" : DirectCall.callTitle(channel.name)
+            callButton.title = others > 0 ? "\(DirectCall.inCall(others)) · Join" : ""
+            callButton.imagePosition = others > 0 ? .imageLeading : .imageOnly
+            callButton.mutesAtRest = others == 0
+            callButton.contentTintColor = others > 0 ? NativeStyle.voiceSessionGreen : NativeStyle.muted
+            callButton.isEnabled = model.pendingVoiceChannelID == nil && model.voiceAvailable(in: channel) != false
+            callButton.setAccessibilityLabel(label)
+            callButton.toolTip = action.switches ? "\(label) (leaves your current call)" : label
+        }
+        view.needsLayout = true
     }
 
     private func updateEmptyState(visible: [ChatMessage], pending: PendingMessage?) {

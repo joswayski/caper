@@ -43,6 +43,7 @@ import CaperCore
     }
     private var channel: Channel? {
         model.detail?.channels.first { $0.id == channelID } ?? (model.visitChannel?.id == channelID ? model.visitChannel : nil)
+            ?? (model.directCallChannel?.id == channelID ? model.directCallChannel : nil)
     }
 
     init(model: AppModel, channelID: String, heading: NSView, panels: NativeVoicePanels, openChat: @escaping () -> Void) {
@@ -90,6 +91,7 @@ import CaperCore
         live = own || !occupants.isEmpty
         startedAt = own ? VoicePresentation.startedAt(model)
             : model.voicePresence.sessionStartedAt(for: channelID) ?? model.visitVoicePresence.sessionStartedAt(for: channelID)
+            ?? model.directCallPresence.sessionStartedAt(for: channelID)
         body.isHidden = !live
         layer?.backgroundColor = live ? (own ? CaperThemeStore.callFillColor : CaperThemeStore.roomFillColor).cgColor : NSColor.clear.cgColor
         layer?.borderWidth = live ? 1 : 0

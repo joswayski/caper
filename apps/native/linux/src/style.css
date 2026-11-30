@@ -3323,3 +3323,30 @@ button.theme-card.selected {
 .theme-swatch-paper .theme-swatch-pill {
   background-color: #111217;
 }
+
+/* An incoming DM call, over the window's top edge: the caller, then
+   Decline and Accept. It rises in; closing stays instant. */
+.incoming-call {
+  padding: 12px 12px 12px 14px;
+  border: 1px solid @caper_border;
+  border-radius: 16px;
+  background: @caper_surface_raised;
+  color: @caper_text;
+  box-shadow: 0 8px 24px alpha(black, 0.35);
+}
+
+.incoming-call button.call-answer {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border-radius: 999px;
+}
+
+.incoming-call.arriving {
+  animation: caper-rise-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.direct-call.text-button {
+  min-height: 30px;
+  padding: 2px 12px;
+}

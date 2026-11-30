@@ -632,7 +632,7 @@ import CaperCore
         }
         if VoicePresentation.active(model.voice), let context = model.voice.context,
            !LiveNow.hasRow(context.channelID, rows: joined.map(\.id)) {
-            add(id: context.channelID, title: "#\(context.channelName) · \(context.spaceName)") { [weak self] in
+            add(id: context.channelID, title: context.direct ? context.channelName : "#\(context.channelName) · \(context.spaceName)") { [weak self] in
                 guard let self else { return }; Task { await self.model.openVoiceContext() }
             }
         }
@@ -642,6 +642,11 @@ import CaperCore
                 // The visited chat is already open; this matches its shipping card.
                 self?.model.navigationOpen = false
             }
+        }
+        // The open DM's call while others are in it and you are not; its chat is open beside.
+        if let channel = model.directCallChannel, !model.voice.isActive(channelID: channel.id), next[channel.id] == nil,
+           !VoicePresentation.occupants(model, channelID: channel.id).isEmpty {
+            add(id: channel.id, title: channel.name) { [weak self] in self?.model.navigationOpen = false }
         }
         for card in externalCards.values where !next.values.contains(where: { $0 === card }) { card.removeFromSuperview() }
         externalCards = next

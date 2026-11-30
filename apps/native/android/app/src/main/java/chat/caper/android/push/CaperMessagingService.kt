@@ -112,9 +112,15 @@ class CaperMessagingService : FirebaseMessagingService() {
         }
         val payload = PushPayload.parse(message.data) ?: return
         PushActivity.received.tryEmit(Unit)
-        if (ForegroundConversation.id == payload.tag) return
         // Do Not Disturb: unread state still refreshes (above), but nothing is shown.
         if (DoNotDisturbGate.active(this)) return
+        // A DM call rings (in the open app too, even with that DM on screen) for what is left of its ring.
+        if (payload.call) {
+            val now = System.currentTimeMillis()
+            IncomingCall.from(payload, message.sentTime.takeIf { it > 0 }, now)?.let { IncomingCalls.ring(this, it) }
+            return
+        }
+        if (ForegroundConversation.id == payload.tag) return
         CaperNotifications.show(this, payload)
     }
 }

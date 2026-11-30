@@ -117,6 +117,7 @@ final class NativeChannelView: UIStackView {
     private let external: Bool
     private var channel: Channel? {
         model.detail?.channels.first { $0.id == id } ?? (model.visitChannel?.id == id ? model.visitChannel : nil)
+            ?? (model.directCallChannel?.id == id ? model.directCallChannel : nil)
     }
     init(model: AppModel, id: String, external: Bool = false, show: @escaping (WorkspaceSheet) -> Void,
          present: @escaping (UIViewController) -> Void, open: @escaping () -> Void) {
@@ -177,19 +178,22 @@ final class NativeChannelView: UIStackView {
         let live = own || !people.isEmpty
         let channel = self.channel
         let channelName = channel?.name ?? (model.voice.context?.channelID == id ? model.voice.context?.channelName : nil) ?? ""
-        let muted = channel.map { model.notificationsMuted(.channel(spaceID: $0.spaceId, channelID: $0.id)) } ?? false
+        // A DM's call has no channel row: a phone, not a hash, and the DM's own notification scope.
+        let directCall = channel.map { $0.spaceId.isEmpty } ?? (model.voice.context?.channelID == id && model.voice.context?.direct == true)
+        let muted = directCall ? model.notificationsMuted(.direct(id))
+            : channel.map { model.notificationsMuted(.channel(spaceID: $0.spaceId, channelID: $0.id)) } ?? false
         let unread = channel.map { model.channelUnread($0.id) } ?? false
         var configuration = UIButton.Configuration.plain()
         var attributes = AttributeContainer(); attributes.font = UIKitStyle.font(13, .medium)
         configuration.attributedTitle = AttributedString(channelName + (unread ? " •" : ""), attributes: attributes)
-        configuration.image = UIKitStyle.icon(channel?.private == true ? "lock" : "hash")?.resized(to: 14)
+        configuration.image = UIKitStyle.icon(directCall ? "phone" : channel?.private == true ? "lock" : "hash")?.resized(to: 14)
         configuration.imagePadding = 6; configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 2)
         configuration.baseForegroundColor = model.selectedChannelID == id ? UIKitStyle.text : UIKitStyle.muted
         name.configuration = configuration; name.alpha = muted ? 0.55 : 1; muteIcon.isHidden = !muted
-        name.accessibilityLabel = channelName + (channel?.private == true ? ", private" : "")
+        name.accessibilityLabel = channelName + (channel?.private == true && !directCall ? ", private" : "")
         name.accessibilityValue = [model.openingChannelID == id ? "Opening" : model.selectedChannelID == id ? "Selected" : "", unread ? "Unread activity" : "", muted ? "Muted" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
         name.accessibilityIdentifier = external ? (own ? "voice-call-channel" : "live-room-channel-\(id)") : "channel-\(id)"
-        count.text = "\(people.count)"; count.accessibilityLabel = "\(people.count) in voice"; count.accessibilityIdentifier = "voice-count-\(id)"
+        count.text = "\(people.count)"; count.accessibilityLabel = directCall ? DirectCall.inCall(people.count) : "\(people.count) in voice"; count.accessibilityIdentifier = "voice-count-\(id)"
         count.isHidden = people.isEmpty || own; countIcon.isHidden = count.isHidden
         options.isHidden = external || model.detail?.space.demo == true; options.accessibilityLabel = "Channel options for \(channelName)"; options.accessibilityIdentifier = "channel-options-\(id)"
         quick.isHidden = live || channel == nil
@@ -204,7 +208,7 @@ final class NativeChannelView: UIStackView {
         header.backgroundColor = model.selectedChannelID == id ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
         header.layer.cornerRadius = 6
         accessibilityIdentifier = own ? "voice-call-card" : live ? "live-room-\(id)" : nil
-        accessibilityLabel = own ? "Your call in #\(channelName)" : nil
+        accessibilityLabel = own ? (directCall ? "Your call with \(channelName)" : "Your call in #\(channelName)") : nil
     }
 }
 
@@ -243,7 +247,10 @@ private final class NativeVoiceCard: UIView {
     private var occupants: [VoiceSpectator] = []
     private var startedAt: Double?
     private var lastHeight: CGFloat = 0
-    private var channel: Channel? { model.detail?.channels.first { $0.id == channelID } ?? (model.visitChannel?.id == channelID ? model.visitChannel : nil) }
+    private var channel: Channel? {
+        model.detail?.channels.first { $0.id == channelID } ?? (model.visitChannel?.id == channelID ? model.visitChannel : nil)
+            ?? (model.directCallChannel?.id == channelID ? model.directCallChannel : nil)
+    }
     init(model: AppModel, channelID: String, present: @escaping (UIViewController) -> Void, open: @escaping () -> Void) {
         self.model = model; self.channelID = channelID; self.present = present; self.open = open
         super.init(frame: .zero)
@@ -268,6 +275,7 @@ private final class NativeVoiceCard: UIView {
         own = model.voice.isActive(channelID: channelID)
         people = own ? VoicePresentation.people(model) : []; occupants = own ? [] : VoicePresentation.occupants(model, channelID: channelID)
         startedAt = own ? VoicePresentation.startedAt(model) : model.voicePresence.sessionStartedAt(for: channelID) ?? model.visitVoicePresence.sessionStartedAt(for: channelID)
+            ?? model.directCallPresence.sessionStartedAt(for: channelID)
         let pending = own ? VoicePresentation.pending(model.voice) : nil
         status.text = pending ?? (own ? LiveNow.people(people.count) : LiveNow.names(occupants.map(\.name)))
         status.textColor = pending != nil ? UIColor(VoicePresentation.connecting) : UIKitStyle.muted
@@ -421,7 +429,7 @@ private final class NativeVoiceParticipants: UIViewController {
     private func render() {
         guard VoicePresentation.active(model.voice), model.voice.context?.channelID == channelID else { dismiss(animated: false); return }
         let people = VoicePresentation.people(model)
-        titleLabel.text = "In #\(model.voice.context?.channelName ?? "") · \(LiveNow.people(people.count))"
+        titleLabel.text = "In \(model.voice.context?.label ?? "") · \(LiveNow.people(people.count))"
         let ids = Set(people.map(\.id))
         for id in Array(rows.keys) where !ids.contains(id) { rows.removeValue(forKey: id)?.removeFromSuperview() }
         for (index, person) in people.enumerated() {
@@ -499,6 +507,9 @@ final class NativeLiveNowView: UIStackView {
            !LiveNow.hasRow(context.channelID, rows: model.detail?.channels.filter(\.joined).map(\.id) ?? []) { ids.append(context.channelID) }
         if let channel = model.visitChannel, VoicePresentation.isVisit(model, channel), !model.voice.isActive(channelID: channel.id),
            !VoicePresentation.occupants(model, channelID: channel.id).isEmpty { ids.append(channel.id) }
+        // The open DM's call while others are in it and you are not.
+        if let channel = model.directCallChannel, !model.voice.isActive(channelID: channel.id), !ids.contains(channel.id),
+           !VoicePresentation.occupants(model, channelID: channel.id).isEmpty { ids.append(channel.id) }
         return ids
     }
     static func shows(_ model: AppModel) -> Bool { !ids(model).isEmpty }
@@ -553,7 +564,9 @@ final class NativeVoiceStripController: UIViewController {
     deinit { timer?.invalidate(); availability?.cancel() }
     static func channel(_ model: AppModel) -> Channel? {
         if model.visit != nil { return model.visitChannel.flatMap { VoicePresentation.isVisit(model, $0) ? $0 : nil } }
-        guard model.selectedDirectMessageID == nil, let channel = model.selectedChannel, channel.joined else { return nil }; return channel
+        // A DM's call, when it may hold one.
+        if model.selectedDirectMessageID != nil { return model.directCallChannel }
+        guard let channel = model.selectedChannel, channel.joined else { return nil }; return channel
     }
     static func inVoice(_ model: AppModel) -> Int { channel(model).map { VoicePresentation.occupants(model, channelID: $0.id).count } ?? 0 }
     override func loadView() {
@@ -599,11 +612,13 @@ final class NativeVoiceStripController: UIViewController {
         open.isEnabled = own; mute.isHidden = !own; join.isHidden = own; clock.isHidden = !own || view.bounds.width < 360
         if own, let context = model.voice.context {
             let pending = VoicePresentation.pending(model.voice)
-            open.setTitle(" #\(context.channelName)\(pending.map { " · \($0)" } ?? "")", for: .normal)
-            open.accessibilityLabel = "Voice in #\(context.channelName)"; open.accessibilityValue = [pending, LiveNow.people(VoicePresentation.people(model).count)].compactMap { $0 }.joined(separator: ", ")
+            open.setTitle(" \(context.label)\(pending.map { " · \($0)" } ?? "")", for: .normal)
+            open.accessibilityLabel = context.direct ? "Call with \(context.channelName)" : "Voice in #\(context.channelName)"; open.accessibilityValue = [pending, LiveNow.people(VoicePresentation.people(model).count)].compactMap { $0 }.joined(separator: ", ")
             open.accessibilityIdentifier = "voice-strip-open"
         } else {
-            open.setTitle(" \(occupants.count) talking", for: .normal); open.accessibilityLabel = "\(occupants.count) talking"; open.accessibilityValue = nil; open.accessibilityIdentifier = "voice-strip-count"
+            // A DM's call reads "2 in call", beside its Join.
+            let summary = channel?.spaceId.isEmpty == true ? DirectCall.inCall(occupants.count) : "\(occupants.count) talking"
+            open.setTitle(" \(summary)", for: .normal); open.accessibilityLabel = summary; open.accessibilityValue = nil; open.accessibilityIdentifier = "voice-strip-count"
             if let channel { let action = ChannelVoiceAction(model: model, channel: channel); join.setTitle(action.title); join.isEnabled = action.enabled; join.accessibilityLabel = action.description; join.accessibilityHint = action.help }
         }
         mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic")?.resized(to: 18), for: .normal)

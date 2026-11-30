@@ -7,6 +7,7 @@
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::list::{self, Rows};
+use crate::live::VoiceAction;
 use crate::model::Conversation;
 use crate::overlay::Rect;
 use crate::theme::*;
@@ -447,6 +448,77 @@ impl App {
             .as_ref()
             .and_then(|l| l.open_group())
             .map(|_| (px - 34.0, (HEADER_H - 28.0) / 2.0, 28.0, 28.0))
+    }
+
+    /// The header's Call in a DM that can hold one (client DIPs), left
+    /// of Group settings or Pins, and its text: none for the phone alone,
+    /// "2 in call · Join" while others are in it, or "Joining…". Hidden
+    /// in your own call, whose card has the controls.
+    pub fn call_button(&self) -> Option<(Rect, Option<String>)> {
+        let (left, ..) = self.group_button_rect().or(self.pins_button_rect())?;
+        let (action, others, _) = self.live.as_ref()?.direct_call()?;
+        let text = match action {
+            VoiceAction::Leave => return None,
+            VoiceAction::Joining => Some("Joining\u{2026}".to_owned()),
+            VoiceAction::Join { .. } if others > 0 => Some(format!(
+                "{} \u{b7} Join",
+                caper_client::calls::in_call(others)
+            )),
+            VoiceAction::Join { .. } => None,
+        };
+        let w = match &text {
+            Some(t) => {
+                let l = self
+                    .g
+                    .layout(&gfx::wide(t), &self.g.formats.toast_button, 1e6)
+                    .ok()?;
+                gfx::metrics(&l).widthIncludingTrailingWhitespace.ceil() + 24.0
+            }
+            None => 28.0,
+        };
+        Some(((left - 6.0 - w, (HEADER_H - 28.0) / 2.0, w, 28.0), text))
+    }
+
+    pub fn call_button_rect(&self) -> Option<Rect> {
+        self.call_button().map(|(r, _)| r)
+    }
+
+    pub fn on_call_button(&self, x: f32, y: f32) -> bool {
+        self.call_button_rect().is_some_and(|r| contains(r, x, y))
+    }
+
+    /// Its accessible name and tooltip: "Call Maya", "Switch call to
+    /// Maya", "Join call with Maya" or "Connecting to Maya…".
+    pub fn call_button_name(&self) -> String {
+        let Some((action, others, name)) = self.live.as_ref().and_then(|l| l.direct_call()) else {
+            return String::new();
+        };
+        match action {
+            VoiceAction::Joining => format!("Connecting to {name}\u{2026}"),
+            VoiceAction::Join { .. } if others > 0 => format!("Join call with {name}"),
+            VoiceAction::Join {
+                switching: true, ..
+            } => format!("Switch call to {name}"),
+            _ => format!("Call {name}"),
+        }
+    }
+
+    /// Whether Call can be clicked now.
+    pub fn call_button_enabled(&self) -> bool {
+        matches!(
+            self.live.as_ref().and_then(|l| l.direct_call()),
+            Some((VoiceAction::Join { enabled: true, .. }, ..))
+        )
+    }
+
+    pub fn call_button_activate(&mut self) {
+        if !self.call_button_enabled() {
+            return;
+        }
+        if let Some(live) = &mut self.live {
+            live.call_direct();
+        }
+        self.voice_changed();
     }
 
     pub fn on_group_button(&self, x: f32, y: f32) -> bool {

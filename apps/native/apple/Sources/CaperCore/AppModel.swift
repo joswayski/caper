@@ -498,7 +498,10 @@ public final class AppModel {
         }
     }
 
-    private var directMessageSnapshots: [DirectMessageConversation] = []
+    private var directMessageSnapshots: [DirectMessageConversation] = [] {
+        // Accepting, blocking or leaving changes whether the open DM has a call.
+        didSet { watchDirectCall() }
+    }
     public var directMessages: [DirectMessageConversation] {
         get {
             directMessageSnapshots.map { snapshot in
@@ -523,7 +526,9 @@ public final class AppModel {
         set { directMessageSnapshots = newValue }
     }
     public private(set) var directMessagesError: String?
-    public var selectedDirectMessageID: String? { didSet { if selectedDirectMessageID != oldValue { clearMarkedUnread(); removeShownNotifications() } } }
+    public var selectedDirectMessageID: String? {
+        didSet { if selectedDirectMessageID != oldValue { clearMarkedUnread(); removeShownNotifications(); watchDirectCall() } }
+    }
     /// `GET /api/people` for `@` suggestions in DMs; nil until the first load
     /// succeeds. A refresh keeps the previous list until it completes.
     public private(set) var people: [Person]? {
@@ -621,11 +626,22 @@ public final class AppModel {
             guard visit?.channelID != oldValue?.channelID else { return }
             removeShownNotifications()
             watchVisitVoice()
+            watchDirectCall()
         }
     }
     /// Who is in voice in a visited space channel, which the space's own
     /// rosters don't cover.
     public let visitVoicePresence: VoicePresenceModel
+    /// Who is in the open DM's call (see `directCallChannel`).
+    public let directCallPresence: VoicePresenceModel
+    @ObservationIgnored private var watchedDirectCallID: String?
+    /// A DM call ringing you, until you answer, decline, join it another way
+    /// or it rings out (`DirectCall.ringSeconds`).
+    public private(set) var incomingCall: IncomingCall?
+    @ObservationIgnored private var incomingCallTimeout: Task<Void, Never>?
+    /// Calls that already rang here, by notification id: the gateway event and
+    /// the push for one call ring once.
+    @ObservationIgnored private var rungCalls: [String] = []
     /// What closing the visit returns to on wider layouts.
     @ObservationIgnored private var visitReturn: (spaceID: String?, channelID: String?, directMessageID: String?)?
     /// Shows the Feedback inbox and opens feedback notifications as visits.
@@ -781,6 +797,7 @@ public final class AppModel {
         presence = PresenceModel(api: api)
         voicePresence = VoicePresenceModel(api: api)
         visitVoicePresence = VoicePresenceModel(api: api)
+        directCallPresence = VoicePresenceModel(api: api)
         chatModel.onReadCursor = { [weak self] in
             self?.markSelectedDirectRead()
             self?.scheduleUnreadRefresh()
@@ -814,7 +831,7 @@ public final class AppModel {
         }
         chatModel.onAccessRevoked = { [weak self, weak voiceClient] channelID in
             if let channelID, voiceClient?.isActive(channelID: channelID) == true { voiceClient?.leaveImmediately() }
-            if let channelID { self?.voicePresence.revoke(channelID: channelID) }
+            if let channelID { self?.voicePresence.revoke(channelID: channelID); self?.directCallPresence.revoke(channelID: channelID) }
             if let channelID { self?.invalidateNavigation(spaceID: nil, channelID: channelID) }
             else { self?.clearNavigationCache() }
         }
@@ -1020,7 +1037,10 @@ public final class AppModel {
     private func receiveNotificationFeed(_ event: [String: Any]) {
         guard account != nil else { return }
         switch event["type"] as? String {
-        case "notification.created": scheduleUnreadRefresh()
+        case "notification.created":
+            scheduleUnreadRefresh()
+            // A DM call ringing you: the in-app incoming-call card (its push may follow).
+            receiveIncomingCall(event)
         case "subscription.error": notificationFeedRefused = true; notificationFeedChanged(live: false)
         case "ready": notificationFeedRefused = false; notificationFeedChanged(live: profileConnection == .connected)
         default: break
@@ -1207,6 +1227,7 @@ public final class AppModel {
         openingSpaceID = nil; openingChannelID = nil
         limits = nil; navigationOpen = false; restoringWorkspace = false
         openedInviteLink = nil; lastOpenedInvite = nil
+        dismissIncomingCall(); rungCalls = []
         MessageLinkCards.shared.clear()
         ShareInbox.saveRecents(nil); shareRecentsAt = nil
         busy = false; phase = .signedOut
@@ -3066,6 +3087,12 @@ public final class AppModel {
     }
 
     public func openVoiceContext() async {
+        if let context = voice.context, context.direct {
+            if selectedDirectMessageID == context.channelID { navigationOpen = false; return }
+            if let conversation = directMessages.first(where: { $0.id == context.channelID }) { await select(directMessage: conversation) }
+            else { await openDirectMessage(id: context.channelID) }
+            return
+        }
         guard let context = voice.context,
               let space = spaces.first(where: { $0.id == context.spaceID }) else { return }
         if selectedSpaceID != space.id { await select(space: space) }
@@ -3079,6 +3106,7 @@ public final class AppModel {
         if let leavingChannelID, !selfIDs.isEmpty {
             voicePresence.optimisticallyRemove(channelID: leavingChannelID, ids: selfIDs)
             visitVoicePresence.optimisticallyRemove(channelID: leavingChannelID, ids: selfIDs)
+            directCallPresence.optimisticallyRemove(channelID: leavingChannelID, ids: selfIDs)
         }
         voiceJoinGeneration += 1
         pendingVoiceChannelID = nil
@@ -3094,6 +3122,10 @@ public final class AppModel {
     public var voiceAvailable: Bool? { viewedVoiceRoot.flatMap { voiceAvailability[$0] } }
 
     public func voiceAvailable(in channel: Channel) -> Bool? {
+        if directCall(id: channel.id) != nil {
+            if directCallPresence.unavailableChannels.contains(channel.id) { return false }
+            return voiceAvailability[channel.id]
+        }
         if isVisitVoice(channel) {
             if visitVoicePresence.unavailableChannels.contains(channel.id) { return false }
             return voiceAvailability[channel.id]
@@ -3104,6 +3136,14 @@ public final class AppModel {
     }
 
     public func refreshVoiceAvailability(channel: Channel? = nil) async {
+        if let channel, directCall(id: channel.id) != nil {
+            // A DM's call answers on its own media root; one it may not hold is a 404.
+            let accountGeneration = generation
+            let enabled = (try? await api.mediaStatus(channelID: channel.id)) ?? false
+            guard !Task.isCancelled, generation == accountGeneration else { return }
+            if voiceAvailability[channel.id] != enabled { voiceAvailability[channel.id] = enabled }
+            return
+        }
         if let channel, isVisitVoice(channel) {
             let accountGeneration = generation
             let enabled = (try? await api.mediaStatus(channelID: channel.id)) ?? false
@@ -3129,8 +3169,9 @@ public final class AppModel {
     /// keeps the session 8 s, so reissue at most every 4 s. The public demo
     /// creates on join; failures only mean an ordinary join.
     public func prepareVoiceJoin(channel: Channel) {
-        guard account != nil, let detail, detail.space.demo != true, channel.joined, voiceAvailable(in: channel) == true,
-              detail.channels.contains(where: { $0.id == channel.id && $0.joined }),
+        let direct = directCall(id: channel.id) != nil
+        guard account != nil, channel.joined, voiceAvailable(in: channel) == true,
+              direct || (detail.map { space in space.space.demo != true && space.channels.contains(where: { $0.id == channel.id && $0.joined }) } ?? false),
               voice.context?.channelID != channel.id || voice.phase == .idle || voice.phase == .failed else { return }
         let now = ContinuousClock.now
         if let sent = preparedVoice[channel.id], sent.duration(to: now) < .seconds(4) { return }
@@ -3140,6 +3181,7 @@ public final class AppModel {
 
     /// Verify at click time; a denied switch must not evict a healthy call.
     public func joinVoice(channel: Channel) async {
+        if let call = directCall(id: channel.id) { await joinDirectCall(call); return }
         if isVisitVoice(channel), let visit { await joinVisitVoice(visit); return }
         guard pendingVoiceChannelID == nil, voice.phase != .joining, voice.phase != .reconnecting,
               voice.phase != .leaving, let detail, channel.joined, detail.channels.contains(where: { $0.id == channel.id && $0.joined }),
@@ -3704,6 +3746,7 @@ extension AppModel {
 
     /// Who is in voice in a channel: the open space's rosters, or the visit's.
     public func voiceRoster(for channelID: String) -> [VoiceSpectator] {
+        if directCallChannel?.id == channelID { return directCallPresence.roster(for: channelID) }
         if let channel = visitChannel, channel.id == channelID, isVisitVoice(channel) {
             return visitVoicePresence.roster(for: channelID)
         }
@@ -3756,6 +3799,106 @@ extension AppModel {
             visitVoicePresence.revoke(channelID: visit.channelID)
             navigationError = FriendlyError.message(for: error)
         }
+    }
+
+    // MARK: Calls in DMs
+
+    /// The open DM as a voice room, when it may hold a call (`DirectCall.callable`).
+    public var directCallChannel: Channel? {
+        guard visit == nil, let conversation = selectedDirectMessage,
+              DirectCall.callable(conversation, accountID: account?.id) else { return nil }
+        return DirectCall.channel(conversation)
+    }
+
+    /// A DM you may call, by its conversation id.
+    func directCall(id: String) -> DirectMessageConversation? {
+        guard let conversation = directMessages.first(where: { $0.id == id }),
+              DirectCall.callable(conversation, accountID: account?.id) else { return nil }
+        return conversation
+    }
+
+    /// Watches who is in the open DM's call while it is open.
+    private func watchDirectCall() {
+        let channel = directCallChannel
+        guard channel?.id != watchedDirectCallID else { return }
+        watchedDirectCallID = channel?.id
+        let presence = directCallPresence
+        Task { [weak self] in
+            if let channel {
+                await presence.watch(spaceID: channel.id, channels: [channel], demo: false)
+                // The Call button and Join need the DM's media status.
+                await self?.refreshVoiceAvailability(channel: channel)
+            } else { await presence.stop() }
+        }
+    }
+
+    /// Joins a DM's call, rechecking access at click time like a visit's; a
+    /// denied switch keeps the current call.
+    private func joinDirectCall(_ conversation: DirectMessageConversation) async {
+        let id = conversation.id
+        guard pendingVoiceChannelID == nil, voice.phase != .joining, voice.phase != .reconnecting, voice.phase != .leaving,
+              voice.context?.channelID != id || voice.phase == .idle || voice.phase == .failed else { return }
+        if incomingCall?.conversationID == id { dismissIncomingCall() }
+        voiceJoinGeneration += 1
+        let joinAttempt = voiceJoinGeneration
+        let clicked = Int64(Date().timeIntervalSince1970 * 1_000)
+        pendingVoiceStartedAt = clicked
+        pendingVoiceChannelID = id
+        defer { if voiceJoinGeneration == joinAttempt { pendingVoiceChannelID = nil } }
+        let accountGeneration = generation
+        do {
+            let history = try await api.history(channelID: id)
+            guard voiceJoinGeneration == joinAttempt, generation == accountGeneration else { return }
+            guard history.channel?.id == id, let current = directCall(id: id) else {
+                directCallPresence.revoke(channelID: id)
+                return
+            }
+            if voice.phase != .idle && voice.phase != .failed { voice.leaveImmediately() }
+            await voice.join(channelID: id,
+                             context: VoiceContext(channelID: id, channelName: current.title, spaceID: "", spaceName: "", direct: true),
+                             name: account?.displayName ?? "Guest", joinStartedAt: clicked,
+                             sessionStartedAt: directCallPresence.sessionStartedAt(for: id))
+        } catch {
+            guard voiceJoinGeneration == joinAttempt, generation == accountGeneration else { return }
+            directCallPresence.revoke(channelID: id)
+            navigationError = FriendlyError.message(for: error)
+        }
+    }
+
+    /// A live `notification.created` event or a push: a DM call ringing you
+    /// shows its incoming-call card, once per call and not while you are in
+    /// (or joining) that call or have Do Not Disturb on. Space voice is not a call.
+    public func receiveIncomingCall(_ userInfo: [AnyHashable: Any]) {
+        guard let account, doNotDisturb == nil, let call = IncomingCall(userInfo: userInfo),
+              call.callerID != account.id, !rungCalls.contains(call.notificationID),
+              let remaining = call.remaining() else { return }
+        rungCalls = Array((rungCalls + [call.notificationID]).suffix(50))
+        guard !voice.isActive(channelID: call.conversationID), pendingVoiceChannelID != call.conversationID else { return }
+        incomingCall = call
+        incomingCallTimeout?.cancel()
+        let id = call.notificationID
+        incomingCallTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(remaining))
+            guard !Task.isCancelled, let self, self.incomingCall?.notificationID == id else { return }
+            self.incomingCall = nil
+        }
+    }
+
+    /// Decline, a timeout or joining: the card goes. Nobody else is told.
+    public func dismissIncomingCall() {
+        incomingCallTimeout?.cancel(); incomingCallTimeout = nil
+        incomingCall = nil
+    }
+
+    /// Accept: opens the DM and joins its call.
+    public func acceptIncomingCall() async {
+        guard let call = incomingCall else { return }
+        dismissIncomingCall()
+        CaperHaptics.tap()
+        if let conversation = directMessages.first(where: { $0.id == call.conversationID }) { await select(directMessage: conversation) }
+        else { await openDirectMessage(id: call.conversationID) }
+        guard selectedDirectMessageID == call.conversationID, let conversation = directCall(id: call.conversationID) else { return }
+        await joinDirectCall(conversation)
     }
 
     private func clearFeedbackState() {

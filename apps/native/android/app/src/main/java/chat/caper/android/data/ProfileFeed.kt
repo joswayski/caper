@@ -14,13 +14,13 @@ import okhttp3.*
  * an event applied twice (both sockets during a handoff) changes nothing. Stops for good when
  * the gateway refuses the kind (an older gateway) or the sign-in.
  *
- * The same socket carries the account's [NOTIFICATIONS_SUBSCRIPTION]: each event calls [onNotification] (the app
- * refreshes unread state), and [onNotificationsLive] reports whether it is subscribed, so timer polls can slow
+ * The same socket carries the account's [NOTIFICATIONS_SUBSCRIPTION]: each event calls [onNotification] with its
+ * fields as strings, the same keys as an FCM push's data (the app refreshes unread state and rings DM calls), and [onNotificationsLive] reports whether it is subscribed, so timer polls can slow
  * down while it is. A gateway that refuses that kind only leaves it off.
  */
 class ProfileFeedClient(
     private val baseUrl: String, private val token: String, private val onProfile: (ProfileEvent) -> Unit,
-    private val onNotification: () -> Unit = {}, private val onNotificationsLive: (Boolean) -> Unit = {},
+    private val onNotification: (Map<String, String>) -> Unit = {}, private val onNotificationsLive: (Boolean) -> Unit = {},
     /** Each time a socket's profiles subscription is ready (first connect, reconnects, handoffs): reload what has no replay. */
     private val onProfilesReady: () -> Unit = {},
     private val json: Json = Json { ignoreUnknownKeys = true },
@@ -94,7 +94,7 @@ class ProfileFeedClient(
             "event" -> when (frame["id"]?.jsonPrimitive?.content) {
                 PROFILES_SUBSCRIPTION -> frame["event"]?.jsonObject?.let { profileEvent(it, json) }?.let(onProfile)
                 // A handoff's two sockets may both deliver it; the refresh it starts coalesces.
-                NOTIFICATIONS_SUBSCRIPTION -> onNotification()
+                NOTIFICATIONS_SUBSCRIPTION -> onNotification(frame["event"]?.let { it as? JsonObject }?.notificationFields().orEmpty())
             }
             "error" -> if (frame["id"]?.jsonPrimitive?.content == PROFILES_SUBSCRIPTION) {
                 // A client error (an older gateway's unknown kind, a sign-in that ended) is final; an outage retries.
@@ -136,3 +136,7 @@ class ProfileFeedClient(
         publishLive()
     }
 }
+
+/** A notification event's top-level values as strings (nulls, objects and arrays left out), like a push's data. */
+internal fun JsonObject.notificationFields(): Map<String, String> =
+    mapNotNull { (key, value) -> (value as? JsonPrimitive)?.takeIf { it !is JsonNull }?.let { key to it.content } }.toMap()

@@ -56,7 +56,11 @@ data class VoiceState(
     val monitoring: Boolean = false,
     /** The input went away and none could be reopened: muted until an unmute opens one (web's "Microphone disconnected"). */
     val microphoneLost: Boolean = false,
-) { enum class Phase { IDLE, CONNECTING, CONNECTED, RECONNECTING, FAILED } }
+) {
+    enum class Phase { IDLE, CONNECTING, CONNECTED, RECONNECTING, FAILED }
+    /** A DM's call: its [channelId] is the conversation's, it has no space, and [channelName] is the DM's name. */
+    val direct: Boolean get() = channelId != null && spaceId == null
+}
 
 /** Web: RMS >= 0.004 is speech, released 180 ms after the last loud sample; muted people never light up. */
 object SpeakingActivity {
@@ -139,7 +143,7 @@ class VoiceCallService : Service() {
         when (intent?.action) {
             ACTION_START -> if (joinAuthorizationCurrent(intent.getLongExtra(EXTRA_CONTROL_EPOCH, -1))) startCall(
                 requireNotNull(intent.getStringExtra(EXTRA_CHANNEL_ID)),
-                requireNotNull(intent.getStringExtra(EXTRA_SPACE_ID)),
+                intent.getStringExtra(EXTRA_SPACE_ID),
                 requireNotNull(intent.getStringExtra(EXTRA_CHANNEL_NAME)),
                 requireNotNull(intent.getStringExtra(EXTRA_SPACE_NAME)),
                 requireNotNull(intent.getStringExtra(EXTRA_DISPLAY_NAME)),
@@ -199,7 +203,7 @@ class VoiceCallService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startCall(channelId: String, spaceId: String, channelName: String, spaceName: String, displayName: String, demo: Boolean, previous: VoiceEngine? = null,
+    private fun startCall(channelId: String, spaceId: String?, channelName: String, spaceName: String, displayName: String, demo: Boolean, previous: VoiceEngine? = null,
                           joinStartedAt: Long = System.currentTimeMillis(), sessionStartedAt: Long? = null) {
         if (engine != null) return
         invalidateJoinAuthorization()
@@ -566,7 +570,7 @@ class VoiceCallService : Service() {
         val deafen = PendingIntent.getService(this, 3, Intent(this, VoiceCallService::class.java).setAction(ACTION_DEAFEN), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_caper_notification)
-            .setContentTitle(state.value.channelName?.let { "Voice · #$it" } ?: "Caper voice")
+            .setContentTitle(state.value.channelName?.let { if (state.value.direct) "Call · $it" else "Voice · #$it" } ?: "Caper voice")
             .setContentText(if (state.value.microphoneLost) "Microphone disconnected" else if (state.value.muted) "Muted" else "Microphone active")
             .setOngoing(true).setCategory(NotificationCompat.CATEGORY_CALL).setContentIntent(open)
             .addAction(0, if (state.value.muted) "Unmute" else "Mute", mute)
@@ -650,7 +654,8 @@ class VoiceCallService : Service() {
         internal fun navigationEpoch(): Long = controlEpoch.snapshot()
         internal fun invalidateJoinAuthorization() = controlEpoch.end()
 
-        fun start(context: Context, channelId: String, spaceId: String, channelName: String, spaceName: String, displayName: String, demo: Boolean = false, expectedControlEpoch: Long,
+        /** A space channel's voice, or with a null [spaceId] a DM's call (its conversation ID as [channelId]). */
+        fun start(context: Context, channelId: String, spaceId: String?, channelName: String, spaceName: String, displayName: String, demo: Boolean = false, expectedControlEpoch: Long,
                   joinStartedAt: Long = System.currentTimeMillis(), sessionStartedAt: Long? = null) {
             if (!BuildConfig.ENABLE_NATIVE_VOICE || !joinAuthorizationCurrent(expectedControlEpoch)) return
             val current = active
@@ -661,7 +666,7 @@ class VoiceCallService : Service() {
                 return
             }
             val intent = Intent(context, VoiceCallService::class.java).setAction(ACTION_START)
-                .putExtra(EXTRA_CHANNEL_ID, channelId).putExtra(EXTRA_SPACE_ID, spaceId)
+                .putExtra(EXTRA_CHANNEL_ID, channelId).apply { if (spaceId != null) putExtra(EXTRA_SPACE_ID, spaceId) }
                 .putExtra(EXTRA_CHANNEL_NAME, channelName).putExtra(EXTRA_SPACE_NAME, spaceName)
                 .putExtra(EXTRA_DISPLAY_NAME, displayName).putExtra(EXTRA_DEMO, demo)
                 .putExtra(EXTRA_CONTROL_EPOCH, expectedControlEpoch)

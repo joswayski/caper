@@ -76,7 +76,7 @@ import CaperCore
     private func render() {
         guard VoicePresentation.active(model.voice), model.voice.context?.channelID == channelID else { close(); return }
         let people = VoicePresentation.people(model)
-        title.stringValue = "In #\(model.voice.context?.channelName ?? "") · \(LiveNow.people(people.count))"
+        title.stringValue = "In \(model.voice.context?.label ?? "") · \(LiveNow.people(people.count))"
         var next: [String: NativeParticipantRow] = [:]
         order = []
         for person in people {

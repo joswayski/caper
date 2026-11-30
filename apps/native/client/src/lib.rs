@@ -13,6 +13,7 @@ pub mod avif;
 pub mod background;
 pub mod bench;
 pub mod blocking;
+pub mod calls;
 pub mod compress;
 pub mod credentials;
 pub mod daily_icon;
