@@ -301,7 +301,8 @@ private final class CaperMenuView: NSView {
         let checks = !hasIcons && items.contains(where: \.isSelected) ? CaperMenuMetrics.checkWidth + CaperMenuMetrics.gap : 0
         var widest: CGFloat = 0
         for item in items {
-            let title = (item.title as NSString).size(withAttributes: [.font: CaperMenuRow.font(for: item)]).width
+            var title = (item.title as NSString).size(withAttributes: [.font: CaperMenuRow.font(for: item)]).width
+            if let detail = item.detail { title = max(title, (detail as NSString).size(withAttributes: [.font: CaperMenuRow.detailFont]).width) }
             var row = 2 * CaperMenuMetrics.itemInset + checks + icons + indent + ceil(title)
             if hasIcons, item.isSelected { row += CaperMenuMetrics.gap + CaperMenuMetrics.checkWidth }
             if let children = item.children {
@@ -447,7 +448,8 @@ private final class CaperMenuRow: NSView {
     private let expanded: Bool
     var highlighted = false { didSet { if highlighted != oldValue { needsDisplay = true } } }
 
-    var height: CGFloat { if case .note = item.kind { 26 } else { 32 } }
+    var height: CGFloat { if case .note = item.kind { 26 } else { item.detail == nil ? 32 : 46 } }
+    static var detailFont: NSFont { AppKitKit.font(12) }
     override var isFlipped: Bool { true }
 
     static func font(for item: CaperMenuItem) -> NSFont {
@@ -460,7 +462,7 @@ private final class CaperMenuRow: NSView {
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.menuItem)
-        setAccessibilityLabel(item.title)
+        setAccessibilityLabel(item.detail.map { "\(item.title), \($0)" } ?? item.title)
         setAccessibilityIdentifier(item.identifier ?? item.title)
         setAccessibilityEnabled(item.isInteractive)
         if item.children != nil { setAccessibilityExpanded(expanded) }
@@ -513,8 +515,20 @@ private final class CaperMenuRow: NSView {
             .paragraphStyle: { let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingTail; return style }(),
         ])
         let lineHeight = ceil(font.ascender - font.descender)
-        title.draw(with: NSRect(x: x, y: (bounds.height - lineHeight) / 2, width: max(0, bounds.width - x - CaperMenuMetrics.itemInset - chevron),
-                                height: lineHeight), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        let textWidth = max(0, bounds.width - x - CaperMenuMetrics.itemInset - chevron)
+        var titleY = (bounds.height - lineHeight) / 2
+        if let detail = item.detail {
+            // Title and its muted second line, centred together.
+            let detailHeight = ceil(Self.detailFont.ascender - Self.detailFont.descender)
+            titleY = (bounds.height - lineHeight - 2 - detailHeight) / 2
+            NSAttributedString(string: detail, attributes: [
+                .font: Self.detailFont, .foregroundColor: AppKitKit.muted.withAlphaComponent(alpha),
+                .paragraphStyle: { let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingTail; return style }(),
+            ]).draw(with: NSRect(x: x, y: titleY + lineHeight + 2, width: textWidth, height: detailHeight),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+        title.draw(with: NSRect(x: x, y: titleY, width: textWidth, height: lineHeight),
+                   options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         if item.children != nil {
             symbol(expanded ? "chevron.down" : "chevron.right", at: bounds.width - CaperMenuMetrics.itemInset - 12,
                    tint: AppKitKit.muted.withAlphaComponent(alpha), size: 10)

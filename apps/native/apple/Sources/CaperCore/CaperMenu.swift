@@ -14,6 +14,8 @@ public struct CaperMenuItem {
     }
 
     public var title: String
+    /// A muted second line under the title, as web's `<small>`.
+    public var detail: String?
     public var kind: Kind
     public var isEnabled: Bool
     /// The current choice: a terracotta check before the title.
@@ -25,9 +27,10 @@ public struct CaperMenuItem {
     /// A small leading SF Symbol (web's Lucide icon), tinted like the title.
     public var symbol: String?
 
-    public init(title: String, kind: Kind, isEnabled: Bool = true, isSelected: Bool = false,
+    public init(title: String, detail: String? = nil, kind: Kind, isEnabled: Bool = true, isSelected: Bool = false,
                 isDestructive: Bool = false, identifier: String? = nil, symbol: String? = nil) {
         self.title = title
+        self.detail = detail
         self.kind = kind
         self.isEnabled = isEnabled
         self.isSelected = isSelected
@@ -36,10 +39,10 @@ public struct CaperMenuItem {
         self.symbol = symbol
     }
 
-    public static func action(_ title: String, symbol: String? = nil, enabled: Bool = true, selected: Bool = false,
+    public static func action(_ title: String, detail: String? = nil, symbol: String? = nil, enabled: Bool = true, selected: Bool = false,
                               destructive: Bool = false, identifier: String? = nil,
                               _ perform: @escaping () -> Void) -> CaperMenuItem {
-        CaperMenuItem(title: title, kind: .action(perform), isEnabled: enabled, isSelected: selected,
+        CaperMenuItem(title: title, detail: detail, kind: .action(perform), isEnabled: enabled, isSelected: selected,
                       isDestructive: destructive, identifier: identifier, symbol: symbol)
     }
 

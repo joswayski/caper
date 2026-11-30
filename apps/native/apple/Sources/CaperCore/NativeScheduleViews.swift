@@ -58,7 +58,7 @@ import AppKit
             elements.append(UIMenu(options: [.displayInline, .singleSelection], children: [mine, other]))
         }
         var choices: [UIMenuElement] = menu.choices.map { choice -> UIMenuElement in
-            UIAction(title: choice.label) { _ in ScheduleActions.run(chat) { try await chat.schedule(at: choice.date, zone: menu.zone) } }
+            UIAction(title: choice.title, subtitle: choice.detail) { _ in ScheduleActions.run(chat) { try await chat.schedule(at: choice.date, zone: menu.zone) } }
         }
         choices.append(UIAction(title: "Custom time…", image: UIImage(systemName: "calendar")) { _ in custom() })
         elements.append(UIMenu(options: .displayInline, children: choices))
@@ -250,7 +250,7 @@ import AppKit
         }
         items.append(.separator)
         for choice in menu.choices {
-            items.append(.action(choice.label) { ScheduleActions.run(chat) { try await chat.schedule(at: choice.date, zone: menu.zone) } })
+            items.append(.action(choice.title, detail: choice.detail) { ScheduleActions.run(chat) { try await chat.schedule(at: choice.date, zone: menu.zone) } })
         }
         items.append(.action("Custom time…", identifier: "schedule-custom-time", custom))
         return items
