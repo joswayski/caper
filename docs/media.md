@@ -3455,12 +3455,12 @@ kubectl -n default logs deployment/caper-api -c api --since=5m \
 
 ## Limits and lifecycle
 
-- 12 registered sessions per room, one microphone publication each, 11
-  subscriptions. A running Mic test uses two additional private sessions within
-  that cap.
+- 12 seats per room (participants and in-flight joins), one microphone
+  publication each, 11 subscriptions. A running Mic test adds two private
+  sessions that take no seat, so a full call can still test.
 - 30 joins/minute per room, at most 10 by one account; 120 provider
   mutations/minute per participant; 256 KiB request bodies. One account holds at
-  most 4 of a room's 12 slots (participants, mic-test monitors and in-flight joins
+  most 4 sessions in a room (participants, mic-test monitors and in-flight joins
   across its devices); beyond that 409 `already in this call on too many devices`.
   These are **not a spending cap or DDoS defense**.
 - No call-age limit; 48-hour TURN credentials renewed at 24 hours; 45-second
@@ -3803,10 +3803,11 @@ not a speakerphone double-talk test.
 
 Private sessions are tied to the authenticated channel capability, hidden from the
 roster, have sender/receiver roles, cannot subscribe to public tracks or another
-person's test, and are cleaned up on Stop/leave/expiry. They share join/capacity
-limits. `join` accepts `monitor: "sender" | "receiver"` with the parent's bearer
-capability; `publish` returns the opaque `trackId`; the receiver can subscribe only
-to its sibling sender. No provider session identifier or arbitrary provider
+person's test, and are cleaned up on Stop/leave/expiry. They share join-rate and
+per-account limits but take no seat. `join` accepts
+`monitor: "sender" | "receiver"` with the parent's bearer capability; `publish`
+returns the opaque `trackId`; the receiver can subscribe only to its sibling
+sender. No provider session identifier or arbitrary provider
 operation is accepted from the client.
 
 ### Audio setup and speech consistency

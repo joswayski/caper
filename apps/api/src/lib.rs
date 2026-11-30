@@ -2103,7 +2103,19 @@ async fn join(
                     ));
                 }
             }
-            if r.participants.len() + r.reservations.len() >= MAX_PARTICIPANTS {
+            // Mic-test monitors don't take a seat: each belongs to a seated
+            // parent and is bounded to one per role, so a full call can still
+            // test. The per-account slots above still count them.
+            let seats = r
+                .participants
+                .values()
+                .filter(|p| p.monitor.is_none())
+                .count()
+                + r.reservations
+                    .values()
+                    .filter(|j| j.monitor.is_none())
+                    .count();
+            if input.monitor.is_none() && seats >= MAX_PARTICIPANTS {
                 return Err(ApiError::new(StatusCode::CONFLICT, "lobby full"));
             }
             let monitor = if let Some(role) = input.monitor {

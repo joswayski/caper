@@ -3084,8 +3084,16 @@ async fn parent_expiry_cascades_monitor_cleanup() {
 #[tokio::test]
 async fn capacity_is_enforced() {
     let (s, _) = state();
+    let mut first = None;
     for n in 0..MAX_PARTICIPANTS {
-        assert_eq!(joined(&s, &format!("p{n}")).await["name"], Value::Null);
+        let p = joined(&s, &format!("p{n}")).await;
+        assert_eq!(p["name"], Value::Null);
+        first.get_or_insert(p);
+    }
+    // A full call can still run a mic test; its monitors take no seat.
+    let token = first.unwrap()["token"].as_str().unwrap().to_owned();
+    for role in ["sender", "receiver"] {
+        assert_eq!(monitor_joined(&s, &token, role).await.0, StatusCode::OK);
     }
     assert_eq!(
         call(
