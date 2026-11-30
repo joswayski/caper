@@ -1200,6 +1200,13 @@ private final class WeakDisplayLinkProxy: NSObject {
         calloutLabel.textAlignment = .center
         calloutLabel.alpha = 0
         addSubview(calloutLabel)
+        // Claims drags that start on the Caper so an enclosing scroll view or
+        // sheet doesn't slide away mid-stretch; touches still reach touchesMoved.
+        let claimDrag = UIPanGestureRecognizer(target: nil, action: nil)
+        claimDrag.cancelsTouchesInView = false
+        claimDrag.delaysTouchesBegan = false
+        claimDrag.delaysTouchesEnded = false
+        addGestureRecognizer(claimDrag)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 

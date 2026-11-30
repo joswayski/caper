@@ -373,8 +373,10 @@ public struct CaperClickerView: View {
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
+        VStack(spacing: 0) {
+            // The Caper stays put while the store scrolls, so squishing and
+            // flinging never drag the page or the sheet along with it.
+            VStack(spacing: 10) {
                 HStack {
                     Text("Caper Clicker")
                         .font(.system(size: 20, weight: .bold))
@@ -427,7 +429,7 @@ public struct CaperClickerView: View {
                             engine.squish(flung: flung)
                         }
                     )
-                    .frame(width: 210, height: 210)
+                    .frame(width: 200, height: 200)
 
                     if let golden = engine.golden {
                         Button(action: {
@@ -443,116 +445,123 @@ public struct CaperClickerView: View {
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .offset(y: -86)
+                        .offset(y: -82)
                     }
                 }
 
-                if let earned = engine.lastEarnedText {
-                    Text(earned)
-                        .font(.system(size: 13, weight: .bold).monospacedDigit())
-                        .foregroundStyle(CaperTheme.terracottaBright)
-                }
+                // Always laid out so the store below doesn't jump on the first squish.
+                Text(engine.lastEarnedText ?? " ")
+                    .font(.system(size: 13, weight: .bold).monospacedDigit())
+                    .foregroundStyle(CaperTheme.terracottaBright)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 10)
 
-                if !engine.visibleUpgrades.isEmpty {
+            Rectangle()
+                .fill(CaperTheme.border)
+                .frame(height: 1)
+
+            ScrollView {
+                VStack(spacing: 16) {
+                    if !engine.visibleUpgrades.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("UPGRADES")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(CaperTheme.muted)
+                            ForEach(engine.visibleUpgrades) { up in
+                                let canAfford = engine.capers >= up.cost
+                                Button(action: {
+                                    if engine.buyUpgrade(up) {
+                                        SquishyCaperSounds.shared.play(.blep, pokeIndex: engine.purchasedUpgrades.count)
+                                    }
+                                }) {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(up.name)
+                                                .font(.system(size: 14, weight: .bold))
+                                                .foregroundStyle(CaperTheme.text)
+                                            Text(up.description)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(CaperTheme.muted)
+                                        }
+                                        Spacer()
+                                        Text(CaperClickerEngine.format(up.cost))
+                                            .font(.system(size: 13, weight: .bold).monospacedDigit())
+                                            .foregroundStyle(canAfford ? CaperTheme.terracottaBright : CaperTheme.muted)
+                                    }
+                                    .storeRow(canAfford: canAfford)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!canAfford)
+                            }
+                        }
+                    }
+
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("UPGRADES")
+                        Text("BRINE WORKS")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(CaperTheme.muted)
-                        ForEach(engine.visibleUpgrades) { up in
+                        ForEach(CaperClickerEngine.generators) { gen in
+                            let price = engine.cost(for: gen)
+                            let owned = engine.owned[gen.id, default: 0]
+                            let canAfford = engine.capers >= price
                             Button(action: {
-                                if engine.buyUpgrade(up) {
-                                    SquishyCaperSounds.shared.play(.blep, pokeIndex: engine.purchasedUpgrades.count)
+                                if engine.buyGenerator(gen) {
+                                    SquishyCaperSounds.shared.play(.boing, pokeIndex: engine.owned[gen.id, default: 0])
                                 }
                             }) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(up.name)
+                                        Text("\(gen.name) · +\(CaperClickerEngine.formatRate(engine.cpsEach(for: gen)))/s")
                                             .font(.system(size: 14, weight: .bold))
                                             .foregroundStyle(CaperTheme.text)
-                                        Text(up.description)
+                                        Text(gen.tagline)
                                             .font(.system(size: 12))
                                             .foregroundStyle(CaperTheme.muted)
+                                            .lineLimit(1)
                                     }
                                     Spacer()
-                                    Text(CaperClickerEngine.format(up.cost))
-                                        .font(.system(size: 13, weight: .bold).monospacedDigit())
-                                        .foregroundStyle(CaperTheme.terracottaBright)
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        Text("\(owned)")
+                                            .font(.system(size: 16, weight: .heavy).monospacedDigit())
+                                            .foregroundStyle(CaperTheme.text)
+                                        Text(CaperClickerEngine.format(price))
+                                            .font(.system(size: 12, weight: .bold).monospacedDigit())
+                                            .foregroundStyle(canAfford ? CaperTheme.terracottaBright : CaperTheme.muted)
+                                    }
                                 }
-                                .padding(10)
-                                .background(CaperTheme.raised)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .storeRow(canAfford: canAfford)
                             }
                             .buttonStyle(.plain)
-                            .disabled(engine.capers < up.cost)
-                            .opacity(engine.capers < up.cost ? 0.5 : 1)
+                            .disabled(!canAfford)
                         }
                     }
-                }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("BRINE WORKS")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(CaperTheme.muted)
-                    ForEach(CaperClickerEngine.generators) { gen in
-                        let price = engine.cost(for: gen)
-                        let owned = engine.owned[gen.id, default: 0]
-                        Button(action: {
-                            if engine.buyGenerator(gen) {
-                                SquishyCaperSounds.shared.play(.boing, pokeIndex: engine.owned[gen.id, default: 0])
-                            }
-                        }) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(gen.name) · +\(CaperClickerEngine.formatRate(engine.cpsEach(for: gen)))/s")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundStyle(CaperTheme.text)
-                                    Text(gen.tagline)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(CaperTheme.muted)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text("\(owned)")
-                                        .font(.system(size: 16, weight: .heavy).monospacedDigit())
-                                        .foregroundStyle(CaperTheme.text)
-                                    Text(CaperClickerEngine.format(price))
-                                        .font(.system(size: 12, weight: .bold).monospacedDigit())
-                                        .foregroundStyle(CaperTheme.terracottaBright)
-                                }
-                            }
-                            .padding(10)
-                            .background(CaperTheme.raised)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(engine.capers < price)
-                        .opacity(engine.capers < price ? 0.5 : 1)
-                    }
-                }
-
-                HStack {
-                    Text("\(engine.totalClicks) squishes · \(engine.unlockedAchievements.count)/\(CaperClickerEngine.achievements.count) badges")
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(CaperTheme.muted)
-                    Spacer()
-                    if confirmReset {
-                        Button("Cancel") { confirmReset = false }
-                            .buttonStyle(.bordered)
-                    }
-                    Button(confirmReset ? "Confirm reset" : "Reset") {
+                    HStack {
+                        Text("\(engine.totalClicks) squishes · \(engine.unlockedAchievements.count)/\(CaperClickerEngine.achievements.count) badges")
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(CaperTheme.muted)
+                        Spacer()
                         if confirmReset {
-                            engine.reset()
-                            confirmReset = false
-                        } else {
-                            confirmReset = true
+                            Button("Cancel") { confirmReset = false }
+                                .buttonStyle(.bordered)
                         }
+                        Button(confirmReset ? "Confirm reset" : "Reset") {
+                            if confirmReset {
+                                engine.reset()
+                                confirmReset = false
+                            } else {
+                                confirmReset = true
+                            }
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
                 }
+                .padding(20)
             }
-            .padding(20)
         }
+        .interactiveDismissDisabled()
         .background(CaperTheme.surface)
         .task {
             CaperClickerEngine.isEasterEggUnlocked = true
@@ -565,5 +574,22 @@ public struct CaperClickerView: View {
             }
         }
         .onDisappear { engine.save() }
+    }
+}
+
+private extension View {
+    /// Store rows keep full-contrast names even when unaffordable (only the
+    /// fill and price step back), and a hairline border keeps them visible on
+    /// the light theme, where the raised fill is nearly white.
+    func storeRow(canAfford: Bool) -> some View {
+        padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(canAfford ? CaperTheme.raised : CaperTheme.surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(canAfford ? CaperTheme.green : CaperTheme.border, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }

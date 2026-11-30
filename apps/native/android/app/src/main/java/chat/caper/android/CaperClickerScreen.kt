@@ -39,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -51,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import chat.caper.android.ui.Border
+import chat.caper.android.ui.CaperGreen
 import chat.caper.android.ui.PinGold
 import chat.caper.android.ui.PinGoldWash
 import chat.caper.android.ui.Surface as CaperSurface
@@ -586,7 +586,6 @@ internal fun CaperClickerDialog(
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .alpha(if (canAfford) 1f else 0.5f)
                                         .clip(MaterialTheme.shapes.small)
                                         .clickable(enabled = canAfford) {
                                             if (engine.buyUpgrade(up)) {
@@ -595,8 +594,8 @@ internal fun CaperClickerDialog(
                                                 revision++
                                             }
                                         },
-                                    color = SurfaceRaised,
-                                    border = BorderStroke(1.dp, Border),
+                                    color = if (canAfford) SurfaceRaised else Color.Transparent,
+                                    border = BorderStroke(1.dp, if (canAfford) CaperGreen else Border),
                                     shape = MaterialTheme.shapes.small,
                                 ) {
                                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -608,7 +607,7 @@ internal fun CaperClickerDialog(
                                             CaperClickerEngine.format(up.cost),
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = TerracottaBright,
+                                            color = if (canAfford) TerracottaBright else TextMuted,
                                         )
                                     }
                                 }
@@ -629,7 +628,6 @@ internal fun CaperClickerDialog(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .alpha(if (canAfford) 1f else 0.5f)
                                     .clip(MaterialTheme.shapes.small)
                                     .clickable(enabled = canAfford) {
                                         if (engine.buyGenerator(gen)) {
@@ -638,8 +636,8 @@ internal fun CaperClickerDialog(
                                             revision++
                                         }
                                     },
-                                color = SurfaceRaised,
-                                border = BorderStroke(1.dp, Border),
+                                color = if (canAfford) SurfaceRaised else Color.Transparent,
+                                border = BorderStroke(1.dp, if (canAfford) CaperGreen else Border),
                                 shape = MaterialTheme.shapes.small,
                             ) {
                                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -664,7 +662,7 @@ internal fun CaperClickerDialog(
                                             CaperClickerEngine.format(price),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = TerracottaBright,
+                                            color = if (canAfford) TerracottaBright else TextMuted,
                                         )
                                     }
                                 }

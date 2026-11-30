@@ -378,9 +378,20 @@
   transform: translateY(-1px);
 }
 
+.clicker-upgrade-btn:not(:disabled),
+.clicker-gen-row:not(:disabled) {
+  border-color: color-mix(in srgb, var(--caper, #638e46) 70%, transparent);
+}
+
+/* Unaffordable rows keep readable text; only the fill and price step back. */
 .clicker-upgrade-btn:disabled {
-  opacity: 0.52;
+  background: transparent;
   cursor: not-allowed;
+}
+
+.clicker-upgrade-btn:disabled .clicker-upgrade-cost,
+.clicker-gen-row:disabled .clicker-gen-cost {
+  color: var(--text-muted);
 }
 
 .clicker-upgrade-name {
@@ -431,7 +442,7 @@
 }
 
 .clicker-gen-row:disabled {
-  opacity: 0.5;
+  background: transparent;
   cursor: not-allowed;
 }
 
