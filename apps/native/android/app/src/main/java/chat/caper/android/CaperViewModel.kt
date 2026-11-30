@@ -242,7 +242,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                             val spaces = if (mutable.value.spaces.none { it.id == item.spaceId }) api.spaces(token) else null
                             if (epoch != accountGeneration || navigation != generation || opening != conversationOpeningRevision || !activityShown) return@launch
                             require(detail.channels.any { it.id == channel }) { "This channel is no longer available." }
-                            if (spaces != null) mutable.value = mutable.value.copy(spaces = spaces.spaces, invitations = spaces.invitations, limits = spaces.limits)
+                            if (spaces != null) mutable.value = mutable.value.copy(spaces = spaces.spaces.keepingPermissions(mutable.value.spaces), invitations = spaces.invitations, limits = spaces.limits)
                             require(mutable.value.spaces.any { it.id == item.spaceId }) { "This space is no longer available." }
                         }
                     }
@@ -777,7 +777,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     val list = api.spaces(token)
                     if (epoch != accountGeneration || routeRevision != notificationRouteRevision ||
                         navigation != generation || directNavigation != conversationOpeningRevision) return@launch
-                    mutable.value = mutable.value.copy(spaces = list.spaces, invitations = list.invitations, limits = list.limits)
+                    mutable.value = mutable.value.copy(spaces = list.spaces.keepingPermissions(mutable.value.spaces), invitations = list.invitations, limits = list.limits)
                     if (kind == "space.invitation") {
                         val invitation = list.invitations.firstOrNull { it.id == spaceId }
                         mutable.value = mutable.value.copy(notificationInvitation = invitation,
@@ -2199,7 +2199,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 val available = list.spaces.map { it.id }.toSet()
                 lastChannelBySpace.keys.retainAll(available)
                 conversationHistories.entries.removeAll { it.value.space?.id?.let { id -> id.isNotEmpty() && id !in available } == true }
-                mutable.value = known.copy(spaces = list.spaces, invitations = list.invitations, limits = list.limits)
+                mutable.value = known.copy(spaces = list.spaces.keepingPermissions(known.spaces), invitations = list.invitations, limits = list.limits)
                 val open = known.selectedSpace?.space?.id ?: return@launch
                 if (open !in available) {
                     // Removed from the open space elsewhere, or it was deleted.
@@ -2718,7 +2718,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val direct = channel.direct && current.callableDirect?.id == channel.id
         if (direct) { if (current.voiceAvailable(channel) != true || channel.id in current.deniedVoiceChannels) return }
         else if (current.selectedSpace?.space?.demo != false || current.voiceAvailable(channel) != true ||
-            !channel.joined || current.selectedSpace.channels.none { it.id == channel.id && it.joined } || channel.id in current.deniedVoiceChannels) return
+            !channel.joined || current.selectedSpace.channels.none { it.id == channel.id && it.joined } || channel.id in current.deniedVoiceChannels ||
+            !current.selectedSpace.channelBits(channel.id, current.account?.id).holds(Permission.CONNECT)) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (preparedVoice[channel.id]?.let { now - it < 4_000 } == true) return
         preparedVoice[channel.id] = now
@@ -4659,15 +4660,15 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Forwards included: the author may delete anything they sent. */
+    /** Forwards included: the author may delete anything they sent; Manage messages deletes other people's in a space channel. */
     fun canDelete(message: ChatMessage): Boolean = message.deletedAt == null && mutable.value.canParticipate &&
         mutable.value.selectedChannel?.id == message.channelId &&
-        chatAuthor?.let { !it.isGuest && it.id == message.author.id } == true
+        chatAuthor?.let { !it.isGuest && (it.id == message.author.id || mutable.value.channelBits?.holds(Permission.MANAGE_MESSAGES) == true) } == true
 
     suspend fun deleteMessage(message: ChatMessage): Unit {
-        check(canDelete(message)) { "Only the author can delete while participating." }
+        check(canDelete(message)) { "Only the author or a moderator can delete while participating." }
         val request = generation
-        val authorId = requireNotNull(chatAuthor).id
+        val authorId = message.author.id
         val capability = chatToken ?: createChatSession(accountGeneration) ?: error("Chat session is unavailable.")
         val result = try {
             api.deleteMessage(accountToken, capability, message.channelId, message.id)
@@ -5096,6 +5097,13 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             }
             // Saved here or on another device: the account-level fields change, overrides stay.
             // Settings still saving keep the value being saved (NotificationEdits.loaded).
+            // Roles, member roles, overwrites or grants changed: reload the space and the spaces list for fresh bits.
+            is ProfileEvent.SpacePermissions -> {
+                val current = mutable.value
+                if (current.spaces.none { it.id == event.spaceId } && current.selectedSpace?.space?.id != event.spaceId) return
+                membershipRefresh?.cancel()
+                refreshMembership()
+            }
             is ProfileEvent.NotificationsChanged -> {
                 val edits = notificationEdits ?: return refreshNotificationSettings()
                 val next = event.settings
@@ -5107,6 +5115,39 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             is ProfileEvent.ScheduledUpdated -> applyScheduled(event.scheduled)
         }
     }
+    /** A roles or permissions change in the open space: [block] runs, then the space reloads for fresh roles and bits. */
+    private fun permissionRequest(failed: (String) -> Unit, reload: Boolean = true, block: suspend (token: String, spaceId: String) -> Unit) = accountRequest(failed) { token, request ->
+        val spaceId = mutable.value.selectedSpace?.space?.id ?: return@accountRequest
+        block(token, spaceId)
+        if (reload) reloadOpenSpace(token, spaceId, request)
+    }
+    private suspend fun reloadOpenSpace(token: String, spaceId: String, request: Long) {
+        val detail = api.space(token, spaceId)
+        if (request != accountGeneration || mutable.value.selectedSpace?.space?.id != spaceId) return
+        replaceDetail(detail)
+    }
+    fun createRole(name: String, color: Int?, permissions: Long?, template: String?, done: (SpaceRole) -> Unit, failed: (String) -> Unit) =
+        permissionRequest(failed) { token, space -> done(api.createRole(token, space, name, color, permissions, template)) }
+    fun updateRole(role: SpaceRole, name: String?, color: Int?, permissions: Long?, done: () -> Unit, failed: (String) -> Unit) =
+        permissionRequest(failed) { token, space -> api.updateRole(token, space, role.id, name, color, setColor = true, permissions = permissions); done() }
+    fun deleteRole(role: SpaceRole, done: () -> Unit, failed: (String) -> Unit) =
+        permissionRequest(failed) { token, space -> api.deleteRole(token, space, role.id); done() }
+    /** [roleIds]: every role except `@everyone`, highest first. */
+    fun orderRoles(roleIds: List<String>, done: () -> Unit, failed: (String) -> Unit) =
+        permissionRequest(failed) { token, space -> api.orderRoles(token, space, roleIds); done() }
+    fun setMemberRoles(member: Member, roleIds: List<String>, done: (List<String>) -> Unit, failed: (String) -> Unit) =
+        permissionRequest(failed) { token, space -> done(api.setMemberRoles(token, space, member.id, roleIds).roleIds) }
+    fun loadOverwrites(channel: Channel, done: (List<ChannelOverwrite>) -> Unit, failed: (String) -> Unit) =
+        permissionRequest(failed, reload = false) { token, space -> done(api.channelOverwrites(token, space, channel.id).overwrites) }
+    /** Both zero removes the overwrite. */
+    fun saveOverwrite(channel: Channel, type: String, id: String, allow: Long, deny: Long, done: () -> Unit, failed: (String) -> Unit) =
+        permissionRequest(failed) { token, space ->
+            if (allow == 0L && deny == 0L) api.deleteChannelOverwrite(token, space, channel.id, type, id)
+            else api.setChannelOverwrite(token, space, channel.id, type, id, allow, deny)
+            done()
+        }
+    fun loadAuditLog(before: String?, done: (AuditLogPage) -> Unit, failed: (String) -> Unit) =
+        permissionRequest(failed, reload = false) { token, space -> done(api.auditLog(token, space, before)) }
     fun deleteCurrentSpace(done: () -> Unit = {}) = launchAction { request ->
         val detail = requireNotNull(mutable.value.selectedSpace)
         val context = AdminMutationContext(request, detail.space.id)
@@ -5205,7 +5246,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun inviteToSpace(spaceId: String, username: String, done: () -> Unit, already: (String) -> Unit, failed: (String) -> Unit) = accountRequest(failed) { token, request ->
         val current = mutable.value
-        check(current.spaces.any { it.id == spaceId && it.ownerId == current.account?.id && !it.demo }) { "Only space owners can invite people." }
+        check(current.spaces.any { it.id == spaceId && it.bits(current.account?.id).holds(Permission.CREATE_INVITES) && !it.demo }) { "You can't invite people to this space." }
         val member = try { api.addSpaceMember(token, spaceId, username) }
         catch (error: ApiException) {
             redundantInvitations[error.message]?.let { if (request == accountGeneration) already(it) }
@@ -5535,7 +5576,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (request != accountGeneration || mutable.value.selectedSpace?.space?.id != detail.space.id) return@launchAction
         VoiceCallService.stopIfChannel(getApplication(), channel.id)
         val current = requireNotNull(mutable.value.selectedSpace)
-        val privateLoss = channel.private && current.space.ownerId != mutable.value.account?.id
+        // Administrators (the owner included) see every private channel, so they keep it.
+        val privateLoss = channel.private && !current.space.bits(mutable.value.account?.id).holds(Permission.ADMINISTRATOR)
         val selected = mutable.value.selectedChannel?.id
         replaceDetail(current.copy(channels = current.channels.mapNotNull {
             if (it.id != channel.id) it else if (privateLoss) null else it.copy(joined = false)
@@ -5566,7 +5608,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         (preferred ?: fallback)?.let(::selectChannel) ?: closeChannel(clearPending = true)
     }
 
-    private fun replaceDetail(detail: SpaceDetail) {
+    private fun replaceDetail(fresh: SpaceDetail) {
+        // A changed channel or space can arrive without bits (older servers, PATCH answers): keep the ones we had.
+        val detail = fresh.keepingPermissions(mutable.value.selectedSpace)
         conversationHistories.entries.removeAll { entry ->
             entry.value.space?.id == detail.space.id && detail.channels.none { it.id == entry.key }
         }

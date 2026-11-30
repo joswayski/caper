@@ -41,11 +41,14 @@ val DEFAULT_QUICK_REACTIONS = listOf("👍", "❤️", "😂")
 /**
  * [iconAsset]/[iconUrl]: the owner's icon in place of the initial (see [pictureOf]).
  * [official]: the official Caper space, shown with an Official badge; only the server sets it.
+ * [permissions]: your space bits as a decimal string (see [bits]); absent from `space.updated` and older servers.
+ * [ownerId] means the owner as a person (Owner badge, delete, can't leave); capabilities come from [permissions].
  */
 @Serializable data class Space(
     val id: String, val name: String, val ownerId: String = "", val demo: Boolean = false, val inviter: Inviter? = null,
     val iconAsset: String? = null, val iconUrl: String? = null,
     val official: Boolean = false,
+    val permissions: String? = null,
 )
 /**
  * `GET /api/official-space`: [space] is null when there is none. [offer]: show the one-time
@@ -72,6 +75,8 @@ val DEFAULT_QUICK_REACTIONS = listOf("👍", "❤️", "😂")
     val joined: Boolean = true,
     /** The [ChannelCategory] it is listed under; null, or an ID the space doesn't list, means none. */
     val categoryId: String? = null,
+    /** Your bits in this channel as a decimal string (see [bits]); absent from older servers. */
+    val permissions: String? = null,
 )
 /** A space's named group of channels, a sidebar heading with an optional [emoji] before its [name]. */
 @Serializable data class ChannelCategory(val id: String, val name: String, val emoji: String? = null)
@@ -265,7 +270,36 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
     val id: String, val username: String, val displayName: String, val owner: Boolean, val avatarId: Int? = null,
     val avatarAsset: String? = null, val avatarUrl: String? = null,
     val admin: Boolean = false,
+    /** The space roles they hold (never `@everyone`); absent from older servers. */
+    val roleIds: List<String> = emptyList(),
 )
+/**
+ * A space role: [position] orders them (`@everyone` is 0, higher outranks lower); [color] an RGB integer.
+ * [permissions] is a decimal bit string.
+ */
+@Serializable data class SpaceRole(
+    val id: String, val name: String, val color: Int? = null, val position: Int = 0,
+    val permissions: String = "0", val everyone: Boolean = false,
+) {
+    val bits: Long get() = parsePermissions(permissions) ?: 0L
+}
+/** `PUT /api/spaces/{space}/members/{user}/roles`'s answer: the roles they now hold. */
+@Serializable data class MemberRoles(val roleIds: List<String> = emptyList())
+/** A channel's permission overwrite for a role (`@everyone` included) or a member; [allow]/[deny] are decimal channel bits. */
+@Serializable data class ChannelOverwrite(val type: String, val id: String, val allow: String = "0", val deny: String = "0", val name: String = "") {
+    val allowBits: Long get() = parsePermissions(allow) ?: 0L
+    val denyBits: Long get() = parsePermissions(deny) ?: 0L
+}
+@Serializable data class ChannelOverwriteList(val overwrites: List<ChannelOverwrite> = emptyList())
+@Serializable data class AuditActor(val id: String = "", val username: String = "", val displayName: String = "")
+/** One changed field: [old] and [new] are whatever JSON the server recorded (null when absent). */
+@Serializable data class AuditChange(val key: String, val old: kotlinx.serialization.json.JsonElement? = null, val new: kotlinx.serialization.json.JsonElement? = null)
+@Serializable data class AuditEntry(
+    val id: String, val action: String, val actor: AuditActor = AuditActor(), val targetId: String? = null,
+    val targetName: String? = null, val changes: List<AuditChange> = emptyList(), val createdAt: String = "",
+)
+/** `GET /api/spaces/{space}/audit-log`: newest first; [next] is the `before` cursor for older entries. */
+@Serializable data class AuditLogPage(val entries: List<AuditEntry> = emptyList(), val next: String? = null)
 @Serializable data class SpaceDetail(
     val space: Space,
     val channels: List<Channel>,
@@ -282,7 +316,25 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
      * the member list pages and searches through `GET /api/spaces/{id}/members`. Old servers omit it.
      */
     val memberCount: Int? = null,
+    /** Highest first, `@everyone` last; old servers omit them. */
+    val roles: List<SpaceRole> = emptyList(),
 ) {
+    /** [member]'s roles, highest first. */
+    fun rolesOf(member: Member): List<SpaceRole> = roles.filter { !it.everyone && it.id in member.roleIds }
+
+    /** The color of [member]'s highest role that has one, for their name in member lists. */
+    fun nameColor(member: Member): Int? = rolesOf(member).firstOrNull { it.color != null }?.color
+
+    /**
+     * The highest position [accountId] can manage below: every role for the owner, otherwise their highest role's
+     * position (roles at or above it stay read-only). Display only; the server enforces the hierarchy.
+     */
+    fun rankOf(accountId: String?): Int = when {
+        accountId == null -> 0
+        accountId == space.ownerId -> Int.MAX_VALUE
+        else -> members.firstOrNull { it.id == accountId }?.let { rolesOf(it).maxOfOrNull { role -> role.position } } ?: 0
+    }
+
     /** [channel]'s category when the space lists it; otherwise the channel has none. */
     fun categoryOf(channel: Channel): ChannelCategory? = categories.firstOrNull { it.id == channel.categoryId }
 
@@ -959,6 +1011,20 @@ data class AppUiState(
     val canParticipate: Boolean get() = selectedChannel?.joined == true && selectedDirect?.let {
         it.incoming || it.blocked || it.peer?.id in blockedIds
     } != true
+
+    /** Your bits in the open space (none without one). */
+    val spaceBits: Long get() = selectedSpace?.space?.bits(account?.id) ?: 0L
+
+    /** Your bits in the open channel as the API sent them; null in DMs, where space permissions don't apply. */
+    val channelBits: Long? get() {
+        val channel = selectedChannel ?: return null
+        if (channel.direct || selectedDirectId != null) return null
+        val detail = selectedSpace?.takeIf { it.space.id == channel.spaceId }
+        return (detail?.channels?.firstOrNull { it.id == channel.id } ?: channel).bits(detail?.space, account?.id)
+    }
+
+    /** The open conversation allows [bit]: always in DMs, otherwise from the channel's bits. */
+    fun channelAllows(bit: Long): Boolean = channelBits?.holds(bit) ?: true
 
     /** The open DM, when one is selected. */
     val selectedDirect: DirectConversation? get() = selectedDirectId?.let { id -> directConversations.firstOrNull { it.id == id } }

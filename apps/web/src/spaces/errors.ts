@@ -27,6 +27,8 @@ const serverErrors: Record<string, string> = {
   "invalid channel name": "Use lowercase letters separated by single dashes.",
   "invalid space name": "Enter a space name up to 80 characters.",
   "owner cannot be removed": "The space owner can’t be removed.",
+  "missing permission": "You don’t have permission to do that.",
+  "role hierarchy": "You can only change roles and members below your highest role.",
   "public channels are self-joined": "Anyone in the space can join a public channel without an invitation.",
   "resource not found": "That’s no longer available.",
   "channel not found": "This channel is no longer available.",

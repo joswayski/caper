@@ -117,6 +117,8 @@ android {
             "../third_party",
             rootProject.file("../../../shared/emoji").path,
             rootProject.file("../../../shared/sounds").path,
+            // Permission labels, descriptions and role templates (model/Permissions.kt).
+            rootProject.file("../../../shared/permissions").path,
             layout.buildDirectory.dir("generated/caper-fonts/assets").get().asFile.path,
             layout.buildDirectory.dir("native-inputs/assets").get().asFile.path
         )

@@ -16,6 +16,8 @@ export interface Space extends SpaceIcon {
   demo?: boolean;
   /** The official Caper space, shown with an Official badge. */
   official?: boolean;
+  /** The viewer's space permission bits (decimal string); older servers and `space.updated` omit it. */
+  permissions?: string;
 }
 
 export interface Channel {
@@ -26,6 +28,37 @@ export interface Channel {
   joined?: boolean;
   /** The category the sidebar lists this channel under; absent for none. */
   categoryId?: string;
+  /** The viewer's channel permission bits (decimal string); older servers omit it. */
+  permissions?: string;
+}
+
+/** A space role. `color` is an RGB integer; `@everyone` has `everyone` and position 0. */
+export interface Role {
+  id: string;
+  name: string;
+  color: number | null;
+  position: number;
+  permissions: string;
+  everyone: boolean;
+}
+
+/** A channel permission overwrite for a role (`@everyone` included) or one member. */
+export interface PermissionOverwrite {
+  type: "role" | "member";
+  id: string;
+  allow: string;
+  deny: string;
+  name: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  action: string;
+  actor: { id: string; username: string; displayName: string };
+  targetId: string | null;
+  targetName: string | null;
+  changes: { key: string; old: unknown; new: unknown }[];
+  createdAt: string;
 }
 
 /** An owner-named group of channels, titled with an optional emoji. */
@@ -47,6 +80,8 @@ export interface Member extends PersonPicture {
   displayName: string;
   owner: boolean;
   admin?: boolean;
+  /** The member's roles, never `@everyone`; older servers omit it. */
+  roleIds?: string[];
 }
 
 /** `team`: the Caper account, whose DM goes to the feedback team. */
@@ -597,6 +632,8 @@ export interface SpaceDetail {
   memberCount?: number;
   /** The public channel "joined the space" messages go to; null when they're off. */
   joinChannelId?: string | null;
+  /** Highest first, `@everyone` last; older servers omit it. */
+  roles?: Role[];
 }
 
 export class SpacesApiError extends Error {
@@ -800,6 +837,81 @@ export function addSpaceMember(spaceId: string, username: string) {
 
 export function removeSpaceMember(spaceId: string, memberId: string) {
   return request<void>(`/api/spaces/${pathId(spaceId)}/members/${pathId(memberId)}`, { method: "DELETE" });
+}
+
+/** A new role just above `@everyone`; `template` (a `permissions.json` key) fills its bits, and its name when empty. */
+export function createRole(
+  spaceId: string,
+  role: { name: string; color?: number | null; permissions?: string; template?: string },
+) {
+  return request<Role>(`/api/spaces/${pathId(spaceId)}/roles`, { method: "POST", body: JSON.stringify(role) });
+}
+
+/** `color: null` clears it; `@everyone` keeps its name. */
+export function updateRole(
+  spaceId: string,
+  roleId: string,
+  change: { name?: string; color?: number | null; permissions?: string },
+) {
+  return request<Role>(`/api/spaces/${pathId(spaceId)}/roles/${pathId(roleId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(change),
+  });
+}
+
+export function deleteRole(spaceId: string, roleId: string) {
+  return request<void>(`/api/spaces/${pathId(spaceId)}/roles/${pathId(roleId)}`, { method: "DELETE" });
+}
+
+/** Every role but `@everyone`, highest first. */
+export function orderRoles(spaceId: string, roleIds: string[]) {
+  return request<void>(`/api/spaces/${pathId(spaceId)}/roles/order`, {
+    method: "PUT",
+    body: JSON.stringify({ roles: roleIds.map(pathId) }),
+  });
+}
+
+/** Roles at or above the viewer's rank stay as they were; the answer has the member's roles. */
+export function setMemberRoles(spaceId: string, memberId: string, roleIds: string[]) {
+  return request<{ roleIds: string[] }>(`/api/spaces/${pathId(spaceId)}/members/${pathId(memberId)}/roles`, {
+    method: "PUT",
+    body: JSON.stringify({ roleIds: roleIds.map(pathId) }),
+  });
+}
+
+/** `@everyone` first, then roles, then members. */
+export function listOverwrites(spaceId: string, channelId: string) {
+  return request<{ overwrites: PermissionOverwrite[] }>(
+    `/api/spaces/${pathId(spaceId)}/channels/${pathId(channelId)}/overwrites`,
+  );
+}
+
+function overwritePath(spaceId: string, channelId: string, type: "role" | "member", id: string) {
+  return `/api/spaces/${pathId(spaceId)}/channels/${pathId(channelId)}/overwrites/${type}/${pathId(id)}`;
+}
+
+/** `allow` and `deny` are decimal strings of channel bits; both "0" removes it. */
+export function setOverwrite(
+  spaceId: string,
+  channelId: string,
+  type: "role" | "member",
+  id: string,
+  bits: { allow: string; deny: string },
+) {
+  return request<PermissionOverwrite>(overwritePath(spaceId, channelId, type, id), {
+    method: "PUT",
+    body: JSON.stringify(bits),
+  });
+}
+
+export function deleteOverwrite(spaceId: string, channelId: string, type: "role" | "member", id: string) {
+  return request<void>(overwritePath(spaceId, channelId, type, id), { method: "DELETE" });
+}
+
+/** Newest first, 50 at a time; `next` continues it. */
+export function listAuditLog(spaceId: string, before?: string) {
+  const query = before ? `?${new URLSearchParams({ before })}` : "";
+  return request<{ entries: AuditEntry[]; next: string | null }>(`/api/spaces/${pathId(spaceId)}/audit-log${query}`);
 }
 
 export function listSpaceInvitations(spaceId: string) {

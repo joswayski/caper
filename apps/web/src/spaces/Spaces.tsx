@@ -1,4 +1,5 @@
 import {
+  Fragment,
   lazy,
   memo,
   Suspense,
@@ -194,6 +195,20 @@ import {
   type UnreadSpace,
 } from "./client";
 import { friendlyError } from "./errors";
+import {
+  canOpenChannelSettings,
+  canOpenSpaceSettings,
+  channelAccess,
+  channelBits,
+  has,
+  keepPermissions,
+  memberColor,
+  spaceBits,
+  viewerRank,
+} from "./permissions";
+import { assignableRoles, MemberRoles, RolesSection, type RoleAuthority } from "./Roles";
+import { ChannelPermissions } from "./ChannelPermissions";
+import { AuditLog } from "./AuditLog";
 import IncomingCall, { ringingFrom, type Ringing } from "./IncomingCall";
 import { appGateway } from "../gateway/client";
 import "./spaces.css";
@@ -892,7 +907,7 @@ function LeaveSpaceDialog({
   return (
     <Dialog
       title={`Leave ${space.name}?`}
-      description="You will lose access to its channels and conversations. An owner can add you again later."
+      description="You will lose access to its channels and conversations. Someone who manages the space can invite you again later."
       dismissOnBackdrop={!pending}
       onClose={onClose}
     >
@@ -992,10 +1007,24 @@ function MemberManager({
   loading = false,
   suggestions,
   inviteOnly = false,
+  canAdd = true,
+  canCancel = true,
+  canRemove = (member) => !member.owner,
+  nameColor,
+  renderRoles,
 }: {
   members: Member[];
   invitations?: Member[];
   inviteOnly?: boolean;
+  /** Invite (or grant) by username; without it the list is read-only. */
+  canAdd?: boolean;
+  /** Cancel a pending invitation. */
+  canCancel?: boolean;
+  canRemove?: (member: Member) => boolean;
+  /** A member's highest colored role, for their name. */
+  nameColor?: (member: Member) => string | undefined;
+  /** The member's role checkboxes, when the viewer can assign roles. */
+  renderRoles?: (member: Member) => ReactNode;
   /** A private channel's grants rather than the space's members. */
   channel?: boolean;
   onCancel?: (member: Member) => Promise<void>;
@@ -1016,6 +1045,7 @@ function MemberManager({
   const [error, setError] = useState<string>();
   const [success, setSuccess] = useState<string>();
   const [removing, setRemoving] = useState<Member>();
+  const [rolesOpen, setRolesOpen] = useState<string>();
   const matches = usePeopleSuggestions({
     value: username,
     people: suggestions,
@@ -1053,18 +1083,20 @@ function MemberManager({
                   <strong>{member.displayName}</strong>
                   <small>@{member.username} · Invited</small>
                 </span>
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() => {
-                    // This row (and its button) goes; continue in the username field.
-                    refocus.current = true;
-                    void onCancel?.(member).catch((reason) => setError(errorMessage(reason)));
-                  }}
-                  aria-label={`Cancel invite for ${member.displayName}`}
-                >
-                  Cancel invite
-                </button>
+                {canCancel && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => {
+                      // This row (and its button) goes; continue in the username field.
+                      refocus.current = true;
+                      void onCancel?.(member).catch((reason) => setError(errorMessage(reason)));
+                    }}
+                    aria-label={`Cancel invite for ${member.displayName}`}
+                  >
+                    Cancel invite
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -1074,66 +1106,70 @@ function MemberManager({
         <h3>{inviteOnly ? "Or invite by username" : "Members"}</h3>
         {!loading && !inviteOnly && <span>{members.length}</span>}
       </div>
-      <form
-        className="member-add"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (submitting.current || pending) return;
-          const invalid = usernameError(username);
-          if (invalid) return setError(invalid);
-          if (invitations && members.some((member) => member.username === username))
-            return setError(
-              channel ? "This person already has access to this channel." : "This person is already in the space.",
-            );
-          if (invitations?.some((member) => member.username === username))
-            return setError("This person already has a pending invitation.");
-          submitting.current = true;
-          refocus.current = true;
-          setError(undefined);
-          setSuccess(undefined);
-          void onAdd(username)
-            .then(() => {
-              setUsername("");
-              setSuccess(invitations ? "Invitation sent. They must accept before joining." : "Added to channel.");
-            })
-            .catch((reason) => setError(errorMessage(reason)))
-            .finally(() => {
-              submitting.current = false;
-            });
-        }}
-      >
-        <label className="sr-only" htmlFor="member-username">
-          Exact username
-        </label>
-        <input
-          ref={input}
-          id="member-username"
-          value={username}
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          minLength={3}
-          maxLength={32}
-          pattern="[a-z0-9_]{3,32}"
-          required
-          disabled={pending}
-          placeholder="Exact username"
-          {...matches.input}
-          onChange={(event) => {
-            setUsername(normalizeUsername(event.target.value));
+      {canAdd && (
+        <form
+          className="member-add"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (submitting.current || pending) return;
+            const invalid = usernameError(username);
+            if (invalid) return setError(invalid);
+            if (invitations && members.some((member) => member.username === username))
+              return setError(
+                channel ? "This person already has access to this channel." : "This person is already in the space.",
+              );
+            if (invitations?.some((member) => member.username === username))
+              return setError("This person already has a pending invitation.");
+            submitting.current = true;
+            refocus.current = true;
             setError(undefined);
             setSuccess(undefined);
+            void onAdd(username)
+              .then(() => {
+                setUsername("");
+                setSuccess(invitations ? "Invitation sent. They must accept before joining." : "Added to channel.");
+              })
+              .catch((reason) => setError(errorMessage(reason)))
+              .finally(() => {
+                submitting.current = false;
+              });
           }}
-        />
-        <button type="submit" disabled={pending}>
-          {invitations ? "Invite" : "Add"}
-        </button>
-        {matches.list}
-      </form>
-      <p className="channel-name-guidance">
-        3–32 lowercase letters, numbers, or underscores.{invitations && " Invitations expire after 7 days."}
-      </p>
+        >
+          <label className="sr-only" htmlFor="member-username">
+            Exact username
+          </label>
+          <input
+            ref={input}
+            id="member-username"
+            value={username}
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            minLength={3}
+            maxLength={32}
+            pattern="[a-z0-9_]{3,32}"
+            required
+            disabled={pending}
+            placeholder="Exact username"
+            {...matches.input}
+            onChange={(event) => {
+              setUsername(normalizeUsername(event.target.value));
+              setError(undefined);
+              setSuccess(undefined);
+            }}
+          />
+          <button type="submit" disabled={pending}>
+            {invitations ? "Invite" : "Add"}
+          </button>
+          {matches.list}
+        </form>
+      )}
+      {canAdd && (
+        <p className="channel-name-guidance">
+          3–32 lowercase letters, numbers, or underscores.{invitations && " Invitations expire after 7 days."}
+        </p>
+      )}
       {success && (
         <p className="channel-name-guidance" role="status">
           {success}
@@ -1151,31 +1187,49 @@ function MemberManager({
       )}
       {!inviteOnly && (
         <ul>
-          {members.map((member) => (
-            <li key={member.id}>
-              {/* TODO show status indicator */}
-              <span className="member-avatar" aria-hidden="true">
-                <Avatar person={member} name={member.displayName} />
-              </span>
-              <span>
-                <strong>{member.displayName}</strong>
-                <small>
-                  @{member.username}
-                  {member.owner ? " · Owner" : ""}
-                </small>
-              </span>
-              {!member.owner && (
-                <button
-                  type="button"
-                  disabled={pending}
-                  aria-label={`Remove ${member.displayName}`}
-                  onClick={() => setRemoving(member)}
-                >
-                  Remove
-                </button>
-              )}
-            </li>
-          ))}
+          {members.map((member) => {
+            const roles = renderRoles?.(member);
+            return (
+              <Fragment key={member.id}>
+                <li>
+                  {/* TODO show status indicator */}
+                  <span className="member-avatar" aria-hidden="true">
+                    <Avatar person={member} name={member.displayName} />
+                  </span>
+                  <span>
+                    <strong style={{ color: nameColor?.(member) }}>{member.displayName}</strong>
+                    <small>
+                      @{member.username}
+                      {member.owner ? " · Owner" : ""}
+                    </small>
+                  </span>
+                  <span className="member-manager-actions">
+                    {roles && (
+                      <button
+                        type="button"
+                        aria-expanded={rolesOpen === member.id}
+                        aria-label={`Roles for ${member.displayName}`}
+                        onClick={() => setRolesOpen((open) => (open === member.id ? undefined : member.id))}
+                      >
+                        Roles
+                      </button>
+                    )}
+                    {canRemove(member) && (
+                      <button
+                        type="button"
+                        disabled={pending}
+                        aria-label={`Remove ${member.displayName}`}
+                        onClick={() => setRemoving(member)}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </span>
+                </li>
+                {roles && rolesOpen === member.id && <li className="member-roles-row">{roles}</li>}
+              </Fragment>
+            );
+          })}
         </ul>
       )}
       {removing && (
@@ -1195,6 +1249,7 @@ function MemberManager({
 
 function ManageSpaceDialog({
   detail,
+  account,
   inviteOnly = false,
   inviteChannelId,
   people,
@@ -1203,6 +1258,7 @@ function ManageSpaceDialog({
   onDeleted,
 }: {
   detail: SpaceDetail;
+  account: Account | undefined;
   inviteOnly?: boolean;
   inviteChannelId?: string;
   /** Known accounts (`GET /api/people`) the invite field suggests; undefined until loaded. */
@@ -1219,7 +1275,20 @@ function ManageSpaceDialog({
   const [pending, setPending] = useState(false);
   const nameForm = useRef<HTMLFormElement>(null);
   const refocusName = useNameRefocus(nameForm, pending);
+  // Every control follows the viewer's space permissions; only the owner deletes the space.
+  const bits = spaceBits(detail.space, account?.id);
+  const owner = !!account && detail.space.ownerId === account.id;
+  const roles = detail.roles ?? [];
+  const rank = viewerRank(owner, detail.members.find((member) => member.id === account?.id)?.roleIds, roles);
+  const authority: RoleAuthority = { bits, rank };
+  const manageSpace = has(bits, "MANAGE_SPACE");
+  const createInvites = has(bits, "CREATE_INVITES");
+  const manageInvites = has(bits, "MANAGE_INVITES");
+  const viewSettings = has(bits, "VIEW_SETTINGS");
+  const seesInvites = createInvites || manageInvites || viewSettings;
+  const assignable = assignableRoles(authority, roles);
   useEffect(() => {
+    if (!seesInvites) return;
     let current = true;
     void listSpaceInvitations(detail.space.id)
       .then((result) => {
@@ -1231,7 +1300,7 @@ function ManageSpaceDialog({
     return () => {
       current = false;
     };
-  }, [detail.space.id]);
+  }, [detail.space.id, seesInvites]);
   const run = async (action: () => Promise<void>) => {
     setPending(true);
     setError(undefined);
@@ -1243,18 +1312,18 @@ function ManageSpaceDialog({
   };
   return (
     <Dialog
-      title={inviteOnly ? `Invite people to ${detail.space.name}` : "Manage space"}
+      title={inviteOnly ? `Invite people to ${detail.space.name}` : "Space settings"}
       description={
         inviteOnly
           ? "Share a link or invite someone by username."
-          : "Manage this space’s name, icon, emoji, invite links, and members."
+          : "This space’s name, icon, emoji, roles, invite links, and members."
       }
       onClose={onClose}
       width="wide"
       // A stray click outside must not throw away an unsaved name.
       dismissOnBackdrop={!pending && name === detail.space.name}
     >
-      {!inviteOnly && (
+      {!inviteOnly && manageSpace && (
         <form
           ref={nameForm}
           onSubmit={(event) => {
@@ -1292,7 +1361,7 @@ function ManageSpaceDialog({
           {error}
         </p>
       )}
-      {!inviteOnly && (
+      {!inviteOnly && manageSpace && (
         <div className="space-icon-section">
           <Suspense fallback={null}>
             <SpaceIconSettings
@@ -1303,19 +1372,57 @@ function ManageSpaceDialog({
         </div>
       )}
       {!inviteOnly && <SpaceEmojiSettings spaceId={detail.space.id} selfId={getRememberedAccount()?.id} />}
-      <InviteLinkManager
-        key={`${detail.space.id}-${inviteChannelId ?? "default"}`}
-        spaceId={detail.space.id}
-        channels={detail.channels}
-        prepareDefault={inviteOnly}
-        channelId={inviteChannelId}
-      />
-      {!inviteOnly && <VanityLinkSettings spaceId={detail.space.id} />}
-      {!inviteOnly && (
+      {(inviteOnly ? createInvites : seesInvites) && (
+        <InviteLinkManager
+          key={`${detail.space.id}-${inviteChannelId ?? "default"}`}
+          spaceId={detail.space.id}
+          channels={detail.channels}
+          prepareDefault={inviteOnly}
+          channelId={inviteChannelId}
+        />
+      )}
+      {!inviteOnly && (manageInvites || viewSettings) && <VanityLinkSettings spaceId={detail.space.id} />}
+      {!inviteOnly && manageSpace && (
         <JoinMessageSettings detail={detail} onChanged={(joinChannelId) => onChanged({ ...detail, joinChannelId })} />
+      )}
+      {!inviteOnly && !!roles.length && (
+        <RolesSection
+          spaceId={detail.space.id}
+          roles={roles}
+          members={members}
+          complete={members.length >= (detail.memberCount ?? members.length)}
+          authority={authority}
+          onChanged={(next) => onChanged({ ...detail, roles: next, members })}
+        />
       )}
       <MemberManager
         inviteOnly={inviteOnly}
+        canAdd={createInvites}
+        canCancel={manageInvites}
+        canRemove={(member) =>
+          has(bits, "REMOVE_MEMBERS") &&
+          !member.owner &&
+          member.id !== account?.id &&
+          viewerRank(false, member.roleIds, roles) < rank
+        }
+        nameColor={(member) => memberColor(member.roleIds, roles)}
+        renderRoles={
+          assignable.length
+            ? (member) => (
+                <MemberRoles
+                  spaceId={detail.space.id}
+                  member={member}
+                  roles={roles}
+                  authority={authority}
+                  onChanged={(roleIds) => {
+                    const next = members.map((item) => (item.id === member.id ? { ...item, roleIds } : item));
+                    setMembers(next);
+                    onChanged({ ...detail, members: next });
+                  }}
+                />
+              )
+            : undefined
+        }
         members={members}
         invitations={invitations}
         suggestions={withInvited(excludePeople(people ?? [], members, invitations), invitations)}
@@ -1345,7 +1452,8 @@ function ManageSpaceDialog({
           })
         }
       />
-      {!inviteOnly && (
+      {!inviteOnly && has(bits, "VIEW_AUDIT_LOG") && <AuditLog spaceId={detail.space.id} />}
+      {!inviteOnly && owner && (
         <section className="danger-zone">
           <h3>Delete space</h3>
           <p>Delete this space and all its channels for every member.</p>
@@ -1372,12 +1480,14 @@ function ManageSpaceDialog({
 
 function ManageChannelDialog({
   detail,
+  account,
   channel,
   onClose,
   onChanged,
   onDeleted,
 }: {
   detail: SpaceDetail;
+  account: Account | undefined;
   channel: Channel;
   onClose: () => void;
   onChanged: (channel: Channel) => void;
@@ -1398,6 +1508,10 @@ function ManageChannelDialog({
   const overview = useRef<HTMLFormElement>(null);
   const refocusName = useNameRefocus(overview, pending);
   const dirty = name !== channel.name || privateChannel !== channel.private || category !== liveCategory;
+  const bits = spaceBits(detail.space, account?.id);
+  const manageChannels = has(bits, "MANAGE_CHANNELS");
+  const manageRoles = has(bits, "MANAGE_ROLES");
+  const viewPermissions = manageRoles || has(bits, "VIEW_SETTINGS");
   const run = async (action: () => Promise<void>) => {
     setPending(true);
     setError(undefined);
@@ -1408,7 +1522,7 @@ function ManageChannelDialog({
     }
   };
   useEffect(() => {
-    if (!channel.private) return;
+    if (!channel.private || !viewPermissions) return;
     let current = true;
     void listChannelMembers(detail.space.id, channel.id)
       .then((value) => {
@@ -1425,7 +1539,7 @@ function ManageChannelDialog({
     return () => {
       current = false;
     };
-  }, [channel.id, channel.private, detail.space.id]);
+  }, [channel.id, channel.private, detail.space.id, viewPermissions]);
   return (
     <Dialog title="Channel settings" onClose={onClose} width="wide" dismissOnBackdrop={!dirty && !pending}>
       <form
@@ -1449,7 +1563,7 @@ function ManageChannelDialog({
           }).catch((reason) => setError(errorMessage(reason)));
         }}
       >
-        <fieldset disabled={pending}>
+        <fieldset disabled={pending || !manageChannels}>
           <NameField
             channel
             focus={false}
@@ -1469,8 +1583,11 @@ function ManageChannelDialog({
           {error}
         </p>
       )}
-      {channel.private && (
+      {channel.private && viewPermissions && (
         <MemberManager
+          canAdd={manageRoles}
+          canCancel={manageRoles}
+          canRemove={(member) => manageRoles && !member.owner}
           loading={!membersLoaded}
           members={members}
           invitations={invitations}
@@ -1509,14 +1626,26 @@ function ManageChannelDialog({
           }
         />
       )}
-      <section className="danger-zone">
-        <h3>Delete channel</h3>
-        <p>Delete this channel for everyone in the space.</p>
-        <button className="danger-outline" type="button" disabled={pending} onClick={() => setConfirmDelete(true)}>
-          <Trash2 aria-hidden="true" />
-          Delete channel
-        </button>
-      </section>
+      {viewPermissions && !!detail.roles?.length && (
+        <ChannelPermissions
+          spaceId={detail.space.id}
+          channelId={channel.id}
+          roles={detail.roles}
+          members={detail.members}
+          canEdit={manageRoles}
+          bits={bits}
+        />
+      )}
+      {manageChannels && (
+        <section className="danger-zone">
+          <h3>Delete channel</h3>
+          <p>Delete this channel for everyone in the space.</p>
+          <button className="danger-outline" type="button" disabled={pending} onClick={() => setConfirmDelete(true)}>
+            <Trash2 aria-hidden="true" />
+            Delete channel
+          </button>
+        </section>
+      )}
       <footer className="channel-save-bar" aria-hidden={!dirty} inert={!dirty}>
         <span role="status">You have unsaved changes.</span>
         <div>
@@ -2365,7 +2494,7 @@ function LeaveChannelDialog({
           {channel.private && !owner
             ? "You’ll lose access and need another invitation to return."
             : owner && channel.private
-              ? "It will be removed from your sidebar. You keep owner access and can rejoin from Browse channels."
+              ? "It will be removed from your sidebar. You keep access and can rejoin from Browse channels."
               : "It will be removed from your sidebar. You can still preview it and rejoin from Browse channels."}{" "}
           If you’re in its voice call, you’ll disconnect.
         </p>
@@ -3270,36 +3399,46 @@ export default function Spaces({
   useEffect(() => {
     if (!account?.id) return;
     const accountId = account.id;
-    return watchLiveUpdates((update: SpaceUpdate) => {
-      setSpaces((current) => withSpaceUpdates(current, update));
-      setInvitations((current) => withSpaceUpdates(current, update));
-      setRailInvitation((current) => current && withSpaceUpdate(current, update));
-      // The feedback team sees space names on inbox rows and on the conversation being visited.
-      setFeedback((current) =>
-        current?.reports.some((report) => report.space?.id === update.id)
-          ? {
-              ...current,
-              reports: current.reports.map((report) =>
-                report.space?.id === update.id ? { ...report, space: { ...report.space, name: update.name } } : report,
-              ),
-            }
-          : current,
-      );
-      setVisitView((current) =>
-        current?.history?.space.id === update.id
-          ? { ...current, history: { ...current.history, space: { ...current.history.space, name: update.name } } }
-          : current,
-      );
-      setView((current) => {
-        if (!current || current.detail.space.id !== update.id) return current;
-        const updated = {
-          ...current,
-          detail: { ...current.detail, space: withSpaceUpdate(current.detail.space, update) },
-        };
-        navigation.current.remember(updated);
-        return updated;
-      });
-    }, accountId);
+    return watchLiveUpdates(
+      (update: SpaceUpdate) => {
+        setSpaces((current) => withSpaceUpdates(current, update));
+        setInvitations((current) => withSpaceUpdates(current, update));
+        setRailInvitation((current) => current && withSpaceUpdate(current, update));
+        // The feedback team sees space names on inbox rows and on the conversation being visited.
+        setFeedback((current) =>
+          current?.reports.some((report) => report.space?.id === update.id)
+            ? {
+                ...current,
+                reports: current.reports.map((report) =>
+                  report.space?.id === update.id
+                    ? { ...report, space: { ...report.space, name: update.name } }
+                    : report,
+                ),
+              }
+            : current,
+        );
+        setVisitView((current) =>
+          current?.history?.space.id === update.id
+            ? { ...current, history: { ...current.history, space: { ...current.history.space, name: update.name } } }
+            : current,
+        );
+        setView((current) => {
+          if (!current || current.detail.space.id !== update.id) return current;
+          const updated = {
+            ...current,
+            detail: { ...current.detail, space: withSpaceUpdate(current.detail.space, update) },
+          };
+          navigation.current.remember(updated);
+          return updated;
+        });
+      },
+      accountId,
+      (spaceId) => {
+        // Roles or overwrites changed: fresh bits for this space and the spaces list.
+        navigation.current.forget(spaceId);
+        refreshMembership.current();
+      },
+    );
   }, [account?.id]);
   // The shown detail as the server sent it, for the poll below whose effect
   // tracks only the space id. Not `detail`: applying the saved account and live
@@ -4290,13 +4429,22 @@ export default function Spaces({
           private: true,
         }
       : detail?.channels.find((item) => item.id === view?.channelId);
+  // The owner as a person: owned-space limits and deleting the space. Every
+  // management control follows the viewer's permission bits instead.
   const owner = !!account && detail?.space.ownerId === account.id;
+  const permissions = detail ? spaceBits(detail.space, account?.id) : 0n;
+  const manageChannels = has(permissions, "MANAGE_CHANNELS");
+  const channelSettings = canOpenChannelSettings(permissions);
+  // Leaving a private channel keeps access for the owner and administrators.
+  const keepsPrivateAccess = owner || has(permissions, "ADMINISTRATOR");
   const ownedCount = account ? spaces.filter((space) => space.ownerId === account.id).length : 0;
   const canCreateSpace =
     !!limits && ownedCount < limits.ownedSpaces && spaces.filter((space) => !space.demo).length < limits.totalSpaces;
   const canCreateChannel = !!limits && !!detail && detail.channels.length < limits.channelsPerSpace;
-  const replaceDetail = (next: SpaceDetail) => {
-    navigation.current.forget(next.space.id);
+  const replaceDetail = (incoming: SpaceDetail) => {
+    navigation.current.forget(incoming.space.id);
+    // A partial update (a rename's space, an older server) keeps the bits already known.
+    const next = keepPermissions(incoming, detail);
     setView((current) => {
       if (!current || current.detail.space.id !== next.space.id) return current;
       const retained = next.channels.some((item) => item.id === current.channelId);
@@ -4325,7 +4473,7 @@ export default function Spaces({
         replaceDetail({
           ...detail,
           channels:
-            left.private && !owner
+            left.private && !keepsPrivateAccess
               ? detail.channels.filter((item) => item.id !== left.id)
               : detail.channels.map((item) => (item.id === left.id ? { ...item, joined: false } : item)),
         });
@@ -4921,7 +5069,7 @@ export default function Spaces({
           onClose={() => setBrowseOpen(false)}
           onPreview={(item) => choose(detail.space.id, item.id)}
           onManage={
-            owner
+            channelSettings
               ? (item) => {
                   setBrowseOpen(false);
                   setManageChannel(item);
@@ -4950,7 +5098,7 @@ export default function Spaces({
         <LeaveChannelDialog
           key={leavingChannel.id}
           channel={leavingChannel}
-          owner={owner}
+          owner={keepsPrivateAccess}
           onClose={() => setLeavingChannel(undefined)}
           onLeave={() =>
             changeChannelMembership(() => leaveChannel(detail.space.id, leavingChannel.id), undefined, leavingChannel)
@@ -4967,9 +5115,10 @@ export default function Spaces({
       setDialog("invite-people");
     } else setDialog(action === "settings" ? "manage-space" : "leave-space");
   };
-  /** The space menu's items: Browse, Invite (owners), notifications, then Space settings or Leave. */
+  /** The space menu's items: Browse, Invite, notifications, then Space settings and Leave (the owner can't leave). */
   const spaceActions = (space: Space, run: (action: SpaceAction) => void) => {
     const isOwner = !!account && space.ownerId === account.id;
+    const bits = spaceBits(space, account?.id);
     const override = overrideFor(notifications, { spaceId: space.id });
     return (
       <div className="space-actions">
@@ -4977,7 +5126,7 @@ export default function Spaces({
           <Search aria-hidden="true" />
           Browse channels
         </button>
-        {isOwner && (
+        {has(bits, "CREATE_INVITES") && (
           <button type="button" onClick={() => run("invite")}>
             <UserPlus aria-hidden="true" />
             Invite people…
@@ -5030,12 +5179,13 @@ export default function Spaces({
             <Check />
           </span>
         </button>
-        {isOwner ? (
+        {canOpenSpaceSettings(bits) && (
           <button type="button" onClick={() => run("settings")}>
             <Settings aria-hidden="true" />
             Space settings
           </button>
-        ) : (
+        )}
+        {!isOwner && (
           <button type="button" className="leave-space" onClick={() => run("leave")}>
             <LogOut aria-hidden="true" />
             Leave space
@@ -5173,7 +5323,7 @@ export default function Spaces({
                 <MoreHorizontal aria-hidden="true" />
               </summary>
               <div className="space-actions" popover="manual">
-                {owner && !item.private && (
+                {has(permissions, "CREATE_INVITES") && !item.private && (
                   <button
                     type="button"
                     onClick={(event) => {
@@ -5198,7 +5348,7 @@ export default function Spaces({
                     saveNotifications(`channel:${item.id}`, () => changeChannelNotifications(spaceId, item.id, change));
                   }}
                 />
-                {owner && (
+                {channelSettings && (
                   <button
                     type="button"
                     onClick={(event) => {
@@ -5311,7 +5461,7 @@ export default function Spaces({
                 <ChevronDown aria-hidden="true" />
                 Channels<span className="section-count">{joinedChannels.filter(listed).length}</span>
               </button>
-              {owner && (
+              {manageChannels && (
                 <div className="channel-section-actions">
                   <button
                     type="button"
@@ -5390,8 +5540,8 @@ export default function Spaces({
           </ul>
           {(detail.categories ?? []).map((category) => {
             const items = joinedChannels.filter((item) => item.categoryId === category.id && listed(item));
-            // Members see the categories that hold their channels; owners also see empty ones to fill.
-            if (!items.length && !owner) return null;
+            // Members see the categories that hold their channels; channel managers also see empty ones to fill.
+            if (!items.length && !manageChannels) return null;
             const open = channelsExpanded && !collapsedCategories.includes(category.id);
             return (
               <section className="channel-category" key={category.id} aria-label={category.name}>
@@ -5425,7 +5575,7 @@ export default function Spaces({
                     <span className="category-name">{category.name}</span>
                     <span className="section-count">{items.length}</span>
                   </button>
-                  {owner && (
+                  {manageChannels && (
                     <div className="channel-section-actions">
                       <button
                         className="category-create-channel"
@@ -5516,19 +5666,23 @@ export default function Spaces({
       <p>
         {!spaces.length
           ? "Create a space for your people, or start a direct message."
-          : owner
+          : manageChannels
             ? "Browse channels or create one to start a conversation."
             : "Browse channels to find a conversation, or accept a private channel invitation."}
       </p>
       {/* One primary action; the rest are secondary. */}
       <div className="empty-channel-actions">
         {spaces.length > 0 && (
-          <button type="button" className={owner ? "secondary" : "primary"} onClick={() => setBrowseOpen(true)}>
+          <button
+            type="button"
+            className={manageChannels ? "secondary" : "primary"}
+            onClick={() => setBrowseOpen(true)}
+          >
             <Search aria-hidden="true" />
             Browse channels
           </button>
         )}
-        {owner && (
+        {manageChannels && (
           <button type="button" className="primary" onClick={() => setDialog("channel")}>
             <Plus aria-hidden="true" />
             Create channel
@@ -5568,12 +5722,17 @@ export default function Spaces({
       avatarAsset: author.avatarAsset,
       avatarUrl: author.avatarUrl,
     });
-  const ownedSpaces = spaces.filter((space) => !!account && space.ownerId === account.id && !space.demo);
+  // Spaces a profile card can invite to: where the viewer may create invites.
+  const inviteSpaces = account
+    ? spaces.filter((space) => !space.demo && has(spaceBits(space, account.id), "CREATE_INVITES"))
+    : [];
   // Don't offer the open space to someone who is already in it.
   const profileSpaces = (personId: string) =>
     directView || !detail.members.some((member) => member.id === personId)
-      ? ownedSpaces
-      : ownedSpaces.filter((space) => space.id !== detail.space.id);
+      ? inviteSpaces
+      : inviteSpaces.filter((space) => space.id !== detail.space.id);
+  // The open channel's permissions drive its composer, message actions and voice.
+  const spaceChannelBits = (item: Channel) => channelBits(item, detail.space, account?.id);
 
   return (
     <MessageLinkContext value={(link) => void openMessageLink(link)}>
@@ -5615,11 +5774,22 @@ export default function Spaces({
                   !isSelfDirect(currentDirect, account?.id),
                 // An open request or a blocked DM replaces the composer.
                 joined: currentDirect ? !directLocked : channel.joined,
+                access: directView ? undefined : channelAccess(spaceChannelBits(channel)),
               }
         }
         stage={emptyStage || undefined}
         space={{ id: detail.space.id, name: detail.space.name, demo: detail.space.demo }}
-        voiceChannels={joinedChannels.map((item) => ({ id: item.id, name: item.name, private: item.private }))}
+        voiceChannels={joinedChannels.map((item) => {
+          const access = channelAccess(spaceChannelBits(item));
+          return {
+            id: item.id,
+            name: item.name,
+            private: item.private,
+            connect: access.connect,
+            speak: access.speak,
+            stream: access.stream,
+          };
+        })}
         onOpenChannel={(spaceId, channelId) => {
           // A DM call's card opens its conversation.
           const conversation = directs.find((item) => item.id === channelId);
@@ -5752,6 +5922,23 @@ export default function Spaces({
                   spaceId={detail.space.id}
                   snapshots={presenceSnapshots}
                   members={detail.members}
+                  roles={detail.roles}
+                  roleAuthority={{
+                    bits: permissions,
+                    rank: viewerRank(
+                      owner,
+                      detail.members.find((member) => member.id === account?.id)?.roleIds,
+                      detail.roles,
+                    ),
+                  }}
+                  onMemberRoles={(memberId, roleIds) =>
+                    replaceDetail({
+                      ...detail,
+                      members: detail.members.map((member) =>
+                        member.id === memberId ? { ...member, roleIds } : member,
+                      ),
+                    })
+                  }
                   memberCount={detail.memberCount}
                   channel={
                     channel.private && detail.channelMembers?.[channel.id]
@@ -5812,6 +5999,7 @@ export default function Spaces({
         <ManageSpaceDialog
           key={`${detail.space.id}-${dialog}`}
           detail={detail}
+          account={account}
           inviteOnly={dialog === "invite-people"}
           inviteChannelId={dialog === "invite-people" ? inviteChannelId : undefined}
           people={people}
@@ -5864,6 +6052,7 @@ export default function Spaces({
       {manageChannel && (
         <ManageChannelDialog
           detail={detail}
+          account={account}
           channel={manageChannel}
           onClose={() => setManageChannel(undefined)}
           onChanged={(updated) => {

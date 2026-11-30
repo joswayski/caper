@@ -51,7 +51,7 @@ const SettingsSections = lazy(() => import("../account/Settings"));
 import { getAccount, getRememberedAccount, subscribeAccount, type Account } from "../account/client";
 import { withPicture } from "../account/pictures";
 import { routeOutput } from "../audio/output";
-import Chat, { type FocusTarget } from "../chat/Chat";
+import Chat, { type FocusTarget, type MessageAccess } from "../chat/Chat";
 import type { ChatAuthor, GeneralChatHistory } from "../chat/types";
 import { getVoiceSendOnStop, setVoiceSendOnStop, subscribeVoiceSendOnStop } from "../chat/voice.ts";
 import type { MentionCandidate } from "../chat/mentions";
@@ -541,6 +541,8 @@ interface CallProps {
     joined?: boolean;
     /** A feedback team member taking part without having joined. */
     visitor?: boolean;
+    /** The viewer's channel permissions for messages; absent allows everything. */
+    access?: MessageAccess;
   };
   /**
    * Shown in place of the conversation when no channel is open (a space with no
@@ -562,7 +564,17 @@ interface CallProps {
   /** Account-wide entries (Notifications, Feedback) atop the account bar, which grows upward. */
   accountShortcuts?: ReactNode;
   /** Channels in the current space, whose voice shows on their rows. */
-  voiceChannels?: Array<{ id: string; name: string; private?: boolean }>;
+  voiceChannels?: Array<{
+    id: string;
+    name: string;
+    private?: boolean;
+    /** False without the Connect permission: its Join is disabled. */
+    connect?: boolean;
+    /** False without the Speak permission: the call stays muted. */
+    speak?: boolean;
+    /** False without the Stream permission: no Share screen. */
+    stream?: boolean;
+  }>;
   /**
    * Channel list. As a function it receives voiceFor, for each row's voice mark, join
    * button and live card, and the cards for voice without a row here (your call in
@@ -1376,15 +1388,24 @@ export default function Call({
     }
     void act(() => clientRef.current!.leave());
   };
+  // Without Speak in your call's channel, you stay muted.
+  const speakDenied = !idle && voiceChannels?.find((item) => item.id === voiceChannel?.id)?.speak === false;
+  const muteLocked = state.monitoring || (speakDenied && state.muted);
   const muteTooltip = state.monitoring
     ? "Stop mic test to change mute"
-    : state.listening
-      ? "Listening only · Unmute to use your microphone"
-      : state.muted
-        ? "Unmute"
-        : "Mute";
+    : speakDenied && state.muted
+      ? "You don’t have permission to speak in this channel"
+      : state.listening
+        ? "Listening only · Unmute to use your microphone"
+        : state.muted
+          ? "Unmute"
+          : "Mute";
+  // Speak revoked mid-call (or undeafening restoring a talking state) mutes again.
+  useEffect(() => {
+    if (speakDenied && connected && !state.muted) void clientRef.current?.setMuted(true).catch(() => undefined);
+  }, [speakDenied, connected, state.muted]);
   const toggleMute = () => {
-    if (state.monitoring) return;
+    if (muteLocked) return;
     haptics.tap();
     const muted = !state.muted;
     setActionError(undefined);
@@ -1413,6 +1434,8 @@ export default function Call({
     setAudioPanel(undefined);
   };
   const joinBlocked = !identityReady || state.phase === "leaving" || available !== true || actionPending;
+  /** Connect is a channel permission; channels this view doesn't list are allowed. */
+  const canConnect = (channelId?: string) => voiceChannels?.find((item) => item.id === channelId)?.connect !== false;
   /** Join (or switch voice to) any listed channel without leaving the one being read. */
   const joinChannel = (channelId?: string) => {
     if (voiceless && (!channelId || channelId === channel?.id)) return;
@@ -1426,7 +1449,7 @@ export default function Call({
             ? { id: channelId, name: voiceName, spaceName: space.name, spaceId: space.id, demo: space.demo }
             : channel;
     const root = channelId === channel?.id ? mediaRoot : rootFor(channelId);
-    if (joinBlocked || (!idle && clientRoot.current === root)) return;
+    if (joinBlocked || !canConnect(channelId) || (!idle && clientRoot.current === root)) return;
     haptics.tap();
     setActionError(undefined);
     setVoiceError(undefined);
@@ -1437,6 +1460,9 @@ export default function Call({
       client.copyAudioPreferencesFrom(previous);
     }
     setVoiceChannel(target);
+    // Without Speak, join muted rather than opening and then muting the microphone.
+    if (voiceChannels?.find((item) => item.id === channelId)?.speak === false)
+      void clientRef.current!.setMuted(true).catch(() => undefined);
     const startedAt =
       (channelId ? channelRosters[channelId]?.sessionStartedAt : undefined) ??
       publicParticipants[root]?.sessionStartedAt;
@@ -1775,7 +1801,8 @@ export default function Call({
     const leavingHere = state.phase === "leaving" && voiceChannel?.id === channelId;
     const switching = !idle && !activeHere;
     if (activeHere && (connected || state.phase === "reconnecting")) return null;
-    const blocked = joiningHere || leavingHere || actionPending || (!activeHere && joinBlocked);
+    const denied = !activeHere && !canConnect(channelId);
+    const blocked = joiningHere || leavingHere || actionPending || (!activeHere && joinBlocked) || denied;
     const actionLabel = leavingHere ? "Leaving…" : joiningHere ? "Joining…" : switching ? "Switch" : "Join";
     const actionName = leavingHere
       ? call
@@ -1798,15 +1825,17 @@ export default function Call({
         content={
           joiningHere
             ? `Connecting to ${call ?? `#${label}`}…`
-            : joinUnavailable
-              ? available === false
-                ? "Voice isn’t available right now."
-                : "Checking voice availability…"
-              : switching
-                ? `Leave your current voice channel and join ${call ?? `#${label}`}`
-                : call
-                  ? `Join ${call}`
-                  : `Join voice in #${label}`
+            : denied
+              ? `You don’t have permission to join voice in #${label}`
+              : joinUnavailable
+                ? available === false
+                  ? "Voice isn’t available right now."
+                  : "Checking voice availability…"
+                : switching
+                  ? `Leave your current voice channel and join ${call ?? `#${label}`}`
+                  : call
+                    ? `Join ${call}`
+                    : `Join voice in #${label}`
         }
         placement="top"
       >
@@ -1844,7 +1873,7 @@ export default function Call({
       <button
         type="button"
         className={`voice-icon-button live-toggle${state.muted ? " active" : ""}`}
-        aria-disabled={state.monitoring}
+        aria-disabled={muteLocked}
         aria-label={state.muted ? "Unmute microphone" : "Mute microphone"}
         aria-pressed={state.muted}
         onClick={toggleMute}
@@ -1872,7 +1901,7 @@ export default function Call({
       <button
         type="button"
         className={`voice-icon-button live-toggle live-mute-wide${state.muted ? " active" : ""}`}
-        aria-disabled={state.monitoring}
+        aria-disabled={muteLocked}
         aria-label={state.muted ? "Unmute microphone" : "Mute microphone"}
         aria-pressed={state.muted}
         onClick={toggleMute}
@@ -1900,6 +1929,7 @@ export default function Call({
   const canShareScreen =
     connected &&
     !!shareSettings?.maxShares &&
+    voiceChannels?.find((item) => item.id === voiceChannel?.id)?.stream !== false &&
     typeof navigator !== "undefined" &&
     !!navigator.mediaDevices?.getDisplayMedia;
   const sharers = connected
@@ -2547,7 +2577,7 @@ export default function Call({
                       <button
                         type="button"
                         className={`voice-icon-button ${state.muted ? "active" : ""}`}
-                        aria-disabled={state.monitoring}
+                        aria-disabled={muteLocked}
                         aria-label={state.muted ? "Unmute microphone" : "Mute microphone"}
                         aria-pressed={state.muted}
                         onClick={toggleMute}
@@ -2742,6 +2772,7 @@ export default function Call({
               onMarkUnread={onMarkUnread}
               readActive={engaged && !browsing && chatReadActive}
               readOnly={!channelJoined}
+              access={channel?.access}
               composerNotice={channelActions}
               composerBanner={
                 // Phones show the conversation alone, so voice errors come with it.

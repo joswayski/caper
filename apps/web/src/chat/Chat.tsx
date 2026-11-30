@@ -141,6 +141,18 @@ const OLDER_PREFETCH_ROWS = 25;
 
 const NO_CANDIDATES: MentionCandidate[] = [];
 
+/** The channel permissions the conversation's controls follow. */
+export interface MessageAccess {
+  send: boolean;
+  attach: boolean;
+  react: boolean;
+  pin: boolean;
+  /** Delete other people's messages. */
+  manageMessages: boolean;
+}
+const FULL_ACCESS: MessageAccess = { send: true, attach: true, react: true, pin: true, manageMessages: false };
+const SEND_DENIED = "You don’t have permission to send messages in this channel.";
+
 /** Whether keys at this element belong to something other than the composer:
  * another field, a dialog, or an open menu. */
 function elsewhere(element: Element | null) {
@@ -327,6 +339,7 @@ export default function Chat({
   headerMenu,
   headerSubtitle,
   readOnly = false,
+  access = FULL_ACCESS,
   composerNotice,
   composerBanner,
   onBlockAuthor,
@@ -375,6 +388,8 @@ export default function Chat({
   /** A line under the name on phones, such as member and voice counts. */
   headerSubtitle?: ReactNode;
   readOnly?: boolean;
+  /** What the viewer's channel permissions allow; DMs and older servers allow everything. */
+  access?: MessageAccess;
   composerNotice?: ReactNode;
   /** Shown above an active composer. */ composerBanner?: ReactNode;
   /** Offers Block in message actions; the caller confirms. */ onBlockAuthor?: (author: ChatAuthor) => void;
@@ -414,6 +429,8 @@ export default function Chat({
     return () => cancelIdleCallback(idle);
   }, [signedIn, readOnly]);
   const viewerId = accountId ?? state.author?.id;
+  const canSend = !readOnly && access.send;
+  const canReact = !readOnly && access.react;
   const [showConnectionStatus, setShowConnectionStatus] = useState(false);
   const [firstItemIndex, setFirstItemIndex] = useState(INITIAL_ITEM_INDEX);
   // The composer owns the draft; the conversation only needs to know one exists.
@@ -562,7 +579,7 @@ export default function Chat({
   // Desktop: opening a conversation puts the cursor in its composer, and typing
   // anywhere that isn't another field (or a dialog) starts a message, as in
   // Discord and Slack. Touch layouts are left alone so the keyboard stays down.
-  const composerReady = state.phase === "ready" && !readOnly && !!channelId;
+  const composerReady = state.phase === "ready" && canSend && !!channelId;
   useEffect(() => {
     if (!composerReady || !matchMedia("(hover: hover) and (pointer: fine)").matches) return;
     if (!elsewhere(document.activeElement)) composerRef.current?.focus();
@@ -622,7 +639,7 @@ export default function Chat({
   const closeReactors = useCallback(() => setReactorsTarget(undefined), []);
   const react = async (messageId: string, emoji: string, active: boolean) => {
     const client = clientRef.current;
-    if (readOnly || !state.author || !client) return;
+    if (!canReact || !state.author || !client) return;
     haptics.tap();
     setReactionSaves((current) => ({ ...current, [messageId]: undefined }));
     try {
@@ -706,7 +723,7 @@ export default function Chat({
   };
   const pin = async (messageId: string, active: boolean) => {
     const client = clientRef.current;
-    if (!client || readOnly) return;
+    if (!client || readOnly || !access.pin) return;
     setPinning((current) => new Set(current).add(messageId));
     setPinError(undefined);
     try {
@@ -2062,7 +2079,8 @@ export default function Chat({
           name={name}
           viewerId={viewerId}
           ownId={state.author?.id}
-          readOnly={readOnly}
+          readOnly={!canSend}
+          canReact={canReact}
           channelId={state.channelId}
           timeFormatter={timeFormatter}
           dateTimeFormatter={dateTimeFormatter}
@@ -2081,7 +2099,8 @@ export default function Chat({
     );
   };
 
-  const canAttach = signedIn && uploadsEnabled && !readOnly && state.phase === "ready" && !!state.channelId;
+  const canAttach =
+    signedIn && uploadsEnabled && canSend && access.attach && state.phase === "ready" && !!state.channelId;
   // Child elements fire their own enter/leave pairs; the overlay stays up until the last leave.
   const dragDepth = useRef(0);
   const [dropping, setDropping] = useState(false);
@@ -2701,8 +2720,8 @@ export default function Chat({
             message={actionMessage}
             target={actionTarget}
             authorId={viewerId}
-            canReact={!readOnly && !!state.author}
-            canPin={!readOnly && !!state.author}
+            canReact={canReact && !!state.author}
+            canPin={!readOnly && access.pin && !!state.author}
             pinning={pinning.has(actionMessage.id)}
             onReact={react}
             onPin={pin}
@@ -2724,7 +2743,7 @@ export default function Chat({
               !actionMessage.deletedAt &&
               !readOnly &&
               !state.author?.isGuest &&
-              state.author?.id === actionMessage.author.id
+              (state.author?.id === actionMessage.author.id || (access.manageMessages && !!state.author))
             }
             onDelete={() => {
               actionTarget.anchor.focus({ preventScroll: true });
@@ -2739,7 +2758,7 @@ export default function Chat({
               actionTarget.inThread ? undefined : () => openThread(actionMessage.threadRootId ?? actionMessage.id, true)
             }
             onReplyMessage={
-              !readOnly && state.author && !state.pendingSend
+              canSend && state.author && !state.pendingSend
                 ? () => replyToMessage(actionMessage, actionTarget.inThread)
                 : undefined
             }
@@ -2841,6 +2860,10 @@ export default function Chat({
           <div className="chat-composer channel-preview" ref={setComposerFrame}>
             {composerNotice}
           </div>
+        ) : !canSend ? (
+          <div className="chat-composer chat-composer-denied" ref={setComposerFrame}>
+            <p role="status">{SEND_DENIED}</p>
+          </div>
         ) : (
           <div className="chat-composer" ref={setComposerFrame}>
             {composerBanner}
@@ -2884,8 +2907,8 @@ export default function Chat({
               mentionMembers={mentionMembers}
               onSend={(text, preview) => sendDraft(text, undefined, false, preview)}
               linkPreviews={signedIn}
-              onSendGif={signedIn && !readOnly ? (gif, query) => sendGif(gif, query) : undefined}
-              onSchedule={signedIn && !readOnly ? scheduleDraft : undefined}
+              onSendGif={signedIn && canSend && access.attach ? (gif, query) => sendGif(gif, query) : undefined}
+              onSchedule={signedIn && canSend ? scheduleDraft : undefined}
               channelId={channelId}
               onTyping={setTyping}
               onResize={keepLatestInView}
@@ -2893,7 +2916,7 @@ export default function Chat({
               onDraftPresence={setHasDraft}
               onEditLast={() => editLast()}
               attachments={
-                signedIn || channelDrafts.length
+                (signedIn && access.attach) || channelDrafts.length
                   ? {
                       enabled: canAttach,
                       // Like every client: checking while settings or the conversation load, else unavailable.
@@ -2925,7 +2948,8 @@ export default function Chat({
         client={clientRef.current}
         channelName={channelName}
         direct={direct}
-        readOnly={readOnly}
+        readOnly={!canSend}
+        readOnlyNotice={readOnly ? undefined : SEND_DENIED}
         readActive={readActive}
         mentionPeople={mentionPeople}
         specialMentions={!direct}
@@ -2933,12 +2957,12 @@ export default function Chat({
         onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
         linkPreviews={signedIn}
         onSendGif={
-          signedIn && !readOnly
+          signedIn && canSend && access.attach
             ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
             : undefined
         }
         attachments={
-          signedIn || threadDrafts.length
+          (signedIn && access.attach) || threadDrafts.length
             ? {
                 enabled: canAttach && !state.thread?.loading,
                 disabledReason:

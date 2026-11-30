@@ -55,6 +55,7 @@ export default function ThreadPanel({
   channelName,
   direct = false,
   readOnly,
+  readOnlyNotice,
   readActive = true,
   mentionPeople,
   specialMentions,
@@ -77,6 +78,8 @@ export default function ThreadPanel({
   channelName: string;
   direct?: boolean;
   readOnly: boolean;
+  /** Replaces the default read-only line, such as a missing permission to send. */
+  readOnlyNotice?: string;
   readActive?: boolean;
   /** People `@` can suggest, without the author; undefined until loaded. */
   mentionPeople?: MentionCandidate[];
@@ -813,7 +816,7 @@ export default function ThreadPanel({
       <div className="chat-composer chat-thread-composer" ref={setComposerFrame}>
         {readOnly ? (
           <p className="chat-thread-readonly">
-            {direct ? "You can’t reply in this conversation." : "Join the channel to reply."}
+            {readOnlyNotice ?? (direct ? "You can’t reply in this conversation." : "Join the channel to reply.")}
           </p>
         ) : (
           <>

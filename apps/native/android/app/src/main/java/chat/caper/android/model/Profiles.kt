@@ -33,6 +33,8 @@ sealed interface ProfileEvent {
     data class Person(val person: ProfilePerson) : ProfileEvent
     /** `space.updated`: a space you are in was renamed or its icon changed. */
     data class SpaceChanged(val space: Space) : ProfileEvent
+    /** `space.permissions`: roles, member roles, overwrites or grants changed in that space; reload it for fresh bits. */
+    data class SpacePermissions(val spaceId: String) : ProfileEvent
     /**
      * `notifications.updated`: your account-level notification settings (level, phone choice,
      * voice starts, Do Not Disturb) were saved, here or on another device. [settings] has no overrides.

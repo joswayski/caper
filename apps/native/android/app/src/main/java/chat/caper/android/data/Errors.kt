@@ -29,6 +29,8 @@ private val serverErrors = mapOf(
     "invalid channel name" to "Use lowercase letters separated by single dashes.",
     "invalid space name" to "Enter a space name up to 80 characters.",
     "owner cannot be removed" to "The space owner can’t be removed.",
+    "missing permission" to "You don’t have permission to do that.",
+    "role hierarchy" to "You can only change roles and members below your highest role.",
     "public channels are self-joined" to "Anyone in the space can join a public channel without an invitation.",
     "resource not found" to "That’s no longer available.",
     "channel not found" to "This channel is no longer available.",

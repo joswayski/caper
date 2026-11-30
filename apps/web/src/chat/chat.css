@@ -5572,6 +5572,18 @@ a.chat-draft-preview {
   color: var(--text-muted);
   font-size: 0.8rem;
 }
+/* Without Send messages: one quiet line where the composer would be. */
+.chat-composer-denied > p {
+  margin: 0 0 12px;
+  padding: 13px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-composer);
+  color: var(--text-muted);
+  background: var(--surface-composer);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  text-align: center;
+}
 .chat-thread-panel button:focus-visible,
 .chat-thread-summary:focus-visible,
 .chat-thread-context:focus-visible {

@@ -3,7 +3,9 @@ import { Search, X } from "lucide-react";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
 import { watchPresence } from "../gateway/client";
-import { listSpaceMembers, type Member, type Space } from "./client";
+import { listSpaceMembers, type Member, type Role, type Space } from "./client";
+import { memberColor } from "./permissions";
+import { assignableRoles, MemberRoles, type RoleAuthority } from "./Roles";
 import type { ChatAuthor } from "../chat/types";
 import MentionCard, { type MentionCardTarget } from "../chat/MentionCard";
 import { mentionCardPerson } from "../chat/mentions";
@@ -32,6 +34,9 @@ export default function MemberPresence({
   spaceId,
   snapshots,
   members,
+  roles,
+  roleAuthority,
+  onMemberRoles,
   memberCount,
   channel,
   demo,
@@ -45,6 +50,10 @@ export default function MemberPresence({
   snapshots: Map<string, Record<string, Status>>;
   /** The space payload's first page of members. */
   members: Member[];
+  /** The space's roles, for name colors and assigning them from a profile. */
+  roles?: Role[];
+  roleAuthority?: RoleAuthority;
+  onMemberRoles?: (memberId: string, roleIds: string[]) => void;
   /** Everyone in the space; more than `members` means later pages load from the server. */
   memberCount?: number;
   /** A private channel: its readers lead the list in their own group. */
@@ -260,9 +269,27 @@ export default function MemberPresence({
             <Avatar person={member} name={member.displayName} />
             <PresenceDot status={status} live={presence.spaceId === spaceId && live} />
           </span>
-          <strong title={member.displayName}>{member.displayName}</strong>
+          <strong title={member.displayName} style={{ color: memberColor(member.roleIds, roles) }}>
+            {member.displayName}
+          </strong>
         </button>
       </li>
+    );
+  };
+
+  // Someone who can assign roles sets them from the profile, as from space settings.
+  const profileRoles = (personId: string) => {
+    const member = all.find((item) => item.id === personId);
+    if (demo || !member || !roles || !roleAuthority || !assignableRoles(roleAuthority, roles).length) return;
+    return (
+      <MemberRoles
+        key={member.id}
+        spaceId={spaceId}
+        member={member}
+        roles={roles}
+        authority={roleAuthority}
+        onChanged={(roleIds) => onMemberRoles?.(member.id, roleIds)}
+      />
     );
   };
 
@@ -416,6 +443,7 @@ export default function MemberPresence({
             await onMessagePerson(username);
             onClose();
           }}
+          extra={profileRoles(profile.person.id)}
         />
       )}
     </aside>

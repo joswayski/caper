@@ -1091,8 +1091,23 @@ delivering at once. Space updates sent to every member (`space.updated`) omit
 
 #### Clients
 
-Clients gate space management on `ownerId` and don't use roles yet; they
-ignore `roles`, `roleIds` and channel `permissions`.
+Web and Android never repeat the algorithm: they show controls from the bits
+the API sends (space `permissions` for space settings, channel `permissions`
+for the composer, attach, reactions, pins, delete and voice) and hide controls
+the viewer can't use. `ownerId` only marks the owner as a person (the Owner
+badge, deleting the space, the owner can't leave or be removed). Without Send
+messages the composer is replaced by a line saying the viewer can't send
+messages there. Space settings has a Roles section (list, create from a
+template, edit name, color and permission toggles grouped by scope, delete,
+reorder), member menus assign roles, members show their highest colored role,
+and channel settings has a Permissions section with a three-state (deny,
+inherit, allow) toggle per channel bit for `@everyone`, roles and members, plus
+a Read-only preset. People with View audit log see an Audit log section.
+Without Connect, voice join is disabled; without Speak, calls stay muted;
+without Stream, web offers no Share screen.
+When a space or channel arrives without `permissions`, clients keep the bits
+they had, or fall back to every bit for the owner and `everyoneDefault` for
+others. Apple and the Rust desktop clients still gate on `ownerId`.
 
 #### Name characters
 

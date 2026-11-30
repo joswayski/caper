@@ -35,6 +35,9 @@ import chat.caper.android.model.AppUiState
 import chat.caper.android.model.BlockedAccount
 import chat.caper.android.model.ChatAttachment
 import chat.caper.android.model.pictureOf
+import chat.caper.android.model.Permission
+import chat.caper.android.model.bits
+import chat.caper.android.model.holds
 import kotlinx.coroutines.launch
 
 /**
@@ -71,10 +74,15 @@ import kotlinx.coroutines.launch
     val accountId = state?.account?.id
     // Don't offer the open space to someone who is already in it.
     val openSpace = state?.selectedSpace?.takeIf { detail -> detail.members.any { it.id == id } }?.space?.id
+    // Spaces where you may invite people (Create invites), named for the owner's case they once were.
     val ownedSpaces = state?.spaces.orEmpty().filter { space ->
-        accountId != null && space.ownerId == accountId && !space.demo && space.id != openSpace
+        accountId != null && space.bits(accountId).holds(Permission.CREATE_INVITES) && !space.demo && space.id != openSpace
     }
     val canInvite = !card.self && !blocked && card.username != null && ownedSpaces.isNotEmpty() && viewModel != null
+    // Manage roles in the open space: assign this member's roles.
+    val roleDetail = state?.selectedSpace?.takeIf { !it.space.demo && state.spaceBits.holds(Permission.MANAGE_ROLES) && it.roles.any { role -> !role.everyone } }
+    val roleMember = roleDetail?.members?.firstOrNull { it.id == id }
+    var assigningRoles by remember(card.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val direct = state?.directConversations?.firstOrNull {
         val peer = it.peer ?: return@firstOrNull false
@@ -109,9 +117,10 @@ import kotlinx.coroutines.launch
             )
             shown.subtitle?.let { Text(it, color = TextMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        if (!card.self && viewModel != null && (canInvite || (id != null && account != null && (blocked || shown.canBlock)))) Box {
+        if (!card.self && viewModel != null && (canInvite || roleMember != null || (id != null && account != null && (blocked || shown.canBlock)))) Box {
             ProfileIconButton(R.drawable.lucide_ellipsis, "More profile actions", idle) { profileMenu = true }
             DropdownMenu(profileMenu, { profileMenu = false }, containerColor = SurfaceRaised, shape = PopoverShape) {
+                if (roleMember != null) DropdownMenuItem(text = { Text("Roles") }, enabled = idle, leadingIcon = { MenuItemIcon(R.drawable.lucide_users) }, onClick = { profileMenu = false; assigningRoles = true })
                 if (canInvite) DropdownMenuItem(text = { Text("Invite to space") }, enabled = idle, leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) }, onClick = {
                     profileMenu = false
                     choosingSpace = !choosingSpace
@@ -222,6 +231,9 @@ import kotlinx.coroutines.launch
     // Replace the bottom sheet with the existing editor, including picture controls.
     if (editingProfile && canEditProfile && account != null && state != null && viewModel != null) {
         ProfileEditor(state, viewModel, onDismiss)
+    }
+    if (assigningRoles && roleDetail != null && roleMember != null && state != null && viewModel != null) key(roleMember.id) {
+        MemberRolesDialog(roleMember, roleDetail, state, viewModel) { assigningRoles = false }
     }
 }
 

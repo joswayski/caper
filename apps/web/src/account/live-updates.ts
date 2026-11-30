@@ -15,11 +15,25 @@ import { receiveAccountNotificationSettings } from "../spaces/notifications.ts";
 
 /** Routes one `profiles` event: your own profile updates the signed-in account
  * (as a save would); anyone else's joins the live profile store; a space update
- * goes to `onSpace`; your notification settings (Do Not Disturb included) saved
+ * goes to `onSpace` and a permission change (`space.permissions`) to
+ * `onPermissions`; your notification settings (Do Not Disturb included) saved
  * on another device update this tab's, and so do drafts. Unknown or malformed
  * events are ignored. */
-export function applyLiveUpdate(value: unknown, onSpace: (space: SpaceUpdate) => void) {
-  const event = value as { type?: unknown; settings?: unknown; draft?: unknown; scheduled?: unknown } | null;
+export function applyLiveUpdate(
+  value: unknown,
+  onSpace: (space: SpaceUpdate) => void,
+  onPermissions?: (spaceId: string) => void,
+) {
+  const event = value as {
+    type?: unknown;
+    settings?: unknown;
+    draft?: unknown;
+    scheduled?: unknown;
+    spaceId?: unknown;
+  } | null;
+  // Roles, member roles or channel overwrites changed: the space's bits are stale.
+  if (event?.type === "space.permissions")
+    return typeof event.spaceId === "string" && event.spaceId ? onPermissions?.(event.spaceId) : undefined;
   if (event?.type === "draft.updated") return receiveServerDraft(event.draft);
   if (event?.type === "scheduled.updated") return receiveScheduled(event.scheduled);
   if (event?.type === "notifications.updated" && event.settings && typeof event.settings === "object")
@@ -50,7 +64,11 @@ function reportTimeZone() {
   });
 }
 
-export function watchLiveUpdates(onSpace: (space: SpaceUpdate) => void, accountId: string) {
+export function watchLiveUpdates(
+  onSpace: (space: SpaceUpdate) => void,
+  accountId: string,
+  onPermissions?: (spaceId: string) => void,
+) {
   const drafts = connectDraftSync(accountId, { save: putServerDraft });
   let scheduledLoad = 0;
   const reloadScheduled = async () => {
@@ -85,7 +103,7 @@ export function watchLiveUpdates(onSpace: (space: SpaceUpdate) => void, accountI
   const subscription = appGateway().subscribe(
     { kind: "profiles" },
     {
-      event: (value) => applyLiveUpdate(value, onSpace),
+      event: (value) => applyLiveUpdate(value, onSpace, onPermissions),
       status: (online) => {
         if (!online) return;
         void reloadDrafts();

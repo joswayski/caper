@@ -176,6 +176,8 @@ class VoiceCallService : Service() {
             ACTION_MUTE -> scope.launch {
                 if (state.value.monitoring) return@launch
                 val (current, attempt) = currentCall() ?: return@launch
+                // Without Speak a toggle only ever mutes.
+                if (!speakAllowed && current.muted) return@launch
                 mutedForFocus = false
                 // Unmuting a lost microphone means opening one again first (web's setMuted).
                 if (state.value.microphoneLost && current.muted) {
@@ -235,7 +237,7 @@ class VoiceCallService : Service() {
         activeAttempt = attempt
         val preferences = getSharedPreferences("audio", MODE_PRIVATE)
         update { VoiceState(VoiceState.Phase.CONNECTING, channelId, spaceId, channelName, spaceName,
-            muted = previous?.muted ?: prejoin.muted, deafened = previous?.deafened ?: prejoin.deafened,
+            muted = !speakAllowed || (previous?.muted ?: prejoin.muted), deafened = previous?.deafened ?: prejoin.deafened,
             inputGain = preferences.getInt("inputGain", 100), processingStrength = preferences.getInt("strength", 25),
             outputVolume = preferences.getInt("outputVolume", 100), sessionStartedAt = sessionStartedAt ?: joinStartedAt) }
         val current = try {
@@ -246,6 +248,8 @@ class VoiceCallService : Service() {
                 scope.launch { transportState(created, attempt, transport) }
             }
             if (previous != null) created.copyAudioIntentFrom(previous) else created.presetAudioIntent(prejoin)
+            // Without Speak in this channel you join muted (the server refuses the microphone track).
+            if (!speakAllowed) created.presetAudioIntent(created.audioIntent().copy().also { it.setMuted(true) })
             created.also { engine = it }
         } catch (error: Throwable) {
             attempts.end()
@@ -527,6 +531,7 @@ class VoiceCallService : Service() {
             AudioManager.AUDIOFOCUS_GAIN -> if (mutedForFocus) { mutedForFocus = false; false } else return
             else -> return
         }
+        if (!restore && !speakAllowed) return
         runCatching { current.setMuted(restore) {
             commitCallResult(current, attempt) { it.copy(muted = current.muted) }
         } }.onSuccess { commitCallResult(current, attempt) { it.copy(muted = current.muted) } }
@@ -755,7 +760,18 @@ class VoiceCallService : Service() {
                 if (state.value.phase == VoiceState.Phase.CONNECTED) service.sampleDiagnostics(current, attempt)
             }
         }
+        /** Speak in the call's channel (docs/media.md "Space permissions"); without it calls stay muted. Set from the channel's bits. */
+        @Volatile var speakAllowed: Boolean = true
+            private set
+        fun setSpeakAllowed(context: Context, allowed: Boolean) {
+            if (speakAllowed == allowed) return
+            speakAllowed = allowed
+            // Lost mid-call: mute now.
+            if (!allowed && active?.engine != null && !state.value.muted) context.startService(Intent(context, VoiceCallService::class.java).setAction(ACTION_MUTE))
+        }
         fun toggleMute(context: Context) {
+            // Without Speak, unmuting waits for the permission.
+            if (!speakAllowed && state.value.muted) return
             if (active?.engine == null && state.value.phase.let { it == VoiceState.Phase.IDLE || it == VoiceState.Phase.FAILED }) return updatePrejoin { it.setMuted(!it.muted) }
             context.startService(Intent(context, VoiceCallService::class.java).setAction(ACTION_MUTE))
         }

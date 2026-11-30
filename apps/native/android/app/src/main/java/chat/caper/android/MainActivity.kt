@@ -575,7 +575,7 @@ internal data class VoiceJoinIntent(
             { viewModel.acceptInvitation(shown.space) { overlay = null } },
             { viewModel.declineInvitation(shown.space) { overlay = null } })
         Overlay.ManageSpace -> state.selectedSpace?.let { detail -> ManageSpaceDialog(state, detail, viewModel, { overlay = null }) }
-        is Overlay.InvitePeople -> state.selectedSpace?.takeIf { it.space.ownerId == state.account?.id }?.let { detail ->
+        is Overlay.InvitePeople -> state.selectedSpace?.takeIf { state.spaceBits.holds(Permission.CREATE_INVITES) }?.let { detail ->
             key(detail.space.id, shown.initialChannelId) {
                 InvitePeopleDialog(state, detail, viewModel, shown.initialChannelId, { overlay = null })
             }
@@ -584,7 +584,7 @@ internal data class VoiceJoinIntent(
             // Web opens a new private channel's settings so people can be added.
             viewModel.createChannel(name, private, category) { created -> overlay = if (created.private) Overlay.ManageChannel(created) else null }
         } }
-        is Overlay.EditCategory -> state.selectedSpace?.takeIf { it.space.ownerId == state.account?.id }?.let { detail ->
+        is Overlay.EditCategory -> state.selectedSpace?.takeIf { state.spaceBits.holds(Permission.MANAGE_CHANNELS) }?.let { detail ->
             key(detail.space.id, shown.category?.id) { CategoryDialog(state, shown.category, viewModel) { overlay = null } }
         }
         Overlay.StartDirect -> StartDirectDialog(state, state.busy, directCandidates(state.people, state.account?.id ?: state.chatAuthorId), viewModel::refreshPeople, { overlay = null }, viewModel::lookupDirectPerson,
@@ -601,11 +601,12 @@ internal data class VoiceJoinIntent(
         } ?: LaunchedEffect(Unit) { overlay = null }
         is Overlay.ManageChannel -> ManageChannelDialog(state, state.selectedSpace?.channels?.find { it.id == shown.channel.id } ?: shown.channel, viewModel) { overlay = null }
         is Overlay.LeaveChannel -> {
-            val owner = state.selectedSpace?.space?.ownerId == state.account?.id
-            val privateLoss = shown.channel.private && !owner
+            // Administrators (the owner included) see every private channel.
+            val keepsAccess = state.spaceBits.holds(Permission.ADMINISTRATOR)
+            val privateLoss = shown.channel.private && !keepsAccess
             val consequence = when {
                 privateLoss -> "You’ll lose access and need another invitation to return."
-                owner && shown.channel.private -> "It will leave your sidebar. You keep owner access and can rejoin from Browse channels."
+                keepsAccess && shown.channel.private -> "It will leave your sidebar. You keep access and can rejoin from Browse channels."
                 else -> "It will leave your sidebar. You can still preview it and rejoin from Browse channels."
             }
             ConfirmDialog("Leave #${shown.channel.name}?", "$consequence If you’re in its voice call, you’ll disconnect.", "Leave channel", state.busy, { overlay = null }, pendingLabel = "Leaving…", focusCancel = true) {
@@ -692,6 +693,8 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
             if (grants[Manifest.permission.RECORD_AUDIO] == true) {
                 voicePermissionError = null
                 viewModel.authorizeVoiceJoin(requested, {
+                    // Without Speak there, the call starts muted.
+                    VoiceCallService.setSpeakAllowed(context, latestState.channelAllowsIn(requested.spaceId, requested.channelId, Permission.SPEAK) ?: true)
                     VoiceCallService.start(context, requested.channelId, requested.spaceId, requested.channelName,
                         requested.spaceName, requested.displayName, requested.demo, requested.controlEpoch,
                         requested.joinStartedAt, latestState.voiceSessionStartedAt[if (requested.demo) "" else requested.channelId])
@@ -706,6 +709,9 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
             }
         } else pendingVoiceJoin = null
     }
+    // Speak follows the call's channel bits; a revoke mutes at once. Unknown bits (another space open) keep the last answer.
+    val callSpeak = voice.channelId?.let { state.channelAllowsIn(voice.spaceId, it, Permission.SPEAK) }
+    LaunchedEffect(callSpeak) { if (callSpeak != null) VoiceCallService.setSpeakAllowed(context, callSpeak) }
     // Push is on by default: on Android 13+ opening the app asks once per account.
     var pushPromptEpoch by remember { mutableLongStateOf(-1L) }
     val pushPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -749,7 +755,8 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
         val spaceId = if (visited != null) visited.spaceId else space?.id
         val spaceName = if (visited != null) visited.spaceName.orEmpty() else space?.name
         val demo = visited == null && space?.demo == true
-        val allowed = visited != null || channel.joined && state.selectedSpace?.channels?.any { it.id == channel.id && it.joined } == true
+        val allowed = visited != null || channel.joined && state.selectedSpace?.channels?.any { it.id == channel.id && it.joined } == true &&
+            state.channelAllowsIn(spaceId, channel.id, Permission.CONNECT) != false
         if (pendingVoiceJoin == null && voice.phase != VoiceState.Phase.CONNECTING && voice.phase != VoiceState.Phase.RECONNECTING &&
             BuildConfig.ENABLE_NATIVE_VOICE && spaceId != null && spaceName != null && state.voiceAvailable(channel) == true &&
             allowed && channel.id !in state.deniedVoiceChannels) {
@@ -1124,6 +1131,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     DropdownMenu(menuSpaceId == space.id, closeMenu, offset = DpOffset(56.dp, (-48).dp), containerColor = SurfaceRaised,
                         shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                         val owner = state.account?.id == space.ownerId
+                        val railBits = space.bits(state.account?.id)
                         ScopeMenuContent(
                             menuPage, { menuPage = it }, "space", state.notificationSettings?.override(spaceKey(space.id)), state.notificationSettings?.inheritedLevel(),
                             { viewModel.setSpaceNotifications(space.id, it) }, closeMenu,
@@ -1136,11 +1144,12 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                                 )
                             },
                             after = {
-                                if (owner) DropdownMenuItem({ Text("Invite people…") }, { openThen(space.id) { show(Overlay.InvitePeople()) } },
+                                if (railBits.holds(Permission.CREATE_INVITES)) DropdownMenuItem({ Text("Invite people…") }, { openThen(space.id) { show(Overlay.InvitePeople()) } },
                                     leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
-                                if (owner) DropdownMenuItem({ Text("Space settings") }, { openThen(space.id) { show(Overlay.ManageSpace) } },
+                                if (railBits and Permission.SETTINGS_ACCESS != 0L) DropdownMenuItem({ Text("Space settings") }, { openThen(space.id) { show(Overlay.ManageSpace) } },
                                     leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
-                                else DropdownMenuItem({ Text("Leave space", color = ErrorText) }, { openThen(space.id) { show(Overlay.LeaveSpace) } },
+                                // The owner can't leave their own space.
+                                if (!owner) DropdownMenuItem({ Text("Leave space", color = ErrorText) }, { openThen(space.id) { show(Overlay.LeaveSpace) } },
                                     leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out, ErrorText) })
                             },
                         )
@@ -1208,7 +1217,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     roomStartedAt: Long?,
     account: Account?,
     accountId: String?,
-    owner: Boolean,
+    /** Your bits in the space: the menu's Invite people and Channel settings follow them. */
+    spaceBits: Long,
     // Notifications and Mute are for account spaces, never the demo.
     notifiable: Boolean,
     settings: NotificationSettings?,
@@ -1267,16 +1277,18 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             // Touch keeps a quiet row's one-tap join in view; a live room's card has its Join.
             if (channelVoice && kind == RowVoice.QUIET) RowVoiceJoin(channel.name, joinAction,
                 { joinVoice(channel) }) { viewModel.prepareVoiceJoin(channel) }
-            if (owner || notifiable || (channel.joined && !demo)) Box {
+            val canInvite = spaceBits.holds(Permission.CREATE_INVITES)
+            val canOpenSettings = spaceBits and (Permission.MANAGE_CHANNELS or Permission.MANAGE_ROLES or Permission.VIEW_SETTINGS) != 0L
+            if (canInvite || canOpenSettings || notifiable || (channel.joined && !demo)) Box {
                 LabelTooltip("Channel options") {
                     val interactions = remember { MutableInteractionSource() }
                     IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp).iconMotion(IconMotion.More, interactions), tint = TextMuted) }
                 }
                 DropdownMenu(channelMenuOpen, closeChannelMenu, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                     val settingsItem: @Composable () -> Unit = {
-                        if (owner && !channel.private && !channel.direct) DropdownMenuItem(text = { Text("Invite people…", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.InvitePeople(channel.id)) },
+                        if (canInvite && !channel.private && !channel.direct) DropdownMenuItem(text = { Text("Invite people…", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.InvitePeople(channel.id)) },
                             leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
-                        if (owner) DropdownMenuItem(text = { Text("Channel settings", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.ManageChannel(channel)) },
+                        if (canOpenSettings) DropdownMenuItem(text = { Text("Channel settings", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.ManageChannel(channel)) },
                             leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
                     }
                     val leaveItem: @Composable () -> Unit = {
@@ -1332,6 +1344,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     val now = rememberMuteClock(settings)
     val detail = state.selectedSpace
     val owner = state.account != null && state.account.id == detail?.space?.ownerId
+    val spaceBits = state.spaceBits
+    val manageChannels = spaceBits.holds(Permission.MANAGE_CHANNELS)
     val channelCount = detail?.channels?.size ?: 0
     val canCreateChannel = detail != null && state.limits?.let { channelCount < it.channelsPerSpace } == true
     var channelMenuOpen by remember(detail?.space?.id) { mutableStateOf(false) }
@@ -1391,7 +1405,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                                 )
                             },
                             after = {
-                                if (owner) DropdownMenuItem({ Text("Invite people…") }, { closeSpaceMenu(); show(Overlay.InvitePeople()) },
+                                if (spaceBits.holds(Permission.CREATE_INVITES)) DropdownMenuItem({ Text("Invite people…") }, { closeSpaceMenu(); show(Overlay.InvitePeople()) },
                                     leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
                                 pictureOf(detail.space.iconAsset, detail.space.iconUrl)?.let { icon ->
                                     DropdownMenuItem({ Text("Copy space icon link") }, {
@@ -1404,9 +1418,10 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                                         else if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) android.widget.Toast.makeText(context, "Space icon link copied.", android.widget.Toast.LENGTH_SHORT).show()
                                     }, leadingIcon = { MenuItemIcon(R.drawable.lucide_link) })
                                 }
-                                if (owner) DropdownMenuItem({ Text("Space settings") }, { closeSpaceMenu(); show(Overlay.ManageSpace) },
+                                if (spaceBits and Permission.SETTINGS_ACCESS != 0L) DropdownMenuItem({ Text("Space settings") }, { closeSpaceMenu(); show(Overlay.ManageSpace) },
                                     leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
-                                else DropdownMenuItem({ Text("Leave space", color = ErrorText) }, { closeSpaceMenu(); show(Overlay.LeaveSpace) },
+                                // The owner can't leave their own space.
+                                if (!owner) DropdownMenuItem({ Text("Leave space", color = ErrorText) }, { closeSpaceMenu(); show(Overlay.LeaveSpace) },
                                     leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out, ErrorText) })
                             },
                         )
@@ -1464,7 +1479,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     Text("Channels", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Text((detail?.channels?.count { it.joined } ?: 0).toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
                 }
-                if (owner) {
+                if (manageChannels) {
                     LabelTooltip("Create channel") {
                         val interactions = remember { MutableInteractionSource() }
                         IconButton({ show(Overlay.CreateChannel()) }, enabled = canCreateChannel, modifier = Modifier.semantics {
@@ -1525,10 +1540,10 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 val visible = if (browsing) section.channels else section.channels.filterNot { settings.hidesChannel(detail.space.id, it.id, now, keptChannels) }
                 val rows = if (category == null && browsing) section.channels
                     else listedChannels(visible, { open && it.joined }, voiceOf)
-                // Members see the categories that hold their (shown) channels; owners also see empty ones to fill.
-                if (category != null && (owner || rows.isNotEmpty() || visible.any { it.joined })) key("category:${category.id}") {
+                // Members see the categories that hold their (shown) channels; channel managers also see empty ones to fill.
+                if (category != null && (manageChannels || rows.isNotEmpty() || visible.any { it.joined })) key("category:${category.id}") {
                     CategoryHeading(
-                        category, section.channels.count { it.joined }, open, owner, canCreateChannel, state.limits?.channelsPerSpace ?: 100,
+                        category, section.channels.count { it.joined }, open, manageChannels, canCreateChannel, state.limits?.channelsPerSpace ?: 100,
                         toggle = {
                             if (!channelsExpanded) { setChannelsExpanded(true); setCategoryCollapsed(category.id, false) }
                             else setCategoryCollapsed(category.id, category.id !in collapsedCategories)
@@ -1550,7 +1565,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                         voice = voice.takeIf { kind == RowVoice.CALL },
                         callStartedAt = if (kind == RowVoice.CALL) callSessionStartedAt(state, voice) else null,
                         roomStartedAt = state.voiceSessionStartedAt[voiceRootKey(detail.space.demo, channel.id)],
-                        account = state.account, accountId = state.account?.id, owner = owner,
+                        account = state.account, accountId = state.account?.id, spaceBits = spaceBits,
                         notifiable = state.account != null && !detail.space.demo,
                         settings = settings, now = now, notificationSaving = state.notificationSaving,
                         notificationError = state.notificationErrors[channelKey(channel.id)],
@@ -1727,11 +1742,11 @@ private const val MUTED_ALPHA = 0.5f
 private const val COLLAPSED_CATEGORIES_KEY = "collapsedChannelCategories"
 
 /**
- * Web's category heading: chevron, emoji, name and joined-channel count toggle it; owners also get
+ * Web's category heading: chevron, emoji, name and joined-channel count toggle it; channel managers also get
  * "Create channel in <name>" and "Edit category".
  */
 @Composable private fun CategoryHeading(
-    category: ChannelCategory, count: Int, open: Boolean, owner: Boolean, canCreateChannel: Boolean, channelLimit: Int,
+    category: ChannelCategory, count: Int, open: Boolean, manage: Boolean, canCreateChannel: Boolean, channelLimit: Int,
     toggle: () -> Unit, create: () -> Unit, edit: () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1750,7 +1765,7 @@ private const val COLLAPSED_CATEGORIES_KEY = "collapsedChannelCategories"
             Text(category.name, Modifier.weight(1f, fill = false), color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(count.toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
         }
-        if (owner) {
+        if (manage) {
             val interactions = remember { MutableInteractionSource() }
             IconButton(create, enabled = canCreateChannel, modifier = Modifier.semantics {
                 if (!canCreateChannel) stateDescription = "Channel limit reached ($channelLimit)"
@@ -1792,7 +1807,9 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
 }
 
 /** One person in the member list; it takes only what it shows. */
-@Composable private fun MemberRow(member: Member, presence: String?, presenceLive: Boolean, quiet: Boolean, ring: Color, open: (Member) -> Unit, dot: Boolean = true) {
+@Composable private fun MemberRow(member: Member, presence: String?, presenceLive: Boolean, quiet: Boolean, ring: Color, open: (Member) -> Unit, dot: Boolean = true,
+    /** Their highest colored role's color, for the name. */
+    nameColor: Color? = null) {
     val offline = presence == "offline"
     val opacity = if (offline) 0.6f else 1f
     // 8dp on every side of the 30dp avatar, so a pressed row's highlight is even around it.
@@ -1805,7 +1822,7 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             if (dot) PresenceDot(presence, presenceLive, ring, Modifier.align(Alignment.BottomEnd))
         }
         Spacer(Modifier.width(10.dp))
-        Text(member.displayName, modifier = Modifier.alpha(opacity), color = if (quiet && !offline) TextMuted else Text, fontSize = 12.sp,
+        Text(member.displayName, modifier = Modifier.alpha(opacity), color = nameColor ?: if (quiet && !offline) TextMuted else Text, fontSize = 12.sp,
             fontWeight = if (quiet) FontWeight.Medium else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -1897,7 +1914,8 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
                         item(key = "${quiet}-$title", contentType = "label") { GroupLabel(title, rows.size, primary = false) }
                         items(rows, key = { it.id }, contentType = { "member" }) { member ->
                             val status = statusOf(member)
-                            MemberRow(member, status, state.presenceLive, quiet = quiet || status == "offline", ring = ring, open = openProfile, dot = !unwatched(member))
+                            MemberRow(member, status, state.presenceLive, quiet = quiet || status == "offline", ring = ring, open = openProfile, dot = !unwatched(member),
+                                nameColor = roleColor(detail.nameColor(member)))
                         }
                     }
                 }
@@ -2219,7 +2237,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val target = AttachmentDraftTarget(channel.id, thread.rootId)
     val files = state.attachmentDrafts[target].orEmpty()
     val canAttach = state.canParticipate && state.uploadsEnabled && state.chatAuthorId != null && !thread.loading && thread.error == null &&
-        !state.messagesLoading && state.messagesError == null && state.sessionError == null
+        !state.messagesLoading && state.messagesError == null && state.sessionError == null && state.channelAllows(Permission.ATTACH_FILES)
+    // Send messages in this channel (always in DMs); without it the reply composer is a muted line.
+    val canSend = state.channelAllows(Permission.SEND_MESSAGES)
     val dropping = remember(target) { mutableStateOf(false) }
     val draftKey = ConversationDrafts.thread(thread.rootId)
     var draft by rememberSaveable(state.selectedChannel?.id, thread.rootId, stateSaver = TextFieldValue.Saver) {
@@ -2302,9 +2322,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     if (thread.hasNewer) HistoryRow { HistoryButton("Load newer replies", !thread.loading) { viewModel.loadThread(newer = true) } }
                     // A failed load shows its error and Retry instead (web).
                     if (!thread.loading && thread.error == null && rows.none { it.threadRootId == thread.rootId })
-                        Text(if (state.canParticipate) "No replies yet. Start the thread." else "No replies yet.", Modifier.padding(18.dp), color = TextMuted)
+                        Text(if (state.canParticipate && canSend) "No replies yet. Start the thread." else "No replies yet.", Modifier.padding(18.dp), color = TextMuted)
                     // Its own scope: a keystroke recomposes the composer, not the thread's timeline.
-                    if (state.canParticipate) Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp)) { OwnRecomposeScope {
+                    if (state.canParticipate && canSend) Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp)) { OwnRecomposeScope {
                         state.replyTargets[thread.rootId]?.let { ReplyDraft(it, state) { viewModel.cancelReply(thread.rootId) } }
                         state.attachmentErrors[target]?.let { Text(it, Modifier.padding(bottom = 6.dp), color = ErrorText, fontSize = 12.sp) }
                         if (state.uploadSendTarget == target) UploadWaitNotice()
@@ -2354,15 +2374,16 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                         EmojiTextField(draft, change, Modifier.fillMaxWidth().attachmentPaste(canAttach) { viewModel.addAttachments(it, target) }.then(field), placeholder = { Text("Reply to thread…", maxLines = 1, overflow = TextOverflow.Ellipsis) }, maxLines = 5,
                                             keyboardAttachment = if (canAttach) { uri -> viewModel.addAttachments(listOf(uri), target).singleOrNull() } else null,
                                             visualTransformation = transformation,
-                                            leadingIcon = {
+                                            // Hidden without Attach files in this channel.
+                                            leadingIcon = if (state.channelAllows(Permission.ATTACH_FILES)) { {
                                                 AttachButton(attachDisabledReason(state, target), { viewModel.addAttachments(it, target) }, pick = { pickFiles(target, it) },
                                                     drawer = AttachDrawerHost(files, viewModel::removeDraft,
                                                         canSend = !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true, send = sendReply), dock = dock)
-                                            },
+                                            } } else null,
                                             trailingIcon = {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     // Sent at once as its own reply; the draft stays, and "Also send to" applies like a reply's.
-                                                    EmojiInsertButton(!thread.loading, load = viewModel::klipyPage, mediaAvailable = state.klipy != null,
+                                                    EmojiInsertButton(!thread.loading, load = viewModel::klipyPage, mediaAvailable = state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
                                                         sendMedia = { gif, kind, query ->
                                                             !thread.loading && state.chatAuthorId != null && state.pendingMessage == null &&
                                                                 viewModel.sendGif(gif, kind, query, thread.rootId, broadcast).also { if (it) { broadcast = false; Haptics.tap(view) } }
@@ -2385,6 +2406,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         DraftCounter(draft.text)
                         if (state.pendingMessage?.rejected == true && pending == null) Text("Confirm or dismiss the pending message first.", color = TextMuted)
                     } } else Text(when {
+                        state.canParticipate -> "You don’t have permission to send messages in this channel."
                         state.selectedDirect?.incoming == true -> "Accept the request to reply."
                         direct -> "You can’t reply in this conversation."
                         else -> "Join the channel to reply."
@@ -2458,7 +2480,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     if (confirmBlock && directPeer != null) BlockConfirmDialog(BlockedAccount(directPeer.id, directPeer.username, directPeer.displayName, directPeer.avatarId, directPeer.avatarAsset, directPeer.avatarUrl, directPeer.admin, directPeer.team), viewModel, { confirmBlock = false })
     fun toggleBlock() { if (direct == null || directPeer == null) return; if (direct.blocked) viewModel.unblock(directPeer.id) else confirmBlock = true }
     // Files dragged in from another app (split screen, freeform windows, desktop mode, ChromeOS).
-    val canAttach = joined && state.uploadsEnabled && state.chatAuthorId != null && !state.messagesLoading && state.messagesError == null && state.sessionError == null
+    val canAttach = joined && state.uploadsEnabled && state.chatAuthorId != null && !state.messagesLoading && state.messagesError == null && state.sessionError == null &&
+        state.channelAllows(Permission.ATTACH_FILES)
     val target = AttachmentDraftTarget(channel.id)
     val dropping = remember(target) { mutableStateOf(false) }
     Box(modifier.fillMaxHeight().attachmentDrop(canAttach, target, viewModel, dropping)) {
@@ -2665,6 +2688,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     // Keep the composer inset from the panel edge: the typing line's 16dp
                     // above the field matches the 16dp below it (and the account bar's bottom inset). Drawn before a voice error
                     // above it, so the typing row's backdrop, easing in over the 12dp above the row, passes under the banner.
+                    // Without Send messages the composer is a muted line (docs/media.md "Space permissions").
+                    else if (joined && !state.channelAllows(Permission.SEND_MESSAGES)) Text("You don’t have permission to send messages in this channel.",
+                        Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 20.dp), color = TextMuted, fontSize = 13.sp)
                     else if (joined) Column(Modifier.zIndex(-1f).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) { OwnRecomposeScope {
                         TypingLine(state.typingAuthors, bleed = 18.dp)
                         if (direct?.outgoing == true) OutgoingRequestNotice(direct)
@@ -2765,17 +2791,18 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                         visualTransformation = transformation,
                                         // Reserve the icon inside the field while uploads/session become ready.
                                         // Read-only previews and locked DMs have no composer.
-                                        leadingIcon = {
+                                        // Hidden without Attach files in this channel.
+                                        leadingIcon = if (state.channelAllows(Permission.ATTACH_FILES)) { {
                                             AttachButton(attachDisabledReason(state), { viewModel.addAttachments(it, target) }, pick = { pickFiles(target, it) },
                                                 drawer = AttachDrawerHost(state.drafts, viewModel::removeDraft,
                                                     canSend = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null, send = ::sendDraft), dock = dock)
-                                        },
+                                        } } else null,
                                         // The `:name:` shortcut still works; this is the visible way in.
                                         trailingIcon = {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 // Sent at once as its own message; the draft stays.
                                                 EmojiInsertButton(!state.messagesLoading && state.messagesError == null,
-                                                    load = viewModel::klipyPage, mediaAvailable = state.klipy != null,
+                                                    load = viewModel::klipyPage, mediaAvailable = state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
                                                     sendMedia = { gif, kind, query ->
                                                         !state.messagesLoading && state.messagesError == null && state.pendingMessage == null && state.chatAuthorId != null && viewModel.sendGif(gif, kind, query).also { if (it) Haptics.tap(view) }
                                                     }) { emoji ->
@@ -3055,12 +3082,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     }
 }
 
-/** Web's empty-channel stage: owners can create the first channel; narrow screens keep Browse spaces. */
+/** Web's empty-channel stage: channel managers can create the first channel; narrow screens keep Browse spaces. */
 @Composable private fun EmptyChannel(state: AppUiState, narrow: Boolean, show: (Overlay) -> Unit, openNavigation: () -> Unit, browseChannels: () -> Unit, onReportSquishes: (Int, Int) -> Unit, modifier: Modifier) {
     val detail = state.selectedSpace
     // A space with channels is still opening one; do not flash the empty state.
     if (state.busy && detail?.channels?.isNotEmpty() == true) return Box(modifier.fillMaxSize().background(SurfaceConversation))
-    val owner = state.account != null && state.account.id == detail?.space?.ownerId
+    val manageChannels = state.spaceBits.holds(Permission.MANAGE_CHANNELS)
     val noSpaces = state.spaces.none { !it.demo }
     Box(modifier.fillMaxSize().background(SurfaceConversation)) {
         if (narrow) BrowseButton("Browse spaces", R.drawable.lucide_hash, openNavigation, Modifier.align(Alignment.TopStart).padding(start = 11.dp, top = 8.dp))
@@ -3071,7 +3098,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             Text(if (noSpaces) "Start a conversation" else "No joined channels", fontWeight = FontWeight.Bold)
             Text(when {
                 noSpaces -> "Create a space for your people, or start a direct message."
-                owner -> "Browse channels or create one to start a conversation."
+                manageChannels -> "Browse channels or create one to start a conversation."
                 else -> "Browse channels to find a conversation, or accept a private channel invitation."
             }, color = TextMuted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             // One primary action (web); the rest are secondary.
@@ -3086,8 +3113,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 else OutlinedButton(onClick, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors(), content = content)
             }
             // Lists every channel in the sidebar (with search), in the Browse drawer on phones.
-            if (!noSpaces) Action("Browse channels", R.drawable.lucide_search, primary = !owner, onClick = browseChannels)
-            if (owner) Action("Create channel", R.drawable.lucide_plus, primary = true) { show(Overlay.CreateChannel()) }
+            if (!noSpaces) Action("Browse channels", R.drawable.lucide_search, primary = !manageChannels, onClick = browseChannels)
+            if (manageChannels) Action("Create channel", R.drawable.lucide_plus, primary = true) { show(Overlay.CreateChannel()) }
             if (noSpaces) Action("Create your first space", R.drawable.lucide_plus, primary = true) { show(Overlay.CreateSpace) }
             Action("New direct message", R.drawable.lucide_plus, primary = false) { show(Overlay.StartDirect) }
         }
@@ -3502,7 +3529,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             openPicker = { actionTarget = null; pickerTarget = presented },
             setPin = { id, active -> viewModel.setPin(id, active); actionTarget = null },
             onReply = if (inThread) null else ({ actionTarget = null; viewModel.replyInThread(presented) }),
-            onReplyMessage = if (state.canParticipate && state.pendingMessage == null) ({ actionTarget = null; viewModel.replyTo(presented, inThread) }) else null,
+            onReplyMessage = if (state.canParticipate && state.channelAllows(Permission.SEND_MESSAGES) && state.pendingMessage == null) ({ actionTarget = null; viewModel.replyTo(presented, inThread) }) else null,
             forward = { actionTarget = null; forwardTarget = presented },
             onEdit = if (viewModel.canEdit(presented)) ({ actionTarget = null; editTarget = presented }) else null,
             onDelete = if (viewModel.canDelete(presented)) ({ actionTarget = null; deleteTarget = presented }) else null,
@@ -3551,7 +3578,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         }
     }
     pickerTarget?.let { target ->
-        val canReact = state.canParticipate && (state.chatAuthorId ?: state.account?.id) != null
+        val canReact = state.canParticipate && (state.chatAuthorId ?: state.account?.id) != null && state.channelAllows(Permission.ADD_REACTIONS)
         if (canReact) EmojiPicker(onDismiss = { pickerTarget = null }, reactions = viewModel) { emoji ->
             pickerTarget = null
             Haptics.tap(view)
@@ -3815,6 +3842,8 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     /** For mention and profile lookups ([mentionCard]): only the account, people, space members and DM peers are set. */
     val directory: AppUiState,
     val canParticipate: Boolean,
+    /** Add reactions in the open channel (removing your own is always allowed). */
+    val canAddReactions: Boolean,
     val focusedMessageId: String?,
     val threadRootId: String?,
     val blockedIds: Set<String>,
@@ -3840,9 +3869,10 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
         state.reactionSaves.entries.filter { it.value.error != null }.groupBy({ it.key.substringBefore(':') }, { it.value })
     }
     val canParticipate = state.canParticipate
-    return remember(directory, canParticipate, state.focusedMessageId, state.thread?.rootId, blockedIds, reactionErrors,
+    val canAddReactions = state.channelAllows(Permission.ADD_REACTIONS)
+    return remember(directory, canParticipate, canAddReactions, state.focusedMessageId, state.thread?.rootId, blockedIds, reactionErrors,
         state.pinSaves, state.freshAttachmentUrls, state.attachmentProgress, state.localAttachmentPreviews) {
-        MessageRowState(directory, canParticipate, state.focusedMessageId, state.thread?.rootId, blockedIds, reactionErrors,
+        MessageRowState(directory, canParticipate, canAddReactions, state.focusedMessageId, state.thread?.rootId, blockedIds, reactionErrors,
             state.pinSaves, state.freshAttachmentUrls, state.attachmentProgress, state.localAttachmentPreviews)
     }
 }
@@ -3943,12 +3973,13 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
             message.reactions.forEach { reaction ->
                 val selected = own != null && own in reaction.authorIds
                 ReactionChip(
-                    reaction, selected, canReact,
+                    // Removing your own reaction is always allowed; adding one needs Add reactions.
+                    reaction, selected, canReact && (selected || state.canAddReactions),
                     toggle = { Haptics.tap(view); setReaction(message.id, reaction.emoji, !selected) },
                     showReactors = { openReactors(message, reaction.emoji) },
                 )
             }
-            if (message.reactions.isNotEmpty() && canReact) {
+            if (message.reactions.isNotEmpty() && canReact && state.canAddReactions) {
                 LabelTooltip("Add reaction") {
                     val interactions = remember { MutableInteractionSource() }
                     IconButton({ openPicker(message) }, modifier = Modifier.size(48.dp), interactionSource = interactions) {
@@ -4049,7 +4080,8 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     val own = state.chatAuthorId ?: state.account?.id
     // A deleted message keeps only its thread and its ID.
     val deleted = message.deletedAt != null
-    val canReact = state.canParticipate && own != null && !deleted
+    val canReact = state.canParticipate && own != null && !deleted && state.channelAllows(Permission.ADD_REACTIONS)
+    val canPin = state.canParticipate && own != null && !deleted && state.channelAllows(Permission.PIN_MESSAGES)
     // Web confirms "Text copied." and similar; Android 13+ shows its own clipboard confirmation.
     fun copy(label: String, value: String, confirmation: String) {
         val copied = runCatching { clipboard.setPrimaryClip(ClipData.newPlainText(label, value)) }.isSuccess
@@ -4098,7 +4130,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                     if (!deleted && message.forward == null && message.revision > 1) onHistory?.let { SheetAction("Message history", icon = R.drawable.lucide_history, onClick = it); HorizontalDivider(color = Border) }
                     // Web, Apple and desktop: who reacted, from the first reaction's tab.
                     if (!deleted && message.reactions.isNotEmpty()) onViewReactions?.let { SheetAction("View reactions", icon = R.drawable.lucide_users, onClick = it); HorizontalDivider(color = Border) }
-                    if (canReact) {
+                    if (canPin) {
                         val saving = state.pinSaves[message.id]?.saving == true
                         SheetAction(if (saving) "Saving…" else if (message.pin == null) "Pin message" else "Unpin message", enabled = !saving,
                             icon = if (message.pin == null) R.drawable.lucide_pin else R.drawable.lucide_pin_off) { setPin(message.id, message.pin == null) }
@@ -5652,10 +5684,19 @@ internal fun counterTone(count: Int): Color {
     var nameError by remember(detail.space.id) { mutableStateOf<String?>(null) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var removing by remember(detail.space.id) { mutableStateOf<Member?>(null) }
+    // Each section follows your space bits (docs/media.md "Space permissions"); deleting the space is the owner's alone.
+    val bits = state.spaceBits
+    val accountId = state.account?.id
+    val isOwner = accountId != null && accountId == detail.space.ownerId
+    val manageSpace = bits.holds(Permission.MANAGE_SPACE)
+    val canInvite = bits.holds(Permission.CREATE_INVITES)
+    val seesInvites = canInvite || bits and (Permission.MANAGE_INVITES or Permission.VIEW_SETTINGS) != 0L
+    val rank = detail.rankOf(accountId)
     // Invite suggestions come from `/api/people`; the previous list stays while it refreshes.
-    LaunchedEffect(detail.space.id) { viewModel.loadSpaceInvitations(); viewModel.refreshPeople() }
-    CaperDialog("Manage space", close, wide = true, description = "Only the owner can change this space and its membership.") {
+    LaunchedEffect(detail.space.id) { if (seesInvites) viewModel.loadSpaceInvitations(); if (canInvite) viewModel.refreshPeople() }
+    CaperDialog("Manage space", close, wide = true, description = if (isOwner) "You own this space." else "What you can change here follows your roles.") {
         state.error?.let { Text(it, color = ErrorText, fontSize = 12.sp) }
+        if (manageSpace) {
         SpaceIconSection(state, detail, viewModel)
         HorizontalDivider(color = Border)
         SpaceEmojiSection(state, detail.space.id, viewModel)
@@ -5669,17 +5710,22 @@ internal fun counterTone(count: Int): Color {
         nameError?.let { Text(it, color = ErrorText, fontSize = 12.sp) }
         Button(::rename, enabled = canRename, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { Text("Save name") }
         HorizontalDivider(color = Border)
-        InviteLinkSettingsDisclosure(state, detail, viewModel)
-        HorizontalDivider(color = Border)
-        VanityLinkSection(state, detail, viewModel)
-        HorizontalDivider(color = Border)
-        JoinMessageSection(detail, viewModel)
-        HorizontalDivider(color = Border)
-        InviteManager(detail.members, state.pendingSpaceInvitations, state.busy, viewModel::addSpaceMember,
-            { removing = it }, viewModel::cancelSpaceInvitation, channel = false,
-            suggestions = spaceInviteCandidates(state.people, detail.members, state.pendingSpaceInvitations))
-        HorizontalDivider(color = Border)
-        DangerZone("Delete space", "Delete this space and all its channels for every member.", state.busy) { confirmingDelete = true }
+        }
+        if (canInvite) { InviteLinkSettingsDisclosure(state, detail, viewModel); HorizontalDivider(color = Border) }
+        if (bits.holds(Permission.MANAGE_INVITES)) { VanityLinkSection(state, detail, viewModel); HorizontalDivider(color = Border) }
+        if (manageSpace) { JoinMessageSection(detail, viewModel); HorizontalDivider(color = Border) }
+        if (bits and (Permission.MANAGE_ROLES or Permission.VIEW_SETTINGS) != 0L) { RolesSection(state, detail, viewModel); HorizontalDivider(color = Border) }
+        if (seesInvites || bits.holds(Permission.REMOVE_MEMBERS)) {
+            InviteManager(detail.members, state.pendingSpaceInvitations, state.busy, viewModel::addSpaceMember,
+                { removing = it }, viewModel::cancelSpaceInvitation, channel = false,
+                suggestions = spaceInviteCandidates(state.people, detail.members, state.pendingSpaceInvitations),
+                canAdd = canInvite, canCancel = bits.holds(Permission.MANAGE_INVITES), showPending = seesInvites,
+                // Remove members: only people whose highest role is below yours (display only; the server decides).
+                canRemove = { member -> bits.holds(Permission.REMOVE_MEMBERS) && detail.rankOf(member.id) < rank })
+            HorizontalDivider(color = Border)
+        }
+        if (bits.holds(Permission.VIEW_AUDIT_LOG)) { AuditLogSection(detail, viewModel); HorizontalDivider(color = Border) }
+        if (isOwner) DangerZone("Delete space", "Delete this space and all its channels for every member.", state.busy) { confirmingDelete = true }
     }
     if (confirmingDelete) ConfirmDialog("Delete space", "Delete ${detail.space.name} for everyone? All its channels and their messages will disappear from the space. This cannot be undone.", "Delete space", state.busy, { confirmingDelete = false }, error = state.error) { viewModel.deleteCurrentSpace { close() } }
     // Manage space stays open behind the confirmation, with the member gone once it succeeds.
@@ -5714,21 +5760,24 @@ internal fun counterTone(count: Int): Color {
     members: List<Member>, pending: List<Member>, busy: Boolean, add: (String, () -> Unit, (String) -> Unit) -> Unit,
     remove: (Member) -> Unit, cancel: (Member) -> Unit, channel: Boolean, suggestions: List<MentionCandidate>,
     inviteOnly: Boolean = false,
+    /** Invite by username, cancel pending invitations, list them, and remove a given member; each from the viewer's bits. */
+    canAdd: Boolean = true, canCancel: Boolean = true, showPending: Boolean = true, canRemove: (Member) -> Boolean = { true },
 ) {
-    Text("Invite", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-    Text("Pending invitations", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-    if (pending.isEmpty()) Text("No pending invitations.", color = TextMuted, fontSize = 11.sp)
-    pending.forEach { member ->
+    if (canAdd) Text("Invite", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    if (showPending) Text("Pending invitations", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    if (showPending && pending.isEmpty()) Text("No pending invitations.", color = TextMuted, fontSize = 11.sp)
+    if (showPending) pending.forEach { member ->
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
             Avatar(member.displayName, 30.dp, avatarId = member.avatarId, avatarAsset = member.avatarAsset, avatarUrl = member.avatarUrl); Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 Text(member.displayName, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text("@${member.username}", color = TextMuted, fontSize = 10.sp)
             }
-            TextButton({ cancel(member) }, enabled = !busy, shape = MaterialTheme.shapes.small) { Text("Cancel", color = ErrorText) }
+            if (canCancel) TextButton({ cancel(member) }, enabled = !busy, shape = MaterialTheme.shapes.small) { Text("Cancel", color = ErrorText) }
         }
     }
-    MemberManager(members, pending, busy, add, remove, channel, suggestions, heading = "Members", action = "Invite", inviteOnly = inviteOnly)
+    MemberManager(members, pending, busy, add, remove, channel, suggestions, heading = "Members", action = "Invite", inviteOnly = inviteOnly,
+        canAdd = canAdd, canRemove = canRemove)
 }
 
 @Composable private fun ManageChannelDialog(state: AppUiState, channel: Channel, viewModel: CaperViewModel, close: () -> Unit) {
@@ -5738,7 +5787,12 @@ internal fun counterTone(count: Int): Color {
     // A category the space no longer lists counts as none (web).
     val liveCategory = state.selectedSpace?.categoryOf(channel)?.id
     var category by remember(channel.id) { mutableStateOf(liveCategory) }
-    LaunchedEffect(channel.id, channel.private) { viewModel.loadChannelGrants(channel) }
+    // Editing follows Manage channels; grants and Permissions show with View settings or Manage roles, and change with Manage roles.
+    val bits = state.spaceBits
+    val manageChannels = bits.holds(Permission.MANAGE_CHANNELS)
+    val manageRoles = bits.holds(Permission.MANAGE_ROLES)
+    val seesPermissions = manageRoles || bits.holds(Permission.VIEW_SETTINGS)
+    LaunchedEffect(channel.id, channel.private) { if (channel.private && seesPermissions) viewModel.loadChannelGrants(channel) }
     val dirty = name.removeSuffix("-") != channel.name || private != channel.private || category != liveCategory
     // Keep the sticky save bar's footprint stable while hiding clean controls.
     CaperDialog("Channel settings", close, wide = true, footer = {
@@ -5751,18 +5805,27 @@ internal fun counterTone(count: Int): Color {
         }
     }) {
         state.error?.let { Text(it, color = ErrorText, fontSize = 12.sp) }
-        OutlinedTextField(name, { name = normalizeChannelName(it); if (state.error != null) viewModel.clearError() }, label = { Text("Channel name") }, placeholder = { Text("project-updates") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        CategoryPicker(state.selectedSpace?.categories.orEmpty(), category, enabled = !state.busy) { category = it }
-        PrivacyToggle(private, state.selectedSpace?.space?.name ?: "this space", stableSwitch = true) { private = it }
-        if (channel.private) {
+        if (manageChannels) {
+            OutlinedTextField(name, { name = normalizeChannelName(it); if (state.error != null) viewModel.clearError() }, label = { Text("Channel name") }, placeholder = { Text("project-updates") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            CategoryPicker(state.selectedSpace?.categories.orEmpty(), category, enabled = !state.busy) { category = it }
+            PrivacyToggle(private, state.selectedSpace?.space?.name ?: "this space", stableSwitch = true) { private = it }
+        } else Text("#${channel.name}", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        if (channel.private && seesPermissions) {
             HorizontalDivider(color = Border)
             val (grants, invited) = state.channelGrantsFor(channel.id)
             InviteManager(grants, invited, state.busy, { username, done, failed -> viewModel.addChannelGrant(channel, username, done, failed) },
                 { removing = it }, { viewModel.cancelChannelInvitation(channel, it) }, channel = true,
-                suggestions = channelGrantCandidates(state.selectedSpace?.members.orEmpty(), state.account?.id ?: state.chatAuthorId, grants, invited))
+                suggestions = channelGrantCandidates(state.selectedSpace?.members.orEmpty(), state.account?.id ?: state.chatAuthorId, grants, invited),
+                canAdd = manageRoles, canCancel = manageRoles, canRemove = { manageRoles })
         }
-        HorizontalDivider(color = Border)
-        DangerZone("Delete channel", "Delete this channel for everyone in the space.", state.busy) { confirmingDelete = true }
+        state.selectedSpace?.takeIf { seesPermissions && !it.space.demo }?.let { detail ->
+            HorizontalDivider(color = Border)
+            ChannelPermissionsSection(state, channel, detail, viewModel)
+        }
+        if (manageChannels) {
+            HorizontalDivider(color = Border)
+            DangerZone("Delete channel", "Delete this channel for everyone in the space.", state.busy) { confirmingDelete = true }
+        }
     }
     if (confirmingDelete) ConfirmDialog("Delete channel", "Delete #${channel.name} for everyone? This channel and its messages will disappear from the space. This cannot be undone.", "Delete channel", state.busy, { confirmingDelete = false }, error = state.error) { viewModel.deleteChannel(channel) { close() } }
     removing?.let { member ->
@@ -5860,7 +5923,7 @@ internal fun categoryLabel(category: ChannelCategory): String = category.emoji?.
 @Composable private fun MemberManager(
     members: List<Member>, invitations: List<Member>, busy: Boolean, add: (String, () -> Unit, (String) -> Unit) -> Unit, remove: (Member) -> Unit,
     channel: Boolean, suggestions: List<MentionCandidate>, heading: String = "Members", action: String = "Add",
-    inviteOnly: Boolean = false,
+    inviteOnly: Boolean = false, canAdd: Boolean = true, canRemove: (Member) -> Boolean = { true },
 ) {
     var username by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -5869,7 +5932,7 @@ internal fun categoryLabel(category: ChannelCategory): String = category.emoji?.
         Text(heading, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Surface(color = SurfaceRaised, shape = CircleShape) { Text(members.size.toString(), Modifier.padding(horizontal = 6.dp, vertical = 2.dp), color = TextMuted, fontSize = 10.sp) }
     }
-    UsernameSuggestions(username, { username = it; error = null; success = null }, suggestions) { field, imeAction ->
+    if (canAdd) UsernameSuggestions(username, { username = it; error = null; success = null }, suggestions) { field, imeAction ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             val submitMember = {
                 success = null
@@ -5892,7 +5955,8 @@ internal fun categoryLabel(category: ChannelCategory): String = category.emoji?.
                 Text(member.displayName, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text("@${member.username}${if (member.owner) " · Owner" else ""}", color = TextMuted, fontSize = 10.sp)
             }
-            if (!member.owner) TextButton({ remove(member) }, enabled = !busy, shape = MaterialTheme.shapes.small) { Text("Remove", color = ErrorText) }
+            // The owner can't be removed.
+            if (!member.owner && canRemove(member)) TextButton({ remove(member) }, enabled = !busy, shape = MaterialTheme.shapes.small) { Text("Remove", color = ErrorText) }
         }
     }
 }

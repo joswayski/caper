@@ -60,6 +60,8 @@ import chat.caper.android.model.SpaceDetail
 import chat.caper.android.model.ownPicture
 import chat.caper.android.model.voiceJoinUnavailableLabel
 import chat.caper.android.model.voiceRootKey
+import chat.caper.android.model.Permission
+import chat.caper.android.model.channelAllowsIn
 import chat.caper.android.ui.*
 import chat.caper.android.voice.CallRing
 import chat.caper.android.voice.VoiceCallService
@@ -244,12 +246,15 @@ internal fun voiceJoinAction(state: AppUiState, voice: VoiceState, pending: Voic
     val active = voice.channelId.takeIf { inVoice(voice) }
     val available = state.voiceAvailable(channel)
     val denied = channel.id in state.deniedVoiceChannels
+    // Connect, from the channel's bits; DMs and channels whose bits aren't known here are the server's to refuse.
+    val connect = channel.direct || state.channelAllowsIn(channel.spaceId, channel.id, Permission.CONNECT) != false
     val joining = (active == channel.id && voice.phase == VoiceState.Phase.CONNECTING) || pending?.channelId == channel.id
     val ready = pending == null && voice.phase != VoiceState.Phase.CONNECTING && voice.phase != VoiceState.Phase.RECONNECTING &&
-        !denied && available == true
+        !denied && available == true && connect
     return VoiceJoinAction(
         switch = active != null && active != channel.id, joining = joining, enabled = ready && !joining,
-        unavailableLabel = if (denied) null else voiceJoinUnavailableLabel(available), direct = channel.direct,
+        unavailableLabel = when { denied -> null; !connect -> "You don’t have permission to join voice in this channel."; else -> voiceJoinUnavailableLabel(available) },
+        direct = channel.direct,
     )
 }
 

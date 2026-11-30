@@ -52,6 +52,9 @@ import chat.caper.android.model.PictureSaveUi
 import chat.caper.android.model.SpaceDetail
 import chat.caper.android.model.caperAvatarIndex
 import chat.caper.android.model.pictureOf
+import chat.caper.android.model.Permission
+import chat.caper.android.model.bits
+import chat.caper.android.model.holds
 import chat.caper.android.ui.*
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -201,10 +204,10 @@ private val FrameSide = 112.dp
     }
 }
 
-/** Manage space's icon (owner only): the icon or initial tile in its frame. */
+/** Manage space's icon (Manage space): the icon or initial tile in its frame. */
 @Composable internal fun SpaceIconSection(state: AppUiState, detail: SpaceDetail, viewModel: CaperViewModel) {
     val space = detail.space
-    if (space.demo || state.account?.id != space.ownerId) return
+    if (space.demo || !space.bits(state.account?.id).holds(Permission.MANAGE_SPACE)) return
     val save = state.pictureSaves[space.id]
     val epoch = viewModel.accountEpoch
     val editPicture = pictureEditor(viewModel, epoch, space.id)

@@ -30,7 +30,7 @@ internal const val NOTIFICATIONS_SUBSCRIBE = """{"type":"subscribe","id":"$NOTIF
 private val profileJson = Json { ignoreUnknownKeys = true }
 
 /**
- * One `profiles` event: `profile.updated` (a person), `space.updated`, `notifications.updated`
+ * One `profiles` event: `profile.updated` (a person), `space.updated`, `space.permissions`, `notifications.updated`
  * (your account-level notification settings), `draft.updated` (one of your synced drafts) or
  * `scheduled.updated` (one of your scheduled messages).
  * Unknown types and malformed payloads are null, never fatal; absent picture or icon fields mean
@@ -45,6 +45,8 @@ internal fun profileEvent(event: JsonObject, json: Json = profileJson): ProfileE
             .takeIf { it.id.isNotEmpty() }?.let { ProfileEvent.Person(it) }
         "space.updated" -> json.decodeFromJsonElement(Space.serializer(), event.getValue("space"))
             .takeIf { it.id.isNotEmpty() && it.name.isNotEmpty() }?.let { ProfileEvent.SpaceChanged(it) }
+        "space.permissions" -> (event.getValue("spaceId") as JsonPrimitive).takeIf { it.isString && it.content.isNotEmpty() }
+            ?.let { ProfileEvent.SpacePermissions(it.content) }
         "draft.updated" -> json.decodeFromJsonElement(ServerDraft.serializer(), event.getValue("draft"))
             .takeIf { it.channelId.isNotEmpty() && it.threadRootId?.isEmpty() != true && it.updatedAt.isNotEmpty() }
             ?.let { ProfileEvent.DraftUpdated(it) }

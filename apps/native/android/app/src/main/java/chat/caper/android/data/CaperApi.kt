@@ -801,6 +801,57 @@ class CaperApi(
     suspend fun removeSpaceMember(token: String, space: String, member: String) {
         request<Unit>("/api/spaces/${space.pathId()}/members/${member.pathId()}", "DELETE", token)
     }
+    /** A role just above `@everyone`; a [template] key from permissions.json fills the bits (and a blank name). */
+    suspend fun createRole(token: String, space: String, name: String, color: Int?, permissions: Long?, template: String?): SpaceRole = post(
+        "/api/spaces/${space.pathId()}/roles",
+        buildJsonObject {
+            put("name", name.trim())
+            if (color != null) put("color", color)
+            if (permissions != null) put("permissions", permissions.toString())
+            if (template != null) put("template", template)
+        }, token,
+    )
+    /** Null [name] or [permissions] leave them; with [setColor], [color] replaces the color (null clears it). */
+    suspend fun updateRole(
+        token: String, space: String, role: String, name: String? = null, color: Int? = null, setColor: Boolean = false, permissions: Long? = null,
+    ): SpaceRole = request(
+        "/api/spaces/${space.pathId()}/roles/${role.pathId()}", "PATCH", token,
+        buildJsonObject {
+            if (name != null) put("name", name.trim())
+            if (setColor) put("color", color)
+            if (permissions != null) put("permissions", permissions.toString())
+        }.toString(),
+    )
+    suspend fun deleteRole(token: String, space: String, role: String) {
+        request<Unit>("/api/spaces/${space.pathId()}/roles/${role.pathId()}", "DELETE", token)
+    }
+    /** Every role except `@everyone`, highest first. */
+    suspend fun orderRoles(token: String, space: String, roleIds: List<String>) {
+        request<Unit>("/api/spaces/${space.pathId()}/roles/order", "PUT", token,
+            buildJsonObject { putJsonArray("roles") { roleIds.forEach { add(it.pathId()) } } }.toString())
+    }
+    suspend fun setMemberRoles(token: String, space: String, member: String, roleIds: List<String>): MemberRoles = request(
+        "/api/spaces/${space.pathId()}/members/${member.pathId()}/roles", "PUT", token,
+        buildJsonObject { putJsonArray("roleIds") { roleIds.forEach { add(it.pathId()) } } }.toString(),
+    )
+    /** `@everyone` first. */
+    suspend fun channelOverwrites(token: String, space: String, channel: String): ChannelOverwriteList =
+        get("/api/spaces/${space.pathId()}/channels/${channel.pathId()}/overwrites", token)
+    /** [type] is `role` or `member`; both bit sets zero removes it. */
+    suspend fun setChannelOverwrite(token: String, space: String, channel: String, type: String, id: String, allow: Long, deny: Long): ChannelOverwrite {
+        require(type == "role" || type == "member") { "Invalid overwrite type." }
+        return request(
+            "/api/spaces/${space.pathId()}/channels/${channel.pathId()}/overwrites/$type/${id.pathId()}", "PUT", token,
+            buildJsonObject { put("allow", allow.toString()); put("deny", deny.toString()) }.toString(),
+        )
+    }
+    suspend fun deleteChannelOverwrite(token: String, space: String, channel: String, type: String, id: String) {
+        require(type == "role" || type == "member") { "Invalid overwrite type." }
+        request<Unit>("/api/spaces/${space.pathId()}/channels/${channel.pathId()}/overwrites/$type/${id.pathId()}", "DELETE", token)
+    }
+    /** Newest first, 50 per page; [before] is the previous page's `next`. */
+    suspend fun auditLog(token: String, space: String, before: String? = null): AuditLogPage =
+        get("/api/spaces/${space.pathId()}/audit-log" + (before?.let { "?before=${java.net.URLEncoder.encode(it, "UTF-8")}" } ?: ""), token)
     suspend fun channelMembers(token: String, space: String, channel: String): MemberList =
         get("/api/spaces/${space.pathId()}/channels/${channel.pathId()}/members", token)
     suspend fun addChannelMember(token: String, space: String, channel: String, username: String): Member = post(

@@ -324,7 +324,10 @@ export interface MessageRowProps {
   viewerId?: string;
   /** The chat author, when the viewer has one. */
   ownId?: string;
+  /** No replies from the composer. */
   readOnly: boolean;
+  /** Reactions follow their own permission; defaults to `!readOnly`. */
+  canReact?: boolean;
   channelId?: string;
   timeFormatter: Intl.DateTimeFormat;
   /** Dates headers older than yesterday. */
@@ -369,6 +372,7 @@ function MessageRowView({
   viewerId,
   ownId,
   readOnly,
+  canReact = !readOnly,
   channelId,
   timeFormatter,
   dateTimeFormatter,
@@ -726,7 +730,7 @@ function MessageRowView({
                   role="group"
                   aria-label={`Actions for ${message.author.name}'s message`}
                 >
-                  {!readOnly &&
+                  {canReact &&
                     canAct &&
                     viewerId &&
                     !deleted &&
@@ -766,22 +770,24 @@ function MessageRowView({
                   )}
                   {!deleted && (
                     <>
-                      <button
-                        type="button"
-                        className="chat-add-reaction"
-                        onClick={(event) => actions.toggleReactionPicker(message.id, event.currentTarget, inThread)}
-                        onMouseEnter={() => {
-                          if (viewerId && !readOnly && canAct) preloadReactionPicker();
-                        }}
-                        onFocus={preloadReactionPicker}
-                        disabled={!viewerId || readOnly || !canAct}
-                        aria-label="Add reaction"
-                        title="Add reaction"
-                        aria-haspopup="dialog"
-                        aria-expanded={emojiOpen}
-                      >
-                        {tools && <SmilePlus size={14} aria-hidden="true" />}
-                      </button>
+                      {canReact && (
+                        <button
+                          type="button"
+                          className="chat-add-reaction"
+                          onClick={(event) => actions.toggleReactionPicker(message.id, event.currentTarget, inThread)}
+                          onMouseEnter={() => {
+                            if (viewerId && canAct) preloadReactionPicker();
+                          }}
+                          onFocus={preloadReactionPicker}
+                          disabled={!viewerId || !canAct}
+                          aria-label="Add reaction"
+                          title="Add reaction"
+                          aria-haspopup="dialog"
+                          aria-expanded={emojiOpen}
+                        >
+                          {tools && <SmilePlus size={14} aria-hidden="true" />}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="chat-message-actions-trigger"
@@ -801,7 +807,7 @@ function MessageRowView({
                     message={message}
                     channelId={channelId}
                     authorId={viewerId}
-                    readOnly={readOnly || !canAct}
+                    readOnly={!canReact || !canAct}
                     save={reactionSave}
                     onReact={actions.react}
                     onShowReactors={(emoji, anchor) => actions.showReactors(message.id, emoji, anchor)}

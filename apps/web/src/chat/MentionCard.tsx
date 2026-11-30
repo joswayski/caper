@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Ban, Ellipsis, MessageCircle, UserPlus, X } from "lucide-react";
 import {
   autoUpdate,
@@ -51,8 +51,10 @@ type MentionCardProps = {
   onMessage?: (username: string) => Promise<void>;
   /** The account host uses the existing block confirmation. */
   onBlock?: (author: ChatAuthor) => void;
-  /** Only non-demo spaces owned by the signed-in account. */
+  /** Only non-demo spaces the signed-in account can invite to. */
   spaces?: Space[];
+  /** More for this person below their identity, such as role checkboxes in a space. */
+  extra?: ReactNode;
 };
 
 /** Who a mention points at, with a composer to message them directly. */
@@ -65,7 +67,7 @@ export default function MentionCard(props: MentionCardProps) {
   );
 }
 
-function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [] }: MentionCardProps) {
+function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], extra }: MentionCardProps) {
   const { person: snapshot, anchor, drawer } = target;
   const account = useSyncExternalStore(subscribeAccount, getRememberedAccount, () => undefined);
   const profiles = useSyncExternalStore(subscribeProfiles, getProfiles, getServerProfiles);
@@ -260,7 +262,7 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [] }: 
           </>
         )}
         {!person.self && !blocked && choosingSpace && (
-          <ul className="chat-profile-spaces" aria-label="Spaces you own">
+          <ul className="chat-profile-spaces" aria-label="Spaces you can invite to">
             {spaces.map((space) => (
               <li key={space.id}>
                 <button
@@ -280,6 +282,7 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [] }: 
             ))}
           </ul>
         )}
+        {extra}
         {status && (
           <p className="chat-profile-status" role="status">
             {status}
