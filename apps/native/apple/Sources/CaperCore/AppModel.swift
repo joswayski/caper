@@ -881,6 +881,17 @@ public final class AppModel {
         }
     }
 
+    #if os(macOS)
+    /// At launch: notification clicks, including a push that launched Caper,
+    /// reach the app from here on.
+    public func installNotificationHandling() { desktopNotifications.install() }
+
+    /// The APNs device token, from the app delegate.
+    public func registeredForRemoteNotifications(deviceToken: Data) {
+        desktopNotifications.registered(deviceToken: deviceToken)
+    }
+    #endif
+
     /// Input anywhere in the app: this device was used just now (see `InputActivity`).
     private func reportInput() {
         Task { await self.chat.reportActivity(); await self.profileGateway.reportActivity() }

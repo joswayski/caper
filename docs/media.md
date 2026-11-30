@@ -1195,7 +1195,8 @@ join dialog and loads its preview, after sign-in and the profile step if needed.
   `/.well-known/apple-app-site-association` (team `NAUU43LATL`, `chat.caper.ios`).
   If a TestFlight export fails on the profile, enable Associated Domains for
   `chat.caper.ios` in the Apple developer portal.
-- Mac: `caper://` only; the Developer ID build has no provisioning profile.
+- Mac: `caper://` only; the Developer ID build's provisioning profile (when
+  present, for push) grants no Associated Domains.
 - Android: verified App Links for `https://caper.chat/invite/` against
   `/.well-known/assetlinks.json` (`apps/web/src/server/app-links.ts`), which lists
   the upload key that signs the GitHub APK. Play re-signs store installs, so their
@@ -3762,6 +3763,7 @@ Cloudflare resources: Realtime SFU app `caper-voice-mvp`
 | `NOTIFICATIONS_ENABLED` | `true` starts phone-push workers in the API role (requires `CHAT_ENABLED`). Default off: `GET /api/push/config` lists no platform. |
 | `PUSH_PLATFORMS` | Comma-separated `apns`, `apnsSandbox`, `fcm`. A platform is advertised only when listed and its credentials load. |
 | `APNS_TEAM_ID`, `APNS_TOPIC` | Apple team ID; topic defaults to `chat.caper.ios`. |
+| `APNS_MACOS_TOPIC` | The Mac app's topic for devices registered with that `appId`; defaults to `chat.caper.macos`. |
 | `APNS_KEY_ID`, `APNS_PRIVATE_KEY` | Production APNs auth key (`.p8` PEM; real newlines or `\n` escapes) for `apns`. |
 | `APNS_SANDBOX_KEY_ID`, `APNS_SANDBOX_PRIVATE_KEY` | Sandbox key for `apnsSandbox` (Xcode builds, staging). |
 | `FCM_SERVICE_ACCOUNT_JSON` | Firebase service-account JSON key (one string) for `fcm`. |
@@ -4663,6 +4665,14 @@ publish releases or submit to stores.
   and ticket stapling. Ticket-service exit 68 retries up to nine attempts with
   capped exponential backoff; invalid/revoked tickets fail immediately. See
   [Apple's distribution guidance](https://developer.apple.com/developer-id/).
+  APNs (see [Mac push](notifications.md#mac-push-apns)) additionally needs a
+  **Developer ID** provisioning profile for the Mac bundle ID with Push
+  Notifications, stored base64 as `apple.developer_id_macos_profile_base64` in
+  `production/signing/release`. `sign-and-notarize.sh` checks that it names the
+  team, bundle ID and production push, embeds it as
+  `Contents/embedded.provisionprofile` and adds `aps-environment`; without it the
+  app is signed without push, because macOS refuses to launch a restricted
+  entitlement without a matching profile.
 - **iPhone:** TestFlight needs the registered bundle ID, App Store Connect app and
   an App Store distribution archive. After processing reports `VALID`,
   tester-group assignment can return HTTP 404; distribution retries that for up to

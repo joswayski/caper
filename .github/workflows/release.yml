@@ -231,6 +231,12 @@ jobs:
             echo "::add-mask::$(jq -r ".$key" "$secret")"
           done
           jq -r .developer_id_p12_base64 "$secret" | base64 --decode >"$RUNNER_TEMP/developer-id.p12"
+          # Optional Developer ID provisioning profile with Push Notifications:
+          # sign-and-notarize.sh embeds it and adds the APNs entitlement.
+          if jq -e '.developer_id_macos_profile_base64 | strings | length > 0' "$secret" >/dev/null; then
+            jq -r .developer_id_macos_profile_base64 "$secret" | base64 --decode >"$RUNNER_TEMP/caper-macos.provisionprofile"
+            echo "CAPER_MACOS_PROVISIONING_PROFILE=$RUNNER_TEMP/caper-macos.provisionprofile" >>"$GITHUB_ENV"
+          fi
           jq -r .app_store_connect_private_key "$secret" >"$RUNNER_TEMP/notary.p8"
           chmod 0600 "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary.p8"
           keychain_password="$(openssl rand -hex 24)"
@@ -276,7 +282,7 @@ jobs:
         if: always()
         run: |
           [[ -z "${CAPER_SIGNING_KEYCHAIN:-}" ]] || security delete-keychain "$CAPER_SIGNING_KEYCHAIN" || true
-          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/apple.json"
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/apple.json" "$RUNNER_TEMP/caper-macos.provisionprofile"
 
   # Cross-build Intel on the same local ARM64 VM and test under Rosetta.
   # This is not physical Intel/macOS 15 acceptance. publish still does not
