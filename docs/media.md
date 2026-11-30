@@ -5037,7 +5037,11 @@ macOS). The signed manifest's commit notes leave out commits no desktop app ship
 and label those for some desktop apps (`• Windows: …`, `• macOS, Linux: …`);
 `caper-updater check` shows its platform's lines without the label and drops the
 rest, unlabelled lines show everywhere, and older updaters show the label as text.
-TestFlight's What to Test and Play's release notes come from
+A release uploads to TestFlight or Google Play only when something built into
+that phone app changed since its last successful upload (`scripts/store_builds.py`:
+its own sources, the shared mobile library and assets, or release tooling), so
+desktop, web and server releases leave testers' builds alone; manual runs always
+upload. TestFlight's What to Test and Play's release notes come from
 `scripts/release_notes.py`: the drafted highlights for iOS or Android, else the
 release commit's pull request title when that commit ships in the app (or in no
 client), else the platform's five newest earlier highlights from

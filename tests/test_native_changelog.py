@@ -17,6 +17,12 @@ notes_spec = importlib.util.spec_from_file_location(
 release_notes = importlib.util.module_from_spec(notes_spec)
 with patch("sys.path", [str(Path(spec.origin).parent), *__import__("sys").path]):
     notes_spec.loader.exec_module(release_notes)
+stores_spec = importlib.util.spec_from_file_location(
+    "store_builds", Path(__file__).resolve().parents[1] / "scripts/store_builds.py"
+)
+store_builds = importlib.util.module_from_spec(stores_spec)
+with patch("sys.path", [str(Path(spec.origin).parent), *__import__("sys").path]):
+    stores_spec.loader.exec_module(store_builds)
 
 
 class ChangelogTests(unittest.TestCase):
@@ -332,6 +338,64 @@ class ChangelogTests(unittest.TestCase):
         self.assertEqual(result["changelog_from_build"], 4)
         with patch.object(changelog, "MAX_MANIFEST_BYTES", 10), self.assertRaises(ValueError):
             changelog.fit(result)
+
+
+class StoreBuildTests(unittest.TestCase):
+    def test_only_changes_built_into_a_phone_app_upload_it(self):
+        def uploads(*paths):
+            return [p for p in ("ios", "android") if store_builds.changed(p, paths)]
+
+        # Desktop, web and server changes leave both stores alone.
+        self.assertEqual(
+            uploads(
+                "apps/native/windows/src/scroll.rs",
+                "apps/native/desktop/build.sh",
+                "apps/native/client/src/chat.rs",
+                "apps/native/apple/Sources/CaperCore/AppKitCaperMenu.swift",
+                "apps/web/src/chat/Chat.tsx",
+                "apps/web/public/robots.txt",
+                "apps/api/src/lib.rs",
+                "apps/native/android/README.md",
+                "apps/native/android/app/src/test/java/ModelTest.kt",
+            ),
+            [],
+        )
+        self.assertEqual(uploads("apps/native/apple/Sources/CaperUIKit/Browse.swift"), ["ios"])
+        self.assertEqual(uploads("apps/native/apple/Sources/CaperCore/Chat.swift"), ["ios"])
+        self.assertEqual(uploads("apps/native/android/app/src/main/java/Chat.kt"), ["android"])
+        for shared in (
+            "apps/native/mobile/src/lib.rs",
+            "apps/native/client/src/names.rs",
+            "shared/messages/formatting.rs",
+            "apps/web/public/audio/speaker-test.wav",
+            ".github/workflows/release.yml",
+        ):
+            self.assertEqual(uploads(shared), ["ios", "android"], shared)
+
+    def test_the_last_upload_is_the_newest_push_run_whose_store_job_passed(self):
+        runs = [
+            {"id": 9, "status": "in_progress", "event": "push", "head_sha": "current"},
+            {"id": 8, "status": "completed", "event": "push", "head_sha": "skipped"},
+            {"id": 7, "status": "completed", "event": "push", "head_sha": "failed"},
+            {"id": 6, "status": "completed", "event": "push", "head_sha": "uploaded"},
+            {"id": 5, "status": "completed", "event": "workflow_dispatch", "head_sha": "manual"},
+        ]
+        jobs = {
+            8: [{"name": "iOS / TestFlight", "conclusion": "skipped"}],
+            7: [{"name": "iOS / TestFlight", "conclusion": "failure"}],
+            6: [{"name": "iOS / TestFlight", "conclusion": "success"}],
+            5: [{"name": "Android / release APK", "conclusion": "success"}],
+        }
+
+        def gh(path):
+            if "/jobs" in path:
+                return {"jobs": jobs[int(path.split("/runs/")[1].split("/")[0])]}
+            return {"workflow_runs": runs}
+
+        with patch.object(store_builds, "gh", gh):
+            self.assertEqual(store_builds.last_upload("o/r", "iOS / TestFlight", 9), "uploaded")
+            # A manual run may have built another commit, so it is no baseline.
+            self.assertIsNone(store_builds.last_upload("o/r", "Android / release APK", 9))
 
 
 if __name__ == "__main__":

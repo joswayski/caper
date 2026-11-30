@@ -7,7 +7,8 @@ name: Native release
 #   https://github.com/joswayski/caper/releases/download/native-latest/Caper-Windows-x64-Setup.exe
 #   https://github.com/joswayski/caper/releases/download/native-latest/Caper-Linux-x64.deb
 #   https://github.com/joswayski/caper/releases/download/native-latest/Caper-Linux-x64.tar.gz
-# and uploads the iPhone app to TestFlight. The Mac, Windows and Linux apps update
+# and uploads the phone apps to TestFlight and Google Play when they changed
+# (scripts/store_builds.py). The Mac, Windows and Linux apps update
 # themselves from latest.json (signed with the caper_update key) using
 # apps/native/updater. Each run is one release, versioned by its New York date
 # and daily revision (scripts/native_release_version.py; apps/native/README.md).
@@ -45,6 +46,7 @@ on:
       - scripts/native-update-retain.sh
       - scripts/play-upload.py
       - scripts/release_notes.py
+      - scripts/store_builds.py
       - scripts/testflight-distribute.py
       - scripts/vectorize-avatars.py
       - pyproject.toml
@@ -92,6 +94,8 @@ jobs:
       app_version: ${{ steps.version.outputs.app_version }}
       build: ${{ steps.version.outputs.build }}
       update_public_key: ${{ steps.update_key.outputs.public_key }}
+      ios: ${{ steps.stores.outputs.ios }}
+      android: ${{ steps.stores.outputs.android }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,6 +118,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/native_release_version.py
+      - id: stores
+        name: Choose the store builds
+        # TestFlight and Google Play get a build only when something in that app
+        # changed since its last upload; manual runs always upload.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/store_builds.py "${{ steps.sha.outputs.sha }}" >>"$GITHUB_OUTPUT"
       # Release tooling belongs to this workflow revision, not the chosen app
       # revision: rebuilding an older commit must not require it to have uv.lock.
       - uses: actions/upload-artifact@v4
@@ -293,6 +304,7 @@ jobs:
   testflight:
     name: iOS / TestFlight
     needs: resolve
+    if: needs.resolve.outputs.ios == 'true'
     runs-on: [self-hosted, josemac-sim]
     # Includes waiting for Apple to process the build before handing it to testers.
     timeout-minutes: 110
@@ -388,6 +400,7 @@ jobs:
   android:
     name: Android / release APK
     needs: resolve
+    if: needs.resolve.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
