@@ -2937,6 +2937,25 @@ button.recording-done:disabled {
   background: @caper_surface_raised;
 }
 
+/* The words so far while dictating, above the bar's controls: muted
+   italics, the newest line in view and at most three (older ones scroll
+   out of the top). They fade in (not without animations). */
+.dictation-words {
+  color: @caper_text_muted;
+  font-style: italic;
+  background: transparent;
+}
+
+.dictation-words.arriving {
+  animation: caper-fade-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes caper-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
 /* Transcribing, or what went wrong, above the input. */
 .dictation-row {
   padding: 2px 0 6px;

@@ -5411,6 +5411,12 @@ public final class ChatModel {
         catch { throw APIError(status: 0, message: VoiceMessage.dictationError(status: nil)) }
     }
 
+    /// Opens live dictation's socket (`/api/dictation/live`) for this account.
+    var liveDictation: @Sendable () async -> (any GatewaySocket)? {
+        let api = api
+        return { await api.liveDictationSocket() }
+    }
+
     /// Sends a recorded voice message on its own (the voice-message contract): the
     /// composer's text and files stay untouched, a reply target is honoured.
     /// The pending row appears at once with the local recording; the upload

@@ -41,6 +41,9 @@ pub struct MicTestControl {
     input_level: Arc<AtomicU32>,
     /// A voice message ended early because its input went away.
     input_lost: Arc<AtomicBool>,
+    /// Where a voice message's processed frames also go as they are
+    /// recorded (live dictation).
+    voice_frames: Arc<Mutex<Option<std::sync::mpsc::Sender<Vec<i16>>>>>,
 }
 
 struct TestDevices {
@@ -91,6 +94,15 @@ impl MicTestControl {
             playback_generation: Arc::new(AtomicU64::new(0)),
             input_level: Arc::new(AtomicU32::new(0)),
             input_lost: Arc::new(AtomicBool::new(false)),
+            voice_frames: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Also sends each processed 48 kHz frame of the voice message to
+    /// `frames` as it is recorded. Call before recording starts.
+    pub fn stream_voice_message(&self, frames: std::sync::mpsc::Sender<Vec<i16>>) {
+        if let Ok(mut slot) = self.voice_frames.lock() {
+            *slot = Some(frames);
         }
     }
 
@@ -799,6 +811,12 @@ impl MicTest {
         let mut recorded_epoch = None;
         let mut processing = true;
         let mut processor = None;
+        let frames = self
+            .control
+            .voice_frames
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
         while pcm.len() < limit {
             self.control.ensure_active()?;
             if self.control.finish_recording.load(Ordering::Acquire) {
@@ -885,7 +903,11 @@ impl MicTest {
                         }
                         None => unprocessed_voice_message(captured, settings),
                     };
-                    pcm.extend_from_slice(&data[..data.len().min(limit - pcm.len())]);
+                    let kept = &data[..data.len().min(limit - pcm.len())];
+                    pcm.extend_from_slice(kept);
+                    if let Some(frames) = &frames {
+                        let _ = frames.send(kept.to_vec());
+                    }
                     self.control.set_input_level(&data);
                     last_frame = Instant::now();
                 }

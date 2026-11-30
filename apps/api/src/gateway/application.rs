@@ -390,19 +390,7 @@ pub(super) async fn upgrade(
     if *state.drain.borrow() {
         return Err(chat::unavailable());
     }
-    if headers
-        .get("sec-fetch-site")
-        .is_some_and(|v| v == "cross-site")
-        || headers.get("origin").is_some_and(|origin| {
-            origin
-                .to_str()
-                .ok()
-                .and_then(|v| reqwest::Url::parse(v).ok())
-                .as_ref()
-                .and_then(|url| url.as_str().split('/').nth(2))
-                != headers.get("host").and_then(|v| v.to_str().ok())
-        })
-    {
+    if crate::cross_origin_socket(&headers) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "cross-origin socket refused",

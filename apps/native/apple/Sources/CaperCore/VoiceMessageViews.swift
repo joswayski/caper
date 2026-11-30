@@ -286,6 +286,9 @@ struct VoiceTarget {
     /// Without both, a tap or click records a voice message.
     var transcribe: (@MainActor (VoiceRecording) async throws -> String)? = nil
     var insert: (@MainActor (String) -> Bool)? = nil
+    /// Live dictation's socket (`/api/dictation/live`): the words show while
+    /// dictating and Done needs no upload. Without it Done posts the recording.
+    var liveDictation: (@Sendable () async -> (any GatewaySocket)?)? = nil
     /// Embedded native composers can disappear before the start task runs.
     var isCurrent: (@MainActor () -> Bool)? = nil
 
@@ -300,9 +303,11 @@ struct VoiceTarget {
         else { reason = "You can attach up to \(AttachmentPolicy.maxAttachments) files." }
         var transcribe: (@MainActor (VoiceRecording) async throws -> String)?
         var insert: (@MainActor (String) -> Bool)?
+        var liveDictation: (@Sendable () async -> (any GatewaySocket)?)?
         if let controller {
             transcribe = { recording in try await chat.dictate(recording) }
             insert = { words in controller.dictateAction?(words) ?? false }
+            liveDictation = chat.liveDictation
         }
         return VoiceTarget(owner: VoiceComposerID(chat: chat, inThread: inThread),
                            enabled: sendsOnStop ? chat.canRecordVoice(inThread: inThread) : chat.canStageVoice(inThread: inThread),
@@ -310,7 +315,7 @@ struct VoiceTarget {
                            identifier: inThread ? "thread-voice" : "composer-voice",
                            send: { await chat.sendVoice($0, inThread: inThread) },
                            stage: { chat.stageVoice($0, inThread: inThread) },
-                           transcribe: transcribe, insert: insert)
+                           transcribe: transcribe, insert: insert, liveDictation: liveDictation)
     }
 
     /// Done or Stop (or a released hold, or the 10:00 limit): a dictation is
@@ -319,8 +324,9 @@ struct VoiceTarget {
     @MainActor static func finish(_ target: VoiceTarget, asVoice: Bool = false) async {
         let recorder = VoiceMessageRecorder.shared
         let dictating = recorder.dictating && !asVoice && target.dictates
-        guard recorder.isRecording(target.owner), let recording = await recorder.finish() else { return }
-        if dictating { transcribe(recording, for: target) } else { await keep(recording, for: target) }
+        guard recorder.isRecording(target.owner), let finished = await recorder.finish(keepingLive: dictating) else { return }
+        if dictating { transcribe(finished.recording, for: target, live: finished.live) }
+        else { await keep(finished.recording, for: target) }
     }
 
     @MainActor static func keep(_ recording: VoiceRecording, for target: VoiceTarget) async {
@@ -330,9 +336,11 @@ struct VoiceTarget {
         }
     }
 
-    /// Transcribes and inserts; a failure keeps the audio for Retry or "Keep as voice note".
-    @MainActor static func transcribe(_ recording: VoiceRecording, for target: VoiceTarget) {
-        guard let transcribe = target.transcribe, let insert = target.insert else { return }
+    /// Inserts the live words (`live`, when they come back) or else the
+    /// recording's (`POST /api/dictation`, as Retry always does); a failure
+    /// keeps the audio for Retry or "Keep as voice note".
+    @MainActor static func transcribe(_ recording: VoiceRecording, for target: VoiceTarget, live: LiveDictation? = nil) {
+        guard let transcribe = target.transcribe, let insert = target.insert else { live?.close(); return }
         let recorder = VoiceMessageRecorder.shared
         recorder.dictation?.task?.cancel()
         let fail = { (reason: String) in
@@ -342,7 +350,17 @@ struct VoiceTarget {
         var dictation = VoiceDictation(target: target, recording: recording)
         dictation.task = Task { @MainActor in
             do {
-                let words = try await transcribe(recording)
+                // Cancelling (Discard) closes the socket and ends the wait.
+                let spoken = await live?.result()
+                guard !Task.isCancelled, recorder.dictation?.recording == recording else { return }
+                let words: String
+                if let spoken {
+                    // Nothing was uploaded: a composer that has moved on drops them, as its transcribe would.
+                    guard target.isCurrent?() != false else { VoiceTarget.dropDictation(); return }
+                    words = spoken
+                } else {
+                    words = try await transcribe(recording)
+                }
                 guard !Task.isCancelled, recorder.dictation?.recording == recording else { return }
                 if words.isEmpty { fail("No words heard.") }
                 else if insert(words) {
@@ -436,7 +454,8 @@ struct VoiceRecordButton: View {
         let target = target
         Task {
             guard target.isCurrent?() != false else { return }
-            await VoiceMessageRecorder.shared.start(for: target.owner, handsFree: handsFree, dictating: target.dictates) {
+            await VoiceMessageRecorder.shared.start(for: target.owner, handsFree: handsFree, dictating: target.dictates,
+                                                    liveDictation: target.dictates ? target.liveDictation : nil) {
                 // 10:00: stop, then stage or send, on every platform.
                 Task { @MainActor in await VoiceTarget.finish(target) }
             }
@@ -714,14 +733,19 @@ struct VoiceRecordingBar: View {
     private var recorder: VoiceMessageRecorder { .shared }
 
     var body: some View {
-        HStack(spacing: 10) {
-            discard.opacity(recorder.holding ? 0 : 1).disabled(recorder.holding)
-            VoiceRecordingTimer(elapsedMs: recorder.elapsedMs)
-            VoiceLiveBars()
-            if recorder.dictating { asVoiceNote }
+        VStack(alignment: .leading, spacing: 2) {
+            if recorder.dictating && !recorder.liveWords.isEmpty {
+                VoiceLiveWords(text: recorder.liveWords, identifier: "\(target.identifier)-words")
+            }
+            HStack(spacing: 10) {
+                discard.opacity(recorder.holding ? 0 : 1).disabled(recorder.holding)
+                VoiceRecordingTimer(elapsedMs: recorder.elapsedMs)
+                VoiceLiveBars()
+                if recorder.dictating { asVoiceNote }
+            }
+            .padding(.trailing, recorder.dictating ? 4 : 12)
+            .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
         }
-        .padding(.trailing, recorder.dictating ? 4 : 12)
-        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
         .background(CaperTheme.composer)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(recorder.dictating ? "Dictating" : "Recording voice message")
@@ -764,6 +788,37 @@ struct VoiceRecordingBar: View {
         .modifier(ControlPointer())
     }
 
+}
+#endif
+
+/// The words so far while dictating (`LiveDictationWords`): bottom-aligned
+/// in at most three lines, so older lines leave through the faded top.
+#if os(iOS)
+struct VoiceLiveWords: View {
+    let text: String
+    let identifier: String
+    private static let limit = ceil((UIFont(name: "Figtree-Regular", size: LiveDictationWords.size)
+        ?? .systemFont(ofSize: LiveDictationWords.size)).lineHeight * CGFloat(LiveDictationWords.lines))
+
+    var body: some View {
+        Text(text)
+            .font(CaperTheme.font(LiveDictationWords.size)).italic().foregroundStyle(CaperTheme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, maxHeight: Self.limit, alignment: .bottomLeading)
+            .clipped()
+            .padding(.horizontal, LiveDictationWords.inset).padding(.top, LiveDictationWords.top)
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: LiveDictationWords.fade)
+                    Color.black
+                }
+            }
+            .modifier(Entrance(animation: CaperMotion.easeOut(CaperMotion.fast)))
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.updatesFrequently)
+            .accessibilityIdentifier(identifier)
+    }
 }
 #endif
 

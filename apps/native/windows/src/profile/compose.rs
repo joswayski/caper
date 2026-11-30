@@ -250,6 +250,7 @@ impl App {
                     p.input.clone(),
                     p.input_percent,
                     p.processing_strength,
+                    None,
                     || {},
                 );
                 self.profile.as_mut().unwrap().recording = Some(Recording {

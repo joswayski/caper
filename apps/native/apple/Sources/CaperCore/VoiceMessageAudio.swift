@@ -95,14 +95,22 @@ final class VoiceMessageRecorder {
     /// slid up to the lock, or the Mac's click): the bar shows Discard and Stop.
     var handsFree = false
     /// The recording is dictation (a tap or click): Done inserts its words.
-    /// A hold, the lock or "Voice note" makes it a voice message.
-    var dictating = false
+    /// A hold, the lock or "Voice note" makes it a voice message, which stops
+    /// live dictation.
+    var dictating = false {
+        didSet { if !dictating { endLive() } }
+    }
+    /// While dictating, the words so far (live dictation), replaced as they come.
+    private(set) var liveWords = ""
     /// A finished dictation being transcribed, or one that failed (its audio
     /// kept for Retry or "Keep as voice note").
     var dictation: VoiceDictation?
 
     /// The processed recording; nil while the plain recorder is the fallback.
     @ObservationIgnored private var capture: ProcessedVoiceCapture?
+    /// Live dictation of the processed recording; nil without it (the plain
+    /// recorder, a voice message, or a socket that gave up).
+    @ObservationIgnored private var live: LiveDictation?
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var fileURL: URL?
     /// Linear RMS readings over the whole recording, the waveform's fallback
@@ -144,9 +152,11 @@ final class VoiceMessageRecorder {
     /// Asks for the microphone on first use, then starts recording. Returns
     /// false when denied or failed (the composer shows the notice) or when
     /// cancelled meanwhile. `onLimit` runs once the 10-minute limit is reached;
-    /// the caller then finishes and sends.
+    /// the caller then finishes and sends. `liveDictation` opens the socket
+    /// that shows the words while dictating the processed recording.
     @discardableResult
     func start(for owner: VoiceComposerID, handsFree: Bool = true, dictating: Bool = false,
+               liveDictation: (@Sendable () async -> (any GatewaySocket)?)? = nil,
                onLimit: @escaping () -> Void) async -> Bool {
         cancel()
         generation += 1
@@ -195,6 +205,8 @@ final class VoiceMessageRecorder {
         if let processed {
             capture = processed
             observeEngine(processed, attempt: attempt)
+            // Still a dictation (a hold may have made it a voice message meanwhile).
+            if self.dictating, let liveDictation { startLive(processed, connect: liveDictation, attempt: attempt) }
         } else {
             do {
                 try startPlainRecorder(url: url)
@@ -219,6 +231,25 @@ final class VoiceMessageRecorder {
             }
         }
         return true
+    }
+
+    /// Streams the processed audio to live dictation; its words show in the bar.
+    private func startLive(_ capture: ProcessedVoiceCapture, connect: @escaping @Sendable () async -> (any GatewaySocket)?, attempt: Int) {
+        let live = LiveDictation(connect: connect) { [weak self] words in
+            guard let self, self.generation == attempt, self.dictating, self.live != nil else { return }
+            self.liveWords = words
+        }
+        guard capture.stream(to: live) else { live.close(); return }
+        self.live = live
+    }
+
+    /// Live dictation stops: nothing more is sent or shown.
+    private func endLive() {
+        guard let live else { return }
+        self.live = nil
+        live.close()
+        capture?.stopStreaming()
+        liveWords = ""
     }
 
     /// Starts the call's microphone chain into `url`, or returns nil (logged,
@@ -314,25 +345,34 @@ final class VoiceMessageRecorder {
     }
 
     /// Stops and returns the recording, or nil when it was under a second
-    /// (discarded without uploading) or could not be read.
-    func finish() async -> VoiceRecording? {
+    /// (discarded without uploading) or could not be read. `keepingLive`
+    /// (Done while dictating): live dictation, if it ran, is asked for the
+    /// last words and returned with the recording; otherwise it is closed.
+    func finish(keepingLive: Bool = false) async -> (recording: VoiceRecording, live: LiveDictation?)? {
         guard phase == .recording, capture != nil || recorder != nil, let url = fileURL else { cancel(); return nil }
         let elapsed = elapsedMs
+        // Taken first, so `reset` (which ends dictating) doesn't close it.
+        let live = self.live
+        self.live = nil
         recorder?.stop()
-        // Stops the microphone, writes the processed tail and closes the file.
+        // Stops the microphone, writes the processed tail (and live dictation's) and closes the file.
         capture?.finish()
         let fallback = readings
         fileURL = nil
         reset()
+        // After the tail: Done asks for the last words straight away.
+        let kept = keepingLive ? live : nil
+        if let kept { kept.finish() } else { live?.close() }
         let measured = await AttachmentPreparer.durationMs(AVURLAsset(url: url))
         let duration = VoiceMessage.uploadDuration(measuredMs: measured, elapsedMs: elapsed)
         guard VoiceMessage.keeps(durationMs: duration) else {
+            kept?.close()
             AttachmentStaging.remove(url)
             return nil
         }
         // Per-slice RMS of the decoded recording; the meter readings if it can't be read.
         let rms = await Task.detached(priority: .userInitiated) { VoiceMessageRecorder.sliceRMS(of: url) }.value ?? fallback
-        return VoiceRecording(fileURL: url, durationMs: duration, waveform: VoiceWaveform.build(rms: rms))
+        return (VoiceRecording(fileURL: url, durationMs: duration, waveform: VoiceWaveform.build(rms: rms)), kept)
     }
 
     /// Decodes the recording in chunks into 64 per-slice RMS values.
@@ -373,6 +413,7 @@ final class VoiceMessageRecorder {
         recorder = nil; onLimit = nil
         phase = .idle; owner = nil
         elapsedMs = 0; levels = []; readings = []; lastReading = 0; pendingLevel = 0; lift = 0; holding = false; handsFree = false; dictating = false
+        liveWords = ""
         stopObservingInterruptions()
         stopObservingEngine()
         endSession()
@@ -492,7 +533,7 @@ private struct VoiceProcessorBox: @unchecked Sendable {
 }
 
 /// The one buffer a conversion may still take; nil flushes the converter.
-private final class VoiceConverterInput {
+final class VoiceConverterInput {
     private var buffer: AVAudioPCMBuffer?
     let ending: Bool
 
@@ -534,6 +575,8 @@ final class ProcessedVoiceCapture: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var writtenFrames: AVAudioFramePosition = 0
     private var writing = true
+    /// Live dictation's copy of the processed audio, while dictating.
+    private var live: LiveDictationPCM?
 
     private let lock = NSLock()
     private var squares: Double = 0
@@ -644,6 +687,17 @@ final class ProcessedVoiceCapture: @unchecked Sendable {
         return false
     }
 
+    /// Sends the processed audio to live dictation from now on, as it is
+    /// written. False when it can't be converted.
+    @MainActor func stream(to dictation: LiveDictation) -> Bool {
+        guard !closed, let pcm = LiveDictationPCM(inputSampleRate: format.sampleRate, send: { dictation.send($0) }) else { return false }
+        queue.sync { live = pcm }
+        return true
+    }
+
+    /// Stops sending audio to live dictation.
+    @MainActor func stopStreaming() { queue.sync { live = nil } }
+
     /// Stops the microphone, writes what is left and closes the file.
     @MainActor func finish() { close(keeping: true) }
 
@@ -659,6 +713,7 @@ final class ProcessedVoiceCapture: @unchecked Sendable {
             timer?.cancel(); timer = nil
             if keeping { drain(final: true) }
             writing = false
+            live = nil
             // Releasing the file finishes the MP4.
             file = nil
         }
@@ -675,9 +730,10 @@ final class ProcessedVoiceCapture: @unchecked Sendable {
             chunk.frameLength = AVAudioFrameCount(count)
             measure(UnsafeBufferPointer(start: samples, count: count))
             encode(chunk)
+            live?.add(chunk)
             if count < Int(chunk.frameCapacity) { break }
         }
-        if final { encode(nil) }
+        if final { encode(nil); live?.add(nil) }
     }
 
     private func measure(_ samples: UnsafeBufferPointer<Int16>) {

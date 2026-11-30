@@ -1,8 +1,10 @@
 //! Dictation and voice messages from a composer, as on the egui desktop.
 //! The microphone ("Dictate") replaces the input row with a recording bar:
 //! Discard, a live dot and timer, the input meter, "Voice note" and "Done,
-//! insert text". Done transcribes the recording (`POST /api/dictation`)
-//! and inserts the words at the caret; "Voice note" keeps it as a voice
+//! insert text". While recording, the audio streams to live dictation and
+//! the words so far show above the bar; Done inserts its final words at the
+//! caret (transcribing the recording with `POST /api/dictation` when live
+//! dictation has none); "Voice note" keeps it as a voice
 //! message instead, staged in the composer as a chip that plays and
 //! uploads at once and goes with the next Send. A failed dictation offers
 //! Retry, Keep as voice note and Discard. Escape discards; the recorder
@@ -11,7 +13,7 @@
 use super::{App, State};
 use crate::uploads::DraftFile;
 use caper_client::uploads::{Body, Prepared};
-use caper_client::voice_note::{self, LiveMeter, Recorder, RecorderEvent};
+use caper_client::voice_note::{self, LiveDictation, LiveMeter, Recorder, RecorderEvent};
 use caper_client::worker::Command;
 use gtk::{cairo, gdk, glib, prelude::*};
 use std::rc::Rc;
@@ -39,6 +41,8 @@ pub(super) struct Recording {
     /// "Voice note": keep this one as a voice message.
     as_voice: bool,
     meter: LiveMeter,
+    /// The words so far; `None` once it is a voice note (closed).
+    live: Option<LiveDictation>,
 }
 
 impl Recording {
@@ -63,6 +67,9 @@ pub(super) struct Dictation {
     origin: Origin,
     prepared: Arc<Prepared>,
     error: Option<String>,
+    /// Live dictation's final words, for the first attempt only (Retry
+    /// transcribes the recording).
+    live: Option<LiveDictation>,
 }
 
 impl State {
@@ -228,13 +235,13 @@ impl App {
 
     /// Opens the microphone, stopping any voice message that plays.
     fn start_recording(self: &Rc<Self>, thread: bool) {
-        let origin = {
+        let (origin, token) = {
             let mut state = self.state.borrow_mut();
             if !self.mic_state(&state, thread).0 {
                 return;
             }
             state.send_error = None;
-            state.origin(thread)
+            (state.origin(thread), state.token.clone())
         };
         let Some(origin) = origin else {
             return;
@@ -248,7 +255,9 @@ impl App {
                 voice.preferences.processing_strength,
             )
         };
-        let recorder = Recorder::start(input, gain, strength, || {});
+        // The words show on the bar's next frame.
+        let live = token.map(|token| LiveDictation::start(self.api.base(), token, || {}));
+        let recorder = Recorder::start(input, gain, strength, live.as_ref(), || {});
         self.recording.replace(Some(Recording {
             origin,
             recorder,
@@ -256,13 +265,14 @@ impl App {
             sending: false,
             as_voice: false,
             meter: LiveMeter::default(),
+            live,
         }));
         self.tick_recording();
         self.render();
     }
 
     /// Trash or Escape: dropping the recorder closes the microphone and
-    /// nothing is uploaded.
+    /// live dictation's socket, and nothing is uploaded.
     fn discard_recording(self: &Rc<Self>) {
         if self.recording.take().is_some() {
             self.render();
@@ -279,6 +289,12 @@ impl App {
             recording.sending = true;
             recording.as_voice |= as_voice;
             recording.recorder.finish();
+            // Done asks for the last words at once; a voice note drops them.
+            if recording.as_voice {
+                recording.live = None;
+            } else if let Some(live) = &recording.live {
+                live.finish();
+            }
         }
         self.render();
     }
@@ -369,6 +385,7 @@ impl App {
                         origin: recording.origin,
                         prepared,
                         error: None,
+                        live: recording.live,
                     }));
                     self.send_dictation();
                 }
@@ -405,6 +422,7 @@ impl App {
                 key: dictation.key,
                 audio: audio.clone(),
                 content_type: dictation.prepared.content_type.clone(),
+                live: dictation.live.take(),
             });
         }
         self.render();
@@ -662,6 +680,21 @@ impl App {
                 if bar.timer.label() != timer {
                     bar.timer.set_label(&timer);
                 }
+                // The words so far, only while dictating.
+                let words = recording
+                    .live
+                    .as_ref()
+                    .filter(|_| live)
+                    .map(LiveDictation::words)
+                    .unwrap_or_default();
+                if bar.words.label() != words {
+                    bar.words.set_label(&words);
+                    // At most three lines, plus the space above them.
+                    let line = bar.words.create_pango_layout(Some("Ag")).pixel_size().1;
+                    bar.words_frame
+                        .set_max_content_height(3 * line + bar.words.margin_top());
+                }
+                bar.words_frame.set_visible(!words.is_empty());
                 let note = if recording.sending && !recording.as_voice {
                     "Transcribing…"
                 } else if recording.sending && send_on_stop {

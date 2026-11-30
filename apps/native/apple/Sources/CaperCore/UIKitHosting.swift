@@ -324,7 +324,7 @@ private final class WeakController {
             send: { if current() { await base.send($0) } else { AttachmentStaging.remove($0.fileURL) } },
             stage: { if current() { base.stage($0) } else { AttachmentStaging.remove($0.fileURL) } },
             transcribe: { recording in guard current(), let transcribe = base.transcribe else { throw CancellationError() }; return try await transcribe(recording) },
-            insert: { current() && (base.insert?($0) ?? false) }, isCurrent: current)
+            insert: { current() && (base.insert?($0) ?? false) }, liveDictation: base.liveDictation, isCurrent: current)
     }
 
     /// While recording, the bar sits above the field, which stays editable.

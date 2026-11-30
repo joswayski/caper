@@ -157,6 +157,8 @@ pub struct Formats {
     pub direct_unread: IDWriteTextFormat,
     pub direct_note: IDWriteTextFormat,
     pub direct_initials: IDWriteTextFormat,
+    /// Live dictation's words so far (14, italic).
+    pub dictation: IDWriteTextFormat,
 }
 
 pub struct Gfx {
@@ -361,6 +363,15 @@ impl Gfx {
                 direct_unread: fmt(13.0, DWRITE_FONT_WEIGHT_BOLD)?,
                 direct_note: fmt(12.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
                 direct_initials: fmt(8.5, DWRITE_FONT_WEIGHT_BOLD)?,
+                dictation: dwrite.CreateTextFormat(
+                    w!("Figtree"),
+                    &fonts,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_ITALIC,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    14.0,
+                    w!("en-us"),
+                )?,
             };
             let f = &formats;
             for f in [

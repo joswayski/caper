@@ -1354,6 +1354,23 @@ async fn account_auth(
     Ok(next.run(request).await)
 }
 
+/// A WebSocket opened by another site's page. Browsers send the session cookie
+/// with any socket, so cookie-authenticated sockets must refuse these.
+fn cross_origin_socket(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v == "cross-site")
+        || headers.get("origin").is_some_and(|origin| {
+            origin
+                .to_str()
+                .ok()
+                .and_then(|v| reqwest::Url::parse(v).ok())
+                .as_ref()
+                .and_then(|url| url.as_str().split('/').nth(2))
+                != headers.get("host").and_then(|v| v.to_str().ok())
+        })
+}
+
 fn account_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("authorization")

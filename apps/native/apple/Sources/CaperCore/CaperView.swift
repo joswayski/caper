@@ -6433,7 +6433,8 @@ struct MentionCardView: View {
                            },
                            stage: { recording in _ = draft.stageVoice(recording) },
                            transcribe: { try await model.chat.dictate($0) },
-                           insert: { [autocomplete] in autocomplete.dictateAction?($0) ?? false })
+                           insert: { [autocomplete] in autocomplete.dictateAction?($0) ?? false },
+                           liveDictation: model.chat.liveDictation)
     }
 
     /// A staged file's square, or a staged voice note's chip.

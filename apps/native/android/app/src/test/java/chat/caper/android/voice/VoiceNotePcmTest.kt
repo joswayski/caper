@@ -60,3 +60,54 @@ class VoiceNotePcmTest {
         assertSame(plain, thrown)
     }
 }
+
+class Pcm16kTest {
+    @Test fun `48 kHz becomes 16 kHz by averaging each three samples, in 100 ms frames across reads`() {
+        val frames = mutableListOf<ShortArray>()
+        val pcm = Pcm16k(48_000) { frames += it }
+        // 4800 input samples (100 ms) in uneven reads: groups of three are 3, 6, 9, 3, 6, 9...
+        val input = ShortArray(4_800) { (3 * ((it / 3) % 3 + 1) + it % 3 - 1).toShort() }
+        var offset = 0
+        for (size in generateSequence(7) { it * 3 % 1_001 + 1 }) {
+            val read = minOf(size, input.size - offset)
+            pcm.add(input.copyOfRange(offset, offset + read), read)
+            offset += read
+            if (offset == input.size) break
+        }
+        assertEquals(1, frames.size)
+        assertEquals(Pcm16k.FRAME, frames[0].size)
+        assertArrayEquals(ShortArray(Pcm16k.FRAME) { (3 * (it % 3 + 1)).toShort() }, frames[0])
+    }
+
+    @Test fun `only the samples read count, and averages round and keep the full range`() {
+        val frames = mutableListOf<ShortArray>()
+        val pcm = Pcm16k(48_000) { frames += it }
+        repeat(Pcm16k.FRAME) { pcm.add(shortArrayOf(Short.MIN_VALUE, Short.MIN_VALUE, Short.MIN_VALUE, 1), 3) }
+        assertTrue(frames.single().all { it == Short.MIN_VALUE })
+        pcm.add(shortArrayOf(1, 2, 2), 3)
+        repeat(Pcm16k.FRAME - 1) { pcm.add(shortArrayOf(Short.MAX_VALUE, Short.MAX_VALUE, Short.MAX_VALUE), 3) }
+        assertEquals(2, frames.size)
+        assertEquals(2, frames[1][0].toInt())
+        assertEquals(Short.MAX_VALUE, frames[1][1])
+    }
+
+    @Test fun `the rest is sent at the end only when the socket would take it (20 ms or more)`() {
+        val frames = mutableListOf<ShortArray>()
+        val pcm = Pcm16k(48_000) { frames += it }
+        pcm.add(ShortArray(3 * (Pcm16k.MIN_FRAME - 1)), 3 * (Pcm16k.MIN_FRAME - 1))
+        pcm.end()
+        assertTrue(frames.isEmpty())
+        pcm.add(ShortArray(3 * Pcm16k.MIN_FRAME), 3 * Pcm16k.MIN_FRAME)
+        pcm.end()
+        assertEquals(Pcm16k.MIN_FRAME, frames.single().size)
+    }
+
+    @Test fun `rates that don't divide evenly keep 16 kHz on average`() {
+        var samples = 0
+        val pcm = Pcm16k(44_100) { samples += it.size }
+        repeat(10) { pcm.add(ShortArray(44_100), 44_100) }
+        pcm.end()
+        // 10 s of audio: 160,000 samples, give or take the one still averaging.
+        assertTrue(samples in 159_999..160_000)
+    }
+}

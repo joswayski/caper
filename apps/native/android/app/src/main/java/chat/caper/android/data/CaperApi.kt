@@ -393,6 +393,18 @@ class CaperApi(
         }
     }
 
+    /** Opens live dictation (`/api/dictation/live`); [onText] gets the whole transcript so far whenever it changes. */
+    fun liveDictation(token: String, onText: (String) -> Unit): LiveDictation {
+        val session = LiveDictation(onText)
+        val request = Request.Builder().url("$baseUrl/api/dictation/live")
+            .header("Authorization", "Bearer $token")
+            .build()
+        // Open for the whole recording: words arrive only when they change.
+        val open = client.newBuilder().callTimeout(java.time.Duration.ZERO).readTimeout(java.time.Duration.ZERO).build()
+        session.attach(open.newWebSocket(request, session))
+        return session
+    }
+
     /**
      * Reserves one upload of the bytes this device will store (after compression): their exact
      * size, the picked file's size, measured dimensions/duration and an optional preview. A

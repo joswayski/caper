@@ -1892,22 +1892,57 @@ each attempt with task `dictate`, no job, and the transcript replaced by its
 length. Each account may dictate 120 times an hour (on `space_invite_limits`,
 429 past it); without a provider it answers 503.
 
-Every client shows the same bar while dictating: discard, timer, live levels
-and a pulsing **Done** check (Enter is Done, Escape discards; on iPhone/iPad the
+### Live dictation
+
+While the person speaks, every client also streams the microphone to
+`GET /api/dictation/live`, a WebSocket on the API (signed in like any API call:
+the session cookie in browsers, `Authorization: Bearer` natively; other sites'
+pages are refused). Opening one counts as one dictation against the hourly
+limit; without a provider it answers 503 before upgrading. OpenRouter only
+transcribes whole clips, so the API does the streaming itself:
+
+- The client sends binary frames of 16 kHz mono 16-bit little-endian PCM (20 to
+  250 ms each, at most 64 KiB) as it records, and the text frame
+  `{"type":"done"}` when Done is pressed. Closing the socket discards.
+- The API measures each 20 ms against a running noise floor. A 500 ms pause
+  ends a phrase (keeping 200 ms of it, and 300 ms of lead-in before speech);
+  12 s without one cuts at the quietest moment of the last 1.5 s. Phrases with
+  under 160 ms of speech are dropped, so silence is never sent. Each phrase
+  goes to `AI_TRANSCRIBE_MODELS` as WAV, and the phrase still being spoken is
+  re-transcribed after each further second of audio (one at a time).
+- The API sends `{"type":"text","text":…}` with the whole transcript so far
+  whenever it changes (each phrase's text, or what it said while spoken), then,
+  after Done, `{"type":"done","text":…}` once every phrase is back, or
+  `{"type":"failed"}` when one could not be transcribed, and closes. Thirty
+  seconds without a frame, or a minute after Done without every phrase, ends it.
+- `ai_calls` records each attempt with task `dictate`, source
+  `{"dictation":"live","phrase":n,"interim":bool}` and the words replaced by
+  their length. Nothing else is kept.
+
+Clients keep recording as before, so any failure (no socket, `failed`, a
+dropped connection, no answer 15 s after Done) falls back to posting the
+recording to `POST /api/dictation`, and Retry always does. An empty `done`
+("Didn't catch any speech.") keeps the audio like any failed transcription.
+
+Every client shows the same bar while dictating: the words so far in muted
+italics above the controls (the newest line in view, at most three, older ones
+fading out of the top), then discard, timer, live levels and a pulsing **Done**
+check (Enter is Done, Escape discards; on iPhone/iPad the
 microphone itself becomes Done). Pointer layouts (web desktop, macOS, Windows,
 Linux) also show **Voice note**, which keeps the recording as a voice message
 instead, since a click can't hold; touch layouts (web mobile, iOS, Android)
 leave it out because holding the microphone records one. On web, iOS and
 Android the bar rises above the field (opacity and a short lift, instant under
 reduced motion) and the draft stays editable with the keyboard up, so typing
-carries on while recording. Once Done is pressed the recording is already on
-its way, so there is nothing to cancel: the microphone spins in place (on
+carries on while recording. Once Done is pressed the words are usually already
+there; otherwise nothing is left to cancel: the microphone spins in place (on
 Windows the bar says "Transcribing…") until the words land over the selection,
 adding a space where they touch a word. A failed transcription keeps the audio:
 "Couldn't insert your words." with Retry, "Keep as voice note" (or "Send as
 voice note" with the setting on) and Discard. A staged voice message only
 disables "Voice note" and holds; dictation still works. The fixture (`scripts/native-parity-fixture.mjs`)
-answers dictation with "TEST FIXTURE dictated words".
+answers dictation with "TEST FIXTURE dictated words"; its live socket shows
+one more of those words per second of audio and all of them 300 ms after Done.
 
 ### Flow
 

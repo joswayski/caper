@@ -3416,6 +3416,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         catch (_: Exception) { throw IOException(VoiceMessages.dictationError(null)) }
     }
 
+    /** Live dictation's words while speaking ([onText], on any thread); null when signed out or it can't open. */
+    internal fun liveDictation(onText: (String) -> Unit): LiveDictation? {
+        val token = accountToken ?: return null
+        return runCatching { api.liveDictation(token, onText) }.getOrNull()
+    }
+
     fun sendVoice(recording: File, durationMs: Long, waveform: String?, threadRootId: String? = null, broadcast: Boolean = false) {
         val state = mutable.value
         val channel = state.selectedChannel?.takeIf { it.joined }

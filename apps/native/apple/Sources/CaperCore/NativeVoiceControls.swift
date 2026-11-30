@@ -31,7 +31,8 @@ import QuartzCore
         startTask = Task { [weak self] in
             guard !Task.isCancelled, self?.startID == attempt, target.isCurrent?() != false else { return }
             let started = await VoiceMessageRecorder.shared.start(for: target.owner,
-                handsFree: self?.releasedHandsFree == true, dictating: target.dictates) {
+                handsFree: self?.releasedHandsFree == true, dictating: target.dictates,
+                liveDictation: target.dictates ? target.liveDictation : nil) {
                 Task { @MainActor in await VoiceTarget.finish(target) }
             }
             guard !Task.isCancelled, let self, self.startID == attempt else { return }
@@ -110,6 +111,11 @@ import AppKit
     private var stopButton: AppKitKitButton!
     /// In the microphone's place while a dictation's words come back.
     private let spinner = NSProgressIndicator()
+    /// The bar's live words, above its controls (not arranged).
+    private let words = AppKitLiveWords()
+    private var baseTop: CGFloat = 0
+    /// The bar's words changed its height; a host that frames it lays out again.
+    var heightChanged: (() -> Void)?
     init(session: NativeVoiceSession, kind: Kind) {
         self.session = session; self.kind = kind; super.init(frame: .zero)
         orientation = kind == .notice ? .vertical : .horizontal; alignment = kind == .notice ? .leading : .centerY; spacing = 8
@@ -133,6 +139,8 @@ import AppKit
             [discard!, timer, waveform, note!, stopButton!].forEach(addArrangedSubview)
             waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
             waveform.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            baseTop = edgeInsets.top
+            addSubview(words)
         }
         render()
     }
@@ -143,8 +151,19 @@ import AppKit
         else { observation.stop(); if kind == .microphone { session.stop() } }
     }
     override func layout() {
-        if kind == .bar { orientation = bounds.width < 300 ? .vertical : .horizontal }
+        if kind == .bar { orientation = bounds.width < 300 ? .vertical : .horizontal; fitWords() }
         super.layout()
+    }
+    /// The live words' height above the bar's controls at `width` (0 without words).
+    func wordsHeight(for width: CGFloat) -> CGFloat { words.height(for: width) }
+    /// Makes room above the controls for the words at the current width.
+    private func fitWords() {
+        let height = words.height(for: bounds.width)
+        words.frame = NSRect(x: 0, y: isFlipped ? 0 : bounds.height - height, width: bounds.width, height: height)
+        guard abs(edgeInsets.top - baseTop - height) > 0.5 else { return }
+        edgeInsets.top = baseTop + height
+        // An Auto Layout host (the quick composer) measures again.
+        superview?.needsLayout = true
     }
     override var acceptsFirstResponder: Bool { kind == .bar }
     override func keyDown(with event: NSEvent) {
@@ -196,6 +215,13 @@ import AppKit
         timer.stringValue = VoiceDuration.format(ms: recorder.elapsedMs)
         timer.setAccessibilityLabel(timer.stringValue)
         waveform.update(); note.isHidden = !recorder.dictating
+        if kind == .bar {
+            // The words so far, only while dictating (not a held voice message).
+            words.setAccessibilityIdentifier("\(target.identifier)-words")
+            if words.show(recorder.dictating && recorder.isRecording(target.owner) ? recorder.liveWords : "") {
+                fitWords(); needsLayout = true; heightChanged?()
+            }
+        }
         discard.setAccessibilityIdentifier("\(target.identifier)-discard")
         discard.setAccessibilityLabel(recorder.dictating ? VoiceMessage.discardDictationLabel : VoiceMessage.discardLabel)
         note.setAccessibilityIdentifier("\(target.identifier)-as-note")
@@ -203,6 +229,65 @@ import AppKit
         stopButton.setAccessibilityLabel(recorder.dictating ? VoiceMessage.doneLabel : VoiceMessage.stopLabel)
         stopButton.setAccessibilityIdentifier("\(target.identifier)-stop")
         if kind == .bar { setAccessibilityIdentifier("\(target.identifier)-recording"); setAccessibilityLabel(recorder.dictating ? "Dictating" : "Recording voice message") }
+    }
+}
+
+/// The words so far above the bar's controls (`LiveDictationWords`), drawn
+/// bottom-aligned so older lines leave through the faded top.
+@MainActor private final class AppKitLiveWords: NSView {
+    private(set) var text = ""
+    override var isFlipped: Bool { true }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true; clipsToBounds = true; isHidden = true
+        setAccessibilityElement(true); setAccessibilityRole(.staticText)
+    }
+    convenience init() { self.init(frame: .zero) }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    private var attributed: NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: AppKitKit.font(LiveDictationWords.size), .foregroundColor: AppKitKit.muted,
+                                                      .obliqueness: LiveDictationWords.obliqueness])
+    }
+    private var limit: CGFloat {
+        ceil(NSLayoutManager().defaultLineHeight(for: AppKitKit.font(LiveDictationWords.size)) * CGFloat(LiveDictationWords.lines))
+    }
+    private func fullHeight(_ width: CGFloat) -> CGFloat {
+        ceil(attributed.boundingRect(with: NSSize(width: max(1, width), height: .greatestFiniteMagnitude),
+                                     options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
+    }
+    func height(for width: CGFloat) -> CGFloat {
+        let inset = LiveDictationWords.inset
+        guard !text.isEmpty, width > inset * 2 else { return 0 }
+        return min(fullHeight(width - inset * 2), limit) + LiveDictationWords.top
+    }
+    /// Replaces the words (the whole transcript so far); true when they changed.
+    func show(_ text: String) -> Bool {
+        guard text != self.text else { return false }
+        let appearing = self.text.isEmpty && !text.isEmpty
+        self.text = text
+        isHidden = text.isEmpty; needsDisplay = true
+        setAccessibilityLabel(text)
+        if appearing, let layer, !CaperAccessibility.reduceMotion {
+            let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0; fade.toValue = 1
+            fade.duration = CaperMotion.fast; fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+            layer.add(fade, forKey: "arrive")
+        }
+        return true
+    }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        let inset = LiveDictationWords.inset, width = bounds.width - inset * 2
+        guard !text.isEmpty, width > 0 else { return }
+        let words = attributed, full = fullHeight(width)
+        // The newest line sits at the bottom; older ones rise past the top.
+        words.draw(with: NSRect(x: inset, y: bounds.height - full, width: width, height: full), options: [.usesLineFragmentOrigin, .usesFontLeading])
+        guard let context = NSGraphicsContext.current?.cgContext,
+              let gradient = CGGradient(colorsSpace: nil, colors: [NSColor.black.cgColor, NSColor.clear.cgColor] as CFArray, locations: [0, 1]) else { return }
+        // Erase toward the top edge (flipped: y 0 is the top), so older lines fade out.
+        context.saveGState()
+        context.setBlendMode(.destinationOut)
+        context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: LiveDictationWords.fade), options: [])
+        context.restoreGState()
     }
 }
 
@@ -251,6 +336,12 @@ import UIKit
     private var discard: UIButton!
     private var active = false, generation = 0
     private var noticeKey: String?
+    /// The bar's live words, above its controls (not arranged), and the
+    /// minimum that keeps the controls' 42-point row under them.
+    private let words = UIKitLiveWords()
+    private lazy var wordsMinimum = heightAnchor.constraint(greaterThanOrEqualToConstant: 0)
+    /// The bar's words changed its height; a host that sizes to it measures again.
+    var heightChanged: (() -> Void)?
     init(session: NativeVoiceSession, kind: Kind) {
         self.session = session; self.kind = kind; super.init(frame: .zero)
         axis = kind == .notice ? .vertical : .horizontal; alignment = kind == .notice ? .fill : .center
@@ -276,6 +367,7 @@ import UIKit
             directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 14)
             waveform.heightAnchor.constraint(equalToConstant: 24).isActive = true
             waveform.widthAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
+            addSubview(words)
         }
         render()
     }
@@ -287,6 +379,21 @@ import UIKit
     private func observe(_ token: Int) {
         guard active, token == generation else { return }
         withObservationTracking { render() } onChange: { [weak self] in Task { @MainActor [weak self] in self?.observe(token) } }
+    }
+    override func layoutSubviews() {
+        if kind == .bar, fitWords() { DispatchQueue.main.async { [weak self] in self?.heightChanged?() } }
+        super.layoutSubviews()
+    }
+    /// Makes room above the controls for the words at the current width;
+    /// true when the bar's height changes.
+    @discardableResult private func fitWords() -> Bool {
+        let height = words.height(for: bounds.width)
+        words.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        guard abs(directionalLayoutMargins.top - height) > 0.5 else { return false }
+        directionalLayoutMargins.top = height
+        wordsMinimum.constant = height + 42
+        wordsMinimum.isActive = height > 0
+        return true
     }
     func render() {
         session.synchronize()
@@ -311,6 +418,13 @@ import UIKit
         discard.accessibilityIdentifier = "\(target.identifier)-discard"
         discard.accessibilityLabel = recorder.dictating ? VoiceMessage.discardDictationLabel : VoiceMessage.discardLabel
         if kind == .bar { accessibilityIdentifier = "\(target.identifier)-recording"; accessibilityLabel = recorder.dictating ? "Dictating" : "Recording voice message" }
+        if kind == .bar {
+            // The words so far, only while dictating (not a held voice message).
+            words.accessibilityIdentifier = "\(target.identifier)-words"
+            if words.show(recorder.dictating && recorder.isRecording(target.owner) ? recorder.liveWords : "") {
+                fitWords(); setNeedsLayout(); heightChanged?()
+            }
+        }
     }
 
     private func renderNotice(target: VoiceTarget, recorder: VoiceMessageRecorder) {
@@ -557,6 +671,61 @@ import UIKit
                                 width: UIKitVoiceLock.size.width, height: UIKitVoiceLock.size.height)
             lock.show(progress: VoiceMessage.lockProgress(translation: recorder.lift))
         } else { lock.removeFromSuperview() }
+    }
+}
+
+/// The words so far above the bar's controls (`LiveDictationWords`):
+/// bottom-aligned in at most three lines, older ones leaving through the
+/// faded top.
+@MainActor private final class UIKitLiveWords: UIView {
+    private(set) var text = ""
+    private let label = UILabel()
+    private let fadeMask = CAGradientLayer()
+    private static let font = UIFont(name: "Figtree-Regular", size: LiveDictationWords.size) ?? .systemFont(ofSize: LiveDictationWords.size)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true; isUserInteractionEnabled = false; isHidden = true
+        label.numberOfLines = 0; label.isAccessibilityElement = false; addSubview(label)
+        fadeMask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
+        layer.mask = fadeMask
+        isAccessibilityElement = true; accessibilityTraits = [.staticText, .updatesFrequently]
+    }
+    convenience init() { self.init(frame: .zero) }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    private var limit: CGFloat { ceil(Self.font.lineHeight * CGFloat(LiveDictationWords.lines)) }
+    private func fullHeight(_ width: CGFloat) -> CGFloat {
+        ceil(label.sizeThatFits(CGSize(width: max(1, width), height: .greatestFiniteMagnitude)).height)
+    }
+    func height(for width: CGFloat) -> CGFloat {
+        let inset = LiveDictationWords.inset
+        guard !text.isEmpty, width > inset * 2 else { return 0 }
+        return min(fullHeight(width - inset * 2), limit) + LiveDictationWords.top
+    }
+    /// Replaces the words (the whole transcript so far); true when they changed.
+    func show(_ text: String) -> Bool {
+        guard text != self.text else { return false }
+        let appearing = self.text.isEmpty && !text.isEmpty
+        self.text = text
+        label.attributedText = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: UIColor(CaperTheme.muted),
+                                                                            .obliqueness: LiveDictationWords.obliqueness])
+        accessibilityLabel = text
+        isHidden = text.isEmpty; setNeedsLayout()
+        if appearing, !CaperAccessibility.reduceMotion {
+            let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0; fade.toValue = 1
+            fade.duration = CaperMotion.fast; fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+            layer.add(fade, forKey: "arrive")
+        }
+        return true
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let inset = LiveDictationWords.inset, width = max(0, bounds.width - inset * 2), full = fullHeight(width)
+        // The newest line sits at the bottom; older ones rise past the top.
+        label.frame = CGRect(x: inset, y: bounds.height - full, width: width, height: full)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        fadeMask.frame = bounds
+        fadeMask.locations = [0, NSNumber(value: Double(min(1, LiveDictationWords.fade / max(1, bounds.height))))]
+        CATransaction.commit()
     }
 }
 
