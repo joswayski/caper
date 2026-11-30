@@ -2,7 +2,9 @@ package chat.caper.android.voice
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjection
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -44,6 +46,11 @@ class VoiceEngine(
     private val demo: Boolean = false,
     private val joinStartedAt: Long = System.currentTimeMillis(),
     private val onTransportState: (PeerConnection.PeerConnectionState) -> Unit = {},
+    /**
+     * Screen sharing changed outside a request: a watched share's video arrived or ended, or your
+     * own share ended with [ended] as the reason to show.
+     */
+    private val onScreenChange: (ended: String?) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val lock = Mutex()
@@ -69,6 +76,21 @@ class VoiceEngine(
     private val remoteAudioByMid = mutableMapOf<String, MutableSet<AudioTrack>>()
     private val remoteAudioByParticipant = mutableMapOf<String, MutableSet<AudioTrack>>()
     private val remoteParticipantForAudio = mutableMapOf<AudioTrack, String>()
+    /** Each listed track's kind: microphone, screen or screenAudio. */
+    private val kindForTrack = mutableMapOf<String, String>()
+    /** Watched shares' video, by subscription MID. */
+    private val remoteVideoByMid = mutableMapOf<String, VideoTrack>()
+    /** What this call may share ([JoinResponse.screenShare]); null from APIs without sharing. */
+    @Volatile var screenShareSettings: ScreenShareSettings? = null
+        private set
+    /** Participants whose share this device pulls; changed under [lock]. */
+    @Volatile var watching: Set<String> = emptySet()
+        private set
+    /** The last roster, so Watch can pull a share without waiting for the next one. */
+    private var lastSnapshot: MediaSnapshot? = null
+    private var share: LocalShare? = null
+    /** Your screen share: null, starting (false) or live (true). */
+    val screenSharePublished: Boolean? get() = share?.published
     // Written under remoteLock; onTrack reads it on WebRTC's signaling thread, which never takes that lock.
     @Volatile private var peerDisposing = false
     /** Maps new remote tracks off WebRTC's signaling thread ([onRemoteTrack]); its one thread ends when idle. */
@@ -151,7 +173,16 @@ class VoiceEngine(
                         }
                         time
                     }.createAudioDeviceModule()
-                try { factory = PeerConnectionFactory.builder().setAudioDeviceModule(audioModule).createPeerConnectionFactory() }
+                // Screens travel as video; without EGL the call stays audio-only and cannot share or watch.
+                val egl = ScreenVideo.egl?.eglBaseContext
+                try {
+                    factory = PeerConnectionFactory.builder().setAudioDeviceModule(audioModule).apply {
+                        if (egl != null) {
+                            setVideoEncoderFactory(DefaultVideoEncoderFactory(egl, true, true))
+                            setVideoDecoderFactory(DefaultVideoDecoderFactory(egl))
+                        }
+                    }.createPeerConnectionFactory()
+                }
                 finally { audioModule.release() }
             } } catch (error: Throwable) {
                 if (capture !== processor) processor.close()
@@ -163,7 +194,8 @@ class VoiceEngine(
             val sessionStarted = monotonicMs()
             val joined: JoinResponse? = withContext(NonCancellable) {
                 val result: JoinResponse = media("join", buildJsonObject { put("name", displayName); put("muted", muted); put("deafened", deafened); put("joinStartedAt", joinStartedAt) })
-                if (resources.acceptToken(result.token) { mediaToken = it; selfId = result.id; turn = result.turn }) result
+                if (resources.acceptToken(result.token) { mediaToken = it; selfId = result.id; turn = result.turn
+                        screenShareSettings = result.screenShare?.takeIf { ScreenVideo.egl != null } }) result
                 else {
                     // Stop preceded response: closeLocal never saw this token.
                     leave(result.token)
@@ -255,7 +287,11 @@ class VoiceEngine(
         reconcile(snapshot, onParticipants, mediaToken ?: return@withLock)
     }
 
-    private suspend fun reconcile(snapshot: MediaSnapshot, onParticipants: (MediaSnapshot) -> Unit, token: String) {
+    /**
+     * [roster] is false when Watch or Stop watching re-applies the last roster: only the pulls
+     * change, and your own share is checked against fresh rosters only.
+     */
+    private suspend fun reconcile(snapshot: MediaSnapshot, onParticipants: (MediaSnapshot) -> Unit, token: String, roster: Boolean = true) {
         check(resources.isOpen) { "Voice call ended." }
         // HTTP lease refreshes and gateway events share one per-engine cursor.
         // Equal snapshots still retry tracks that were not ready at the SFU.
@@ -263,17 +299,29 @@ class VoiceEngine(
             if (snapshot.revision == null || snapshot.revision < latest) return
         }
         snapshotRevision = snapshot.revision
+        lastSnapshot = snapshot
         onParticipants(snapshot)
         synchronized(remoteLock) {
             check(resources.isOpen) { "Voice call ended." }
             participantForTrack.clear()
-            snapshot.participants.forEach { participant -> participant.tracks.forEach { participantForTrack[it.id] = participant.id } }
+            kindForTrack.clear()
+            snapshot.participants.forEach { participant -> participant.tracks.forEach {
+                participantForTrack[it.id] = participant.id
+                kindForTrack[it.id] = it.kind
+            } }
             subscriptions.forEach { (trackId, mid) -> associateRemoteLocked(trackId, mid) }
         }
+        if (roster) reconcileScreenShare(snapshot, token)
+        // A share that ended is not watched again when its sharer shares later.
+        val sharers = snapshot.participants.filter { person -> person.tracks.any { it.kind == "screen" } }.map { it.id }.toSet()
+        if (!sharers.containsAll(watching)) {
+            watching = watching intersect sharers
+            onScreenChange(null)
+        }
+        // Every microphone plays at once; a share only for someone who opens it.
         val wanted = snapshot.participants
             .filter { it.id != selfId }
-            .flatMap { it.tracks }
-            .filter { it.kind == "microphone" }
+            .flatMap { person -> person.tracks.filter { it.kind == "microphone" || person.id in watching } }
             .map { it.id }
             .toSet()
         val currentSubscriptions = synchronized(remoteLock) { subscriptions.toMap() }
@@ -333,6 +381,150 @@ class VoiceEngine(
             )
         }
         return true
+    }
+
+    /**
+     * Shares the screen Android's capture prompt granted ([projection], its result data) at
+     * [width]×[height], without sound: this WebRTC build feeds every local audio track from the
+     * microphone, so the screen's sound could not travel as its own track. [onProjectionStopped]
+     * runs when Android ends the capture (the system's Stop sharing, or another app capturing).
+     * A refused share (limit, permission) is rolled back without touching the microphone; any
+     * other failure leaves the server without this participant, as a failed publication does.
+     */
+    suspend fun startScreenShare(projection: Intent, width: Int, height: Int, onProjectionStopped: () -> Unit) = lock.withLock {
+        val settings = screenShareSettings ?: throw ScreenShareRefused("This phone can’t share its screen.")
+        if (settings.maxShares == 0) throw ScreenShareRefused("Screen sharing is turned off.")
+        check(connected.get()) { "Voice is not connected." }
+        if (share != null) return@withLock
+        val token = mediaToken ?: error("Voice session is unavailable.")
+        val local = resources.use {
+            val egl = ScreenVideo.egl ?: throw ScreenShareRefused("This phone can’t share its screen.")
+            val helper = SurfaceTextureHelper.create("caper-screen", egl.eglBaseContext) ?: throw ScreenShareRefused("This phone can’t share its screen.")
+            val videoSource = factory!!.createVideoSource(true)
+            val capturer = ScreenCapturerAndroid(projection, object : MediaProjection.Callback() {
+                override fun onStop() = guardCallback { onProjectionStopped() }
+            })
+            val created = LocalShare(capturer, helper, videoSource, factory!!.createVideoTrack("caper-screen", videoSource))
+            share = created
+            try {
+                capturer.initialize(helper, appContext, videoSource.capturerObserver)
+                capturer.startCapture(width, height, settings.maxFrameRate)
+                val encoding = RtpParameters.Encoding(null, true, null).apply {
+                    maxBitrateBps = settings.maxBitrateKbps * 1000
+                    maxFramerate = settings.maxFrameRate
+                }
+                created.transceiver = peer!!.addTransceiver(created.track, RtpTransceiver.RtpTransceiverInit(
+                    RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("caper-screen"), listOf(encoding),
+                ))
+            } catch (error: Throwable) {
+                endShareLocked()
+                throw error
+            }
+            created
+        }
+        try {
+            val current = resources.use { peer ?: error("Voice transport is unavailable.") }
+            current.setLocalDescriptionAwait(current.createOfferAwait(resources), resources)
+            val mid = resources.use { local.transceiver?.mid } ?: error("WebRTC did not assign a screen MID.")
+            val offer = current.currentLocalSdp(RtcSessionDescription.Type.OFFER, resources)
+            val response: SignalResponse = try {
+                media("share", buildJsonObject {
+                    put("mid", mid)
+                    putJsonObject("sessionDescription") { put("type", "offer"); put("sdp", offer) }
+                }, token)
+            } catch (error: ApiException) {
+                // Refused before reaching the provider: the offer was never answered.
+                if (shareRefused(error)) runCatching {
+                    current.setLocalDescriptionAwait(RtcSessionDescription(RtcSessionDescription.Type.ROLLBACK, ""), resources)
+                }
+                throw error
+            }
+            val answer = response.sessionDescription ?: error("The media service did not answer the screen share.")
+            current.setRemoteDescriptionAwait(RtcSessionDescription(RtcSessionDescription.Type.ANSWER, answer.sdp), resources)
+            if (share !== local) return@withLock
+            local.published = true
+            local.publishedAt = monotonicMs()
+        } catch (error: Throwable) {
+            if (share === local && resources.isOpen) runCatching { resources.use { endShareLocked(stopTransceiver = error is ApiException && shareRefused(error)) } }
+            throw error
+        }
+    }
+
+    /** Stops your share; the call and microphone carry on. A lost stop is asked again by the next roster. */
+    suspend fun stopScreenShare() = lock.withLock {
+        val published = resources.use { endShareLocked() }?.published ?: return@withLock
+        val token = mediaToken ?: return@withLock
+        if (published) try { media<Unit>("share-stop", mediaToken = token) } catch (error: Throwable) {
+            if (error is CancellationException || !transientVoiceControlError(error)) throw error
+        }
+    }
+
+    /** Answers "Still sharing?": the share runs another check period. */
+    suspend fun confirmScreenShare() {
+        if (share?.published != true) return
+        media<Unit>("share-confirm", mediaToken = mediaToken ?: return)
+    }
+
+    /** Starts pulling [participantId]'s share (video, and sound when it has some). */
+    suspend fun watchScreen(participantId: String, onParticipants: (MediaSnapshot) -> Unit) = lock.withLock {
+        val snapshot = lastSnapshot ?: return@withLock
+        val token = mediaToken ?: return@withLock
+        if (participantId == selfId || snapshot.participants.none { it.id == participantId && it.sharingScreen }) return@withLock
+        watching = watching + participantId
+        onScreenChange(null)
+        try { reconcile(snapshot, onParticipants, token, roster = false) } catch (error: Throwable) {
+            watching = watching - participantId
+            onScreenChange(null)
+            throw error
+        }
+    }
+
+    /** Stops pulling [participantId]'s share. */
+    suspend fun unwatchScreen(participantId: String, onParticipants: (MediaSnapshot) -> Unit) = lock.withLock {
+        if (participantId !in watching) return@withLock
+        watching = watching - participantId
+        onScreenChange(null)
+        reconcile(lastSnapshot ?: return@withLock, onParticipants, mediaToken ?: return@withLock, roster = false)
+    }
+
+    /** The screen turned: keep capturing it whole at the new size. */
+    fun resizeScreenShare(width: Int, height: Int) {
+        val settings = screenShareSettings ?: return
+        if (resources.isOpen) runCatching { resources.use { share?.capturer?.changeCaptureFormat(width, height, settings.maxFrameRate) } }
+    }
+
+    /** Keeps your share and the roster in agreement after missed responses. */
+    private suspend fun reconcileScreenShare(snapshot: MediaSnapshot, token: String) {
+        val listed = snapshot.participants.firstOrNull { it.id == selfId }?.tracks?.any { it.kind == "screen" } == true
+        val current = share
+        if (listed && current == null) {
+            // A stop whose response was lost.
+            runCatching { media<Unit>("share-stop", mediaToken = token) }.onFailure { if (it is CancellationException) throw it }
+        } else if (!listed && current?.published == true && monotonicMs() - current.publishedAt > SHARE_ROSTER_GRACE_MS) {
+            // A roster sent just before the share committed can arrive after it; this one is newer.
+            resources.use { endShareLocked() }
+            onScreenChange("Your screen share ended.")
+        }
+    }
+
+    /**
+     * Stops capture and retires the share's sender without renegotiating: the server closed its
+     * MID, so later offers list it inactive, never sending. [stopTransceiver] drops a sender whose
+     * offer was rolled back instead.
+     */
+    private fun endShareLocked(stopTransceiver: Boolean = false): LocalShare? {
+        val current = share ?: return null
+        share = null
+        runCatching { current.capturer.stopCapture() }
+        runCatching { current.capturer.dispose() }
+        current.transceiver?.let { transceiver ->
+            runCatching { transceiver.sender.setTrack(null, false) }
+            runCatching { if (stopTransceiver) transceiver.stopStandard() else transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.INACTIVE) }
+        }
+        runCatching { current.track.dispose() }
+        runCatching { current.source.dispose() }
+        runCatching { current.helper.dispose() }
+        return current
     }
 
     suspend fun setMuted(value: Boolean, onLocalApplied: () -> Unit = {}) = localMute.setMuted(value, onLocalApplied)
@@ -440,7 +632,9 @@ class VoiceEngine(
     suspend fun audioLevels(): Map<String, Double> {
         // Mapped before asking: the stats arrive on WebRTC's signaling thread, which must not wait for remoteLock ([onRemoteTrack]).
         val participantByMid = synchronized(remoteLock) {
-            subscriptions.entries.mapNotNull { (track, mid) -> participantForTrack[track]?.let { mid to it } }.toMap()
+            // A share's sound is not its sharer speaking.
+            subscriptions.entries.filter { kindForTrack[it.key] == "microphone" }
+                .mapNotNull { (track, mid) -> participantForTrack[track]?.let { mid to it } }.toMap()
         }
         return kotlinx.coroutines.suspendCancellableCoroutine { continuation -> resources.use {
             val current = peer ?: error("Voice transport is unavailable.")
@@ -589,12 +783,15 @@ class VoiceEngine(
             runCatching { microphone?.setEnabled(false) }
             runCatching { microphone?.dispose() }; microphone = null
             runCatching { source?.dispose() }; source = null
+            endShareLocked()
+            screenShareSettings = null
+            watching = emptySet()
             synchronized(remoteLock) {
                 remoteAudio.forEach { track ->
                     runCatching { track.setVolume(0.0) }
                     runCatching { track.setEnabled(false) }
                 }
-                subscriptions.clear(); participantForTrack.clear(); remoteAudio.clear(); remoteAudioByMid.clear()
+                subscriptions.clear(); participantForTrack.clear(); kindForTrack.clear(); remoteVideoByMid.clear(); remoteAudio.clear(); remoteAudioByMid.clear()
                 remoteAudioByParticipant.clear(); remoteParticipantForAudio.clear(); participantVolumes.clear(); locallyMutedParticipants.clear()
             }
             runCatching { peer?.close() }
@@ -646,7 +843,11 @@ class VoiceEngine(
         override fun onRenegotiationNeeded() = Unit
         override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) = Unit
         override fun onTrack(transceiver: RtpTransceiver?) = guardCallback {
-            (transceiver?.receiver?.track() as? AudioTrack)?.let { onRemoteTrack(transceiver.mid, it) }
+            when (val track = transceiver?.receiver?.track()) {
+                is AudioTrack -> onRemoteTrack(transceiver.mid, track)
+                is VideoTrack -> onRemoteVideo(transceiver.mid, track)
+                else -> Unit
+            }
         }
     }
 
@@ -675,6 +876,22 @@ class VoiceEngine(
         }
     }
 
+    /** A watched share's video, on WebRTC's signaling thread; mapped on [remoteTracks] like audio. */
+    private fun onRemoteVideo(mid: String?, track: VideoTrack) {
+        if (peerDisposing || mid == null) return
+        handOffRemoteTrack(remoteTracks, remoteLock) {
+            if (peerDisposing || !resources.isOpen) return@handOffRemoteTrack
+            remoteVideoByMid[mid] = track
+            onScreenChange(null)
+        }
+    }
+
+    /** [participantId]'s shared screen, once its video has arrived. */
+    fun screenVideo(participantId: String): VideoTrack? = synchronized(remoteLock) {
+        subscriptions.entries.firstOrNull { (track, _) -> kindForTrack[track] == "screen" && participantForTrack[track] == participantId }
+            ?.let { (_, mid) -> remoteVideoByMid[mid] }
+    }
+
     private fun associateRemoteLocked(trackId: String, mid: String) {
         val participant = participantForTrack[trackId] ?: return
         val tracks = remoteAudioByMid[mid] ?: return
@@ -693,6 +910,7 @@ class VoiceEngine(
             remoteParticipantForAudio.remove(track)?.let { participant -> remoteAudioByParticipant[participant]?.remove(track) }
             remoteAudio.remove(track)
         }
+        if (remoteVideoByMid.remove(mid) != null) onScreenChange(null)
     }
 
     private fun silenceSubscriptionLocked(mid: String) {
@@ -705,6 +923,39 @@ class VoiceEngine(
 }
 
 private fun monotonicMs() = System.nanoTime() / 1_000_000
+
+/** A roster sent just before your share committed can arrive after it (web's SHARE_ROSTER_GRACE_MS). */
+private const val SHARE_ROSTER_GRACE_MS = 5_000L
+
+private class LocalShare(val capturer: ScreenCapturerAndroid, val helper: SurfaceTextureHelper, val source: VideoSource, val track: VideoTrack) {
+    var transceiver: RtpTransceiver? = null
+    @Volatile var published = false
+    var publishedAt = 0L
+}
+
+/** Sharing is unavailable here; nothing was sent. */
+class ScreenShareRefused(message: String) : IllegalStateException(message)
+
+/** The server refused the share before it reached the provider (limit, off, already sharing, no Stream). */
+internal fun shareRefused(error: ApiException) = error.status in 400..499 && error.status != 408
+
+/** One EGL context for screen video: encoders, decoders and every viewer share it. */
+object ScreenVideo {
+    val egl: EglBase? by lazy { runCatching { EglBase.create() }.onFailure { Log.w("CaperVoice", "No EGL for screen video", it) }.getOrNull() }
+}
+
+/**
+ * The capture size for a [width]×[height] screen: whole and in proportion, within 1080p's pixel
+ * budget in either orientation ([maxHeight] lines on the short side, 16:9 of that on the long one),
+ * in even pixels for the encoder.
+ */
+internal fun screenShareSize(width: Int, height: Int, maxHeight: Int): Pair<Int, Int> {
+    val short = minOf(width, height).coerceAtLeast(2)
+    val long = maxOf(width, height).coerceAtLeast(2)
+    val scale = minOf(1.0, maxHeight.toDouble() / short, maxHeight * 16.0 / 9 / long)
+    fun even(value: Int) = ((value * scale).toInt() / 2 * 2).coerceAtLeast(2)
+    return even(width) to even(height)
+}
 
 /** Join phases this engine runs in sequence, measured from its own connect(). */
 data class JoinTiming(

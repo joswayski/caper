@@ -689,7 +689,24 @@ object IceUrlsSerializer : JsonTransformingSerializer<List<String>>(ListSerializ
 }
 @Serializable data class TurnGeneration(val generation: String, val refreshAfterMs: Long, val expiresInMs: Long)
 @Serializable data class TurnResponse(val iceServers: List<IceServer>, val turn: TurnGeneration)
-@Serializable data class JoinResponse(val token: String, val id: String, val iceServers: List<IceServer>, val turn: TurnGeneration? = null)
+@Serializable data class JoinResponse(
+    val token: String, val id: String, val iceServers: List<IceServer>, val turn: TurnGeneration? = null,
+    /** Absent from APIs without screen sharing. */
+    val screenShare: ScreenShareSettings? = null,
+)
+/** What the API lets this call share, sent with every join. */
+@Serializable data class ScreenShareSettings(
+    /** Simultaneous shares per call; 0 means sharing is off. */
+    val maxShares: Int,
+    val maxHeight: Int,
+    val maxFrameRate: Int,
+    val maxBitrateKbps: Int,
+    /** "Still sharing?" appears this long after starting or last answering, */
+    val checkAfterSeconds: Long,
+    /** and the share stops when nobody answers within this. */
+    val answerWithinSeconds: Long,
+)
+/** A microphone, or a screen share's video (`screen`) and computer sound (`screenAudio`). */
 @Serializable data class MediaTrack(val id: String, val kind: String)
 @Serializable data class Participant(
     val id: String,
@@ -700,7 +717,11 @@ object IceUrlsSerializer : JsonTransformingSerializer<List<String>>(ListSerializ
     val avatarId: Int? = null,
     val avatarAsset: String? = null,
     val avatarUrl: String? = null,
-)
+    /** Sharing their screen; rosters without tracks (presence) carry this instead. */
+    val sharing: Boolean = false,
+) {
+    val sharingScreen: Boolean get() = sharing || tracks.any { it.kind == "screen" }
+}
 @Serializable data class MediaSnapshot(
     val participants: List<Participant>,
     val revision: Long? = null,
@@ -710,8 +731,9 @@ object IceUrlsSerializer : JsonTransformingSerializer<List<String>>(ListSerializ
     val id: String, val name: String,
     val muted: Boolean, val deafened: Boolean, val avatarId: Int? = null,
     val avatarAsset: String? = null, val avatarUrl: String? = null,
+    val sharing: Boolean = false,
 ) {
-    fun asParticipant() = Participant(id, name, muted, deafened, emptyList(), avatarId, avatarAsset, avatarUrl)
+    fun asParticipant() = Participant(id, name, muted, deafened, emptyList(), avatarId, avatarAsset, avatarUrl, sharing)
 }
 @Serializable data class SpectatorSnapshot(
     val participants: List<SpectatorParticipant>,

@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -66,6 +67,8 @@ import chat.caper.android.ui.*
 import chat.caper.android.voice.CallRing
 import chat.caper.android.voice.VoiceCallService
 import chat.caper.android.voice.VoiceState
+import chat.caper.android.voice.isSharing
+import chat.caper.android.voice.sharers
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -638,6 +641,7 @@ private class VoiceListRequest(val openId: String?)
                     voice.deafened, if (voice.deafened) R.drawable.lucide_volume_x else R.drawable.lucide_headphones,
                     if (voice.deafened) "Undeafen audio" else "Deafen audio", voice.monitoring, "Stop mic test to change deafen",
                 ) { VoiceCallService.toggleDeafen(context) }
+                voice.screenShareSettings?.takeIf { it.maxShares > 0 && voice.phase == VoiceState.Phase.CONNECTED && (voice.streamAllowed || voice.screenShare != null) }?.let { ScreenShareToggle(voice, it.maxShares) }
                 val leaveShape = ControlShape
                 LabelTooltip("Disconnect") {
                     val interactions = remember { MutableInteractionSource() }
@@ -732,10 +736,11 @@ private class VoiceListRequest(val openId: String?)
     val deafened = if (self) voice.deafened else person.deafened
     val status = voiceListStatus(self, speaking, locallyMuted = !self && person.id in voice.locallyMutedParticipants, deafened = deafened, muted = muted)
     val listLabel = if (self) "Show everyone in voice" else "Audio controls for ${person.name}"
+    val sharing = voice.isSharing(person)
     Box(
         Modifier.size(CallFaceSlot).longPressOnly(showList)
             .semantics(mergeDescendants = true) {
-                contentDescription = if (self) "$name (you)" else name
+                contentDescription = (if (self) "$name (you)" else name) + if (sharing) ", sharing their screen" else ""
                 status?.let { stateDescription = voiceListStatusLabel(it, person.name) }
                 onClick("Open chat") { open(); true }
                 customActions = listOf(CustomAccessibilityAction(listLabel) { showList(); true })
@@ -748,6 +753,7 @@ private class VoiceListRequest(val openId: String?)
         ) {
             Icon(painterResource(if (deafened) R.drawable.lucide_headphone_off else R.drawable.lucide_mic_off), null, Modifier.fillMaxSize(), tint = ErrorText)
         }
+        if (sharing) ScreenShareBadge(Modifier.align(Alignment.TopEnd), ring = LiveCallSurface)
     }
 }
 
@@ -801,6 +807,36 @@ private class VoiceListRequest(val openId: String?)
         interactionSource = interactions,
     ) {
         Icon(painterResource(icon), label, Modifier.size(18.dp).iconMotion(iconMotionOf(icon), interactions, toggled = pressed), tint = (if (pressed) LeaveRed else Text).copy(alpha = if (monitoring) 0.4f else 1f))
+    } }
+}
+
+/**
+ * Share your screen, or stop sharing it: green while you share. When the call already has its
+ * [maxShares] shares it says so and does nothing.
+ */
+@Composable private fun ScreenShareToggle(voice: VoiceState, maxShares: Int) {
+    val view = LocalView.current
+    val start = rememberScreenShareStarter()
+    val sharing = voice.screenShare != null
+    val full = !sharing && voice.sharers().size >= maxShares
+    val label = screenShareToggleLabel(sharing, full, maxShares)
+    val shape = ControlShape
+    LabelTooltip(label) { IconButton(
+        {
+            if (full) return@IconButton
+            Haptics.toggle(view, on = !sharing)
+            if (sharing) VoiceCallService.stopScreenShare() else start()
+        },
+        Modifier.keepsTaps().size(44.dp)
+            .background(if (sharing) VoiceSessionGreen.copy(alpha = 0.14f) else LiveCallControlFill, shape)
+            .border(1.dp, if (sharing) VoiceSessionGreen.copy(alpha = 0.32f) else LiveCallControlBorder, shape)
+            .semantics {
+                contentDescription = if (sharing) "Stop sharing your screen" else "Share your screen"
+                if (full) { stateDescription = label; disabled() }
+            },
+    ) {
+        Icon(painterResource(if (sharing) R.drawable.lucide_screen_share_off else R.drawable.lucide_screen_share), null, Modifier.size(18.dp),
+            tint = if (sharing) VoiceSessionGreen else Text.copy(alpha = if (full) 0.4f else 1f))
     } }
 }
 
