@@ -103,6 +103,36 @@ pub(crate) fn template(key: &str) -> Option<(&'static str, i64)> {
         .map(|(_, name, bits)| (name.as_str(), *bits))
 }
 
+/// Tests only: from now on `account` lacks `bits` in every channel, on top of
+/// whatever `channel_permissions` resolves; 0 gives them back. Wraps the
+/// function in place, so every query that calls it by name sees the change.
+#[cfg(test)]
+pub(crate) async fn withhold_for_test(pool: &sqlx::PgPool, account: i64, bits: i64) {
+    use sqlx::Executor;
+    pool.execute(
+        "DO $$ BEGIN
+           IF to_regprocedure('public.channel_permissions_resolved(bigint,bigint)') IS NULL THEN
+             CREATE TABLE public.test_withheld_permissions(account bigint PRIMARY KEY, bits bigint NOT NULL);
+             ALTER FUNCTION public.channel_permissions(bigint,bigint) RENAME TO channel_permissions_resolved;
+             CREATE FUNCTION public.channel_permissions(channel bigint, account bigint) RETURNS bigint
+             LANGUAGE sql STABLE AS 'SELECT public.channel_permissions_resolved(channel, account)
+               & ~COALESCE((SELECT w.bits FROM public.test_withheld_permissions w WHERE w.account = $2), 0)';
+           END IF;
+         END $$",
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.test_withheld_permissions(account,bits) VALUES($1,$2)
+         ON CONFLICT (account) DO UPDATE SET bits=EXCLUDED.bits",
+    )
+    .bind(account)
+    .bind(bits)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,34 +192,4 @@ mod tests {
         }
         assert_eq!(template("admin").unwrap().1, every & !ADMINISTRATOR);
     }
-}
-
-/// Tests only: from now on `account` lacks `bits` in every channel, on top of
-/// whatever `channel_permissions` resolves; 0 gives them back. Wraps the
-/// function in place, so every query that calls it by name sees the change.
-#[cfg(test)]
-pub(crate) async fn withhold_for_test(pool: &sqlx::PgPool, account: i64, bits: i64) {
-    use sqlx::Executor;
-    pool.execute(
-        "DO $$ BEGIN
-           IF to_regprocedure('public.channel_permissions_resolved(bigint,bigint)') IS NULL THEN
-             CREATE TABLE public.test_withheld_permissions(account bigint PRIMARY KEY, bits bigint NOT NULL);
-             ALTER FUNCTION public.channel_permissions(bigint,bigint) RENAME TO channel_permissions_resolved;
-             CREATE FUNCTION public.channel_permissions(channel bigint, account bigint) RETURNS bigint
-             LANGUAGE sql STABLE AS 'SELECT public.channel_permissions_resolved(channel, account)
-               & ~COALESCE((SELECT w.bits FROM public.test_withheld_permissions w WHERE w.account = $2), 0)';
-           END IF;
-         END $$",
-    )
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO public.test_withheld_permissions(account,bits) VALUES($1,$2)
-         ON CONFLICT (account) DO UPDATE SET bits=EXCLUDED.bits",
-    )
-    .bind(account)
-    .bind(bits)
-    .execute(pool)
-    .await
-    .unwrap();
 }
