@@ -683,8 +683,8 @@ enum PendingAction { case retry, edit, dismiss }
 
     override func layout() {
         super.layout()
-        // The label draws its caps high (room for descenders); 2 points down centres them in the box.
-        label.frame = NSRect(x: 0, y: 2, width: bounds.width, height: max(0, bounds.height - 2))
+        // The label draws its caps high (room for descenders); this offset centres them in the box.
+        label.frame = NSRect(x: 0, y: 1.75, width: bounds.width, height: max(0, bounds.height - 2))
     }
 }
 
