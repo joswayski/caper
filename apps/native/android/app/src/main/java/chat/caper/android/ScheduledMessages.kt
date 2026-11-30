@@ -53,10 +53,13 @@ internal fun schedulePresets(now: ZonedDateTime, hour24: Boolean, locale: Locale
 }
 
 /** The confirmation: "Scheduled for tomorrow at 9:00 AM.", today/tomorrow lower-cased mid-sentence; weekdays and dates keep their capitals. */
-internal fun scheduledConfirmation(at: Instant, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String {
+internal fun scheduledConfirmation(at: Instant, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String =
+    "Scheduled for ${scheduleWhenInSentence(at, zone, hour24, now, locale)}."
+
+/** [scheduleWhen] inside a sentence: "tomorrow at 9:00 AM", today/tomorrow lower-cased; weekdays and dates keep their capitals. */
+internal fun scheduleWhenInSentence(at: Instant, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String {
     val whenText = scheduleWhen(at, zone, hour24, now, locale)
-    val sentence = listOf("Today ", "Tomorrow ").firstOrNull { whenText.startsWith(it) }?.let { whenText.replaceFirstChar { c -> c.lowercaseChar() } } ?: whenText
-    return "Scheduled for $sentence."
+    return listOf("Today ", "Tomorrow ").firstOrNull { whenText.startsWith(it) }?.let { whenText.replaceFirstChar { c -> c.lowercaseChar() } } ?: whenText
 }
 
 /** "Today at 9:00 AM", "Tomorrow at …", "Friday at …" within a week, else "Dec 14 at …" (with the year when another). */
@@ -176,11 +179,21 @@ internal fun scheduledRowWhen(item: ScheduledMessage, zone: ZoneId, hour24: Bool
     return "$mine (${scheduleClock(at.atZone(picked), hour24, locale)} ${zoneLongName(picked, locale)})"
 }
 
-/** What a list row says when a message has no text: its file count, or nothing for a forward without a note. */
-internal fun scheduledPreview(item: ScheduledMessage): String? = item.text.ifBlank {
+/** A list row shows at most this many characters of a message's text. */
+internal const val SCHEDULED_PREVIEW_CHARS = 100
+
+/** [text]'s first [SCHEDULED_PREVIEW_CHARS] characters, never splitting an emoji, with `…` after the trimmed rest when cut. */
+internal fun clipScheduledText(text: String): String {
+    if (text.length <= SCHEDULED_PREVIEW_CHARS) return text
+    val end = if (text[SCHEDULED_PREVIEW_CHARS - 1].isHighSurrogate()) SCHEDULED_PREVIEW_CHARS - 1 else SCHEDULED_PREVIEW_CHARS
+    return text.take(end).trimEnd() + "…"
+}
+
+/** A list row's text, clipped; without any, its file count, or nothing for a forward without a note. */
+internal fun scheduledPreview(item: ScheduledMessage): String? = item.text.trim().ifEmpty {
     if (item.forward != null) return null
     when (val count = item.attachments.size) { 0 -> "Empty message"; 1 -> "1 file"; else -> "$count files" }
-}
+}.let(::clipScheduledText)
 
 /** Above a list row's text: `Reply to <name>` or `Forward of <name>'s message` (`Reply` / `Forward` once it is deleted). */
 internal fun scheduledContext(item: ScheduledMessage): String? = when {
@@ -189,8 +202,19 @@ internal fun scheduledContext(item: ScheduledMessage): String? = when {
     else -> null
 }
 
-/** Edit puts a message back in the composer: only a plain one, with no files, reply or forward. */
-internal fun ScheduledMessage.editable() = attachments.isEmpty() && replyTo == null && forward == null
+/** Edit can save [text] in place: blank text needs files, except as a forward's note. */
+internal fun ScheduledMessage.canSaveText(text: String) = text.isNotBlank() || attachments.isNotEmpty() || forward != null
+
+/** The first name of a one-to-one DM's recipient while their Do Not Disturb is on; null otherwise. */
+internal fun pausedRecipient(zones: ConversationTimeZones?): String? =
+    zones?.recipient?.takeIf { it.paused }?.name?.trim()?.split(Regex("\\s+"))?.first()?.takeIf { it.isNotEmpty() }
+
+/** Send now's question when the recipient has Do Not Disturb on. */
+internal fun sendNowNotice(name: String, item: ScheduledMessage, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String {
+    val at = item.sendInstant()
+    val whenText = if (at == Instant.MAX) item.sendAt else scheduleWhenInSentence(at, zone, hour24, now, locale)
+    return "$name has Do Not Disturb on, so they won’t be notified until it ends. It was going to send $whenText."
+}
 
 /** The account's pending and failed scheduled messages, and what is in flight for them. */
 internal data class ScheduledState(

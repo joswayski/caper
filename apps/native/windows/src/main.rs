@@ -556,9 +556,11 @@ pub struct App {
     /// "Waiting for @x to accept" above your own request's composer: its
     /// text and height.
     pub note: Option<(String, f32)>,
-    /// The note is the scheduled messages bar (`schedule`), which opens
-    /// their list.
+    /// The note is the scheduled messages bar (`schedule`), which
+    /// collapses and reopens their list under it.
     pub note_bar: bool,
+    /// The scheduled messages under the bar, in the note's panel.
+    pub scheduled_list: schedule::Inline,
     /// `Scheduled for <when>.`, briefly, after scheduling.
     pub schedule_note: Option<String>,
     note_p: Panel,
@@ -1047,6 +1049,7 @@ impl App {
                 reply_p,
                 note: None,
                 note_bar: false,
+                scheduled_list: Default::default(),
                 schedule_note: None,
                 note_p,
                 typing_p,
@@ -1218,8 +1221,8 @@ impl App {
                 } => {
                     self.scheduled_done(&channel, &text, reply.as_deref(), at);
                 }
-                live::Update::ScheduledEdit { channel, text } => {
-                    self.scheduled_edit(&channel, &text);
+                live::Update::ScheduledSettled { id, saved } => {
+                    self.scheduled_settled(&id, saved);
                 }
                 live::Update::ScheduleFailed(error) => {
                     // An open card says why in place; otherwise the composer does.
@@ -2060,6 +2063,7 @@ impl App {
         }
         if focused {
             self.set_kb(None);
+            self.drop_scheduled_focus();
         }
         if self.composer.focused == focused {
             return;
@@ -2297,6 +2301,12 @@ impl App {
         {
             return Some((&s.field, self.member_search_text_origin()));
         }
+        if self.scheduled_list.field.focused
+            && let Some((nx, ny, _, _)) = self.note_rect()
+        {
+            let (ox, oy) = self.scheduled_list.field_origin();
+            return Some((&self.scheduled_list.field, (nx + ox, ny + oy)));
+        }
         self.composer
             .focused
             .then(|| (&self.composer, self.composer_text_origin()))
@@ -2369,6 +2379,9 @@ impl App {
         {
             return Some(&mut s.field);
         }
+        if self.scheduled_list.field.focused {
+            return Some(&mut self.scheduled_list.field);
+        }
         Some(&mut self.composer).filter(|c| c.focused)
     }
 
@@ -2421,7 +2434,7 @@ impl App {
 
     /// After input or focus: the caret timeout starts over, and a paused
     /// caret shows and blinks again.
-    fn resume_caret(&mut self) {
+    pub(crate) fn resume_caret(&mut self) {
         self.caret_input = Instant::now();
         if !std::mem::take(&mut self.caret_paused) {
             return;
@@ -2479,6 +2492,8 @@ impl App {
             self.thread_composer_changed();
         } else if self.member_search.as_ref().is_some_and(|s| s.field.focused) {
             self.member_search_changed(text);
+        } else if self.scheduled_list.field.focused {
+            self.scheduled_field_changed();
         } else {
             self.composer_changed();
         }
@@ -2598,6 +2613,7 @@ impl App {
         self.set_member_search_focus(false);
         self.clear_pane_focus();
         self.set_kb(None);
+        self.drop_scheduled_focus();
         self.narrow.focus = None;
         self.side_focus = Some(side);
         self.side_ring = false;
@@ -2645,6 +2661,7 @@ impl App {
 
     /// Narrator moved focus to the message list: nothing else keeps the keys.
     pub fn focus_history(&mut self) {
+        self.drop_scheduled_focus();
         self.set_composer_focus(false);
         self.set_thread_focus(false);
         self.set_member_search_focus(false);
@@ -2868,6 +2885,7 @@ impl App {
         }
         self.track_tool_hover();
         self.track_reply_hover();
+        self.track_scheduled_hover();
         self.track_quote_hover();
         self.track_add_hover();
         self.track_head_hover();
@@ -3497,6 +3515,7 @@ impl App {
                 self.track_ring_hover();
                 self.track_tool_hover();
                 self.track_reply_hover();
+                self.track_scheduled_hover();
                 self.track_quote_hover();
                 self.track_add_hover();
                 self.track_card();
@@ -3506,6 +3525,7 @@ impl App {
                 unsafe {
                     SetCapture(self.hwnd);
                 }
+                self.blur_scheduled_list(x, y);
                 if self.empty_squishy_down(x, y) {
                     return None;
                 }
@@ -3561,7 +3581,7 @@ impl App {
                         if let Some(t) = self.tools(i).get(k) {
                             self.tool_activate(i, t.tool);
                         }
-                    } else if self.reply_click(x, y) || self.scheduled_bar_click(x, y) {
+                    } else if self.reply_click(x, y) || self.scheduled_click(x, y, shift) {
                     } else if let Some(i) = self.thread_link_at(x, y) {
                         self.open_thread_of(i);
                     } else if self.on_head_button(x, y) {
@@ -3721,8 +3741,13 @@ impl App {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16;
+                let notches = f32::from(delta) / 120.0;
                 // The member list scrolls under its heading.
-                if self.pointer.is_some_and(|(x, y)| self.on_member_list(x, y)) {
+                if self
+                    .pointer
+                    .is_some_and(|(x, y)| self.scheduled_wheel(x, y, notches))
+                {
+                } else if self.pointer.is_some_and(|(x, y)| self.on_member_list(x, y)) {
                     self.scroll_members(-f32::from(delta) / 120.0 * MEMBER_H * 3.0);
                 } else if self.pointer.is_some_and(|(x, y)| self.in_history(x, y)) {
                     let now =
@@ -3741,9 +3766,11 @@ impl App {
                 }
                 // Hover state follows the pointer read above.
                 self.update_hover();
+                let list = self.scheduled_list_at(x, y);
                 let part = self.box_part_at(x, y).is_some()
                     || self.bar_at(x, y).is_some()
-                    || self.rec_at(x, y).is_some();
+                    || self.rec_at(x, y).is_some()
+                    || list.is_some_and(|k| !schedule::is_list_field(k));
                 let bar = self.dm_bar().is_some() || self.rec().is_some();
                 let hand = part
                     || self.voice_hover.is_some()
@@ -3791,7 +3818,8 @@ impl App {
                 // Text takes the I-beam: the message box, and message text
                 // (or any spot while a selection is being dragged).
                 let beam = !hand
-                    && ((self.in_box(x, y) && !bar)
+                    && (list.is_some_and(schedule::is_list_field)
+                        || (self.in_box(x, y) && !bar)
                         || (self.in_history(x, y)
                             && (self.selecting || (!self.jump_at(x, y) && self.over_text(x, y)))));
                 unsafe {
@@ -3818,6 +3846,13 @@ impl App {
             }
             WM_CHAR => {
                 let c = wp.0 as u16;
+                if self.scheduled_list.field.focused {
+                    if !ctrl && c >= 0x20 && c != 0x7f {
+                        self.scheduled_list.field.insert(&[c]);
+                        self.scheduled_field_changed();
+                    }
+                    return Some(LRESULT(0));
+                }
                 // Type-to-compose: a letter typed with nothing else focused (or
                 // the history after a click) starts a message. Space still
                 // belongs to the history.
@@ -4166,6 +4201,7 @@ impl App {
         self.kb = to.map(|(i, a)| (self.c.messages[i].id.clone(), a));
         if let Some((i, action)) = to {
             self.jump_kb = false;
+            self.drop_scheduled_focus();
             self.set_composer_focus(false);
             self.set_thread_focus(false);
             self.clear_side_focus();
@@ -4236,6 +4272,16 @@ impl App {
         }
     }
 
+    /// Shift+Tab before the scheduled messages list: the toast's Jump to
+    /// latest, else the history's last control on screen.
+    pub fn focus_before_scheduled_list(&mut self) {
+        if self.jump_rect().is_some() {
+            self.set_jump_kb(true);
+        } else if let Some(next) = self.next_control(None, true) {
+            self.set_kb(Some(next));
+        }
+    }
+
     /// Tab, Shift+Tab, Enter, Space and Escape for the history's controls:
     /// Shift+Tab from the composer reaches the last one on screen, Tab past
     /// the newest returns to the composer.
@@ -4249,6 +4295,7 @@ impl App {
                         self.set_kb(Some(next));
                     }
                 }
+                VK_TAB if self.focus_scheduled_first() => {}
                 VK_TAB | VK_ESCAPE => self.set_composer_focus(true),
                 VK_RETURN | VK_SPACE => self.jump_activate(),
                 _ => return false,
@@ -4260,6 +4307,7 @@ impl App {
                 VK_TAB => match self.next_control(Some((i, action)), shift) {
                     Some(next) => self.set_kb(Some(next)),
                     None if !shift && self.jump_rect().is_some() => self.set_jump_kb(true),
+                    None if !shift && self.focus_scheduled_first() => {}
                     None if !shift => self.set_composer_focus(true),
                     None => {}
                 },
@@ -4274,6 +4322,11 @@ impl App {
             return false;
         }
         let back = self.composer.focused || shift;
+        // The scheduled messages list sits between the history (and its
+        // toast) and the composer in the Tab order.
+        if self.composer.focused && shift && self.focus_scheduled_last() {
+            return true;
+        }
         if self.composer.focused && shift && self.jump_rect().is_some() {
             self.set_jump_kb(true);
             return true;
@@ -4307,6 +4360,9 @@ impl App {
     }
 
     fn key(&mut self, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
+        if self.scheduled_list_key(vk, ctrl, shift) {
+            return true;
+        }
         if ctrl && vk == VIRTUAL_KEY('C' as u16) {
             let text = if self.composer.focused {
                 self.composer.copied()
@@ -6014,7 +6070,7 @@ impl App {
             let (bar_hover, bar_pressed) = (self.bar_hover, self.bar_pressed);
             let box_hover = self.box_hover;
             if let Some((note, _)) = &self.note {
-                let bar = self.note_bar;
+                let bar = self.note_bar.then_some(&self.scheduled_list);
                 self.note_p
                     .draw(s, |dc| Self::draw_note(g, dc, note, bw, bar))?;
             }

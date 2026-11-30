@@ -366,10 +366,9 @@ pub enum Kind {
     /// "Welcome to Caper": the one-time offer to join the official Caper
     /// space (`official`).
     Official,
-    /// Schedule message's menu and its custom time (`schedule`).
+    /// Schedule message's menu and its custom time, and the questions
+    /// before deleting a scheduled message or sending it now (`schedule`).
     Schedule,
-    /// The conversation's scheduled messages (`schedule`).
-    Scheduled,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -792,7 +791,7 @@ impl Dialog {
             Kind::Forward => "Forward message".into(),
             Kind::ForwardConversation => "Forwarded conversation".into(),
             Kind::Official => "Welcome to Caper".into(),
-            Kind::Schedule | Kind::Scheduled => self.schedule_name(Part::Title),
+            Kind::Schedule => self.schedule_name(Part::Title),
             Kind::Edit => "Edit message".into(),
             Kind::Delete => "Delete message?".into(),
             Kind::History => "Message history".into(),
@@ -850,7 +849,7 @@ impl Dialog {
             Kind::Category => self.category_note(),
             Kind::AddEmoji => caper_client::custom_emoji::DESCRIPTION.into(),
             Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation | Kind::Official => String::new(),
-            Kind::Schedule | Kind::Scheduled => String::new(),
+            Kind::Schedule => String::new(),
             Kind::InvitePeople => self.invite_people_note(),
             Kind::Update => self.update_note(),
             Kind::LeaveSpace => "You will lose access to its channels and conversations. An owner can add you again later.".into(),
@@ -1048,7 +1047,7 @@ impl Dialog {
             (Kind::Forward, _) => "Forward",
             (Kind::ForwardConversation, _) => "Close",
             (Kind::Official, _) => self.official_primary(),
-            (Kind::Schedule | Kind::Scheduled, _) => "Schedule message",
+            (Kind::Schedule, _) => "Schedule message",
         }
     }
 
@@ -1120,7 +1119,7 @@ impl Dialog {
                         Kind::Profile => self.profile_enabled(part),
                         Kind::Forward | Kind::ForwardConversation => self.forward_enabled(part),
                         Kind::Official => true,
-                        Kind::Schedule | Kind::Scheduled => self.schedule_enabled(part),
+                        Kind::Schedule => self.schedule_enabled(part),
                     }
             }
             Part::Copy
@@ -3231,11 +3230,7 @@ impl App {
             WM_MOUSEWHEEL
                 if matches!(
                     d.kind,
-                    Kind::History
-                        | Kind::Browse
-                        | Kind::InvitePeople
-                        | Kind::Reactions
-                        | Kind::Scheduled
+                    Kind::History | Kind::Browse | Kind::InvitePeople | Kind::Reactions
                 ) =>
             {
                 let notches = (wp.0 >> 16) as u16 as i16 as f32 / 120.0;

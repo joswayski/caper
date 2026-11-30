@@ -9,22 +9,28 @@
 //! - Custom time… (and Reschedule) turns the card into a date and time
 //!   picker (steppers) subtitled with the zone's long name; a past time is
 //!   refused in place;
-//! - the bar above the composer (`App::layout_note`) opens the
-//!   conversation's pending and failed messages, each with Send now,
-//!   Reschedule, Edit and Delete (which asks first).
+//! - the bar above the composer (`App::layout_note`) has the
+//!   conversation's pending and failed messages under it (`Inline`), open
+//!   when the conversation opens and collapsed or reopened by the bar,
+//!   each with Send now (which asks first when a one-to-one DM's
+//!   recipient has Do Not Disturb on), Reschedule, Edit (the row's text
+//!   becomes a field with Cancel and Save) and Delete (which asks first).
 //!
 //! The list, presets and zone arithmetic are `caper_client::scheduled`'s;
 //! `Live` keeps the list and sends the requests.
-use crate::gfx::{Gfx, fill_round, rect, stroke_round};
+use crate::composer::{self, Composer};
+use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::overlay::{Dialog, Kind, Part, Rect, Tone, draw_button, height, layout, width};
 use crate::{App, EV_FOCUS, EV_SCREEN};
-use caper_client::scheduled::{self, Change, Date, Picker, Preset, ScheduledMessage, Timestamp};
+use caper_client::scheduled::{
+    self, Change, ConversationZones, Date, Picker, Preset, ScheduledMessage, Timestamp,
+};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
+use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+use windows::Win32::UI::WindowsAndMessaging::{GetCaretBlinkTime, KillTimer, SetTimer};
 use windows::core::Result;
 
 /// Hides `Scheduled for <when>.` above the composer.
@@ -51,16 +57,6 @@ const MINUTE_UP: u16 = 16;
 const HALF: u16 = 17;
 /// Preset `k` (at most three).
 const PRESET: u16 = 20;
-/// List row `k`'s parts: `ROW + 8k + ROW_*`.
-const ROW: u16 = 100;
-const ROW_TEXT: u16 = 0;
-const ROW_WHEN: u16 = 1;
-const ROW_SEND: u16 = 2;
-const ROW_MOVE: u16 = 3;
-const ROW_EDIT: u16 = 4;
-const ROW_DELETE: u16 = 5;
-/// A reply's or forward's context, above its text.
-const ROW_CONTEXT: u16 = 6;
 
 const PAD: f32 = 20.0;
 const BUTTON_H: f32 = 36.0;
@@ -75,10 +71,11 @@ pub enum Mode {
     Menu,
     /// The date and time picker.
     Custom,
-    /// The conversation's scheduled messages.
-    List,
-    /// "Delete scheduled message?" for this one, over the list.
+    /// "Delete scheduled message?" for this one.
     Confirm(String),
+    /// "Send now?" for this one, whose one-to-one DM recipient has Do
+    /// Not Disturb on, and what it says.
+    SendNow { id: String, notice: String },
 }
 
 /// What a picked time is for.
@@ -108,7 +105,6 @@ pub struct View {
     day: usize,
     hour: i8,
     minute: i8,
-    items: Vec<ScheduledMessage>,
     pub focus: Part,
 }
 
@@ -126,7 +122,6 @@ impl View {
             day: 0,
             hour: 9,
             minute: 0,
-            items: Vec::new(),
             focus: Part::Close,
         };
         v.rebuild(false);
@@ -168,19 +163,14 @@ impl View {
             self.minute,
         )
     }
-
-    fn mine(&self) -> &str {
-        &self.picker.mine
-    }
 }
 
 /// Whether a slot is text rather than a button (for drawing and UIA).
 pub fn is_text(k: u16) -> bool {
-    match k {
-        THEIR_NOW | NOTICE | ALSO | DATE_LABEL | DATE | TIME_LABEL | HOUR | MINUTE => true,
-        k if k >= ROW => matches!((k - ROW) % 8, ROW_TEXT | ROW_WHEN | ROW_CONTEXT),
-        _ => false,
-    }
+    matches!(
+        k,
+        THEIR_NOW | NOTICE | ALSO | DATE_LABEL | DATE | TIME_LABEL | HOUR | MINUTE
+    )
 }
 
 fn button(p: Part) -> bool {
@@ -210,19 +200,21 @@ impl Dialog {
         let (now, hour12) = (Timestamp::now(), v.hour12);
         match p {
             Part::Title => match (&v.mode, &v.target) {
-                (Mode::List, _) => "Scheduled messages".into(),
                 (Mode::Confirm(_), _) => "Delete scheduled message?".into(),
+                (Mode::SendNow { .. }, _) => "Send now?".into(),
                 (Mode::Custom, Target::Reschedule(_)) => "Reschedule message".into(),
                 _ => "Schedule message".into(),
             },
             Part::Note => match &v.mode {
                 Mode::Confirm(_) => "It won\u{2019}t be sent.".into(),
+                Mode::SendNow { notice, .. } => notice.clone(),
                 _ => v.picker.subtitle(now),
             },
             Part::Close => "Close".into(),
             Part::Cancel => "Cancel".into(),
             Part::Primary => match (&v.mode, &v.target) {
                 (Mode::Confirm(_), _) => "Delete".into(),
+                (Mode::SendNow { .. }, _) => "Send now".into(),
                 (_, Target::Reschedule(_)) => "Reschedule".into(),
                 _ => "Schedule message".into(),
             },
@@ -259,31 +251,6 @@ impl Dialog {
                         .get(usize::from(k - PRESET))
                         .map(|p| p.label.clone())
                         .unwrap_or_default(),
-                    k if k >= ROW => {
-                        let Some(item) = v.items.get(usize::from((k - ROW) / 8)) else {
-                            return String::new();
-                        };
-                        match (k - ROW) % 8 {
-                            ROW_TEXT => {
-                                let summary = item.summary();
-                                if summary.chars().count() > 200 {
-                                    format!(
-                                        "{}\u{2026}",
-                                        summary.chars().take(200).collect::<String>()
-                                    )
-                                } else {
-                                    summary
-                                }
-                            }
-                            ROW_WHEN => item.when_line(v.mine(), now, hour12),
-                            ROW_CONTEXT => item.context().unwrap_or_default(),
-                            ROW_SEND => "Send now".into(),
-                            ROW_MOVE => "Reschedule".into(),
-                            ROW_EDIT => "Edit".into(),
-                            ROW_DELETE => "Delete".into(),
-                            _ => String::new(),
-                        }
-                    }
                     _ => String::new(),
                 }
             }
@@ -299,46 +266,31 @@ impl Dialog {
         let inside = |(rx, ry, rw, rh): Rect| x >= rx && x < rx + rw && y >= ry && y < ry + rh;
         self.parts
             .iter()
-            .find(|(p, r)| {
-                button(*p) && inside(*r) && (!self.in_list_body(*p) || inside(self.body))
-            })
+            .find(|(p, r)| button(*p) && inside(*r))
             .map(|(p, _)| *p)
     }
 
-    /// The list's rows scroll; everything else stays put.
-    fn in_list_body(&self, p: Part) -> bool {
-        self.view().mode == Mode::List && matches!(p, Part::Schedule(k) if k >= ROW)
-    }
-
-    /// Moves the keyboard focus to `p`, scrolling a list row into view.
+    /// Moves the keyboard focus to `p`.
     pub fn schedule_focus(&mut self, p: Part) {
         if !button(p) || self.part_rect(p).is_none() {
             return;
         }
-        let in_body = self.in_list_body(p);
         if let Some(v) = &mut self.schedule {
             v.focus = p;
-        }
-        if in_body && let Some((_, y, _, h)) = self.part_rect(p) {
-            if y < self.body.1 {
-                self.scroll -= self.body.1 - y;
-            } else if y + h > self.body.1 + self.body.3 {
-                self.scroll += y + h - self.body.1 - self.body.3;
-            }
         }
     }
 
     pub fn relayout_schedule(&mut self, g: &Gfx, w: f32, h: f32) -> Result<()> {
         let v = self.view();
         let mode = v.mode.clone();
-        let cw = (w - 32.0).clamp(300.0, if mode == Mode::List { 480.0 } else { 400.0 });
+        let cw = (w - 32.0).clamp(300.0, 400.0);
         let inner = cw - 2.0 * PAD;
         let mut parts: Vec<(Part, Rect)> = Vec::new();
         let mut y = 0.0;
         let text_h = |p: Part, format: &IDWriteTextFormat| -> Result<f32> {
             Ok(height(&layout(g, &self.schedule_name(p), format, inner)?))
         };
-        let closable = matches!(mode, Mode::Menu | Mode::List);
+        let closable = mode == Mode::Menu;
         let title_w = if closable { inner - 40.0 } else { inner };
         parts.push((Part::Title, (0.0, y, title_w, 28.0)));
         y += 34.0;
@@ -361,7 +313,6 @@ impl Dialog {
             }
             Ok(())
         };
-        let (mut body_top, mut body_h) = (0.0, 0.0);
         match &mode {
             Mode::Menu => {
                 text(&mut parts, &mut y, Part::Schedule(THEIR_NOW))?;
@@ -413,52 +364,10 @@ impl Dialog {
                 y += BUTTON_H + 8.0;
                 text(&mut parts, &mut y, Part::Schedule(ALSO))?;
             }
-            Mode::List => {
-                // Above the rows, which scroll.
-                place_error(&mut parts, &mut y)?;
-                body_top = y;
-                for (k, _) in v.items.iter().enumerate() {
-                    let base = ROW + 8 * k as u16;
-                    y += 8.0;
-                    if v.items[k].context().is_some() {
-                        let p = Part::Schedule(base + ROW_CONTEXT);
-                        let ch = text_h(p, &g.formats.dialog_note)?;
-                        parts.push((p, (0.0, y, inner, ch)));
-                        y += ch + 2.0;
-                    }
-                    let th = text_h(Part::Schedule(base + ROW_TEXT), &g.formats.dialog_note)?;
-                    parts.push((Part::Schedule(base + ROW_TEXT), (0.0, y, inner, th)));
-                    y += th + 2.0;
-                    let wh = text_h(Part::Schedule(base + ROW_WHEN), &g.formats.dialog_note)?;
-                    parts.push((Part::Schedule(base + ROW_WHEN), (0.0, y, inner, wh)));
-                    y += wh + 6.0;
-                    let mut x = 0.0;
-                    let mut actions = vec![ROW_SEND, ROW_MOVE];
-                    if v.items[k].editable() {
-                        actions.push(ROW_EDIT);
-                    }
-                    actions.push(ROW_DELETE);
-                    for a in actions {
-                        let p = Part::Schedule(base + a);
-                        let bw = width(&layout(g, &self.schedule_name(p), &g.formats.button, 1e6)?)
-                            + 20.0;
-                        if x > 0.0 && x + bw > inner {
-                            x = 0.0;
-                            y += 36.0;
-                        }
-                        parts.push((p, (x, y, bw, 30.0)));
-                        x += bw + 6.0;
-                    }
-                    y += 30.0 + 8.0;
-                }
-                body_h = (y - body_top).min(420.0).min((h - 140.0).max(60.0));
-            }
-            Mode::Confirm(_) => text(&mut parts, &mut y, Part::Note)?,
+            Mode::Confirm(_) | Mode::SendNow { .. } => text(&mut parts, &mut y, Part::Note)?,
         }
-        if mode != Mode::List {
-            place_error(&mut parts, &mut y)?;
-        }
-        if matches!(mode, Mode::Custom | Mode::Confirm(_)) {
+        place_error(&mut parts, &mut y)?;
+        if mode != Mode::Menu {
             y += 20.0;
             let pw = (width(&layout(
                 g,
@@ -472,34 +381,17 @@ impl Dialog {
             parts.push((Part::Primary, (inner - pw, y, pw, BUTTON_H)));
             y += BUTTON_H;
         }
-        // A long list scrolls in its body; the card is the rest.
-        let full = y;
-        let shown = if mode == Mode::List {
-            body_top + body_h
-        } else {
-            full
-        };
-        let card_h = shown + 2.0 * PAD;
+        let card_h = y + 2.0 * PAD;
         let (cx, cy) = (
             ((w - cw) / 2.0).round(),
             ((h - card_h) / 2.0).max(24.0).round(),
         );
         self.card = (cx, cy, cw, card_h);
-        if mode == Mode::List {
-            self.body = (cx + PAD, cy + PAD + body_top, inner, body_h);
-            self.scroll = self.scroll.clamp(0.0, (full - body_top - body_h).max(0.0));
-        } else {
-            self.body = self.card;
-            self.scroll = 0.0;
-        }
-        let list = mode == Mode::List;
-        let scroll = self.scroll;
-        for (p, r) in &mut parts {
+        self.body = self.card;
+        self.scroll = 0.0;
+        for (_, r) in &mut parts {
             r.0 += cx + PAD;
             r.1 += cy + PAD;
-            if list && matches!(p, Part::Schedule(k) if *k >= ROW) {
-                r.1 -= scroll;
-            }
         }
         if closable {
             parts.push((Part::Close, (cx + cw - 48.0, cy + 14.0, 32.0, 32.0)));
@@ -523,20 +415,6 @@ impl Dialog {
     pub fn draw_schedule(&self, g: &Gfx, dc: &ID2D1DeviceContext) -> Result<()> {
         let v = self.view();
         for &(p, (x, y, w, h)) in &self.parts {
-            let clip = self.in_list_body(p);
-            unsafe {
-                if clip {
-                    dc.PushAxisAlignedClip(
-                        &rect(
-                            self.body.0,
-                            self.body.1,
-                            self.body.0 + self.body.2,
-                            self.body.1 + self.body.3,
-                        ),
-                        D2D1_ANTIALIAS_MODE_ALIASED,
-                    );
-                }
-            }
             let state = if self.pressed == Some(p) {
                 3
             } else if self.hover == Some(p) {
@@ -595,19 +473,6 @@ impl Dialog {
                 Part::Schedule(k) if is_text(k) => {
                     let (format, brush) = match k {
                         DATE | HOUR | MINUTE => (&g.formats.button, &g.brushes.text),
-                        k if k >= ROW && (k - ROW) % 8 == ROW_TEXT => {
-                            (&g.formats.dialog_note, &g.brushes.text)
-                        }
-                        k if k >= ROW && (k - ROW) % 8 == ROW_CONTEXT => {
-                            (&g.formats.dialog_note, &g.brushes.muted)
-                        }
-                        k if k >= ROW
-                            && v.items
-                                .get(usize::from((k - ROW) / 8))
-                                .is_some_and(ScheduledMessage::failed) =>
-                        {
-                            (&g.formats.dialog_note, &g.brushes.error)
-                        }
                         _ => (&g.formats.dialog_note, &g.brushes.muted),
                     };
                     let l = layout(g, &name, format, w)?;
@@ -653,7 +518,6 @@ impl Dialog {
                             &g.brushes.terracotta,
                         );
                     }
-                    let danger = k >= ROW && (k - ROW) % 8 == ROW_DELETE;
                     if let Some(icon) = stepper(k) {
                         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
                         icons::draw(
@@ -675,25 +539,10 @@ impl Dialog {
                         } else {
                             x + (w - width(&l)) / 2.0
                         };
-                        crate::text::draw(
-                            dc,
-                            &l,
-                            tx,
-                            y + (h - height(&l)) / 2.0,
-                            if danger {
-                                &g.brushes.error
-                            } else {
-                                &g.brushes.text
-                            },
-                        );
+                        crate::text::draw(dc, &l, tx, y + (h - height(&l)) / 2.0, &g.brushes.text);
                     }
                 }
                 _ => {}
-            }
-            unsafe {
-                if clip {
-                    dc.PopAxisAlignedClip();
-                }
             }
         }
         Ok(())
@@ -725,18 +574,6 @@ impl App {
             Timestamp::now(),
             scheduled::device_hour12(),
         )
-    }
-
-    /// A click on the bar opens the list. True when it took the click.
-    pub fn scheduled_bar_click(&mut self, x: f32, y: f32) -> bool {
-        let on = self.note_bar
-            && self
-                .note_rect()
-                .is_some_and(|(nx, ny, nw, nh)| x >= nx && x < nx + nw && y >= ny && y < ny + nh);
-        if on {
-            self.open_scheduled_list();
-        }
-        on
     }
 
     /// The composer's clock: Schedule message's menu.
@@ -795,21 +632,6 @@ impl App {
         true
     }
 
-    /// The bar's list of the conversation's scheduled messages.
-    pub fn open_scheduled_list(&mut self) {
-        let Some(live) = &self.live else { return };
-        let Some(channel) = live.schedule_channel().map(str::to_owned) else {
-            return;
-        };
-        live.load_time_zones(&channel);
-        let picker = live.schedule_picker(Some(&channel));
-        let mut d = Dialog::new(Kind::Scheduled, None, Default::default());
-        d.schedule = Some(Box::new(View::new(Mode::List, Some(channel), picker)));
-        self.open_dialog(d);
-        self.refresh_schedule();
-        self.events |= EV_FOCUS;
-    }
-
     /// The list or a conversation's zones changed: an open card follows.
     pub fn refresh_schedule(&mut self) {
         let Some(live) = &self.live else { return };
@@ -824,19 +646,14 @@ impl App {
             v.picker = picker;
             v.rebuild(zone_changed);
         }
-        v.items = v
-            .channel
-            .as_deref()
-            .map(|channel| live.scheduled.in_channel(channel).cloned().collect())
-            .unwrap_or_default();
-        if v.mode == Mode::List && v.items.is_empty() {
+        // A question about a message sent or deleted meanwhile goes.
+        let asked = match &v.mode {
+            Mode::Confirm(id) | Mode::SendNow { id, .. } => Some(id),
+            _ => None,
+        };
+        if asked.is_some_and(|id| live.scheduled.get(id).is_none()) {
             self.dismiss_dialog();
             return;
-        }
-        if let Mode::Confirm(id) = &v.mode
-            && !v.items.iter().any(|item| &item.id == id)
-        {
-            v.mode = Mode::List;
         }
         self.dialog_changed();
     }
@@ -889,14 +706,14 @@ impl App {
         d.error = None;
         let Some(v) = d.schedule.as_mut() else { return };
         match (p, v.mode.clone()) {
-            (Part::Close, _) => return self.dismiss_dialog(),
-            (Part::Cancel, Mode::Confirm(_)) => v.mode = Mode::List,
-            (Part::Cancel, _) => return self.dismiss_dialog(),
+            (Part::Close | Part::Cancel, _) => return self.dismiss_dialog(),
             (Part::Primary, Mode::Confirm(id)) => {
-                if let Some(live) = &self.live {
-                    live.change_scheduled(id, Change::Cancel);
-                }
-                v.mode = Mode::List;
+                self.dismiss_dialog();
+                return self.change_scheduled_row(id, Change::Cancel);
+            }
+            (Part::Primary, Mode::SendNow { id, .. }) => {
+                self.dismiss_dialog();
+                return self.send_scheduled_now(&id);
             }
             (Part::Primary, Mode::Custom) => {
                 let (day, hour, minute) = v.chosen();
@@ -939,46 +756,6 @@ impl App {
                 v.minute = (v.minute - v.minute % MINUTES + MINUTES) % 60;
             }
             (Part::Schedule(HALF), _) => v.hour = (v.hour + 12) % 24,
-            (Part::Schedule(k), _) if k >= ROW => {
-                let Some(item) = v.items.get(usize::from((k - ROW) / 8)).cloned() else {
-                    return;
-                };
-                match (k - ROW) % 8 {
-                    ROW_SEND => {
-                        if let Some(live) = &self.live {
-                            live.change_scheduled(item.id, Change::send_now(&item.time_zone));
-                        }
-                    }
-                    ROW_MOVE => {
-                        // Picked again in the zone it was picked in, when
-                        // that is the recipient's.
-                        v.picker.theirs = v
-                            .picker
-                            .other
-                            .as_ref()
-                            .is_some_and(|(_, zone)| *zone == item.time_zone);
-                        v.target = Target::Reschedule(item.id);
-                        v.mode = Mode::Custom;
-                        v.rebuild(true);
-                    }
-                    ROW_EDIT => {
-                        if !String::from_utf16_lossy(&self.composer.text)
-                            .trim()
-                            .is_empty()
-                        {
-                            d.error =
-                                Some("Send or clear your message to edit a scheduled one.".into());
-                        } else {
-                            if let Some(live) = &self.live {
-                                live.change_scheduled(item.id, Change::Edit);
-                            }
-                            return self.dismiss_dialog();
-                        }
-                    }
-                    ROW_DELETE => v.mode = Mode::Confirm(item.id),
-                    _ => return,
-                }
-            }
             _ => return,
         }
         self.dialog_changed();
@@ -986,19 +763,13 @@ impl App {
     }
 
     /// Keys on the card: Tab (and the arrows) move between its buttons,
-    /// Enter and Space press the focused one, Escape closes (or leaves a
-    /// delete confirmation).
+    /// Enter and Space press the focused one, Escape closes.
     pub fn schedule_key(&mut self, vk: VIRTUAL_KEY, shift: bool) {
         let Some(d) = &mut self.dialog else { return };
         let Some(v) = &d.schedule else { return };
         let focus = v.focus;
         match vk {
-            VK_ESCAPE => {
-                if matches!(v.mode, Mode::Confirm(_)) {
-                    return self.schedule_activate(Part::Cancel);
-                }
-                return self.dismiss_dialog();
-            }
+            VK_ESCAPE => return self.dismiss_dialog(),
             VK_RETURN | VK_SPACE => return self.schedule_activate(focus),
             VK_TAB | VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => {
                 let back = shift && vk == VK_TAB || vk == VK_UP || vk == VK_LEFT;
@@ -1063,20 +834,6 @@ impl App {
         self.scheduled_changed();
     }
 
-    /// Edit's text goes back in that conversation's empty composer.
-    pub fn scheduled_edit(&mut self, channel: &str, text: &str) {
-        if self.ids.open.as_deref() == Some(channel) {
-            if self.composer.text.is_empty() {
-                self.composer.set_text(text.encode_utf16().collect());
-                self.composer.end();
-                self.composer_changed();
-                self.set_composer_focus(true);
-            }
-        } else if self.drafts.get(channel).trim().is_empty() {
-            self.drafts.set(channel, text);
-        }
-    }
-
     /// The bar and the clock follow the list.
     pub fn scheduled_changed(&mut self) {
         self.refresh_schedule();
@@ -1090,5 +847,897 @@ impl App {
 fn stop_note_timer(hwnd: HWND) {
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_SCHEDULE_NOTE);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The list under the bar.
+
+/// `Inline` slots: the bar itself (its keyboard focus), then row `k`'s
+/// parts at `ROW + STRIDE * k + ROW_*`.
+pub const BAR: u16 = 0;
+const ROW: u16 = 10;
+const STRIDE: u16 = 10;
+const ROW_TEXT: u16 = 0;
+const ROW_WHEN: u16 = 1;
+const ROW_SEND: u16 = 2;
+const ROW_MOVE: u16 = 3;
+const ROW_EDIT: u16 = 4;
+const ROW_DELETE: u16 = 5;
+/// A reply's or forward's context, above its text.
+const ROW_CONTEXT: u16 = 6;
+/// The edited row's field, then its Cancel and Save.
+const ROW_FIELD: u16 = 7;
+const ROW_CANCEL: u16 = 8;
+const ROW_SAVE: u16 = 9;
+
+/// The list's gap under the bar, its inner padding, the height it stops
+/// growing at (then its rows scroll, as web's), its buttons' height and
+/// the edit field's padding.
+const LIST_GAP: f32 = 6.0;
+const LIST_PAD: f32 = 12.0;
+const LIST_MAX: f32 = 280.0;
+const ROW_BUTTON_H: f32 = 30.0;
+const FIELD_PAD: f32 = 8.0;
+
+fn slot(k: u16) -> Option<(usize, u16)> {
+    (k >= ROW).then(|| (usize::from((k - ROW) / STRIDE), (k - ROW) % STRIDE))
+}
+
+fn row_part(row: usize, slot: u16) -> u16 {
+    ROW + STRIDE * row as u16 + slot
+}
+
+/// Whether a list slot is text rather than a button or the field (for
+/// drawing and UIA).
+pub fn is_list_text(k: u16) -> bool {
+    slot(k).is_some_and(|(_, s)| matches!(s, ROW_TEXT | ROW_WHEN | ROW_CONTEXT))
+}
+
+/// Whether a list slot is the edit field.
+pub fn is_list_field(k: u16) -> bool {
+    slot(k).is_some_and(|(_, s)| s == ROW_FIELD)
+}
+
+/// The scheduled messages bar's list, under it above the composer: the
+/// conversation's pending and failed messages, open when the conversation
+/// opens; the bar collapses and reopens it. Laid out in the note panel's
+/// own coordinates (`App::layout_note`).
+#[derive(Default)]
+pub struct Inline {
+    /// The conversation whose list it is: another one opens the list
+    /// again and loads its zones.
+    shown: Option<String>,
+    collapsed: bool,
+    /// The bar shows (not a waiting note or `Scheduled for …` in its place).
+    visible: bool,
+    items: Vec<ScheduledMessage>,
+    /// The row being edited, by id; `field` holds its draft.
+    editing: Option<String>,
+    pub field: Composer,
+    /// The row whose change is on its way.
+    busy: Option<String>,
+    mine: String,
+    hour12: bool,
+    /// The panel's width and the bar's height; the list's box under it
+    /// (top and height), its rows' full height and how far they scroll.
+    w: f32,
+    bar_h: f32,
+    body: (f32, f32),
+    full: f32,
+    scroll: f32,
+    /// Row parts before scrolling, and the lines between rows.
+    parts: Vec<(u16, Rect)>,
+    seps: Vec<f32>,
+    /// The field's text origin, before scrolling.
+    field_origin: (f32, f32),
+    pub hover: Option<u16>,
+    /// The keyboard's part: the bar, a button or the field.
+    pub focus: Option<u16>,
+}
+
+impl Inline {
+    /// The list shows under the bar.
+    pub fn is_open(&self) -> bool {
+        self.visible && self.shown.is_some() && !self.collapsed
+    }
+
+    fn item(&self, k: u16) -> Option<&ScheduledMessage> {
+        self.items.get(slot(k)?.0)
+    }
+
+    fn row_of(&self, id: &str) -> Option<usize> {
+        self.items.iter().position(|item| item.id == id)
+    }
+
+    /// The laid-out row parts, in reading order (for UIA).
+    pub fn parts(&self) -> impl Iterator<Item = u16> + '_ {
+        self.parts.iter().map(|(k, _)| *k)
+    }
+
+    /// What the keyboard can reach, in Tab order: the bar, then each
+    /// row's field and buttons.
+    fn focusable(&self) -> Vec<u16> {
+        let mut out = Vec::new();
+        if self.visible && self.shown.is_some() {
+            out.push(BAR);
+        }
+        out.extend(
+            self.parts()
+                .filter(|k| !is_list_text(*k) && self.enabled(*k)),
+        );
+        out
+    }
+
+    pub fn has(&self, k: u16) -> bool {
+        self.parts.iter().any(|(p, _)| *p == k)
+    }
+
+    /// A part's text: what it draws and what screen readers hear.
+    pub fn name(&self, k: u16) -> String {
+        let (Some(item), Some((_, s))) = (self.item(k), slot(k)) else {
+            return String::new();
+        };
+        match s {
+            ROW_TEXT => item.preview().unwrap_or_default(),
+            ROW_WHEN => item.when_line(&self.mine, Timestamp::now(), self.hour12),
+            ROW_CONTEXT => item.context().unwrap_or_default(),
+            ROW_SEND => "Send now".into(),
+            ROW_MOVE => "Reschedule".into(),
+            ROW_EDIT => "Edit".into(),
+            ROW_DELETE => "Delete".into(),
+            ROW_FIELD => "Scheduled message".into(),
+            ROW_CANCEL => "Cancel".into(),
+            ROW_SAVE if self.busy.as_ref() == Some(&item.id) => "Saving\u{2026}".into(),
+            ROW_SAVE => "Save".into(),
+            _ => String::new(),
+        }
+    }
+
+    /// Buttons wait while their row's change is on its way; Save needs
+    /// text it can send.
+    pub fn enabled(&self, k: u16) -> bool {
+        if k == BAR {
+            return true;
+        }
+        let Some(item) = self.item(k) else {
+            return false;
+        };
+        if self.busy.as_ref() == Some(&item.id) || is_list_text(k) {
+            return false;
+        }
+        match slot(k) {
+            Some((_, ROW_SAVE)) => item.can_save(&String::from_utf16_lossy(&self.field.text)),
+            _ => true,
+        }
+    }
+
+    /// A part's rectangle in the panel, scrolled (the bar unscrolled).
+    pub fn rect(&self, k: u16) -> Option<Rect> {
+        if k == BAR {
+            return Some((0.0, 0.0, self.w, self.bar_h));
+        }
+        let &(_, (x, y, w, h)) = self.parts.iter().find(|(p, _)| *p == k)?;
+        Some((x, y - self.scroll, w, h))
+    }
+
+    /// The bar, button or field at panel point (x, y).
+    pub fn hit(&self, x: f32, y: f32) -> Option<u16> {
+        let inside = |(rx, ry, rw, rh): Rect| x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+        if y < self.bar_h {
+            return (self.visible && self.shown.is_some()).then_some(BAR);
+        }
+        let (top, h) = self.body;
+        if y < top || y >= top + h {
+            return None;
+        }
+        self.parts()
+            .filter(|k| !is_list_text(*k))
+            .find(|k| self.rect(*k).is_some_and(inside))
+    }
+
+    /// Scrolls the list so part `k` shows.
+    fn reveal(&mut self, k: u16) {
+        let Some(&(_, (_, y, _, h))) = self.parts.iter().find(|(p, _)| *p == k) else {
+            return;
+        };
+        let (top, body_h) = self.body;
+        if y - 8.0 < top + self.scroll {
+            self.scroll = (y - 8.0 - top).max(0.0);
+        } else if y + h + 8.0 > top + self.scroll + body_h {
+            self.scroll = (y + h + 8.0 - top - body_h).min((self.full - body_h).max(0.0));
+        }
+    }
+
+    /// Scrolls the rows by `dy`, within their height.
+    pub fn scroll_by(&mut self, dy: f32) -> bool {
+        let max = (self.full - self.body.1).max(0.0);
+        let next = (self.scroll + dy).clamp(0.0, max);
+        let moved = next != self.scroll;
+        self.scroll = next;
+        moved
+    }
+
+    /// The field's text origin in the panel, as drawn (scrolled, with the
+    /// field's own scroll).
+    pub fn field_origin(&self) -> (f32, f32) {
+        let (x, y) = self.field_origin;
+        (x, y - self.scroll - self.field.scroll())
+    }
+
+    /// The first two lines of a row's text, ending in `…` when there is
+    /// more.
+    fn preview_layout(g: &Gfx, text: &str, w: f32) -> Result<(IDWriteTextLayout, f32)> {
+        let l = layout(g, text, &g.formats.dialog_note, w)?;
+        let mut lines = [DWRITE_LINE_METRICS::default(); 3];
+        let mut count = 0;
+        unsafe {
+            let _ = l.GetLineMetrics(Some(&mut lines), &mut count);
+        }
+        let mut h = height(&l);
+        if count > 2 {
+            h = lines[0].height + lines[1].height;
+            unsafe {
+                l.SetMaxHeight(h)?;
+                let sign = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_WORD,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                let ellipsis = g
+                    .dwrite
+                    .CreateEllipsisTrimmingSign(&g.formats.dialog_note)?;
+                l.SetTrimming(&sign, &ellipsis)?;
+            }
+        }
+        Ok((l, h))
+    }
+
+    /// Lays the rows out under the bar (`bar_h` high, None when the bar is
+    /// not shown) in a panel `w` wide; returns the panel's height.
+    fn layout(&mut self, g: &Gfx, w: f32, bar_h: Option<f32>) -> Result<f32> {
+        self.visible = bar_h.is_some();
+        self.w = w;
+        self.bar_h = bar_h.unwrap_or(0.0);
+        self.parts.clear();
+        self.seps.clear();
+        if !self.is_open() {
+            self.body = (self.bar_h, 0.0);
+            self.full = 0.0;
+            self.scroll = 0.0;
+            return Ok(self.bar_h);
+        }
+        let inner = w - 2.0 * LIST_PAD;
+        let top = self.bar_h + LIST_GAP;
+        let mut y = top;
+        let text_h = |text: &str| -> Result<f32> {
+            Ok(height(&layout(g, text, &g.formats.dialog_note, inner)?))
+        };
+        for k in 0..self.items.len() {
+            if k > 0 {
+                self.seps.push(y);
+            }
+            y += 10.0;
+            let item = self.items[k].clone();
+            let part = |s| row_part(k, s);
+            if let Some(context) = item.context() {
+                let h = text_h(&context)?;
+                self.parts
+                    .push((part(ROW_CONTEXT), (LIST_PAD, y, inner, h)));
+                y += h + 2.0;
+            }
+            let editing = self.editing.as_ref() == Some(&item.id);
+            if editing {
+                let th = self.field.relayout_with(
+                    g,
+                    &g.formats.composer,
+                    15.0,
+                    inner - 2.0 * FIELD_PAD,
+                )?;
+                let fh = th.min(composer::LINE * composer::MAX_LINES) + 2.0 * FIELD_PAD;
+                self.parts.push((part(ROW_FIELD), (LIST_PAD, y, inner, fh)));
+                self.field_origin = (LIST_PAD + FIELD_PAD, y + FIELD_PAD);
+                y += fh + 4.0;
+            } else if let Some(preview) = item.preview() {
+                let (_, h) = Self::preview_layout(g, &preview, inner)?;
+                self.parts.push((part(ROW_TEXT), (LIST_PAD, y, inner, h)));
+                y += h + 2.0;
+            }
+            let h = text_h(&self.name(part(ROW_WHEN)))?;
+            self.parts.push((part(ROW_WHEN), (LIST_PAD, y, inner, h)));
+            y += h + 6.0;
+            let actions: &[u16] = if editing {
+                &[ROW_CANCEL, ROW_SAVE]
+            } else {
+                &[ROW_SEND, ROW_MOVE, ROW_EDIT, ROW_DELETE]
+            };
+            let mut x = 0.0;
+            for &a in actions {
+                let p = part(a);
+                let bw = width(&layout(g, &self.name(p), &g.formats.button, 1e6)?) + 20.0;
+                if x > 0.0 && x + bw > inner {
+                    x = 0.0;
+                    y += ROW_BUTTON_H + 6.0;
+                }
+                self.parts.push((p, (LIST_PAD + x, y, bw, ROW_BUTTON_H)));
+                x += bw + 6.0;
+            }
+            y += ROW_BUTTON_H + 10.0;
+        }
+        self.full = y - top;
+        let body_h = self.full.min(LIST_MAX);
+        self.body = (top, body_h);
+        self.scroll = self.scroll.clamp(0.0, (self.full - body_h).max(0.0));
+        Ok(top + body_h)
+    }
+
+    /// Draws the list under the bar (which `App::draw_note` draws), and
+    /// the keyboard's ring on the bar.
+    pub fn draw(&self, g: &Gfx, dc: &ID2D1DeviceContext) -> Result<()> {
+        if self.focus == Some(BAR) {
+            stroke_round(
+                dc,
+                rect(1.0, 1.0, self.w - 1.0, self.bar_h - 1.0),
+                10.0,
+                &g.brushes.terracotta,
+            );
+        }
+        if !self.is_open() {
+            return Ok(());
+        }
+        let (top, h) = self.body;
+        let w = self.w;
+        let frame = rect(0.5, top + 0.5, w - 0.5, top + h - 0.5);
+        fill_round(dc, frame, 10.0, &g.brushes.surface);
+        stroke_round(dc, frame, 10.0, &g.brushes.border);
+        unsafe {
+            dc.PushAxisAlignedClip(&rect(0.0, top, w, top + h), D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+        let drawn = self.draw_rows(g, dc);
+        unsafe { dc.PopAxisAlignedClip() };
+        drawn
+    }
+
+    fn draw_rows(&self, g: &Gfx, dc: &ID2D1DeviceContext) -> Result<()> {
+        for &y in &self.seps {
+            let y = y - self.scroll;
+            unsafe {
+                dc.FillRectangle(&rect(1.0, y, self.w - 1.0, y + 1.0), &g.brushes.border);
+            }
+        }
+        for &(k, _) in &self.parts {
+            let Some((x, y, w, h)) = self.rect(k) else {
+                continue;
+            };
+            let (Some(item), Some((_, s))) = (self.item(k), slot(k)) else {
+                continue;
+            };
+            match s {
+                ROW_TEXT => {
+                    let (l, _) = Self::preview_layout(g, &self.name(k), w)?;
+                    crate::text::draw(dc, &l, x, y, &g.brushes.text);
+                }
+                ROW_CONTEXT | ROW_WHEN => {
+                    let l = layout(g, &self.name(k), &g.formats.dialog_note, w)?;
+                    let brush = if s == ROW_WHEN && item.failed() {
+                        &g.brushes.error
+                    } else {
+                        &g.brushes.muted
+                    };
+                    crate::text::draw(dc, &l, x, y, brush);
+                }
+                ROW_FIELD => {
+                    let body = rect(x, y, x + w, y + h);
+                    fill_round(dc, body, 10.0, &g.brushes.composer);
+                    stroke_round(
+                        dc,
+                        body,
+                        10.0,
+                        if self.field.focused {
+                            &g.brushes.terracotta
+                        } else {
+                            &g.brushes.border
+                        },
+                    );
+                    unsafe {
+                        dc.PushAxisAlignedClip(
+                            &rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0),
+                            D2D1_ANTIALIAS_MODE_ALIASED,
+                        );
+                    }
+                    let (ox, oy) = self.field_origin();
+                    self.field.draw_text(g, dc, ox, oy, None);
+                    unsafe { dc.PopAxisAlignedClip() };
+                }
+                _ => {
+                    let state = if !self.enabled(k) {
+                        0
+                    } else if self.hover == Some(k) {
+                        2
+                    } else {
+                        1
+                    };
+                    let tone = match s {
+                        ROW_SAVE => Tone::Primary,
+                        ROW_DELETE => Tone::DangerOutline,
+                        _ => Tone::Secondary,
+                    };
+                    draw_button(g, dc, &self.name(k), (x, y, w, h), tone, state)?;
+                    if self.focus == Some(k) {
+                        stroke_round(
+                            dc,
+                            rect(x - 2.0, y - 2.0, x + w + 2.0, y + h + 2.0),
+                            11.0,
+                            &g.brushes.terracotta,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl App {
+    /// Follows the open conversation's scheduled messages: another
+    /// conversation's list opens, and its zones load (Send now asks first
+    /// when a one-to-one DM's recipient has Do Not Disturb on); a row
+    /// sent or deleted meanwhile is no longer edited.
+    fn sync_scheduled_list(&mut self) {
+        let live = self.live.as_ref().filter(|_| self.c.is_live());
+        let channel = live.and_then(|l| l.schedule_channel()).map(str::to_owned);
+        let items: Vec<ScheduledMessage> = match (live, &channel) {
+            (Some(live), Some(channel)) => live.scheduled.in_channel(channel).cloned().collect(),
+            _ => Vec::new(),
+        };
+        let shown = channel.filter(|_| !items.is_empty());
+        let l = &mut self.scheduled_list;
+        if l.shown != shown {
+            l.shown = shown.clone();
+            l.collapsed = false;
+            l.editing = None;
+            l.field = Composer::default();
+            l.focus = None;
+            l.hover = None;
+            l.scroll = 0.0;
+            if let (Some(live), Some(channel)) = (live, &shown) {
+                live.load_time_zones(channel);
+            }
+        }
+        if l.editing
+            .as_ref()
+            .is_some_and(|id| !items.iter().any(|item| item.id == *id))
+        {
+            l.editing = None;
+            l.field = Composer::default();
+        }
+        l.items = items;
+        l.mine = scheduled::device_zone().unwrap_or_else(|| scheduled::FALLBACK_ZONE.into());
+        l.hour12 = scheduled::device_hour12();
+        l.field.focused = l.focus.is_some_and(is_list_field);
+    }
+
+    /// Lays out the bar's list under the bar (`bar_h`, None when another
+    /// note takes its place); returns the note panel's height.
+    pub fn layout_scheduled_list(&mut self, w: f32, bar_h: Option<f32>) -> Result<f32> {
+        self.sync_scheduled_list();
+        let h = self.scheduled_list.layout(&self.g, w, bar_h)?;
+        let l = &mut self.scheduled_list;
+        if l.focus.is_some_and(|k| k != BAR && !l.has(k)) || (!l.visible && l.focus.is_some()) {
+            l.focus = None;
+            l.field.focused = false;
+        }
+        Ok(h)
+    }
+
+    /// The bar collapses or reopens its list.
+    pub fn toggle_scheduled_list(&mut self) {
+        let l = &mut self.scheduled_list;
+        l.collapsed = !l.collapsed;
+        if l.focus.is_some_and(|k| k != BAR) {
+            l.focus = Some(BAR);
+            l.field.focused = false;
+        }
+        self.scheduled_changed();
+    }
+
+    /// A list part's rectangle in client DIPs.
+    pub fn scheduled_part_rect(&self, k: u16) -> Option<Rect> {
+        let (nx, ny, _, _) = self.note_rect().filter(|_| self.note_bar)?;
+        let (x, y, w, h) = self.scheduled_list.rect(k)?;
+        Some((nx + x, ny + y, w, h))
+    }
+
+    /// The list part under client point (x, y).
+    pub fn scheduled_list_at(&self, x: f32, y: f32) -> Option<u16> {
+        let (nx, ny, nw, nh) = self.note_rect().filter(|_| self.note_bar)?;
+        if x < nx || x >= nx + nw || y < ny || y >= ny + nh {
+            return None;
+        }
+        self.scheduled_list.hit(x - nx, y - ny)
+    }
+
+    /// The list's buttons follow the pointer.
+    pub fn track_scheduled_hover(&mut self) {
+        let hover = self
+            .pointer
+            .and_then(|(x, y)| self.scheduled_list_at(x, y))
+            .filter(|k| *k != BAR && !is_list_field(*k));
+        if hover != self.scheduled_list.hover {
+            self.scheduled_list.hover = hover;
+            self.dirty.composer = true;
+            self.need = true;
+        }
+    }
+
+    /// The wheel over the list scrolls its rows. True when it took it.
+    pub fn scheduled_wheel(&mut self, x: f32, y: f32, notches: f32) -> bool {
+        let Some((nx, ny, nw, nh)) = self.note_rect().filter(|_| self.note_bar) else {
+            return false;
+        };
+        let (top, h) = self.scheduled_list.body;
+        if !self.scheduled_list.is_open()
+            || x < nx
+            || x >= nx + nw
+            || y < ny + top
+            || y >= ny + top + h
+            || y >= ny + nh
+        {
+            return false;
+        }
+        if self.scheduled_list.scroll_by(-notches * 48.0) {
+            self.scheduled_changed();
+        }
+        true
+    }
+
+    /// Clicks on the bar (which collapses or reopens the list) and the
+    /// list's buttons and field. True when it took the click.
+    pub fn scheduled_click(&mut self, x: f32, y: f32, shift: bool) -> bool {
+        let Some((nx, ny, nw, nh)) = self.note_rect().filter(|_| self.note_bar) else {
+            return false;
+        };
+        if x < nx || x >= nx + nw || y < ny || y >= ny + nh {
+            return false;
+        }
+        match self.scheduled_list.hit(x - nx, y - ny) {
+            Some(BAR) => self.toggle_scheduled_list(),
+            Some(k) if is_list_field(k) => {
+                self.focus_scheduled_part(k);
+                let (ox, oy) = self.scheduled_list.field_origin();
+                let f = &mut self.scheduled_list.field;
+                let p = f.hit(x - nx - ox, y - ny - oy - f.scroll());
+                f.move_to(p, shift);
+                self.scheduled_field_changed();
+            }
+            Some(k) => self.scheduled_list_activate(k),
+            None => {}
+        }
+        true
+    }
+
+    /// A click elsewhere takes the keyboard from the list.
+    pub fn blur_scheduled_list(&mut self, x: f32, y: f32) {
+        let on = self
+            .note_rect()
+            .filter(|_| self.note_bar)
+            .is_some_and(|(nx, ny, nw, nh)| x >= nx && x < nx + nw && y >= ny && y < ny + nh);
+        if !on && self.scheduled_list.focus.is_some() {
+            self.drop_scheduled_focus();
+        }
+    }
+
+    /// The list gives up the keyboard (the composer or another part takes
+    /// it).
+    pub fn drop_scheduled_focus(&mut self) {
+        let l = &mut self.scheduled_list;
+        if l.focus.take().is_some() {
+            l.field.focused = false;
+            l.field.end();
+            self.dirty.composer = true;
+            self.events |= EV_FOCUS;
+            self.need = true;
+        }
+    }
+
+    /// Gives the keyboard to list part `k` (the bar, a button or the
+    /// field), keeping it in view.
+    pub fn focus_scheduled_part(&mut self, k: u16) {
+        if !self.scheduled_list.focusable().contains(&k) {
+            return;
+        }
+        self.set_composer_focus(false);
+        self.set_thread_focus(false);
+        self.set_kb(None);
+        self.set_jump_kb(false);
+        self.clear_side_focus();
+        let l = &mut self.scheduled_list;
+        l.focus = Some(k);
+        l.reveal(k);
+        let field = is_list_field(k);
+        if field && !l.field.focused {
+            l.field.caret_on = true;
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    crate::TIMER_CARET,
+                    GetCaretBlinkTime(),
+                    None,
+                );
+            }
+        }
+        self.scheduled_list.field.focused = field;
+        self.dirty.composer = true;
+        self.events |= EV_FOCUS;
+        self.need = true;
+    }
+
+    /// Shift+Tab from the composer reaches the list's last part first.
+    /// True when there was one.
+    pub fn focus_scheduled_last(&mut self) -> bool {
+        match self.scheduled_list.focusable().last().copied() {
+            Some(k) => {
+                self.focus_scheduled_part(k);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Tab from the history (or its toast) reaches the bar first. True
+    /// when there was one.
+    pub fn focus_scheduled_first(&mut self) -> bool {
+        match self.scheduled_list.focusable().first().copied() {
+            Some(k) => {
+                self.focus_scheduled_part(k);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Keys while the list has the keyboard: in the field, Return saves
+    /// (Shift+Return starts a new line), Escape cancels and the editing
+    /// keys edit; on a part, Tab and Shift+Tab move through the list (out
+    /// to the composer, or back to the history), Return and Space press it
+    /// and Escape returns to the composer. True when the key was taken.
+    pub fn scheduled_list_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
+        let Some(focus) = self.scheduled_list.focus else {
+            return false;
+        };
+        if is_list_field(focus) && vk != VK_TAB {
+            let row = slot(focus).map_or(0, |(r, _)| r);
+            let f = &mut self.scheduled_list.field;
+            match vk {
+                VK_ESCAPE => {
+                    self.cancel_scheduled_edit(row);
+                    return true;
+                }
+                VK_RETURN if !shift => {
+                    self.save_scheduled_edit();
+                    return true;
+                }
+                VK_RETURN => f.insert(&['\n' as u16]),
+                _ if ctrl && vk == VIRTUAL_KEY('C' as u16) => {
+                    let text = f.copied();
+                    if !text.is_empty() {
+                        crate::set_clipboard(self.hwnd, &text);
+                    }
+                    return true;
+                }
+                _ if f.edit_key(self.hwnd, vk, ctrl, shift, true) => {}
+                // Other plain keys stay in the field; shortcuts pass.
+                _ => return !ctrl,
+            }
+            self.scheduled_field_changed();
+            return true;
+        }
+        match vk {
+            VK_TAB => {
+                let parts = self.scheduled_list.focusable();
+                let at = parts.iter().position(|k| *k == focus);
+                let next = match (at, shift) {
+                    (Some(i), false) => parts.get(i + 1).copied(),
+                    (Some(i), true) => i.checked_sub(1).and_then(|i| parts.get(i).copied()),
+                    (None, _) => None,
+                };
+                match next {
+                    Some(k) => self.focus_scheduled_part(k),
+                    None if !shift => {
+                        self.drop_scheduled_focus();
+                        self.set_composer_focus(true);
+                    }
+                    None => {
+                        self.drop_scheduled_focus();
+                        self.focus_before_scheduled_list();
+                    }
+                }
+            }
+            VK_RETURN | VK_SPACE => self.scheduled_list_activate(focus),
+            VK_ESCAPE => {
+                self.drop_scheduled_focus();
+                self.set_composer_focus(true);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The list's parts: the bar, Send now (asking first when the DM's
+    /// recipient has Do Not Disturb on), Reschedule, Edit, Delete (asking
+    /// first), and an edit's Cancel and Save.
+    pub fn scheduled_list_activate(&mut self, k: u16) {
+        if k == BAR {
+            return self.toggle_scheduled_list();
+        }
+        if !self.scheduled_list.enabled(k) {
+            return;
+        }
+        let (Some(item), Some((row, s))) = (self.scheduled_list.item(k).cloned(), slot(k)) else {
+            return;
+        };
+        if s != ROW_FIELD {
+            self.focus_scheduled_part(k);
+        }
+        self.attach_error = None;
+        match s {
+            ROW_SEND => {
+                let paused = self.live.as_ref().and_then(|live| {
+                    live.scheduled
+                        .zones(&item.channel_id)
+                        .and_then(ConversationZones::paused)
+                });
+                match paused {
+                    Some(who) => {
+                        let l = &self.scheduled_list;
+                        let notice =
+                            item.send_now_notice(&who, &l.mine, Timestamp::now(), l.hour12);
+                        self.open_scheduled_card(
+                            Mode::SendNow {
+                                id: item.id.clone(),
+                                notice,
+                            },
+                            &item,
+                        );
+                    }
+                    None => self.send_scheduled_now(&item.id),
+                }
+            }
+            ROW_MOVE => self.open_scheduled_card(Mode::Custom, &item),
+            ROW_EDIT => {
+                let l = &mut self.scheduled_list;
+                l.editing = Some(item.id.clone());
+                l.field = Composer::default();
+                l.field.set_text(gfx::wide(&item.text));
+                l.field.caret = l.field.text.len();
+                l.field.anchor = l.field.caret;
+                // Laid out with the field before it takes the keyboard.
+                self.scheduled_changed();
+                self.relayout_scheduled_now();
+                self.focus_scheduled_part(row_part(row, ROW_FIELD));
+            }
+            ROW_DELETE => self.open_scheduled_card(Mode::Confirm(item.id.clone()), &item),
+            ROW_CANCEL => self.cancel_scheduled_edit(row),
+            ROW_SAVE => self.save_scheduled_edit(),
+            _ => {}
+        }
+        self.scheduled_changed();
+    }
+
+    /// The note panel's layout at once, so a new part can take focus.
+    fn relayout_scheduled_now(&mut self) {
+        let (_, _, bw, _) = self.box_rect();
+        let _ = self.layout_note(bw);
+    }
+
+    /// The card over the conversation for Reschedule (its date and time),
+    /// Delete's question or Send now's.
+    fn open_scheduled_card(&mut self, mode: Mode, item: &ScheduledMessage) {
+        let Some(live) = &self.live else { return };
+        let mut picker = live.schedule_picker(Some(&item.channel_id));
+        let reschedule = mode == Mode::Custom;
+        if reschedule {
+            // Picked again in the zone it was picked in, when that is the
+            // recipient's.
+            picker.theirs = picker
+                .other
+                .as_ref()
+                .is_some_and(|(_, zone)| *zone == item.time_zone);
+        }
+        let mut v = View::new(mode, Some(item.channel_id.clone()), picker);
+        if reschedule {
+            v.target = Target::Reschedule(item.id.clone());
+            v.rebuild(true);
+        }
+        let mut d = Dialog::new(Kind::Schedule, None, Default::default());
+        d.schedule = Some(Box::new(v));
+        self.open_dialog(d);
+        self.dialog_changed();
+        self.events |= EV_FOCUS;
+    }
+
+    /// Sends one row's change; its buttons wait for the answer
+    /// (`scheduled_settled`).
+    pub fn change_scheduled_row(&mut self, id: String, change: Change) {
+        let Some(live) = &self.live else { return };
+        self.scheduled_list.busy = Some(id.clone());
+        live.change_scheduled(id, change);
+        self.scheduled_changed();
+    }
+
+    /// Send now: the current time, which the API sends at once.
+    fn send_scheduled_now(&mut self, id: &str) {
+        let zone = self
+            .live
+            .as_ref()
+            .and_then(|live| live.scheduled.get(id))
+            .map(|item| item.time_zone.clone());
+        if let Some(zone) = zone {
+            self.change_scheduled_row(id.to_owned(), Change::send_now(&zone));
+        }
+    }
+
+    /// Edit's Save (or Return): the row's new text, keeping its time. An
+    /// unchanged text just closes the field.
+    fn save_scheduled_edit(&mut self) {
+        let l = &self.scheduled_list;
+        let Some(id) = l.editing.clone() else { return };
+        let Some(item) = l.row_of(&id).and_then(|row| l.items.get(row)).cloned() else {
+            return;
+        };
+        let text = String::from_utf16_lossy(&l.field.text);
+        if l.busy.is_some() || !item.can_save(&text) {
+            return;
+        }
+        if text == item.text {
+            if let Some(row) = l.row_of(&id) {
+                self.cancel_scheduled_edit(row);
+            }
+            return;
+        }
+        self.attach_error = None;
+        self.change_scheduled_row(id, Change::Text(text));
+    }
+
+    /// Edit's Cancel (or Escape): the row shows its text again, and its
+    /// Edit takes the keyboard.
+    fn cancel_scheduled_edit(&mut self, row: usize) {
+        let l = &mut self.scheduled_list;
+        let had = l.focus.is_some();
+        l.editing = None;
+        l.field = Composer::default();
+        l.focus = None;
+        self.scheduled_changed();
+        if had {
+            self.relayout_scheduled_now();
+            self.focus_scheduled_part(row_part(row, ROW_EDIT));
+        }
+    }
+
+    /// A row's change was answered: its buttons are back, and a saved
+    /// edit closes its field.
+    pub fn scheduled_settled(&mut self, id: &str, saved: bool) {
+        let l = &mut self.scheduled_list;
+        if l.busy.as_deref() == Some(id) {
+            l.busy = None;
+        }
+        if saved
+            && l.editing.as_deref() == Some(id)
+            && let Some(row) = l.row_of(id)
+        {
+            return self.cancel_scheduled_edit(row);
+        }
+        self.scheduled_changed();
+    }
+
+    /// After typing in the edit field: it lays out again and redraws.
+    pub fn scheduled_field_changed(&mut self) {
+        self.resume_caret();
+        let l = &mut self.scheduled_list;
+        l.field.caret_on = true;
+        if let Some(k) = l.focus {
+            l.reveal(k);
+        }
+        self.scheduled_changed();
     }
 }

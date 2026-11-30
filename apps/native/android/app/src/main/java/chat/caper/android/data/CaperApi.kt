@@ -275,7 +275,12 @@ class CaperApi(
         return request("/api/scheduled-messages/$id", "PATCH", token,
             buildJsonObject { put("sendAt", sendAt.toString()); put("timeZone", timeZone) }.toString())
     }
-    /** Cancels a scheduled message; its files stay staged for a while, so Edit can put it back. */
+    /** Changes a scheduled message's text in place, keeping its time; the API checks it like a send. */
+    suspend fun editScheduledMessage(token: String, id: String, text: String): ScheduledMessage {
+        require(messageId.matches(id)) { "Invalid scheduled message ID." }
+        return request("/api/scheduled-messages/$id", "PATCH", token, buildJsonObject { put("text", text) }.toString())
+    }
+    /** Cancels a scheduled message; its files stay staged until the usual unsent-file expiry. */
     suspend fun cancelScheduledMessage(token: String, id: String): ScheduledMessage {
         require(messageId.matches(id)) { "Invalid scheduled message ID." }
         return request("/api/scheduled-messages/$id", "DELETE", token)

@@ -111,11 +111,11 @@ pub enum Update {
         reply: Option<String>,
         at: caper_client::scheduled::Timestamp,
     },
-    /// Edit canceled a scheduled message: its text goes back in that
-    /// conversation's empty composer.
-    ScheduledEdit {
-        channel: String,
-        text: String,
+    /// A change to one scheduled message was answered (`saved`: an
+    /// edit's new text was accepted), so its row's buttons are back.
+    ScheduledSettled {
+        id: String,
+        saved: bool,
     },
     /// Scheduling or changing a scheduled message failed, with why.
     ScheduleFailed(String),
@@ -4578,7 +4578,7 @@ impl Live {
         Ok(())
     }
 
-    /// Send now, Reschedule, Delete or Edit on one scheduled message.
+    /// Send now, Reschedule, Delete or Edit's Save on one scheduled message.
     pub fn change_scheduled(&self, id: String, change: caper_client::scheduled::Change) {
         if let Some(token) = self.token.clone() {
             self.worker.send(Command::ChangeScheduled {
@@ -8022,21 +8022,22 @@ impl Live {
             }
             Event::ScheduledChanged {
                 epoch,
+                id,
                 change,
                 result,
-                ..
             } if epoch == self.account_epoch => match result {
                 Ok(item) => {
-                    if change == caper_client::scheduled::Change::Edit {
-                        out.push(Update::ScheduledEdit {
-                            channel: item.channel_id.clone(),
-                            text: item.text.clone(),
-                        });
-                    }
                     self.scheduled.apply(item);
                     out.push(Update::Scheduled);
+                    out.push(Update::ScheduledSettled {
+                        id,
+                        saved: matches!(change, caper_client::scheduled::Change::Text(_)),
+                    });
                 }
-                Err(error) => out.push(Update::ScheduleFailed(error)),
+                Err(error) => {
+                    out.push(Update::ScheduledSettled { id, saved: false });
+                    out.push(Update::ScheduleFailed(error));
+                }
             },
             Event::Profiles {
                 epoch,

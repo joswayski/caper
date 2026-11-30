@@ -49,8 +49,12 @@ pub enum Id {
     Bar(crate::directs::BarPart),
     /// The recording bar in place of the composer, and its parts.
     Rec(crate::recording::RPart),
-    /// "Waiting for @x to accept" above the composer.
+    /// "Waiting for @x to accept" above the composer (or `Scheduled for
+    /// …`, or the scheduled messages bar).
     Waiting,
+    /// The scheduled messages list under that bar: a row's text, field
+    /// and buttons (`schedule::Inline`'s slots).
+    Scheduled(u16),
     /// Who is typing, above the composer: a polite live region, as web's
     /// `role="status"`.
     Typing,
@@ -358,6 +362,13 @@ pub fn focused(a: &App) -> Option<Id> {
     if let Some(s) = &a.signin {
         return s.field().focused.then_some(Id::Sign(Part::Field));
     }
+    if let Some(k) = a.scheduled_list.focus.filter(|_| a.note_bar) {
+        return Some(if k == crate::schedule::BAR {
+            Id::Waiting
+        } else {
+            Id::Scheduled(k)
+        });
+    }
     if a.composer.focused {
         return Some(Id::Composer);
     }
@@ -455,6 +466,9 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             out.extend(a.thread.as_ref().map(|_| Id::Thread));
             if a.note.is_some() {
                 out.push(Id::Waiting);
+                if a.note_bar {
+                    out.extend(a.scheduled_list.parts().map(Id::Scheduled));
+                }
             }
             if a.typing_label().is_some() {
                 out.push(Id::Typing);
@@ -694,6 +708,7 @@ fn surface_shown(a: &App, id: Id) -> bool {
         | Id::Reply
         | Id::ReplyCancel
         | Id::Waiting
+        | Id::Scheduled(_)
         | Id::Typing
         | Id::Bar(_)
         | Id::Rec(_)
@@ -759,6 +774,7 @@ fn exists(a: &App, id: Id) -> bool {
         Id::Bar(p) => a.bar_parts().iter().any(|(q, _)| *q == p),
         Id::Rec(p) => a.rec_parts().iter().any(|(q, _)| *q == p),
         Id::Waiting => a.note.is_some(),
+        Id::Scheduled(k) => a.note_bar && a.scheduled_list.has(k),
         Id::Typing => a.typing_label().is_some(),
         Id::Settings(p) => a.settings.as_ref().is_some_and(|s| s.parts().contains(&p)),
         Id::Gear | Id::Me => a.foot_shown(),
@@ -917,6 +933,7 @@ fn name(a: &App, id: Id) -> String {
         Id::Bar(p) => a.dm_bar().map_or_else(String::new, |b| b.label(p)),
         Id::Rec(p) => a.rec_label(p),
         Id::Waiting => a.note.as_ref().map_or_else(String::new, |(t, _)| t.clone()),
+        Id::Scheduled(k) => a.scheduled_list.name(k),
         Id::Typing => a.typing_label().unwrap_or_default(),
         Id::Settings(p) => a.settings.as_ref().map_or_else(String::new, |s| s.name(p)),
         Id::Gear => "User Settings".into(),
@@ -1357,6 +1374,9 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         | Id::ReplyCancel
         | Id::NewDirect
         | Id::Invite(_) => UIA_ButtonControlTypeId,
+        Id::Scheduled(k) if crate::schedule::is_list_text(k) => UIA_TextControlTypeId,
+        Id::Scheduled(k) if crate::schedule::is_list_field(k) => UIA_EditControlTypeId,
+        Id::Scheduled(_) => UIA_ButtonControlTypeId,
         Id::Bar(crate::directs::BarPart::Text | crate::directs::BarPart::Error)
         | Id::Waiting
         | Id::Typing => UIA_TextControlTypeId,
@@ -1504,6 +1524,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
         Id::ChannelOptions(i) => (47, i),
         Id::AccountItem(k) => (41, k),
         Id::Waiting => (42, 0),
+        Id::Scheduled(k) => (100, usize::from(k)),
         Id::Typing => (94, 0),
         Id::History => (5, 0),
         Id::Row(i) => (6, i),
@@ -1696,6 +1717,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
             .find(|(q, _)| *q == p)
             .map_or((0.0, 0.0, 0.0, 0.0), |(_, r)| r),
         Id::Waiting => a.note_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
+        Id::Scheduled(k) => a.scheduled_part_rect(k).unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::Typing => a.typing_rect(),
         Id::Settings(p) => a
             .settings
@@ -1872,6 +1894,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         | Id::Reply
         | Id::ReplyCancel
         | Id::Waiting
+        | Id::Scheduled(_)
         | Id::Typing
         | Id::Bar(_)
         | Id::Rec(_)
@@ -1982,6 +2005,11 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             Id::Narrow(_) => pattern == UIA_InvokePatternId,
             Id::Waiting => {
                 pattern == UIA_InvokePatternId && crate::with_app(|a| a.note_bar).unwrap_or(false)
+            }
+            Id::Scheduled(k) => {
+                pattern == UIA_InvokePatternId
+                    && !crate::schedule::is_list_text(k)
+                    && !crate::schedule::is_list_field(k)
             }
             Id::Space(_) | Id::Channel(_) | Id::Direct(_) => {
                 pattern == UIA_InvokePatternId || pattern == UIA_SelectionItemPatternId
@@ -2280,6 +2308,11 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 {
                     VARIANT::from(true)
                 }
+                UIA_IsKeyboardFocusablePropertyId if matches!(id, Id::Scheduled(_)) => {
+                    VARIANT::from(
+                        matches!(id, Id::Scheduled(k) if !crate::schedule::is_list_text(k)),
+                    )
+                }
                 UIA_IsKeyboardFocusablePropertyId => VARIANT::from(matches!(
                     id,
                     Id::Composer
@@ -2522,6 +2555,8 @@ impl IRawElementProviderFragment_Impl for Node_Impl {
             }
             match id {
                 Id::Composer => a.set_composer_focus(true),
+                Id::Scheduled(k) => a.focus_scheduled_part(k),
+                Id::Waiting if a.note_bar => a.focus_scheduled_part(crate::schedule::BAR),
                 Id::History => a.focus_history(),
                 Id::Jump => a.set_jump_kb(true),
                 Id::Channel(i) => {
@@ -2727,7 +2762,8 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::Pick(part) => a.picker_activate(part),
                 Id::Gif(part) => a.gifs_activate(part),
                 Id::ReplyCancel => a.cancel_reply(),
-                Id::Waiting if a.note_bar => a.open_scheduled_list(),
+                Id::Waiting if a.note_bar => a.toggle_scheduled_list(),
+                Id::Scheduled(k) => a.scheduled_list_activate(k),
                 Id::Older => a.load_older(),
                 Id::MemberMore => a.load_more_members(),
                 Id::Newer => a.foot_activate(),

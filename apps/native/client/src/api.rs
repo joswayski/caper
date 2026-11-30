@@ -440,7 +440,8 @@ impl Api {
         )
     }
 
-    /// Moves (or sends now), or cancels, one scheduled message.
+    /// Moves (or sends now), edits the text of, or cancels one scheduled
+    /// message.
     pub fn change_scheduled(
         &self,
         token: &str,
@@ -448,20 +449,9 @@ impl Api {
         change: &crate::scheduled::Change,
     ) -> Result<crate::scheduled::ScheduledMessage, ApiError> {
         let path = format!("api/scheduled-messages/{id}");
-        match change {
-            crate::scheduled::Change::Move { send_at, time_zone } => self.request(
-                Method::PATCH,
-                &path,
-                Some(token),
-                None,
-                Some(json!({
-                    "sendAt": crate::scheduled::rfc3339(*send_at),
-                    "timeZone": time_zone,
-                })),
-            ),
-            crate::scheduled::Change::Cancel | crate::scheduled::Change::Edit => {
-                self.request(Method::DELETE, &path, Some(token), None, None)
-            }
+        match change.body() {
+            Some(body) => self.request(Method::PATCH, &path, Some(token), None, Some(body)),
+            None => self.request(Method::DELETE, &path, Some(token), None, None),
         }
     }
 

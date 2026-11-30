@@ -110,26 +110,47 @@ impl ScheduledMessage {
         matches!(self.status.as_str(), "pending" | "failed")
     }
 
-    /// Edit puts only text back in the composer, so it is offered for
-    /// plain messages without files (not replies or forwards).
-    pub fn editable(&self) -> bool {
-        self.attachments.is_empty() && self.reply_to.is_none() && self.forward.is_none()
+    /// The row's text, shown on up to two lines: its first
+    /// [`PREVIEW`] characters (`clip`), how many files it carries (both:
+    /// `hello · 2 files`), or None for a reply or forward with neither
+    /// (its context line says what it is).
+    pub fn preview(&self) -> Option<String> {
+        let text = self.text.trim();
+        let files = match self.attachments.len() {
+            0 => None,
+            1 => Some("1 file".to_owned()),
+            n => Some(format!("{n} files")),
+        };
+        match (text.is_empty(), files) {
+            (false, Some(files)) => Some(format!("{} · {files}", clip(text))),
+            (false, None) => Some(clip(text)),
+            (true, Some(files)) => Some(files),
+            (true, None) if self.context().is_some() => None,
+            (true, None) => Some("Message".into()),
+        }
     }
 
-    /// The row's first line: its text, how many files it carries, or
-    /// `Forwarded message` for a forward without a note.
-    pub fn summary(&self) -> String {
-        let text = self.text.trim();
-        if !text.is_empty() {
-            return text.to_owned();
-        }
-        if self.forward.is_some() {
-            return "Forwarded message".into();
-        }
-        match self.attachments.len() {
-            1 => "1 file".into(),
-            n => format!("{n} files"),
-        }
+    /// Whether Edit's Save can send `text`: a blank text needs files, or
+    /// is a forward's empty note.
+    pub fn can_save(&self, text: &str) -> bool {
+        !text.trim().is_empty() || !self.attachments.is_empty() || self.forward.is_some()
+    }
+
+    /// Send now's question in a one-to-one DM whose recipient (`who`, by
+    /// first name) has Do Not Disturb on.
+    pub fn send_now_notice(&self, who: &str, mine: &str, now: Timestamp, hour12: bool) -> String {
+        let when = self
+            .at()
+            .map(|at| {
+                format!(
+                    " It was going to send {}.",
+                    when_in_sentence(at, mine, now, hour12)
+                )
+            })
+            .unwrap_or_default();
+        format!(
+            "{who} has Do Not Disturb on, so they won\u{2019}t be notified until it ends.{when}"
+        )
     }
 
     /// The line above a reply's or forward's text: `Reply to Bob`,
@@ -197,6 +218,9 @@ pub struct Recipient {
     pub name: String,
     #[serde(default)]
     pub time_zone: Option<String>,
+    /// Their Do Not Disturb is on.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -211,6 +235,14 @@ pub struct ZoneCount {
 }
 
 impl ConversationZones {
+    /// A one-to-one DM's recipient's first name, when their Do Not Disturb
+    /// is on (Send now asks first).
+    pub fn paused(&self) -> Option<String> {
+        let recipient = self.recipient.as_ref().filter(|r| r.paused)?;
+        let first = recipient.name.split_whitespace().next();
+        Some(first.unwrap_or(&recipient.name).to_owned())
+    }
+
     /// A one-to-one DM's recipient, when they reported a zone whose offset
     /// differs from `mine` right now: their name and zone.
     pub fn other(&self, mine: &str, now: Timestamp) -> Option<(String, String)> {
@@ -475,11 +507,23 @@ pub enum Change {
     },
     /// `DELETE` (Delete, after confirming).
     Cancel,
-    /// `DELETE`, then its text goes back in the empty composer.
-    Edit,
+    /// `PATCH` to new text (Edit's Save), keeping the time.
+    Text(String),
 }
 
 impl Change {
+    /// The `PATCH /api/scheduled-messages/{id}` body; None for `DELETE`.
+    pub fn body(&self) -> Option<Value> {
+        match self {
+            Self::Move { send_at, time_zone } => Some(json!({
+                "sendAt": rfc3339(*send_at),
+                "timeZone": time_zone,
+            })),
+            Self::Text(text) => Some(json!({ "text": text })),
+            Self::Cancel => None,
+        }
+    }
+
     /// Send now: the current time, which the API sends at once.
     pub fn send_now(time_zone: &str) -> Self {
         Self::Move {
@@ -841,12 +885,29 @@ impl Picker {
 /// `Scheduled for <when>.` for an instant, in `mine`, with `today` and
 /// `tomorrow` lower-cased mid-sentence (weekdays and dates keep capitals).
 pub fn confirmation(at: Timestamp, mine: &str, now: Timestamp, hour12: bool) -> String {
-    let when = when(at, mine, now, hour12);
-    let when = match when.split_once(' ') {
+    format!("Scheduled for {}.", when_in_sentence(at, mine, now, hour12))
+}
+
+/// `when` mid-sentence: `today`/`tomorrow` lower-cased (weekdays and dates
+/// keep capitals).
+pub fn when_in_sentence(at: Timestamp, zone: &str, now: Timestamp, hour12: bool) -> String {
+    let when = when(at, zone, now, hour12);
+    match when.split_once(' ') {
         Some((day @ ("Today" | "Tomorrow"), rest)) => format!("{} {rest}", day.to_lowercase()),
         _ => when,
-    };
-    format!("Scheduled for {when}.")
+    }
+}
+
+/// How many characters of a scheduled message its row shows.
+pub const PREVIEW: usize = 100;
+
+/// The first [`PREVIEW`] characters of `text`, with trailing whitespace
+/// trimmed and `…` appended when it was cut.
+pub fn clip(text: &str) -> String {
+    match text.char_indices().nth(PREVIEW) {
+        Some((end, _)) => format!("{}\u{2026}", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -1006,6 +1067,7 @@ mod tests {
             recipient: Some(Recipient {
                 name: "Bob".into(),
                 time_zone: zone.map(str::to_owned),
+                paused: false,
             }),
             zones: zone
                 .map(|zone| ZoneCount {
@@ -1240,11 +1302,14 @@ mod tests {
         let mut files = item("a", "c1", "2026-12-02T14:00:00Z", "pending");
         files.text.clear();
         files.attachments = vec![json!({"id":"f1"}), json!({"id":"f2"})];
-        assert_eq!(
-            (files.summary().as_str(), files.editable()),
-            ("2 files", false)
-        );
+        assert_eq!(files.preview().as_deref(), Some("2 files"));
         assert_eq!(files.context(), None);
+        // Files let a blank text be saved; a plain message needs text.
+        assert!(files.can_save(" "));
+        let plain = item("a", "c1", "2026-12-02T14:00:00Z", "pending");
+        assert!(plain.can_save("hi") && !plain.can_save(" \n"));
+        files.text = "look".into();
+        assert_eq!(files.preview().as_deref(), Some("look · 2 files"));
     }
 
     #[test]
@@ -1269,10 +1334,11 @@ mod tests {
             })
         );
         assert_eq!(reply.context().as_deref(), Some("Reply to Bob"));
-        assert_eq!(
-            (reply.summary().as_str(), reply.editable()),
-            ("sure", false)
-        );
+        assert_eq!(reply.preview().as_deref(), Some("sure"));
+        assert!(!reply.can_save(""));
+        reply.text.clear();
+        // The context line says what it is.
+        assert_eq!(reply.preview(), None);
         reply.reply_to.as_mut().unwrap().author_name = None;
         assert_eq!(reply.context().as_deref(), Some("Reply"));
         let forward =
@@ -1289,17 +1355,17 @@ mod tests {
             forward.context().as_deref(),
             Some("Forward of Bob\u{2019}s message")
         );
-        assert_eq!(
-            (forward.summary().as_str(), forward.editable()),
-            ("Forwarded message", false)
-        );
+        // A forward without a note shows no text, and its note may be
+        // saved blank.
+        assert_eq!(forward.preview(), None);
+        assert!(forward.can_save(""));
         let deleted = parsed(
             json!({"text": "look", "forward": {"channelId": "c2", "messageId": "m2", "authorName": null}}),
         );
         assert_eq!(deleted.context().as_deref(), Some("Forward"));
-        assert_eq!(deleted.summary(), "look");
+        assert_eq!(deleted.preview().as_deref(), Some("look"));
         let plain = parsed(json!({"text": "hi"}));
-        assert_eq!((plain.context(), plain.editable()), (None, true));
+        assert_eq!(plain.context(), None);
     }
 
     #[test]
@@ -1355,6 +1421,80 @@ mod tests {
         assert_eq!(
             list.zone_to_report(Some("Europe/Berlin".into())).as_deref(),
             Some("Europe/Berlin")
+        );
+    }
+
+    #[test]
+    fn rows_preview_the_first_hundred_characters() {
+        let short = "a".repeat(PREVIEW);
+        assert_eq!(clip(&short), short);
+        assert_eq!(clip(""), "");
+        let long = format!("{}b", "a".repeat(PREVIEW));
+        assert_eq!(clip(&long), format!("{}\u{2026}", "a".repeat(PREVIEW)));
+        // Whitespace before the cut goes, and characters are counted, not
+        // bytes.
+        let spaced = format!("{}   {}", "é".repeat(97), "z".repeat(10));
+        assert_eq!(clip(&spaced), format!("{}\u{2026}", "é".repeat(97)));
+        let mut row = item("a", "c1", "2026-12-02T14:00:00Z", "pending");
+        row.text = format!("  {long}  ");
+        assert_eq!(
+            row.preview(),
+            Some(format!("{}\u{2026}", "a".repeat(PREVIEW)))
+        );
+    }
+
+    #[test]
+    fn changes_patch_the_time_or_the_text() {
+        assert_eq!(
+            Change::Text("new words".into()).body(),
+            Some(json!({"text": "new words"}))
+        );
+        assert_eq!(
+            Change::Text(String::new()).body(),
+            Some(json!({"text": ""}))
+        );
+        assert_eq!(
+            Change::Move {
+                send_at: ts("2026-12-02T14:00:00Z"),
+                time_zone: NY.into(),
+            }
+            .body(),
+            Some(json!({"sendAt": "2026-12-02T14:00:00Z", "timeZone": NY}))
+        );
+        assert_eq!(Change::Cancel.body(), None);
+    }
+
+    #[test]
+    fn a_paused_dm_recipient_makes_send_now_ask() {
+        let parse = |value: Value| -> ConversationZones { serde_json::from_value(value).unwrap() };
+        let paused = parse(json!({
+            "recipient": {"name": "Bob Smith", "timeZone": null, "paused": true},
+            "zones": [], "unknown": 0,
+        }));
+        assert!(paused.recipient.as_ref().unwrap().paused);
+        assert_eq!(paused.paused().as_deref(), Some("Bob"));
+        // Missing or false: not paused; a channel has no recipient.
+        let missing = parse(json!({
+            "recipient": {"name": "Bob", "timeZone": NY}, "zones": [], "unknown": 0,
+        }));
+        assert!(!missing.recipient.as_ref().unwrap().paused);
+        assert_eq!(missing.paused(), None);
+        assert_eq!(
+            parse(json!({"recipient": null, "zones": [], "unknown": 2})).paused(),
+            None
+        );
+        let now = ts("2026-12-01T15:30:00Z");
+        assert_eq!(
+            item("a", "c1", "2026-12-02T14:00:00Z", "pending")
+                .send_now_notice("Bob", NY, now, true),
+            "Bob has Do Not Disturb on, so they won\u{2019}t be notified until it ends. \
+             It was going to send tomorrow at 9:00 AM."
+        );
+        assert_eq!(
+            item("a", "c1", "2026-12-08T14:00:00Z", "pending")
+                .send_now_notice("Bob", NY, now, false),
+            "Bob has Do Not Disturb on, so they won\u{2019}t be notified until it ends. \
+             It was going to send Dec 8 at 09:00."
         );
     }
 }

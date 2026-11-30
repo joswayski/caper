@@ -2648,13 +2648,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     else if (joined) Column(Modifier.zIndex(-1f).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) { OwnRecomposeScope {
                         TypingLine(state.typingAuthors, bleed = 18.dp)
                         if (direct?.outgoing == true) OutgoingRequestNotice(direct)
-                        // This conversation's pending and failed scheduled messages, above the composer; the bar opens their list.
+                        // This conversation's pending and failed scheduled messages, above the composer, listed under their bar.
                         val scheduled by viewModel.scheduledMessages.collectAsStateWithLifecycle()
                         val scheduledHere = scheduled.items.filter { it.channelId == channel.id }
-                        var showingScheduled by remember(channel.id) { mutableStateOf(false) }
-                        if (scheduledHere.isNotEmpty()) ScheduledBar(scheduledHere) { showingScheduled = true }
-                        if (showingScheduled) ScheduledMessagesDialog(scheduledHere, scheduled, viewModel, composerEmpty = draft.text.isBlank()) { showingScheduled = false }
-                        scheduled.error?.takeIf { !showingScheduled }?.let { error ->
+                        if (scheduledHere.isNotEmpty()) key(channel.id) { ScheduledBar(scheduledHere, scheduled, viewModel) }
+                        scheduled.error?.let { error ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(error, Modifier.weight(1f), color = ErrorText, fontSize = 12.sp)
                                 TextButton(viewModel::dismissScheduledError, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Dismiss", fontSize = 12.sp) }

@@ -135,9 +135,34 @@ class ScheduledMessagesTest {
         assertEquals("2 files", scheduledPreview(tomorrow.copy(text = "", attachments = List(2) { chat.caper.android.model.ChatAttachment(id = "file000000000000$it", kind = "image", contentType = "image/png", name = "a", size = 1) })))
     }
 
-    @Test fun `replies and forwards say what they are and only plain messages are editable`() {
+    @Test fun `a row previews the first 100 characters, trimmed before the ellipsis`() {
         val plain = item("aaaaaaaaaaaaaaa", "2026-12-03T14:00:00.000Z")
-        assertNull(scheduledContext(plain)); assertTrue(plain.editable())
+        val exact = "a".repeat(100)
+        assertEquals(exact, scheduledPreview(plain.copy(text = exact)))
+        assertEquals("a".repeat(100) + "…", scheduledPreview(plain.copy(text = "a".repeat(101))))
+        // Whitespace where the cut falls goes before the ellipsis.
+        assertEquals("a".repeat(97) + "…", scheduledPreview(plain.copy(text = "a".repeat(97) + "   bbb")))
+        // An emoji straddling the cut is left out whole rather than split.
+        assertEquals("a".repeat(99) + "…", clipScheduledText("a".repeat(99) + "😀" + "b"))
+        assertEquals("hi", scheduledPreview(plain.copy(text = "  hi \n")))
+    }
+
+    @Test fun `send now asks first only when a DM's recipient has Do Not Disturb on`() {
+        val now = Instant.parse("2026-12-02T15:00:00Z")
+        assertNull(pausedRecipient(null))
+        assertNull(pausedRecipient(ConversationTimeZones(recipient = TimeZoneRecipient("Bob Smith", "Europe/Paris"))))
+        assertNull(pausedRecipient(ConversationTimeZones(zones = listOf(TimeZoneMembers("Europe/Paris", 2)))))
+        assertEquals("Bob", pausedRecipient(ConversationTimeZones(recipient = TimeZoneRecipient("Bob Smith", null, paused = true))))
+        val tomorrow = item("aaaaaaaaaaaaaaa", "2026-12-03T14:00:00.000Z")
+        assertEquals("Bob has Do Not Disturb on, so they won’t be notified until it ends. It was going to send tomorrow at 9:00 AM.",
+            sendNowNotice("Bob", tomorrow, newYork, false, now, Locale.US))
+        assertEquals("Bob has Do Not Disturb on, so they won’t be notified until it ends. It was going to send Monday at 09:00.",
+            sendNowNotice("Bob", tomorrow.copy(sendAt = "2026-12-07T14:00:00.000Z"), newYork, true, now, Locale.US))
+    }
+
+    @Test fun `replies and forwards say what they are and every row's text can be edited`() {
+        val plain = item("aaaaaaaaaaaaaaa", "2026-12-03T14:00:00.000Z")
+        assertNull(scheduledContext(plain)); assertTrue(plain.canSaveText("new")); assertFalse(plain.canSaveText("  "))
         val reply = plain.copy(replyTo = ScheduledReply("message00000001", "Bob"))
         assertEquals("Reply to Bob", scheduledContext(reply))
         assertEquals("Reply", scheduledContext(reply.copy(replyTo = ScheduledReply("message00000001", null))))
@@ -147,6 +172,9 @@ class ScheduledMessagesTest {
         // A forward without a note shows no text; with one, the note.
         assertNull(scheduledPreview(forward))
         assertEquals("FYI", scheduledPreview(forward.copy(text = "FYI")))
-        assertFalse(reply.editable()); assertFalse(forward.copy(text = "FYI").editable())
+        // Replies, forwards and files are edited too; a forward's note may be blank, and files stand without text.
+        assertTrue(reply.canSaveText("yes")); assertFalse(reply.canSaveText(""))
+        assertTrue(forward.canSaveText(""))
+        assertTrue(plain.copy(attachments = listOf(chat.caper.android.model.ChatAttachment(id = "file0000000000001", kind = "image", contentType = "image/png", name = "a", size = 1))).canSaveText(""))
     }
 }

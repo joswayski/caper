@@ -4,15 +4,27 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -42,7 +54,7 @@ import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 
-// The Schedule message menu, its Custom time dialog, the bar above the composer and the list it opens
+// The Schedule message menu, its Custom time dialog, and the bar above the composer with its list
 // (docs/media.md "Scheduled messages > Clients").
 
 /** The current time, ticking each minute while [active], for "It's 3:12 PM for Bob" and the presets. */
@@ -216,54 +228,46 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     }
 }
 
-/** Above a conversation's composer while it has pending or failed scheduled messages; opens their list. */
-@Composable internal fun ScheduledBar(items: List<ScheduledMessage>, open: () -> Unit) {
-    val hour24 = rememberHour24()
-    val summary = scheduledSummary(items, ZoneId.systemDefault(), hour24, rememberMinute(true)) ?: return
-    val failed = items.any { it.status == "failed" }
-    Row(Modifier.padding(bottom = 6.dp).fillMaxWidth().entrance(MOTION_FAST, dy = 4.dp).clip(MaterialTheme.shapes.small)
-        .border(1.dp, Border, MaterialTheme.shapes.small).background(SurfaceConversation)
-        .clickable(role = Role.Button, onClickLabel = "Show scheduled messages", onClick = open)
-        .heightIn(min = 40.dp).padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(painterResource(R.drawable.lucide_clock), null, Modifier.size(16.dp), tint = if (failed) ErrorText else TextMuted)
-        Text(summary, Modifier.weight(1f), color = if (failed) ErrorText else TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.size(16.dp), tint = TextMuted)
-    }
-}
-
 /**
- * A conversation's scheduled messages: each one's reply or forward, text (or file count), when it sends in your time,
- * or why it was not sent, with Send now, Reschedule, Edit (plain messages, into the empty composer) and Delete (asks first).
+ * Above a conversation's composer while it has pending or failed scheduled messages: the summary, and under it
+ * their list, open when the conversation opens; the summary collapses and reopens it. Each row shows its reply or
+ * forward, up to 100 characters of its text on two lines (or the file count), when it sends in your time or why it
+ * was not sent, with Send now (asks first when a DM's recipient has Do Not Disturb on), Reschedule, Edit (in place)
+ * and Delete (asks first).
  */
-@Composable internal fun ScheduledMessagesDialog(items: List<ScheduledMessage>, state: ScheduledState, viewModel: CaperViewModel, composerEmpty: Boolean, close: () -> Unit) {
-    // The last one sent, deleted or edited elsewhere: nothing left to show.
-    LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) close() }
+@Composable internal fun ScheduledBar(items: List<ScheduledMessage>, state: ScheduledState, viewModel: CaperViewModel) {
+    val channelId = items.firstOrNull()?.channelId
     val hour24 = rememberHour24()
     val now = rememberMinute(true)
-    var deleting by remember { mutableStateOf<ScheduledMessage?>(null) }
-    CaperDialog("Scheduled messages", close) {
-        state.error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) }
-        if (!composerEmpty && items.any { it.editable() }) Text("Clear your current draft to edit a message.", color = TextMuted, fontSize = 12.sp)
-        items.forEachIndexed { index, item ->
-            if (index > 0) HorizontalDivider(color = Border)
-            val busy = item.id in state.busy
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                scheduledContext(item)?.let { Text(it, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                scheduledPreview(item)?.let { Text(it, color = if (item.text.isBlank()) TextMuted else Text, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis) }
-                Text(scheduledRowWhen(item, ZoneId.systemDefault(), hour24, now), color = if (item.status == "failed") ErrorText else TextMuted, fontSize = 12.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton({ viewModel.sendScheduledNow(item) }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Send now") }
-                    var rescheduling by remember(item.id) { mutableStateOf(false) }
-                    Box {
-                        TextButton({ rescheduling = true }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Reschedule") }
-                        ScheduleMenu(rescheduling, { rescheduling = false }, item.channelId, viewModel,
-                            { at, zone -> viewModel.rescheduleScheduled(item, at, zone) }, initial = runCatching { Instant.parse(item.sendAt) }.getOrNull())
-                    }
-                    if (item.editable()) TextButton({ viewModel.editScheduled(item); close() }, Modifier.semantics {
-                        if (!composerEmpty) stateDescription = "Clear your current draft to edit this message."
-                    }, enabled = !busy && composerEmpty, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Edit") }
-                    TextButton({ deleting = item }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors(ErrorText)) { Text("Delete") }
+    val zone = ZoneId.systemDefault()
+    var open by rememberSaveable(channelId) { mutableStateOf(true) }
+    var timeZones by remember(channelId) { mutableStateOf<ConversationTimeZones?>(null) }
+    LaunchedEffect(channelId) { if (channelId != null) viewModel.conversationTimeZones(channelId)?.let { timeZones = it } }
+    var editing by remember(channelId) { mutableStateOf<Pair<String, String>?>(null) }
+    var deleting by remember(channelId) { mutableStateOf<ScheduledMessage?>(null) }
+    var sending by remember(channelId) { mutableStateOf<ScheduledMessage?>(null) }
+    val summary = scheduledSummary(items, zone, hour24, now) ?: return
+    val paused = pausedRecipient(timeZones)
+    val failed = items.any { it.status == "failed" }
+    Column(Modifier.padding(bottom = 6.dp).fillMaxWidth().entrance(MOTION_FAST, dy = 4.dp).clip(MaterialTheme.shapes.small)
+        .border(1.dp, Border, MaterialTheme.shapes.small).background(SurfaceConversation)) {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (open) "Hide scheduled messages" else "Show scheduled messages") { open = !open }
+            .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
+            .heightIn(min = 40.dp).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(painterResource(R.drawable.lucide_clock), null, Modifier.size(16.dp), tint = if (failed) ErrorText else TextMuted)
+            Text(summary, Modifier.weight(1f), color = if (failed) ErrorText else TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(painterResource(if (open) R.drawable.lucide_chevron_up else R.drawable.lucide_chevron_down), null, Modifier.size(16.dp), tint = TextMuted)
+        }
+        if (open) {
+            val maxHeight = minOf(280, (LocalConfiguration.current.screenHeightDp * 0.35f).toInt()).dp
+            Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).entrance(MOTION_FAST, dy = 4.dp).verticalScroll(rememberScrollState())) {
+                items.forEach { item ->
+                    HorizontalDivider(color = Border)
+                    val draft = editing?.takeIf { it.first == item.id }?.second
+                    ScheduledRow(item, item.id in state.busy, draft, zone, hour24, now, viewModel,
+                        sendNow = { if (paused != null) sending = item else viewModel.sendScheduledNow(item) },
+                        edit = { editing = item.id to it }, stopEditing = { editing = null }, delete = { deleting = item })
                 }
             }
         }
@@ -271,6 +275,63 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     deleting?.let { item ->
         ConfirmDialog("Delete scheduled message?", "It won’t be sent.", "Delete", busy = false, close = { deleting = null }, focusCancel = true) {
             viewModel.deleteScheduled(item); deleting = null
+        }
+    }
+    sending?.let { item ->
+        val close = { sending = null }
+        CaperDialog("Send now?", close) {
+            Text(sendNowNotice(paused ?: timeZones?.recipient?.name.orEmpty(), item, zone, hour24, now), color = TextMuted)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(close, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }
+                Spacer(Modifier.width(8.dp))
+                Button({ viewModel.sendScheduledNow(item); sending = null }, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { Text("Send now") }
+            }
+        }
+    }
+}
+
+/** One scheduled message in the bar's list; [draft] is its text while Edit is open. */
+@Composable private fun ScheduledRow(
+    item: ScheduledMessage, busy: Boolean, draft: String?, zone: ZoneId, hour24: Boolean, now: Instant, viewModel: CaperViewModel,
+    sendNow: () -> Unit, edit: (String) -> Unit, stopEditing: () -> Unit, delete: () -> Unit,
+) {
+    val save = { text: String -> if (text == item.text) stopEditing() else if (item.canSaveText(text)) viewModel.editScheduled(item, text, stopEditing) }
+    Column(Modifier.fillMaxWidth().background(SurfaceRaised).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        scheduledContext(item)?.let { Text(it, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (draft != null) {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            OutlinedTextField(draft, edit, Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) false
+                else when (event.key) {
+                    // A hardware Return saves (Shift+Return is a new line); an on-screen keyboard's types a new line.
+                    Key.Enter, Key.NumPadEnter -> (!event.isShiftPressed && event.nativeKeyEvent.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD == 0)
+                        .also { if (it && !busy) save(draft) }
+                    Key.Escape -> { stopEditing(); true }
+                    else -> false
+                }
+            }, enabled = !busy, label = { Text("Scheduled message") }, minLines = 2, maxLines = 5, textStyle = LocalTextStyle.current.copy(fontSize = 14.sp))
+        } else scheduledPreview(item)?.let {
+            Text(it, color = if (item.text.isBlank()) TextMuted else Text, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Text(scheduledRowWhen(item, zone, hour24, now), color = if (item.status == "failed") ErrorText else TextMuted, fontSize = 12.sp)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (draft != null) {
+                TextButton(stopEditing, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }
+                Button({ save(draft) }, enabled = !busy && item.canSaveText(draft), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+                    PendingLabel("Save", "Saving…", busy)
+                }
+            } else {
+                TextButton(sendNow, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Send now") }
+                var rescheduling by remember(item.id) { mutableStateOf(false) }
+                Box {
+                    TextButton({ rescheduling = true }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Reschedule") }
+                    ScheduleMenu(rescheduling, { rescheduling = false }, item.channelId, viewModel,
+                        { at, zone -> viewModel.rescheduleScheduled(item, at, zone) }, initial = runCatching { Instant.parse(item.sendAt) }.getOrNull())
+                }
+                TextButton({ viewModel.dismissScheduledError(); edit(item.text) }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Edit") }
+                TextButton(delete, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors(ErrorText)) { Text("Delete") }
+            }
         }
     }
 }

@@ -1759,6 +1759,7 @@ impl App {
 
     pub fn set_thread_focus(&mut self, focused: bool) {
         if focused {
+            self.drop_scheduled_focus();
             self.narrow.focus = None;
             self.clear_pane_focus();
             self.clear_side_focus();

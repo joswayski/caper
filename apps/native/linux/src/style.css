@@ -1206,6 +1206,34 @@ button.scheduled-bar {
   padding: 8px 0;
 }
 
+/* The bar's chevron points up while its list is open, as on web. */
+button.scheduled-bar.open .scheduled-chevron {
+  -gtk-icon-transform: rotate(180deg);
+}
+
+/* The conversation's scheduled messages, under the bar. */
+.scheduled-list {
+  margin: 0 20px 6px;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+  background: @caper_surface_raised;
+}
+
+.scheduled-list .schedule-row {
+  padding: 8px 12px;
+}
+
+.scheduled-list .schedule-row + .schedule-row {
+  border-top: 1px solid @caper_border;
+}
+
+.schedule-editor {
+  padding: 6px 8px;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+  background: @caper_surface_conversation;
+}
+
 /* Members */
 .members {
   background: @caper_surface_sidebar;

@@ -2899,21 +2899,13 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     internal fun rescheduleScheduled(item: ScheduledMessage, at: Instant, zone: String) = scheduledAction(item) { api.rescheduleMessage(it, item.id, at, zone) }
     internal fun deleteScheduled(item: ScheduledMessage) = scheduledAction(item) { api.cancelScheduledMessage(it, item.id) }
 
-    /** Edit: cancels a plain message (no files, reply or forward) and puts its text in its conversation's empty composer. */
-    internal fun editScheduled(item: ScheduledMessage) {
-        if (!item.editable()) return
-        if (drafts[item.channelId].isNotBlank()) {
-            scheduledMutable.value = scheduledMutable.value.copy(error = "Clear your current draft to edit this message.")
-            return
-        }
-        scheduledAction(item) { token ->
-            api.cancelScheduledMessage(token, item.id).also {
-                if (drafts[item.channelId].isBlank()) { drafts[item.channelId] = item.text; draftsAppliedMutable.tryEmit(item.channelId) }
-            }
-        }
+    /** Edit: changes the message's [text] in place, keeping its time; [saved] runs once the API accepts it. */
+    internal fun editScheduled(item: ScheduledMessage, text: String, saved: () -> Unit) {
+        if (!item.canSaveText(text)) return
+        scheduledAction(item, saved) { api.editScheduledMessage(it, item.id, text) }
     }
 
-    private fun scheduledAction(item: ScheduledMessage, call: suspend (String) -> ScheduledMessage) {
+    private fun scheduledAction(item: ScheduledMessage, done: () -> Unit = {}, call: suspend (String) -> ScheduledMessage) {
         val token = accountToken ?: return
         if (item.id in scheduledMutable.value.busy) return
         val account = accountGeneration
@@ -2921,7 +2913,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val result = call(token)
-                if (account == accountGeneration) applyScheduled(result)
+                if (account == accountGeneration) { applyScheduled(result); done() }
             } catch (error: CancellationException) { throw error }
             catch (error: Throwable) {
                 if (account != accountGeneration) return@launch

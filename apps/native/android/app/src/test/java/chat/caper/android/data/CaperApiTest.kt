@@ -395,7 +395,7 @@ class CaperApiTest {
         assertEquals("canceled", api.cancelScheduledMessage("account-secret", "sched0000000001").status)
         api.setTimeZone("account-secret", "America/New_York")
         val zones = api.conversationTimeZones("account-secret", "direct000001")
-        assertEquals("Bob", zones.recipient?.name); assertNull(zones.recipient?.timeZone)
+        assertEquals("Bob", zones.recipient?.name); assertNull(zones.recipient?.timeZone); assertFalse(zones.recipient!!.paused)
         assertEquals(2, zones.zones.single().members); assertEquals(1, zones.unknown)
         assertTrue(runCatching { api.cancelScheduledMessage("account-secret", "../x") }.exceptionOrNull() is IllegalArgumentException)
 
@@ -408,6 +408,22 @@ class CaperApiTest {
             requests[0].body.readUtf8())
         assertEquals("""{"sendAt":"2026-12-04T14:00:00Z","timeZone":"Europe/Paris"}""", requests[2].body.readUtf8())
         assertEquals("""{"timeZone":"America/New_York"}""", requests[4].body.readUtf8())
+        assertTrue(requests.all { it.headers["Authorization"] == "Bearer account-secret" })
+    }
+
+    @Test fun `editing a scheduled message patches only its text, and a DM says whether its recipient is paused`() = runTest {
+        val item = """{"id":"sched0000000001","channelId":"direct000001","text":"new words","sendAt":"2026-12-03T14:00:00.000Z","timeZone":"America/New_York","status":"pending"}"""
+        server.enqueue(MockResponse().setBody(item))
+        server.enqueue(MockResponse().setBody("""{"recipient":{"name":"Bob Smith","timeZone":"Europe/Paris","paused":true},"zones":[],"unknown":0}"""))
+        val api = CaperApi(baseUrl = server.url("/").toString())
+        val edited = api.editScheduledMessage("account-secret", "sched0000000001", "new words")
+        assertEquals("new words", edited.text); assertEquals("2026-12-03T14:00:00.000Z", edited.sendAt)
+        assertTrue(api.conversationTimeZones("account-secret", "direct000001").recipient!!.paused)
+        assertTrue(runCatching { api.editScheduledMessage("account-secret", "../x", "hi") }.exceptionOrNull() is IllegalArgumentException)
+
+        val requests = (1..2).map { server.takeRequest() }
+        assertEquals(listOf("PATCH /api/scheduled-messages/sched0000000001", "GET /api/conversations/direct000001/time-zones"), requests.map { "${it.method} ${it.path}" })
+        assertEquals("""{"text":"new words"}""", requests[0].body.readUtf8())
         assertTrue(requests.all { it.headers["Authorization"] == "Bearer account-secret" })
     }
 

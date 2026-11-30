@@ -2,16 +2,18 @@
 //! clock (and the forward picker's, beside Forward) opens Schedule message
 //! (presets, Custom time…, a DM recipient's time and the Your time / Bob's
 //! time switch, or a channel's time-zone notice); the bar above the composer
-//! opens the conversation's pending and failed messages with Send now,
-//! Reschedule, Edit and Delete. The list itself, presets and zone arithmetic
-//! are `caper_client::scheduled`'s. A child of `app`, so it reads and
-//! changes the app's state.
+//! has the conversation's pending and failed messages under it, open when
+//! the conversation opens, with Send now (which asks first when a DM's
+//! recipient has Do Not Disturb on), Reschedule, Edit (in place) and
+//! Delete. The list itself, presets and zone arithmetic are
+//! `caper_client::scheduled`'s. A child of `app`, so it reads and changes
+//! the app's state.
 
 use super::{App, Compose, State, close_on_escape, named, popup};
 use crate::ui::label;
 use caper_client::gateway::ProfileEvent;
 use caper_client::scheduled::{
-    self, Change, Date, Picker, ScheduleRequest, ScheduledMessage, Timestamp,
+    self, Change, ConversationZones, Date, Picker, ScheduleRequest, ScheduledMessage, Timestamp,
 };
 use caper_client::worker::{Command, Event};
 use gtk::{gio, glib, prelude::*};
@@ -25,14 +27,34 @@ pub(super) struct View {
     /// conversation whose readers' zones it shows (none for a forward to
     /// several destinations).
     menu: Option<(gtk::Popover, Target, Option<String>)>,
-    /// The open scheduled messages list.
-    list: Option<gtk::Popover>,
+    /// The conversation whose list shows under the bar: another one opens
+    /// it again and loads that conversation's zones.
+    shown: Option<String>,
+    /// The bar collapsed the list.
+    collapsed: bool,
+    /// The row being edited, by id, and its draft.
+    editing: Option<(String, String)>,
+    /// The row whose change is on its way.
+    busy: Option<String>,
+    /// What the list's rows were last built from.
+    built: Option<Built>,
     /// The switch is on the recipient's time.
     theirs: bool,
     /// The schedule on its way, by client message id (one at a time).
     pending: Option<String>,
     /// Advanced per confirmation, so only the latest one hides itself.
     note: u64,
+}
+
+/// What the list's rows show, so they are rebuilt only when it changes
+/// (an edit's field keeps its caret meanwhile).
+#[derive(PartialEq)]
+struct Built {
+    items: Vec<ScheduledMessage>,
+    editing: Option<String>,
+    busy: Option<String>,
+    hour12: bool,
+    today: Date,
 }
 
 /// What the menu and the custom time dialog pick a time for.
@@ -92,9 +114,13 @@ impl App {
             }
         });
         let weak = Rc::downgrade(self);
-        self.ui.scheduled_bar.connect_clicked(move |button| {
+        self.ui.scheduled_bar.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
-                app.open_scheduled_list(button.upcast_ref());
+                {
+                    let mut view = app.scheduling.borrow_mut();
+                    view.collapsed = !view.collapsed;
+                }
+                app.render();
             }
         });
         // The device's zone may have changed while Caper was in the
@@ -139,33 +165,87 @@ impl App {
 
     /// The clock shows for a joined conversation's own composer with
     /// something to send and no edit (a reply schedules as a reply); the
-    /// bar while the conversation has pending or failed scheduled messages.
-    pub(super) fn render_scheduled(&self, state: &State, writable: bool) {
+    /// bar while the conversation has pending or failed scheduled messages,
+    /// with their list under it unless the bar collapsed it. A newly shown
+    /// conversation's list opens, and its zones load (Send now asks first
+    /// when a DM's recipient has Do Not Disturb on).
+    pub(super) fn render_scheduled(self: &Rc<Self>, state: &State, writable: bool) {
         let ui = &self.ui;
         ui.composer.set_schedule_allowed(
             writable
                 && state.token.is_some()
                 && !matches!(state.compose, Some(Compose::Edit { .. })),
         );
-        let bar = state
-            .channel
-            .as_deref()
-            .filter(|_| writable)
-            .and_then(|channel| {
-                state
-                    .scheduled
-                    .bar(channel, &mine(), Timestamp::now(), hour12())
-            });
+        let (mine, now, hour12) = (mine(), Timestamp::now(), hour12());
+        let channel = state.channel.as_deref().filter(|_| writable);
+        let bar = channel.and_then(|channel| state.scheduled.bar(channel, &mine, now, hour12));
         ui.scheduled_bar.set_visible(bar.is_some());
-        if let Some(bar) = bar {
-            ui.scheduled_label.set_label(&bar);
+        if let Some(bar) = &bar {
+            ui.scheduled_label.set_label(bar);
         }
+        let shown = channel.filter(|_| bar.is_some());
+        let mut view = self.scheduling.borrow_mut();
+        if view.shown.as_deref() != shown {
+            view.shown = shown.map(str::to_owned);
+            view.collapsed = false;
+            view.editing = None;
+            if let (Some(channel), Some(token)) = (shown, state.token.clone()) {
+                self.worker.send(Command::LoadTimeZones {
+                    epoch: state.epoch,
+                    token,
+                    channel: channel.to_owned(),
+                });
+            }
+        }
+        let open = shown.is_some() && !view.collapsed;
+        if open {
+            ui.scheduled_bar.add_css_class("open");
+        } else {
+            ui.scheduled_bar.remove_css_class("open");
+        }
+        ui.scheduled_scroller.set_visible(open);
+        let (Some(channel), true) = (shown, open) else {
+            view.built = None;
+            return;
+        };
+        let items: Vec<ScheduledMessage> = state.scheduled.in_channel(channel).cloned().collect();
+        // A row sent or deleted meanwhile is no longer edited.
+        if view
+            .editing
+            .as_ref()
+            .is_some_and(|(id, _)| !items.iter().any(|item| item.id == *id))
+        {
+            view.editing = None;
+        }
+        let built = Built {
+            items,
+            editing: view.editing.as_ref().map(|(id, _)| id.clone()),
+            busy: view.busy.clone(),
+            hour12,
+            today: scheduled::date_in(&mine, now),
+        };
+        if view.built.as_ref() == Some(&built) {
+            return;
+        }
+        let draft = view.editing.as_ref().map(|(_, text)| text.clone());
+        drop(view);
+        while let Some(child) = ui.scheduled_list.first_child() {
+            ui.scheduled_list.remove(&child);
+        }
+        for item in &built.items {
+            let editing = (built.editing.as_ref() == Some(&item.id))
+                .then(|| draft.clone())
+                .flatten();
+            let busy = built.busy.as_ref() == Some(&item.id);
+            let row = self.scheduled_row(item, editing, busy, &mine, now, hour12);
+            ui.scheduled_list.append(&row);
+        }
+        self.scheduling.borrow_mut().built = Some(built);
     }
 
     /// Scheduling answers, `scheduled.updated` and the conversation's zones.
     pub(super) fn scheduled_event(self: &Rc<Self>, event: Event) {
         let mut confirmed = None;
-        let mut edited = None;
         {
             let mut state = self.state.borrow_mut();
             let current = state.epoch;
@@ -210,29 +290,34 @@ impl App {
                 }
                 Event::ScheduledChanged {
                     epoch,
+                    id,
                     change,
                     result,
-                    ..
-                } if epoch == current => match result {
-                    Ok(item) => {
-                        if change == Change::Edit {
-                            edited = Some((item.channel_id.clone(), item.text.clone()));
-                        }
-                        state.scheduled.apply(item);
+                } if epoch == current => {
+                    let mut view = self.scheduling.borrow_mut();
+                    if view.busy.as_deref() == Some(id.as_str()) {
+                        view.busy = None;
                     }
-                    Err(error) => state.send_error = Some(error),
-                },
+                    match result {
+                        Ok(item) => {
+                            // Saved: the row shows the returned message.
+                            if matches!(change, Change::Text(_))
+                                && view.editing.as_ref().is_some_and(|(e, _)| *e == id)
+                            {
+                                view.editing = None;
+                            }
+                            state.scheduled.apply(item);
+                        }
+                        Err(error) => state.send_error = Some(error),
+                    }
+                }
                 _ => {}
             }
         }
         if let Some((channel, request, item)) = confirmed {
             self.scheduled_done(&channel, &request, &item);
         }
-        if let Some((channel, text)) = edited {
-            self.put_back(&channel, &text);
-        }
         self.refresh_schedule_menu();
-        self.refresh_scheduled_list();
         self.render();
     }
 
@@ -307,25 +392,6 @@ impl App {
                 app.ui.schedule_note.set_visible(false);
             }
         });
-    }
-
-    /// Edit's text goes back in the conversation's empty composer (or its
-    /// empty draft, if another conversation is open).
-    fn put_back(&self, channel: &str, text: &str) {
-        let here = self.state.borrow().channel.as_deref() == Some(channel);
-        if here {
-            let buffer = self.ui.composer.view.buffer();
-            if buffer.char_count() == 0 {
-                buffer.set_text(text);
-                buffer.place_cursor(&buffer.end_iter());
-                self.focus_composer();
-            }
-        } else {
-            let mut state = self.state.borrow_mut();
-            if state.drafts.get(channel).trim().is_empty() {
-                state.drafts.set(channel, text);
-            }
-        }
     }
 
     /// The picker for `channel`: your zone, its readers' zones if known,
@@ -757,105 +823,147 @@ impl App {
         date.grab_focus();
     }
 
-    /// The bar's list: the conversation's pending and failed messages,
-    /// soonest first, each with Send now, Reschedule, Edit and Delete.
-    fn open_scheduled_list(self: &Rc<Self>, anchor: &gtk::Widget) {
-        let old = self.scheduling.borrow_mut().list.take();
-        if let Some(old) = old {
-            old.popdown();
+    /// One row of the list: a reply's or forward's context, the text's
+    /// first 100 characters on up to two lines (or a field while edited),
+    /// when it sends or why it was not sent, and its actions.
+    fn scheduled_row(
+        self: &Rc<Self>,
+        item: &ScheduledMessage,
+        editing: Option<String>,
+        busy: bool,
+        mine: &str,
+        now: Timestamp,
+        hour12: bool,
+    ) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        row.add_css_class("schedule-row");
+        if let Some(context) = item.context() {
+            let line = label(&context, &["muted", "small"]);
+            line.set_xalign(0.0);
+            line.set_wrap(true);
+            row.append(&line);
         }
-        let popover = gtk::Popover::new();
-        popover.add_css_class("menu");
-        let app = Rc::downgrade(self);
-        let weak = popover.downgrade();
-        popover.connect_closed(move |_| {
-            if let (Some(app), Some(closed)) = (app.upgrade(), weak.upgrade())
-                && let Ok(mut view) = app.scheduling.try_borrow_mut()
-                && view.list.as_ref() == Some(&closed)
-            {
-                view.list = None;
-            }
-        });
-        self.scheduling.borrow_mut().list = Some(popover.clone());
-        self.refresh_scheduled_list();
-        popup(&popover, anchor);
-    }
-
-    fn refresh_scheduled_list(self: &Rc<Self>) {
-        let Some(popover) = self.scheduling.borrow().list.clone() else {
-            return;
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        type Run = Box<dyn Fn(&Rc<App>)>;
+        let action = |text: &str, run: Run| {
+            let button = gtk::Button::with_label(text);
+            button.add_css_class("flat");
+            button.set_sensitive(!busy);
+            let app = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(app) = app.upgrade() {
+                    run(&app);
+                }
+            });
+            actions.append(&button);
+            button
         };
-        let items: Vec<ScheduledMessage> = {
-            let state = self.state.borrow();
-            state
-                .channel
-                .as_deref()
-                .map(|channel| state.scheduled.in_channel(channel).cloned().collect())
-                .unwrap_or_default()
-        };
-        if items.is_empty() {
-            popover.popdown();
-            return;
-        }
-        let (mine, now, hour12) = (mine(), Timestamp::now(), hour12());
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        root.set_size_request(420, -1);
-        let title = label("Scheduled messages", &["title"]);
-        title.set_xalign(0.0);
-        title.set_margin_start(12);
-        title.set_margin_top(6);
-        root.append(&title);
-        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        for item in items {
-            let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            row.add_css_class("schedule-row");
-            row.set_margin_start(12);
-            row.set_margin_end(12);
-            // A reply's or forward's context, above its text.
-            if let Some(context) = item.context() {
-                let line = label(&context, &["muted", "small"]);
-                line.set_xalign(0.0);
-                line.set_wrap(true);
-                row.append(&line);
-            }
-            let text = label(&item.summary(), &[]);
-            text.set_xalign(0.0);
-            text.set_wrap(true);
-            text.set_lines(3);
-            text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            row.append(&text);
-            let when = label(
-                &item.when_line(&mine, now, hour12),
-                if item.failed() {
-                    &["error", "small"]
-                } else {
-                    &["muted", "small"]
-                },
+        if let Some(draft) = editing {
+            let field: gtk::TextView = named("GtkTextView", "Scheduled message");
+            field.add_css_class("schedule-editor");
+            field.set_wrap_mode(gtk::WrapMode::WordChar);
+            field.set_accepts_tab(false);
+            field.set_sensitive(!busy);
+            let buffer = field.buffer();
+            buffer.set_text(&draft);
+            buffer.place_cursor(&buffer.end_iter());
+            row.append(&field);
+            action(
+                "Cancel",
+                Box::new(|app| {
+                    app.scheduling.borrow_mut().editing = None;
+                    app.render();
+                    app.focus_composer();
+                }),
             );
-            when.set_xalign(0.0);
-            when.set_wrap(true);
-            row.append(&when);
-            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            type Run = Box<dyn Fn(&Rc<App>)>;
-            let action = |text: &str, run: Run| {
-                let button = gtk::Button::with_label(text);
-                button.add_css_class("flat");
-                let (app, menu) = (Rc::downgrade(self), popover.downgrade());
-                button.connect_clicked(move |_| {
-                    if let Some(menu) = menu.upgrade() {
-                        menu.popdown();
+            let save = action(
+                if busy { "Saving\u{2026}" } else { "Save" },
+                Box::new(|app| app.save_scheduled_edit()),
+            );
+            save.add_css_class("suggested-action");
+            save.set_sensitive(!busy && item.can_save(&draft));
+            // The draft is kept as it is typed; Save follows what it allows.
+            let (app, weak, held) = (Rc::downgrade(self), save.downgrade(), item.clone());
+            buffer.connect_changed(move |buffer| {
+                let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+                if let Some(app) = app.upgrade()
+                    && let Some((_, draft)) = app.scheduling.borrow_mut().editing.as_mut()
+                {
+                    *draft = text.to_string();
+                }
+                if let Some(save) = weak.upgrade() {
+                    save.set_sensitive(held.can_save(&text));
+                }
+            });
+            // Return saves (Shift+Return starts a new line); Escape cancels.
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let app = Rc::downgrade(self);
+            keys.connect_key_pressed(move |_, key, _, modifiers| {
+                let Some(app) = app.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                // The row is rebuilt after, not from inside, its own key.
+                match key {
+                    gtk::gdk::Key::Escape => {
+                        glib::idle_add_local_once(move || {
+                            app.scheduling.borrow_mut().editing = None;
+                            app.render();
+                            app.focus_composer();
+                        });
+                        glib::Propagation::Stop
                     }
-                    if let Some(app) = app.upgrade() {
-                        run(&app);
+                    gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter
+                        if !modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) =>
+                    {
+                        glib::idle_add_local_once(move || app.save_scheduled_edit());
+                        glib::Propagation::Stop
                     }
-                });
-                actions.append(&button);
-                button
-            };
-            let (id, zone) = (item.id.clone(), item.time_zone.clone());
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+            field.add_controller(keys);
+            // Focused once it is in the window.
+            let weak = field.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(field) = weak.upgrade() {
+                    field.grab_focus();
+                }
+            });
+        } else {
+            if let Some(preview) = item.preview() {
+                let text = label(&preview, &[]);
+                text.set_xalign(0.0);
+                text.set_wrap(true);
+                text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                text.set_lines(2);
+                text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                // The whole text when the row shows only its start.
+                let full = item.text.trim();
+                if full.chars().count() > scheduled::PREVIEW {
+                    text.set_tooltip_text(Some(full));
+                }
+                row.append(&text);
+            }
+            let (id, zone, channel) = (
+                item.id.clone(),
+                item.time_zone.clone(),
+                item.channel_id.clone(),
+            );
             action(
                 "Send now",
-                Box::new(move |app| app.change_scheduled(id.clone(), Change::send_now(&zone))),
+                Box::new(move |app| {
+                    let paused = app
+                        .state
+                        .borrow()
+                        .scheduled
+                        .zones(&channel)
+                        .and_then(ConversationZones::paused);
+                    match paused {
+                        Some(who) => app.confirm_send_now(id.clone(), who),
+                        None => app.change_scheduled(id.clone(), Change::send_now(&zone)),
+                    }
+                }),
             );
             let moved = item.clone();
             action(
@@ -869,63 +977,121 @@ impl App {
                     app.open_schedule_dialog(Target::Reschedule(moved.id.clone()), picker);
                 }),
             );
-            if item.editable() {
-                let id = item.id.clone();
-                action(
-                    "Edit",
-                    Box::new(move |app| {
-                        if crate::ui::has_text(&app.ui.composer.view.buffer()) {
-                            app.state.borrow_mut().send_error =
-                                Some("Send or clear your message to edit a scheduled one.".into());
-                            app.render();
-                            return;
-                        }
-                        app.change_scheduled(id.clone(), Change::Edit);
-                    }),
-                );
-            }
+            let (id, text) = (item.id.clone(), item.text.clone());
+            action(
+                "Edit",
+                Box::new(move |app| {
+                    app.scheduling.borrow_mut().editing = Some((id.clone(), text.clone()));
+                    app.state.borrow_mut().send_error = None;
+                    app.render();
+                }),
+            );
             let id = item.id.clone();
             action(
                 "Delete",
                 Box::new(move |app| app.confirm_scheduled_delete(id.clone())),
             )
             .add_css_class("destructive-action");
-            row.append(&actions);
-            list.append(&row);
         }
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(480)
-            .child(&list)
-            .build();
-        root.append(&scroller);
-        popover.set_child(Some(&root));
+        let when = label(
+            &item.when_line(mine, now, hour12),
+            if item.failed() {
+                &["error", "small"]
+            } else {
+                &["muted", "small"]
+            },
+        );
+        when.set_xalign(0.0);
+        when.set_wrap(true);
+        row.append(&when);
+        actions.set_halign(gtk::Align::Start);
+        row.append(&actions);
+        row
     }
 
-    /// Delete asks first; Cancel starts focused, so Enter never deletes.
+    /// Edit's Save (or Return): the row's new text, keeping its time. An
+    /// unchanged text just closes the field.
+    fn save_scheduled_edit(self: &Rc<Self>) {
+        let Some((id, text)) = self.scheduling.borrow().editing.clone() else {
+            return;
+        };
+        let item = self.state.borrow().scheduled.get(&id).cloned();
+        let Some(item) = item else {
+            self.scheduling.borrow_mut().editing = None;
+            self.render();
+            return;
+        };
+        if self.scheduling.borrow().busy.is_some() || !item.can_save(&text) {
+            return;
+        }
+        if text == item.text {
+            self.scheduling.borrow_mut().editing = None;
+        } else {
+            self.state.borrow_mut().send_error = None;
+            self.change_scheduled(id, Change::Text(text));
+        }
+        self.render();
+    }
+
+    /// Send now to a one-to-one DM's recipient with Do Not Disturb on
+    /// asks first, saying when it was going to send.
+    fn confirm_send_now(self: &Rc<Self>, id: String, who: String) {
+        let Some(item) = self.state.borrow().scheduled.get(&id).cloned() else {
+            return;
+        };
+        let notice = item.send_now_notice(&who, &mine(), Timestamp::now(), hour12());
+        let zone = item.time_zone.clone();
+        self.confirm_scheduled("Send now?", &notice, "Send now", false, move |app| {
+            app.change_scheduled(id.clone(), Change::send_now(&zone));
+        });
+    }
+
+    /// Delete asks first.
     fn confirm_scheduled_delete(self: &Rc<Self>, id: String) {
+        self.confirm_scheduled(
+            "Delete scheduled message?",
+            "It won’t be sent.",
+            "Delete",
+            true,
+            move |app| app.change_scheduled(id.clone(), Change::Cancel),
+        );
+    }
+
+    /// A question before an action on a scheduled message; Cancel starts
+    /// focused, so Enter never confirms.
+    fn confirm_scheduled(
+        self: &Rc<Self>,
+        title: &str,
+        body: &str,
+        confirm: &str,
+        danger: bool,
+        accept: impl Fn(&Rc<App>) + 'static,
+    ) {
         #[allow(deprecated)]
         let dialog = gtk::MessageDialog::builder()
             .transient_for(&self.ui.window)
             .modal(true)
             .message_type(gtk::MessageType::Question)
-            .text("Delete scheduled message?")
-            .secondary_text("It won’t be sent.")
+            .text(title)
+            .secondary_text(body)
             .build();
         dialog.add_css_class("caper");
         #[allow(deprecated)]
         {
             dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-            dialog.add_button("Delete", gtk::ResponseType::Accept);
+            dialog.add_button(confirm, gtk::ResponseType::Accept);
             if let Some(button) = dialog.widget_for_response(gtk::ResponseType::Accept) {
-                button.add_css_class("destructive-action");
+                button.add_css_class(if danger {
+                    "destructive-action"
+                } else {
+                    "suggested-action"
+                });
             }
         }
         let app = self.clone();
         dialog.connect_response(move |dialog, response| {
             if response == gtk::ResponseType::Accept {
-                app.change_scheduled(id.clone(), Change::Cancel);
+                accept(&app);
             }
             dialog.close();
             app.focus_composer();
@@ -938,9 +1104,12 @@ impl App {
         }
     }
 
+    /// Sends a row's change; the row waits (its buttons off) for the
+    /// answer.
     fn change_scheduled(&self, id: String, change: Change) {
         let state = self.state.borrow();
         if let Some(token) = state.token.clone() {
+            self.scheduling.borrow_mut().busy = Some(id.clone());
             self.worker.send(Command::ChangeScheduled {
                 epoch: state.epoch,
                 token,

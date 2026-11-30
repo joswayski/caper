@@ -186,8 +186,11 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
 /** The message a scheduled forward shares, from [channelId]; [authorName] is null once it is deleted. */
 @Serializable data class ScheduledForward(val channelId: String, val messageId: String, val authorName: String? = null)
 @Serializable data class ScheduledMessageList(val scheduled: List<ScheduledMessage>)
-/** `GET /api/conversations/{id}/time-zones`' one-to-one DM recipient; [timeZone] is null until their device reports one. */
-@Serializable data class TimeZoneRecipient(val name: String, val timeZone: String? = null)
+/**
+ * `GET /api/conversations/{id}/time-zones`' one-to-one DM recipient; [timeZone] is null until their device reports one,
+ * and [paused] is whether their Do Not Disturb is on.
+ */
+@Serializable data class TimeZoneRecipient(val name: String, val timeZone: String? = null, val paused: Boolean = false)
 /** [members] readers (not you) in [timeZone]; [example] names one of them, whoever posted there most recently. */
 @Serializable data class TimeZoneMembers(val timeZone: String, val members: Int, val example: String? = null)
 /**

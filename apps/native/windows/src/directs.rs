@@ -1012,7 +1012,8 @@ impl App {
     /// Lays out the waiting note for the composer `bw` wide: its text and
     /// height, or None without one.
     /// Without one, the same place shows `Scheduled for <when>.` briefly
-    /// after scheduling, else the scheduled messages bar (`schedule`).
+    /// after scheduling, else the scheduled messages bar (`schedule`) with
+    /// their list under it, which the height includes.
     pub fn layout_note(&mut self, bw: f32) -> Result<()> {
         let waiting = self
             .live
@@ -1045,9 +1046,18 @@ impl App {
                     .g
                     .layout(&gfx::wide(&t), &self.g.formats.dialog_note, width)?;
                 let h = gfx::metrics(&l).height;
-                Some((t, if bar { (h + 12.0).max(32.0) } else { h }))
+                let h = if bar {
+                    self.layout_scheduled_list(bw, Some((h + 12.0).max(32.0)))?
+                } else {
+                    self.layout_scheduled_list(bw, None)?;
+                    h
+                };
+                Some((t, h))
             }
-            None => None,
+            None => {
+                self.layout_scheduled_list(bw, None)?;
+                None
+            }
         };
         Ok(())
     }
@@ -1065,21 +1075,22 @@ impl App {
     }
 
     /// Draws the waiting note `w` wide over a clear surface.
-    /// The scheduled messages bar (`bar`) is a neutral raised button with a
-    /// clock before its label and a chevron after.
+    /// The scheduled messages bar (`bar`, with their list) is a neutral
+    /// raised button with a clock before its label and a chevron after,
+    /// pointing up while the list is open, which shows under it.
     pub fn draw_note(
         g: &Gfx,
         dc: &ID2D1DeviceContext,
         note: &str,
         w: f32,
-        bar: bool,
+        bar: Option<&crate::schedule::Inline>,
     ) -> Result<()> {
         unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
-        if !bar {
+        let Some(list) = bar else {
             let l = g.layout(&gfx::wide(note), &g.formats.dialog_note, w)?;
             text::draw(dc, &l, 0.0, 0.0, &g.brushes.muted);
             return Ok(());
-        }
+        };
         let l = g.layout(
             &gfx::wide(note),
             &g.formats.dialog_note,
@@ -1104,6 +1115,21 @@ impl App {
             cy - gfx::metrics(&l).height / 2.0,
             &g.brushes.text,
         );
+        // Up while the list is open, as web's chevron turns.
+        let open = list.is_open();
+        let centre = windows_numerics::Vector2 {
+            X: w - BAR_PAD - 7.0,
+            Y: cy,
+        };
+        let mut before = windows_numerics::Matrix3x2::default();
+        unsafe {
+            dc.GetTransform(&mut before);
+            if open {
+                dc.SetTransform(
+                    &(windows_numerics::Matrix3x2::rotation_around(180.0, centre) * before),
+                );
+            }
+        }
         crate::icons::draw(
             dc,
             crate::icons::Icon::ChevronDown,
@@ -1111,7 +1137,8 @@ impl App {
             text_muted(),
             1.0,
         );
-        Ok(())
+        unsafe { dc.SetTransform(&before) };
+        list.draw(g, dc)
     }
 
     /// The bar's parts in client DIPs.

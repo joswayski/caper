@@ -1249,9 +1249,12 @@ pub struct Ui {
     pub schedule_note: gtk::Label,
     /// Above the composer while the conversation has pending or failed
     /// scheduled messages (`1 scheduled message · Tomorrow at 9:00 AM`);
-    /// it opens their list.
+    /// it collapses and reopens their list, under it.
     pub scheduled_bar: gtk::Button,
     pub scheduled_label: gtk::Label,
+    /// The list's rows (`scheduling`), in a scroller that stops growing.
+    pub scheduled_scroller: gtk::ScrolledWindow,
+    pub scheduled_list: gtk::Box,
     pub typing: gtk::Label,
     /// A jump's window short of the live end: "Load newer messages" at the
     /// end of the list, clear of the toast floating over it.
@@ -1899,10 +1902,22 @@ impl Ui {
         scheduled_label.set_xalign(0.0);
         scheduled_label.set_hexpand(true);
         scheduled_line.append(&scheduled_label);
-        scheduled_line.append(&images.icon_image(Icon::ChevronDown, "#b9bcbe", 14));
+        let scheduled_chevron = images.icon_image(Icon::ChevronDown, "#b9bcbe", 14);
+        scheduled_chevron.add_css_class("scheduled-chevron");
+        scheduled_line.append(&scheduled_chevron);
         scheduled_bar.set_child(Some(&scheduled_line));
         scheduled_bar.set_visible(false);
         backdrop.append(&scheduled_bar);
+        let scheduled_list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let scheduled_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(280)
+            .child(&scheduled_list)
+            .visible(false)
+            .build();
+        scheduled_scroller.add_css_class("scheduled-list");
+        backdrop.append(&scheduled_scroller);
         let compose_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         compose_bar.add_css_class("compose-bar");
         let (compose_column, compose_label, compose_excerpt) = compose_text();
@@ -2252,6 +2267,8 @@ impl Ui {
             schedule_note,
             scheduled_bar,
             scheduled_label,
+            scheduled_scroller,
+            scheduled_list,
             typing,
             newer_bar,
             load_newer,

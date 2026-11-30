@@ -295,6 +295,7 @@ impl App {
             self.set_thread_focus(false);
             self.set_kb(None);
             self.clear_side_focus();
+            self.drop_scheduled_focus();
         }
         self.jump_kb = on;
         self.events |= EV_FOCUS;
