@@ -233,7 +233,7 @@ impl ValkeyStore {
                     .map_err(|_| unavailable())?;
             }
             let mut state = self.read_connection(&mut connection, &key).await?;
-            let before = fields(&state)?;
+            let before = fields(&mut state)?;
             let visible = public_snapshot(&state);
             let connections = connection_ids(&state);
             let cleanup = state.cleanup.clone();
@@ -244,7 +244,7 @@ impl ValkeyStore {
             }
             let notify = changed || connections != connection_ids(&state);
             let cleanup_changed = cleanup != state.cleanup;
-            let after = fields(&state)?;
+            let after = fields(&mut state)?;
             if before == after {
                 redis::cmd("UNWATCH")
                     .query_async::<()>(&mut connection)
@@ -367,14 +367,17 @@ impl ValkeyStore {
     }
 }
 
-fn fields(state: &Registry) -> Result<HashMap<String, String>, ApiError> {
-    let mut meta = state.clone();
-    meta.participants.clear();
-    meta.tokens.clear();
-    let mut result = HashMap::from([(
-        "meta".into(),
-        serde_json::to_string(&meta).map_err(|_| unavailable())?,
-    )]);
+/// The room as hash fields: `meta` without participants or tokens, and one
+/// field per participant. Takes `&mut` only to set the participants and tokens
+/// aside while `meta` serializes, instead of cloning the room; they are put
+/// back before it returns.
+fn fields(state: &mut Registry) -> Result<HashMap<String, String>, ApiError> {
+    let participants = std::mem::take(&mut state.participants);
+    let tokens = std::mem::take(&mut state.tokens);
+    let meta = serde_json::to_string(state);
+    state.participants = participants;
+    state.tokens = tokens;
+    let mut result = HashMap::from([("meta".into(), meta.map_err(|_| unavailable())?)]);
     for (id, participant) in &state.participants {
         result.insert(
             id.to_string(),
@@ -408,11 +411,17 @@ impl AppState {
 
     fn notify_rooms(&self, channel: Option<&Option<String>>) {
         let mut rooms = self.room_events.lock().unwrap();
-        rooms.retain(|_, sender| sender.receiver_count() > 0);
-        for (id, sender) in rooms.iter() {
-            if channel.is_none_or(|channel| channel == id) {
+        // One room's change is a lookup; the listener's ping prunes rooms
+        // nobody watches.
+        if let Some(channel) = channel {
+            if let Some(sender) = rooms.get(channel) {
                 sender.send_replace(());
             }
+            return;
+        }
+        rooms.retain(|_, sender| sender.receiver_count() > 0);
+        for sender in rooms.values() {
+            sender.send_replace(());
         }
     }
 

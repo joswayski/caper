@@ -15,6 +15,17 @@ use uuid::Uuid;
 
 const MAX_SUBSCRIPTIONS: usize = 32;
 const COMMAND_WINDOW_MS: i64 = 120_000;
+/// Claims a command ID once, or returns the earlier claim. Hashed once.
+static COMMAND_CLAIM: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+    redis::Script::new(
+        r#"
+        local old=redis.call('GET',KEYS[1])
+        if old then return old end
+        redis.call('SET',KEYS[1],ARGV[1],'PX',ARGV[2])
+        return ''
+    "#,
+    )
+});
 /// How long presence rides out failing broker or database checks with the last
 /// known statuses before telling subscribers it is unavailable.
 const PRESENCE_GRACE: Duration = Duration::from_secs(30);
@@ -1190,16 +1201,8 @@ async fn execute(
             .unwrap()
             .clone()
             .ok_or_else(chat::unavailable)?;
-        let script = redis::Script::new(
-            r#"
-        local old=redis.call('GET',KEYS[1])
-        if old then return old end
-        redis.call('SET',KEYS[1],ARGV[1],'PX',ARGV[2])
-        return ''
-    "#,
-        );
         let pending = json!({"fingerprint":fingerprint,"pending":true}).to_string();
-        let cached: String = script
+        let cached: String = COMMAND_CLAIM
             .key(&key)
             .arg(&pending)
             .arg(COMMAND_WINDOW_MS + 30_000)

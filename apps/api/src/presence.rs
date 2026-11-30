@@ -8,7 +8,10 @@ use crate::ApiError;
 use axum::http::StatusCode;
 use redis::aio::MultiplexedConnection;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tokio::sync::Mutex;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -127,6 +130,38 @@ for i = 1, #entries, 2 do
 end
 return sessions
 "#;
+
+// Hashed once; per-user pipelines send the 40-byte SHA instead of the source.
+static RENEW_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(RENEW));
+static STATUS_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(STATUS));
+static ACTIVE_SESSIONS_SCRIPT: LazyLock<redis::Script> =
+    LazyLock::new(|| redis::Script::new(ACTIVE_SESSIONS));
+
+/// Runs `script` once per user in one pipeline by SHA; `args` adds that
+/// user's keys and arguments. When Valkey has not cached the script (NOSCRIPT,
+/// after a restart or failover), every command in the pipeline failed without
+/// running, so load it and send the pipeline once more.
+async fn eval_each<T: redis::FromRedisValue>(
+    broker: &mut MultiplexedConnection,
+    script: &redis::Script,
+    users: &[String],
+    args: impl Fn(&mut redis::Cmd, &str),
+) -> redis::RedisResult<T> {
+    let mut pipeline = redis::pipe();
+    for user in users {
+        let mut command = redis::cmd("EVALSHA");
+        command.arg(script.get_hash());
+        args(&mut command, user);
+        pipeline.add_command(command);
+    }
+    match pipeline.query_async(broker).await {
+        Err(error) if error.kind() == redis::ErrorKind::NoScriptError => {
+            script.load_async(broker).await?;
+            pipeline.query_async(broker).await
+        }
+        result => result,
+    }
+}
 
 /// Session tag and input age (ms) of each active connection of one user.
 pub(crate) type Sessions = Vec<(String, u64)>;
@@ -264,7 +299,7 @@ impl Presence {
         activity_age_ms: u64,
     ) -> Result<(), ApiError> {
         let mut broker = self.connection().await;
-        let renewed = match redis::Script::new(RENEW)
+        let renewed = match RENEW_SCRIPT
             .key(key(user))
             .arg(connection)
             // Ages beyond the idle boundary are equivalent and can exceed Lua's
@@ -299,27 +334,26 @@ impl Presence {
         if users.is_empty() {
             return Ok(Vec::new());
         }
-        let mut pipeline = redis::pipe();
-        for user in users {
-            let mut command = redis::cmd("EVAL");
-            command
-                .arg(STATUS)
-                .arg(1)
-                .arg(key(user))
-                .arg(self.idle_timeout_ms)
-                .arg(topic(user))
-                .arg(user);
-            pipeline.add_command(command);
-        }
         let mut broker = self.connection().await;
-        let statuses: Vec<String> = match pipeline.query_async(&mut broker).await {
-            Ok(statuses) => statuses,
-            Err(error) => {
-                failed("statuses", &error);
-                self.repair().await;
-                return Err(unavailable());
-            }
-        };
+        let idle = self.idle_timeout_ms;
+        let statuses: Vec<String> =
+            match eval_each(&mut broker, &STATUS_SCRIPT, users, |command, user| {
+                command
+                    .arg(1)
+                    .arg(key(user))
+                    .arg(idle)
+                    .arg(topic(user))
+                    .arg(user);
+            })
+            .await
+            {
+                Ok(statuses) => statuses,
+                Err(error) => {
+                    failed("statuses", &error);
+                    self.repair().await;
+                    return Err(unavailable());
+                }
+            };
         Ok(users
             .iter()
             .zip(statuses)
@@ -339,20 +373,17 @@ impl Presence {
         if users.is_empty() {
             return Ok(Vec::new());
         }
-        let mut pipeline = redis::pipe();
-        for user in users {
-            let mut command = redis::cmd("EVAL");
-            command
-                .arg(ACTIVE_SESSIONS)
-                .arg(1)
-                .arg(key(user))
-                .arg(self.idle_timeout_ms);
-            pipeline.add_command(command);
-        }
         let mut broker = self.connection().await;
-        match pipeline
-            .query_async::<Vec<Vec<redis::Value>>>(&mut broker)
-            .await
+        let idle = self.idle_timeout_ms;
+        match eval_each::<Vec<Vec<redis::Value>>>(
+            &mut broker,
+            &ACTIVE_SESSIONS_SCRIPT,
+            users,
+            |command, user| {
+                command.arg(1).arg(key(user)).arg(idle);
+            },
+        )
+        .await
         {
             Ok(users) => Ok(users
                 .into_iter()
