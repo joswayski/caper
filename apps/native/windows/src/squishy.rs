@@ -168,20 +168,21 @@ pub fn draw(
 
         // 4. Face
         let tilt_deg = state.spin.to_degrees() - 16.0;
-        let gaze_x = state.look_x * 0.085;
-        let gaze_y = state.look_y * 0.075;
+        let gaze_x = state.look_x * 0.165;
+        let gaze_y = state.look_y * 0.115;
         let left_eye = map_face(LEFT_EYE, gaze_x, gaze_y);
         let right_eye = map_face(RIGHT_EYE, gaze_x, gaze_y);
-        let mouth = map_face(MOUTH, gaze_x * 0.55, gaze_y * 0.45);
+        let mouth = map_face(MOUTH, gaze_x * 0.52, gaze_y * 0.42);
 
         let mut base_transform = Matrix3x2::default();
         dc.GetTransform(&mut base_transform);
 
-        if state.show_blush() {
-            let blush = dc.CreateSolidColorBrush(&color(0xEA8383, 0.58), None)?;
+        let blush_alpha = state.blush_opacity();
+        if blush_alpha > 0.02 {
+            let blush = dc.CreateSolidColorBrush(&color(0xEA8383, blush_alpha), None)?;
             for cheek in [
-                map_face(LEFT_CHEEK, 0.0, 0.0),
-                map_face(RIGHT_CHEEK, 0.0, 0.0),
+                map_face(LEFT_CHEEK, gaze_x * 0.3, gaze_y * 0.25),
+                map_face(RIGHT_CHEEK, gaze_x * 0.3, gaze_y * 0.25),
             ] {
                 dc.SetTransform(&(rotate_around(tilt_deg, cheek.X, cheek.Y) * base_transform));
                 dc.FillEllipse(

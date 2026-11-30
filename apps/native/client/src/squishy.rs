@@ -302,6 +302,7 @@ pub struct SquishyCaper {
     last_poke_elapsed: f32,
     pub mood: Mood,
     mood_timer: f32,
+    ambient_sparkle_timer: f32,
     next_id: u32,
     pub particles: Vec<Particle>,
     pub callout: Option<Callout>,
@@ -348,6 +349,7 @@ impl SquishyCaper {
             last_poke_elapsed: -10.0,
             mood: Mood::Idle,
             mood_timer: 0.0,
+            ambient_sparkle_timer: 0.72,
             next_id: 1,
             particles: Vec::new(),
             callout: None,
@@ -653,10 +655,14 @@ impl SquishyCaper {
         self.squish_v += ((squish_target - self.squish) * squish_k - self.squish_v * squish_c) * dt;
         self.squish = (self.squish + self.squish_v * dt).clamp(-0.65, 0.72);
 
+        let sneaky = (!self.pressed && !self.hovering && !self.error)
+            .then(|| Self::sneaky_peek_gaze(self.elapsed));
         let spin_target = if self.pressed {
             (self.pull_x * 0.28).clamp(-0.35, 0.35)
+        } else if self.hovering && !self.error {
+            (self.hover_x * 0.045).clamp(-0.06, 0.06)
         } else {
-            0.0
+            sneaky.map_or(0.0, |(_, _, lean)| lean) * ramp
         };
         let (spin_k, spin_c) = if self.pressed {
             (180.0, 18.0)
@@ -676,6 +682,15 @@ impl SquishyCaper {
             let blend = (dt * 12.0).min(1.0);
             self.hop_y += (target_hop - self.hop_y) * blend;
             self.idle_squish += (target_squish - self.idle_squish) * blend;
+
+            self.ambient_sparkle_timer -= dt;
+            if self.ambient_sparkle_timer <= 0.0 {
+                self.ambient_sparkle_timer =
+                    1.05 + (self.next_id.wrapping_mul(23) % 5) as f32 * 0.14;
+                if self.particles.len() < 4 {
+                    self.spawn_ambient_sparkle();
+                }
+            }
         } else {
             let blend = (dt * 14.0).min(1.0);
             self.hop_y += (0.0 - self.hop_y) * blend;
@@ -684,23 +699,22 @@ impl SquishyCaper {
 
         let (target_lx, target_ly) = if self.pressed {
             (
-                (self.pull_x * 0.9).clamp(-1.0, 1.0),
-                (self.pull_y * 0.9).clamp(-1.0, 1.0),
+                (self.pull_x * 0.95).clamp(-1.2, 1.2),
+                (self.pull_y * 0.95).clamp(-1.0, 1.0),
             )
         } else if self.hovering {
             (
-                (self.hover_x * 0.55).clamp(-1.0, 1.0),
-                (self.hover_y * 0.55).clamp(-1.0, 1.0),
+                (self.hover_x * 0.72).clamp(-1.25, 1.25),
+                (self.hover_y * 0.65).clamp(-1.0, 1.0),
             )
-        } else if !self.error && ramp > 0.0 {
-            (
-                (self.elapsed * 1.15).sin() * 0.45 * ramp,
-                (self.elapsed * 0.85).cos() * 0.22 * ramp,
-            )
+        } else if let Some((lx, ly, _)) = sneaky
+            && ramp > 0.0
+        {
+            (lx * ramp, ly * ramp)
         } else {
             (0.0, 0.0)
         };
-        let gaze_blend = (dt * 10.0).min(1.0);
+        let gaze_blend = (dt * 14.0).min(1.0);
         self.look_x += (target_lx - self.look_x) * gaze_blend;
         self.look_y += (target_ly - self.look_y) * gaze_blend;
 
@@ -727,6 +741,73 @@ impl SquishyCaper {
             p.rotation += p.spin * dt;
             true
         });
+    }
+
+    pub fn blush_opacity(&self) -> f32 {
+        if self.error {
+            return 0.0;
+        }
+        if self.show_blush() {
+            return 0.62;
+        }
+        if self.hovering {
+            return 0.44;
+        }
+        0.28 * self.idle_ramp()
+    }
+
+    /// Sneaky "crossing the street" left/right eye look when idle.
+    pub fn sneaky_peek_gaze(elapsed: f32) -> (f32, f32, f32) {
+        if elapsed <= FAST_LOAD_CALM_SEC {
+            return (0.0, 0.0, 0.0);
+        }
+        let t = (elapsed - FAST_LOAD_CALM_SEC) % 3.5;
+        if t < 0.14 {
+            (0.0, -0.04, 0.0)
+        } else if t < 0.68 {
+            (-1.18, -0.08, -0.038)
+        } else if t < 1.24 {
+            (1.18, -0.08, 0.038)
+        } else if t < 1.60 {
+            (-0.92, -0.05, -0.028)
+        } else if t < 2.02 {
+            (0.0, 0.04, 0.0)
+        } else {
+            let rest = t - 2.02;
+            ((rest * 2.1).sin() * 0.34, (rest * 1.6).cos() * 0.14, 0.0)
+        }
+    }
+
+    fn spawn_ambient_sparkle(&mut self) {
+        let kinds = [
+            ParticleKind::Star,
+            ParticleKind::Bubble,
+            ParticleKind::Heart,
+            ParticleKind::Bubble,
+        ];
+        self.next_id = self.next_id.wrapping_add(1);
+        let side = if self.next_id.is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        let angle = -PI / 2.0 + side * (0.45 + (self.next_id.wrapping_mul(17) % 5) as f32 * 0.12);
+        self.particles.push(Particle {
+            kind: kinds[(self.next_id as usize) % kinds.len()],
+            x: side * (0.62 + (self.next_id.wrapping_mul(13) % 4) as f32 * 0.08),
+            y: -0.35 + (self.next_id.wrapping_mul(11) % 4) as f32 * 0.12,
+            vx: angle.cos() * 0.62,
+            vy: angle.sin() * 0.78 - 0.25,
+            size: 0.072 + (self.next_id.wrapping_mul(7) % 3) as f32 * 0.014,
+            age: 0.0,
+            max_age: 0.85,
+            rotation: angle,
+            spin: side * 2.4,
+        });
+        if self.particles.len() > 16 {
+            let extra = self.particles.len() - 16;
+            self.particles.drain(0..extra);
+        }
     }
 
     fn spawn_particles(&mut self, count: usize, include_stars: bool) {
@@ -1060,6 +1141,21 @@ mod tests {
 
         assert_eq!(batcher.record(3, 1), None);
         assert_eq!(batcher.take(), Some((3, 1)));
+    }
+
+    #[test]
+    fn sneaky_peek_looks_left_right_and_blushes_softly_when_idle() {
+        assert_eq!(SquishyCaper::sneaky_peek_gaze(0.1).0, 0.0);
+        assert!(SquishyCaper::sneaky_peek_gaze(0.55).0 < -0.9);
+        assert!(SquishyCaper::sneaky_peek_gaze(1.10).0 > 0.9);
+        assert!(SquishyCaper::sneaky_peek_gaze(1.65).0 < -0.7);
+
+        let mut c = SquishyCaper::new(false);
+        for _ in 0..90 {
+            c.step(0.016);
+        }
+        assert!(c.blush_opacity() > 0.2);
+        assert!(!c.particles.is_empty());
     }
 }
 

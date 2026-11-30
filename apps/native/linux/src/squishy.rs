@@ -312,23 +312,24 @@ fn draw_caper(cr: &cairo::Context, width: f64, height: f64, state: &SquishyCaper
 
     // 4. Face
     let tilt = f64::from(state.spin) - 16.0 * PI / 180.0;
-    let gaze_x = state.look_x * 0.085;
-    let gaze_y = state.look_y * 0.075;
+    let gaze_x = state.look_x * 0.165;
+    let gaze_y = state.look_y * 0.115;
     let left_eye = map_face(LEFT_EYE, gaze_x, gaze_y);
     let right_eye = map_face(RIGHT_EYE, gaze_x, gaze_y);
-    let mouth = map_face(MOUTH, gaze_x * 0.55, gaze_y * 0.45);
+    let mouth = map_face(MOUTH, gaze_x * 0.52, gaze_y * 0.42);
 
-    if state.show_blush() {
+    let blush_alpha = f64::from(state.blush_opacity());
+    if blush_alpha > 0.02 {
         for cheek in [
-            map_face(LEFT_CHEEK, 0.0, 0.0),
-            map_face(RIGHT_CHEEK, 0.0, 0.0),
+            map_face(LEFT_CHEEK, gaze_x * 0.3, gaze_y * 0.25),
+            map_face(RIGHT_CHEEK, gaze_x * 0.3, gaze_y * 0.25),
         ] {
             let _ = cr.save();
             cr.translate(cheek.0, cheek.1);
             cr.rotate(tilt);
             cr.scale(6.4 * scale, 4.0 * scale);
             cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * PI);
-            cr.set_source_rgba(234.0 / 255.0, 131.0 / 255.0, 131.0 / 255.0, 0.58);
+            cr.set_source_rgba(234.0 / 255.0, 131.0 / 255.0, 131.0 / 255.0, blush_alpha);
             let _ = cr.fill();
             let _ = cr.restore();
         }

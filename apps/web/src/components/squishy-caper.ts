@@ -151,6 +151,7 @@ export interface SquishyCaperState {
   lastPokeElapsed: number;
   mood: SquishyMood;
   moodTimer: number;
+  ambientSparkleTimer: number;
   nextId: number;
   particles: SquishyParticle[];
   callout: SquishyCallout | null;
@@ -190,10 +191,42 @@ export function createSquishyState(options?: { reducedMotion?: boolean; error?: 
     lastPokeElapsed: -10,
     mood: options?.error ? "worried" : "idle",
     moodTimer: 0,
+    ambientSparkleTimer: 0.72,
     nextId: 1,
     particles: [],
     callout: null,
   };
+}
+
+/**
+ * Sneaky "crossing the street" left/right eye look when idle:
+ * peeks left, peeks right, sneaks one quick re-check left, then faces forward.
+ */
+export function sneakyPeekGaze(elapsed: number): { lookX: number; lookY: number; lean: number } {
+  if (elapsed <= FAST_LOAD_CALM_SEC) return { lookX: 0, lookY: 0, lean: 0 };
+  const t = (elapsed - FAST_LOAD_CALM_SEC) % 3.5;
+  if (t < 0.14) return { lookX: 0, lookY: -0.04, lean: 0 };
+  if (t < 0.68) return { lookX: -1.18, lookY: -0.08, lean: -0.038 }; // peek left!
+  if (t < 1.24) return { lookX: 1.18, lookY: -0.08, lean: 0.038 }; // peek right!
+  if (t < 1.6) return { lookX: -0.92, lookY: -0.05, lean: -0.028 }; // quick re-check left!
+  if (t < 2.02) return { lookX: 0, lookY: 0.04, lean: 0 }; // coast is clear!
+  const rest = t - 2.02;
+  return {
+    lookX: Math.sin(rest * 2.1) * 0.34,
+    lookY: Math.cos(rest * 1.6) * 0.14,
+    lean: 0,
+  };
+}
+
+/** Soft rosy blush opacity: bright on joyful/squished moods, warm and subtle while idling or hovering. */
+export function squishyBlushOpacity(state: SquishyCaperState): number {
+  if (state.error) return 0;
+  if (state.mood === "squished" || state.mood === "happy" || state.mood === "blep" || state.mood === "dizzy") {
+    return 0.62;
+  }
+  const ramp = idleMotionRamp(state.elapsed);
+  if (state.hovering) return 0.44;
+  return 0.28 * ramp;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -389,6 +422,16 @@ export function pokeSquishy(state: SquishyCaperState, fling = false): void {
   releaseSquishy(state);
 }
 
+/** Anticipation crouch right before bursting into the live demo window. */
+export function crouchSquishy(state: SquishyCaperState): void {
+  state.pressed = false;
+  state.mood = "happy";
+  state.moodTimer = 0.8;
+  if (state.reducedMotion) return;
+  state.squishV += 8.6;
+  spawnParticles(state, 5, true);
+}
+
 function pickReducedMotionMood(pokes: number): SquishyMood {
   const cycle: SquishyMood[] = ["happy", "blep", "squished", "happy", "blep"];
   return cycle[(pokes - 1) % cycle.length] ?? "happy";
@@ -427,6 +470,28 @@ function spawnParticles(state: SquishyCaperState, count: number, includeStars: b
       spin: (i % 2 === 0 ? 1 : -1) * 3.8,
     });
   }
+  if (state.particles.length > 16) {
+    state.particles.splice(0, state.particles.length - 16);
+  }
+}
+
+function spawnAmbientSparkle(state: SquishyCaperState): void {
+  const kinds: ParticleKind[] = ["star", "bubble", "heart", "bubble"];
+  const side = state.nextId % 2 === 0 ? 1 : -1;
+  const angle = -Math.PI / 2 + side * (0.45 + ((state.nextId * 17) % 5) * 0.12);
+  state.particles.push({
+    id: state.nextId++,
+    kind: kinds[state.nextId % kinds.length] ?? "bubble",
+    x: side * (0.62 + ((state.nextId * 13) % 4) * 0.08),
+    y: -0.35 + ((state.nextId * 11) % 4) * 0.12,
+    vx: Math.cos(angle) * 0.62,
+    vy: Math.sin(angle) * 0.78 - 0.25,
+    size: 0.072 + ((state.nextId * 7) % 3) * 0.014,
+    age: 0,
+    maxAge: 0.85,
+    rotation: angle,
+    spin: side * 2.4,
+  });
   if (state.particles.length > 16) {
     state.particles.splice(0, state.particles.length - 16);
   }
@@ -480,6 +545,7 @@ export function stepSquishy(state: SquishyCaperState, rawDt: number): void {
 
 function stepSub(state: SquishyCaperState, dt: number): void {
   const ramp = state.error ? 0 : idleMotionRamp(state.elapsed);
+  const sneaky = !state.pressed && !state.hovering && !state.error ? sneakyPeekGaze(state.elapsed) : null;
 
   // Pull spring (stiff & responsive while grabbed, bouncy jelly on release)
   const pullK = state.pressed ? 340 : 250;
@@ -500,8 +566,12 @@ function stepSub(state: SquishyCaperState, dt: number): void {
   state.squishV += ((squishTarget - state.squish) * squishK - state.squishV * squishC) * dt;
   state.squish = clamp(state.squish + state.squishV * dt, -0.65, 0.72);
 
-  // Playful tilt & spin spring
-  const spinTarget = state.pressed ? clamp(state.pullX * 0.28, -0.35, 0.35) : 0;
+  // Playful tilt & spin spring (subtly leans toward cursor on hover or left/right while sneaky-peeking)
+  const spinTarget = state.pressed
+    ? clamp(state.pullX * 0.28, -0.35, 0.35)
+    : state.hovering && !state.error
+      ? clamp(state.hoverX * 0.045, -0.06, 0.06)
+      : (sneaky?.lean ?? 0) * ramp;
   const spinK = state.pressed ? 180 : 125;
   const spinC = state.pressed ? 18 : 8.4;
   state.spinV += ((spinTarget - state.spin) * spinK - state.spinV * spinC) * dt;
@@ -519,26 +589,35 @@ function stepSub(state: SquishyCaperState, dt: number): void {
     const blend = Math.min(1, dt * 12);
     state.hopY += (targetHopY - state.hopY) * blend;
     state.idleSquish += (targetIdleSquish - state.idleSquish) * blend;
+
+    // Occasional gentle ambient bubble/star sparkle while idling so loaders feel playful even before clicking
+    state.ambientSparkleTimer -= dt;
+    if (state.ambientSparkleTimer <= 0) {
+      state.ambientSparkleTimer = 1.05 + ((state.nextId * 23) % 5) * 0.14;
+      if (state.particles.length < 4) {
+        spawnAmbientSparkle(state);
+      }
+    }
   } else {
     const blend = Math.min(1, dt * 14);
     state.hopY += (0 - state.hopY) * blend;
     state.idleSquish += (0 - state.idleSquish) * blend;
   }
 
-  // Smooth eye gaze tracking (tracks pointer when hovering/dragging, curious glance when idle)
+  // Smooth eye gaze tracking (tracks pointer when hovering/dragging, sneaky left-right peek when idle)
   let targetLookX = 0;
   let targetLookY = 0;
   if (state.pressed) {
-    targetLookX = clamp(state.pullX * 0.9, -1, 1);
-    targetLookY = clamp(state.pullY * 0.9, -1, 1);
+    targetLookX = clamp(state.pullX * 0.95, -1.2, 1.2);
+    targetLookY = clamp(state.pullY * 0.95, -1.0, 1.0);
   } else if (state.hovering) {
-    targetLookX = clamp(state.hoverX * 0.55, -1, 1);
-    targetLookY = clamp(state.hoverY * 0.55, -1, 1);
-  } else if (!state.error && ramp > 0) {
-    targetLookX = Math.sin(state.elapsed * 1.15) * 0.45 * ramp;
-    targetLookY = Math.cos(state.elapsed * 0.85) * 0.22 * ramp;
+    targetLookX = clamp(state.hoverX * 0.72, -1.25, 1.25);
+    targetLookY = clamp(state.hoverY * 0.65, -1.0, 1.0);
+  } else if (sneaky && ramp > 0) {
+    targetLookX = sneaky.lookX * ramp;
+    targetLookY = sneaky.lookY * ramp;
   }
-  const gazeBlend = Math.min(1, dt * 10);
+  const gazeBlend = Math.min(1, dt * 14);
   state.lookX += (targetLookX - state.lookX) * gazeBlend;
   state.lookY += (targetLookY - state.lookY) * gazeBlend;
 

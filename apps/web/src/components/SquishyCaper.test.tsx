@@ -86,7 +86,7 @@ test("pulling stretches the caper malleably and releasing springs back into a go
   }
   expect(Math.abs(state.pullX)).toBeLessThan(0.02);
   expect(Math.abs(state.pullY)).toBeLessThan(0.02);
-  expect(Math.abs(state.spin)).toBeLessThan(0.05);
+  expect(Math.abs(state.spin)).toBeLessThan(0.08);
   expect(state.mood).toBe("idle");
 });
 
@@ -170,4 +170,20 @@ test("StatsPage renders aggregate Caper squishes and dizzy flings and tolerates 
 
   const legacy = renderToStaticMarkup(<StatsPage initial={base} />);
   expect(legacy).not.toContain("Caper squishes");
+});
+
+test("idle Caper sneaks a left-right look around, blushes softly, and spawns gentle ambient sparkles", async () => {
+  const { sneakyPeekGaze, squishyBlushOpacity } = await import("./squishy-caper");
+  expect(sneakyPeekGaze(0.1).lookX).toBe(0);
+  expect(sneakyPeekGaze(0.55).lookX).toBeLessThan(-0.9); // peek left
+  expect(sneakyPeekGaze(1.1).lookX).toBeGreaterThan(0.9); // peek right
+  expect(sneakyPeekGaze(1.65).lookX).toBeLessThan(-0.7); // quick re-check left
+  expect(sneakyPeekGaze(2.0).lookX).toBe(0); // coast is clear
+
+  const state = createSquishyState();
+  for (let i = 0; i < 90; i++) {
+    stepSquishy(state, 0.016); // ~1.44s
+  }
+  expect(squishyBlushOpacity(state)).toBeGreaterThan(0.2);
+  expect(state.particles.length).toBeGreaterThan(0);
 });

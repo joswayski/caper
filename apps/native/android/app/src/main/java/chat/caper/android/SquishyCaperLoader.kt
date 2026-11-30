@@ -181,12 +181,19 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
     private var lastPokeElapsed = -10f
     var mood = SquishyMood.Idle
     private var moodTimer = 0f
+    private var ambientSparkleTimer = 0.72f
     private var nextId = 1
     val particles = mutableListOf<SquishyParticle>()
     var callout: SquishyCallout? = null
 
     val totalSquish: Float get() = squish + idleSquish
     val showBlush: Boolean get() = mood == SquishyMood.Squished || mood == SquishyMood.Happy || mood == SquishyMood.Blep || mood == SquishyMood.Dizzy
+    val blushOpacity: Float
+        get() = when {
+            error -> 0f
+            showBlush -> 0.62f
+            else -> 0.28f * idleRamp()
+        }
 
     fun idleRamp(): Float = if (error || reducedMotion) 0f else smoothstep((elapsed - FAST_LOAD_CALM_SEC) / IDLE_RAMP_DURATION_SEC)
 
@@ -339,7 +346,12 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
         squishV += ((squishTarget - squish) * squishK - squishV * squishC) * dt
         squish = (squish + squishV * dt).coerceIn(-0.65f, 0.72f)
 
-        val spinTarget = if (pressed) (pullX * 0.28f).coerceIn(-0.35f, 0.35f) else 0f
+        val sneaky = if (!pressed && !error) sneakyPeekGaze(elapsed) else null
+        val spinTarget = when {
+            pressed -> (pullX * 0.28f).coerceIn(-0.35f, 0.35f)
+            sneaky != null -> sneaky.third * ramp
+            else -> 0f
+        }
         val spinK = if (pressed) 180f else 125f
         val spinC = if (pressed) 18f else 8.4f
         spinV += ((spinTarget - spin) * spinK - spinV * spinC) * dt
@@ -355,6 +367,12 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
             val blend = min(1f, dt * 12f)
             hopY += (targetHop - hopY) * blend
             idleSquish += (targetSquish - idleSquish) * blend
+
+            ambientSparkleTimer -= dt
+            if (ambientSparkleTimer <= 0f) {
+                ambientSparkleTimer = 1.05f + ((nextId * 23) % 5) * 0.14f
+                if (particles.size < 4) spawnAmbientSparkle()
+            }
         } else {
             val blend = min(1f, dt * 14f)
             hopY += (0f - hopY) * blend
@@ -362,16 +380,16 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
         }
 
         val targetLookX = when {
-            pressed -> (pullX * 0.9f).coerceIn(-1f, 1f)
-            !error && ramp > 0f -> sin(elapsed * 1.15f) * 0.45f * ramp
+            pressed -> (pullX * 0.95f).coerceIn(-1.2f, 1.2f)
+            sneaky != null && ramp > 0f -> sneaky.first * ramp
             else -> 0f
         }
         val targetLookY = when {
-            pressed -> (pullY * 0.9f).coerceIn(-1f, 1f)
-            !error && ramp > 0f -> cos(elapsed * 0.85f) * 0.22f * ramp
+            pressed -> (pullY * 0.95f).coerceIn(-1f, 1f)
+            sneaky != null && ramp > 0f -> sneaky.second * ramp
             else -> 0f
         }
-        val gazeBlend = min(1f, dt * 10f)
+        val gazeBlend = min(1f, dt * 14f)
         lookX += (targetLookX - lookX) * gazeBlend
         lookY += (targetLookY - lookY) * gazeBlend
 
@@ -396,6 +414,44 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
                 p.rotation += p.spin * dt
             }
         }
+    }
+
+    private fun sneakyPeekGaze(tElapsed: Float): Triple<Float, Float, Float> {
+        if (tElapsed <= FAST_LOAD_CALM_SEC) return Triple(0f, 0f, 0f)
+        val t = (tElapsed - FAST_LOAD_CALM_SEC) % 3.5f
+        return when {
+            t < 0.14f -> Triple(0f, -0.04f, 0f)
+            t < 0.68f -> Triple(-1.18f, -0.08f, -0.038f)
+            t < 1.24f -> Triple(1.18f, -0.08f, 0.038f)
+            t < 1.60f -> Triple(-0.92f, -0.05f, -0.028f)
+            t < 2.02f -> Triple(0f, 0.04f, 0f)
+            else -> {
+                val rest = t - 2.02f
+                Triple(sin(rest * 2.1f) * 0.34f, cos(rest * 1.6f) * 0.14f, 0f)
+            }
+        }
+    }
+
+    private fun spawnAmbientSparkle() {
+        val kinds = arrayOf(SquishyParticleKind.Star, SquishyParticleKind.Bubble, SquishyParticleKind.Heart, SquishyParticleKind.Bubble)
+        nextId++
+        val side = if (nextId % 2 == 0) 1f else -1f
+        val angle = -PI.toFloat() / 2f + side * (0.45f + ((nextId * 17) % 5) * 0.12f)
+        particles.add(
+            SquishyParticle(
+                kind = kinds[nextId % kinds.size],
+                x = side * (0.62f + ((nextId * 13) % 4) * 0.08f),
+                y = -0.35f + ((nextId * 11) % 4) * 0.12f,
+                vx = cos(angle) * 0.62f,
+                vy = sin(angle) * 0.78f - 0.25f,
+                size = 0.072f + ((nextId * 7) % 3) * 0.014f,
+                age = 0f,
+                maxAge = 0.85f,
+                rotation = angle,
+                spin = side * 2.4f,
+            ),
+        )
+        while (particles.size > 16) particles.removeAt(0)
     }
 
     private fun spawnParticles(count: Int, includeStars: Boolean) {
@@ -802,15 +858,19 @@ private fun DrawScope.drawSquishyCaper(engine: SquishyCaperEngine) {
 
     // 4. Face
     val tiltDeg = engine.spin * (180f / PI.toFloat()) - 16f
-    val gazeX = engine.lookX * 0.085f
-    val gazeY = engine.lookY * 0.075f
+    val gazeX = engine.lookX * 0.165f
+    val gazeY = engine.lookY * 0.115f
     val leftEye = mapFace(SquishyCaperEngine.LEFT_EYE, gazeX, gazeY)
     val rightEye = mapFace(SquishyCaperEngine.RIGHT_EYE, gazeX, gazeY)
-    val mouth = mapFace(SquishyCaperEngine.MOUTH, gazeX * 0.55f, gazeY * 0.45f)
+    val mouth = mapFace(SquishyCaperEngine.MOUTH, gazeX * 0.52f, gazeY * 0.42f)
 
-    if (engine.showBlush) {
-        val blush = Color(0x94EA8383)
-        for (cheek in listOf(mapFace(SquishyCaperEngine.LEFT_CHEEK), mapFace(SquishyCaperEngine.RIGHT_CHEEK))) {
+    val blushAlpha = engine.blushOpacity
+    if (blushAlpha > 0.02f) {
+        val blush = Color(0xFFEA8383).copy(alpha = blushAlpha)
+        for (cheek in listOf(
+            mapFace(SquishyCaperEngine.LEFT_CHEEK, gazeX * 0.3f, gazeY * 0.25f),
+            mapFace(SquishyCaperEngine.RIGHT_CHEEK, gazeX * 0.3f, gazeY * 0.25f),
+        )) {
             withTransform({ rotate(tiltDeg, pivot = cheek) }) {
                 drawOval(
                     color = blush,

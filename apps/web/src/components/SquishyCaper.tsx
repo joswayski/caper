@@ -13,6 +13,7 @@ import {
   buildCaperTopShinePath,
   CAPER_FACE_ANCHORS,
   createSquishyState,
+  crouchSquishy,
   deformCaperPoint,
   leaveSquishy,
   moveSquishy,
@@ -20,6 +21,7 @@ import {
   pressSquishy,
   releaseSquishy,
   setSquishyOptions,
+  squishyBlushOpacity,
   squishyHintOpacity,
   squishySubCaption,
   stepSquishy,
@@ -32,6 +34,7 @@ import "./squishy-caper.css";
 export interface SquishyCaperHandle {
   poke: () => void;
   fling: () => void;
+  crouch: () => void;
   reset: () => void;
 }
 
@@ -45,6 +48,12 @@ export interface SquishyTelemetry {
   particles: number;
 }
 
+export interface SquishyInteractionEvent {
+  type: "hover" | "leave" | "press" | "release" | "poke";
+  pokes: number;
+  flung?: boolean;
+}
+
 export interface SquishyCaperProps {
   /** Pixel width/height of the interactive canvas (the caper sits centered inside with generous wiggle room). */
   size?: number;
@@ -56,12 +65,16 @@ export interface SquishyCaperProps {
   muted?: boolean;
   /** Show the delayed "psst — squish me" hint and playful sub-caption beneath the mascot. */
   showCaption?: boolean;
+  /** Follow mouse movement anywhere in the window (returning to sneaky left/right peeks when idle). */
+  trackWindowPointer?: boolean;
   /** When set, batches user squishes/flings and reports them to POST /api/squishes on idle or unmount. */
   reportClient?: "web";
-  /** Optional ref for scripted poke/fling/reset in previews. */
+  /** Optional ref for scripted poke/fling/crouch/reset in previews and intro transitions. */
   handleRef?: Ref<SquishyCaperHandle>;
   /** Optional callback receiving snapshots while animating. */
   onTelemetry?: (snapshot: SquishyTelemetry) => void;
+  /** Optional callback fired on hover/press/release/poke so parents (like LiveWindow) can pause auto-dismiss. */
+  onInteraction?: (event: SquishyInteractionEvent) => void;
   className?: string;
 }
 
@@ -71,6 +84,7 @@ const CY = 104;
 const RADIUS = 52;
 const REPORT_IDLE_MS = 2_000;
 const MAX_REPORT_BATCH = 200;
+const WINDOW_GAZE_IDLE_MS = 1_600;
 
 function releaseSoundFor(mood: SquishyMood): SquishySoundKind {
   if (mood === "dizzy") return "dizzy";
@@ -116,9 +130,11 @@ export default function SquishyCaper({
   error = false,
   muted = false,
   showCaption = true,
+  trackWindowPointer = true,
   reportClient,
   handleRef,
   onTelemetry,
+  onInteraction,
   className,
 }: SquishyCaperProps) {
   const systemReducedMotion = usePrefersReducedMotion();
@@ -131,6 +147,8 @@ export default function SquishyCaper({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const onTelemetryRef = useRef(onTelemetry);
   onTelemetryRef.current = onTelemetry;
+  const onInteractionRef = useRef(onInteraction);
+  onInteractionRef.current = onInteraction;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
   const reportClientRef = useRef(reportClient);
@@ -188,6 +206,10 @@ export default function SquishyCaper({
         playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
         setTick((n) => n + 1);
       },
+      crouch: () => {
+        crouchSquishy(stateRef.current!);
+        setTick((n) => n + 1);
+      },
       reset: () => {
         stateRef.current = createSquishyState({ reducedMotion: effectiveReducedMotion, error });
         setTick((n) => n + 1);
@@ -228,6 +250,52 @@ export default function SquishyCaper({
     return () => cancelAnimationFrame(rafId);
   }, []);
 
+  // Watch the cursor anywhere in the window so the caper eagerly follows your mouse,
+  // then falls back to its sneaky left/right "crossing the street" look after brief stillness.
+  useEffect(() => {
+    if (!trackWindowPointer || typeof window === "undefined") return;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const onWindowMove = (event: globalThis.PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      const state = stateRef.current;
+      const el = svgRef.current;
+      if (!state || !el || state.pressed) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + (rect.height * CY) / VIEW_SIZE;
+      const scale = Math.max(rect.width * 1.4, 180);
+      const nx = Math.tanh((event.clientX - centerX) / scale) * 1.9;
+      const ny = Math.tanh((event.clientY - centerY) / scale) * 1.6;
+      moveSquishy(state, nx, ny);
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (stateRef.current && !stateRef.current.pressed) {
+          leaveSquishy(stateRef.current);
+        }
+      }, WINDOW_GAZE_IDLE_MS);
+    };
+
+    const onWindowLeave = () => {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (stateRef.current && !stateRef.current.pressed) {
+        leaveSquishy(stateRef.current);
+      }
+    };
+
+    window.addEventListener("pointermove", onWindowMove, { passive: true });
+    document.addEventListener("pointerleave", onWindowLeave);
+    return () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      window.removeEventListener("pointermove", onWindowMove);
+      document.removeEventListener("pointerleave", onWindowLeave);
+    };
+  }, [trackWindowPointer]);
+
   const toNormalized = (clientX: number, clientY: number): { nx: number; ny: number } => {
     const el = svgRef.current;
     if (!el) return { nx: 0, ny: 0 };
@@ -241,12 +309,17 @@ export default function SquishyCaper({
     };
   };
 
+  const handlePointerEnter = () => {
+    onInteractionRef.current?.({ type: "hover", pokes: stateRef.current!.pokes });
+  };
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 && event.pointerType === "mouse") return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const { nx, ny } = toNormalized(event.clientX, event.clientY);
     pressSquishy(stateRef.current!, nx, ny);
     recordSquishEvent(1, 0);
+    onInteractionRef.current?.({ type: "press", pokes: stateRef.current!.pokes });
     playSquishySound("squish", stateRef.current!.pokes, mutedRef.current);
     setTick((n) => n + 1);
   };
@@ -261,28 +334,33 @@ export default function SquishyCaper({
       event.currentTarget.releasePointerCapture?.(event.pointerId);
     }
     const wasPressed = stateRef.current!.pressed;
-    releaseSquishy(stateRef.current!);
+    const result = releaseSquishy(stateRef.current!);
     if (wasPressed) {
       if (stateRef.current!.mood === "dizzy") recordSquishEvent(0, 1);
+      onInteractionRef.current?.({ type: "release", pokes: result.pokes, flung: result.flung });
       playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
     }
     setTick((n) => n + 1);
   };
 
   const handlePointerCancel = () => {
-    releaseSquishy(stateRef.current!);
+    const result = releaseSquishy(stateRef.current!);
+    onInteractionRef.current?.({ type: "release", pokes: result.pokes, flung: result.flung });
     setTick((n) => n + 1);
   };
 
   const handlePointerLeave = () => {
     leaveSquishy(stateRef.current!);
+    onInteractionRef.current?.({ type: "leave", pokes: stateRef.current!.pokes });
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === " " || event.key === "Enter") {
       event.preventDefault();
       pokeSquishy(stateRef.current!, event.shiftKey);
-      recordSquishEvent(1, stateRef.current!.mood === "dizzy" ? 1 : 0);
+      const flung = stateRef.current!.mood === "dizzy";
+      recordSquishEvent(1, flung ? 1 : 0);
+      onInteractionRef.current?.({ type: "poke", pokes: stateRef.current!.pokes, flung });
       playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
       setTick((n) => n + 1);
     }
@@ -299,13 +377,13 @@ export default function SquishyCaper({
     return { x: CX + d.x * RADIUS, y: CY + d.y * RADIUS };
   };
 
-  const gazeX = state.lookX * 0.085;
-  const gazeY = state.lookY * 0.075;
+  const gazeX = state.lookX * 0.165;
+  const gazeY = state.lookY * 0.115;
   const leftEye = facePt(CAPER_FACE_ANCHORS.leftEye, gazeX, gazeY);
   const rightEye = facePt(CAPER_FACE_ANCHORS.rightEye, gazeX, gazeY);
-  const mouth = facePt(CAPER_FACE_ANCHORS.mouth, gazeX * 0.55, gazeY * 0.45);
-  const leftCheek = facePt(CAPER_FACE_ANCHORS.leftCheek);
-  const rightCheek = facePt(CAPER_FACE_ANCHORS.rightCheek);
+  const mouth = facePt(CAPER_FACE_ANCHORS.mouth, gazeX * 0.52, gazeY * 0.42);
+  const leftCheek = facePt(CAPER_FACE_ANCHORS.leftCheek, gazeX * 0.3, gazeY * 0.25);
+  const rightCheek = facePt(CAPER_FACE_ANCHORS.rightCheek, gazeX * 0.3, gazeY * 0.25);
 
   // Ground shadow reacts smoothly to bounce height and squish width
   const totalSquish = state.squish + state.idleSquish;
@@ -314,8 +392,7 @@ export default function SquishyCaper({
   const shadowCx = CX + state.pullX * RADIUS * 0.24;
   const shadowOpacity = Math.max(0.1, 0.28 + state.hopY * 0.4);
 
-  const showBlush =
-    state.mood === "squished" || state.mood === "happy" || state.mood === "blep" || state.mood === "dizzy";
+  const blushOpacity = squishyBlushOpacity(state);
   const isBlinking = state.mood === "idle" && state.blinkProgress > 0.35;
   const eyeScaleY = isBlinking ? Math.max(0.14, 1 - state.blinkProgress * 0.9) : 1;
   const tiltDeg = (state.spin * 180) / Math.PI - 16; // -16deg matches Caper's iconic tilted grin
@@ -331,6 +408,7 @@ export default function SquishyCaper({
         aria-label="Squishy Caper mascot — drag, press, or press Space to squish"
         className={`squishy-caper-stage${state.pressed ? " is-pressed" : ""}`}
         style={{ width: size, height: size }}
+        onPointerEnter={handlePointerEnter}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -363,9 +441,9 @@ export default function SquishyCaper({
           <path d={topShinePath} className="squishy-caper-top-shine" />
           <path d={shinePath} className="squishy-caper-shine" />
 
-          {/* Rosy cheeks on joyful/squished/goofy moods */}
-          {showBlush && (
-            <g className="squishy-caper-blush">
+          {/* Rosy cheeks: bright on joyful/squished/goofy moods, soft & warm while hovering or idling */}
+          {blushOpacity > 0.02 && (
+            <g className="squishy-caper-blush" style={{ opacity: blushOpacity }}>
               <ellipse
                 cx={leftCheek.x}
                 cy={leftCheek.y}

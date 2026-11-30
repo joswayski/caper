@@ -125,6 +125,7 @@ public final class SquishyCaperEngine {
     private var lastPokeElapsed: CGFloat = -10
     public var mood: Mood = .idle
     private var moodTimer: CGFloat = 0
+    private var ambientSparkleTimer: CGFloat = 0.72
     private var nextID = 1
     public var particles: [Particle] = []
     public var callout: Callout?
@@ -136,6 +137,25 @@ public final class SquishyCaperEngine {
     public var totalSquish: CGFloat { squish + idleSquish }
     public var showBlush: Bool {
         mood == .squished || mood == .happy || mood == .blep || mood == .dizzy
+    }
+    public var blushOpacity: CGFloat {
+        if error { return 0 }
+        if showBlush { return 0.62 }
+        if hovering { return 0.44 }
+        return 0.28 * idleRamp()
+    }
+
+    /// Sneaky "crossing the street" left/right eye look when idle.
+    public static func sneakyPeekGaze(elapsed: CGFloat) -> (lookX: CGFloat, lookY: CGFloat, lean: CGFloat) {
+        if elapsed <= fastLoadCalmSec { return (0, 0, 0) }
+        let t = (elapsed - fastLoadCalmSec).truncatingRemainder(dividingBy: 3.5)
+        if t < 0.14 { return (0, -0.04, 0) }
+        if t < 0.68 { return (-1.18, -0.08, -0.038) }
+        if t < 1.24 { return (1.18, -0.08, 0.038) }
+        if t < 1.60 { return (-0.92, -0.05, -0.028) }
+        if t < 2.02 { return (0, 0.04, 0) }
+        let rest = t - 2.02
+        return (sin(rest * 2.1) * 0.34, cos(rest * 1.6) * 0.14, 0)
     }
 
     public func idleRamp() -> CGFloat {
@@ -317,7 +337,15 @@ public final class SquishyCaperEngine {
         squishVelocity += ((squishTarget - squish) * squishK - squishVelocity * squishC) * dt
         squish = Self.clamp(squish + squishVelocity * dt, -0.65, 0.72)
 
-        let spinTarget: CGFloat = pressed ? Self.clamp(pull.x * 0.28, -0.35, 0.35) : 0
+        let sneaky = (!pressed && !hovering && !error) ? Self.sneakyPeekGaze(elapsed: elapsed) : nil
+        let spinTarget: CGFloat
+        if pressed {
+            spinTarget = Self.clamp(pull.x * 0.28, -0.35, 0.35)
+        } else if hovering && !error {
+            spinTarget = Self.clamp(hoverPoint.x * 0.045, -0.06, 0.06)
+        } else {
+            spinTarget = (sneaky?.lean ?? 0) * ramp
+        }
         let spinK: CGFloat = pressed ? 180 : 125
         let spinC: CGFloat = pressed ? 18 : 8.4
         spinVelocity += ((spinTarget - spin) * spinK - spinVelocity * spinC) * dt
@@ -333,6 +361,12 @@ public final class SquishyCaperEngine {
             let blend = min(1, dt * 12)
             hopY += (targetHop - hopY) * blend
             idleSquish += (targetSquish - idleSquish) * blend
+
+            ambientSparkleTimer -= dt
+            if ambientSparkleTimer <= 0 {
+                ambientSparkleTimer = 1.05 + CGFloat((nextID * 23) % 5) * 0.14
+                if particles.count < 4 { spawnAmbientSparkle() }
+            }
         } else {
             let blend = min(1, dt * 14)
             hopY += (0 - hopY) * blend
@@ -341,15 +375,15 @@ public final class SquishyCaperEngine {
 
         let targetLook: CGPoint
         if pressed {
-            targetLook = CGPoint(x: Self.clamp(pull.x * 0.9, -1, 1), y: Self.clamp(pull.y * 0.9, -1, 1))
+            targetLook = CGPoint(x: Self.clamp(pull.x * 0.95, -1.2, 1.2), y: Self.clamp(pull.y * 0.95, -1.0, 1.0))
         } else if hovering {
-            targetLook = CGPoint(x: Self.clamp(hoverPoint.x * 0.55, -1, 1), y: Self.clamp(hoverPoint.y * 0.55, -1, 1))
-        } else if !error && ramp > 0 {
-            targetLook = CGPoint(x: sin(elapsed * 1.15) * 0.45 * ramp, y: cos(elapsed * 0.85) * 0.22 * ramp)
+            targetLook = CGPoint(x: Self.clamp(hoverPoint.x * 0.72, -1.25, 1.25), y: Self.clamp(hoverPoint.y * 0.65, -1.0, 1.0))
+        } else if let sneaky, ramp > 0 {
+            targetLook = CGPoint(x: sneaky.lookX * ramp, y: sneaky.lookY * ramp)
         } else {
             targetLook = .zero
         }
-        let gazeBlend = min(1, dt * 10)
+        let gazeBlend = min(1, dt * 14)
         look.x += (targetLook.x - look.x) * gazeBlend
         look.y += (targetLook.y - look.y) * gazeBlend
 
@@ -369,6 +403,28 @@ public final class SquishyCaperEngine {
             p.vx *= dragDecay
             p.rotation += p.spin * dt
             return p
+        }
+    }
+
+    private func spawnAmbientSparkle() {
+        let kinds: [ParticleKind] = [.star, .bubble, .heart, .bubble]
+        nextID += 1
+        let side: CGFloat = nextID.isMultiple(of: 2) ? 1 : -1
+        let angle = -.pi / 2 + side * (0.45 + CGFloat((nextID * 17) % 5) * 0.12)
+        particles.append(Particle(
+            kind: kinds[nextID % kinds.count],
+            x: side * (0.62 + CGFloat((nextID * 13) % 4) * 0.08),
+            y: -0.35 + CGFloat((nextID * 11) % 4) * 0.12,
+            vx: cos(angle) * 0.62,
+            vy: sin(angle) * 0.78 - 0.25,
+            size: 0.072 + CGFloat((nextID * 7) % 3) * 0.014,
+            age: 0,
+            maxAge: 0.85,
+            rotation: angle,
+            spin: side * 2.4
+        ))
+        if particles.count > 16 {
+            particles.removeFirst(particles.count - 16)
         }
     }
 
@@ -530,15 +586,16 @@ public enum SquishyCaperRenderer {
 
         // 4. Face (eyes, rosy blush, mouth)
         let tilt = engine.spin - 16 * .pi / 180
-        let gazeX = engine.look.x * 0.085
-        let gazeY = engine.look.y * 0.075
+        let gazeX = engine.look.x * 0.165
+        let gazeY = engine.look.y * 0.115
         let leftEye = mapFace(SquishyCaperEngine.leftEyeAnchor, gazeX, gazeY)
         let rightEye = mapFace(SquishyCaperEngine.rightEyeAnchor, gazeX, gazeY)
-        let mouth = mapFace(SquishyCaperEngine.mouthAnchor, gazeX * 0.55, gazeY * 0.45)
+        let mouth = mapFace(SquishyCaperEngine.mouthAnchor, gazeX * 0.52, gazeY * 0.42)
 
-        if engine.showBlush {
-            let blushColor = CGColor(srgbRed: 234 / 255, green: 131 / 255, blue: 131 / 255, alpha: 0.58)
-            for cheek in [mapFace(SquishyCaperEngine.leftCheekAnchor, 0, 0), mapFace(SquishyCaperEngine.rightCheekAnchor, 0, 0)] {
+        let blushAlpha = engine.blushOpacity
+        if blushAlpha > 0.02 {
+            let blushColor = CGColor(srgbRed: 234 / 255, green: 131 / 255, blue: 131 / 255, alpha: blushAlpha)
+            for cheek in [mapFace(SquishyCaperEngine.leftCheekAnchor, gazeX * 0.3, gazeY * 0.25), mapFace(SquishyCaperEngine.rightCheekAnchor, gazeX * 0.3, gazeY * 0.25)] {
                 ctx.saveGState()
                 ctx.translateBy(x: cheek.x, y: cheek.y)
                 ctx.rotate(by: tilt)
