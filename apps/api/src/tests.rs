@@ -3753,24 +3753,41 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
     let deleted = message(channel, 1, true).await;
     let dm = message(direct, 2, false).await;
     let demo_message = message(demo_channel, 1, false).await;
-    // (message, emoji, person, removed): only live reactions on counted
-    // messages. Counting the excluded ones would put 🔥 first.
-    for (message, emoji, user, removed) in [
-        (recent, "🎉", owner, false),
-        (recent, "🎉", other, false),
-        (old, "🎉", owner, false),
-        (old, "🎉", other, false),
-        (old, "😂", owner, false),
-        (old, "😂", other, false),
-        (dm, "😂", owner, false),
-        (recent, "🔥", owner, false),
-        (dm, "🔥", owner, false),
-        (old, "👀", owner, false),
+    // Live reactions: 🎉 on six (message, person) pairs, 😂 on five, down to
+    // 💯 on one, so only the top five make the list.
+    let pairs = [
+        (recent, owner),
+        (recent, other),
+        (old, owner),
+        (old, other),
+        (dm, owner),
+        (dm, other),
+    ];
+    let mut reactions: Vec<(i64, &str, i64, bool)> = Vec::new();
+    for (emoji, count) in [
+        ("🎉", 6),
+        ("😂", 5),
+        ("🔥", 4),
+        ("👀", 3),
+        ("🙏", 2),
+        ("💯", 1),
+    ] {
+        reactions.extend(
+            pairs[..count]
+                .iter()
+                .map(|&(message, user)| (message, emoji, user, false)),
+        );
+    }
+    // Removed reactions and reactions on uncounted messages; counting them
+    // would put 🔥 first.
+    reactions.extend([
         (dm, "🔥", other, true),
         (recent, "👍", owner, true),
         (deleted, "🔥", owner, false),
+        (deleted, "🔥", other, false),
         (demo_message, "🔥", owner, false),
-    ] {
+    ]);
+    for (message, emoji, user, removed) in reactions {
         sqlx::query(
             "INSERT INTO public.message_reactions(message_id,emoji,user_id,deleted_at)
                      VALUES ($1,$2,$3,CASE WHEN $4 THEN now() END)",
@@ -3863,15 +3880,17 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             "spaces": 1,
             "channels": 1,
             "messages": 3,
-            "reactions": 10,
+            "reactions": 21,
             "voiceMessages": 1,
             "attachments": 2,
             "voiceMinutes": 60 + 45 + 10 + 11 + 10 + 10,
             "voiceCalls": 4,
             "topReactions": [
-                { "emoji": "🎉", "count": 4 },
-                { "emoji": "😂", "count": 3 },
-                { "emoji": "🔥", "count": 2 },
+                { "emoji": "🎉", "count": 6 },
+                { "emoji": "😂", "count": 5 },
+                { "emoji": "🔥", "count": 4 },
+                { "emoji": "👀", "count": 3 },
+                { "emoji": "🙏", "count": 2 },
             ],
         })
     );

@@ -1,4 +1,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { Link } from "@tanstack/react-router";
+import AccountNav from "../account/AccountNav";
+import { getAccount, type Account } from "../account/client";
 import { emojiAsset, emojiCode } from "../chat/emoji";
 import Wordmark from "../components/Wordmark";
 import "./stats.css";
@@ -13,7 +16,7 @@ export type Stats = {
   attachments: number;
   voiceMinutes: number;
   voiceCalls: number;
-  /** The most used emoji, most first; at most three. */
+  /** The most used emoji, most first; at most five. */
   topReactions: { emoji: string; count: number }[];
   updatedAt: string;
 };
@@ -21,6 +24,18 @@ export type Stats = {
 export default function StatsPage({ initial }: Readonly<{ initial: Stats | null }>) {
   const [stats, setStats] = useState(initial);
   const [failed, setFailed] = useState(false);
+  // Asked from the browser, never during the render: the page is cached publicly.
+  const [account, setAccount] = useState<Account | null>();
+  useEffect(() => {
+    let current = true;
+    getAccount().then(
+      (result) => current && setAccount(result),
+      () => current && setAccount(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, []);
   useEffect(() => {
     // The server render had nowhere trusted to ask; the browser asks the same-origin API.
     if (initial) return;
@@ -39,7 +54,10 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
   return (
     <main className="grid min-h-dvh justify-items-center px-6 pt-[clamp(48px,10vh,96px)] pb-16 max-[480px]:px-5 max-[480px]:pt-8">
       <article className="w-full max-w-[880px] text-content-muted">
-        <Wordmark />
+        <header className="flex min-h-11 items-center justify-between gap-4">
+          <Wordmark />
+          {account !== undefined && <AccountNav account={account} />}
+        </header>
         <h1 className="mt-14 mb-2 text-[clamp(2.2rem,7vw,3.1rem)] leading-[1.08] font-bold tracking-[-.025em] text-content max-[480px]:mt-[42px]">
           By the numbers
         </h1>
@@ -63,7 +81,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
             )}
           </Stat>
           {stats && stats.topReactions.length > 0 && (
-            <div className="min-w-0 border-t border-border pt-3">
+            <div className="stats-top min-w-0 border-t border-border pt-3">
               <dt className="text-sm">Top reactions</dt>
               <dd>
                 <ol className="stats-emoji mt-1">
@@ -83,10 +101,17 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
           {/* Voice calls are recorded from November 2026; show them once there are some. */}
           {stats && stats.voiceCalls > 0 && (
             <Stat name="Voice calls" value={stats.voiceCalls}>
-              <Parts parts={[[stats.voiceMinutes, stats.voiceMinutes === 1 ? "minute" : "minutes"]]} />
+              <Parts
+                parts={[
+                  [stats.voiceMinutes, stats.voiceMinutes === 1 ? "minute" : "minutes"],
+                  [averageMinutes(stats), "average per call"],
+                ]}
+              />
             </Stat>
           )}
         </dl>
+
+        {account !== undefined && <JoinLink account={account} />}
       </article>
     </main>
   );
@@ -101,6 +126,26 @@ function Stat({ name, value, children }: Readonly<{ name: string; value: number 
       </dd>
       {children && <dd>{children}</dd>}
     </div>
+  );
+}
+
+/** Whole minutes, or tenths while calls are still short. */
+function averageMinutes({ voiceMinutes, voiceCalls }: Stats) {
+  const average = voiceMinutes / voiceCalls;
+  return average < 10 ? Math.round(average * 10) / 10 : Math.round(average);
+}
+
+/** The same way in as the homepage: join, finish setup, or open your spaces. */
+function JoinLink({ account }: Readonly<{ account: Account | null }>) {
+  const ready = account?.username && account.displayName;
+  return (
+    <Link
+      className="stats-cta"
+      to={!account ? "/login" : ready ? "/spaces" : "/profile"}
+      preload={ready ? "intent" : false}
+    >
+      {!account ? "Join Caper" : ready ? "Open your spaces" : "Finish setup"}
+    </Link>
   );
 }
 

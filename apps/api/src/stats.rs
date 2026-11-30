@@ -32,7 +32,7 @@ struct Totals {
     voice_minutes: i64,
     /// Separate calls: a channel's voice from the first join until everyone left.
     voice_calls: i64,
-    /// The most used emoji, most first.
+    /// The five most used emoji, most first.
     #[sqlx(skip)]
     top_reactions: Vec<TopReaction>,
     updated_at: chrono::DateTime<chrono::Utc>,
@@ -133,7 +133,7 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
         " SELECT r.emoji, count(*) AS count
           FROM public.message_reactions r JOIN live ON live.id=r.message_id
           WHERE r.deleted_at IS NULL
-          GROUP BY r.emoji ORDER BY count DESC, r.emoji LIMIT 3"
+          GROUP BY r.emoji ORDER BY count DESC, r.emoji LIMIT 5"
     ))
     .fetch_all(pool)
     .await?;

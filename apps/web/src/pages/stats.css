@@ -32,19 +32,73 @@
   justify-self: end;
 }
 
+/* The primary action, styled like the homepage download button; it fades in once the account is known. */
+.stats-cta {
+  display: inline-flex;
+  align-items: center;
+  min-height: 46px;
+  margin-top: 56px;
+  padding: 10px 22px;
+  border: 1px solid var(--btn-primary-border);
+  border-radius: var(--radius-pill);
+  color: var(--on-action);
+  background-color: var(--btn-primary-bg);
+  box-shadow: var(--btn-primary-shadow);
+  font-size: 0.875rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
+}
+@media (hover: hover) {
+  .stats-cta:hover {
+    border-color: var(--action-hover);
+    background-color: var(--action-hover);
+    box-shadow: var(--btn-primary-shadow-hover);
+  }
+}
+.stats-cta:active {
+  background-color: var(--action-press);
+  box-shadow: var(--btn-primary-shadow-active);
+  transform: translateY(1px) scale(0.985);
+}
+.stats-cta:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stats-cta {
+    animation: stats-arrive var(--motion-slow) var(--ease-out) backwards;
+  }
+}
+@keyframes stats-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
 /* Top reactions: each emoji (Twemoji, as everywhere in Caper) at the size of a total, its count beneath. */
 .stats-emoji {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 24px;
+  gap: 8px 16px;
+}
+/* Phones give the five emoji the full width, so they stay on one row. */
+@media (max-width: 640px) {
+  .stats-top {
+    grid-column: 1 / -1;
+  }
 }
 .stats-emoji li {
   display: grid;
   justify-items: center;
 }
 .stats-emoji img {
-  width: clamp(2rem, 6vw, 2.75rem);
-  height: clamp(2rem, 6vw, 2.75rem);
+  width: 2.25rem;
+  height: 2.25rem;
   margin: 2px 0 6px;
 }
 
