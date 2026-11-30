@@ -272,7 +272,14 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
 
     /// The panel's shadow travels with it, past the trailing edge.
     private static let shadowRoom: CGFloat = 24
-    private var travel: CGFloat { max(1, panel.bounds.width + Self.shadowRoom) }
+    /// From the panel's resting leading edge (its center ignores the
+    /// transform) past the screen's trailing edge, as the web drawer's: the
+    /// panel sits inside the trailing safe area and its margin, which a
+    /// sideways island's column makes wide, so its width alone left part of
+    /// it on screen when a slide out ended.
+    private var travel: CGFloat {
+        max(1, bounds.maxX - (panel.center.x - panel.bounds.width / 2) + Self.shadowRoom)
+    }
     /// The running slide in or out, which a finger stops where it is.
     private var slide: UIViewPropertyAnimator?
     /// While a finger moves the panel: how far it was past its open place
