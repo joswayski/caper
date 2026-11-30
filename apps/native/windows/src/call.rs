@@ -14,6 +14,7 @@ use crate::theme::*;
 use crate::{App, EV_FOCUS, EV_ROWS, text};
 use caper_client::model::VoiceOccupant;
 use windows::Win32::Foundation::{LRESULT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -1146,7 +1147,17 @@ impl App {
                         &collection,
                     )?
                 };
-                fill_round(dc, r, 14.0, &wash);
+                // fill_round takes only a solid brush.
+                unsafe {
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: r,
+                            radiusX: 14.0,
+                            radiusY: 14.0,
+                        },
+                        &wash,
+                    )
+                };
 
                 // Recessed bottom control deck.
                 let deck_y = cy + ch - 48.0;
