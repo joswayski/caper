@@ -69,6 +69,7 @@ public final class AppModel {
     public var spaces: [Space] = []
     public private(set) var voiceActivitySpaceIDs: Set<String> = []
     private var voiceActivityRefreshing = false
+    private var voiceLeaves = 0
     public var invitations: [Space] = []
     public var notificationInvitation: Space?
     /// The one-time offer to join the official Caper space, waiting to be
@@ -867,6 +868,7 @@ public final class AppModel {
             let refresh = Task { await self?.refreshBlocks(); await self?.refreshDirectMessages() }
             _ = refresh
         }
+        voiceClient.onLeftSpace = { [weak self] spaceID in self?.leftVoice(spaceID: spaceID) }
         chatModel.onAccessRevoked = { [weak self, weak voiceClient] channelID in
             if let channelID, voiceClient?.isActive(channelID: channelID) == true { voiceClient?.leaveImmediately() }
             if let channelID { self?.voicePresence.revoke(channelID: channelID); self?.directCallPresence.revoke(channelID: channelID) }
@@ -2208,14 +2210,28 @@ public final class AppModel {
         guard account != nil, !voiceActivityRefreshing else { return }
         voiceActivityRefreshing = true
         defer { voiceActivityRefreshing = false }
-        let attempt = generation
+        let attempt = generation, leaves = voiceLeaves
         do {
             let snapshot = try await api.spaceVoiceActivity()
-            guard generation == attempt, account != nil, !Task.isCancelled else { return }
+            // A read from before you left voice would bring its badge back.
+            guard generation == attempt, voiceLeaves == leaves, account != nil, !Task.isCancelled else { return }
             voiceActivitySpaceIDs = Set(snapshot.spaceIds)
         } catch {
             guard generation == attempt else { return }
             voiceActivitySpaceIDs = []
+        }
+    }
+
+    /// The rail stops showing voice in a space you just left at once, not at the
+    /// next poll; a read once your leave has landed restores it if others remain.
+    private func leftVoice(spaceID: String) {
+        voiceLeaves += 1
+        voiceActivitySpaceIDs.remove(spaceID)
+        let attempt = generation
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.generation == attempt else { return }
+            await self.refreshVoiceActivity()
         }
     }
 

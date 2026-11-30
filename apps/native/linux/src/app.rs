@@ -391,6 +391,8 @@ struct State {
     /// Spaces with someone in voice, for the rail.
     voice_activity: std::collections::BTreeSet<String>,
     voice_activity_loading: bool,
+    /// The space your call was in at the last voice render, to notice you leaving it.
+    voice_space_was: Option<String>,
     /// "Toggle channels": only channels with live voice show.
     channels_collapsed: bool,
     /// What the error banner's button tries again.

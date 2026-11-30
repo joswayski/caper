@@ -486,6 +486,37 @@ impl App {
         }
     }
 
+    /// The rail stops showing voice in a space you just left at once, not at
+    /// the next poll; a read once your leave has landed restores it if others
+    /// remain.
+    fn notice_left_voice(self: &Rc<Self>) {
+        let in_voice = {
+            let voice = self.voice.borrow();
+            voice
+                .active_space
+                .clone()
+                .filter(|_| !voice.direct && !matches!(voice.state.phase, Phase::Idle | Phase::Failed(_)))
+        };
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return;
+        };
+        let Some(left) = std::mem::replace(&mut state.voice_space_was, in_voice.clone())
+            .filter(|left| in_voice.as_ref() != Some(left))
+        else {
+            return;
+        };
+        if state.voice_activity.remove(&left) {
+            state.layout += 1;
+        }
+        drop(state);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_secs(2), move || {
+            if let Some(app) = weak.upgrade() {
+                app.load_voice_activity();
+            }
+        });
+    }
+
     /// Redraws the call card while a call is under way.
     fn voice_tick(self: &Rc<Self>) {
         if self.voice_ticking.replace(true) {
@@ -759,6 +790,7 @@ impl App {
     /// the account bar's toggles.
     pub(super) fn render_voice(self: &Rc<Self>) {
         self.render_ring();
+        self.notice_left_voice();
         let Ok(state) = self.state.try_borrow() else {
             return;
         };

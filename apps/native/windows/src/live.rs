@@ -739,6 +739,8 @@ pub struct Live {
     voice_spaces: HashSet<String>,
     voice_activity_at: Option<Instant>,
     voice_activity_pending: bool,
+    /// The space your call was in at the last poll, to notice you leaving it.
+    voice_space_was: Option<String>,
     /// Your call (the shared engine, as egui's `voice`).
     pub voice: Voice,
     pub preferences: crate::settings::preferences::Preferences,
@@ -1053,6 +1055,7 @@ impl Live {
             voice_spaces: HashSet::new(),
             voice_activity_at: None,
             voice_activity_pending: false,
+            voice_space_was: None,
             voice,
             preferences,
             collapsed_categories,
@@ -4819,7 +4822,21 @@ impl Live {
         self.queued.push(Update::Voice);
     }
 
-    fn poll_voice_activity(&mut self) {
+    fn poll_voice_activity(&mut self, out: &mut Vec<Update>) {
+        // The rail stops showing voice in a space you just left at once, not at
+        // the next poll; a read once your leave has landed restores it if others
+        // remain.
+        let in_voice = self.voice.active_space.clone().filter(|_| {
+            !self.voice.direct && !matches!(self.voice.state.phase, Phase::Idle | Phase::Failed(_))
+        });
+        if let Some(left) = std::mem::replace(&mut self.voice_space_was, in_voice.clone())
+            .filter(|left| in_voice.as_ref() != Some(left))
+        {
+            if self.voice_spaces.remove(&left) {
+                out.push(Update::Voice);
+            }
+            self.voice_activity_at = Instant::now().checked_sub(MEMBERSHIP_EVERY - Duration::from_secs(2));
+        }
         let Some(token) = self.token.clone() else {
             return;
         };
@@ -6436,7 +6453,7 @@ impl Live {
         for event in events {
             self.handle(event, &mut out);
         }
-        self.poll_voice_activity();
+        self.poll_voice_activity(&mut out);
         self.request_link_cards();
         self.check_ring(&mut out);
         if let Ok(mut r) = self.host.requests.lock() {

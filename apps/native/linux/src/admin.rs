@@ -1838,7 +1838,7 @@ impl App {
 
     /// Which spaces have someone in voice, for the rail's badges (desktop
     /// polls every 15 seconds too).
-    fn load_voice_activity(&self) {
+    pub(super) fn load_voice_activity(&self) {
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return;
         };

@@ -532,8 +532,8 @@ interface CallProps {
   onBlockAuthor?: (author: ChatAuthor) => void;
   /** An answered incoming call: joins this DM's call once it is the open conversation. */
   answerCall?: { id: string; at: number };
-  /** The conversation your call is in, as it changes; undefined when not in one. */
-  onCallChange?: (channelId: string | undefined) => void;
+  /** The conversation your call is in, as it changes, and its space; undefined when not in one. */
+  onCallChange?: (channelId: string | undefined, spaceId: string | undefined) => void;
 }
 
 export default function Call({
@@ -1105,7 +1105,14 @@ export default function Call({
     }
   }, [voiceChannel?.id, voiceChannel?.spaceId, voiceChannels, spaceId, channel?.direct]);
 
-  useEffect(() => onCallChange?.(idle ? undefined : voiceChannel?.id), [onCallChange, idle, voiceChannel?.id]);
+  useEffect(
+    () =>
+      onCallChange?.(
+        idle ? undefined : voiceChannel?.id,
+        idle || voiceChannel?.direct ? undefined : voiceChannel?.spaceId,
+      ),
+    [onCallChange, idle, voiceChannel?.id, voiceChannel?.direct, voiceChannel?.spaceId],
+  );
 
   useEffect(() => {
     // Download only; the model initializes when someone reaches for Join

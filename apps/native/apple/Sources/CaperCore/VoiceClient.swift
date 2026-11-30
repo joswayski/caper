@@ -132,9 +132,19 @@ public final class VoiceClient {
             let inCall: (Phase) -> Bool = { $0 == .connected || $0 == .reconnecting }
             if oldValue == .joining && phase == .connected { sounds.play(.join, gain: outputGain) }
             else if inCall(oldValue) && !inCall(phase) { sounds.play(.leave, gain: outputGain) }
+            // Out of a space's voice, however it ended (as `isActive(spaceID:)` reads
+            // it). Failures clear the context first, so the space is remembered here;
+            // an automatic reconnect's step through idle stays in the call.
+            let space = (phase != .idle && phase != .failed) || rejoining ? context.flatMap { $0.direct ? nil : $0.spaceID } : nil
+            if let left = voiceSpace, left != space { onLeftSpace?(left) }
+            voiceSpace = space
             updateRing()
         }
     }
+    /// The space whose voice you just left, so its rail activity can catch up.
+    @ObservationIgnored public var onLeftSpace: ((String) -> Void)?
+    @ObservationIgnored private var voiceSpace: String?
+    @ObservationIgnored private var rejoining = false
     public var muted = false
     public var deafened = false {
         didSet {
@@ -911,7 +921,7 @@ public final class VoiceClient {
             try? await Task.sleep(for: .seconds(min(pow(2, Double(self?.reconnectAttempts ?? 1)), 5)))
             guard !Task.isCancelled, let self, self.generation == nextAttempt, self.phase == .reconnecting else { return }
             self.reconnectTask = nil
-            self.phase = .idle
+            self.rejoining = true; self.phase = .idle; self.rejoining = false
             guard let oldContext else { return }
             await self.joinCall(channelID: oldChannelID, context: oldContext, name: oldName)
         }

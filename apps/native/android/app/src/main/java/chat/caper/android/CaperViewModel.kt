@@ -469,6 +469,20 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 if (id != null && mutable.value.incomingCall?.conversationId == id) answerIncoming()
             }
         }
+        // The rail stops showing voice in a space you just left at once, not at the
+        // next poll; a read once your leave has landed restores it if others remain.
+        viewModelScope.launch {
+            var previous: String? = null
+            VoiceCallService.state.map { voice -> voice.spaceId?.takeIf { !voice.direct && inVoice(voice) } }.distinctUntilChanged().collectLatest { spaceId ->
+                val left = previous
+                previous = spaceId
+                if (left == null) return@collectLatest
+                mutable.value = mutable.value.copy(voiceActivitySpaceIds = mutable.value.voiceActivitySpaceIds - left)
+                delay(2_000)
+                voiceActivityRefresh?.cancel()
+                refreshVoiceActivity()
+            }
+        }
         // Pushes check Do Not Disturb on disk, so they hold back even when this process isn't running.
         viewModelScope.launch {
             state.map { it.notificationSettings }.distinctUntilChanged().collect { settings ->

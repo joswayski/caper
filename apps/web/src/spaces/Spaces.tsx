@@ -3432,6 +3432,7 @@ export default function Spaces({
   const openNotification = useRef<(location: string) => boolean>(() => false);
   // Set by the polls below, so a notification can bring their next read forward.
   const refreshVoiceActivity = useRef<() => void>(() => undefined);
+  const leftVoice = useRef<(spaceId: string) => void>(() => undefined);
   const refreshMembership = useRef<() => void>(() => undefined);
   useEffect(() => {
     if (account?.id)
@@ -3592,8 +3593,11 @@ export default function Spaces({
     void subscription.ready.catch(() => undefined);
     return () => subscription.unsubscribe();
   }, [account?.id, embedded]);
-  const onCallChange = useCallback((channelId: string | undefined) => {
+  const callSpace = useRef<string | undefined>(undefined);
+  const onCallChange = useCallback((channelId: string | undefined, spaceId: string | undefined) => {
     callChannel.current = channelId;
+    if (callSpace.current && callSpace.current !== spaceId) leftVoice.current(callSpace.current);
+    callSpace.current = spaceId;
     if (channelId) setRinging((call) => (call?.conversationId === channelId ? undefined : call));
   }, []);
   const declineCall = () => {
@@ -4111,12 +4115,22 @@ export default function Spaces({
     };
     void refresh();
     refreshVoiceActivity.current = () => void refresh();
+    // The rail stops showing voice in a space you just left at once, not at the
+    // next poll; a read once your leave has landed restores it if others remain.
+    let leftTimer: ReturnType<typeof setTimeout> | undefined;
+    leftVoice.current = (spaceId) => {
+      setVoiceActivity((spaces) => (spaces.includes(spaceId) ? spaces.filter((id) => id !== spaceId) : spaces));
+      clearTimeout(leftTimer);
+      leftTimer = setTimeout(() => void refresh(), 2_000);
+    };
     const stopPoll = shellPoll(() => void refresh());
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       current = false;
       refreshVoiceActivity.current = () => undefined;
+      leftVoice.current = () => undefined;
+      clearTimeout(leftTimer);
       stopPoll();
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
