@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.widget.Toast
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeOut
@@ -709,7 +708,8 @@ internal fun draftPreviewMedia(draft: DraftAttachmentUi): DraftPreviewMedia? {
                             }
                             // Preparing and uploading dim the tile under a centred ring, shown even while locked for sending.
                             // Once uploaded, they fade out rather than snapping to the bright tile.
-                            AnimatedVisibility(
+                            // Spelled out: inside FlowRow's Box the RowScope overload would win and cannot be called.
+                            androidx.compose.animation.AnimatedVisibility(
                                 busy, Modifier.matchParentSize(), enter = EnterTransition.None,
                                 exit = if (reducedMotion()) ExitTransition.None else fadeOut(tween(MOTION_FAST, easing = EaseOut)),
                             ) { DraftProgressOverlay(if (busy) draftRingProgress(draft) else 1f, Modifier.fillMaxSize()) }
