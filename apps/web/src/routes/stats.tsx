@@ -5,7 +5,7 @@ import StatsPage, { type Stats } from "../pages/Stats";
 
 const STATS_TIMEOUT_MS = 3_000;
 
-// The API refreshes the totals hourly; the page only needs to be close behind.
+// The API refreshes the totals every 10 minutes; the page only needs to be close behind.
 const getStats = createServerFn({ method: "GET" }).handler(async (): Promise<Stats | null> => {
   const request = getRequest();
   const origin = process.env.CAPER_API_ORIGIN || (import.meta.env.DEV ? new URL(request.url).origin : undefined);
@@ -41,7 +41,7 @@ function previewText(stats: Stats | null) {
   if (squishes > 0) parts.push(`${squishes.toLocaleString("en-US")} caper ${squishes === 1 ? "squish" : "squishes"}`);
   return {
     title: `Caper by the numbers: ${count(stats.accounts, "account")}, ${count(stats.messages, "message")}`,
-    description: `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)} so far. Updated hourly.`,
+    description: `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)} so far. Updated every 10 minutes.`,
   };
 }
 

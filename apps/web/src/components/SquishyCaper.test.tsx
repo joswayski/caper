@@ -180,13 +180,13 @@ test("StatsPage renders aggregate Caper squishes and dizzy flings and tolerates 
   expect(withSquishes).toContain("1,234");
   expect(withSquishes).toContain("dizzy flings");
   expect(withSquishes).toContain("56");
-  expect(withSquishes).toContain("Caper moods");
-  expect(withSquishes).toContain("heart-eyes");
-  expect(withSquishes).toContain("star-struck");
+  expect(withSquishes).not.toContain("Caper moods");
+  expect(withSquishes).toContain("lovestruck blushes");
+  expect(withSquishes).toContain("star-struck sparkles");
 
   const legacy = renderToStaticMarkup(<StatsPage initial={base} />);
   expect(legacy).not.toContain("Caper squishes");
-  expect(legacy).not.toContain("Caper moods");
+  expect(legacy).not.toContain("lovestruck blushes");
 });
 
 test("empty-state SquishyCaper omits loading captions and reports squishes to /api/squishes on poke", async () => {

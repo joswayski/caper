@@ -37,17 +37,17 @@ export type AccountSquishes = {
   flings: number;
 };
 
-const MOOD_LABELS: Record<string, string> = {
-  happy: "happy",
-  giggle: "giggle",
-  surprised: "surprised",
-  shy: "shy",
-  blep: "blep",
-  love: "heart-eyes",
-  smug: "smug",
-  starry: "star-struck",
-  sleepy: "sleepy",
-  dizzy: "dizzy",
+const MOOD_LABELS: Record<string, [string, string?]> = {
+  dizzy: ["dizzy fling"],
+  happy: ["happy bloop"],
+  blep: ["silly blep"],
+  giggle: ["ticklish giggle"],
+  love: ["lovestruck blush", "lovestruck blushes"],
+  shy: ["shy squirm"],
+  starry: ["star-struck sparkle"],
+  smug: ["smug smirk"],
+  surprised: ["startled boop"],
+  sleepy: ["sleepy yawn"],
 };
 
 /** Nothing to count yet (new kinds of activity start at 0): leave the line out. */
@@ -131,7 +131,6 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
       : stats.caperSquishes !== undefined || (mySquishes?.squishes ?? 0) > 0
         ? Math.max(stats.caperSquishes ?? 0, mySquishes?.squishes ?? 0)
         : undefined;
-  const moods = (stats?.caperMoods ?? []).filter((entry) => entry.count > 0);
 
   return (
     <main className="grid min-h-dvh justify-items-center px-6 pt-[clamp(48px,10vh,96px)] pb-16 max-[480px]:px-5 max-[480px]:pt-8">
@@ -150,10 +149,10 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
                 "Stats are unavailable right now. Try again in a few minutes."
               ) : updatedLabel && stats ? (
                 <>
-                  Updated <time dateTime={stats.updatedAt}>{updatedLabel}</time> · refreshes hourly
+                  Updated <time dateTime={stats.updatedAt}>{updatedLabel}</time>
                 </>
               ) : (
-                "Updated hourly"
+                "Updated every 10 minutes"
               )}
             </p>
           </div>
@@ -213,14 +212,6 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               {stats && <Parts parts={squishParts(stats, mySquishes)} />}
             </Stat>
           )}
-          {moods.length > 0 && (
-            <div className="min-w-0 border-t border-border pt-3">
-              <dt className="text-sm">Caper moods</dt>
-              <dd>
-                <Parts parts={moods.map(({ mood, count }) => [count, MOOD_LABELS[mood] ?? mood] as [number, string])} />
-              </dd>
-            </div>
-          )}
         </dl>
       </article>
     </main>
@@ -240,15 +231,20 @@ function Stat({ name, value, children }: Readonly<{ name: string; value: number 
   );
 }
 
-/** Sub-lines under Caper squishes: aggregate dizzy flings and, when signed in, your own squishes. */
+/** Sub-lines under Caper squishes: dizzy flings, triggered moods, and (when signed in) your own squishes. */
 export function squishParts(
-  stats: Pick<Stats, "caperSquishes" | "caperFlings">,
+  stats: Pick<Stats, "caperSquishes" | "caperFlings" | "caperMoods">,
   mine?: AccountSquishes | null,
 ): [number, string][] {
   const parts: [number, string][] = [];
   const flings = Math.max(stats.caperFlings ?? 0, mine?.flings ?? 0);
   if (flings > 0) {
     parts.push([flings, plural(flings, "dizzy fling")]);
+  }
+  for (const { mood, count } of stats.caperMoods ?? []) {
+    if (count <= 0 || (mood === "dizzy" && flings > 0)) continue;
+    const label = MOOD_LABELS[mood];
+    parts.push([count, label ? plural(count, label[0], label[1]) : mood]);
   }
   if (mine && mine.squishes > 0) {
     parts.push([mine.squishes, "by you"]);

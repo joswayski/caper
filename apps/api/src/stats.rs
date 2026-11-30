@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 const MAX_SQUISHES_PER_BATCH: u32 = 200;
