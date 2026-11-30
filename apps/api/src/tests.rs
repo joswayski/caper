@@ -10,6 +10,7 @@ use tower::ServiceExt;
 mod channels;
 mod reliability;
 mod renewal;
+mod screen_share;
 mod shared;
 
 // Keep exercising the retired demo media state machine without exposing its
@@ -150,9 +151,13 @@ impl Provider for Mock {
                 Ok(json!({"requiresImmediateRenegotiation":false,"tracks":[{"mid":"remote-mid"}]}))
             }
         } else {
-            Ok(
-                json!({"tracks":[{"mid":body["tracks"][0]["mid"]}],"sessionDescription":{"type":"answer","sdp":"answer"}}),
-            )
+            let tracks: Vec<_> = body["tracks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| json!({"mid":t["mid"]}))
+                .collect();
+            Ok(json!({"tracks":tracks,"sessionDescription":{"type":"answer","sdp":"answer"}}))
         }
     }
     async fn restart_ice(&self, _: &Config, _: &str, body: Value) -> Result<Value, ProviderError> {
@@ -320,8 +325,11 @@ async fn restart_rejects_unsafe_sdp_and_mismatched_replays() {
     let joined = joined(&state, "safe").await;
     let token = joined["token"].as_str().unwrap();
     let generation = joined["turn"]["generation"].clone();
+    // Video sections are allowed (screen shares); other media and sending on
+    // an unpublished MID are not.
     for sdp in [
-        "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:v\r\na=recvonly\r\n",
+        "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:d\r\na=sendrecv\r\n",
+        "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:v\r\na=sendonly\r\n",
         "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:new\r\na=sendonly\r\n",
         "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:x\r\n",
     ] {
@@ -3308,8 +3316,8 @@ fn provider_errors_and_unsupported_turn_are_rejected() {
     let mut single = json!("stun:stun.cloudflare.com:3478");
     filter_unsupported_ice_urls(&mut single);
     assert_eq!(single, json!("stun:stun.cloudflare.com:3478"));
-    assert_eq!(MAX_TRACKS, 1);
-    assert_eq!(MAX_SUBSCRIPTIONS, 24);
+    assert_eq!(MAX_TRACKS, 3);
+    assert_eq!(MAX_SUBSCRIPTIONS, 32);
 }
 
 #[tokio::test]
@@ -3706,6 +3714,99 @@ async fn voice_sessions_record_each_stay_and_reconcile_lost_writes(pool: sqlx::P
     assert!(row(recent).await.unwrap().2.is_none());
     // A finished stay is never reopened.
     assert!(row(talker).await.unwrap().2.is_some());
+
+    // Screen shares, and each person watching one, are recorded the same way.
+    let viewer = join("voice-talker", Timestamp::now()).await;
+    settled(viewer, false).await;
+    let (share, video) = (Uuid::new_v4(), Uuid::new_v4());
+    s.update(|r| {
+        let now = Timestamp::now();
+        let p = r.participants.get_mut(&listener).unwrap();
+        p.tracks.insert(
+            "screen".into(),
+            Track {
+                id: video,
+                kind: Kind::Screen,
+                provider_name: format!("caper-{video}"),
+            },
+        );
+        p.share = Some(Share {
+            id: share,
+            started: now,
+            confirmed: now,
+            audio: true,
+        });
+        let watcher = r.participants.get_mut(&viewer).unwrap();
+        watcher.subscriptions.insert("watch".into(), video);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let screen = |closed: bool| {
+        let pool = pool.clone();
+        async move {
+            for _ in 0..100 {
+                let share_row: Option<(i64, bool, bool)> = sqlx::query_as(
+                    "SELECT user_id, audio, ended_at IS NOT NULL FROM public.screen_shares WHERE share_id=$1",
+                )
+                .bind(share)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+                let rows = (
+                    share_row,
+                    sqlx::query_as::<_, (i64, bool)>(
+                        "SELECT user_id, ended_at IS NOT NULL FROM public.screen_share_views WHERE share_id=$1",
+                    )
+                    .bind(share)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap(),
+                );
+                if rows.0.is_some_and(|(_, _, ended)| ended == closed)
+                    && rows.1.len() == 1
+                    && rows.1[0].1 == closed
+                {
+                    return rows;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("screen share {share} never settled (closed: {closed})");
+        }
+    };
+    let (shared, watched) = screen(false).await;
+    assert_eq!(shared, Some((users[1], true, false)));
+    assert_eq!(watched, [(users[0], false)]);
+    // Stopping the share ends its row and its viewer's, never the stays.
+    s.update(|r| {
+        stop_share_locked(r, listener);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    screen(true).await;
+    assert!(row(listener).await.unwrap().2.is_none());
+    // A share a lost write left open closes on the next pass.
+    let lost = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.screen_shares(share_id,participant_id,channel_id,user_id,audio,started_at)
+         SELECT $1, $2, id, $3, false, now()-interval '1 hour' FROM public.channels WHERE external_id='voicechan001'",
+    )
+    .bind(lost)
+    .bind(listener)
+    .bind(users[1])
+    .execute(&pool)
+    .await
+    .unwrap();
+    voice_log::reconcile(&s, &pool).await.unwrap();
+    let closed: bool = sqlx::query_scalar(
+        "SELECT ended_at IS NOT NULL FROM public.screen_shares WHERE share_id=$1",
+    )
+    .bind(lost)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(closed);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3874,6 +3975,62 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
         .unwrap();
     }
 
+    // Shares of 30 and 12½ minutes; 20 + 5½ minutes watched.
+    for (share, user, started, ended) in [
+        (
+            "00000000-0000-0000-0000-00000000000a",
+            owner,
+            "40 minutes",
+            Some("10 minutes"),
+        ),
+        (
+            "00000000-0000-0000-0000-00000000000b",
+            other,
+            "12 minutes 30 seconds",
+            None,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO public.screen_shares(share_id,participant_id,channel_id,user_id,audio,started_at,ended_at)
+             VALUES ($1::uuid,gen_random_uuid(),$2,$3,true,now()-$4::interval,now()-$5::interval)",
+        )
+        .bind(share)
+        .bind(channel)
+        .bind(user)
+        .bind(started)
+        .bind(ended)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (share, user, started, ended) in [
+        (
+            "00000000-0000-0000-0000-00000000000a",
+            other,
+            "35 minutes",
+            "15 minutes",
+        ),
+        (
+            "00000000-0000-0000-0000-00000000000b",
+            owner,
+            "6 minutes",
+            "30 seconds",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO public.screen_share_views(view_id,share_id,channel_id,user_id,started_at,ended_at)
+             VALUES (gen_random_uuid(),$1::uuid,$2,$3,now()-$4::interval,now()-$5::interval)",
+        )
+        .bind(share)
+        .bind(channel)
+        .bind(user)
+        .bind(started)
+        .bind(ended)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
     sqlx::query(
         "INSERT INTO public.caper_squish_totals(client,squishes,flings) VALUES ('ios',14,3),('web',6,1)",
     )
@@ -3931,6 +4088,11 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             // Each call from its first join to its last leave: 60, 55, 10 and 10¼.
             "voiceCallMinutes": 135,
             "longestVoiceCallMinutes": 60,
+            "screenShares": 2,
+            // 30 + 12½ (the open share counts up to now), in whole minutes.
+            "screenShareMinutes": 42,
+            "screenWatchMinutes": 25,
+            "longestScreenShareMinutes": 30,
             "caperSquishes": 20,
             "caperFlings": 4,
             "caperMoods": [

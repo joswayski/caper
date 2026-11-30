@@ -27,14 +27,24 @@ test("media projections reject wrong revisions and track shapes before reconcili
   for (const sessionStartedAt of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1234", Infinity]) {
     assert.throws(() => callSnapshot({ ...spectator, sessionStartedAt }, true), /Invalid live update/);
   }
-  assert.throws(
-    () =>
-      callSnapshot(
-        { ...authenticated, participants: [{ ...person, tracks: [{ id: "camera", kind: "camera" }] }] },
-        false,
-      ),
-    /Invalid live update/,
+  // Kinds this client doesn't know yet are listed, never pulled, so a newer
+  // server's tracks can't break an open tab.
+  const sharing = [
+    { id: "mic", kind: "microphone" },
+    { id: "screen", kind: "screen" },
+    { id: "sound", kind: "screenAudio" },
+    { id: "later", kind: "camera" },
+  ];
+  assert.deepEqual(
+    callSnapshot({ ...authenticated, participants: [{ ...person, tracks: sharing }] }, false).participants[0].tracks,
+    sharing,
   );
+  for (const track of [{ id: "camera" }, { id: "camera", kind: 1 }, { kind: "screen" }]) {
+    assert.throws(
+      () => callSnapshot({ ...authenticated, participants: [{ ...person, tracks: [track] }] }, false),
+      /Invalid live update/,
+    );
+  }
 });
 
 class FakeSocket extends EventTarget {

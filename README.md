@@ -25,8 +25,8 @@ All builds are on the [latest release](https://github.com/joswayski/caper/releas
 - **Gateway** is the same Rust binary run with `--gateway`. It holds one
   WebSocket per tab or app and pushes live messages, typing, presence, and call
   rosters. Valkey fans events out across pods.
-- **Voice** audio goes straight between clients and Cloudflare's SFU. It never
-  passes through AWS.
+- **Voice** audio and screen shares go straight between clients and
+  Cloudflare's SFU. They never pass through AWS.
 - **Files** upload straight to R2 with presigned URLs. Photos are re-encoded on
   your device before upload to strip metadata; the API checks uploads, and the
   CDN Worker serves them through signed, expiring links.
@@ -41,6 +41,7 @@ All builds are on the [latest release](https://github.com/joswayski/caper/releas
 - Scheduled messages, with the recipient's local time in DMs
 - File and media attachments, with an editor to crop, draw, and add text
 - Link previews for X, TikTok, YouTube, Instagram, and most other sites, with video playing in Caper
+- Screen sharing with computer sound in voice calls, up to 1080p60, click to watch
 - Voice messages with automatic transcripts, and AI dictation into any composer
 - GIFs and stickers from [KLIPY](https://klipy.com) in every composer
 - Profile pictures and space icons

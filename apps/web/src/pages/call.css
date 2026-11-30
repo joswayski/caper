@@ -3150,3 +3150,210 @@ button.voice-strip-open {
   place-items: center;
   text-decoration: none;
 }
+
+/* Screen sharing: the share toggle, who is live, the viewer and "Still sharing?". */
+.live-controls .voice-icon-button.live-sharing {
+  color: var(--voice-session-green);
+  border-color: color-mix(in srgb, var(--voice-session-green) 32%, transparent);
+  background: color-mix(in srgb, var(--voice-session-green) 14%, transparent);
+}
+@media (hover: hover) {
+  .live-controls .voice-icon-button.live-sharing:hover {
+    color: var(--voice-session-green);
+    background: color-mix(in srgb, var(--voice-session-green) 22%, transparent);
+  }
+}
+.live-screen-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 17px;
+  height: 17px;
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--live-call);
+  border-radius: 50%;
+  color: var(--voice-session-green);
+  background: var(--surface-raised);
+}
+.live-screen-badge svg {
+  width: 10px;
+  height: 10px;
+}
+.participant-live {
+  align-self: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  color: var(--surface-conversation);
+  background: var(--voice-session-green);
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.screen-shares {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 18px 0;
+}
+.screen-share-notice {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+.screen-share-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
+  font-size: 0.85rem;
+  animation: screen-share-arrive var(--motion-base) var(--ease-out);
+}
+.screen-share-card > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+}
+.screen-share-card strong {
+  color: var(--text);
+}
+.screen-share-icon {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: var(--radius);
+  color: var(--voice-session-green);
+  background: color-mix(in srgb, var(--voice-session-green) 14%, transparent);
+}
+.screen-share-icon svg {
+  width: 16px;
+  height: 16px;
+}
+:is(.screen-share-card, .share-check) button {
+  height: 32px;
+  padding: 0 14px;
+  flex: none;
+  border: 1px solid var(--btn-secondary-border);
+  border-radius: var(--radius);
+  color: var(--text);
+  background: var(--btn-secondary-bg);
+  box-shadow: var(--btn-secondary-shadow);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+:is(.screen-share-card, .share-check) button.primary {
+  border-color: var(--btn-primary-border);
+  color: var(--on-action);
+  background: var(--btn-primary-bg);
+  box-shadow: var(--btn-primary-shadow);
+}
+@media (hover: hover) {
+  :is(.screen-share-card, .share-check) button:not(.primary):hover {
+    border-color: var(--btn-secondary-border-hover);
+    background: var(--btn-secondary-bg-hover);
+  }
+  :is(.screen-share-card, .share-check) button.primary:hover {
+    box-shadow: var(--btn-primary-shadow-hover);
+  }
+}
+.screen-view {
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: #000;
+  animation: screen-share-arrive var(--motion-base) var(--ease-out);
+}
+.screen-view video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: min(56vh, 56dvh);
+  object-fit: contain;
+  background: #000;
+}
+.screen-view:fullscreen video {
+  max-height: none;
+  height: 100%;
+  aspect-ratio: auto;
+}
+.screen-view-waiting {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+.screen-view figcaption {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 62%));
+  font-size: 0.8rem;
+}
+.screen-view figcaption strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.screen-view figcaption .voice-icon-button {
+  color: #fff;
+  background: rgb(0 0 0 / 35%);
+}
+.share-check {
+  position: fixed;
+  z-index: 40;
+  left: 50%;
+  bottom: 24px;
+  width: min(380px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-raised);
+  box-shadow: var(--popover-shadow);
+  font-size: 0.85rem;
+  translate: -50% 0;
+  animation: screen-share-arrive var(--motion-base) var(--ease-out);
+}
+.share-check > span {
+  color: var(--text-muted);
+}
+.share-check-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+@keyframes screen-share-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.screen-share-card, .screen-view, .share-check) {
+    animation: none;
+  }
+}

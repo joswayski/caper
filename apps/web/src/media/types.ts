@@ -2,7 +2,8 @@ import type { PersonPicture } from "../account/pictures.ts";
 import type { AudioSetup, NoiseSuppression } from "./microphone";
 
 export type CallPhase = "idle" | "joining" | "connected" | "reconnecting" | "leaving" | "failed";
-export type MediaKind = "microphone";
+/** A microphone, or a screen share's video and computer sound. */
+export type MediaKind = "microphone" | "screen" | "screenAudio";
 
 export interface CallTrack {
   id: string;
@@ -17,6 +18,8 @@ export interface Participant extends PersonPicture {
   deafened: boolean;
   /** Joined without a microphone: hears the call, sends nothing. Absent from older servers. */
   listening?: boolean;
+  /** Sharing their screen; rosters without tracks (presence) carry this instead. */
+  sharing?: boolean;
   tracks: CallTrack[];
 }
 
@@ -26,8 +29,33 @@ export interface CallSnapshot {
   sessionStartedAt?: number | null;
 }
 
+/** What the API lets this call share, sent with every join. */
+export interface ScreenShareSettings {
+  /** Simultaneous shares per call; 0 means sharing is off. */
+  maxShares: number;
+  maxHeight: number;
+  maxFrameRate: number;
+  maxBitrateKbps: number;
+  /** "Still sharing?" appears this long after starting or last answering, */
+  checkAfterSeconds: number;
+  /** and the share stops when nobody answers within this. */
+  answerWithinSeconds: number;
+}
+
+/** Your own screen share while it runs. */
+export interface OwnScreenShare {
+  /** The server accepted it; until then it is starting. */
+  published: boolean;
+  /** It carries the computer's sound. */
+  audio: boolean;
+  /** "Still sharing?" is showing and the share stops at this time (Unix ms). */
+  checkDeadline?: number;
+}
+
 export interface JoinResponse {
   token: string;
+  /** Absent from APIs without screen sharing. */
+  screenShare?: ScreenShareSettings;
   id: string;
   iceServers: RTCIceServer[];
   turn?: TurnGeneration;
@@ -114,6 +142,13 @@ export interface CallViewState {
   participants: Participant[];
   sessionStartedAt?: number | null;
   remoteMedia: RemoteMedia[];
+  /** Absent before joining and from APIs without screen sharing. */
+  screenShareSettings?: ScreenShareSettings;
+  screenShare?: OwnScreenShare;
+  /** Participants whose screen this tab is watching. */
+  watching?: string[];
+  /** Why your share ended without you stopping it. */
+  screenShareNotice?: string;
   error?: string;
   diagnostics?: ConnectionDiagnostics;
   noiseSuppression?: NoiseSuppression;

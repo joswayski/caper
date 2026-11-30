@@ -43,8 +43,23 @@ const WARM_MIN_INTERVAL: Duration = Duration::from_secs(10);
 // using ICE restart; setConfiguration alone does not renew allocations.
 const TURN_TTL: u64 = 48 * 60 * 60;
 const MAX_PARTICIPANTS: usize = 25;
-const MAX_TRACKS: usize = 1;
-const MAX_SUBSCRIPTIONS: usize = MAX_PARTICIPANTS - 1;
+/// A microphone plus one screen share's video and sound.
+const MAX_TRACKS: usize = 3;
+/// The most simultaneous screen shares `SCREEN_SHARE_MAX` may allow per call.
+const MAX_SCREEN_SHARES: usize = 4;
+/// Everyone else's microphone, plus every share's video and sound.
+const MAX_SUBSCRIPTIONS: usize = MAX_PARTICIPANTS - 1 + 2 * MAX_SCREEN_SHARES;
+/// Screen shares per call unless `SCREEN_SHARE_MAX` says otherwise.
+const DEFAULT_SCREEN_SHARES: usize = 2;
+/// A sharer is asked "Still sharing?" this long after starting or last answering,
+const SHARE_CHECK: Duration = Duration::from_secs(30 * 60);
+/// and the share stops when nobody answers within this.
+const SHARE_ANSWER: Duration = Duration::from_secs(60);
+/// The quality every client sends a share at. The API is the one place to
+/// change it (for example per plan), without client releases.
+const SHARE_MAX_HEIGHT: u32 = 1080;
+const SHARE_MAX_FPS: u32 = 60;
+const SHARE_MAX_BITRATE_KBPS: u32 = 8000;
 const JOIN_LIMIT_PER_MINUTE: usize = 30;
 /// One account's share of a room: a device plus its two microphone-test
 /// monitors, and room for one reconnect overlapping an expiring lease.
@@ -134,6 +149,8 @@ pub struct Config {
     turn_key_id: Option<String>,
     turn_token: Option<String>,
     provider_base: String,
+    /// Simultaneous screen shares per call; 0 turns screen sharing off.
+    screen_shares: usize,
     #[cfg(test)]
     auth_fixture: bool,
 }
@@ -157,6 +174,17 @@ impl Config {
             turn_key_id: get("CF_TURN_KEY_ID"),
             turn_token: get("CF_TURN_API_TOKEN"),
             provider_base: "https://rtc.live.cloudflare.com/v1".into(),
+            screen_shares: match get("SCREEN_SHARE_MAX") {
+                None => DEFAULT_SCREEN_SHARES,
+                Some(v) => v
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|n| *n <= MAX_SCREEN_SHARES)
+                    .ok_or(format!(
+                        "SCREEN_SHARE_MAX must be a whole number from 0 to {MAX_SCREEN_SHARES}"
+                    ))?,
+            },
             #[cfg(test)]
             auth_fixture: false,
         };
@@ -187,6 +215,7 @@ impl Config {
             turn_key_id: Some("turn".into()),
             turn_token: Some("token".into()),
             provider_base: "mock".into(),
+            screen_shares: DEFAULT_SCREEN_SHARES,
             auth_fixture: true,
         }
     }
@@ -1029,6 +1058,18 @@ struct Participant {
     operations: VecDeque<Timestamp>,
     monitor: Option<Monitor>,
     events: Option<Uuid>,
+    /// The screen share this participant is sending, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    share: Option<Share>,
+}
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Share {
+    id: Uuid,
+    started: Timestamp,
+    /// When the sharer last started or answered "Still sharing?".
+    confirmed: Timestamp,
+    /// Whether the share carries the computer's sound.
+    audio: bool,
 }
 impl Participant {
     /// The provider session that holds this participant's subscriptions.
@@ -1105,6 +1146,10 @@ struct Track {
 #[serde(rename_all = "camelCase")]
 enum Kind {
     Microphone,
+    /// A screen share's video.
+    Screen,
+    /// A screen share's computer sound.
+    ScreenAudio,
 }
 
 #[derive(Debug)]
@@ -1333,6 +1378,9 @@ fn media_routes() -> Router<AppState> {
         .route("/api/media/subscribe", post(subscribe))
         .route("/api/media/negotiate", post(negotiate))
         .route("/api/media/close", post(close))
+        .route("/api/media/share", post(share))
+        .route("/api/media/share-confirm", post(share_confirm))
+        .route("/api/media/share-stop", post(share_stop))
         .route("/api/media/state", post(update_state))
         .route("/api/media/leave", post(leave))
 }
@@ -2356,6 +2404,7 @@ async fn join(
         operations: VecDeque::new(),
         monitor,
         events: None,
+        share: None,
     };
     if let Err(error) = access {
         s.update(|r| {
@@ -2388,7 +2437,7 @@ async fn join(
         Ok(Ok(()))
     })
     .await??;
-    let mut response = json!({"token":token,"id":id,"iceServers":ice,"turn":turn_metadata(p.turn.as_ref().unwrap())});
+    let mut response = json!({"token":token,"id":id,"iceServers":ice,"turn":turn_metadata(p.turn.as_ref().unwrap()),"screenShare":screen_share_settings(&s.config)});
     if warm.is_some() {
         response["warm"] = json!(true);
     }
@@ -2988,7 +3037,7 @@ fn sdp_restart_valid(sdp: &str, p: &Participant) -> bool {
             if let Some(v) = section.take() {
                 sections.push(v);
             }
-            if !line.starts_with("m=audio ") {
+            if !line.starts_with("m=audio ") && !line.starts_with("m=video ") {
                 return false;
             }
             section = Some((None, None));
@@ -3268,6 +3317,9 @@ struct PresenceView<'a> {
     muted: bool,
     deafened: bool,
     listening: bool,
+    /// Sharing their screen: channel lists show who is live.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sharing: bool,
 }
 async fn presence(State(s): State<AppState>) -> Result<Json<Value>, ApiError> {
     ensure_enabled(&s)?;
@@ -3286,6 +3338,7 @@ fn presence_snapshot(r: &Registry) -> Value {
             muted: p.muted,
             deafened: p.deafened,
             listening: p.listening,
+            sharing: p.share.is_some(),
         })
         .collect();
     participants.sort_by_key(|p| p.id);
@@ -3371,7 +3424,7 @@ async fn publish_track(s: &AppState, token: &str, mid: &str, sdp: &str) -> Resul
                 p.operation = false;
                 return Err(ApiError::new(StatusCode::CONFLICT, "negotiation pending"));
             }
-            if p.tracks.len() >= MAX_TRACKS || p.tracks.contains_key(mid) {
+            if p.tracks.values().any(|t| t.kind == Kind::Microphone) || p.tracks.contains_key(mid) {
                 p.operation = false;
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
@@ -3434,6 +3487,249 @@ async fn publish_track(s: &AppState, token: &str, mid: &str, sdp: &str) -> Resul
         object.insert("trackId".into(), json!(track_id));
     }
     Ok(result)
+}
+
+/// What every client shares at and how long a share runs between checks.
+fn screen_share_settings(c: &Config) -> Value {
+    json!({
+        "maxShares": c.screen_shares,
+        "maxHeight": SHARE_MAX_HEIGHT,
+        "maxFrameRate": SHARE_MAX_FPS,
+        "maxBitrateKbps": SHARE_MAX_BITRATE_KBPS,
+        "checkAfterSeconds": SHARE_CHECK.as_secs(),
+        "answerWithinSeconds": SHARE_ANSWER.as_secs(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ShareInput {
+    /// The screen video's MID.
+    mid: String,
+    /// The computer sound's MID, when the share has sound.
+    audio_mid: Option<String>,
+    session_description: Sdp,
+}
+/// Publishes a screen share's video, and its sound when there is any, with
+/// one SDP exchange on the participant's publishing session.
+async fn share(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(i): Json<ShareInput>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_enabled(&s)?;
+    let mids: Vec<&str> = std::iter::once(i.mid.as_str())
+        .chain(i.audio_mid.as_deref())
+        .collect();
+    if !valid_offer(&i.mid, &i.session_description)
+        || i.audio_mid
+            .as_ref()
+            .is_some_and(|m| !valid_text(m, 64) || *m == i.mid)
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid request"));
+    }
+    let token = bearer(&headers)?;
+    let limit = s.config.screen_shares;
+    let (id, session) = s
+        .update(|r| {
+            let id = authenticate(r, token)?;
+            let sharing = r
+                .participants
+                .values()
+                .filter(|p| p.share.is_some())
+                .count();
+            let p = r.participants.get_mut(&id).unwrap();
+            if p.monitor.is_some() {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "mic tests cannot share",
+                ));
+            }
+            if p.share.is_some() {
+                return Err(ApiError::new(StatusCode::CONFLICT, "already sharing")
+                    .with_code("already_sharing"));
+            }
+            if limit == 0 {
+                return Err(
+                    ApiError::new(StatusCode::FORBIDDEN, "Screen sharing is turned off.")
+                        .with_code("share_off"),
+                );
+            }
+            if sharing >= limit {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    if limit == 1 {
+                        "Someone is already sharing their screen."
+                    } else {
+                        "Too many people are sharing their screens right now."
+                    },
+                )
+                .with_code("share_limit"));
+            }
+            begin_operation(p)?;
+            if p.pending_offer {
+                p.operation = false;
+                return Err(ApiError::new(StatusCode::CONFLICT, "negotiation pending"));
+            }
+            if p.tracks.len() + mids.len() > MAX_TRACKS
+                || mids.iter().any(|m| p.tracks.contains_key(*m))
+            {
+                p.operation = false;
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "track limit or duplicate track",
+                ));
+            }
+            Ok((id, p.session.clone()))
+        })
+        .await?;
+    let video = (Uuid::new_v4(), i.mid.clone(), Kind::Screen);
+    let sound = i
+        .audio_mid
+        .clone()
+        .map(|mid| (Uuid::new_v4(), mid, Kind::ScreenAudio));
+    let tracks: Vec<_> = std::iter::once(&video).chain(sound.as_ref()).collect();
+    let body = json!({
+        "sessionDescription": {"type":"offer","sdp":i.session_description.sdp},
+        "tracks": tracks.iter().map(|(track, mid, kind)| json!({
+            "location": "local",
+            "mid": mid,
+            "trackName": format!("caper-{track}"),
+            "kind": if *kind == Kind::Screen { "video" } else { "audio" },
+        })).collect::<Vec<_>>(),
+    });
+    let result = s.provider.tracks_new(&s.config, &session, body).await;
+    let valid = result.as_ref().is_ok_and(|v| {
+        validate_provider_envelope(v).is_ok()
+            && v.get("tracks").and_then(Value::as_array).is_some_and(|a| {
+                tracks.iter().all(|(_, mid, _)| {
+                    a.iter()
+                        .any(|t| t.get("mid").and_then(Value::as_str) == Some(mid))
+                })
+            })
+            && v.pointer("/sessionDescription/type")
+                .and_then(Value::as_str)
+                == Some("answer")
+            && v.pointer("/sessionDescription/sdp")
+                .and_then(Value::as_str)
+                .is_some()
+    });
+    if !valid {
+        // The publishing session's SDP may now disagree with the provider's,
+        // exactly as after a failed microphone publication.
+        for (_, mid, _) in &tracks {
+            enqueue_cleanup(&s, session.clone(), mid.clone()).await;
+        }
+        remove_participant(&s, id).await;
+        return Err(ApiError::from(
+            result
+                .err()
+                .unwrap_or_else(|| ProviderError::invalid_response("share")),
+        ));
+    }
+    let mut result = result.unwrap();
+    s.update(|r| {
+        let Some(p) = r.participants.get_mut(&id) else {
+            for (_, mid, _) in &tracks {
+                enqueue_cleanup_locked(r, session.clone(), mid.clone());
+            }
+            return Ok(Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "session expired",
+            )));
+        };
+        p.operation = false;
+        p.operation_started = None;
+        for (track, mid, kind) in &tracks {
+            p.tracks.insert(
+                mid.clone(),
+                Track {
+                    id: *track,
+                    kind: *kind,
+                    provider_name: format!("caper-{track}"),
+                },
+            );
+        }
+        let now = Timestamp::now();
+        p.share = Some(Share {
+            id: Uuid::new_v4(),
+            started: now,
+            confirmed: now,
+            audio: sound.is_some(),
+        });
+        Ok(Ok(()))
+    })
+    .await??;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("trackId".into(), json!(video.0));
+        if let Some((track, _, _)) = &sound {
+            object.insert("audioTrackId".into(), json!(track));
+        }
+    }
+    Ok(Json(result))
+}
+
+/// "Still sharing?" answered: the share runs another check period.
+async fn share_confirm(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(_): Json<Empty>,
+) -> Result<StatusCode, ApiError> {
+    ensure_enabled(&s)?;
+    let token = bearer(&headers)?;
+    s.update(|r| {
+        let id = authenticate(r, token)?;
+        let share = r.participants.get_mut(&id).unwrap().share.as_mut();
+        let share = share.ok_or_else(|| {
+            ApiError::new(StatusCode::NOT_FOUND, "not sharing").with_code("not_sharing")
+        })?;
+        share.confirmed = Timestamp::now();
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+/// Stops the caller's screen share. Stopping one that already ended is not an
+/// error, so a retry after a lost response succeeds.
+async fn share_stop(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(_): Json<Empty>,
+) -> Result<StatusCode, ApiError> {
+    ensure_enabled(&s)?;
+    let token = bearer(&headers)?;
+    s.update(|r| {
+        let id = authenticate(r, token)?;
+        stop_share_locked(r, id);
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+/// Closes a participant's screen tracks, and everyone's subscriptions to them,
+/// leaving the microphone alone.
+fn stop_share_locked(r: &mut Registry, id: Uuid) {
+    let Some(p) = r.participants.get_mut(&id) else {
+        return;
+    };
+    p.share = None;
+    let session = p.session.clone();
+    let mids: Vec<_> = p
+        .tracks
+        .iter()
+        .filter(|(_, t)| t.kind != Kind::Microphone)
+        .map(|(mid, _)| mid.clone())
+        .collect();
+    let sources: Vec<_> = mids
+        .iter()
+        .filter_map(|mid| p.tracks.remove(mid).map(|t| t.id))
+        .collect();
+    for mid in mids {
+        enqueue_cleanup_locked(r, session.clone(), mid);
+    }
+    for source in sources {
+        close_dependents_locked(r, source);
+    }
 }
 
 #[derive(Deserialize)]
@@ -3771,17 +4067,21 @@ impl PullOutcome {
     }
 }
 
-/// Every non-monitor publication in the room: what a public participant may pull.
+/// Every non-monitor microphone: what a joining participant pulls at once.
+/// Screen shares are pulled only when someone chooses to watch.
 fn public_sources_locked(r: &Registry) -> Vec<Pull> {
     r.participants
         .values()
         .filter(|p| p.monitor.is_none())
         .flat_map(|p| {
-            p.tracks.values().map(|t| Pull {
-                track_id: t.id,
-                session: p.session.clone(),
-                name: t.provider_name.clone(),
-            })
+            p.tracks
+                .values()
+                .filter(|t| t.kind == Kind::Microphone)
+                .map(|t| Pull {
+                    track_id: t.id,
+                    session: p.session.clone(),
+                    name: t.provider_name.clone(),
+                })
         })
         .take(MAX_SUBSCRIPTIONS)
         .collect()
@@ -3982,6 +4282,11 @@ async fn close(
         let subscription = (i.subscription || !separate) && p.subscriptions.contains_key(&i.mid);
         if !publication && !subscription {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "track not found"));
+        }
+        // Closing either half of a screen share ends the whole share.
+        if publication && p.tracks[&i.mid].kind != Kind::Microphone {
+            stop_share_locked(r, id);
+            return Ok(());
         }
         begin_operation(p)?;
         p.operation = false;
@@ -4327,6 +4632,19 @@ async fn expire_sessions(s: &AppState) -> Result<(), ApiError> {
             .collect();
         for id in expired {
             remove_participant_locked(r, id);
+        }
+        // Nobody answered "Still sharing?".
+        let unanswered: Vec<_> = r
+            .participants
+            .values()
+            .filter(|p| {
+                p.share
+                    .is_some_and(|share| share.confirmed.elapsed() >= SHARE_CHECK + SHARE_ANSWER)
+            })
+            .map(|p| p.id)
+            .collect();
+        for id in unanswered {
+            stop_share_locked(r, id);
         }
         for participant in r.participants.values_mut() {
             prune_turn(participant);

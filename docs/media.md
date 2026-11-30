@@ -281,6 +281,55 @@ leave write) close at the pass time. Rows that started in the 10 seconds before
 a pass stay open, since that pass may not have seen their join. A failed room
 read skips closing for the pass.
 
+#### Screen sharing
+
+Anyone in a call with the Stream permission (bit 9) can share a screen, window
+or tab; everyone in the call can watch. Watching requires joining the call.
+`SCREEN_SHARE_MAX` (default 2, 0 to 4, 0 turns sharing off) sets how many
+people can share in one call at once; the next gets 409 `share_limit`. The join
+response's `screenShare` object tells clients the limit and the quality cap the
+API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
+(`maxShares`, `maxHeight`, `maxFrameRate`, `maxBitrateKbps`), plus the
+"Still sharing?" timing (`checkAfterSeconds` 1800, `answerWithinSeconds` 60).
+
+- **Starting.** The client captures the screen, adds send-only transceivers to
+  its existing call connection and sends `share` with the video MID, an
+  optional `audioMid` for the computer's sound, and the offer. The API publishes
+  them as `screen` and `screenAudio` tracks (at most three tracks per person:
+  microphone, screen, screen sound) and returns the answer with `trackId` and
+  `audioTrackId`. Errors: `share_off`, `share_limit`, `already_sharing`, and 403
+  without Stream. A refused share is rolled back without touching the
+  microphone.
+- **Stopping.** `share-stop` (or closing the screen MID) closes both share
+  tracks and every subscription to them; the microphone stays. Leaving the call
+  also ends the share. Clients compare their own share with the roster and stop
+  whichever side is stale.
+- **"Still sharing?"** 30 minutes after a share starts or was last confirmed,
+  the sharer is asked whether to keep sharing. `share-confirm` restarts the
+  period; with no answer within a minute the client stops the share, and the
+  API's expiry worker stops any share whose last confirmation is older than
+  31 minutes, so an abandoned share never runs unbounded.
+- **Watching.** Rosters list screen tracks; presence-only rosters (people not
+  in the call) carry `sharing: true` instead. Clients pull every microphone
+  automatically but a share only when the person clicks Watch, and drop it when
+  they stop watching or leave the call's channel view, so unwatched shares cost
+  no bandwidth. The share's sound plays with the call's audio and follows the
+  sharer's volume and mute; the video plays muted in its viewer.
+- **No echo.** Shared computer sound must not carry the call back to the
+  people in it. The web client asks the browser to leave its own playback out
+  (`restrictOwnAudio`) and keeps sound only for a shared browser tab or when the
+  browser confirms that; otherwise the share runs without sound and says so.
+  Native clients capture sound with the same rule: only when the platform can
+  exclude Caper's own output.
+- Mobile browsers cannot capture a screen; they can watch.
+
+Shares and views are recorded like voice stays (see Voice history):
+`screen_shares` has one row per share (sharer, channel, whether it carried
+sound, start and end) and `screen_share_views` one row per person watching a
+share, from opening it until they stop or it ends. Rows are written after the
+room commits as idempotent upserts and closed by the same per-minute
+reconciler.
+
 #### Media control path
 
 Browser → same-origin `/api/chat/events` WebSocket → Rust gateway → authorized
@@ -3849,7 +3898,8 @@ kubectl -n default logs deployment/caper-api -c api --since=5m \
 ## Limits and lifecycle
 
 - 25 seats per room (participants and in-flight joins), one microphone
-  publication each, 24 subscriptions. A running Mic test adds two private
+  publication and one screen share (video and sound) each, 32 subscriptions
+  (every other microphone plus up to four watched shares). A running Mic test adds two private
   sessions that take no seat, so a full call can still test.
 - 30 joins/minute per room, at most 10 by one account; 120 provider
   mutations/minute per participant; 256 KiB request bodies. One account holds at
@@ -3876,7 +3926,8 @@ kubectl -n default logs deployment/caper-api -c api --since=5m \
   lost` or `lease renewal failed: HTTP 401`, its time, and both peer connection
   states); it survives the rejoin, resets on explicit Join, and carries no token,
   credential or SDP.
-- All microphone subscriptions are automatic. Deafen mutes playback, not
+- All microphone subscriptions are automatic; screen shares are pulled only
+  while watched. Deafen mutes playback, not
   forwarding/bandwidth. Mute disables the local track and detaches it from the
   sender. Opus is preferred; browser echo cancellation and gain control are off for
   headphones. Output selection requires `setSinkId`; otherwise use OS settings.
@@ -5913,7 +5964,9 @@ under messages, the five most used standard reaction emoji (drawn with the app's
 minutes in voice (voice history started in November 2026; the sum of every
 participant's stay) with the call count, average call length and (once more than
 one call exists) longest call underneath, and Caper squishes with dizzy flings
-as a sub-line. A call is one stretch of voice in a channel or DM, from the first
+as a sub-line, and minutes of screen sharing with the share count, minutes
+watched and (once more than one share exists) the longest share underneath.
+A call is one stretch of voice in a channel or DM, from the first
 join until everyone left; its length is that span, not each person's time. The
 page leaves out any total or sub-line that is still 0. The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
 while rendering, or the browser asks the same-origin API when that is unset.
@@ -5929,7 +5982,10 @@ first join until everyone has left: a stay that starts after every earlier stay
 in that channel ended starts a new call (`voiceCallMinutes` sums call lengths,
 `longestVoiceCallMinutes` takes the longest call, and `voiceMinutes` remains in
 the API response as the sum of every `voice_sessions` stay, with open stays
-counted up to now). Clients batch Caper squishes and dizzy flings to
+counted up to now). `screenShares`, `screenShareMinutes`,
+`screenWatchMinutes` and `longestScreenShareMinutes` come from `screen_shares`
+and `screen_share_views` the same way, with open rows counted up to now.
+Clients batch Caper squishes and dizzy flings to
 `POST /api/squishes` (at most 200 per batch, rate-limited per account or
 network, never sent unless interacted with), updating aggregate per-client
 totals in `caper_squish_totals` and, when signed in, the caller's lifetime

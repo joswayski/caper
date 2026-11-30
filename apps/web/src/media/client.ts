@@ -15,9 +15,12 @@ import type {
   ConnectionDiagnostics,
   CallViewState,
   JoinResponse,
+  CallTrack,
   MediaKind,
+  OwnScreenShare,
   Participant,
   RemoteMedia,
+  ScreenShareSettings,
   SessionDescriptionResponse,
 } from "./types";
 
@@ -29,6 +32,7 @@ interface PreparedPublication {
 }
 
 const CONNECT_TIMEOUT_MS = 12_000;
+const SHARE_ROSTER_GRACE_MS = 5_000;
 const MAX_REJOINS = 3;
 const FETCH_TIMEOUT_MS = 25_000;
 const SNAPSHOT_TIMEOUT_MS = 5_000;
@@ -122,6 +126,16 @@ function audioMid(sdp: string | undefined) {
   return /^a=mid:(\S+)/m.exec(section ?? sdp ?? "")?.[1];
 }
 
+/**
+ * Whether shared sound can't contain this call: another tab's audio, or system
+ * audio the browser filtered this tab out of (`restrictOwnAudio`).
+ */
+function ownSoundExcluded(video: MediaStreamTrack | undefined, sound: MediaStreamTrack) {
+  const surface = (video?.getSettings() as { displaySurface?: string } | undefined)?.displaySurface;
+  if (surface === "browser") return true;
+  return (sound.getSettings() as { restrictOwnAudio?: boolean }).restrictOwnAudio === true;
+}
+
 function transientControlError(error: unknown) {
   return error instanceof CallApiError
     ? error.status === 408 || error.status === 429 || error.status >= 500
@@ -139,6 +153,9 @@ const MEDIA_OPERATIONS = new Set([
   "subscribe",
   "negotiate",
   "close",
+  "share",
+  "share-confirm",
+  "share-stop",
   "turn",
   "restart-ice",
   "restart-ice-ack",
@@ -180,6 +197,18 @@ export class PublicCallClient {
   private participants: Participant[] = [];
   private remoteMedia = new Map<string, RemoteMedia>();
   private localMedia?: MediaStream;
+  private shareSettings?: ScreenShareSettings;
+  private screenShare?: OwnScreenShare & {
+    stream: MediaStream;
+    transceivers: RTCRtpTransceiver[];
+    trackId?: string;
+    publishedAt?: number;
+    checkTimer?: number;
+    stopTimer?: number;
+  };
+  private screenShareNotice?: string;
+  /** Participants whose screen share this tab pulls. */
+  private watching = new Set<string>();
   /** `track` is absent while listening: the publication exists, but nothing captures or sends. */
   private senders = new Map<MediaKind, { sender: RTCRtpSender; mid: string; track?: MediaStreamTrack }>();
   private subscriptions = new Map<string, string>();
@@ -350,6 +379,14 @@ export class PublicCallClient {
       // Subscriptions are negotiated while joining, but nobody may hear the room
       // until the join has actually completed and the microphone is live.
       remoteMedia: this.phase === "connected" ? [...this.remoteMedia.values()] : [],
+      screenShareSettings: this.phase === "connected" ? this.shareSettings : undefined,
+      screenShare: this.screenShare && {
+        published: this.screenShare.published,
+        audio: this.screenShare.audio,
+        checkDeadline: this.screenShare.checkDeadline,
+      },
+      watching: [...this.watching],
+      screenShareNotice: this.screenShareNotice,
       diagnostics: this.diagnostics,
       noiseSuppression: this.noiseSuppression,
       audioSetup: this.audioSetup,
@@ -628,6 +665,7 @@ export class PublicCallClient {
     const signal = this.captureController.signal;
     this.token = joined.token;
     this.selfId = joined.id;
+    this.shareSettings = joined.screenShare;
     const pc = (this.pc = publication.pc);
     let iceConnected: number | undefined;
     const iceChanged = () => {
@@ -826,6 +864,243 @@ export class PublicCallClient {
     return this.phase === "connected" && this.pc?.connectionState === "connected";
   }
 
+  /**
+   * Shares a screen, window or tab chosen in the browser's picker, with its
+   * sound where the browser can leave this call's own audio out of it.
+   * Resolves once the share is live or was cancelled in the picker.
+   */
+  async startScreenShare() {
+    const settings = this.shareSettings;
+    if (this.phase !== "connected" || !settings || this.screenShare) return;
+    if (!settings.maxShares) throw new Error("Screen sharing is turned off.");
+    if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("This browser can’t share your screen.");
+    const generation = this.generation;
+    this.screenShareNotice = undefined;
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          height: { max: settings.maxHeight },
+          frameRate: { ideal: settings.maxFrameRate, max: settings.maxFrameRate },
+        },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          suppressLocalAudioPlayback: false,
+          // Leaves this tab's own sound (the call) out of shared system audio.
+          restrictOwnAudio: true,
+        },
+        systemAudio: "include",
+        windowAudio: "system",
+        selfBrowserSurface: "exclude",
+        surfaceSwitching: "include",
+      } as DisplayMediaStreamOptions);
+    } catch (error) {
+      // Closing the picker is not an error.
+      if (error instanceof DOMException && error.name === "NotAllowedError") return;
+      throw error;
+    }
+    const [video] = stream.getVideoTracks();
+    const [sound] = stream.getAudioTracks();
+    // Friends would hear themselves in shared system audio the browser could
+    // not filter, so such a share runs without sound.
+    if (sound && !ownSoundExcluded(video, sound)) {
+      sound.stop();
+      stream.removeTrack(sound);
+      this.screenShareNotice =
+        "Your screen is shared without sound: this browser can’t leave the call’s audio out of it.";
+    }
+    const audio = stream.getAudioTracks()[0];
+    if (generation !== this.generation || this.phase !== "connected" || this.screenShare || !video) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    this.screenShare = { published: false, audio: !!audio, stream, transceivers: [] };
+    video.addEventListener("ended", () => void this.stopScreenShare().catch(() => undefined));
+    this.emit();
+    const share = this.screenShare;
+    await this.serialize(async () => {
+      const pc = this.pc;
+      if (!pc || this.screenShare !== share) throw new Error("Call session changed.");
+      const token = this.token;
+      const videoSend = pc.addTransceiver(video, {
+        direction: "sendonly",
+        streams: [stream],
+        sendEncodings: [{ maxBitrate: settings.maxBitrateKbps * 1000, maxFramerate: settings.maxFrameRate }],
+      });
+      const audioSend = audio ? pc.addTransceiver(audio, { direction: "sendonly", streams: [stream] }) : undefined;
+      share.transceivers = audioSend ? [videoSend, audioSend] : [videoSend];
+      await pc.setLocalDescription(await pc.createOffer());
+      const mid = videoSend.mid;
+      const audioMid = audioSend?.mid;
+      if (!mid || (audioSend && !audioMid)) throw new Error("The browser did not assign a media identifier.");
+      let response: SessionDescriptionResponse & { trackId?: string };
+      try {
+        response = await this.api(
+          "share",
+          {
+            mid,
+            ...(audioMid ? { audioMid } : {}),
+            sessionDescription: await localDescription(pc, this.captureController.signal),
+          },
+          token,
+        );
+      } catch (error) {
+        // Refused before reaching the provider (limit, permission): the offer
+        // was never answered, so roll it back and drop its transceivers.
+        if (error instanceof CallApiError && error.status < 500 && error.status !== 408) {
+          await pc.setLocalDescription({ type: "rollback" }).catch(() => undefined);
+          for (const transceiver of share.transceivers) transceiver.stop();
+          share.transceivers = [];
+        }
+        throw error;
+      }
+      if (!response.sessionDescription) throw new Error("The media service did not answer the screen share.");
+      await pc.setRemoteDescription(response.sessionDescription);
+      if (this.screenShare !== share) return;
+      share.published = true;
+      share.publishedAt = Date.now();
+      share.trackId = response.trackId;
+      this.scheduleShareCheck();
+      this.emit();
+    }, generation).catch((error) => {
+      if (this.screenShare === share) this.endScreenShare();
+      if (generation === this.generation) {
+        this.emit();
+        // A provider failure ended this participant on the server, as after
+        // a failed microphone publication.
+        if (
+          !(error instanceof CallApiError && error.status < 500 && error.status !== 408) &&
+          this.phase === "connected"
+        ) {
+          this.pc?.close();
+          this.scheduleReconnect(reconnectReason("screen share", error));
+        }
+      }
+      throw error;
+    });
+  }
+
+  /** Stops your screen share; the call and microphone carry on. */
+  async stopScreenShare(notice?: string) {
+    const share = this.screenShare;
+    if (!share) return;
+    this.endScreenShare();
+    this.screenShareNotice = notice;
+    this.emit();
+    // An unpublished share is rolled back by its own start.
+    if (!share.published || !this.token || this.phase !== "connected") return;
+    await this.api("share-stop", {}, this.token).catch((error) => {
+      // The next roster asks again (reconcileScreenShare).
+      if (!transientControlError(error)) throw error;
+    });
+  }
+
+  /** Answers "Still sharing?": the share runs another check period. */
+  async confirmScreenShare() {
+    const share = this.screenShare;
+    if (!share?.published) return;
+    await this.api("share-confirm", {}, this.token);
+    if (this.screenShare !== share) return;
+    this.scheduleShareCheck();
+    this.emit();
+  }
+
+  /** Starts pulling a participant's screen share (and its sound). */
+  async watchScreen(participantId: string) {
+    const participant = this.participants.find((person) => person.id === participantId);
+    const ids = participant?.tracks.filter((track) => track.kind !== "microphone").map((track) => track.id) ?? [];
+    if (this.phase !== "connected" || !ids.length || participantId === this.selfId) return;
+    const generation = this.generation;
+    this.watching.add(participantId);
+    this.emit();
+    try {
+      const pulled =
+        ids.length > 1 && !this.batchUnsupported ? await this.subscribeMany(ids) : ("unsupported" as const);
+      let unavailable = pulled === false;
+      if (pulled === "unsupported") for (const id of ids) if (!(await this.subscribe(id))) unavailable = true;
+      // A share that only just started can't be pulled until it sends.
+      if (generation === this.generation) this.retryUnavailable(unavailable, generation);
+    } catch (error) {
+      if (generation === this.generation) {
+        this.watching.delete(participantId);
+        this.emit();
+      }
+      throw error;
+    }
+  }
+
+  /** Stops pulling a participant's screen share. */
+  async unwatchScreen(participantId: string) {
+    if (!this.watching.delete(participantId)) return;
+    const participant = this.participants.find((person) => person.id === participantId);
+    const ids = (participant?.tracks ?? [])
+      .filter((track) => track.kind !== "microphone" && this.subscriptions.has(track.id))
+      .map((track) => track.id);
+    this.emit();
+    if (ids.length) await this.unsubscribe(ids);
+  }
+
+  private scheduleShareCheck() {
+    const share = this.screenShare;
+    const settings = this.shareSettings;
+    if (!share || !settings) return;
+    window.clearTimeout(share.checkTimer);
+    window.clearTimeout(share.stopTimer);
+    share.checkDeadline = undefined;
+    share.checkTimer = window.setTimeout(() => {
+      if (this.screenShare !== share) return;
+      share.checkDeadline = Date.now() + settings.answerWithinSeconds * 1000;
+      share.stopTimer = window.setTimeout(
+        () => void this.stopScreenShare("Your screen share stopped because nobody answered “Still sharing?”."),
+        settings.answerWithinSeconds * 1000,
+      );
+      this.emit();
+    }, settings.checkAfterSeconds * 1000);
+  }
+
+  /** Stops local capture and retires the share's senders without renegotiating. */
+  private endScreenShare() {
+    const share = this.screenShare;
+    if (!share) return;
+    this.screenShare = undefined;
+    window.clearTimeout(share.checkTimer);
+    window.clearTimeout(share.stopTimer);
+    share.stream.getTracks().forEach((track) => track.stop());
+    for (const transceiver of share.transceivers) {
+      if (transceiver.currentDirection === "stopped") continue;
+      void transceiver.sender.replaceTrack(null).catch(() => undefined);
+      // The server closed these MIDs; a later offer (ICE restart, next share)
+      // lists them as inactive, never sending.
+      transceiver.direction = "inactive";
+    }
+  }
+
+  /** Keeps your share and the roster in agreement after missed responses. */
+  private reconcileScreenShare() {
+    const self = this.participants.find((person) => person.id === this.selfId);
+    const listed = !!self?.tracks.some((track) => track.kind === "screen");
+    const share = this.screenShare;
+    if (listed && !share && this.token) {
+      // A stop whose response was lost, or a share started before a reload.
+      void this.api("share-stop", {}, this.token).catch(() => undefined);
+    } else if (
+      !listed &&
+      share?.published &&
+      share.publishedAt !== undefined &&
+      // A roster sent just before the share committed can arrive after it.
+      Date.now() - share.publishedAt > SHARE_ROSTER_GRACE_MS
+    ) {
+      this.stopScreenShare("Your screen share ended.").catch(() => undefined);
+    }
+  }
+
+  /** Tracks this tab pulls: every microphone, plus the shares it is watching. */
+  private wanted(participant: Participant, track: CallTrack) {
+    return track.kind === "microphone" || this.watching.has(participant.id);
+  }
+
   private owns(pc: RTCPeerConnection) {
     return pc === this.pc || pc === this.receivePc;
   }
@@ -841,6 +1116,11 @@ export class PublicCallClient {
 
   private setParticipants(participants: CallSnapshot["participants"]) {
     this.participants = participants;
+    // A share that ended is not watched again when its sharer shares later.
+    for (const id of this.watching) {
+      if (!participants.some((p) => p.id === id && p.tracks.some((track) => track.kind === "screen")))
+        this.watching.delete(id);
+    }
     for (const [trackId, stream] of this.unassignedMedia) {
       if (this.assignRemoteMedia(trackId, stream)) this.unassignedMedia.delete(trackId);
     }
@@ -1795,6 +2075,7 @@ export class PublicCallClient {
         // ontrack uses the roster to associate arriving media with its owner.
         this.sessionStartedAt = snapshot.sessionStartedAt;
         this.setParticipants(snapshot.participants);
+        this.reconcileScreenShare();
         const available = new Set(
           snapshot.participants.flatMap((participant) => participant.tracks.map((track) => track.id)),
         );
@@ -1802,9 +2083,12 @@ export class PublicCallClient {
         if (departed.length) await this.unsubscribe(departed);
         if (generation !== this.generation) return;
         let unavailable = false;
+        // Microphones play at once; a screen share only for someone who opens it.
         const missing = snapshot.participants
           .filter((participant) => participant.id !== this.selfId)
-          .flatMap((participant) => participant.tracks.map((track) => track.id))
+          .flatMap((participant) =>
+            participant.tracks.filter((track) => this.wanted(participant, track)).map((track) => track.id),
+          )
           .filter((id) => !this.subscriptions.has(id));
         // Several sources share one provider request and one SDP exchange.
         const batched =
@@ -1813,6 +2097,7 @@ export class PublicCallClient {
           for (const participant of snapshot.participants) {
             if (participant.id === this.selfId) continue;
             for (const track of participant.tracks) {
+              if (!this.wanted(participant, track)) continue;
               if (generation !== this.generation) return;
               if (pushedVersion !== this.pushedSnapshotVersion) break;
               if (!this.subscriptions.has(track.id) && !(await this.subscribe(track.id))) unavailable = true;
@@ -1980,6 +2265,9 @@ export class PublicCallClient {
     this.microphoneRecovered = undefined;
     this.monitorStream = undefined;
     this.localTestTrack = undefined;
+    this.endScreenShare();
+    this.watching.clear();
+    this.shareSettings = undefined;
     this.pc?.getReceivers().forEach((receiver) => receiver.track.stop());
     this.pc?.getSenders().forEach((sender) => {
       if (sender.track !== preserve) sender.track?.stop();

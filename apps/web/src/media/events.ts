@@ -26,7 +26,8 @@ export function callSnapshot(value: unknown, spectator: boolean): CallSnapshot &
                 track &&
                 typeof track === "object" &&
                 typeof (track as { id?: unknown }).id === "string" &&
-                (track as { kind?: unknown }).kind === "microphone",
+                // Newer kinds (screen shares) are listed too; callers choose what to pull.
+                typeof (track as { kind?: unknown }).kind === "string",
             ))
       );
     }) ||

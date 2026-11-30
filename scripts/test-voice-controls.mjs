@@ -10,6 +10,7 @@
 // Focus on tooltip animation handoffs with VOICE_TEST_TOOLTIPS=1 (requires desktop hover).
 // Check live channels (call card and room cards in the list, row joins, phone strip) with VOICE_TEST_REDESIGN=1.
 // Check space-rail voice badges across navigation and connection states with VOICE_TEST_RAIL=1.
+// Check screen sharing (watch, share, "Still sharing?", share limit) with VOICE_TEST_SCREEN=1.
 // Serve an interactive, explicitly simulated preview with VOICE_TEST_PREVIEW=1.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -253,9 +254,27 @@ async function fixture() {
       f.people = f.timerEnabled ? [...f.people.filter((person) => person.id !== "self"), self] : [self];
       f.revision++;
       if (f.timerEnabled) f.publishPresence(f.people);
-      return Response.json({ token: "fixture-voice", id: "self", iceServers: [] });
+      return Response.json({
+        token: "fixture-voice",
+        id: "self",
+        iceServers: [],
+        ...(f.screenShare ? { screenShare: f.screenShare } : {}),
+      });
     }
     if (path === "/api/media/publish") return Response.json({ sessionDescription: { type: "answer", sdp: "v=0" } });
+    if (path === "/api/media/share") {
+      if (f.shareError) return Response.json({ error: f.shareError, code: "share_limit" }, { status: 409 });
+      f.setSelfTracks([{ id: "self-screen", kind: "screen" }]);
+      return Response.json({ sessionDescription: { type: "answer", sdp: "v=0" }, trackId: "self-screen" });
+    }
+    if (path === "/api/media/share-stop") f.setSelfTracks([]);
+    if (path === "/api/media/subscribe")
+      return Response.json({
+        tracks: (JSON.parse(options.body).trackIds ?? [JSON.parse(options.body).trackId]).map((trackId, index) => ({
+          trackId,
+          mid: `pull${index}`,
+        })),
+      });
     if (path === "/api/media/warm")
       return Response.json({ error: "Warm voice is not supported by this fixture" }, { status: 422 });
     if (path === "/api/media/leave" && f.timerEnabled) {
@@ -263,7 +282,16 @@ async function fixture() {
       if (!remaining.length) f.sessionStartedAt = undefined;
       f.publishPresence(remaining);
     }
-    if (["/api/media/state", "/api/media/leave", "/api/media/close", "/api/media/prepare"].includes(path))
+    if (
+      [
+        "/api/media/state",
+        "/api/media/leave",
+        "/api/media/close",
+        "/api/media/prepare",
+        "/api/media/share-confirm",
+        "/api/media/share-stop",
+      ].includes(path)
+    )
       return new Response(null, { status: 204 });
     if (path.startsWith("/api/")) throw Error(`Unexpected fixture request: ${path}`);
     return originalFetch(input, options);
@@ -372,6 +400,61 @@ async function fixture() {
         }
     });
   };
+  // A roster for the call itself (with tracks) and for channel lists (without).
+  f.publishCall = (people) => {
+    f.people = people;
+    f.revision++;
+    f.sockets.forEach((socket) => {
+      for (const [id, subscription] of socket.subscriptions)
+        if (subscription.kind === "media") {
+          const room = snapshot(subscription.channelId);
+          socket.frame({
+            type: "event",
+            id,
+            event: {
+              type: "snapshot",
+              ...room,
+              participants: subscription.token
+                ? room.participants
+                : room.participants.map(({ tracks, ...person }) => ({
+                    ...person,
+                    ...(tracks.some((track) => track.kind === "screen") ? { sharing: true } : {}),
+                  })),
+            },
+          });
+        }
+    });
+  };
+  f.setSelfTracks = (tracks) =>
+    setTimeout(() => f.publishCall(f.people.map((person) => (person.id === "self" ? { ...person, tracks } : person))));
+  // A labelled, synthetic picture stands in for a captured screen.
+  f.screenStream = (label) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1280;
+    canvas.height = 720;
+    const draw = canvas.getContext("2d");
+    const paint = () => {
+      const gradient = draw.createLinearGradient(0, 0, 1280, 720);
+      gradient.addColorStop(0, "#1d2b22");
+      gradient.addColorStop(1, "#191B22");
+      draw.fillStyle = gradient;
+      draw.fillRect(0, 0, 1280, 720);
+      draw.fillStyle = "#F4F4F6";
+      draw.font = "600 56px system-ui";
+      draw.fillText(label, 80, 340);
+      draw.font = "32px system-ui";
+      draw.fillStyle = "#B9BCBE";
+      draw.fillText("UI test fixture · simulated screen, no real capture", 80, 410);
+    };
+    paint();
+    f.paintTimer = setInterval(paint, 100);
+    return canvas.captureStream(30);
+  };
+  navigator.mediaDevices.getDisplayMedia = async () => {
+    f.displayRequests = (f.displayRequests ?? 0) + 1;
+    if (f.displayCancel) throw new DOMException("Fixture picker closed", "NotAllowedError");
+    return f.screenStream("Your shared screen");
+  };
   const context = new AudioContext();
   await context.resume();
   const signal = context.createOscillator();
@@ -463,7 +546,15 @@ async function fixture() {
         },
       };
       this.senders.push(sender);
-      return { mid: "0", sender };
+      return {
+        mid: String(this.senders.length - 1),
+        sender,
+        direction: "sendonly",
+        currentDirection: null,
+        stop() {
+          this.currentDirection = "stopped";
+        },
+      };
     }
     async createOffer() {
       return { type: "offer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n" };
@@ -508,6 +599,7 @@ async function fixture() {
     root.unmount();
     f.captures.forEach((track) => track.stop());
     f.remoteStream?.getTracks().forEach((track) => track.stop());
+    clearInterval(f.paintTimer);
     await context.close();
   };
 }
@@ -1259,6 +1351,85 @@ try {
     evaluate(`await voiceFixture.cleanup();`);
     console.log(
       "PASS live channels at 1280px/390px: rooms and your call as cards in their rows (no Live now heading, fold or duplicate row), voice-free header, phone strip join/focus/Browse with the card's faces, pre-join device/volume/mute/deafen, call card faces/badges/order, card press opens chat, right-click/long press opens the full list, collapsed navigation keeps live rows, chat/space persistence, row join/switch and crowded calls (mock API/WebRTC).",
+    );
+  } else if (process.env.VOICE_TEST_SCREEN === "1") {
+    // Short "Still sharing?" period so the prompt shows during the run.
+    evaluate(`voiceFixture.screenShare = { maxShares: 2, maxHeight: 1080, maxFrameRate: 60, maxBitrateKbps: 8000, checkAfterSeconds: 3, answerWithinSeconds: 60 };
+      voiceFixture.showSpaces();`);
+    wait(
+      `document.querySelector('.channel-select[aria-current="page"] > span')?.textContent === 'alpha' && document.querySelector('.channel-join[aria-disabled="false"]')`,
+    );
+    click("Join voice in #alpha");
+    wait(`document.querySelector('[aria-label="Share your screen"]')`);
+    // Maya shares her screen with its sound; you watch it.
+    evaluate(`voiceFixture.publishCall([...voiceFixture.people, { id: 'peer', name: 'Maya', avatarId: 31, muted: false, deafened: false,
+      tracks: [{ id: 'peer-mic', kind: 'microphone' }, { id: 'peer-screen', kind: 'screen' }, { id: 'peer-sound', kind: 'screenAudio' }] }]);`);
+    wait(`document.querySelector('[aria-label="Watch Maya’s screen"]')`);
+    assert.ok(
+      evaluate(
+        `return voiceFixture.commands.filter(c => c.method === 'media.subscribe').every(c => !JSON.stringify(c.body).includes('peer-screen'));`,
+      ),
+      "A share is not pulled until someone watches it",
+    );
+    click("Watch Maya’s screen");
+    wait(`document.querySelector('.screen-view')`);
+    assert.ok(
+      evaluate(
+        `return voiceFixture.commands.some(c => c.method === 'media.subscribe' && JSON.stringify(c.body).includes('peer-screen') && JSON.stringify(c.body).includes('peer-sound'));`,
+      ),
+      "Watching pulls the screen and its sound",
+    );
+    evaluate(`voiceFixture.client.remoteMedia.set('peer-screen', { trackId: 'peer-screen', participantId: 'peer', kind: 'screen', stream: voiceFixture.screenStream('Maya’s shared screen') });
+      voiceFixture.client.emit();`);
+    wait(`document.querySelector('.screen-view video')?.videoWidth > 0`);
+    assert.equal(
+      evaluate(`return !!document.querySelector('.live-screen-badge');`),
+      true,
+      "Maya's call face shows she is sharing",
+    );
+    // You share too: two shares fill the call.
+    click("Share your screen");
+    wait(`document.querySelector('[aria-label="Stop sharing your screen"][aria-pressed="true"]')`);
+    wait(
+      `[...document.querySelectorAll('.screen-share-card')].some(card => card.textContent.includes('You are sharing your screen'))`,
+    );
+    assert.equal(evaluate(`return voiceFixture.displayRequests;`), 1, "Sharing opens the browser's screen picker once");
+    browser("mouse", "move", "5", "5");
+    screenshot("screen-share-1280");
+    // "Still sharing?" keeps the share going when answered.
+    wait(`document.querySelector('.share-check')`);
+    screenshot("screen-share-check-1280");
+    browser("click", ".share-check .primary");
+    wait(`!document.querySelector('.share-check')`);
+    assert.ok(
+      evaluate(`return voiceFixture.commands.some(c => c.method === 'media.share-confirm');`),
+      "Keep sharing confirms with the API",
+    );
+    browser("set", "viewport", "390", "900", "2");
+    screenshot("screen-share-390");
+    browser("set", "viewport", "1280", "900", "2");
+    click("Stop sharing your screen");
+    wait(
+      `document.querySelector('[aria-label="Share your screen"]') && ![...document.querySelectorAll('.screen-share-card')].some(card => card.textContent.includes('You are'))`,
+    );
+    assert.ok(
+      evaluate(`return voiceFixture.commands.some(c => c.method === 'media.share-stop');`),
+      "Stopping tells the API",
+    );
+    // A second sharer takes the last place: your share button explains why it is unavailable.
+    evaluate(
+      `voiceFixture.publishCall([...voiceFixture.people, { id: 'other', name: 'Alex', avatarId: 799, muted: true, deafened: false, tracks: [{ id: 'other-screen', kind: 'screen' }] }]);`,
+    );
+    wait(`document.querySelector('[aria-label="Share your screen"][aria-disabled="true"]')`);
+    browser("click", '[aria-label="Share your screen"]');
+    assert.equal(evaluate(`return voiceFixture.displayRequests;`), 1, "A full call doesn't open the picker");
+    click("Stop watching Maya’s screen");
+    wait(`!document.querySelector('.screen-view') && document.querySelector('[aria-label="Watch Maya’s screen"]')`);
+    click("Disconnect");
+    wait(`!document.querySelector('.live-call')`);
+    evaluate(`await voiceFixture.cleanup();`);
+    console.log(
+      "PASS screen sharing: click to watch pulls the screen and its sound, share/stop, Still sharing? confirm, share limit, 1280px/390px (mock signaling/WebRTC, synthetic screens)",
     );
   } else if (process.env.VOICE_TEST_DOCK === "1") {
     evaluate(`voiceFixture.showSpaces();`);

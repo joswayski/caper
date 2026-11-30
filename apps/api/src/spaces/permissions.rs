@@ -22,6 +22,8 @@ pub(crate) const MANAGE_MESSAGES: i64 = 1 << 6;
 pub(crate) const CONNECT: i64 = 1 << 7;
 /// Publishing a microphone track.
 pub(crate) const SPEAK: i64 = 1 << 8;
+/// Sharing a screen in a voice call. Watching one needs only Connect.
+pub(crate) const STREAM: i64 = 1 << 9;
 
 /// An account's bits in a channel as the channel queries select them:
 /// `CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(channel_permissions, 0) END`.

@@ -27,9 +27,12 @@ import {
   Headphones,
   Mic,
   MicOff,
+  Maximize,
   Moon,
   Phone,
   PhoneOff,
+  ScreenShare,
+  ScreenShareOff,
   Settings,
   Users,
   Volume2,
@@ -189,6 +192,80 @@ function ConnectionDiagnostics({ diagnostics }: { diagnostics: NonNullable<CallV
       </button>
       <span role="status">{copyStatus}</span>
     </section>
+  );
+}
+
+/** Someone's shared screen, played muted: its sound plays with the call's audio. */
+function ScreenView({ stream, name, onClose }: Readonly<{ stream?: MediaStream; name: string; onClose: () => void }>) {
+  const video = useRef<HTMLVideoElement>(null);
+  const frame = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (video.current) video.current.srcObject = stream ?? null;
+  }, [stream]);
+  return (
+    <figure ref={frame} className="screen-view" aria-label={`${name}’s screen`}>
+      <video ref={video} autoPlay playsInline muted onDoubleClick={() => void frame.current?.requestFullscreen()} />
+      {!stream && <p className="screen-view-waiting">Connecting to {name}’s screen…</p>}
+      <figcaption>
+        <span className="live-dot" aria-hidden="true" />
+        <strong>{name}</strong>
+        <Tooltip content="Full screen">
+          <button
+            type="button"
+            className="voice-icon-button"
+            aria-label={`Show ${name}’s screen full screen`}
+            onClick={() => void frame.current?.requestFullscreen()}
+          >
+            <Maximize aria-hidden="true" />
+          </button>
+        </Tooltip>
+        <Tooltip content="Stop watching">
+          <button
+            type="button"
+            className="voice-icon-button"
+            aria-label={`Stop watching ${name}’s screen`}
+            onClick={onClose}
+          >
+            <X aria-hidden="true" />
+          </button>
+        </Tooltip>
+      </figcaption>
+    </figure>
+  );
+}
+
+/** "Still sharing?": answer within the time left, or the share stops. */
+function ShareCheck({
+  deadline,
+  onKeep,
+  onStop,
+}: Readonly<{ deadline: number; onKeep: () => void; onStop: () => void }>) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.ceil((deadline - now) / 1_000));
+  return (
+    <div
+      className="share-check"
+      role="alertdialog"
+      aria-labelledby="share-check-title"
+      aria-describedby="share-check-detail"
+    >
+      <strong id="share-check-title">Still sharing your screen?</strong>
+      <span id="share-check-detail">
+        Your share stops in {seconds} {seconds === 1 ? "second" : "seconds"} unless you keep it going.
+      </span>
+      <div className="share-check-actions">
+        <button type="button" className="secondary" onClick={onStop}>
+          Stop sharing
+        </button>
+        <button type="button" className="primary" autoFocus onClick={onKeep}>
+          Keep sharing
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -1473,6 +1550,10 @@ export default function Call({
     id: participant.id,
     muted: participant.id === state.selfId ? state.muted : participant.muted,
   });
+  const isSharing = (person: { id: string; sharing?: boolean; tracks?: Participant["tracks"] }) =>
+    person.id === state.selfId
+      ? !!state.screenShare?.published
+      : !!person.sharing || !!person.tracks?.some((track) => track.kind === "screen");
   const renderRoster = (people: typeof roster, own: boolean, label: string) => (
     <ul
       className={own && volumeParticipant ? "volume-menu-open" : undefined}
@@ -1525,6 +1606,7 @@ export default function Call({
                     {participantName}
                     {self ? " (you)" : ""}
                   </strong>
+                  {isSharing(participant) && <span className="participant-live">Live</span>}
                   {participantStatus && (
                     <span className="participant-status" title={participantStatus}>
                       {participantListening ? (
@@ -1813,6 +1895,55 @@ export default function Call({
       </button>
     </Tooltip>
   );
+  // Screen sharing: browsers that can capture (not phones) share; everyone in the call can watch.
+  const shareSettings = state.screenShareSettings;
+  const canShareScreen =
+    connected &&
+    !!shareSettings?.maxShares &&
+    typeof navigator !== "undefined" &&
+    !!navigator.mediaDevices?.getDisplayMedia;
+  const sharers = connected
+    ? state.participants.filter((person) => person.tracks.some((track) => track.kind === "screen"))
+    : [];
+  // Shares show above the voice channel's conversation; leaving it stops watching.
+  const screensHere =
+    connected && !!voiceChannel && voiceChannel.id === channel?.id && (sharers.length > 0 || !!state.screenShareNotice);
+  const watchingKey = (state.watching ?? []).join();
+  useEffect(() => {
+    if (screensHere || !watchingKey) return;
+    for (const id of watchingKey.split(",")) void clientRef.current?.unwatchScreen(id).catch(() => undefined);
+  }, [screensHere, watchingKey]);
+  const sharingScreen = !!state.screenShare;
+  const sharesFull = !sharingScreen && sharers.length >= (shareSettings?.maxShares ?? 0);
+  const toggleScreenShare = () => {
+    if (sharesFull) return;
+    haptics.tap();
+    void act(() => (sharingScreen ? clientRef.current!.stopScreenShare() : clientRef.current!.startScreenShare()));
+  };
+  const shareToggle = canShareScreen && (
+    <Tooltip
+      content={
+        sharingScreen
+          ? "Stop sharing"
+          : sharesFull
+            ? shareSettings.maxShares === 1
+              ? "Someone is already sharing"
+              : `${shareSettings.maxShares} people are already sharing`
+            : "Share your screen"
+      }
+    >
+      <button
+        type="button"
+        className={`voice-icon-button live-toggle${sharingScreen ? " live-sharing" : ""}`}
+        aria-disabled={sharesFull}
+        aria-label={sharingScreen ? "Stop sharing your screen" : "Share your screen"}
+        aria-pressed={sharingScreen}
+        onClick={toggleScreenShare}
+      >
+        {sharingScreen ? <ScreenShareOff aria-hidden="true" /> : <ScreenShare aria-hidden="true" />}
+      </button>
+    </Tooltip>
+  );
   const liveAvatar = (participant: (typeof roster)[number], speaking: boolean) => (
     <span className="live-avatar" key={participant.id} data-speaking={speaking ? "" : undefined}>
       <Avatar person={voicePicture(participant)} name={personName(participant)} />
@@ -2016,6 +2147,7 @@ export default function Call({
                     `${personName(participant)}${self ? " (you)" : ""}`,
                     speaking && "speaking",
                     deafened ? "deafened" : listening ? "listening only" : muted && "muted",
+                    isSharing(participant) && "sharing their screen",
                   ]
                     .filter(Boolean)
                     .join(", ");
@@ -2026,6 +2158,11 @@ export default function Call({
                         {(speaking) => (
                           <span className="live-face" role="img" aria-label={label(speaking)}>
                             {liveAvatar(participant, speaking)}
+                            {isSharing(participant) && (
+                              <span className="live-screen-badge">
+                                <ScreenShare aria-hidden="true" />
+                              </span>
+                            )}
                             {(muted || deafened) && (
                               <span className="live-badge">
                                 {deafened ? (
@@ -2069,6 +2206,7 @@ export default function Call({
         <div className="live-controls">
           {cardMuteToggle}
           {deafenToggle}
+          {shareToggle}
           {cardLeaveControl}
         </div>
         {everyoneOpen && own && (
@@ -2231,7 +2369,10 @@ export default function Call({
         <VoiceActivity
           key={participant.id}
           stream={
-            self ? state.localMedia : state.remoteMedia.find((media) => media.participantId === participant.id)?.stream
+            self
+              ? state.localMedia
+              : state.remoteMedia.find((media) => media.participantId === participant.id && media.kind === "microphone")
+                  ?.stream
           }
           muted={self ? state.muted : participant.muted}
           onActivityChange={(active) => speakingStore.set(participant.id, active)}
@@ -2514,16 +2655,69 @@ export default function Call({
         </ChannelSidebar>
         <div className="stage" inert={browsing}>
           {voiceActivity}
-          {state.remoteMedia.map((media) => (
-            <AudioOutput
-              key={media.trackId}
-              stream={media.stream}
-              muted={state.deafened || mutedParticipants.has(media.participantId)}
-              output={output}
-              volume={(outputVolume * (participantVolumes[media.participantId] ?? 100)) / 100}
-              name={state.participants.find((person) => person.id === media.participantId)?.name ?? "Guest"}
+          {/* Microphones and shared computer sound; screens play in their viewer. */}
+          {state.remoteMedia
+            .filter((media) => media.kind !== "screen")
+            .map((media) => (
+              <AudioOutput
+                key={media.trackId}
+                stream={media.stream}
+                muted={state.deafened || mutedParticipants.has(media.participantId)}
+                output={output}
+                volume={(outputVolume * (participantVolumes[media.participantId] ?? 100)) / 100}
+                name={state.participants.find((person) => person.id === media.participantId)?.name ?? "Guest"}
+              />
+            ))}
+          {screensHere && (
+            <section className="screen-shares" aria-label="Screen shares">
+              {state.screenShareNotice && <p className="screen-share-notice">{state.screenShareNotice}</p>}
+              {sharers.map((person) => {
+                const self = person.id === state.selfId;
+                const personLabel = self ? "You" : personName(person);
+                if (!self && state.watching?.includes(person.id))
+                  return (
+                    <ScreenView
+                      key={person.id}
+                      name={personName(person)}
+                      stream={
+                        state.remoteMedia.find((media) => media.participantId === person.id && media.kind === "screen")
+                          ?.stream
+                      }
+                      onClose={() => void act(() => clientRef.current!.unwatchScreen(person.id))}
+                    />
+                  );
+                return (
+                  <div key={person.id} className="screen-share-card">
+                    <span className="screen-share-icon" aria-hidden="true">
+                      <ScreenShare />
+                    </span>
+                    <span>
+                      <strong>{personLabel}</strong> {self ? "are" : "is"} sharing {self ? "your" : "their"} screen
+                    </span>
+                    <button
+                      type="button"
+                      className={self ? "secondary" : "primary"}
+                      aria-label={self ? undefined : `Watch ${personName(person)}’s screen`}
+                      onClick={() =>
+                        void act(() =>
+                          self ? clientRef.current!.stopScreenShare() : clientRef.current!.watchScreen(person.id),
+                        )
+                      }
+                    >
+                      {self ? "Stop sharing" : "Watch"}
+                    </button>
+                  </div>
+                );
+              })}
+            </section>
+          )}
+          {state.screenShare?.checkDeadline !== undefined && (
+            <ShareCheck
+              deadline={state.screenShare.checkDeadline}
+              onKeep={() => void act(() => clientRef.current!.confirmScreenShare())}
+              onStop={() => void act(() => clientRef.current!.stopScreenShare())}
             />
-          ))}
+          )}
           {stage !== undefined ? (
             stage
           ) : (

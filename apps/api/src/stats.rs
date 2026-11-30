@@ -52,6 +52,14 @@ struct Totals {
     voice_call_minutes: i64,
     /// The longest single call, in whole minutes.
     longest_voice_call_minutes: i64,
+    /// Screen shares started in calls.
+    screen_shares: i64,
+    /// Those shares' lengths added up, in whole minutes.
+    screen_share_minutes: i64,
+    /// Everyone's time watching shares, in whole minutes.
+    screen_watch_minutes: i64,
+    /// The longest single share, in whole minutes.
+    longest_screen_share_minutes: i64,
     /// Caper squishes across all clients.
     caper_squishes: i64,
     /// Fast flings that made the Caper dizzy across all clients.
@@ -419,7 +427,7 @@ macro_rules! live_messages {
 async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
     // All time. Deleted rows, the Caper team account and the retired public
     // demo space are excluded; reactions and attachments count only on
-    // messages that are. Open voice stays count up to now.
+    // messages that are. Open voice stays, shares and views count up to now.
     let mut totals: Totals = sqlx::query_as(concat!(
         live_messages!(),
         ", files AS (
@@ -464,6 +472,13 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(left_at, now()) - joined_at))/60), 0)::int8
               FROM public.voice_sessions) AS voice_minutes,
              calls.voice_calls, calls.voice_call_minutes, calls.longest_voice_call_minutes,
+             (SELECT count(*) FROM public.screen_shares) AS screen_shares,
+             (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(ended_at, now()) - started_at))/60), 0)::int8
+              FROM public.screen_shares) AS screen_share_minutes,
+             (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(ended_at, now()) - started_at))/60), 0)::int8
+              FROM public.screen_share_views) AS screen_watch_minutes,
+             (SELECT coalesce(floor(extract(epoch FROM max(coalesce(ended_at, now()) - started_at))/60), 0)::int8
+              FROM public.screen_shares) AS longest_screen_share_minutes,
              (SELECT coalesce(sum(squishes), 0)::int8 FROM public.caper_squish_totals) AS caper_squishes,
              (SELECT coalesce(sum(flings), 0)::int8 FROM public.caper_squish_totals) AS caper_flings,
              now() AS updated_at

@@ -478,10 +478,10 @@ impl AppState {
         // voice changes are returned and recorded.
         let update = |state: &mut Registry| {
             state.session_started_at = voice_session_started_at(state);
-            let stays = voice_log::stays(state);
+            let before = voice_log::activity(state);
             let result = update(state)?;
             state.session_started_at = voice_session_started_at(state);
-            Ok((result, voice_log::Changes::between(&stays, state)))
+            Ok((result, voice_log::Changes::between(&before, state)))
         };
         let ((result, voice), notify, cleanup_changed) = if let Some(store) = &self.store {
             tokio::time::timeout(

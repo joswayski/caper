@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUpdatedAt, plural, squishParts, voiceParts } from "./Stats";
+import { formatUpdatedAt, plural, screenParts, squishParts, voiceParts } from "./Stats";
 
 describe("stats formatting", () => {
   it("pluralizes singular and plural counts", () => {
@@ -57,6 +57,19 @@ describe("stats formatting", () => {
         voiceCalls: 3,
       }),
     ).toEqual([[3, "calls"]]);
+  });
+
+  it("builds screen sharing sub-lines", () => {
+    expect(screenParts({ screenShares: 3, screenWatchMinutes: 95, longestScreenShareMinutes: 40 })).toEqual([
+      [3, "screen shares"],
+      [95, "minutes watched"],
+      [40, "minute longest share"],
+    ]);
+    // One share: the longest is that share, so it is left out.
+    expect(screenParts({ screenShares: 1, screenWatchMinutes: 1, longestScreenShareMinutes: 12 })).toEqual([
+      [1, "screen share"],
+      [1, "minute watched"],
+    ]);
   });
 
   it("builds squish sub-lines for dizzy flings and signed-in personal counts", () => {

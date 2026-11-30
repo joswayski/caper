@@ -20,6 +20,11 @@ export type Stats = {
   voiceCallMinutes?: number;
   /** The longest single call in whole minutes; absent from older APIs. */
   longestVoiceCallMinutes?: number;
+  /** Screen shares in calls, their minutes added up, everyone's minutes watching and the longest share; absent from older APIs. */
+  screenShares?: number;
+  screenShareMinutes?: number;
+  screenWatchMinutes?: number;
+  longestScreenShareMinutes?: number;
   /** Caper squishes, dizzy flings, and triggered moods across all clients; absent from older APIs. */
   caperSquishes?: number;
   caperFlings?: number;
@@ -207,6 +212,11 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               <Parts parts={voiceParts(stats)} />
             </Stat>
           )}
+          {stats?.screenShareMinutes !== undefined && (
+            <Stat name="Minutes of screen sharing" value={stats.screenShareMinutes}>
+              <Parts parts={screenParts(stats)} />
+            </Stat>
+          )}
           {(!stats || totalSquishes !== undefined) && (
             <Stat name="Caper squishes" value={totalSquishes}>
               {stats && <Parts parts={squishParts(stats, mySquishes)} />}
@@ -268,6 +278,20 @@ export function voiceParts(
   }
   if (stats.voiceCalls > 1 && stats.longestVoiceCallMinutes !== undefined) {
     parts.push([stats.longestVoiceCallMinutes, "minute longest call"]);
+  }
+  return parts;
+}
+
+/** Sub-lines under Minutes of screen sharing: shares, minutes watched, and the longest share (once there are several). */
+export function screenParts(
+  stats: Pick<Stats, "screenShares" | "screenWatchMinutes" | "longestScreenShareMinutes">,
+): [number, string][] {
+  const shares = stats.screenShares ?? 0;
+  const parts: [number, string][] = [[shares, plural(shares, "screen share")]];
+  const watched = stats.screenWatchMinutes ?? 0;
+  parts.push([watched, `${plural(watched, "minute")} watched`]);
+  if (shares > 1 && stats.longestScreenShareMinutes !== undefined) {
+    parts.push([stats.longestScreenShareMinutes, "minute longest share"]);
   }
   return parts;
 }

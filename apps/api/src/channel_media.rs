@@ -46,6 +46,9 @@ async fn dispatch(
     let required = match operation.as_str() {
         "prepare" | "warm" => permissions::CONNECT,
         "publish" if !monitor => permissions::SPEAK,
+        // Asked again at every "Still sharing?", so losing it ends a share
+        // by the next check.
+        "share" | "share-confirm" => permissions::STREAM,
         _ => 0,
     };
     if required != 0 {

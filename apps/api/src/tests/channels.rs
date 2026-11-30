@@ -697,10 +697,10 @@ async fn shared_channels_isolate_and_recover_cleanup_on_fresh_pod() {
 }
 
 /// Connect gates joining and preparing; Speak gates the microphone, at join
-/// and later, but never a muted join. Publishing with Speak is covered by the
+/// and later, but never a muted join; Share screen gates screen sharing. Publishing with Speak is covered by the
 /// main flow.
 async fn voice_bits(state: &AppState, pool: &sqlx::PgPool, member: i64) {
-    use crate::spaces::permissions::{CONNECT, SPEAK, withhold_for_test};
+    use crate::spaces::permissions::{CONNECT, SPEAK, STREAM, withhold_for_test};
     let missing = |(status, body): (StatusCode, Value)| {
         assert_eq!(
             (status, &body["error"]),
@@ -758,6 +758,27 @@ async fn voice_bits(state: &AppState, pool: &sqlx::PgPool, member: i64) {
         )
         .await,
     );
+    // Share screen gates starting a share and answering "Still sharing?".
+    withhold_for_test(pool, member, STREAM).await;
+    for (operation, body) in [
+        (
+            "share",
+            json!({"mid":"1","sessionDescription":{"type":"offer","sdp":"offer"}}),
+        ),
+        ("share-confirm", json!({})),
+    ] {
+        missing(
+            request(
+                state,
+                "ChannelBravo",
+                operation,
+                Some("member-session"),
+                token,
+                body,
+            )
+            .await,
+        );
+    }
     withhold_for_test(pool, member, 0).await;
     let (status, body) = request(
         state,
