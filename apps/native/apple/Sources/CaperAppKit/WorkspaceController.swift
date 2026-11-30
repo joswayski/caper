@@ -1175,7 +1175,7 @@ import CaperCore
         status.textColor = error == nil ? NativeStyle.muted : NSColor(CaperTheme.error)
         status.stringValue = error
             ?? (inThread ? (chat.threadLoading ? "Loading replies…" : chat.threadMessages.isEmpty ? "No replies yet. Start the thread." : "")
-                : model.previewingChannel ? "Preview · Join #\(chat.channelName) to send messages and join voice." : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
+                : model.previewingChannel ? "Preview · Join #\(chat.channelName) to send messages." : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
                     : chat.typingNames.count > 2 ? "Several people are typing…"
                     : "\(chat.typingNames.joined(separator: " and ")) \(chat.typingNames.count == 1 ? "is" : "are") typing…")
         // A short confirmation, such as joining the official space, shows here for a few seconds.
