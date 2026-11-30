@@ -4,7 +4,7 @@ import Wordmark from "../components/Wordmark";
 
 // Mailbox that answers privacy and account-deletion requests.
 const CONTACT = "privacy@caper.chat";
-const UPDATED = "November 29, 2026";
+const UPDATED = "November 30, 2026";
 const LINK =
   "rounded-[var(--radius-small)] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4";
 
@@ -58,6 +58,11 @@ function Privacy() {
             <li>
               <b className="text-content">A notification token for your phone</b>, if you allow notifications on iPhone
               or Android. It lets us send you message alerts, and we stop using it when you log out on that phone.
+            </li>
+            <li>
+              <b className="text-content">Your country</b>, as reported by our network provider from your connection,
+              stored with your account so we can follow the rules that apply where you use Caper. It isn’t shown to
+              anyone. Caper squishes also add to a per-country total on the public stats page.
             </li>
             <li>
               <b className="text-content">Basic service logs</b>, such as errors and connection timings, used to keep

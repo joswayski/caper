@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUpdatedAt, plural, screenParts, squishParts, voiceParts } from "./Stats";
+import { countryFlag, countryName, formatUpdatedAt, plural, screenParts, squishParts, voiceParts } from "./Stats";
 
 describe("stats formatting", () => {
   it("pluralizes singular and plural counts", () => {
@@ -85,4 +85,10 @@ describe("stats formatting", () => {
     ]);
     expect(squishParts({ caperSquishes: 5, caperFlings: 0 }, { squishes: 0, flings: 0 })).toEqual([]);
   });
+});
+
+it("turns country codes into flags and names", () => {
+  expect(countryFlag("US")).toBe("🇺🇸");
+  expect(countryFlag("jp")).toBe("🇯🇵");
+  expect(countryName("DE")).toBe("Germany");
 });

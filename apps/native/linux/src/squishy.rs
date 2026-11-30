@@ -27,7 +27,7 @@ pub fn build_squishy_area(size: i32, on_report: Rc<dyn Fn(u32, u32)>) -> gtk::Dr
 pub fn build_squishy_area_interactive(
     size: i32,
     on_report: Rc<dyn Fn(u32, u32)>,
-    on_squish: Rc<dyn Fn(bool)>,
+    on_squish: Rc<dyn Fn(bool, f64)>,
 ) -> gtk::DrawingArea {
     let (area, _engine) = build_squishy_area_with_caption(size, None, on_report, Some(on_squish));
     area
@@ -37,7 +37,7 @@ fn build_squishy_area_with_caption(
     size: i32,
     sub: Option<gtk::Label>,
     on_report: Rc<dyn Fn(u32, u32)>,
-    on_squish: Option<Rc<dyn Fn(bool)>>,
+    on_squish: Option<Rc<dyn Fn(bool, f64)>>,
 ) -> (gtk::DrawingArea, Rc<RefCell<SquishyCaper>>) {
     let engine = Rc::new(RefCell::new(SquishyCaper::new(!crate::images::motion())));
     let batcher = Rc::new(RefCell::new(SquishBatcher::default()));
@@ -104,6 +104,7 @@ fn build_squishy_area_with_caption(
             let mut state = eng.borrow_mut();
             let was_pressed = state.pressed;
             let flung = state.release();
+            let power = f64::from(state.last_power);
             let flush = if was_pressed && flung {
                 batch.borrow_mut().record(0, 1)
             } else {
@@ -117,7 +118,7 @@ fn build_squishy_area_with_caption(
             }
             drop(state);
             if was_pressed && let Some(cb) = &squish_cb {
-                cb(flung);
+                cb(flung, power);
             }
             if let Some((squishes, flings)) = flush {
                 report(squishes, flings);
@@ -181,7 +182,8 @@ fn build_squishy_area_with_caption(
                 );
                 drop(state);
                 if let Some(cb) = &squish_cb {
-                    cb(flung);
+                    // A key press is a tap.
+                    cb(flung, 0.0);
                 }
                 if let Some((squishes, flings)) = flush {
                     report(squishes, flings);

@@ -313,6 +313,18 @@ pub struct Callout {
     pub max_age: f32,
 }
 
+/// How hard a squish was, 0 to 1: how far it was stretched (full at 1.2
+/// caper radii) or how long it was held (full at 2 s), whichever is more.
+/// A quick tap is 0. Mirrors web's `squishPower`.
+pub fn squish_power(stretch: f32, hold_sec: f32) -> f32 {
+    let power = (stretch / 1.2).max((hold_sec - 0.25) / 1.75);
+    if power.is_finite() {
+        power.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SquishyCaper {
     pub elapsed: f32,
@@ -326,6 +338,10 @@ pub struct SquishyCaper {
     drag_start_x: f32,
     drag_start_y: f32,
     drag_travel: f32,
+    /// `elapsed` when the current press began.
+    pressed_at: f32,
+    /// How hard the last released squish was, 0 (a tap) to 1; see [`squish_power`].
+    pub last_power: f32,
     hover_x: f32,
     hover_y: f32,
 
@@ -376,6 +392,8 @@ impl SquishyCaper {
             drag_start_x: 0.0,
             drag_start_y: 0.0,
             drag_travel: 0.0,
+            pressed_at: 0.0,
+            last_power: 0.0,
             hover_x: 0.0,
             hover_y: 0.0,
             pull_x: 0.0,
@@ -480,6 +498,7 @@ impl SquishyCaper {
         self.drag_target_x = (nx * 0.25).clamp(-0.35, 0.35);
         self.drag_target_y = (ny * 0.25).clamp(-0.35, 0.35);
         self.drag_travel = 0.0;
+        self.pressed_at = self.elapsed;
 
         if self.reduced_motion {
             self.pokes = self.pokes.saturating_add(1);
@@ -545,11 +564,15 @@ impl SquishyCaper {
             return false;
         }
         self.pressed = false;
+        let stretch = self.pull_x.hypot(self.pull_y);
+        self.last_power = squish_power(
+            stretch.max(self.drag_travel * 0.8),
+            self.elapsed - self.pressed_at,
+        );
         if self.reduced_motion {
             return false;
         }
 
-        let stretch = self.pull_x.hypot(self.pull_y);
         let flung = stretch > 0.58 || self.drag_travel > 0.72;
 
         let since_last = self.elapsed - self.last_poke_elapsed;

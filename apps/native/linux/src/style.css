@@ -2844,6 +2844,27 @@ checkbutton.broadcast {
   margin-bottom: 58px;
 }
 
+/* Web's Easter egg: an invisible button over the wordmark's Caper that
+   opens Caper Clicker; only keyboard focus draws its ring. */
+window.caper button.wordmark-egg,
+window.caper button.wordmark-egg:hover,
+window.caper button.wordmark-egg:active {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
+}
+
+/* Caper Clicker's badges: one card per achievement, locked ones dimmed. */
+.clicker-badge {
+  padding: 8px 10px;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+}
+
 .first-title {
   font-family: "Nunito", "Figtree", sans-serif;
   font-size: 40px;

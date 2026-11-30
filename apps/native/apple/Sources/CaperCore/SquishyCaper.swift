@@ -133,6 +133,9 @@ public final class SquishyCaperEngine {
     private var dragStart = CGPoint.zero
     private var dragTravel: CGFloat = 0
     private var hoverPoint = CGPoint.zero
+    private var pressedAt: CGFloat = 0
+    /// How hard the last released squish was, 0 to 1 (see `squishPower`).
+    public private(set) var lastPower: CGFloat = 0
 
     public var pull = CGPoint.zero
     private var pullVelocity = CGPoint.zero
@@ -186,6 +189,8 @@ public final class SquishyCaperEngine {
         pokes = 0
         rapidPokes = 0
         lastPokeElapsed = -10
+        pressedAt = 0
+        lastPower = 0
         mood = error ? .worried : .idle
         moodTimer = 0
         ambientSparkleTimer = 0.72
@@ -257,6 +262,7 @@ public final class SquishyCaperEngine {
         dragStart = CGPoint(x: Self.clamp(nx, -1.5, 1.5), y: Self.clamp(ny, -1.5, 1.5))
         dragTarget = CGPoint(x: Self.clamp(nx * 0.25, -0.35, 0.35), y: Self.clamp(ny * 0.25, -0.35, 0.35))
         dragTravel = 0
+        pressedAt = elapsed
 
         if reducedMotion {
             pokes += 1
@@ -297,9 +303,10 @@ public final class SquishyCaperEngine {
     public func release() -> Bool {
         guard pressed else { return false }
         pressed = false
+        let stretch = hypot(pull.x, pull.y)
+        lastPower = Self.squishPower(stretch: max(stretch, dragTravel * 0.8), holdSec: elapsed - pressedAt)
         if reducedMotion { return false }
 
-        let stretch = hypot(pull.x, pull.y)
         let flung = stretch > 0.58 || dragTravel > 0.72
 
         let sinceLast = elapsed - lastPokeElapsed
@@ -344,6 +351,13 @@ public final class SquishyCaperEngine {
 
         dragTarget = .zero
         return flung
+    }
+
+    /// How hard a squish was, 0 to 1: how far it was stretched (full at 1.2 caper radii) or how
+    /// long it was held (full at 2 s), whichever is more. A quick tap is 0. Mirrors web's `squishPower`.
+    public static func squishPower(stretch: CGFloat, holdSec: CGFloat) -> CGFloat {
+        let power = max(stretch / 1.2, (holdSec - 0.25) / 1.75)
+        return power.isFinite ? Self.clamp(power, 0, 1) : 0
     }
 
     public func poke(fling: Bool = false) {
@@ -1168,7 +1182,7 @@ private final class WeakDisplayLinkProxy: NSObject {
 @MainActor public final class UIKitSquishyCaperView: UIView {
     public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
-    public var onSquish: ((Bool) -> Void)?
+    public var onSquish: ((Bool, Double) -> Void)?
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }
     }
@@ -1326,7 +1340,7 @@ private final class WeakDisplayLinkProxy: NSObject {
             } else {
                 lightImpact.impactOccurred(intensity: 0.7)
             }
-            onSquish?(dizzy)
+            onSquish?(dizzy, Double(engine.lastPower))
             SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         }
         setNeedsDisplay()
@@ -1347,12 +1361,12 @@ public struct SquishyCaperView: UIViewRepresentable {
     public var error: Bool
     public var onReportSquishes: ((Int, Int) -> Void)?
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
-    public var onSquish: ((Bool) -> Void)?
+    public var onSquish: ((Bool, Double) -> Void)?
     public init(
         error: Bool = false,
         onReportSquishes: ((Int, Int) -> Void)? = nil,
         onCaptionChange: ((String?, CGFloat) -> Void)? = nil,
-        onSquish: ((Bool) -> Void)? = nil
+        onSquish: ((Bool, Double) -> Void)? = nil
     ) {
         self.error = error
         self.onReportSquishes = onReportSquishes
@@ -1413,7 +1427,7 @@ public struct SquishyCaperView: UIViewRepresentable {
 @MainActor public final class AppKitSquishyCaperView: NSView {
     public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
-    public var onSquish: ((Bool) -> Void)?
+    public var onSquish: ((Bool, Double) -> Void)?
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }
     }
@@ -1557,7 +1571,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         let flung = engine.release()
         let dizzy = flung || engine.mood == .dizzy
         if dizzy { reporter.record(squishes: 0, flings: 1) }
-        onSquish?(dizzy)
+        onSquish?(dizzy, Double(engine.lastPower))
         SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         needsDisplay = true
     }
@@ -1604,7 +1618,8 @@ public struct SquishyCaperView: UIViewRepresentable {
             engine.poke(fling: event.modifierFlags.contains(.shift))
             let dizzy = engine.mood == .dizzy
             reporter.record(squishes: 1, flings: dizzy ? 1 : 0)
-            onSquish?(dizzy)
+            // Keyboard pokes have no hold or stretch to measure.
+            onSquish?(dizzy, 0)
             SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
             needsDisplay = true
         } else {
@@ -1622,12 +1637,12 @@ public struct SquishyCaperView: NSViewRepresentable {
     public var error: Bool
     public var onReportSquishes: ((Int, Int) -> Void)?
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
-    public var onSquish: ((Bool) -> Void)?
+    public var onSquish: ((Bool, Double) -> Void)?
     public init(
         error: Bool = false,
         onReportSquishes: ((Int, Int) -> Void)? = nil,
         onCaptionChange: ((String?, CGFloat) -> Void)? = nil,
-        onSquish: ((Bool) -> Void)? = nil
+        onSquish: ((Bool, Double) -> Void)? = nil
     ) {
         self.error = error
         self.onReportSquishes = onReportSquishes

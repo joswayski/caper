@@ -175,7 +175,7 @@
 .clicker-floater {
   position: absolute;
   pointer-events: none;
-  font-size: 15px;
+  font-size: calc(15px * var(--pop-scale, 1));
   font-weight: 800;
   color: var(--text);
   text-shadow: 0 2px 10px rgb(0 0 0 / 55%);
@@ -185,7 +185,7 @@
 }
 
 .clicker-floater.is-fling {
-  font-size: 18px;
+  font-size: calc(18px * var(--pop-scale, 1));
   color: var(--pin-gold, #e2c36b);
 }
 

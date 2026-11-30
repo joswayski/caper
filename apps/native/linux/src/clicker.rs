@@ -1,12 +1,25 @@
 //! Hidden Caper Clicker minigame window for GTK 4, backed by
 //! `caper_client::clicker::CaperClicker` and the interactive Squishy Caper canvas.
 
-use caper_client::clicker::{ACHIEVEMENTS, CaperClicker, GENERATORS, format_capers, format_rate};
+use caper_client::clicker::{
+    ACHIEVEMENTS, BuyMode, CaperClicker, GENERATORS, format_capers, format_rate, now_ms,
+    welcome_back,
+};
 use gtk::{glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a banner stays after it was last set.
+const BANNER_SEC: Duration = Duration::from_secs(4);
+
+/// The banner's text and when it was set; cleared [`BANNER_SEC`] later.
+type Banner = Rc<RefCell<Option<(String, Instant)>>>;
+
+fn show(banner: &Banner, text: String) {
+    *banner.borrow_mut() = Some((text, Instant::now()));
+}
 
 fn storage_path() -> PathBuf {
     glib::user_data_dir().join("caper/clicker.txt")
@@ -19,36 +32,57 @@ pub fn load() -> CaperClicker {
     }
 }
 
-pub fn save(game: &CaperClicker) {
+fn write(contents: &str) {
     let path = storage_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, game.serialize());
+    let _ = std::fs::write(path, contents);
+}
+
+pub fn save(game: &CaperClicker) {
+    write(&game.serialize(now_ms()));
 }
 
 pub fn is_unlocked() -> bool {
     load().unlocked_easter_egg
 }
 
+/// Sets the unlocked flag in the save, keeping its `saved_at` so the next
+/// open still pays for the time away.
 pub fn mark_unlocked() {
-    let mut game = load();
-    if !game.unlocked_easter_egg {
-        game.unlocked_easter_egg = true;
-        save(&game);
+    let raw = std::fs::read_to_string(storage_path()).unwrap_or_default();
+    if CaperClicker::deserialize(&raw).unlocked_easter_egg {
+        return;
     }
+    let mut kept: String = raw
+        .lines()
+        .filter(|line| !line.starts_with("unlocked="))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    kept.push_str("unlocked=1\n");
+    write(&kept);
 }
 
 pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     let mut initial = load();
+    // Pay the time away before the save below stamps a fresh `saved_at`.
+    let offline = initial.apply_offline(now_ms());
     initial.unlocked_easter_egg = true;
     save(&initial);
 
     let game = Rc::new(RefCell::new(initial));
-    let banner_text = Rc::new(RefCell::new(String::new()));
+    let banner: Banner = Rc::new(RefCell::new(None));
+    if offline >= 1.0 {
+        show(&banner, welcome_back(offline));
+    }
     let earned_text = Rc::new(RefCell::new(String::new()));
     let confirm_reset = Rc::new(Cell::new(false));
     let upgrades_sig = Rc::new(RefCell::new(String::new()));
+    let mode = Rc::new(Cell::new(BuyMode::One));
+    // Which badges the list shows as unlocked, one bit each; all ones until
+    // the first refresh fills it in.
+    let badges_sig = Rc::new(Cell::new(u16::MAX));
 
     let window = gtk::Window::builder()
         .transient_for(parent)
@@ -94,6 +128,8 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
 
     let status_label = crate::ui::label("", &["small"]);
     status_label.set_halign(gtk::Align::Center);
+    status_label.set_wrap(true);
+    status_label.set_justify(gtk::Justification::Center);
     status_label.set_visible(false);
     root.append(&status_label);
 
@@ -101,6 +137,11 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     golden_btn.set_halign(gtk::Align::Center);
     golden_btn.set_visible(false);
     root.append(&golden_btn);
+
+    let tip_label = crate::ui::label("", &["muted", "small"]);
+    tip_label.set_halign(gtk::Align::Center);
+    tip_label.set_wrap(true);
+    tip_label.set_justify(gtk::Justification::Center);
 
     let earned_label = crate::ui::label("", &["muted", "small"]);
     earned_label.set_halign(gtk::Align::Center);
@@ -111,8 +152,29 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     upgrades_heading.set_visible(false);
     let upgrades_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
 
+    // "Brine Works" with the 1× / 10× / Max buy toggle at its end.
+    let generators_head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let generators_heading = crate::ui::label("BRINE WORKS", &["settings-section"]);
     generators_heading.set_xalign(0.0);
+    generators_heading.set_hexpand(true);
+    generators_head.append(&generators_heading);
+    let mode_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    mode_tabs.set_valign(gtk::Align::Center);
+    let mut first_tab: Option<gtk::ToggleButton> = None;
+    let mut mode_buttons = Vec::with_capacity(BuyMode::ALL.len());
+    for buy_mode in BuyMode::ALL {
+        let tab = gtk::ToggleButton::with_label(buy_mode.label());
+        tab.add_css_class("inbox-tab");
+        if let Some(first) = &first_tab {
+            tab.set_group(Some(first));
+        } else {
+            tab.set_active(true);
+            first_tab = Some(tab.clone());
+        }
+        mode_tabs.append(&tab);
+        mode_buttons.push((buy_mode, tab));
+    }
+    generators_head.append(&mode_tabs);
     let generators_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
 
     let mut gen_rows: Vec<(
@@ -123,7 +185,30 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
         gtk::Label,
     )> = Vec::with_capacity(GENERATORS.len());
 
-    let footer_stats = crate::ui::label("0 squishes · 0/8 badges", &["muted", "small"]);
+    // Badges: every achievement in order, its name hidden until unlocked.
+    let badges_heading = crate::ui::label("", &["settings-section"]);
+    badges_heading.set_xalign(0.0);
+    let badges_grid = gtk::Grid::new();
+    badges_grid.set_column_spacing(6);
+    badges_grid.set_row_spacing(6);
+    badges_grid.set_column_homogeneous(true);
+    let mut badge_cells: Vec<(gtk::Box, gtk::Label)> = Vec::with_capacity(ACHIEVEMENTS.len());
+    for (idx, ach) in ACHIEVEMENTS.iter().enumerate() {
+        let cell = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        cell.add_css_class("clicker-badge");
+        let name = crate::ui::label("???", &[]);
+        name.set_xalign(0.0);
+        let desc = crate::ui::label(ach.description, &["muted", "small"]);
+        desc.set_xalign(0.0);
+        desc.set_wrap(true);
+        cell.append(&name);
+        cell.append(&desc);
+        let idx = i32::try_from(idx).unwrap_or(0);
+        badges_grid.attach(&cell, idx % 2, idx / 2, 1, 1);
+        badge_cells.push((cell, name));
+    }
+
+    let footer_stats = crate::ui::label("0 squishes · 0 flings · 0/8 badges", &["muted", "small"]);
     footer_stats.set_hexpand(true);
     footer_stats.set_xalign(0.0);
 
@@ -134,17 +219,21 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     let refresh: Rc<dyn Fn()>;
     {
         let game = game.clone();
-        let banner_text = banner_text.clone();
+        let banner = banner.clone();
         let earned_text = earned_text.clone();
         let confirm_reset = confirm_reset.clone();
         let upgrades_sig = upgrades_sig.clone();
+        let mode = mode.clone();
+        let badges_sig = badges_sig.clone();
         let count_label = count_label.clone();
         let rate_label = rate_label.clone();
         let status_label = status_label.clone();
         let golden_btn = golden_btn.clone();
+        let tip_label = tip_label.clone();
         let earned_label = earned_label.clone();
         let upgrades_heading = upgrades_heading.clone();
         let upgrades_box = upgrades_box.clone();
+        let badges_heading = badges_heading.clone();
         let footer_stats = footer_stats.clone();
         let cancel_reset = cancel_reset.clone();
         let reset_btn = reset_btn.clone();
@@ -186,6 +275,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
 
         refresh = Rc::new({
             let game = game.clone();
+            let mode = mode.clone();
             move || {
                 let g = game.borrow();
                 count_label.set_text(&format!("{} capers", format_capers(g.capers)));
@@ -197,19 +287,20 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                 if g.frenzy_sec > 0.0 {
                     rate.push_str(&format!(" · Frenzy 7× ({}s)", g.frenzy_sec.ceil() as u32));
                 }
-                if g.combo_multiplier() > 1.0 {
-                    rate.push_str(&format!(" · Combo {:.1}×", g.combo_multiplier()));
+                if let Some(combo) = g.combo_label() {
+                    rate.push_str(" · ");
+                    rate.push_str(&combo);
                 }
                 rate_label.set_text(&rate);
+                tip_label.set_text(&g.tip());
 
-                let msg = banner_text.borrow();
-                if msg.is_empty() {
-                    status_label.set_visible(false);
-                } else {
-                    status_label.set_text(&msg);
-                    status_label.set_visible(true);
+                match &*banner.borrow() {
+                    Some((msg, _)) => {
+                        status_label.set_text(msg);
+                        status_label.set_visible(true);
+                    }
+                    None => status_label.set_visible(false),
                 }
-                drop(msg);
 
                 let earned = earned_text.borrow();
                 if earned.is_empty() {
@@ -266,7 +357,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                         btn.set_sensitive(g.capers >= up.cost);
                         let up_id = up.id;
                         let game_buy = game.clone();
-                        let banner_buy = banner_text.clone();
+                        let banner_buy = banner.clone();
                         let sig_buy = upgrades_sig.clone();
                         btn.connect_clicked(move |_| {
                             let bought = {
@@ -282,7 +373,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                                 ok
                             };
                             if bought {
-                                banner_buy.borrow_mut().clear();
+                                *banner_buy.borrow_mut() = None;
                                 sig_buy.borrow_mut().clear();
                             }
                         });
@@ -290,20 +381,44 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                     }
                 }
 
+                let buy_mode = mode.get();
                 for (idx, def) in GENERATORS.iter().enumerate() {
                     let (_, btn, name_lbl, owned_lbl, cost_lbl) = &gen_rows_for_refresh[idx];
-                    let price = g.generator_cost(def);
+                    let offer = g.offer(def, buy_mode);
                     let owned = g.owned_count(def.id);
                     let each = g.generator_cps_each(def);
                     name_lbl.set_text(&format!("{} · +{}/s", def.name, format_rate(each)));
                     owned_lbl.set_text(&owned.to_string());
-                    cost_lbl.set_text(&format_capers(price));
-                    btn.set_sensitive(g.capers >= price);
+                    cost_lbl.set_text(&offer.price_label(buy_mode));
+                    btn.set_sensitive(offer.affordable);
+                }
+
+                // Badges change rarely; touch their widgets only when they do.
+                let unlocked = ACHIEVEMENTS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ach)| g.achievements.contains(ach.id))
+                    .fold(0_u16, |bits, (idx, _)| bits | 1 << idx);
+                if badges_sig.get() != unlocked {
+                    badges_sig.set(unlocked);
+                    badges_heading.set_text(&format!(
+                        "BADGES ({}/{})",
+                        g.achievements.len(),
+                        ACHIEVEMENTS.len()
+                    ));
+                    for (idx, (ach, (cell, name))) in
+                        ACHIEVEMENTS.iter().zip(badge_cells.iter()).enumerate()
+                    {
+                        let got = unlocked & (1 << idx) != 0;
+                        name.set_text(if got { ach.name } else { "???" });
+                        cell.set_opacity(if got { 1.0 } else { 0.5 });
+                    }
                 }
 
                 footer_stats.set_text(&format!(
-                    "{} squishes · {}/{} badges",
+                    "{} squishes · {} flings · {}/{} badges",
                     g.total_clicks,
+                    g.total_flings,
                     g.achievements.len(),
                     ACHIEVEMENTS.len()
                 ));
@@ -316,11 +431,12 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
         for (id, btn, _, _, _) in gen_rows_rc.iter() {
             let gen_id = *id;
             let game_buy = game.clone();
+            let mode_buy = mode.clone();
             let refresh_buy = refresh.clone();
             btn.connect_clicked(move |_| {
                 let bought = {
                     let mut g = game_buy.borrow_mut();
-                    let ok = g.buy_generator(gen_id);
+                    let ok = g.buy_generator(gen_id, mode_buy.get());
                     if ok {
                         caper_client::voice::play_squishy_sound(
                             caper_client::squishy::SquishySound::Boing,
@@ -337,9 +453,21 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
         }
     }
 
+    for (buy_mode, tab) in &mode_buttons {
+        let buy_mode = *buy_mode;
+        let mode = mode.clone();
+        let refresh_mode = refresh.clone();
+        tab.connect_toggled(move |tab| {
+            if tab.is_active() {
+                mode.set(buy_mode);
+                refresh_mode();
+            }
+        });
+    }
+
     {
         let game_gold = game.clone();
-        let banner_gold = banner_text.clone();
+        let banner_gold = banner.clone();
         let refresh_gold = refresh.clone();
         golden_btn.connect_clicked(move |_| {
             let outcome = {
@@ -355,7 +483,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                 res
             };
             if let Some((msg, _)) = outcome {
-                *banner_gold.borrow_mut() = msg;
+                show(&banner_gold, msg);
                 refresh_gold();
             }
         });
@@ -363,32 +491,38 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
 
     let squishy_area = {
         let game_sq = game.clone();
-        let banner_sq = banner_text.clone();
+        let banner_sq = banner.clone();
         let earned_sq = earned_text.clone();
         let refresh_sq = refresh.clone();
+        let earned_label_sq = earned_label.clone();
         crate::squishy::build_squishy_area_interactive(
             200,
             on_report,
-            Rc::new(move |flung| {
-                let (earned, unlocked) = game_sq.borrow_mut().squish(flung);
-                *earned_sq.borrow_mut() = if flung {
-                    format!("+{} FLING!", format_capers(earned))
-                } else {
-                    format!("+{}", format_capers(earned))
-                };
+            Rc::new(move |flung, power| {
+                let (earned, unlocked) = game_sq.borrow_mut().squish(flung, power);
+                *earned_sq.borrow_mut() = CaperClicker::pop_text(earned, flung, power);
+                // Harder squishes pop bigger.
+                let attrs = gtk::pango::AttrList::new();
+                attrs.insert(gtk::pango::AttrFloat::new_scale(
+                    1.0 + 0.5 * power.clamp(0.0, 1.0),
+                ));
+                earned_label_sq.set_attributes(Some(&attrs));
                 if let Some(ach) = unlocked.last() {
-                    *banner_sq.borrow_mut() = format!("Badge unlocked: {}!", ach.name);
+                    show(&banner_sq, format!("Badge unlocked: {}!", ach.name));
                 }
                 refresh_sq();
             }),
         )
     };
     root.append(&squishy_area);
+    root.append(&tip_label);
     root.append(&earned_label);
     root.append(&upgrades_heading);
     root.append(&upgrades_box);
-    root.append(&generators_heading);
+    root.append(&generators_head);
     root.append(&generators_box);
+    root.append(&badges_heading);
+    root.append(&badges_grid);
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.set_margin_top(6);
@@ -407,7 +541,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     }
     {
         let game_r = game.clone();
-        let banner_r = banner_text.clone();
+        let banner_r = banner.clone();
         let earned_r = earned_text.clone();
         let confirm = confirm_reset.clone();
         let sig_r = upgrades_sig.clone();
@@ -420,7 +554,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                     g.reset_game();
                     save(&g);
                 }
-                *banner_r.borrow_mut() = "Jar rinsed clean. Fresh brine!".into();
+                show(&banner_r, "Jar rinsed clean. Fresh brine!".into());
                 earned_r.borrow_mut().clear();
                 sig_r.borrow_mut().clear();
             } else {
@@ -443,16 +577,28 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     {
         let win_weak = window.downgrade();
         let game_tick = game.clone();
-        let banner_tick = banner_text.clone();
+        let banner_tick = banner.clone();
         let refresh_tick = refresh.clone();
         let ticks = ticks.clone();
+        // The game advances by the time that really passed, so throttled or
+        // late timers don't stall production.
+        let last_tick = Cell::new(Instant::now());
         glib::timeout_add_local(Duration::from_millis(100), move || {
             if win_weak.upgrade().is_none() {
                 return glib::ControlFlow::Break;
             }
-            let unlocked = game_tick.borrow_mut().tick(0.1);
+            let now = Instant::now();
+            let dt = now.duration_since(last_tick.replace(now)).as_secs_f64();
+            let unlocked = game_tick.borrow_mut().tick(dt);
             if let Some(ach) = unlocked.last() {
-                *banner_tick.borrow_mut() = format!("Badge unlocked: {}!", ach.name);
+                show(&banner_tick, format!("Badge unlocked: {}!", ach.name));
+            }
+            let expired = banner_tick
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() >= BANNER_SEC);
+            if expired {
+                *banner_tick.borrow_mut() = None;
             }
             let count = ticks.get().wrapping_add(1);
             ticks.set(count);

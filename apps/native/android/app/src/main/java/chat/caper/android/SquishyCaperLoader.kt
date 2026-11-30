@@ -129,6 +129,15 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
         private val FLING_CALLOUTS = listOf("wheee!", "spinny!", "woozy!", "weee!")
         private val RAPID_DIZZY_CALLOUTS = listOf("whoaaa!", "too fast!", "so dizzy!")
 
+        /**
+         * How hard a squish was, 0 to 1: how far it was stretched (full at 1.2 caper radii) or how long it
+         * was held (full at 2 s), whichever is more. A quick tap is 0. Mirrors web's `squishPower`.
+         */
+        fun squishPower(stretch: Float, holdSec: Float): Float {
+            val power = max(stretch / 1.2f, (holdSec - 0.25f) / 1.75f)
+            return if (power.isFinite()) power.coerceIn(0f, 1f) else 0f
+        }
+
         private fun pickWord(words: List<String>, pokes: Int): String =
             words[(pokes - 1).coerceAtLeast(0) % words.size]
 
@@ -188,6 +197,10 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
     private var dragStartX = 0f
     private var dragStartY = 0f
     private var dragTravel = 0f
+    private var pressedAt = 0f
+    /** How hard the last released squish was, 0 (a tap) to 1; see [squishPower]. */
+    var lastPower = 0f
+        private set
 
     var pullX = 0f
     var pullY = 0f
@@ -265,6 +278,7 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
         dragTargetX = (nx * 0.25f).coerceIn(-0.35f, 0.35f)
         dragTargetY = (ny * 0.25f).coerceIn(-0.35f, 0.35f)
         dragTravel = 0f
+        pressedAt = elapsed
 
         if (reducedMotion) {
             pokes += 1
@@ -298,9 +312,10 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
     fun release(): Boolean {
         if (!pressed) return false
         pressed = false
+        val stretch = hypot(pullX, pullY)
+        lastPower = squishPower(max(stretch, dragTravel * 0.8f), elapsed - pressedAt)
         if (reducedMotion) return false
 
-        val stretch = hypot(pullX, pullY)
         val flung = stretch > 0.58f || dragTravel > 0.72f
 
         val sinceLast = elapsed - lastPokeElapsed
@@ -703,7 +718,8 @@ internal fun SquishyCaperMascot(
     error: Boolean = false,
     modifier: Modifier = Modifier,
     onReportSquishes: ((Int, Int) -> Unit)? = null,
-    onSquish: ((Boolean) -> Unit)? = null,
+    /** Each released squish: whether it was flung, and its [SquishyCaperEngine.lastPower]. */
+    onSquish: ((Boolean, Float) -> Unit)? = null,
     engine: SquishyCaperEngine = remember { SquishyCaperEngine() },
 ) {
     val reduce = reducedMotion()
@@ -794,7 +810,7 @@ internal fun SquishyCaperMascot(
                         if (engine.pressed) {
                             val flung = engine.release()
                             if (engine.mood == SquishyMood.Dizzy) recordEvent(0, 1)
-                            latestSquish?.invoke(flung)
+                            latestSquish?.invoke(flung, engine.lastPower)
                             Haptics.tap(view)
                             SquishyCaperSounds.play(context, SquishyCaperSounds.releaseKind(engine.mood), engine.pokes)
                             frameTick++

@@ -28,6 +28,8 @@ const SQUISH_WINDOW: Duration = Duration::from_secs(60);
 const SQUISH_REQUESTS_PER_MINUTE: u32 = 30;
 const SQUISH_EVENTS_PER_MINUTE: u32 = 600;
 const MAX_RATE_LIMIT_KEYS: usize = 4096;
+/// Countries on the /stats squish leaderboard.
+const TOP_COUNTRIES: i64 = 10;
 
 #[derive(Clone, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -67,6 +69,9 @@ struct Totals {
     /// Triggered Caper emotions across all clients, most frequent first.
     #[sqlx(skip)]
     caper_moods: Vec<CaperMoodCount>,
+    /// Countries with the most Caper squishes, most first.
+    #[sqlx(skip)]
+    caper_countries: Vec<CaperCountryCount>,
     /// The five most used standard emoji, most first. Custom emoji are only
     /// counted: their names and images belong to their spaces.
     #[sqlx(skip)]
@@ -78,6 +83,13 @@ struct Totals {
 struct TopReaction {
     emoji: String,
     count: i64,
+}
+
+#[derive(Clone, Serialize, sqlx::FromRow)]
+struct CaperCountryCount {
+    /// ISO 3166-1 alpha-2, as Cloudflare reports it.
+    country: String,
+    squishes: i64,
 }
 
 #[derive(Clone, Serialize, sqlx::FromRow)]
@@ -360,6 +372,23 @@ async fn record_squishes(
     .await
     .map_err(|_| unavailable())?;
 
+    if let Some(country) = crate::request_country(&headers) {
+        sqlx::query(
+            "INSERT INTO public.caper_squish_countries (country, squishes, flings, updated_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (country) DO UPDATE
+             SET squishes = public.caper_squish_countries.squishes + EXCLUDED.squishes,
+                 flings = public.caper_squish_countries.flings + EXCLUDED.flings,
+                 updated_at = now()",
+        )
+        .bind(country)
+        .bind(squishes)
+        .bind(flings)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| unavailable())?;
+    }
+
     for (mood, count) in moods {
         sqlx::query(
             "INSERT INTO public.caper_squish_moods (mood, total, updated_at)
@@ -501,6 +530,16 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
          WHERE total > 0
          ORDER BY total DESC, mood ASC",
     )
+    .fetch_all(pool)
+    .await?;
+    totals.caper_countries = sqlx::query_as(
+        "SELECT country, squishes
+         FROM public.caper_squish_countries
+         WHERE squishes > 0
+         ORDER BY squishes DESC, country ASC
+         LIMIT $1",
+    )
+    .bind(TOP_COUNTRIES)
     .fetch_all(pool)
     .await?;
     Ok(totals)

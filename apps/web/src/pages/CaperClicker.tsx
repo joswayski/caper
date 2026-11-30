@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Link } from "@tanstack/react-router";
 import { Sparkles, Volume2, VolumeX } from "lucide-react";
 import AccountNav from "../account/AccountNav";
@@ -9,28 +9,38 @@ import Wordmark from "../components/Wordmark";
 import {
   ACHIEVEMENTS,
   applySquish,
+  BANNER_MS,
   bulkPurchaseCost,
   buyGenerator,
   buyUpgrade,
   claimGoldenCaper,
   CLICKER_STORAGE_KEY,
   CLICKER_UNLOCKED_KEY,
-  comboMultiplier,
+  comboLabel,
   computeCps,
   computePerClick,
   createClickerState,
-  deserializeClickerState,
+  clickerTip,
   formatCapers,
   formatRate,
   generatorCpsEach,
   GENERATORS,
+  loadClickerSave,
   maxAffordable,
   serializeClickerState,
+  squishPopText,
   tickClicker,
   visibleUpgrades,
+  welcomeBackBanner,
+  type AchievementDef,
   type ClickerState,
 } from "./caper-clicker-engine";
 import "./caper-clicker.css";
+
+// The arena re-renders ten times a second; the mascot animates itself, so it only re-renders when its props change.
+const ArenaCaper = memo(SquishyCaper);
+
+const badgeBanner = (unlocked: AchievementDef[]) => `Badge unlocked: ${unlocked[0]!.name}!`;
 
 interface FloatingPop {
   id: number;
@@ -38,6 +48,8 @@ interface FloatingPop {
   xPct: number;
   yPct: number;
   flung: boolean;
+  /** Squish strength 0..1; stronger squishes pop bigger. */
+  power: number;
 }
 
 export default function CaperClickerPage() {
@@ -56,7 +68,14 @@ export default function CaperClickerPage() {
   const showBanner = useCallback((message: string) => {
     setBanner(message);
     if (bannerTimerRef.current !== null) clearTimeout(bannerTimerRef.current);
-    bannerTimerRef.current = setTimeout(() => setBanner(null), 4_000);
+    bannerTimerRef.current = setTimeout(() => setBanner(null), BANNER_MS);
+  }, []);
+
+  // Every change goes through the ref first, so a squish, a purchase and the tick never act on a stale state.
+  const gameRef = useRef(game);
+  const commit = useCallback((next: ClickerState) => {
+    gameRef.current = next;
+    setGame(next);
   }, []);
 
   useEffect(() => {
@@ -74,13 +93,18 @@ export default function CaperClickerPage() {
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(CLICKER_STORAGE_KEY);
-      if (saved) setGame(deserializeClickerState(saved));
+      if (saved) {
+        const loaded = loadClickerSave(saved);
+        commit(loaded.state);
+        if (loaded.offlineEarned >= 1) showBanner(welcomeBackBanner(loaded.offlineEarned));
+        else if (loaded.unlockedAchievements.length > 0) showBanner(badgeBanner(loaded.unlockedAchievements));
+      }
       window.localStorage.setItem(CLICKER_UNLOCKED_KEY, "1");
     } catch {
       // Ignore storage access errors in private contexts.
     }
     setHydrated(true);
-  }, []);
+  }, [commit, showBanner]);
 
   // Passive production + combo/frenzy/golden tick (10fps UI cadence keeps renders light).
   useEffect(() => {
@@ -90,20 +114,14 @@ export default function CaperClickerPage() {
       const now = performance.now();
       const dt = (now - last) / 1000;
       last = now;
-      setGame((prev) => {
-        const res = tickClicker(prev, dt);
-        if (res.unlockedAchievements.length > 0) {
-          showBanner(`Achievement unlocked: ${res.unlockedAchievements[0]!.name}!`);
-        }
-        return res.state;
-      });
+      const res = tickClicker(gameRef.current, dt);
+      commit(res.state);
+      if (res.unlockedAchievements.length > 0) showBanner(badgeBanner(res.unlockedAchievements));
     }, 100);
     return () => window.clearInterval(interval);
-  }, [hydrated, showBanner]);
+  }, [hydrated, commit, showBanner]);
 
   // Persist locally every 2s and on unmount.
-  const gameRef = useRef(game);
-  gameRef.current = game;
   useEffect(() => {
     if (!hydrated) return;
     const save = () => {
@@ -133,36 +151,35 @@ export default function CaperClickerPage() {
     (event: SquishyInteractionEvent) => {
       if (event.type !== "release" && event.type !== "poke") return;
       const flung = Boolean(event.flung) || event.mood === "dizzy";
-      const result = applySquish(gameRef.current, flung);
-      gameRef.current = result.state;
-      setGame(result.state);
-      if (result.unlockedAchievements.length > 0) {
-        showBanner(`Achievement unlocked: ${result.unlockedAchievements[0]!.name}!`);
-      }
+      const power = event.power ?? 0;
+      const result = applySquish(gameRef.current, flung, power);
+      commit(result.state);
+      if (result.unlockedAchievements.length > 0) showBanner(badgeBanner(result.unlockedAchievements));
 
       const id = floaterIdRef.current++;
       const jitterX = 36 + ((id * 37) % 28);
       const jitterY = 26 + ((id * 29) % 24);
       const pop: FloatingPop = {
         id,
-        text: flung ? `+${formatCapers(result.earned)} FLING!` : `+${formatCapers(result.earned)}`,
+        text: squishPopText(result.earned, flung, power),
         xPct: jitterX,
         yPct: jitterY,
         flung,
+        power,
       };
       setFloaters((prev) => [...prev.slice(-10), pop]);
       window.setTimeout(() => {
         setFloaters((prev) => prev.filter((item) => item.id !== id));
       }, 850);
     },
-    [showBanner],
+    [commit, showBanner],
   );
 
   const handleClaimGolden = () => {
-    const claimed = claimGoldenCaper(game);
+    const claimed = claimGoldenCaper(gameRef.current);
     if (!claimed) return;
     playSquishySound("dizzy", claimed.state.totalClicks, muted);
-    setGame(claimed.state);
+    commit(claimed.state);
     showBanner(
       claimed.unlockedAchievements.length > 0
         ? `${claimed.banner} · Unlocked: ${claimed.unlockedAchievements[0]!.name}`
@@ -176,7 +193,7 @@ export default function CaperClickerPage() {
       return;
     }
     const fresh = createClickerState();
-    setGame(fresh);
+    commit(fresh);
     setConfirmReset(false);
     showBanner("Jar rinsed clean. Fresh brine!");
     try {
@@ -188,7 +205,7 @@ export default function CaperClickerPage() {
 
   const cps = computeCps(game);
   const perClick = computePerClick(game);
-  const comboMult = comboMultiplier(game.combo);
+  const combo = comboLabel(game.combo);
   const availableUpgrades = visibleUpgrades(game);
 
   return (
@@ -236,7 +253,7 @@ export default function CaperClickerPage() {
                   Brine Frenzy 7× · {Math.ceil(game.frenzySec)}s
                 </span>
               )}
-              {comboMult > 1 && <span className="clicker-pill is-combo">Combo {comboMult}×</span>}
+              {combo && <span className="clicker-pill is-combo">{combo}</span>}
             </div>
 
             {banner && (
@@ -246,7 +263,7 @@ export default function CaperClickerPage() {
             )}
 
             <div className="clicker-arena">
-              <SquishyCaper
+              <ArenaCaper
                 size={224}
                 showCaption={false}
                 muted={muted}
@@ -257,7 +274,9 @@ export default function CaperClickerPage() {
                 <span
                   key={pop.id}
                   className={`clicker-floater${pop.flung ? " is-fling" : ""}`}
-                  style={{ left: `${pop.xPct}%`, top: `${pop.yPct}%` }}
+                  style={
+                    { left: `${pop.xPct}%`, top: `${pop.yPct}%`, "--pop-scale": 1 + pop.power * 0.5 } as CSSProperties
+                  }
                   aria-hidden="true"
                 >
                   {pop.text}
@@ -277,8 +296,7 @@ export default function CaperClickerPage() {
             </div>
 
             <p className="clicker-tip">
-              Squish to harvest capers · Stretch &amp; fling for a 5× dizzy bonus · Manual squishes count on{" "}
-              <Link to="/stats">/stats</Link>.
+              {clickerTip(game)} · Manual squishes count on <Link to="/stats">/stats</Link>.
             </p>
 
             <div className="clicker-footer-stats">
@@ -317,10 +335,11 @@ export default function CaperClickerPage() {
                       className="clicker-upgrade-btn"
                       disabled={game.capers < up.cost}
                       onClick={() => {
-                        const next = buyUpgrade(game, up.id);
-                        if (next !== game) {
+                        const prev = gameRef.current;
+                        const next = buyUpgrade(prev, up.id);
+                        if (next !== prev) {
                           playSquishySound("blep", next.upgrades.length, muted);
-                          setGame(next);
+                          commit(next);
                         }
                       }}
                     >
@@ -364,10 +383,11 @@ export default function CaperClickerPage() {
                     className="clicker-gen-row"
                     disabled={!canAfford}
                     onClick={() => {
-                      const next = buyGenerator(game, def.id, buyMode);
-                      if (next !== game) {
+                      const prev = gameRef.current;
+                      const next = buyGenerator(prev, def.id, buyMode);
+                      if (next !== prev) {
                         playSquishySound("boing", next.owned[def.id] ?? 0, muted);
-                        setGame(next);
+                        commit(next);
                       }
                     }}
                   >
