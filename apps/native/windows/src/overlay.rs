@@ -375,6 +375,9 @@ pub enum Kind {
     /// Schedule message's menu and its custom time, and the questions
     /// before deleting a scheduled message or sending it now (`schedule`).
     Schedule,
+    /// Space roles, a member's roles, the audit log or a channel's
+    /// permissions (`roles`).
+    Roles,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -477,6 +480,9 @@ pub enum Part {
     /// Schedule message's and the scheduled list's own parts
     /// (`schedule`'s slots).
     Schedule(u16),
+    /// The roles card's parts, and Space settings' and Channel settings'
+    /// openers for it (`roles`' slots).
+    Roles(u16),
 }
 
 impl Part {
@@ -546,6 +552,7 @@ impl Part {
             Self::Schedule(k) => 180_000 + k as usize,
             Self::EmojiForm(k) => 250_000 + k as usize,
             Self::SpaceEmoji(k) => 260_000 + k as usize,
+            Self::Roles(k) => 300_000 + k as usize,
         }
     }
 
@@ -667,6 +674,8 @@ pub struct Dialog {
     pub forwarding: Option<Box<crate::forward::Forward>>,
     /// Schedule message's or the scheduled list's state.
     pub schedule: Option<Box<crate::schedule::View>>,
+    /// The roles card's state (`Kind::Roles`).
+    pub roles: Option<Box<crate::roles::View>>,
     /// The category dialog's draft.
     pub category: Option<Box<crate::categories::Draft>>,
     /// Add emoji's draft beyond its name.
@@ -771,6 +780,7 @@ impl Dialog {
             reactors: None,
             forwarding: None,
             schedule: None,
+            roles: None,
             category: None,
             add_emoji: None,
             categories: Vec::new(),
@@ -798,6 +808,7 @@ impl Dialog {
             Kind::ForwardConversation => "Forwarded conversation".into(),
             Kind::Official => "Welcome to Caper".into(),
             Kind::Schedule => self.schedule_name(Part::Title),
+            Kind::Roles => self.roles_name(Part::Title),
             Kind::Edit => "Edit message".into(),
             Kind::Delete => "Delete message?".into(),
             Kind::History => "Message history".into(),
@@ -855,7 +866,7 @@ impl Dialog {
             Kind::Category => self.category_note(),
             Kind::AddEmoji => caper_client::custom_emoji::DESCRIPTION.into(),
             Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation | Kind::Official => String::new(),
-            Kind::Schedule => String::new(),
+            Kind::Schedule | Kind::Roles => String::new(),
             Kind::InvitePeople => self.invite_people_note(),
             Kind::Update => self.update_note(),
             Kind::LeaveSpace => "You will lose access to its channels and conversations. An owner can add you again later.".into(),
@@ -1054,6 +1065,7 @@ impl Dialog {
             (Kind::ForwardConversation, _) => "Close",
             (Kind::Official, _) => self.official_primary(),
             (Kind::Schedule, _) => "Schedule message",
+            (Kind::Roles, _) => "Save role",
         }
     }
 
@@ -1099,6 +1111,9 @@ impl Dialog {
         if self.schedule.is_some() {
             return self.schedule_enabled(part);
         }
+        if self.roles.is_some() {
+            return self.roles_enabled(part);
+        }
         match part {
             Part::Primary => {
                 !self.busy
@@ -1126,6 +1141,7 @@ impl Dialog {
                         Kind::Forward | Kind::ForwardConversation => self.forward_enabled(part),
                         Kind::Official => true,
                         Kind::Schedule => self.schedule_enabled(part),
+                        Kind::Roles => self.roles_enabled(part),
                     }
             }
             Part::Copy
@@ -1138,7 +1154,23 @@ impl Dialog {
             | Part::CreateLink
             | Part::LinkCopy(_)
             | Part::LinkRevoke(_) => self.invite_enabled(part),
-            Part::Retry if self.kind == Kind::InvitePeople => self.invite_enabled(part),
+            Part::Retry | Part::LinkAction(_) if self.kind == Kind::InvitePeople => {
+                self.invite_enabled(part)
+            }
+            Part::Roles(_) => self.roles_enabled(part),
+            // A channel's privacy and category need Manage channels.
+            Part::Toggle | Part::CategoryChoice(_)
+                if self.settings_channel().is_some()
+                    && !self.may(caper_client::permissions::MANAGE_CHANNELS) =>
+            {
+                false
+            }
+            Part::CancelInvite(_) if self.settings_channel().is_some() => {
+                !self.busy && self.may(caper_client::permissions::MANAGE_ROLES)
+            }
+            Part::CancelInvite(_) if self.managing().is_some() => {
+                !self.busy && self.may(caper_client::permissions::MANAGE_INVITES)
+            }
             Part::Retry if self.kind == Kind::Reactions => self.part_rect(part).is_some(),
             Part::ReactorTab(_) | Part::ReactorPerson(_) | Part::Forward(_) => true,
             Part::Emoji | Part::EmojiRemove | Part::CategoryChoice(_) => !self.busy,
@@ -1204,6 +1236,9 @@ impl Dialog {
         if self.schedule.is_some() {
             return self.schedule_hit(x, y);
         }
+        if self.roles.is_some() {
+            return self.roles_hit(x, y);
+        }
         self.parts
             .iter()
             .find(|(p, r)| {
@@ -1245,6 +1280,7 @@ impl Dialog {
                         | Part::Emoji
                         | Part::EmojiRemove
                         | Part::CategoryChoice(_)
+                        | Part::Roles(_)
                 ) || p.emoji_button())
                     && contains(*r, x, y)
                     && match self.kind {
@@ -1299,6 +1335,9 @@ impl Dialog {
         }
         if self.schedule.is_some() {
             return self.relayout_schedule(g, w, h);
+        }
+        if self.roles.is_some() {
+            return self.relayout_roles(g, w, h);
         }
         if self.kind == Kind::History {
             return self.relayout_history(g, w, h);
@@ -1590,6 +1629,9 @@ impl Dialog {
             if self.schedule.is_some() {
                 return self.draw_schedule(g, dc);
             }
+            if self.roles.is_some() {
+                return self.draw_roles(g, dc);
+            }
             if self.kind == Kind::History {
                 return self.draw_history(g, dc);
             }
@@ -1792,6 +1834,7 @@ impl Dialog {
                                 avatar_asset: p.avatar_asset.clone(),
                                 avatar_url: p.avatar_url.clone(),
                                 owner: false,
+                                role_ids: Vec::new(),
                             };
                             let sub = format!("@{}", p.username);
                             crate::space_settings::draw_person(g, dc, &m, &sub, (x, y, pw, ph))?;
@@ -2398,6 +2441,7 @@ impl App {
                 | Kind::InvitePeople
                 | Kind::Profile
                 | Kind::Forward
+                | Kind::Roles
         );
         self.dialog = Some(d);
         if editing {
@@ -2568,6 +2612,9 @@ impl App {
         }
         if d.schedule.is_some() {
             return self.schedule_activate(part);
+        }
+        if d.roles.is_some() {
+            return self.roles_activate(part);
         }
         if d.kind == Kind::Update {
             return self.update_activate(part);
@@ -2863,7 +2910,8 @@ impl App {
             | Part::CategoryLabel
             | Part::EmojiForm(_)
             | Part::SpaceEmoji(_)
-            | Part::Schedule(_) => {}
+            | Part::Schedule(_)
+            | Part::Roles(_) => {}
         }
         self.dialog_changed();
         if let Err(e) = self.drain_live() {
@@ -3147,6 +3195,10 @@ impl App {
             self.schedule_key(VIRTUAL_KEY(wp.0 as u16), shift);
             return done;
         }
+        if d.roles.is_some() && msg == WM_KEYDOWN {
+            self.roles_key(VIRTUAL_KEY(wp.0 as u16), ctrl, shift);
+            return done;
+        }
         match msg {
             WM_MOUSEMOVE => {
                 self.pointer = Some((x, y));
@@ -3236,7 +3288,11 @@ impl App {
             WM_MOUSEWHEEL
                 if matches!(
                     d.kind,
-                    Kind::History | Kind::Browse | Kind::InvitePeople | Kind::Reactions
+                    Kind::History
+                        | Kind::Browse
+                        | Kind::InvitePeople
+                        | Kind::Reactions
+                        | Kind::Roles
                 ) =>
             {
                 let notches = (wp.0 >> 16) as u16 as i16 as f32 / 120.0;
@@ -3452,6 +3508,7 @@ impl App {
                         | Kind::Category
                         | Kind::AddEmoji
                         | Kind::InvitePeople
+                        | Kind::Roles
                 ) && d.field.focused
                     && !d.busy
                     && !ctrl

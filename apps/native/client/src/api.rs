@@ -1350,6 +1350,195 @@ impl Api {
         self.request(Method::GET, url.as_str(), Some(token), None, None)
     }
 
+    /// Creates a role just above `@everyone`, from a template key or blank.
+    pub fn create_role(
+        &self,
+        token: &str,
+        space: &str,
+        name: &str,
+        color: Option<u32>,
+        permissions: Option<u64>,
+        template: Option<&str>,
+    ) -> Result<crate::model::Role, ApiError> {
+        let mut body = json!({"name":name});
+        if let Some(color) = color {
+            body["color"] = json!(color);
+        }
+        if let Some(permissions) = permissions {
+            body["permissions"] = json!(crate::permissions::format(permissions));
+        }
+        if let Some(template) = template {
+            body["template"] = json!(template);
+        }
+        self.request(
+            Method::POST,
+            &format!("api/spaces/{space}/roles"),
+            Some(token),
+            None,
+            Some(body),
+        )
+    }
+
+    /// Changes a role's name, color (`Some(None)` clears it) or bits.
+    pub fn update_role(
+        &self,
+        token: &str,
+        space: &str,
+        role: &str,
+        name: Option<&str>,
+        color: Option<Option<u32>>,
+        permissions: Option<u64>,
+    ) -> Result<(), ApiError> {
+        let mut body = json!({});
+        if let Some(name) = name {
+            body["name"] = json!(name);
+        }
+        if let Some(color) = color {
+            body["color"] = json!(color);
+        }
+        if let Some(permissions) = permissions {
+            body["permissions"] = json!(crate::permissions::format(permissions));
+        }
+        checked(self.raw(
+            Method::PATCH,
+            &format!("api/spaces/{space}/roles/{role}"),
+            Some(token),
+            None,
+            Some(body),
+        )?)
+        .map(|_| ())
+    }
+
+    pub fn delete_role(&self, token: &str, space: &str, role: &str) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::DELETE,
+            &format!("api/spaces/{space}/roles/{role}"),
+            Some(token),
+            None,
+            None,
+        )?)
+        .map(|_| ())
+    }
+
+    /// Every role but `@everyone`, highest first.
+    pub fn order_roles(&self, token: &str, space: &str, roles: &[String]) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::PUT,
+            &format!("api/spaces/{space}/roles/order"),
+            Some(token),
+            None,
+            Some(json!({"roles":roles})),
+        )?)
+        .map(|_| ())
+    }
+
+    /// Sets a member's roles; answers the roles they now hold (roles at or
+    /// above your rank stay as they were).
+    pub fn set_member_roles(
+        &self,
+        token: &str,
+        space: &str,
+        member: &str,
+        roles: &[String],
+    ) -> Result<Vec<String>, ApiError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Held {
+            role_ids: Vec<String>,
+        }
+        self.request::<Held>(
+            Method::PUT,
+            &format!("api/spaces/{space}/members/{member}/roles"),
+            Some(token),
+            None,
+            Some(json!({"roleIds":roles})),
+        )
+        .map(|held| held.role_ids)
+    }
+
+    /// A channel's overwrites, `@everyone` first.
+    pub fn overwrites(
+        &self,
+        token: &str,
+        space: &str,
+        channel: &str,
+    ) -> Result<Vec<crate::model::Overwrite>, ApiError> {
+        self.request::<crate::model::Overwrites>(
+            Method::GET,
+            &format!("api/spaces/{space}/channels/{channel}/overwrites"),
+            Some(token),
+            None,
+            None,
+        )
+        .map(|list| list.overwrites)
+    }
+
+    /// Saves one overwrite; both empty removes it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_overwrite(
+        &self,
+        token: &str,
+        space: &str,
+        channel: &str,
+        kind: crate::model::OverwriteKind,
+        id: &str,
+        allow: u64,
+        deny: u64,
+    ) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::PUT,
+            &format!(
+                "api/spaces/{space}/channels/{channel}/overwrites/{}/{id}",
+                kind.as_str()
+            ),
+            Some(token),
+            None,
+            Some(json!({
+                "allow": crate::permissions::format(allow),
+                "deny": crate::permissions::format(deny),
+            })),
+        )?)
+        .map(|_| ())
+    }
+
+    pub fn delete_overwrite(
+        &self,
+        token: &str,
+        space: &str,
+        channel: &str,
+        kind: crate::model::OverwriteKind,
+        id: &str,
+    ) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::DELETE,
+            &format!(
+                "api/spaces/{space}/channels/{channel}/overwrites/{}/{id}",
+                kind.as_str()
+            ),
+            Some(token),
+            None,
+            None,
+        )?)
+        .map(|_| ())
+    }
+
+    /// A page of the audit log, newest first, older than `before`.
+    pub fn audit_log(
+        &self,
+        token: &str,
+        space: &str,
+        before: Option<&str>,
+    ) -> Result<crate::model::AuditPage, ApiError> {
+        let mut url = self
+            .base
+            .join(&format!("api/spaces/{space}/audit-log"))
+            .expect("valid API path");
+        if let Some(before) = before {
+            url.query_pairs_mut().append_pair("before", before);
+        }
+        self.request(Method::GET, url.as_str(), Some(token), None, None)
+    }
+
     pub fn add_member(
         &self,
         token: &str,
@@ -2378,6 +2567,18 @@ const SERVER_ERRORS: &[(&str, &str)] = &[
     (
         "owner cannot be removed",
         "The space owner can’t be removed.",
+    ),
+    (
+        "missing permission",
+        "You don’t have permission to do that.",
+    ),
+    (
+        "role hierarchy",
+        "You can only change roles and people below your highest role.",
+    ),
+    (
+        "role limit reached",
+        "This space has reached its limit of 100 roles.",
     ),
     (
         "public channels are self-joined",

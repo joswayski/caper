@@ -45,6 +45,7 @@ mod rail_drag;
 mod reactors;
 mod recording;
 mod ring;
+mod roles;
 mod schedule;
 mod screen_view;
 mod settings;
@@ -1414,6 +1415,8 @@ impl App {
                 live::Update::Official(answer) => self.official_answer(answer),
                 live::Update::InvitePeople(answer) => self.invite_people_answer(*answer),
                 live::Update::ChannelSettings(id) => self.open_channel_settings(&id),
+                live::Update::Permissions => self.permissions_changed(),
+                live::Update::Roles(request, update) => self.roles_update(request, *update),
                 live::Update::Categories(sidebar) => {
                     let (c, ids) = *sidebar;
                     self.categories_changed(c, ids);

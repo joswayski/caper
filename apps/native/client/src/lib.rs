@@ -54,6 +54,7 @@ pub mod names;
 pub mod navigation;
 pub mod notifications;
 pub mod os_notifications;
+pub mod permissions;
 pub mod pictures;
 pub mod player;
 pub mod profile_dm;

@@ -997,6 +997,7 @@ mod composer_tests {
             username: username.into(),
             display_name: username.to_uppercase(),
             owner: false,
+            role_ids: Vec::new(),
         }
     }
 
@@ -1104,6 +1105,7 @@ mod composer_tests {
             username: username.into(),
             display_name: display_name.into(),
             owner: false,
+            role_ids: Vec::new(),
         };
         let known = |id: &str, username: &str, display_name: &str| KnownPerson {
             admin: false,
@@ -1200,6 +1202,7 @@ mod composer_tests {
             username: "alex".into(),
             display_name: "Alex".into(),
             owner: false,
+            role_ids: Vec::new(),
         };
         let direct = DirectConversation {
             id: "dm".into(),
@@ -1255,6 +1258,7 @@ mod composer_tests {
                 avatar_asset: None,
                 avatar_url: None,
                 owner: false,
+                role_ids: Vec::new(),
             },
             Member {
                 admin: false,
@@ -1265,6 +1269,7 @@ mod composer_tests {
                 avatar_asset: None,
                 avatar_url: None,
                 owner: false,
+                role_ids: Vec::new(),
             },
         ];
         assert_eq!(

@@ -21,6 +21,7 @@ use caper_client::mentions;
 use caper_client::model::{Member, Space, SpaceLimits, Spaces};
 use caper_client::names::{channel_name_error, normalize_channel, space_name_error};
 use caper_client::notifications::Scope;
+use caper_client::permissions;
 use caper_client::worker::{AccountOperation, AccountResult, AdminOperation, AdminResult, Command};
 use gtk::{gio, glib, prelude::*};
 use std::collections::BTreeSet;
@@ -158,7 +159,7 @@ pub(super) struct Admin {
     error: Option<String>,
     /// The managed private channel, or `None` for the space.
     channel: Option<String>,
-    members: Vec<Member>,
+    pub(super) members: Vec<Member>,
     invited: Vec<Member>,
     member_error: Option<&'static str>,
     member_status: Option<&'static str>,
@@ -169,7 +170,7 @@ pub(super) struct Admin {
     join_messages: JoinMessages,
     join: Join,
     /// Advanced when lists change, so they redraw.
-    revision: u64,
+    pub(super) revision: u64,
     refresh_request: u64,
     refreshing: bool,
     /// Advanced by each change made here: an older refresh is dropped.
@@ -201,14 +202,54 @@ impl State {
         self.layout += 1;
     }
 
-    /// You own the open space.
-    pub(super) fn owner(&self) -> bool {
+    /// You own the open space: only the owner deletes it.
+    pub(super) fn owns(&self) -> bool {
         self.account
             .as_ref()
             .zip(self.detail.as_ref())
             .is_some_and(|(account, detail)| {
                 account.id == detail.space.owner_id && !detail.space.demo
             })
+    }
+
+    pub(super) fn me(&self) -> Option<&str> {
+        self.account.as_ref().map(|account| account.id.as_str())
+    }
+
+    /// You hold any of the space bits `flags` in the open space.
+    pub(super) fn can(&self, flags: u64) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|detail| detail.can(self.me(), flags))
+    }
+
+    /// Your bits in the open conversation: every bit in a DM.
+    pub(super) fn channel_bits(&self) -> u64 {
+        match (&self.detail, &self.channel) {
+            (Some(detail), Some(channel)) if self.direct.is_none() => {
+                if detail.space.demo {
+                    0
+                } else {
+                    detail.channel_bits(channel, self.me())
+                }
+            }
+            _ => permissions::ALL,
+        }
+    }
+
+    /// You hold any of the channel bits `flags` in the open conversation.
+    pub(super) fn can_here(&self, flags: u64) -> bool {
+        self.channel_bits() & flags != 0
+    }
+
+    /// Your rank in the open space (`SpaceDetail::rank`).
+    pub(super) fn rank(&self) -> i64 {
+        self.detail.as_ref().map_or(0, |detail| {
+            detail.rank(
+                self.me(),
+                self.member_pages.iter().flat_map(|pages| pages.known()),
+            )
+        })
     }
 
     fn can_leave_space(&self) -> bool {
@@ -421,6 +462,11 @@ pub(super) struct AdminWindow {
     /// The category dialog's emoji choice.
     emoji: Option<EmojiChoice>,
     join_messages: Option<JoinRow>,
+    /// Manage space's Roles, and its Audit log.
+    pub(super) roles: Option<gtk::Box>,
+    pub(super) audit: Option<gtk::Box>,
+    /// Channel settings' Permissions.
+    pub(super) overwrites: Option<gtk::Box>,
 }
 
 /// Manage space's "Post in" picker: Off, then each public channel.
@@ -682,11 +728,10 @@ impl App {
             item
         };
         let detail = state.detail.as_ref()?;
-        let owner = state.owner();
         let menu = gio::Menu::new();
         match scope {
             Scope::Space(space) if *space == detail.space.id => {
-                if owner {
+                if state.can(permissions::CREATE_INVITES) {
                     menu.append_item(&item("Invite people…", "admin.invite", "", Icon::UserPlus));
                 }
                 if detail.space.icon().is_some_and(|icon| icon.url.is_some()) {
@@ -697,14 +742,15 @@ impl App {
                         Icon::Link,
                     ));
                 }
-                if owner {
+                if state.can(permissions::SETTINGS) {
                     menu.append_item(&item(
                         "Space settings",
                         "admin.manage-space",
                         "",
                         Icon::Settings,
                     ));
-                } else if state.can_leave_space() {
+                }
+                if state.can_leave_space() {
                     menu.append_item(&item("Leave space", "admin.leave-space", "", Icon::LogOut));
                 }
             }
@@ -714,7 +760,7 @@ impl App {
                     .iter()
                     .find(|item| item.id == *channel)?
                     .private;
-                if owner && !private {
+                if state.can(permissions::CREATE_INVITES) && !private {
                     menu.append_item(&item(
                         "Invite people…",
                         "admin.invite",
@@ -722,7 +768,7 @@ impl App {
                         Icon::UserPlus,
                     ));
                 }
-                if owner {
+                if state.can(permissions::CHANNEL_SETTINGS) {
                     menu.append_item(&item(
                         "Channel settings",
                         "admin.manage-channel",
@@ -760,7 +806,7 @@ impl App {
             let menu = gio::Menu::new();
             let top = gio::Menu::new();
             top.append_item(&item("Browse channels", "admin.browse", Icon::Search));
-            if state.owner() {
+            if state.can(permissions::CREATE_INVITES) {
                 top.append_item(&item("Invite people…", "admin.invite", Icon::UserPlus));
             }
             if detail.space.icon().is_some_and(|icon| icon.url.is_some()) {
@@ -773,14 +819,15 @@ impl App {
             menu.append_section(None, &top);
             Self::notification_sections(&state, &Scope::Space(detail.space.id.clone()), &menu);
             let last = gio::Menu::new();
-            if state.can_leave_space() {
-                last.append_item(&item("Leave space", "admin.leave-space", Icon::LogOut));
-            } else if state.owner() {
+            if state.can(permissions::SETTINGS) {
                 last.append_item(&item(
                     "Space settings",
                     "admin.manage-space",
                     Icon::Settings,
                 ));
+            }
+            if state.can_leave_space() {
+                last.append_item(&item("Leave space", "admin.leave-space", Icon::LogOut));
             }
             menu.append_section(None, &last);
             menu
@@ -815,21 +862,29 @@ impl App {
                 crate::images::set_menu_icon(&item, icon);
                 item
             };
-            let owner = account.id == space.owner_id;
+            // The rail's copy of the space carries your bits (`GET
+            // /api/spaces`); the open space's are fresher.
+            let me = Some(account.id.as_str());
+            let can = |flags| match state.detail.as_ref() {
+                Some(detail) if detail.space.id == space.id => detail.can(me, flags),
+                _ => space.can(me, flags),
+            };
             let menu = gio::Menu::new();
             let top = gio::Menu::new();
             top.append_item(&item("Browse channels", "browse", Icon::Search));
-            if owner {
+            if can(permissions::CREATE_INVITES) {
                 top.append_item(&item("Invite people…", "invite", Icon::UserPlus));
             }
             menu.append_section(None, &top);
             Self::notification_sections(&state, &Scope::Space(space.id.clone()), &menu);
             let last = gio::Menu::new();
-            last.append_item(&if owner {
-                item("Space settings", "manage-space", Icon::Settings)
-            } else {
-                item("Leave space", "leave-space", Icon::LogOut)
-            });
+            if can(permissions::SETTINGS) {
+                last.append_item(&item("Space settings", "manage-space", Icon::Settings));
+            }
+            // The owner can't leave their space.
+            if account.id != space.owner_id {
+                last.append_item(&item("Leave space", "leave-space", Icon::LogOut));
+            }
             menu.append_section(None, &last);
             menu
         };
@@ -1027,7 +1082,7 @@ impl App {
     pub(super) fn open_create_channel_in(self: &Rc<Self>, category: Option<String>) {
         {
             let mut state = self.state.borrow_mut();
-            if !state.owner() || !state.can_create_channel() {
+            if !state.can(permissions::MANAGE_CHANNELS) || !state.can_create_channel() {
                 return;
             }
             Self::admin_reset(&mut state, Dialog::CreateChannel);
@@ -1044,7 +1099,7 @@ impl App {
                 Some(id) => state.saved_category_fields(id).is_some(),
                 None => state.can_create_category(),
             };
-            if !state.owner() || !allowed {
+            if !state.can(permissions::MANAGE_CHANNELS) || !allowed {
                 return;
             }
             Self::admin_reset(&mut state, Dialog::Category(category));
@@ -1094,20 +1149,24 @@ impl App {
             .map_or_else(Vec::new, |detail| detail.members.clone());
         state.admin.invited.clear();
         let request = state.admin.links.request.wrapping_add(1);
+        // Only what your bits let you read is asked for.
+        let links = state.can(permissions::INVITE_SETTINGS);
         state.admin.links = Links {
             request,
             default_request: state.admin.links.default_request,
             space: Some(space.clone()),
-            loading: true,
+            loading: links,
             ..Links::default()
         };
-        self.account_op(
-            state,
-            AccountOperation::LoadInviteLinks {
-                space: space.clone(),
-                request,
-            },
-        );
+        if links {
+            self.account_op(
+                state,
+                AccountOperation::LoadInviteLinks {
+                    space: space.clone(),
+                    request,
+                },
+            );
+        }
         state.admin.vanity = Vanity {
             space: Some(space.clone()),
             ..Vanity::default()
@@ -1116,21 +1175,24 @@ impl App {
             space: Some(space.clone()),
             ..JoinMessages::default()
         };
-        self.account_op(
-            state,
-            AccountOperation::VanityLink {
-                space: space.clone(),
-                request,
-                change: None,
-            },
-        );
-        for operation in [
-            AdminOperation::LoadMembers {
-                space: space.clone(),
-                channel: None,
-            },
-            AdminOperation::LoadInvitations { space },
-        ] {
+        if state.can(permissions::VIEW_SETTINGS | permissions::MANAGE_INVITES) {
+            self.account_op(
+                state,
+                AccountOperation::VanityLink {
+                    space: space.clone(),
+                    request,
+                    change: None,
+                },
+            );
+        }
+        let mut operations = vec![AdminOperation::LoadMembers {
+            space: space.clone(),
+            channel: None,
+        }];
+        if links {
+            operations.push(AdminOperation::LoadInvitations { space });
+        }
+        for operation in operations {
             self.worker.send(Command::Admin {
                 generation: state.generation,
                 token: token.clone(),
@@ -1143,11 +1205,12 @@ impl App {
     pub(super) fn open_manage_space(self: &Rc<Self>) {
         {
             let mut state = self.state.borrow_mut();
-            if !state.owner() {
+            if !state.can(permissions::SETTINGS) {
                 return;
             }
             Self::admin_reset(&mut state, Dialog::ManageSpace);
             self.load_space_admin(&mut state);
+            self.open_roles(&mut state, None);
         }
         self.render_admin();
     }
@@ -1155,7 +1218,7 @@ impl App {
     pub(super) fn open_invite_people(self: &Rc<Self>, channel: Option<String>) {
         {
             let mut state = self.state.borrow_mut();
-            if !state.owner() {
+            if !state.can(permissions::CREATE_INVITES) {
                 return;
             }
             Self::admin_reset(&mut state, Dialog::InvitePeople);
@@ -1201,14 +1264,16 @@ impl App {
             let Some((_, private)) = state.saved_channel(id) else {
                 return;
             };
-            if !state.owner() {
+            if !state.can(permissions::CHANNEL_SETTINGS) {
                 return;
             }
             Self::admin_reset(&mut state, Dialog::ManageChannel(id.into()));
+            self.open_roles(&mut state, Some(id.into()));
             state.admin.channel = Some(id.into());
             state.admin.members.clear();
             state.admin.invited.clear();
             if private
+                && state.can(permissions::VIEW_SETTINGS | permissions::MANAGE_ROLES)
                 && let (Some(token), Some(space)) = (state.token.clone(), state.space.clone())
             {
                 self.worker.send(Command::Admin {
@@ -1442,8 +1507,11 @@ impl App {
                     _ => state.admin.dialog = None,
                 }
             }
-            AdminResult::Categories(detail) => {
+            AdminResult::Categories(mut detail) => {
                 if state.space.as_deref() == Some(detail.space.id.as_str()) {
+                    if let Some(previous) = &state.detail {
+                        detail.keep_permissions(previous);
+                    }
                     state.detail = Some(*detail);
                 }
                 admin.dialog = None;
@@ -1529,10 +1597,12 @@ impl App {
                 self.voice.borrow_mut().revoke_channel(&channel);
                 admin.confirm = None;
                 if let Some(mut detail) = state.detail.clone() {
-                    let owner = state.owner();
+                    // Administrators (the owner too) keep seeing private
+                    // channels they leave.
+                    let admin = state.can(permissions::ADMINISTRATOR);
                     detail
                         .channels
-                        .retain(|item| item.id != channel || !item.private || owner);
+                        .retain(|item| item.id != channel || !item.private || admin);
                     for item in &mut detail.channels {
                         if item.id == channel {
                             item.joined = false;
@@ -1543,7 +1613,7 @@ impl App {
             }
             AdminResult::ChannelMembership {
                 detail, channel, ..
-            } => self.membership(state, detail, channel),
+            } => self.membership(state, *detail, channel),
             AdminResult::ChannelInvitationDeclined(channel) => {
                 if let Some(detail) = &mut state.detail {
                     detail
@@ -1572,6 +1642,10 @@ impl App {
                 .find(|item| item.joined)
                 .map(|item| item.id.clone())
         };
+        let mut detail = detail;
+        if let Some(previous) = &state.detail {
+            detail.keep_permissions(previous);
+        }
         state.detail = Some(detail);
         // As on the desktop, the channel opens (as a preview once left).
         self.navigate(state, space, next);
@@ -1858,10 +1932,16 @@ impl App {
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return;
         };
+        self.request_membership(&mut state, false);
+    }
+
+    /// Reloads the spaces list and the open space; `fresh` supersedes a
+    /// reload in flight, which may predate the change.
+    pub(super) fn request_membership(&self, state: &mut State, fresh: bool) {
         let Some(token) = state.token.clone() else {
             return;
         };
-        if state.account.is_none() || state.admin.refreshing || state.admin.busy {
+        if state.account.is_none() || state.admin.refreshing && !fresh || state.admin.busy {
             return;
         }
         state.admin.refresh_request += 1;
@@ -1940,6 +2020,11 @@ impl App {
                     .map(|item| item.joined)
             })
         };
+        let mut detail = detail;
+        if let Some(previous) = &state.detail {
+            detail.keep_permissions(previous);
+        }
+        state.admin.revision += 1;
         let previous = state.detail.replace(detail);
         let first = state.detail.as_ref().and_then(|detail| {
             detail
@@ -2127,20 +2212,19 @@ impl App {
             category: None,
             emoji: None,
             join_messages: None,
+            roles: None,
+            audit: None,
+            overwrites: None,
         };
         let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         match &dialog {
             Dialog::CreateSpace | Dialog::ManageSpace => {
                 let manage = dialog == Dialog::ManageSpace;
-                if manage {
-                    body.append(&hint(
-                        "Only the owner can change this space and its membership.",
-                    ));
-                    if state.owner()
-                        && let Some(space) = state.space.clone()
-                    {
-                        widgets.icon = Some(self.build_icon_row(&body, &space));
-                    }
+                if manage
+                    && state.can(permissions::MANAGE_SPACE)
+                    && let Some(space) = state.space.clone()
+                {
+                    widgets.icon = Some(self.build_icon_row(&body, &space));
                 }
                 let name_label = label("Space name", &["field", "plain"]);
                 body.append(&name_label);
@@ -2150,6 +2234,8 @@ impl App {
                 name.set_max_length(80);
                 if manage {
                     name.set_text(&state.space_name());
+                    // Manage space renames it; others read its name.
+                    name.set_editable(state.can(permissions::MANAGE_SPACE));
                 }
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 name.set_hexpand(true);
@@ -2157,23 +2243,35 @@ impl App {
                 body.append(&row);
                 body.append(&error);
                 if manage {
-                    let save = button("Save name", "");
-                    row.append(&save);
-                    widgets.submit = Some(save);
+                    // Each section shows to those whose bits it needs.
+                    if state.can(permissions::MANAGE_SPACE) {
+                        let save = button("Save name", "");
+                        row.append(&save);
+                        widgets.submit = Some(save);
+                    }
+                    if state.can(permissions::INVITE_SETTINGS) {
+                        body.append(&separator());
+                        self.build_custom_links(&state, &body, &mut widgets);
+                    }
+                    if state.can(permissions::VIEW_SETTINGS | permissions::MANAGE_INVITES) {
+                        body.append(&separator());
+                        self.build_vanity(&body, &mut widgets);
+                    }
+                    if state.can(permissions::MANAGE_SPACE) {
+                        body.append(&separator());
+                        self.build_join_messages(&state, &body, &mut widgets);
+                    }
                     body.append(&separator());
-                    self.build_custom_links(&state, &body, &mut widgets);
-                    body.append(&separator());
-                    self.build_vanity(&body, &mut widgets);
-                    body.append(&separator());
-                    self.build_join_messages(&state, &body, &mut widgets);
-                    body.append(&separator());
+                    // Custom emoji: the list says whether you can add them.
                     if let Some(space) = state.space.clone() {
                         self.build_emoji_section(&body, &space);
                         body.append(&separator());
                     }
-                    let invited = gtk::Box::new(gtk::Orientation::Vertical, 6);
-                    body.append(&invited);
-                    widgets.invited = Some(invited);
+                    if state.can(permissions::INVITE_SETTINGS) {
+                        let invited = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                        body.append(&invited);
+                        widgets.invited = Some(invited);
+                    }
                     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                     line.set_margin_top(10);
                     line.append(&heading("Members"));
@@ -2181,17 +2279,28 @@ impl App {
                     line.append(&count);
                     widgets.members_count = Some(count);
                     body.append(&line);
-                    self.build_member_row(&body, &mut widgets, "Invite");
+                    if state.can(permissions::CREATE_INVITES) {
+                        self.build_member_row(&body, &mut widgets, "Invite");
+                    }
                     let members = gtk::Box::new(gtk::Orientation::Vertical, 4);
                     body.append(&members);
                     widgets.members = Some(members);
                     body.append(&separator());
-                    self.build_delete(
-                        &body,
-                        "Delete space",
-                        "Delete this space and all its channels for every member.",
-                        None,
-                    );
+                    widgets.roles = Some(self.build_roles(&body));
+                    if state.can(permissions::VIEW_AUDIT_LOG) {
+                        body.append(&separator());
+                        widgets.audit = Some(self.build_audit(&body));
+                    }
+                    // Only the owner deletes the space.
+                    if state.owns() {
+                        body.append(&separator());
+                        self.build_delete(
+                            &body,
+                            "Delete space",
+                            "Delete this space and all its channels for every member.",
+                            None,
+                        );
+                    }
                 } else {
                     let cancel = button("Cancel", "");
                     let create = button("Create space", "primary");
@@ -2247,6 +2356,9 @@ impl App {
                     _ => None,
                 };
                 let saved = channel.as_deref().and_then(|id| state.saved_channel(id));
+                // Manage channels edits it; View settings and Manage roles
+                // reach its members and permissions.
+                let edit = state.can(permissions::MANAGE_CHANNELS);
                 body.append(&label("Channel name", &["field", "plain"]));
                 let name: gtk::Entry = crate::app::named("GtkEntry", "Channel name");
                 name.set_placeholder_text(Some("project-updates"));
@@ -2257,6 +2369,7 @@ impl App {
                 if let Some((saved, _)) = &saved {
                     name.set_text(saved);
                 }
+                name.set_editable(edit);
                 body.append(&name);
                 if channel.is_none() {
                     body.append(&hint(
@@ -2266,6 +2379,8 @@ impl App {
                 let private = gtk::CheckButton::with_label("Private channel");
                 private.set_active(saved.as_ref().is_some_and(|(_, private)| *private));
                 private.set_margin_top(6);
+                private.set_can_target(edit);
+                private.set_focusable(edit);
                 body.append(&private);
                 let private_hint = hint("");
                 body.append(&private_hint);
@@ -2288,6 +2403,8 @@ impl App {
                     body.append(&category_label);
                     let dropdown: gtk::DropDown = crate::app::named("GtkDropDown", "Category");
                     dropdown.set_model(Some(&gtk::StringList::new(&titles)));
+                    dropdown.set_can_target(edit);
+                    dropdown.set_focusable(edit);
                     dropdown
                         .set_selected(ids.iter().position(|id| *id == current).unwrap_or(0) as u32);
                     dropdown.set_halign(gtk::Align::Start);
@@ -2304,7 +2421,9 @@ impl App {
                     line.append(&count);
                     grants.append(&line);
                     widgets.members_count = Some(count);
-                    self.build_member_row(&grants, &mut widgets, "Add");
+                    if state.can(permissions::MANAGE_ROLES) {
+                        self.build_member_row(&grants, &mut widgets, "Add");
+                    }
                     let members = gtk::Box::new(gtk::Orientation::Vertical, 4);
                     grants.append(&members);
                     let invited = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -2313,13 +2432,19 @@ impl App {
                     widgets.members = Some(members);
                     widgets.invited = Some(invited);
                     widgets.grants = Some(grants);
-                    body.append(&separator());
-                    self.build_delete(
-                        &body,
-                        "Delete channel",
-                        "Delete this channel for everyone in the space.",
-                        Some(channel.clone()),
-                    );
+                    if state.can(permissions::VIEW_SETTINGS | permissions::MANAGE_ROLES) {
+                        body.append(&separator());
+                        widgets.overwrites = Some(self.build_overwrites(&body));
+                    }
+                    if edit {
+                        body.append(&separator());
+                        self.build_delete(
+                            &body,
+                            "Delete channel",
+                            "Delete this channel for everyone in the space.",
+                            Some(channel.clone()),
+                        );
+                    }
                 } else {
                     let cancel = button("Cancel", "");
                     let create = button("Create channel", "primary");
@@ -3376,7 +3501,10 @@ impl App {
             }
             let text = row.entry.text();
             let changed = text.as_str() != vanity.code.as_deref().unwrap_or_default();
+            let manage = state.can(permissions::MANAGE_INVITES);
             row.entry.set_sensitive(vanity.loaded && !vanity.pending);
+            row.entry.set_editable(manage);
+            row.save.set_visible(manage);
             row.save.set_label(if vanity.code.is_some() {
                 "Change"
             } else {
@@ -3386,7 +3514,7 @@ impl App {
                 .set_sensitive(vanity.loaded && !vanity.pending && changed && !text.is_empty());
             let live = vanity.code.is_some() && !changed;
             row.copy.set_visible(live);
-            row.off.set_visible(live);
+            row.off.set_visible(live && manage);
             row.off.set_sensitive(!vanity.pending);
             set_error(&row.error, vanity.error.as_deref());
         }
@@ -3570,9 +3698,10 @@ impl App {
                     "Create separate link"
                 },
             );
-            custom
-                .root
-                .set_visible(widgets.dialog == Dialog::ManageSpace || links.settings_open);
+            custom.root.set_visible(
+                (widgets.dialog == Dialog::ManageSpace || links.settings_open)
+                    && state.can(permissions::CREATE_INVITES),
+            );
         }
         if widgets.rendered == Some(admin.revision) {
             return;
@@ -3612,6 +3741,15 @@ impl App {
         }
         if let Some(preview) = &widgets.preview {
             self.render_preview(&state, preview);
+        }
+        if let Some(roles) = &widgets.roles {
+            self.render_roles(&state, roles);
+        }
+        if let Some(audit) = &widgets.audit {
+            self.render_audit(&state, audit);
+        }
+        if let Some(overwrites) = &widgets.overwrites {
+            self.render_overwrites(&state, overwrites);
         }
     }
 
@@ -3664,11 +3802,15 @@ impl App {
             popover.add_css_class("menu");
             popover.set_has_arrow(false);
             let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let manage = state.can(permissions::MANAGE_INVITES);
             for (text, icon, action) in [
                 ("Regenerate link", Icon::RotateCcw, Some(true)),
                 ("Custom links", Icon::Link, None),
                 ("Deactivate link", Icon::Ban, Some(false)),
-            ] {
+            ]
+            .into_iter()
+            .filter(|(_, _, action)| manage || action.is_none())
+            {
                 let item: gtk::Button = crate::app::named("GtkButton", text);
                 item.set_child(Some(&crate::ui::menu_line(&self.images, icon, text)));
                 item.add_css_class("flat");
@@ -3792,6 +3934,7 @@ impl App {
             );
             revoke.set_valign(gtk::Align::Center);
             revoke.set_sensitive(enabled);
+            revoke.set_visible(state.can(permissions::MANAGE_INVITES));
             let weak = Rc::downgrade(self);
             let code = link.code.clone();
             revoke.connect_clicked(move |_| {
@@ -3845,6 +3988,11 @@ impl App {
             row.append(&name);
             let cancel = button("Cancel", "");
             cancel.set_sensitive(!admin.busy);
+            cancel.set_visible(state.can(if channel.is_some() {
+                permissions::MANAGE_ROLES
+            } else {
+                permissions::MANAGE_INVITES
+            }));
             let weak = Rc::downgrade(self);
             let (user, channel) = (invitation.id.clone(), channel.clone());
             cancel.connect_clicked(move |_| {
@@ -3881,12 +4029,21 @@ impl App {
         clear(root);
         let admin = &state.admin;
         let channel = admin.channel.clone();
+        let rank = state.rank();
         for member in &admin.members {
             let row = self.person_row(member, 30);
             row.add_css_class("managed-member");
             let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
             text.set_hexpand(true);
-            text.append(&label(&member.display_name, &["strong"]));
+            let name = label(&member.display_name, &["strong"]);
+            if let Some(color) = state
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.member_color(member))
+            {
+                name.set_markup(&super::roles::colored(&member.display_name, color));
+            }
+            text.append(&name);
             text.append(&label(
                 &format!(
                     "@{}{}",
@@ -3896,7 +4053,20 @@ impl App {
                 &["muted", "small"],
             ));
             row.append(&text);
-            if !member.owner {
+            if channel.is_none()
+                && let Some(roles) = self.member_roles_button(state, member)
+            {
+                row.append(&roles);
+            }
+            // The owner can't be removed; others need a rank above theirs.
+            let removable = match &channel {
+                None => state
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail.can_remove(member, state.me(), rank)),
+                Some(_) => state.can(permissions::MANAGE_ROLES),
+            };
+            if !member.owner && removable {
                 let remove = button("Remove", "remove");
                 remove.set_valign(gtk::Align::Center);
                 let weak = Rc::downgrade(self);
@@ -4042,7 +4212,7 @@ impl App {
                 ("Cancel", "Leave space", true)
             }
             Confirm::LeaveChannel { channel, .. } => {
-                let private_loss = !state.owner()
+                let private_loss = !state.can(permissions::ADMINISTRATOR)
                     && state
                         .saved_channel(channel)
                         .is_some_and(|(_, private)| private);
@@ -4374,15 +4544,15 @@ impl App {
 
     pub(super) fn render_admin_sidebar(self: &Rc<Self>, state: &State) {
         let ui = &self.ui;
-        let owner = state.owner();
+        let channels = state.can(permissions::MANAGE_CHANNELS);
         ui.space_header.set_visible(state.detail.is_some());
         ui.space_header
-            .set_sensitive(owner || state.can_leave_space());
-        ui.new_channel.set_visible(owner);
+            .set_sensitive(state.can(permissions::SETTINGS) || state.can_leave_space());
+        ui.new_channel.set_visible(channels);
         ui.new_channel.set_sensitive(state.can_create_channel());
         ui.new_channel
             .set_tooltip_text(Some(&state.create_channel_tooltip()));
-        ui.channel_options.set_visible(owner);
+        ui.channel_options.set_visible(channels);
         clear(&ui.channel_invites);
         let invitations = state
             .detail

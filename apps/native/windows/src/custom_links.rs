@@ -115,8 +115,10 @@ impl Dialog {
             return !self.profile_enabled(Part::Number(0));
         }
         match self.number_focus() {
-            Some(NAME) => self.busy,
-            Some(VANITY) => self.inviting.as_ref().is_some_and(|ip| ip.vanity_pending),
+            Some(NAME) => self.busy || !self.name_editable(),
+            Some(VANITY) => self.inviting.as_ref().is_some_and(|ip| {
+                ip.vanity_pending || ip.bits & caper_client::permissions::MANAGE_INVITES == 0
+            }),
             Some(EMOJI) => self.inviting.as_ref().is_some_and(|ip| ip.emoji.pending),
             _ => self.inviting.as_ref().is_some_and(|ip| ip.pending),
         }

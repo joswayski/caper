@@ -151,6 +151,10 @@ pub enum ProfileEvent {
     Person(crate::model::Person),
     /// `space.updated`: a space you belong to was renamed or got a new icon.
     Space(crate::model::Space),
+    /// `space.permissions`: roles, member roles, overwrites or private
+    /// grants changed in this space (its id). Clients reload the space and
+    /// the spaces list for fresh bits.
+    Permissions(String),
     /// `notification.retracted`: this message (id) was deleted, so the
     /// notification shown for it is taken back. The account feed handles it.
     NotificationRetracted(String),
@@ -188,6 +192,10 @@ pub fn profiles_event(frame: &Value) -> Option<ProfileEvent> {
             .ok()
             .filter(|space| !space.id.is_empty())
             .map(ProfileEvent::Space),
+        "space.permissions" => event["spaceId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(|id| ProfileEvent::Permissions(id.to_owned())),
         "notification.retracted" => event["messageId"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -1250,6 +1258,17 @@ mod tests {
         assert_eq!(
             (space.name.as_str(), space.icon().unwrap().asset),
             ("Friends", "icon")
+        );
+        // A summary sent to every member carries no bits: the ones held
+        // before are kept.
+        assert_eq!(space.permissions, None);
+        assert_eq!(
+            profiles_event(&frame(json!({"type":"space.permissions","spaceId":"s1"}))),
+            Some(ProfileEvent::Permissions("s1".into()))
+        );
+        assert_eq!(
+            profiles_event(&frame(json!({"type":"space.permissions","spaceId":""}))),
+            None
         );
         assert_eq!(
             profiles_event(&frame(json!({

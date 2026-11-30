@@ -854,7 +854,8 @@ impl super::State {
         !profile.me && !self.blocked(id) && profile.username.is_some()
     }
 
-    /// Spaces you own that `id` is not in (the open one only if they aren't).
+    /// Spaces where you can invite (Create invites) that `id` is not in
+    /// (the open one only if they aren't).
     fn invitable_spaces(&self, id: &str) -> Vec<Space> {
         let member_of_open = self
             .detail
@@ -870,12 +871,15 @@ impl super::State {
         self.spaces
             .iter()
             .filter(|space| {
-                !space.demo
-                    && self
-                        .account
-                        .as_ref()
-                        .is_some_and(|account| account.id == space.owner_id)
-                    && member_of_open != Some(space.id.as_str())
+                let me = self.account.as_ref().map(|account| account.id.as_str());
+                // The open space's bits are fresher than the list's.
+                let invites = match self.detail.as_ref() {
+                    Some(detail) if detail.space.id == space.id => {
+                        detail.can(me, caper_client::permissions::CREATE_INVITES)
+                    }
+                    _ => space.can(me, caper_client::permissions::CREATE_INVITES),
+                };
+                me.is_some() && invites && member_of_open != Some(space.id.as_str())
             })
             .cloned()
             .collect()

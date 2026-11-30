@@ -471,7 +471,10 @@ impl App {
             return Vec::new();
         }
         let (spaces, channels) = self.invite_names();
-        let owner = self.live.as_ref().is_some_and(|l| l.owns_space());
+        let owner = self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.can(caper_client::permissions::MANAGE_CHANNELS));
         let headings = self.shown_categories().into_iter().flat_map(|k| {
             std::iter::once(Spot::Category(k)).chain(
                 owner

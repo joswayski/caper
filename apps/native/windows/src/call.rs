@@ -1114,6 +1114,8 @@ impl App {
             ),
             VPart::Previous => self.call_range().start > 0,
             VPart::Next => self.call_range().end < self.call_people().len(),
+            // Without Speak the microphone stays muted.
+            VPart::Mute => !self.live.as_ref().is_some_and(|l| l.speech_denied()),
             _ => true,
         }
     }
@@ -1436,7 +1438,7 @@ impl App {
     pub fn share_choices(&self) -> Vec<ShareChoice> {
         self.live
             .as_ref()
-            .filter(|live| live.voice.can_share() && live.voice.share.is_none())
+            .filter(|live| live.can_share_screen() && live.voice.share.is_none())
             .map_or_else(Vec::new, |live| live.voice.share_choices())
     }
 

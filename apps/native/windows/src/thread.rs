@@ -816,17 +816,19 @@ impl App {
             return Vec::new();
         };
         let enabled = !m.deleted && self.live.as_ref().is_some_and(|l| l.can_react());
+        let add = !m.deleted && self.live.as_ref().is_some_and(|l| l.can_add_reactions());
         let mut tools = Vec::new();
         if !m.deleted {
             tools.extend((0..3).map(|k| {
                 let emoji = actions::quick(k);
+                let on = m
+                    .reactions
+                    .iter()
+                    .any(|r| r.mine && actions::same_emoji(&r.emoji, &emoji));
                 ToolState {
                     tool: Tool::Quick(k),
-                    enabled,
-                    on: m
-                        .reactions
-                        .iter()
-                        .any(|r| r.mine && actions::same_emoji(&r.emoji, &emoji)),
+                    enabled: add || on,
+                    on,
                 }
             }));
             if enabled {
@@ -838,7 +840,7 @@ impl App {
             }
             tools.push(ToolState {
                 tool: Tool::Emoji,
-                enabled,
+                enabled: add,
                 on: false,
             });
         }
@@ -2618,7 +2620,12 @@ impl App {
             .offset((bx * s).round(), (by * s).round())?;
         if fresh || std::mem::take(&mut self.dirty.thread_box) {
             let (drafts, tiles, top, notice) = self.thread_uploads();
-            let placeholder = "Reply to thread\u{2026}";
+            // Without Send messages the box says why it takes nothing.
+            let placeholder = if self.live.as_ref().is_some_and(|l| l.can_react()) {
+                "Reply to thread\u{2026}"
+            } else {
+                caper_client::permissions::SEND_DENIED
+            };
             // Lit while its picker is open, as the channel's.
             let open = self
                 .gifs

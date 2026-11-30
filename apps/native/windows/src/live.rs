@@ -17,7 +17,7 @@ use caper_client::worker as core_worker;
 use caper_client::worker::{
     AccountOperation, AccountResult, AdminOperation, AdminResult, Command, Event, Worker,
 };
-use caper_client::{Host, api::Api, gateway, grouping, mentions, model as core};
+use caper_client::{Host, api::Api, gateway, grouping, mentions, model as core, permissions};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -220,6 +220,11 @@ pub enum Update {
     InvitePeople(Box<crate::invite_people::Answer>),
     /// A new private channel's settings open, as on web.
     ChannelSettings(String),
+    /// `space.permissions` reloaded the open space: its bits, roles and
+    /// members changed.
+    Permissions,
+    /// A roles request (`Live::roles`) answered.
+    Roles(u64, Box<RolesUpdate>),
     /// A category change saved: the sidebar's channels in their new order
     /// (`conversation`'s channels, categories and channel ids).
     Categories(Box<(Conversation, Ids)>),
@@ -273,6 +278,26 @@ pub enum Update {
     SendConfirmed,
     /// The official Caper space's offer, or its answer.
     Official(crate::official::Answer),
+}
+
+/// What a roles request brought back, once the space it reloaded is kept
+/// (`Live::detail`).
+pub enum RolesUpdate {
+    /// A role change saved; the role created or changed.
+    Saved(Option<String>),
+    MemberRoles {
+        member: String,
+        role_ids: Vec<String>,
+    },
+    Overwrites {
+        channel: String,
+        overwrites: Vec<core::Overwrite>,
+    },
+    Audit {
+        before: Option<String>,
+        page: core::AuditPage,
+    },
+    Failed(String),
 }
 
 fn invite_answer(answer: crate::invite_people::Answer) -> Update {
@@ -778,6 +803,11 @@ pub struct Live {
     membership_at: Option<Instant>,
     membership_request: u64,
     membership_pending: bool,
+    /// `space.permissions` asked for the open space again: the next
+    /// membership answer replaces it whole.
+    permissions_fresh: bool,
+    /// The last roles request (`Live::roles`).
+    roles_request: u64,
     invite_focus: Option<(u64, String)>,
 }
 
@@ -1092,6 +1122,8 @@ impl Live {
             membership_at: None,
             membership_request: 0,
             membership_pending: false,
+            permissions_fresh: false,
+            roles_request: 0,
             invite_focus: None,
         }
     }
@@ -1993,12 +2025,14 @@ impl Live {
         }
     }
 
-    /// Whether files can be attached to the open channel now.
+    /// Whether files can be attached to the open channel now (Attach
+    /// files there).
     pub fn can_attach(&self) -> bool {
         self.token.is_some()
             && self.uploads.is_some()
             && self.channel.is_some()
             && self.chat_token.is_some()
+            && self.can_here(permissions::ATTACH_FILES)
     }
 
     /// Refreshes the DM list (with the unread badges, as egui does).
@@ -2378,8 +2412,8 @@ impl Live {
         )
     }
 
-    /// Spaces you own that `id` is not in (the open one only if they
-    /// aren't), for the card's Invite to space.
+    /// Spaces you can invite to (Create invites) that `id` is not in (the
+    /// open one only if they aren't), for the card's Invite to space.
     pub fn invitable_spaces(&self, id: &str) -> Vec<core::Space> {
         let me = self.account_id.as_deref();
         let member_of_open = self
@@ -2396,7 +2430,7 @@ impl Live {
             .iter()
             .flat_map(|s| &s.spaces)
             .filter(|s| {
-                !s.demo && Some(s.owner_id.as_str()) == me && member_of_open != Some(s.id.as_str())
+                s.can(me, permissions::CREATE_INVITES) && member_of_open != Some(s.id.as_str())
             })
             .cloned()
             .collect()
@@ -2455,6 +2489,22 @@ impl Live {
                 error: self.join_error.clone(),
             });
         }
+        // Without Send messages a muted line replaces the composer.
+        if self.direct.is_none()
+            && self.channel.is_some()
+            && self.detail.as_ref().is_some_and(|d| !d.space.demo)
+            && !self.can_here(permissions::SEND_MESSAGES)
+        {
+            return Some(Bar {
+                kind: BarKind::NoSend,
+                name: String::new(),
+                username: String::new(),
+                busy: None,
+                unblocking: false,
+                protected: true,
+                error: None,
+            });
+        }
         let d = self.open_direct_conversation()?;
         let peer = d.peer.as_ref()?;
         let kind = if d.status == core::DirectStatus::Incoming {
@@ -2474,6 +2524,7 @@ impl Live {
             error: match kind {
                 BarKind::Request => self.answer_error.clone(),
                 BarKind::Blocked | BarKind::Preview => self.block_error.clone(),
+                BarKind::NoSend => None,
             },
         })
     }
@@ -2652,6 +2703,7 @@ impl Live {
             && self.token.is_some()
             && self.channel.is_some()
             && self.chat_token.is_some()
+            && self.can_here(permissions::ATTACH_FILES)
     }
 
     /// Whether a profile card can send a GIF: the account has KLIPY.
@@ -3479,7 +3531,10 @@ impl Live {
     /// You react with `emoji` to message `id` (or take it back): shown at
     /// once, sent through the shared queue.
     pub fn react(&mut self, id: &str, emoji: &str, active: bool) {
-        if self.chat_token.is_none() || self.channel.is_none() {
+        if self.chat_token.is_none()
+            || self.channel.is_none()
+            || (active && !self.can_here(permissions::ADD_REACTIONS))
+        {
             return;
         }
         self.reactions.set(id, emoji, active);
@@ -3941,9 +3996,8 @@ impl Live {
         }
     }
 
-    /// The signed-in, non-guest author of `m` may delete it (and edit it,
-    /// unless it is a forward), as in the egui client.
-    pub fn can_delete(&self, m: &core::Message) -> bool {
+    /// Whether `m` is yours, signed in and not a guest, and not deleted.
+    fn own_message(&self, m: &core::Message) -> bool {
         !m.is_deleted()
             && self.chat_token.is_some()
             && self
@@ -3952,8 +4006,19 @@ impl Live {
                 .is_some_and(|a| !a.is_guest && a.id == m.author.id)
     }
 
+    /// Its author may delete `m`, as in the egui client, and so may anyone
+    /// with Manage messages in its channel.
+    pub fn can_delete(&self, m: &core::Message) -> bool {
+        self.own_message(m)
+            || (!m.is_deleted()
+                && self.chat_token.is_some()
+                && self.author.as_ref().is_some_and(|a| !a.is_guest)
+                && self.can_here(permissions::MANAGE_MESSAGES))
+    }
+
+    /// Only its author edits `m`, unless it is a forward.
     pub fn can_edit(&self, m: &core::Message) -> bool {
-        m.forward.is_none() && self.can_delete(m)
+        m.forward.is_none() && self.own_message(m)
     }
 
     /// Up in an empty composer: the message Edit message would open for the
@@ -3969,13 +4034,23 @@ impl Live {
             .cloned()
     }
 
-    /// You can react and reply in the open channel.
+    /// You can reply in the open channel (Send messages there).
     pub fn can_react(&self) -> bool {
-        self.chat_token.is_some() && self.channel.is_some()
+        self.chat_token.is_some()
+            && self.channel.is_some()
+            && self.can_here(permissions::SEND_MESSAGES)
+    }
+
+    /// You can add reactions in the open channel; removing your own needs
+    /// no bit.
+    pub fn can_add_reactions(&self) -> bool {
+        self.chat_token.is_some()
+            && self.channel.is_some()
+            && self.can_here(permissions::ADD_REACTIONS)
     }
 
     pub fn can_pin(&self, m: &core::Message) -> bool {
-        !m.is_deleted() && self.chat_token.is_some()
+        !m.is_deleted() && self.chat_token.is_some() && self.can_here(permissions::PIN_MESSAGES)
     }
 
     pub fn pin_pending(&self, id: &str) -> bool {
@@ -4925,7 +5000,7 @@ impl Live {
                 .any(|s| s.channels.iter().any(|c| c.id == id))
         };
         Some(crate::browse::Browse {
-            owner: self.owns_space(),
+            owner: self.can(permissions::CHANNEL_SETTINGS),
             space: detail.space.id.clone(),
             space_name: detail.space.name.clone(),
             rows: detail
@@ -5238,13 +5313,30 @@ impl Live {
         });
     }
 
-    /// Invite people for the open space you own, from its menu or a
-    /// public channel's (whose link then opens in that channel).
+    /// Invite people for the open space (Create invites), from its menu
+    /// or a public channel's (whose link then opens in that channel).
     pub fn invite_people(
         &self,
         channel: Option<String>,
     ) -> Option<crate::invite_people::InvitePeople> {
-        let d = self.detail.as_ref().filter(|_| self.owns_space())?;
+        if !self.can(permissions::CREATE_INVITES) {
+            return None;
+        }
+        self.space_dialog(channel)
+    }
+
+    /// Space settings for the open space, with any bit that opens them.
+    pub fn space_settings(&self) -> Option<crate::invite_people::InvitePeople> {
+        if !self.can(permissions::SETTINGS) {
+            return None;
+        }
+        self.space_dialog(None)
+    }
+
+    /// The open space's dialog with your bits, rank and ownership, which
+    /// decide its sections.
+    fn space_dialog(&self, channel: Option<String>) -> Option<crate::invite_people::InvitePeople> {
+        let d = self.detail.as_ref().filter(|d| !d.space.demo)?;
         let prefix = caper_client::invites::invite_url(self.media.api()?.base(), "");
         let public: Vec<_> = d
             .channels
@@ -5262,6 +5354,12 @@ impl Live {
             d.members.clone(),
         );
         ip.join_channel.clone_from(&d.join_channel_id);
+        let me = self.account_id.as_deref();
+        ip.bits = d.space.bits(me);
+        ip.owner = d.space.is_owner(me);
+        ip.rank = self.rank();
+        ip.me = self.account_id.clone().unwrap_or_default();
+        ip.detail = Some(Box::new(d.clone()));
         Some(ip)
     }
 
@@ -5287,6 +5385,7 @@ impl Live {
                 avatar_asset: m.avatar_asset.clone(),
                 avatar_url: m.avatar_url.clone(),
                 owner: m.id == group.owner_id,
+                role_ids: Vec::new(),
             })
             .collect();
         let ip = crate::invite_people::InvitePeople::new(
@@ -5315,10 +5414,14 @@ impl Live {
         });
     }
 
-    /// Whether a menu offers Invite people: the open space you own, or
-    /// one of its public channels (egui's).
+    /// Whether a menu offers Invite people: the open space, or one of its
+    /// public channels (egui's), with Create invites.
     pub fn can_invite(&self, scope: &Scope) -> bool {
-        let Some(d) = self.detail.as_ref().filter(|_| self.owns_space()) else {
+        let Some(d) = self
+            .detail
+            .as_ref()
+            .filter(|_| self.can(permissions::CREATE_INVITES))
+        else {
             return false;
         };
         match scope {
@@ -5340,26 +5443,32 @@ impl Live {
     }
 
     /// Whether a menu offers Space settings or Channel settings: the open
-    /// space you own, or any of its channels.
+    /// space, or any of its channels, with a bit that opens them.
     pub fn can_manage(&self, scope: &Scope) -> bool {
-        let Some(d) = self.detail.as_ref().filter(|_| self.owns_space()) else {
+        let Some(d) = self.detail.as_ref() else {
             return false;
         };
         match scope {
-            Scope::Space(space) => *space == d.space.id,
+            Scope::Space(space) => *space == d.space.id && self.can(permissions::SETTINGS),
             Scope::Channel { space, channel } => {
-                *space == d.space.id && d.channels.iter().any(|c| c.id == *channel)
+                *space == d.space.id
+                    && self.can(permissions::CHANNEL_SETTINGS)
+                    && d.channels.iter().any(|c| c.id == *channel)
             }
             _ => false,
         }
     }
 
-    /// Channel settings for one of the open space's channels, if you own it.
+    /// Channel settings for one of the open space's channels, with a bit
+    /// that opens them.
     pub fn channel_settings(&self, id: &str) -> Option<crate::invite_people::InvitePeople> {
+        if !self.can(permissions::CHANNEL_SETTINGS) {
+            return None;
+        }
         let c = self.detail.as_ref()?.channels.iter().find(|c| c.id == id)?;
         let owner = self.account_id.clone()?;
         Some(
-            self.invite_people(None)?
+            self.space_dialog(None)?
                 .channel_settings(c.id.clone(), &c.name, c.private, owner),
         )
     }
@@ -5405,21 +5514,143 @@ impl Live {
         });
     }
 
-    /// Whether you own the open space (its owner manages it).
-    /// Whether you own listed space `id`; None for the demo or an unlisted one.
-    pub fn owns_listed_space(&self, id: &str) -> Option<bool> {
+    /// Whether you hold any of `flags` in listed space `id` (the open
+    /// space's own bits while it is open); None for the demo or an
+    /// unlisted one.
+    pub fn listed_can(&self, id: &str, flags: u64) -> Option<bool> {
         let space = self
             .spaces
             .iter()
             .flat_map(|s| &s.spaces)
             .find(|s| s.id == id && !s.demo)?;
-        Some(self.account_id.as_deref() == Some(space.owner_id.as_str()))
+        let me = self.account_id.as_deref();
+        Some(match self.detail.as_ref().filter(|d| d.space.id == id) {
+            Some(d) => d.can(me, flags),
+            None => space.can(me, flags),
+        })
     }
 
-    pub fn owns_space(&self) -> bool {
-        self.detail.as_ref().is_some_and(|d| {
-            !d.space.demo && self.account_id.as_deref() == Some(d.space.owner_id.as_str())
-        })
+    /// Whether you own listed space `id` (its owner can't leave it).
+    pub fn owns_listed_space(&self, id: &str) -> bool {
+        self.spaces
+            .iter()
+            .flat_map(|s| &s.spaces)
+            .any(|s| s.id == id && s.is_owner(self.account_id.as_deref()))
+    }
+
+    /// The open space as last read.
+    pub fn space_detail(&self) -> Option<&core::SpaceDetail> {
+        self.detail.as_ref()
+    }
+
+    /// You hold any of the space bits `flags` in the open space.
+    pub fn can(&self, flags: u64) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|d| d.can(self.account_id.as_deref(), flags))
+    }
+
+    /// Your bits in the open conversation: every bit in a DM, none in the
+    /// demo.
+    pub fn here_bits(&self) -> u64 {
+        match (&self.detail, &self.channel) {
+            (Some(d), Some(channel)) if self.direct.is_none() => {
+                if d.space.demo {
+                    0
+                } else {
+                    d.channel_bits(channel, self.account_id.as_deref())
+                }
+            }
+            _ => permissions::ALL,
+        }
+    }
+
+    /// You hold any of the channel bits `flags` in the open conversation.
+    pub fn can_here(&self, flags: u64) -> bool {
+        self.here_bits() & flags != 0
+    }
+
+    /// Your rank in the open space (`SpaceDetail::rank`).
+    pub fn rank(&self) -> i64 {
+        self.detail
+            .as_ref()
+            .map_or(0, |d| d.rank(self.account_id.as_deref(), &d.members))
+    }
+
+    /// A roles card opened: answers for an earlier one are passed over.
+    pub fn roles_opened(&mut self) {
+        self.roles_request += 1;
+    }
+
+    /// Sends a roles change or load for the open space; its answer comes
+    /// back as `Update::Roles` while the same card is open.
+    pub fn roles(&mut self, operation: caper_client::worker::RolesOperation) -> u64 {
+        if let (Some(token), Some(space)) = (
+            self.token.clone(),
+            self.detail.as_ref().map(|d| d.space.id.clone()),
+        ) {
+            self.worker.send(Command::Roles {
+                epoch: self.account_epoch,
+                request: self.roles_request,
+                token,
+                space,
+                operation,
+            });
+        }
+        self.roles_request
+    }
+
+    /// `space.permissions`: the spaces list and the open space load again
+    /// for fresh bits; an older refresh's answer is passed over.
+    fn permissions_changed(&mut self) {
+        self.permissions_fresh = true;
+        self.membership_pending = false;
+        self.refresh_membership();
+    }
+
+    /// A finished roles request: the space it reloaded becomes the open
+    /// one, then what it brought goes to the window.
+    fn roles_answered(
+        &mut self,
+        request: u64,
+        space: &str,
+        result: Result<caper_client::worker::RolesResult, String>,
+        out: &mut Vec<Update>,
+    ) {
+        use caper_client::worker::RolesResult;
+        if self.detail.as_ref().is_none_or(|d| d.space.id != space) {
+            return;
+        }
+        let (update, detail) = match result {
+            Err(error) => (RolesUpdate::Failed(error), None),
+            Ok(RolesResult::Saved { role, detail }) => (RolesUpdate::Saved(role), Some(detail)),
+            Ok(RolesResult::MemberRoles {
+                member,
+                role_ids,
+                detail,
+            }) => (RolesUpdate::MemberRoles { member, role_ids }, Some(detail)),
+            Ok(RolesResult::Overwrites {
+                channel,
+                overwrites,
+            }) => (
+                RolesUpdate::Overwrites {
+                    channel,
+                    overwrites,
+                },
+                None,
+            ),
+            Ok(RolesResult::Audit { before, page }) => (RolesUpdate::Audit { before, page }, None),
+        };
+        if let Some(detail) = detail {
+            let mut detail = *detail;
+            if let Some(open) = &self.detail {
+                detail.keep_permissions(open);
+            }
+            self.detail = Some(detail);
+            out.push(Update::Categories(self.sidebar()));
+            out.push(Update::Permissions);
+        }
+        out.push(Update::Roles(request, Box::new(update)));
     }
 
     pub fn space_name(&self) -> String {
@@ -5762,7 +5993,8 @@ impl Live {
     /// dialog.
     pub fn leave_target(&self, scope: &Scope) -> Option<crate::overlay::Leave> {
         let detail = self.detail.as_ref()?;
-        let owner = self.account_id.as_deref() == Some(detail.space.owner_id.as_str());
+        // Administrators keep access to private channels after leaving.
+        let admin = detail.can(self.account_id.as_deref(), permissions::ADMINISTRATOR);
         match scope {
             Scope::Space(space) if *space == detail.space.id => Some(crate::overlay::Leave {
                 space: space.clone(),
@@ -5776,7 +6008,7 @@ impl Live {
                     space: space.clone(),
                     channel: Some(channel.clone()),
                     name: c.name.clone(),
-                    private: c.private && !owner,
+                    private: c.private && !admin,
                 })
             }
             _ => None,
@@ -6042,6 +6274,12 @@ impl Live {
     /// Why channel `id`'s voice can't be joined now (egui's
     /// `join_unavailable`).
     pub fn join_unavailable(&self, id: &str) -> Option<&'static str> {
+        if self.detail.as_ref().is_some_and(|d| {
+            d.channels.iter().any(|c| c.id == id)
+                && !d.can_in(id, self.account_id.as_deref(), permissions::CONNECT)
+        }) {
+            return Some(permissions::CONNECT_DENIED);
+        }
         match self.availability.get(id) {
             Some(true) => None,
             Some(false) => Some("Joining is not available at this time."),
@@ -6210,8 +6448,50 @@ impl Live {
         self.queued.push(Update::Voice);
     }
 
+    /// Whether the call's channel (in the open space) denies you Speak.
+    pub fn speech_denied(&self) -> bool {
+        self.call_denied(permissions::SPEAK)
+    }
+
+    /// Whether the call's channel (in the open space) lacks the channel bit
+    /// `flag` for you; a DM's call has every bit.
+    fn call_denied(&self, flag: u64) -> bool {
+        let Some(channel) = self.voice.state.active_channel() else {
+            return false;
+        };
+        self.detail.as_ref().is_some_and(|d| {
+            !d.space.demo
+                && d.channels.iter().any(|c| c.id == channel)
+                && !d.can_in(channel, self.account_id.as_deref(), flag)
+        })
+    }
+
+    /// Share screen is offered: the call can share and its channel grants
+    /// Share screen (STREAM), which the API checks at start and at every
+    /// "Still sharing?".
+    pub fn can_share_screen(&self) -> bool {
+        self.voice.can_share() && !self.call_denied(permissions::STREAM)
+    }
+
+    /// Without Speak the microphone stays muted; true when it was muted.
+    fn enforce_speak(&mut self) -> bool {
+        if self.speech_denied()
+            && !self.voice.state.audio.muted
+            && matches!(self.voice.state.phase, Phase::Connected(_))
+        {
+            self.voice.command(VoiceOperation::Mute(true));
+            return true;
+        }
+        false
+    }
+
     pub fn toggle_mute(&mut self) {
         let muted = self.voice.state.audio.muted;
+        if muted && self.speech_denied() {
+            self.queued
+                .push(Update::Warning(permissions::SPEAK_DENIED.into()));
+            return;
+        }
         self.voice.command(VoiceOperation::Mute(!muted));
         if let Some(sound) = self.voice.take_sound() {
             sound.play(self.voice.preferences.master_percent);
@@ -6276,7 +6556,10 @@ impl Live {
                 .map(|started| caper_client::voice::session_duration(started, now)),
             muted: self.voice.state.audio.muted,
             deafened: self.voice.state.audio.deafened,
-            share: self.voice.can_share().then_some(self.voice.share.is_some()),
+            // A share already running keeps its Stop.
+            share: (self.can_share_screen()
+                || (self.voice.can_share() && self.voice.share.is_some()))
+            .then_some(self.voice.share.is_some()),
             shares_full: self.voice.shares_full(),
             share_tooltip: self.voice.share_tooltip(),
             sharers: self
@@ -6518,6 +6801,9 @@ impl Live {
         }
         for event in events {
             self.handle(event, &mut out);
+        }
+        if self.enforce_speak() {
+            out.push(Update::Voice);
         }
         self.poll_voice_activity(&mut out);
         self.request_link_cards();
@@ -7755,7 +8041,41 @@ impl Live {
                 ..
             } if epoch == self.account_epoch && request == self.membership_request => {
                 self.membership_pending = false;
+                let fresh_bits = std::mem::take(&mut self.permissions_fresh);
                 if let Ok((spaces, detail)) = result {
+                    // Listed spaces keep their bits when the list omits them.
+                    if let Some(list) = &mut self.spaces {
+                        for s in &mut list.spaces {
+                            if let Some(bits) = spaces
+                                .spaces
+                                .iter()
+                                .find(|f| f.id == s.id)
+                                .and_then(|f| f.permissions)
+                            {
+                                s.permissions = Some(bits);
+                            }
+                        }
+                    }
+                    // `space.permissions`: the open space as it now reads.
+                    let detail = match detail {
+                        Some(mut fresh)
+                            if fresh_bits
+                                && navigation == self.navigation
+                                && self
+                                    .detail
+                                    .as_ref()
+                                    .is_some_and(|open| open.space.id == fresh.space.id) =>
+                        {
+                            if let Some(open) = &self.detail {
+                                fresh.keep_permissions(open);
+                            }
+                            self.detail = Some(fresh);
+                            out.push(Update::Categories(self.sidebar()));
+                            out.push(Update::Permissions);
+                            None
+                        }
+                        other => other,
+                    };
                     let mut changed = spaces.invitations != self.invitations;
                     self.invitations = spaces.invitations;
                     if spaces.limits.is_some() {
@@ -7992,6 +8312,22 @@ impl Live {
             } if epoch == self.account_epoch => {
                 self.notifications.apply_account(settings);
                 out.push(Update::Settings);
+            }
+            Event::Profiles {
+                epoch,
+                event: gateway::ProfileEvent::Permissions(space),
+            } if epoch == self.account_epoch => {
+                // Only listed spaces carry bits; the list reloads for any.
+                let _ = space;
+                self.permissions_changed();
+            }
+            Event::Roles {
+                epoch,
+                request,
+                space,
+                result,
+            } if epoch == self.account_epoch && request == self.roles_request => {
+                self.roles_answered(request, &space, result, out);
             }
             Event::Profiles {
                 epoch,

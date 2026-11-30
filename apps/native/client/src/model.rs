@@ -355,6 +355,10 @@ pub struct Space {
     pub icon_asset: Option<String>,
     #[serde(default)]
     pub icon_url: Option<String>,
+    /// Your space permission bits (`permissions::bits`). Old servers and
+    /// `space.updated` summaries omit them: `bits` falls back.
+    #[serde(default, deserialize_with = "crate::permissions::optional_bits")]
+    pub permissions: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -370,6 +374,9 @@ pub struct Channel {
     /// The category the sidebar lists this channel under, if any.
     #[serde(default)]
     pub category_id: Option<String>,
+    /// Your permission bits in this channel; old servers omit them.
+    #[serde(default, deserialize_with = "crate::permissions::optional_bits")]
+    pub permissions: Option<u64>,
 }
 
 /// An owner-named group of channels, titled with an optional emoji.
@@ -852,6 +859,9 @@ pub struct Member {
     pub username: String,
     pub display_name: String,
     pub owner: bool,
+    /// The roles they hold, never `@everyone`; old servers omit them.
+    #[serde(default)]
+    pub role_ids: Vec<String>,
 }
 
 /// A `GET /api/people` entry: someone who shares an active space or a DM with
@@ -919,6 +929,110 @@ pub struct SpaceDetail {
     /// this is larger (`member_pages`); old servers send none.
     #[serde(default)]
     pub member_count: Option<i64>,
+    /// Highest first, `@everyone` last; old servers send none.
+    #[serde(default)]
+    pub roles: Vec<Role>,
+}
+
+/// A space role (`GET /api/spaces/{space}`'s `roles`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Role {
+    pub id: String,
+    pub name: String,
+    /// An RGB integer, or `None` for no color.
+    #[serde(default)]
+    pub color: Option<u32>,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(deserialize_with = "crate::permissions::bits")]
+    pub permissions: u64,
+    #[serde(default)]
+    pub everyone: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OverwriteKind {
+    Role,
+    Member,
+}
+
+impl OverwriteKind {
+    /// The path segment: `role` or `member`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Role => "role",
+            Self::Member => "member",
+        }
+    }
+}
+
+/// A channel permission overwrite for a role or a member.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Overwrite {
+    #[serde(rename = "type")]
+    pub kind: OverwriteKind,
+    pub id: String,
+    #[serde(deserialize_with = "crate::permissions::bits")]
+    pub allow: u64,
+    #[serde(deserialize_with = "crate::permissions::bits")]
+    pub deny: u64,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Overwrites {
+    pub overwrites: Vec<Overwrite>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditActor {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AuditChange {
+    pub key: String,
+    #[serde(default)]
+    pub old: serde_json::Value,
+    #[serde(default)]
+    pub new: serde_json::Value,
+}
+
+/// One audit log entry, newest first.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    pub id: String,
+    pub action: String,
+    #[serde(default)]
+    pub actor: AuditActor,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub target_name: Option<String>,
+    #[serde(default)]
+    pub changes: Vec<AuditChange>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// `GET /api/spaces/{space}/audit-log`: 50 entries and the next page's
+/// `before`, `None` at the end.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct AuditPage {
+    pub entries: Vec<AuditEntry>,
+    #[serde(default)]
+    pub next: Option<String>,
 }
 
 /// `GET /api/spaces/{id}/members`: a page of members (or a search's
@@ -949,7 +1063,193 @@ pub struct OfficialSpace {
     pub offer: bool,
 }
 
+impl Space {
+    pub fn is_owner(&self, me: Option<&str>) -> bool {
+        me == Some(self.owner_id.as_str())
+    }
+
+    /// Your space bits: the server's, else every bit for the owner and the
+    /// `@everyone` default for anyone else.
+    pub fn bits(&self, me: Option<&str>) -> u64 {
+        self.permissions
+            .unwrap_or_else(|| crate::permissions::fallback(self.is_owner(me)))
+    }
+
+    /// You hold any of `flags` here. The demo space grants nothing.
+    pub fn can(&self, me: Option<&str>, flags: u64) -> bool {
+        !self.demo && self.bits(me) & flags != 0
+    }
+}
+
 impl SpaceDetail {
+    /// You hold any of the space bits `flags`.
+    pub fn can(&self, me: Option<&str>, flags: u64) -> bool {
+        self.space.can(me, flags)
+    }
+
+    /// Your bits in `channel`: the server's, else the fallback.
+    pub fn channel_bits(&self, channel: &str, me: Option<&str>) -> u64 {
+        self.channels
+            .iter()
+            .find(|item| item.id == channel)
+            .and_then(|item| item.permissions)
+            .unwrap_or_else(|| crate::permissions::fallback(self.space.is_owner(me)))
+    }
+
+    /// You hold any of the channel bits `flags` in `channel`.
+    pub fn can_in(&self, channel: &str, me: Option<&str>, flags: u64) -> bool {
+        !self.space.demo && self.channel_bits(channel, me) & flags != 0
+    }
+
+    /// A reload without bits (an older server) keeps the ones you had.
+    pub fn keep_permissions(&mut self, previous: &SpaceDetail) {
+        if previous.space.id != self.space.id {
+            return;
+        }
+        if self.space.permissions.is_none() {
+            self.space.permissions = previous.space.permissions;
+        }
+        for channel in &mut self.channels {
+            if channel.permissions.is_none() {
+                channel.permissions = previous
+                    .channels
+                    .iter()
+                    .find(|item| item.id == channel.id)
+                    .and_then(|item| item.permissions);
+            }
+        }
+    }
+
+    pub fn role(&self, id: &str) -> Option<&Role> {
+        self.roles.iter().find(|role| role.id == id)
+    }
+
+    pub fn everyone_role(&self) -> Option<&Role> {
+        self.roles.iter().find(|role| role.everyone)
+    }
+
+    /// A member's roles, highest first.
+    pub fn member_roles(&self, member: &Member) -> Vec<&Role> {
+        let mut roles: Vec<&Role> = self
+            .roles
+            .iter()
+            .filter(|role| !role.everyone && member.role_ids.contains(&role.id))
+            .collect();
+        roles.sort_by_key(|role| std::cmp::Reverse(role.position));
+        roles
+    }
+
+    /// The color of a member's highest colored role, for their name.
+    pub fn member_color(&self, member: &Member) -> Option<u32> {
+        self.member_roles(member)
+            .into_iter()
+            .find_map(|role| role.color)
+    }
+
+    /// Your rank: the highest position among your roles (`@everyone` is
+    /// 0); the owner outranks every role. `members` are any others known
+    /// besides the first page (`member_pages`).
+    pub fn rank<'a>(
+        &'a self,
+        me: Option<&str>,
+        members: impl IntoIterator<Item = &'a Member>,
+    ) -> i64 {
+        if self.space.is_owner(me) {
+            return i64::MAX;
+        }
+        let Some(me) = me else {
+            return 0;
+        };
+        self.members
+            .iter()
+            .chain(members)
+            .find(|member| member.id == me)
+            .map_or(0, |member| self.member_rank(member))
+    }
+
+    /// A member's rank: their highest role's position, the owner above all.
+    pub fn member_rank(&self, member: &Member) -> i64 {
+        if member.owner || member.id == self.space.owner_id {
+            return i64::MAX;
+        }
+        self.member_roles(member)
+            .first()
+            .map_or(0, |role| role.position)
+    }
+
+    /// You can remove `member` from the space: Remove members and a rank
+    /// above theirs. Nobody removes the owner or themselves.
+    pub fn can_remove(&self, member: &Member, me: Option<&str>, rank: i64) -> bool {
+        Some(member.id.as_str()) != me
+            && self.can(me, crate::permissions::REMOVE_MEMBERS)
+            && rank > self.member_rank(member)
+    }
+
+    /// You can change `role`: Manage roles and a rank above it (anyone with
+    /// Manage roles edits `@everyone`).
+    pub fn can_edit_role(&self, role: &Role, me: Option<&str>, rank: i64) -> bool {
+        self.can(me, crate::permissions::MANAGE_ROLES) && (role.everyone || role.position < rank)
+    }
+
+    /// The roles you can give or take away: below your rank.
+    pub fn assignable_roles(&self, me: Option<&str>, rank: i64) -> Vec<&Role> {
+        if !self.can(me, crate::permissions::MANAGE_ROLES) {
+            return Vec::new();
+        }
+        self.roles
+            .iter()
+            .filter(|role| !role.everyone && role.position < rank)
+            .collect()
+    }
+
+    /// The channel's overwrites in the list's order: `@everyone`, then
+    /// roles highest first, then members. `@everyone` is always there,
+    /// empty when the server has none for it.
+    pub fn ordered_overwrites(&self, overwrites: &[Overwrite]) -> Vec<Overwrite> {
+        let mut out = Vec::with_capacity(overwrites.len() + 1);
+        if let Some(everyone) = self.everyone_role() {
+            out.push(
+                overwrites
+                    .iter()
+                    .find(|item| item.kind == OverwriteKind::Role && item.id == everyone.id)
+                    .cloned()
+                    .unwrap_or_else(|| Overwrite {
+                        kind: OverwriteKind::Role,
+                        id: everyone.id.clone(),
+                        allow: 0,
+                        deny: 0,
+                        name: everyone.name.clone(),
+                    }),
+            );
+        }
+        let mut roles: Vec<&Overwrite> = overwrites
+            .iter()
+            .filter(|item| {
+                item.kind == OverwriteKind::Role
+                    && !out.iter().any(|seen: &Overwrite| seen.id == item.id)
+            })
+            .collect();
+        roles.sort_by_key(|item| {
+            std::cmp::Reverse(self.role(&item.id).map_or(i64::MIN, |role| role.position))
+        });
+        out.extend(roles.into_iter().cloned());
+        out.extend(
+            overwrites
+                .iter()
+                .filter(|item| item.kind == OverwriteKind::Member)
+                .cloned(),
+        );
+        for item in &mut out {
+            if let Some(role) = self
+                .role(&item.id)
+                .filter(|_| item.kind == OverwriteKind::Role)
+            {
+                item.name.clone_from(&role.name);
+            }
+        }
+        out
+    }
+
     /// The sidebar's joined channels in order: those outside any category
     /// first (`None`), then each category with its channels. Categories with no
     /// joined channels appear only when `include_empty` (owners fill them).
@@ -3728,6 +4028,7 @@ mod tests {
             username: "maya".into(),
             display_name: "Maya".into(),
             owner: true,
+            role_ids: Vec::new(),
         };
         assert!(member.apply_person(&update));
         assert_eq!(
@@ -6119,5 +6420,132 @@ mod tests {
         );
         timeline.reset(Vec::new(), "1").unwrap();
         assert!(timeline.unseen_embeds.is_empty());
+    }
+
+    #[test]
+    fn space_permissions_roles_and_fallbacks() {
+        use crate::permissions::{
+            ALL, EVERYONE_DEFAULT, MANAGE_MESSAGES, MANAGE_ROLES, MANAGE_SPACE, SEND_MESSAGES,
+        };
+        let mut detail: SpaceDetail = serde_json::from_value(serde_json::json!({
+            "space": {"id": "s", "name": "Studio", "ownerId": "owner",
+                      "permissions": (MANAGE_ROLES | 1).to_string()},
+            "channels": [
+                {"id": "a", "spaceId": "s", "name": "news", "private": false,
+                 "permissions": "1"},
+                {"id": "b", "spaceId": "s", "name": "chat", "private": false}
+            ],
+            "members": [
+                {"id": "me", "username": "me", "displayName": "Me", "owner": false,
+                 "roleIds": ["mod"]},
+                {"id": "kim", "username": "kim", "displayName": "Kim", "owner": false,
+                 "roleIds": ["mod", "admin"]},
+                {"id": "owner", "username": "o", "displayName": "O", "owner": true}
+            ],
+            "roles": [
+                {"id": "admin", "name": "Admin", "color": null, "position": 2,
+                 "permissions": "134087679", "everyone": false},
+                {"id": "mod", "name": "Moderator", "color": 5_142_581, "position": 1,
+                 "permissions": "23068768", "everyone": false},
+                {"id": "all", "name": "@everyone", "color": null, "position": 0,
+                 "permissions": EVERYONE_DEFAULT.to_string(), "everyone": true}
+            ]
+        }))
+        .unwrap();
+        let me = Some("me");
+        assert!(detail.can(me, MANAGE_ROLES));
+        assert!(!detail.can(me, MANAGE_SPACE));
+        assert!(!detail.can_in("a", me, SEND_MESSAGES), "read-only channel");
+        assert!(
+            detail.can_in("b", me, SEND_MESSAGES),
+            "no bits yet: the default"
+        );
+        assert!(!detail.can_in("b", me, MANAGE_MESSAGES));
+        assert_eq!(detail.channel_bits("b", Some("owner")), ALL);
+        // The highest colored role colors the name.
+        let kim = detail.members[1].clone();
+        assert_eq!(
+            detail
+                .member_roles(&kim)
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["admin", "mod"]
+        );
+        assert_eq!(detail.member_color(&kim), Some(5_142_581));
+        assert_eq!(detail.member_color(&detail.members[2]), None);
+        // Rank and what it can change.
+        let rank = detail.rank(me, []);
+        assert_eq!(rank, 1);
+        assert_eq!(detail.rank(Some("owner"), []), i64::MAX);
+        let editable: Vec<&str> = detail
+            .roles
+            .iter()
+            .filter(|role| detail.can_edit_role(role, me, rank))
+            .map(|role| role.id.as_str())
+            .collect();
+        assert_eq!(editable, ["all"], "only @everyone is below a moderator");
+        assert!(detail.assignable_roles(me, rank).is_empty());
+        assert_eq!(detail.assignable_roles(Some("owner"), i64::MAX).len(), 2);
+        // A reload without bits keeps the ones held.
+        let previous = detail.clone();
+        detail.space.permissions = None;
+        detail.channels[0].permissions = None;
+        detail.keep_permissions(&previous);
+        assert_eq!(detail, previous);
+        // Without bits at all: owner holds everything, others the default.
+        detail.space.permissions = None;
+        assert_eq!(detail.space.bits(Some("owner")), ALL);
+        assert_eq!(detail.space.bits(me), EVERYONE_DEFAULT);
+        detail.space.demo = true;
+        assert!(
+            !detail.can(Some("owner"), MANAGE_SPACE),
+            "demo grants nothing"
+        );
+        // Overwrites: @everyone first (made up when missing), roles by rank,
+        // then members.
+        let overwrites: Overwrites = serde_json::from_value(serde_json::json!({"overwrites": [
+            {"type": "member", "id": "kim", "allow": "2", "deny": "0", "name": "Kim"},
+            {"type": "role", "id": "mod", "allow": "2", "deny": "0", "name": "Moderator"},
+            {"type": "role", "id": "admin", "allow": "32", "deny": "0", "name": "Admin"}
+        ]}))
+        .unwrap();
+        let ordered = previous.ordered_overwrites(&overwrites.overwrites);
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|o| (o.kind, o.id.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (OverwriteKind::Role, "all"),
+                (OverwriteKind::Role, "admin"),
+                (OverwriteKind::Role, "mod"),
+                (OverwriteKind::Member, "kim"),
+            ]
+        );
+        assert!(ordered[0].is_empty());
+        assert_eq!(ordered[0].name, "@everyone");
+    }
+
+    #[test]
+    fn audit_pages_parse() {
+        let page: AuditPage = serde_json::from_value(serde_json::json!({
+            "entries": [{"id": "9", "action": "member.roles",
+                "actor": {"id": "u", "username": "alice", "displayName": "Alice"},
+                "targetId": "kim", "targetName": "Kim",
+                "changes": [{"key": "roleIds", "old": [], "new": ["Moderator"]}],
+                "createdAt": "2026-11-30T12:00:00Z"}],
+            "next": "9"
+        }))
+        .unwrap();
+        assert_eq!(page.next.as_deref(), Some("9"));
+        assert_eq!(
+            crate::permissions::audit_sentence(&page.entries[0]),
+            "Alice changed roles for Kim"
+        );
+        assert_eq!(
+            crate::permissions::change_line(&page.entries[0].changes[0]),
+            "Roles: none → Moderator"
+        );
     }
 }

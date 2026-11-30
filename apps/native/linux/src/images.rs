@@ -81,6 +81,7 @@ icons! {
     ChevronLeft => "chevron-left",
     ChevronRight => "chevron-right",
     ChevronDown => "chevron-down",
+    ChevronUp => "chevron-up",
     Copy => "copy",
     Pin => "pin",
     PinOff => "pin-off",

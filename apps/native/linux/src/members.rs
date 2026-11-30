@@ -39,6 +39,8 @@ pub(super) struct Shown {
     searching: bool,
     /// A large space's "Show more members", and whether a page loads.
     more: Option<bool>,
+    /// Each member's highest colored role's color, in the groups' order.
+    colors: Vec<Option<u32>>,
 }
 
 /// A status's section: online (or idle), offline, or unknown.
@@ -136,7 +138,13 @@ impl App {
                 ))
             })
             .collect();
+        let colors = groups
+            .iter()
+            .flat_map(|(_, members)| members)
+            .map(|(member, _)| detail.member_color(member))
+            .collect();
         let next = Shown {
+            colors,
             groups,
             more: pages
                 .filter(|pages| pages.next.is_some() && query.is_empty())
@@ -205,6 +213,7 @@ impl App {
                         status(member).map(|status| status.map_or("unknown", String::as_str));
                     ui.members.append(&self.member_row(
                         member,
+                        detail.member_color(member),
                         status,
                         section == 1,
                         grouped && index == 1,
@@ -222,6 +231,7 @@ impl App {
     fn member_row(
         self: &Rc<Self>,
         member: &Member,
+        color: Option<u32>,
         status: Option<&str>,
         offline: bool,
         quiet: bool,
@@ -257,6 +267,9 @@ impl App {
         );
         name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         name.set_hexpand(true);
+        if let Some(color) = color {
+            name.set_markup(&super::roles::colored(&member.display_name, color));
+        }
         line.append(&name);
         if member.owner {
             line.append(&label("Owner", &["muted", "badge"]));

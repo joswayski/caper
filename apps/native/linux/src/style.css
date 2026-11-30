@@ -2203,6 +2203,77 @@ button.space-header .space-name {
   padding: 10px 12px;
 }
 
+/* Space settings' Roles and Audit log, Channel settings' Permissions. */
+.role-row {
+  padding: 4px 6px 4px 10px;
+  border-radius: 10px;
+}
+
+.role-row:hover {
+  background: @caper_surface_hover;
+}
+
+.role-dot {
+  font-size: 14px;
+}
+
+.role-editor,
+.overwrite {
+  background: @caper_surface_raised;
+  border: 1px solid @caper_border;
+  border-radius: 16px;
+  padding: 14px 16px;
+}
+
+.role-editor checkbutton {
+  padding: 2px 0;
+}
+
+.tri-state button {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 0;
+  background: @caper_surface;
+  border: 1px solid @caper_border_solid;
+  color: @caper_text_muted;
+  box-shadow: none;
+}
+
+.tri-state button:first-child {
+  border-radius: 10px 0 0 10px;
+}
+
+.tri-state button:last-child {
+  border-radius: 0 10px 10px 0;
+}
+
+.tri-state button.inherit:checked {
+  background: @caper_surface_hover;
+  color: @caper_text;
+}
+
+.tri-state button.deny:checked {
+  background: rgba(185, 54, 70, 0.18);
+  border-color: #a33b48;
+  color: #ff8c9a;
+}
+
+.tri-state button.allow:checked {
+  background: @caper_accent_surface;
+  border-color: @caper_accent_border;
+  color: @caper_accent_soft_text;
+}
+
+.tri-state button:disabled {
+  opacity: 0.6;
+}
+
+.audit-entry {
+  padding: 6px 10px;
+  border-radius: 10px;
+}
+
 .save-bar {
   background: @caper_blackout;
   border-top: 1px solid @caper_border;

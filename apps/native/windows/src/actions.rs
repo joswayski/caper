@@ -836,6 +836,7 @@ impl App {
         let deleted = m.deleted;
         // The development mock offers everything, like the recreations.
         let can_react = !deleted && self.live.as_ref().is_none_or(|l| l.can_react());
+        let can_add = !deleted && self.live.as_ref().is_none_or(|l| l.can_add_reactions());
         let mut out = Vec::new();
         if !deleted {
             for k in 0..3 {
@@ -844,9 +845,10 @@ impl App {
                     .reactions
                     .iter()
                     .any(|r| r.mine && same_emoji(&r.emoji, &q));
+                // Your own reaction can always be taken back.
                 out.push(ToolState {
                     tool: Tool::Quick(k),
-                    enabled: can_react,
+                    enabled: can_add || on,
                     on,
                 });
             }
@@ -874,7 +876,7 @@ impl App {
         if !deleted {
             out.push(ToolState {
                 tool: Tool::Emoji,
-                enabled: can_react,
+                enabled: can_add,
                 on: false,
             });
         }

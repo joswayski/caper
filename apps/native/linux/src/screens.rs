@@ -48,13 +48,15 @@ fn countdown_text(deadline: Instant, now: Instant) -> String {
 }
 
 impl App {
-    /// Share your screen, or Stop sharing, for the call card's deck.
-    pub(super) fn share_button(self: &Rc<Self>) -> Option<gtk::Button> {
+    /// Share your screen, or Stop sharing, for the call card's deck. Share
+    /// needs the channel's Share screen bit (`stream`); a share already
+    /// running keeps its Stop.
+    pub(super) fn share_button(self: &Rc<Self>, stream: bool) -> Option<gtk::Button> {
         let voice = self.voice.borrow();
-        if !voice.can_share() {
+        let sharing = voice.share.is_some();
+        if !voice.can_share() || !(stream || sharing) {
             return None;
         }
-        let sharing = voice.share.is_some();
         let full = voice.shares_full();
         let button: gtk::Button = crate::app::named(
             "GtkButton",
