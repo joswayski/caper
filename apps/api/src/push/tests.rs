@@ -491,8 +491,8 @@ async fn apns_sends_http2_alerts_with_a_cached_es256_token_and_classifies_replie
     )
     .unwrap();
     let alert = channel_alert("Hello @bob");
-    assert_eq!(apns.send(APNS_TOKEN, &alert).await, Outcome::Delivered);
-    assert_eq!(apns.send(APNS_TOKEN, &alert).await, Outcome::Delivered);
+    assert_eq!(apns.send(APNS_TOKEN, "", &alert).await, Outcome::Delivered);
+    assert_eq!(apns.send(APNS_TOKEN, "", &alert).await, Outcome::Delivered);
     let requests = mock.take();
     assert_eq!(requests.len(), 2);
     let first = &requests[0];
@@ -525,6 +525,23 @@ async fn apns_sends_http2_alerts_with_a_cached_es256_token_and_classifies_replie
         })
     );
 
+    // The Mac app registers with its own bundle ID, which is its topic.
+    for app_id in ["chat.caper.macos", "chat.caper.ios", ""] {
+        assert_eq!(
+            apns.send(APNS_TOKEN, app_id, &alert).await,
+            Outcome::Delivered
+        );
+    }
+    let topics: Vec<_> = mock
+        .take()
+        .iter()
+        .map(|r| r.headers["apns-topic"].to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        topics,
+        ["chat.caper.macos", "chat.caper.ios", "chat.caper.ios"]
+    );
+
     let direct = Alert::new(
         "direct.message",
         "message00000002",
@@ -536,7 +553,7 @@ async fn apns_sends_http2_alerts_with_a_cached_es256_token_and_classifies_replie
         None,
         "hi",
     );
-    apns.send(APNS_TOKEN, &direct).await;
+    apns.send(APNS_TOKEN, "", &direct).await;
     let body = &mock.take()[0].body;
     assert_eq!(body["conversationId"], "dm0000000001");
     assert_eq!(body["aps"]["thread-id"], "dm0000000001");
@@ -581,16 +598,16 @@ async fn apns_sends_http2_alerts_with_a_cached_es256_token_and_classifies_replie
         ),
     ] {
         mock.reply(status, json!({"reason": reason}), retry_after);
-        assert_eq!(apns.send(APNS_TOKEN, &alert).await, expected);
+        assert_eq!(apns.send(APNS_TOKEN, "", &alert).await, expected);
     }
     mock.take();
     // An expired provider token is replaced before the retry.
     mock.reply(403, json!({"reason": "ExpiredProviderToken"}), None);
     assert!(matches!(
-        apns.send(APNS_TOKEN, &alert).await,
+        apns.send(APNS_TOKEN, "", &alert).await,
         Outcome::Retry { .. }
     ));
-    assert_eq!(apns.send(APNS_TOKEN, &alert).await, Outcome::Delivered);
+    assert_eq!(apns.send(APNS_TOKEN, "", &alert).await, Outcome::Delivered);
     let requests = mock.take();
     assert_eq!(requests[0].headers["authorization"], bearer.as_str());
     assert_ne!(requests[1].headers["authorization"], bearer.as_str());
@@ -605,7 +622,7 @@ async fn apns_sends_http2_alerts_with_a_cached_es256_token_and_classifies_replie
     )
     .unwrap();
     assert!(
-        matches!(gone.send(APNS_TOKEN, &alert).await, Outcome::Retry { error, .. } if error == "apns network")
+        matches!(gone.send(APNS_TOKEN, "", &alert).await, Outcome::Retry { error, .. } if error == "apns network")
     );
 }
 
@@ -5876,5 +5893,90 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
     assert_eq!(
         zones(general.clone()).await["zones"],
         json!([{"timeZone": "Europe/Madrid", "members": 2, "example": "Dave"}])
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
+async fn mac_push_is_dropped_while_that_macs_app_is_running(pool: PgPool) {
+    let h = harness(&pool).await;
+    let alice = person(&pool, "alice").await;
+    let bob = person(&pool, "bob").await;
+    let (space_id, _) = space(&pool, &alice, &[&bob]).await;
+    let general = channel(&pool, space_id, "general", false, &[&alice, &bob]).await;
+    let mac_token = "ab".repeat(32);
+    let (status, body) = post_device(
+        &h.app,
+        &bob.token,
+        json!({"platform": "apns", "token": mac_token, "appId": "chat.caper.macos"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // An iPhone on another sign-in session.
+    let (phone, _) = session(&pool, bob.id).await;
+    let (status, body) = post_device(
+        &h.app,
+        &phone,
+        json!({"platform": "apns", "token": APNS_TOKEN, "appId": "chat.caper.ios"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // Caper runs on the Mac, idle for longer than the presence timeout: the
+    // feed shows the alert there, so only the iPhone gets a push.
+    h.presence
+        .renew(
+            &bob.external_id,
+            &presence::connection_id(Some(&bob.hash)),
+            3_600_000,
+        )
+        .await
+        .unwrap();
+    send(&h, &alice, &general, "while running", None).await;
+    expand(&h).await;
+    deliver(&h).await;
+    let sent = h.apns.take();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path, format!("/3/device/{APNS_TOKEN}"));
+    assert_eq!(sent[0].headers["apns-topic"], "chat.caper.ios");
+    let reason: String = sqlx::query_scalar(
+        "SELECT d.last_error FROM public.notification_deliveries d
+         JOIN public.notification_devices dev ON dev.id=d.device_id WHERE dev.address=$1",
+    )
+    .bind(&mac_token)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reason, "app running");
+
+    // Quit: the Mac gets the next one under its own topic.
+    clear_presence(&bob).await;
+    send(&h, &alice, &general, "after quit", None).await;
+    expand(&h).await;
+    deliver(&h).await;
+    let mut topics: Vec<_> = h
+        .apns
+        .take()
+        .iter()
+        .map(|r| {
+            (
+                r.path.clone(),
+                r.headers["apns-topic"].to_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    topics.sort();
+    assert_eq!(
+        topics,
+        [
+            (
+                format!("/3/device/{APNS_TOKEN}"),
+                "chat.caper.ios".to_owned()
+            ),
+            (
+                format!("/3/device/{mac_token}"),
+                "chat.caper.macos".to_owned()
+            ),
+        ]
     );
 }

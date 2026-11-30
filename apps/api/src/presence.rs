@@ -336,6 +336,25 @@ impl Presence {
         &self,
         users: &[String],
     ) -> Result<Vec<Sessions>, ApiError> {
+        self.sessions(users, self.idle_timeout_ms).await
+    }
+
+    /// Like `active_sessions`, but every connection with a live lease counts,
+    /// however long ago its last input was: the apps that are running now.
+    pub(crate) async fn connected_sessions(
+        &self,
+        users: &[String],
+    ) -> Result<Vec<Sessions>, ApiError> {
+        // A renewal records at most the idle timeout as the input age, and
+        // its lease lasts `LEASE` from then: a leased connection is never older.
+        let window = self
+            .idle_timeout_ms
+            .saturating_add(milliseconds(LEASE))
+            .saturating_add(1);
+        self.sessions(users, window).await
+    }
+
+    async fn sessions(&self, users: &[String], idle_ms: u64) -> Result<Vec<Sessions>, ApiError> {
         if users.is_empty() {
             return Ok(Vec::new());
         }
@@ -346,7 +365,7 @@ impl Presence {
                 .arg(ACTIVE_SESSIONS)
                 .arg(1)
                 .arg(key(user))
-                .arg(self.idle_timeout_ms);
+                .arg(idle_ms);
             pipeline.add_command(command);
         }
         let mut broker = self.connection().await;

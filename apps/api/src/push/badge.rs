@@ -79,6 +79,7 @@ struct Claimed {
     badge_count: Option<i64>,
     transport: String,
     address: String,
+    app_id: String,
     user_id: i64,
     live: bool,
 }
@@ -96,7 +97,7 @@ pub(super) async fn sync_pending(workers: &Workers) -> Result<bool, ()> {
              RETURNING b.device_id, b.attempts, b.requested_at, b.locked_at, b.badge_count
          )
          SELECT c.device_id, c.attempts, c.requested_at, c.locked_at, c.badge_count,
-                d.transport, d.address, d.user_id,
+                d.transport, d.address, d.app_id, d.user_id,
                 (d.revoked_at IS NULL AND a.revoked_at IS NULL AND a.expires_at>now()) AS live
          FROM claimed c
          JOIN public.notification_devices d ON d.id=c.device_id
@@ -127,7 +128,7 @@ async fn sync(workers: &Workers, claimed: &Claimed) {
             Ok(count) => (
                 workers
                     .push
-                    .send_badge(platform, &claimed.address, count)
+                    .send_badge(platform, &claimed.address, &claimed.app_id, count)
                     .await,
                 Some(count),
             ),

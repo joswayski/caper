@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Security
 import UserNotifications
 
 public extension Notification.Name {
@@ -24,12 +25,18 @@ public extension Notification.Name {
     }
 }
 
-/// Local notifications while the Mac app runs; this is not APNs after quit.
+/// The Mac app's notifications. While Caper runs, the account gateway feed
+/// shows local ones; APNs carries them while it doesn't (the server drops a
+/// push while this Mac's session has a gateway connection), so the two never
+/// repeat each other. Taps, Reply and Mark as read work the same on both.
 @MainActor
 final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
     private weak var model: AppModel?
     private var gateway: Gateway?
     private var accountID: String?
+    /// The APNs platform this account registered its device token for.
+    private var pushPlatform: String?
+    private var pushToken: String?
     private var epoch = 0
     /// The gateway refused the notifications subscription.
     private var refused = false
@@ -40,17 +47,28 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     init(model: AppModel) { self.model = model }
 
-    func start() {
-        // UNUserNotificationCenter throws outside an app bundle, as in the
-        // bundle-less xctest host that runs CaperCore's unit tests.
-        guard ProcessInfo.processInfo.environment["CAPER_TEST_MODE"] != "parity",
-              Bundle.main.bundleURL.pathExtension == "app", let model, let account = model.account, accountID != account.id else { return }
-        stop()
-        accountID = account.id
-        let epoch = self.epoch
+    /// UNUserNotificationCenter throws outside an app bundle, as in the
+    /// bundle-less xctest host that runs CaperCore's unit tests.
+    private static var available: Bool {
+        ProcessInfo.processInfo.environment["CAPER_TEST_MODE"] != "parity" && Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    /// At launch, before any account loads: a push clicked while Caper was
+    /// not running reaches the delegate only if it is already in place.
+    func install() {
+        guard Self.available else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         NotificationActions.register(on: center)
+    }
+
+    func start() {
+        guard Self.available, let model, let account = model.account, accountID != account.id else { return }
+        stop()
+        accountID = account.id
+        let epoch = self.epoch
+        install()
+        let center = UNUserNotificationCenter.current()
         let api = model.api
         // While this feed is live, the shell polls only as a backstop.
         let gateway = Gateway(baseURL: api.baseURL, token: { await api.authorizationToken() }) { [weak self] state, _ in
@@ -67,14 +85,54 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
         model.retractNotification = { [weak self] messageID in self?.retract(messageID) }
         Task { [weak self] in
-            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+            let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) == true
             guard self?.accountID == account.id, self?.epoch == epoch else { return }
+            if granted { await self?.registerForPush(account: account.id, epoch: epoch) }
             await gateway.subscribeNotifications { [weak self] event in
                 guard let self, self.accountID == account.id, self.epoch == epoch else { return }
                 if event["type"] as? String == "subscription.error" { self.refused = true; self.model?.notificationFeedChanged(live: false) }
                 self.receive(event)
             }
         }
+    }
+
+    /// Builds signed with the push entitlement (Developer ID releases with
+    /// their provisioning profile) say which APNs environment they use; any
+    /// other build (development, CI, ad hoc) never registers.
+    nonisolated static let apnsPlatform: String? = {
+        guard let task = SecTaskCreateFromSelf(nil),
+              let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.aps-environment" as CFString, nil) as? String
+        else { return nil }
+        return value == "production" ? "apns" : value == "development" ? "apnsSandbox" : nil
+    }()
+
+    /// Push is on whenever macOS allows Caper's notifications and the server
+    /// offers this build's APNs platform; System Settings is the switch.
+    private func registerForPush(account: String, epoch: Int) async {
+        guard let platform = Self.apnsPlatform, let model,
+              let config = try? await model.api.pushConfiguration(), config.platforms.contains(platform),
+              accountID == account, self.epoch == epoch else { return }
+        pushPlatform = platform
+        // A token from before this account signed in registers right away.
+        if let pushToken { register(pushToken) }
+        NSApplication.shared.registerForRemoteNotifications()
+    }
+
+    /// The device token from `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`.
+    func registered(deviceToken: Data) {
+        let token = deviceToken.map { String(format: "%02x", $0) }.joined()
+        guard token != pushToken else { return }
+        pushToken = token
+        register(token)
+    }
+
+    /// The bundle ID is the device's `appId`, which the server uses as its
+    /// APNs topic (`APNS_MACOS_TOPIC`).
+    private func register(_ token: String) {
+        guard let model, let platform = pushPlatform, let account = accountID, model.account?.id == account else { return }
+        let api = model.api
+        let appID = Bundle.main.bundleIdentifier
+        Task { try? await api.registerPushDevice(platform: platform, token: token, appID: appID) }
     }
 
     /// Input in the app: this feed's socket carries it like the chat socket.
@@ -86,6 +144,8 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
     func stop() {
         epoch += 1
         accountID = nil
+        // Logout revokes the session, and with it the server's registration.
+        pushPlatform = nil
         refused = false
         model?.notificationFeedChanged(live: false)
         retracted = []
@@ -174,6 +234,7 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         if notification.request.identifier == BackgroundCallNotice.identifier { return [.banner, .list] }
+        if notification.request.trigger is UNPushNotificationTrigger { return await presentPush(notification) }
         guard let model, model.account?.id == accountID,
               notification.request.identifier.hasPrefix("\(accountID ?? ""):\(epoch):") else { return [] }
         model.scheduleUnreadRefresh()
@@ -182,14 +243,36 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
         return [.banner, .list, .sound]
     }
 
+    /// A push that arrives while Caper is the active app. The server sends
+    /// none while this Mac's feed is connected, so this is a push that crossed
+    /// a connection starting or dropping: the feed shows it once it is live.
+    private func presentPush(_ notification: UNNotification) async -> UNNotificationPresentationOptions {
+        let userInfo = notification.request.content.userInfo
+        guard let model, model.account != nil else { return [] }
+        model.scheduleUnreadRefresh()
+        if NotificationRoute.isBadgeSync(userInfo) { return [] }
+        if let deleted = NotificationRetraction.deletedMessageID(userInfo) {
+            await NotificationRetraction.remove(messageID: deleted)
+            return []
+        }
+        if model.notificationFeedLive || model.doNotDisturb != nil { return [] }
+        model.receiveIncomingCall(userInfo)
+        if case .feedback? = NotificationRoute(userInfo: userInfo) { model.feedbackNotificationArrived() }
+        if let route = NotificationRoute(userInfo: userInfo), model.foreground && !model.navigationOpen && model.isShowing(route) { return [] }
+        return [.banner, .list, .sound]
+    }
+
+    /// Local notifications from this account's feed, and pushes, which may
+    /// have launched Caper: the model then holds the route until spaces load,
+    /// and Reply and Mark as read use the saved session.
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if response.notification.request.identifier == BackgroundCallNotice.identifier {
             NSApp.activate(ignoringOtherApps: true)
             NotificationCenter.default.post(name: .caperShowMainWindow, object: nil)
             return
         }
-        guard let model, model.account?.id == accountID,
-              response.notification.request.identifier.hasPrefix("\(accountID ?? ""):\(epoch):"),
+        let push = response.notification.request.trigger is UNPushNotificationTrigger
+        guard let model, push || model.account?.id == accountID && response.notification.request.identifier.hasPrefix("\(accountID ?? ""):\(epoch):"),
               let route = NotificationRoute(userInfo: response.notification.request.content.userInfo) else { return }
         // Reply and Mark as read stay in the notification; the Dock badge follows the unread refresh.
         if [NotificationActions.reply, NotificationActions.read].contains(response.actionIdentifier) {

@@ -539,7 +539,26 @@ impl Push {
         &self.platforms
     }
 
-    pub(crate) async fn send(&self, platform: Platform, token: &str, alert: &Alert) -> Outcome {
+    /// Whether a device is the Mac app: an APNs device whose `appId` is
+    /// `APNS_MACOS_TOPIC`.
+    pub(crate) fn is_macos(&self, platform: Platform, app_id: &str) -> bool {
+        let providers = self.providers.as_deref();
+        match platform {
+            Platform::Apns => providers.and_then(|p| p.apns.as_ref()),
+            Platform::ApnsSandbox => providers.and_then(|p| p.apns_sandbox.as_ref()),
+            Platform::Fcm => None,
+        }
+        .is_some_and(|apns| apns.is_macos(app_id))
+    }
+
+    /// `app_id` is the device's registered `appId`, which picks the APNs topic.
+    pub(crate) async fn send(
+        &self,
+        platform: Platform,
+        token: &str,
+        app_id: &str,
+        alert: &Alert,
+    ) -> Outcome {
         let providers = self.providers.as_deref();
         let sent = match platform {
             Platform::Apns => providers.and_then(|p| p.apns.as_ref()),
@@ -552,22 +571,28 @@ impl Push {
             }
         };
         match sent {
-            Some(apns) => apns.send(token, alert).await,
+            Some(apns) => apns.send(token, app_id, alert).await,
             None => Outcome::Abandon("platform unavailable".into()),
         }
     }
 
     /// A badge refresh (see [`badge`]).
-    pub(crate) async fn send_badge(&self, platform: Platform, token: &str, count: i64) -> Outcome {
+    pub(crate) async fn send_badge(
+        &self,
+        platform: Platform,
+        token: &str,
+        app_id: &str,
+        count: i64,
+    ) -> Outcome {
         let providers = self.providers.as_deref();
         let unavailable = || Outcome::Abandon("platform unavailable".into());
         match platform {
             Platform::Apns => match providers.and_then(|p| p.apns.as_ref()) {
-                Some(apns) => apns.send_badge(token, count).await,
+                Some(apns) => apns.send_badge(token, app_id, count).await,
                 None => unavailable(),
             },
             Platform::ApnsSandbox => match providers.and_then(|p| p.apns_sandbox.as_ref()) {
-                Some(apns) => apns.send_badge(token, count).await,
+                Some(apns) => apns.send_badge(token, app_id, count).await,
                 None => unavailable(),
             },
             Platform::Fcm => match providers.and_then(|p| p.fcm.as_ref()) {
@@ -578,7 +603,7 @@ impl Push {
     }
 }
 
-/// Production and sandbox keys are separate; they share the team and topic.
+/// Production and sandbox keys are separate; they share the team and topics.
 fn apns_from_env(
     get: &impl Fn(&str) -> Option<String>,
     base: &str,
@@ -591,7 +616,11 @@ fn apns_from_env(
         return Err("credentials missing");
     };
     let topic = get("APNS_TOPIC").unwrap_or_else(|| apns::DEFAULT_TOPIC.into());
-    apns::Apns::new(base, &topic, &team, &key_id, &private_key)
+    let apns = apns::Apns::new(base, &topic, &team, &key_id, &private_key)?;
+    match get("APNS_MACOS_TOPIC") {
+        Some(macos) => apns.with_macos_topic(&macos),
+        None => Ok(apns),
+    }
 }
 
 /// Shared state of the expansion and delivery workers.

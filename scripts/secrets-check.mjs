@@ -50,6 +50,7 @@ const definitions = [
   ["APNS_SANDBOX_KEY_ID", "required for apnsSandbox"],
   ["APNS_SANDBOX_PRIVATE_KEY", "required for apnsSandbox"],
   ["APNS_TOPIC", "default: chat.caper.ios"],
+  ["APNS_MACOS_TOPIC", "default: chat.caper.macos"],
   ["FCM_SERVICE_ACCOUNT_JSON", "required for fcm"],
 ];
 

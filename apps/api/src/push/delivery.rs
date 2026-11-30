@@ -29,6 +29,7 @@ struct Claimed {
     device_id: i64,
     transport: String,
     address: String,
+    app_id: String,
     device_tag: String,
     session_valid: bool,
     conversation_live: bool,
@@ -184,7 +185,7 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
              JOIN public.channels ch ON ch.id=p.channel_id
              LEFT JOIN public.spaces s ON s.id=ch.space_id
          )
-         SELECT c.id, n.id AS notification_id, c.attempts, c.held, c.device_id, dev.transport, dev.address,
+         SELECT c.id, n.id AS notification_id, c.attempts, c.held, c.device_id, dev.transport, dev.address, dev.app_id,
                 encode(substring(dev.account_session_hash FROM 1 FOR 8), 'hex') AS device_tag,
                 (dev.revoked_at IS NULL AND a.revoked_at IS NULL AND a.expires_at > now()
                  AND a.user_id=dev.user_id AND dev.user_id=n.user_id) AS session_valid,
@@ -320,6 +321,9 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Attempt {
     let Some(platform) = Platform::parse(&claimed.transport) else {
         return Attempt::Dropped("platform unavailable");
     };
+    if workers.push.is_macos(platform, &claimed.app_id) && app_running(workers, claimed).await {
+        return Attempt::Dropped("app running");
+    }
     let mut alert = claimed.alert(workers.cdn.as_deref());
     if matches!(platform, Platform::Apns | Platform::ApnsSandbox) {
         // A snapshot, not +1: duplicates, retries and multiple devices cannot
@@ -328,11 +332,32 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Attempt {
             .await
             .ok();
     }
-    let outcome = workers.push.send(platform, &claimed.address, &alert).await;
+    let outcome = workers
+        .push
+        .send(platform, &claimed.address, &claimed.app_id, &alert)
+        .await;
     if outcome == Outcome::Delivered {
         super::badge::given(&workers.pool, claimed.device_id, alert.badge_count).await;
     }
     Attempt::Sent(outcome)
+}
+
+/// Whether the Mac app that registered this device is running: a gateway
+/// connection of the device's own session holds a live presence lease, idle or
+/// not. It shows the account feed's alert itself, so APNs would only repeat
+/// it. Without presence the push goes out.
+async fn app_running(workers: &Workers, claimed: &Claimed) -> bool {
+    let Some(presence) = workers.presence().await else {
+        return false;
+    };
+    presence
+        .connected_sessions(std::slice::from_ref(&claimed.recipient))
+        .await
+        .is_ok_and(|users| {
+            users
+                .first()
+                .is_some_and(|sessions| sessions.iter().any(|(tag, _)| *tag == claimed.device_tag))
+        })
 }
 
 async fn record(workers: &Workers, claimed: &Claimed, result: Attempt) {

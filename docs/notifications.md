@@ -4,8 +4,9 @@ Caper notifies people about DMs, channel messages, mentions, feedback, new
 message requests, space/private-channel invitations and voice starting in a quiet
 space. Three transports carry the same decisions:
 
-- **Phone push**: direct APNs (iPhone/iPad) and FCM HTTP v1 (Android). Gated by
-  `NOTIFICATIONS_ENABLED` and loaded provider credentials.
+- **Push**: direct APNs (iPhone/iPad, and the Mac app while it isn't running)
+  and FCM HTTP v1 (Android). Gated by `NOTIFICATIONS_ENABLED` and loaded
+  provider credentials.
 - **Account gateway feed**: open web tabs and running macOS/Windows/Linux apps
   show local OS notifications. Needs no provider credentials.
 - **Notifications inbox**: an account-wide, paginated history on every client,
@@ -13,8 +14,8 @@ space. Three transports carry the same decisions:
 
 Caper talks to Apple and Google directly. There is no SNS or push vendor: the
 Postgres outbox and `SKIP LOCKED` workers already provide queueing and retries,
-and a relay would add a second copy of device state. Closed-browser Web Push,
-macOS APNs and notifications after a desktop app quits are not implemented.
+and a relay would add a second copy of device state. Closed-browser Web Push
+and notifications after the Windows/Linux app quits are not implemented.
 
 Space/channel unread dots are independent of notification levels, OS permission
 and mutes; see [media.md](media.md#space-and-channel-unread-indicators).
@@ -174,7 +175,7 @@ this phone" off on that phone:
   capability) donates an `INSendMessageIntent` to produce a communication
   notification. Extension failure or timeout keeps the original text notification.
 - APNs: `apns-push-type: alert`, `apns-priority: 10`, topic `APNS_TOPIC` (default
-  `chat.caper.ios`), `apns-expiration` now + 24 h (5 min for `voice.started`),
+  `chat.caper.ios`; `APNS_MACOS_TOPIC` for Mac devices), `apns-expiration` now + 24 h (5 min for `voice.started`),
   message alerts carry `apns-collapse-id: <messageId>`. Body
   `{"aps":{"alert":{"title","body"},"sound":"default","thread-id","mutable-content":1,"badge"},"kind","messageId","sender","senderId","senderAvatarId","spaceId","channelId","conversationTitle","recipientCount"}`;
   DMs carry `conversationId` instead of `spaceId`/`channelId`. Avatar is a
@@ -260,7 +261,41 @@ download, OS timeout) keeps the caption/file description and sender artwork.
   independently of rendering; its reading state is a two-second lease.
 - The tab or app must be running; minimized windows still notify, and desktop
   apps keep running when their window closes (see "Closing the desktop window"
-  in `docs/media.md`). There is no service worker.
+  in `docs/media.md`). There is no service worker. After the Mac app quits,
+  APNs takes over (below).
+
+### Mac push (APNs)
+
+The Mac app (`CAPER_MACOS_BUNDLE_ID`, default `chat.caper.macos`) registers for
+APNs so alerts arrive while Caper is not running, with the same server
+decisions, payload, phone hold, Do Not Disturb, 24-hour expiry, retraction and
+badge sync as iPhone.
+
+- **Topic:** a device registers with its bundle ID as `appId`. The API sends a
+  device whose `appId` equals `APNS_MACOS_TOPIC` (default `chat.caper.macos`)
+  with that topic and every other device with `APNS_TOPIC`. One team key
+  serves both apps.
+- **Registration:** only builds signed with the `aps-environment` entitlement
+  (read at run time with `SecTask`; `production` → `apns`, `development` →
+  `apnsSandbox`) register, and only when the server advertises that platform
+  and macOS allows Caper's notifications. Development, CI and ad hoc builds
+  never register. There is no in-app switch: System Settings → Notifications
+  → Caper turns alerts off, and allowing them again registers at the next
+  launch. Logout revokes the session and with it the registration.
+- **No double banners:** while Caper runs, its account feed shows the alert.
+  At send time the delivery worker drops a Mac delivery while any gateway
+  connection of that device's own session holds a presence lease, idle or not
+  (`app running`). A lease outlives a quit by up to 40 s, so alerts in that
+  window are not shown. Without presence the push goes out. A push that still
+  reaches the running app (a connection starting or dropping) is shown only
+  while the feed is down, with the same Do Not Disturb, open-conversation and
+  retraction checks as the feed.
+- **Clicks, Reply and Mark as read** work on pushes as on local alerts; the
+  notification delegate is installed at launch, so a push that launches Caper
+  opens its conversation once spaces load, and actions use the saved session.
+- The Mac has no notification service extension: pushes show text with the
+  app icon, no sender artwork or upload preview. The Dock badge follows
+  `aps.badge` while Caper is not running.
 
 ## Message-request and invitation alerts
 
@@ -383,7 +418,7 @@ not. Both use the device's saved account session, never a stored chat token.
 | --- | --- | --- | --- |
 | iPhone/iPad | `UNTextInputNotificationAction` in category `caper.message` (APNs `aps.category`) | Clears that conversation's or thread's earlier notifications, sets the badge | Yes: iOS runs the action in the background, with the Keychain session |
 | Android | `RemoteInput` on the MessagingStyle notification; the reply joins it as your line, silently | Clears the conversation's notification after the server reads every thread it shows | Yes: a broadcast receiver; not after a force-stop |
-| macOS | Same category on local notifications | Same | No: local notifications exist only while Caper runs |
+| macOS | Same category on local notifications and APNs pushes | Same | Yes, with APNs: macOS launches Caper to run the action with the Keychain session |
 | Windows | Toast text input with Send, plus Mark as read (foreground activation) | Closes the toast | No: an unpackaged app has no COM activator, so a toast left in Action Center after quitting only opens Caper |
 | Linux | Inline only where the server lists `inline-reply` (KDE Plasma, `NotificationReplied`) | Mark as read action beside Open; servers without actions show neither | No |
 | Web | `type: "text"` action through `/notifications-sw.js` (Chrome and Edge desktop and Android) | Same worker | While a tab has the account feed; the worker survives closing the tab, not the browser |
@@ -436,7 +471,7 @@ delivery backoff for up to an hour, then wait for the next read.
 | Client | Behavior |
 | --- | --- |
 | iPhone/iPad | APNs alerts and deletion replacements carry `aps.badge`, computed at send time; badge sync updates it after reads elsewhere; the open app reconciles with `setBadgeCount`. Needs Badges permission. Notification Center entries read elsewhere stay until the app opens. |
-| macOS | Dock badge from the unread poll while running. |
+| macOS | Dock badge from the unread poll while running; APNs `aps.badge` and badge sync while not. |
 | Android | Notification-backed launcher dots/counts per conversation (up to 1,000 retained message identities). Reading, dismissing or retracting reduces it; badge sync and foreground polling clear conversations read elsewhere. The launcher decides number vs dot; not the server-wide total. Voice notifications don't badge. |
 | Web | `(N) Caper` title and feature-detected `setAppBadge`/`clearAppBadge` for installed apps. Background tabs poll, subject to throttling. |
 | Rust desktop | Background polling, including minimized. Linux emits Unity LauncherEntry counts for `caper.desktop`; Windows attempts WinRT badges with the app identity (unpackaged/pinned-taskbar support uncertain). `(N) Caper` title fallback. |
@@ -540,7 +575,8 @@ New tables need runtime grants in `db::grant_runtime_access`.
 | `APNS_TEAM_ID` | Apple team ID (10 characters). |
 | `APNS_KEY_ID`, `APNS_PRIVATE_KEY` | Production key ID and `.p8` PEM (`apns`). |
 | `APNS_SANDBOX_KEY_ID`, `APNS_SANDBOX_PRIVATE_KEY` | Sandbox key ID and `.p8` PEM (`apnsSandbox`). |
-| `APNS_TOPIC` | Bundle ID; default `chat.caper.ios`. |
+| `APNS_TOPIC` | iPhone bundle ID; default `chat.caper.ios`. |
+| `APNS_MACOS_TOPIC` | Mac bundle ID; default `chat.caper.macos`. Devices registered with this `appId` use it as their topic. |
 | `FCM_SERVICE_ACCOUNT_JSON` | The Firebase service-account JSON key, as one string (`fcm`). |
 | `PRESENCE_IDLE_TIMEOUT_SECONDS` | Shared with the gateway; decides `online` and the hold. Default 600. |
 
@@ -631,7 +667,9 @@ uploads; release builds already carry `aps-environment=production`.
 - **Web**: local notifications while a tab is open; message notifications go
   through a service worker for their actions, but there is no closed-browser
   Web Push. Mobile browsers rely on the native apps.
-- **macOS**: local notifications and Dock badge while running; no APNs.
+- **macOS**: local notifications and Dock badge while running; APNs push
+  (text, badge, retraction) while not, in releases signed with a push
+  provisioning profile.
 - **Windows/Linux (Rust desktop)**: local notifications while running,
   including with the window closed to the tray (Windows) or minimized (Linux);
   nothing after quit.
