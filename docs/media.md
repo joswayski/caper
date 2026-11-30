@@ -322,6 +322,14 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   Native clients capture sound with the same rule: only when the platform can
   exclude Caper's own output.
 - Mobile browsers cannot capture a screen; they can watch.
+- **Android** shares the whole screen through Android's capture prompt
+  (MediaProjection; the call's foreground service adds the media projection
+  type while sharing), scaled to fit the quality cap and resized when the phone
+  turns. It shares without sound and says so: its WebRTC build sends one audio
+  source, the microphone, so the screen's sound could only reach everyone mixed
+  into the voice, not just the people watching. "Still sharing?" also appears as
+  a notification with Keep sharing and Stop sharing, since another app is usually
+  in front. Shares from other clients play with their sound.
 
 Shares and views are recorded like voice stays (see Voice history):
 `screen_shares` has one row per share (sharer, channel, whether it carried

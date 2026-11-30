@@ -248,6 +248,7 @@ import chat.caper.android.push.IncomingCalls
 import chat.caper.android.ui.*
 import chat.caper.android.voice.VoiceCallService
 import chat.caper.android.voice.VoiceState
+import chat.caper.android.voice.sharers
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -459,6 +460,8 @@ internal data class VoiceJoinIntent(
             }
         }
     }
+    // "Still sharing?" asks over whatever is open; the call notification asks too.
+    voice.screenShare?.checkDeadline?.let { ShareCheckDialog(it) }
     LaunchedEffect(whatsNew.snapshot, overlay) {
         val shown = overlay as? Overlay.WhatsNew ?: return@LaunchedEffect
         if (shown.snapshot == null && whatsNew.snapshot != null) overlay = shown.copy(snapshot = whatsNew.snapshot)
@@ -1786,6 +1789,8 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
                 Avatar(participant.name, size, Modifier.offset(x = step * index),
                     avatarId = participant.avatarId, speaking = participant.id in speaking,
                     avatarAsset = participant.avatarAsset, avatarUrl = participant.avatarUrl, outline = BorderStroke(1.5.dp, ring))
+                // Who is sharing their screen in this room.
+                if (participant.sharingScreen) ScreenShareBadge(Modifier.offset(x = step * index + size - size * 9 / 16, y = (-3).dp).zIndex(1f), size = size * 9 / 16 + 2.dp, ring = ring)
             }
         }
     }
@@ -2595,6 +2600,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 VoiceJoinStrip(channel.name, voicePeople, voiceJoinAction(state, voice, pendingVoiceJoin, channel),
                     { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, label = "${voicePeople.size} in call")
             }
+            // Shares show above the call's own channel; leaving it stops watching.
+            // Watching needs the call's video setup, which comes with its share settings.
+            if (activeHere && voice.phase == VoiceState.Phase.CONNECTED && voice.screenShareSettings != null &&
+                (voice.sharers().isNotEmpty() || voice.screenShareNotice != null))
+                ScreenShares(voice, state.account)
             if (!joined) Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("Preview", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 Text(buildAnnotatedString {

@@ -23,6 +23,7 @@ import chat.caper.android.data.ApiException
 import chat.caper.android.data.TokenStore
 import chat.caper.android.model.Participant
 import chat.caper.android.model.AudioRoute
+import chat.caper.android.model.ScreenShareSettings
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,11 +61,29 @@ data class VoiceState(
     val ring: CallRing? = null,
     /** Whether this call's [ring] was decided: it rings only when you joined it empty, and stops for good once someone joins. */
     val ringDecided: Boolean = false,
+    /** What this call may share; null before joining and from APIs without screen sharing. */
+    val screenShareSettings: ScreenShareSettings? = null,
+    /** Your screen share while it runs. */
+    val screenShare: OwnScreenShare? = null,
+    /** Participants whose share this phone pulls (click to watch). */
+    val watching: Set<String> = emptySet(),
+    /** Why your share ended without you stopping it, or that it has no sound. */
+    val screenShareNotice: String? = null,
+    /** Changes when a watched share's video arrives or ends, so viewers pick it up. */
+    val screenVideoRevision: Int = 0,
 ) {
     enum class Phase { IDLE, CONNECTING, CONNECTED, RECONNECTING, FAILED }
     /** A DM's call: its [channelId] is the conversation's, it has no space, and [channelName] is the DM's name. */
     val direct: Boolean get() = channelId != null && spaceId == null
 }
+
+/** Your screen share: [published] once the server accepted it; [checkDeadline] (wall clock ms) while "Still sharing?" waits. */
+data class OwnScreenShare(val published: Boolean, val checkDeadline: Long? = null)
+
+/** People sharing in [this] call; you count once your share is live. */
+internal fun VoiceState.sharers() = participants.filter { isSharing(it) }
+internal fun VoiceState.isSharing(person: Participant) =
+    if (person.id == selfId) screenShare?.published == true else person.sharingScreen
 
 /** A DM call you started: [CALLING] until someone joins, then [NO_ANSWER] once it stops ringing them; hang up or keep waiting. */
 enum class CallRing(val label: String) { CALLING("Calling…"), NO_ANSWER("No answer") }
@@ -116,6 +135,10 @@ class VoiceCallService : Service() {
     private var turnRenewal: Job? = null
     private var recovery: Job? = null
     private var pullRetry: Job? = null
+    /** "Still sharing?": asks after the check period, then stops the share if nobody answers. */
+    private var shareCheck: Job? = null
+    /** The foreground service also holds the media projection type while you share. */
+    private var projecting = false
     private var mutedForFocus = false
     private var routeChosenByUser = false
     /** The route [selectRoute] chose, so its removal can hand routing back to the default. */
@@ -205,6 +228,8 @@ class VoiceCallService : Service() {
                     .onFailure { localControlFailed(current, attempt, it, "Deafen is local; voice status will retry.") }
             }
             ACTION_STOP -> stopCall()
+            ACTION_SHARE_CONFIRM -> confirmShare()
+            ACTION_SHARE_STOP -> currentCall()?.let { (current, attempt) -> endScreenShare(current, attempt, null) }
             ACTION_ROUTE -> selectRoute(intent.getIntExtra(EXTRA_ROUTE_ID, -1))
             ACTION_OUTPUT_VOLUME -> setOutputVolume(this, intent.getIntExtra(EXTRA_VOLUME, 100))
             ACTION_PARTICIPANT_VOLUME -> scope.launch {
@@ -242,9 +267,10 @@ class VoiceCallService : Service() {
             startForegroundNotification()
             acquireAudio()
             lateinit var created: VoiceEngine
-            created = VoiceEngine(this, CaperApi(), token, channelId, displayName, demo, joinStartedAt) { transport ->
-                scope.launch { transportState(created, attempt, transport) }
-            }
+            created = VoiceEngine(this, CaperApi(), token, channelId, displayName, demo, joinStartedAt,
+                onTransportState = { transport -> scope.launch { transportState(created, attempt, transport) } },
+                onScreenChange = { ended -> scope.launch { screenChanged(created, attempt, ended) } },
+            )
             if (previous != null) created.copyAudioIntentFrom(previous) else created.presetAudioIntent(prejoin)
             created.also { engine = it }
         } catch (error: Throwable) {
@@ -271,7 +297,7 @@ class VoiceCallService : Service() {
                     } },
                     onTerminal = { error -> scope.launch { failCall(current, error) } },
                 ).also { it.start() }
-                commitCallResult(current, attempt) { it.copy(phase = VoiceState.Phase.CONNECTED, selfId = current.selfParticipantId()) }
+                commitCallResult(current, attempt) { it.copy(phase = VoiceState.Phase.CONNECTED, selfId = current.selfParticipantId(), screenShareSettings = current.screenShareSettings) }
                 schedulePullRetry(current, attempt)
                 launch { sampleDiagnostics(current, attempt) }
                 speaking = launch {
@@ -432,8 +458,10 @@ class VoiceCallService : Service() {
         engine = null
         activeAttempt = null
         heartbeat?.cancel(); speaking?.cancel(); turnRenewal?.cancel(); recovery?.cancel(); pullRetry?.cancel(); recovery = null; mediaEvents?.close(); mediaEvents = null
+        shareCheck?.cancel(); shareCheck = null; projecting = false; cancelShareCheckNotice()
         val token = current.closeLocal()
         update { it.copy(
+            screenShareSettings = null, screenShare = null, watching = emptySet(), screenShareNotice = null,
             phase = VoiceState.Phase.FAILED,
             participants = emptyList(),
             sessionStartedAt = null,
@@ -466,6 +494,7 @@ class VoiceCallService : Service() {
         val joining = connectJob
         connectJob = null
         heartbeat?.cancel(); speaking?.cancel(); heartbeat = null; turnRenewal?.cancel(); turnRenewal = null; recovery?.cancel(); pullRetry?.cancel(); recovery = null; mediaEvents?.close(); mediaEvents = null
+        shareCheck?.cancel(); shareCheck = null; projecting = false; cancelShareCheckNotice()
         joining?.cancel()
         val token = current?.closeLocal()
         // Web keeps mute and deafen after leaving; the next join starts from them.
@@ -581,7 +610,11 @@ class VoiceCallService : Service() {
 
     private fun startForegroundNotification() {
         val notification = notification()
-        val type = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        val type = when {
+            Build.VERSION.SDK_INT < 30 -> 0
+            projecting -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
     }
     private fun notifyState() { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification()) }
@@ -593,17 +626,160 @@ class VoiceCallService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_caper_notification)
             .setContentTitle(state.value.channelName?.let { if (state.value.direct) "Call · $it" else "Voice · #$it" } ?: "Caper voice")
-            .setContentText(if (state.value.microphoneLost) "Microphone disconnected" else if (state.value.muted) "Muted" else "Microphone active")
+            .setContentText(listOfNotNull(
+                if (state.value.microphoneLost) "Microphone disconnected" else if (state.value.muted) "Muted" else "Microphone active",
+                "Sharing your screen".takeIf { state.value.screenShare?.published == true },
+            ).joinToString(" · "))
             .setOngoing(true).setCategory(NotificationCompat.CATEGORY_CALL).setContentIntent(open)
             .addAction(0, if (state.value.muted) "Unmute" else "Mute", mute)
             .addAction(0, if (state.value.deafened) "Undeafen" else "Deafen", deafen)
             .addAction(0, "Disconnect", stop).build()
     }
     private fun createNotificationChannel() {
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Ongoing voice calls", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
         )
+        // Sharing usually puts another app in front, so "Still sharing?" also asks here.
+        manager.createNotificationChannel(
+            NotificationChannel(SHARE_CHECK_CHANNEL, "Screen sharing checks", NotificationManager.IMPORTANCE_HIGH).apply { setShowBadge(false) },
+        )
     }
+
+    /**
+     * Shares the screen Android's capture prompt granted ([projection] is its result). The share
+     * has no sound: Caper's WebRTC sends one audio source, the microphone, so the screen's sound
+     * could not reach only the people watching. Refusals (the call is full, sharing is off, no
+     * Stream permission) show their message and leave the call as it was.
+     */
+    private fun shareScreen(projection: Intent) {
+        val (current, attempt) = currentCall() ?: return
+        val settings = state.value.screenShareSettings
+        if (state.value.phase != VoiceState.Phase.CONNECTED || settings == null || state.value.screenShare != null) return
+        // Android 14 captures only while a media projection service runs, started after consent.
+        projecting = true
+        if (!startForegroundSafely()) {
+            projecting = false
+            commitCallResult(current, attempt) { it.copy(error = "Your screen could not be shared.") }
+            return
+        }
+        commitCallResult(current, attempt) { it.copy(screenShare = OwnScreenShare(published = false), screenShareNotice = SHARED_WITHOUT_SOUND, error = null) }
+        scope.launch {
+            val (width, height) = screenSize(settings)
+            try {
+                current.startScreenShare(projection, width, height) {
+                    scope.launch { if (callResultIsCurrent(current, engine, attempt, attempts)) endScreenShare(current, attempt, null) }
+                }
+                if (!callResultIsCurrent(current, engine, attempt, attempts)) return@launch
+                if (current.screenSharePublished != true) return@launch shareStopped(current, attempt, state.value.screenShareNotice)
+                commitCallResult(current, attempt) { it.copy(screenShare = OwnScreenShare(published = true)) }
+                scheduleShareCheck(current, attempt)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                if (!callResultIsCurrent(current, engine, attempt, attempts)) return@launch
+                shareStopped(current, attempt, null)
+                // A refused share was rolled back; any other failure ended this participant at the server.
+                if (error is ScreenShareRefused || (error is ApiException && shareRefused(error)))
+                    commitCallResult(current, attempt) { it.copy(error = error.message ?: "Your screen could not be shared.") }
+                else failCall(current, error)
+            }
+        }
+    }
+
+    /** The whole screen at its current size, within the call's quality cap. */
+    private fun screenSize(settings: ScreenShareSettings): Pair<Int, Int> {
+        @Suppress("DEPRECATION")
+        val metrics = android.util.DisplayMetrics().also {
+            getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY).getRealMetrics(it)
+        }
+        return screenShareSize(metrics.widthPixels, metrics.heightPixels, settings.maxHeight)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // A turned phone keeps sharing its whole screen, now the other way round.
+        val settings = state.value.screenShareSettings ?: return
+        if (state.value.screenShare == null) return
+        val (width, height) = screenSize(settings)
+        engine?.resizeScreenShare(width, height)
+    }
+
+    /** Stops your share here and at the server; the call and microphone carry on. */
+    private fun endScreenShare(current: VoiceEngine, attempt: Long, notice: String?) {
+        shareStopped(current, attempt, notice)
+        scope.launch {
+            runCatching { current.stopScreenShare() }.onFailure {
+                if (it is CancellationException) throw it
+                Log.w("CaperVoice", "Screen share stop failed; the next roster asks again", it)
+            }
+        }
+    }
+
+    /** The share is over locally: timers, the projection service type and its notices go. */
+    private fun shareStopped(current: VoiceEngine, attempt: Long, notice: String?) {
+        shareCheck?.cancel(); shareCheck = null
+        cancelShareCheckNotice()
+        if (projecting) {
+            projecting = false
+            if (engine != null) runCatching { startForegroundNotification() }
+        }
+        commitCallResult(current, attempt) { it.copy(screenShare = null, screenShareNotice = notice) }
+    }
+
+    /** The engine's share or watched video changed outside a request. */
+    private fun screenChanged(current: VoiceEngine, attempt: Long, ended: String?) {
+        if (!callResultIsCurrent(current, engine, attempt, attempts)) return
+        if (ended != null && state.value.screenShare != null) shareStopped(current, attempt, ended)
+        update { it.copy(watching = current.watching, screenVideoRevision = it.screenVideoRevision + 1) }
+    }
+
+    /** "Still sharing?" after [ScreenShareSettings.checkAfterSeconds]; no answer within the next period stops the share. */
+    private fun scheduleShareCheck(current: VoiceEngine, attempt: Long) {
+        val settings = current.screenShareSettings ?: return
+        shareCheck?.cancel()
+        cancelShareCheckNotice()
+        commitCallResult(current, attempt) { it.copy(screenShare = it.screenShare?.copy(checkDeadline = null)) }
+        shareCheck = scope.launch {
+            delay(settings.checkAfterSeconds * 1_000)
+            val deadline = System.currentTimeMillis() + settings.answerWithinSeconds * 1_000
+            commitCallResult(current, attempt) { it.copy(screenShare = it.screenShare?.copy(checkDeadline = deadline)) }
+            showShareCheckNotice()
+            delay(settings.answerWithinSeconds * 1_000)
+            shareCheck = null
+            endScreenShare(current, attempt, NOBODY_ANSWERED)
+        }
+    }
+
+    private fun confirmShare() {
+        val (current, attempt) = currentCall() ?: return
+        if (state.value.screenShare?.published != true) return
+        scope.launch {
+            runCatching { current.confirmScreenShare() }
+                .onSuccess { if (callResultIsCurrent(current, engine, attempt, attempts) && state.value.screenShare != null) scheduleShareCheck(current, attempt) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    commitCallResult(current, attempt) { value -> value.copy(error = it.message ?: "Your screen share could not be kept going.") }
+                }
+        }
+    }
+
+    private fun showShareCheckNotice() {
+        fun action(id: Int, action: String) = PendingIntent.getService(this, id, Intent(this, VoiceCallService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification = NotificationCompat.Builder(this, SHARE_CHECK_CHANNEL)
+            .setSmallIcon(R.drawable.ic_caper_notification)
+            .setContentTitle("Still sharing your screen?")
+            .setContentText("Your share stops in a minute unless you keep it going.")
+            .setCategory(NotificationCompat.CATEGORY_REMINDER).setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(open).setAutoCancel(true)
+            .setTimeoutAfter((state.value.screenShareSettings?.answerWithinSeconds ?: 60) * 1_000)
+            .addAction(0, "Stop sharing", action(4, ACTION_SHARE_STOP))
+            .addAction(0, "Keep sharing", action(5, ACTION_SHARE_CONFIRM))
+            .build()
+        runCatching { getSystemService(NotificationManager::class.java).notify(SHARE_CHECK_NOTIFICATION_ID, notification) }
+    }
+
+    private fun cancelShareCheckNotice() { getSystemService(NotificationManager::class.java).cancel(SHARE_CHECK_NOTIFICATION_ID) }
 
     override fun onDestroy() {
         if (active === this) {
@@ -612,6 +788,7 @@ class VoiceCallService : Service() {
         }
         attempts.end()
         connectJob?.cancel(); heartbeat?.cancel(); speaking?.cancel(); turnRenewal?.cancel(); recovery?.cancel(); pullRetry?.cancel(); mediaEvents?.close(); mediaEvents = null
+        shareCheck?.cancel(); cancelShareCheckNotice()
         val current = engine; engine = null
         if (comparisonEngine === current) { comparisonEngine = null; comparisonAttempt = null }
         activeAttempt = null
@@ -644,6 +821,12 @@ class VoiceCallService : Service() {
         const val ACTION_OUTPUT_VOLUME = "chat.caper.android.voice.OUTPUT_VOLUME"
         const val ACTION_PARTICIPANT_VOLUME = "chat.caper.android.voice.PARTICIPANT_VOLUME"
         const val ACTION_PARTICIPANT_MUTE = "chat.caper.android.voice.PARTICIPANT_MUTE"
+        const val ACTION_SHARE_CONFIRM = "chat.caper.android.voice.SHARE_CONFIRM"
+        const val ACTION_SHARE_STOP = "chat.caper.android.voice.SHARE_STOP"
+        const val SHARED_WITHOUT_SOUND = "Your screen is shared without sound: this phone can’t send it apart from your microphone."
+        const val NOBODY_ANSWERED = "Your screen share stopped because nobody answered “Still sharing?”."
+        private const val SHARE_CHECK_CHANNEL = "caper_share_check"
+        private const val SHARE_CHECK_NOTIFICATION_ID = 7402
         const val EXTRA_CHANNEL_ID = "channelId"
         const val EXTRA_SPACE_ID = "spaceId"
         const val EXTRA_CHANNEL_NAME = "channelName"
@@ -821,6 +1004,30 @@ class VoiceCallService : Service() {
             update { it.copy(monitoring = false) }
             if (active?.engine === current && active?.activeAttempt == binding.attempt) current?.resumeAfterMicComparison()
         }
+        /** Shares the screen granted by Android's capture prompt, whose result is [projection]. */
+        fun startScreenShare(projection: Intent) { active?.shareScreen(projection) }
+        fun stopScreenShare() { active?.let { service -> service.currentCall()?.let { (current, attempt) -> service.endScreenShare(current, attempt, null) } } }
+        fun confirmScreenShare() { active?.confirmShare() }
+        /** Starts pulling [id]'s screen and its sound; [unwatchScreen] stops. */
+        fun watchScreen(id: String) = watchChange(id, watch = true)
+        fun unwatchScreen(id: String) = watchChange(id, watch = false)
+        private fun watchChange(id: String, watch: Boolean) {
+            val service = active ?: return
+            service.scope.launch {
+                val (current, attempt) = service.currentCall() ?: return@launch
+                val pulled: (chat.caper.android.model.MediaSnapshot) -> Unit = { value -> service.scope.launch { service.participants(current, attempt, value) } }
+                runCatching { if (watch) current.watchScreen(id, pulled) else current.unwatchScreen(id, pulled) }
+                    .onSuccess { if (watch) service.schedulePullRetry(current, attempt) }
+                    .onFailure { error ->
+                        if (error is CancellationException) throw error
+                        // A refused or dropped request leaves the call as it was; a failed negotiation does not.
+                        if (error is IOException) service.commitCallResult(current, attempt) { it.copy(error = error.message ?: "That screen share could not be opened.") }
+                        else service.failCall(current, error)
+                    }
+            }
+        }
+        /** [id]'s shared screen once its video arrives. */
+        fun screenVideo(id: String): org.webrtc.VideoTrack? = active?.engine?.screenVideo(id)
         fun setParticipantVolume(context: Context, id: String, value: Int) { context.startService(Intent(context, VoiceCallService::class.java).setAction(ACTION_PARTICIPANT_VOLUME).putExtra(EXTRA_PARTICIPANT_ID, id).putExtra(EXTRA_VOLUME, value)) }
         fun toggleParticipantMute(context: Context, id: String) { context.startService(Intent(context, VoiceCallService::class.java).setAction(ACTION_PARTICIPANT_MUTE).putExtra(EXTRA_PARTICIPANT_ID, id)) }
     }
