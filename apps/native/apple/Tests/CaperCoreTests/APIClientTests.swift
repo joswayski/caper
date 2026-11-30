@@ -35,6 +35,21 @@ private final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     }
 }
 
+/// Request paths recorded from URLSession's threads, which call a mock's
+/// handler concurrently.
+private final class RequestedPaths: @unchecked Sendable {
+    private let lock = NSLock()
+    private var paths: [String] = []
+    func append(_ path: String) {
+        lock.lock(); defer { lock.unlock() }
+        paths.append(path)
+    }
+    var all: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return paths
+    }
+}
+
 /// A gateway socket that never opens or delivers anything until cancelled.
 private final class SilentSocket: GatewaySocket, @unchecked Sendable {
     private let lock = NSLock()
@@ -1852,7 +1867,7 @@ final class APIClientTests: XCTestCase {
     private func launchWithHeldAccount(answering status: Int) async -> (AppModel, requested: () -> [String]) {
         let accountStarted = expectation(description: "account pending")
         var delayedAccount: MockURLProtocol?
-        var paths: [String] = []
+        let paths = RequestedPaths()
         MockURLProtocol.deferred = { request, urlRequest in
             guard urlRequest.url?.path == "/api/account/me" else { return false }
             delayedAccount = request; accountStarted.fulfill(); return true
@@ -1869,12 +1884,12 @@ final class APIClientTests: XCTestCase {
         let model = AppModel(api: client())
         let start = Task { await model.start() }
         await fulfillment(of: [accountStarted], timeout: 1)
-        await waitUntil { paths.contains("/api/spaces") && paths.contains("/api/dms") }
+        await waitUntil { paths.all.contains("/api/spaces") && paths.all.contains("/api/dms") }
         XCTAssertFalse(model.spacesLoaded, "the lists wait for the account before they show")
         XCTAssertTrue(model.directMessages.isEmpty)
         delayedAccount?.respond(status: status, data: Data(#"{"id":"me","username":"me","displayName":"Me"}"#.utf8))
         await start.value
-        return (model, { paths })
+        return (model, { paths.all })
     }
 
     @MainActor
