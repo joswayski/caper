@@ -1647,6 +1647,14 @@ html[data-resizing-sections] * {
   height: 32px;
   color: var(--terracotta-bright);
 }
+.empty-channel-squishy {
+  margin-bottom: -4px;
+}
+.spaces-empty-squishy {
+  align-items: flex-start;
+  margin-top: 28px;
+  margin-bottom: -8px;
+}
 .empty-channel h2 {
   margin: 14px 0 0;
   font-family: var(--font-display);

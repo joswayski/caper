@@ -100,7 +100,7 @@ import { editableKind, type CompressionSettings } from "./prepare.ts";
 import { appGateway, type PresenceStatus } from "../gateway/client.ts";
 import Avatar, { type AvatarPerson } from "../components/Avatar";
 import GroupAvatar from "../components/GroupAvatar";
-import DailyCaper from "../components/DailyCaper";
+import SquishyCaper from "../components/SquishyCaper";
 import Composer, { type ComposerHandle } from "./Composer.tsx";
 import { ScheduledBar } from "./ScheduleMessage.tsx";
 import { deviceTimeZone, receiveScheduled, scheduleWhenInSentence } from "./scheduled.ts";
@@ -2374,7 +2374,10 @@ export default function Chat({
                   </p>
                 )}
                 {!state.pinnedMessages.length ? (
-                  <p className="chat-state">No pinned messages.</p>
+                  <div className="chat-state chat-pins-empty">
+                    <SquishyCaper size={116} showCaption={false} reportClient="web" />
+                    <p>No pinned messages.</p>
+                  </div>
                 ) : (
                   state.pinnedMessages.map((message) => (
                     <article
@@ -2461,9 +2464,19 @@ export default function Chat({
             </PinsDialog>
           )}
           <div className="chat-timeline" inert={pinsOpen} aria-hidden={pinsOpen} {...keyboardDismiss}>
-            {state.phase === "loading" && <MessageSkeleton />}
+            {state.phase === "loading" && (
+              <div className="chat-loading">
+                <div className="chat-loading-skeleton">
+                  <MessageSkeleton />
+                </div>
+                <div className="chat-loading-mascot">
+                  <SquishyCaper size={140} reportClient="web" />
+                </div>
+              </div>
+            )}
             {state.phase === "error" && (
-              <div className="chat-state" role="alert">
+              <div className="chat-state chat-error" role="alert">
+                <SquishyCaper size={132} error showCaption={false} reportClient="web" />
                 <p>{state.error}</p>
                 <button type="button" onClick={() => clientRef.current?.retryLoad()}>
                   Try again
@@ -2477,10 +2490,12 @@ export default function Chat({
             )}
             {state.phase === "ready" && !messages.length && !state.hasMore && !state.hasNewer && (
               <div className="chat-state chat-empty">
-                <DailyCaper
+                <SquishyCaper
                   key={state.channelId || channelId || "empty"}
-                  className="chat-empty-caper"
-                  seed={state.channelId || channelId}
+                  size={148}
+                  showCaption={false}
+                  reportClient="web"
+                  className="chat-empty-squishy"
                 />
                 {direct && viewerId && directPeerId === viewerId ? (
                   <p>You can message yourself here to keep notes, reminders, and ideas.</p>

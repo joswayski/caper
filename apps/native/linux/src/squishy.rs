@@ -13,39 +13,29 @@ use std::rc::Rc;
 
 const CANVAS_SIZE: i32 = 164;
 
-/// Builds the centered loading screen containing the Wordmark, the interactive
-/// Squishy Caper canvas, "Loading your spaces…", and a subtle delayed hint/quip.
-pub fn build_loading_page(on_report: Rc<dyn Fn(u32, u32)>) -> gtk::Box {
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    page.set_halign(gtk::Align::Center);
-    page.set_valign(gtk::Align::Center);
+/// Builds an interactive Squishy Caper GTK4 canvas (drag, stretch, fling, hover
+/// gaze, keyboard Space/Enter poke, subtle procedural sounds, and batched squish
+/// reporting). Frame ticks only run while the widget is mapped & visible, and
+/// pending squishes flush automatically on idle or unmap.
+pub fn build_squishy_area(size: i32, on_report: Rc<dyn Fn(u32, u32)>) -> gtk::DrawingArea {
+    let (area, _engine) = build_squishy_area_with_caption(size, None, on_report);
+    area
+}
 
-    if let Some(texture) = crate::images::wordmark(132, 35) {
-        let mark = gtk::Picture::for_paintable(&texture);
-        mark.set_size_request(132, 35);
-        mark.set_can_shrink(true);
-        mark.set_content_fit(gtk::ContentFit::ScaleDown);
-        mark.set_alternative_text(Some("Caper"));
-        mark.set_halign(gtk::Align::Center);
-        page.append(&mark);
-    }
-
+fn build_squishy_area_with_caption(
+    size: i32,
+    sub: Option<gtk::Label>,
+    on_report: Rc<dyn Fn(u32, u32)>,
+) -> (gtk::DrawingArea, Rc<RefCell<SquishyCaper>>) {
     let engine = Rc::new(RefCell::new(SquishyCaper::new(!crate::images::motion())));
     let batcher = Rc::new(RefCell::new(SquishBatcher::default()));
     let area = gtk::DrawingArea::builder()
-        .content_width(CANVAS_SIZE)
-        .content_height(CANVAS_SIZE)
+        .content_width(size)
+        .content_height(size)
         .halign(gtk::Align::Center)
         .focusable(true)
         .build();
     area.set_cursor_from_name(Some("grab"));
-
-    let status = crate::ui::label("Loading your spaces…", &["muted"]);
-    status.set_halign(gtk::Align::Center);
-
-    let sub = crate::ui::label("psst — squish me", &["muted", "small"]);
-    sub.set_halign(gtk::Align::Center);
-    sub.set_opacity(0.0);
 
     // Draw callback
     let draw_engine = engine.clone();
@@ -172,7 +162,6 @@ pub fn build_loading_page(on_report: Rc<dyn Fn(u32, u32)>) -> gtk::Box {
 
     // Frame-clock tick callback (GTK only invokes it while the widget is mapped & visible)
     let last_frame = Rc::new(Cell::new(0_i64));
-    let sub_ref = sub.clone();
     let tick_engine = engine.clone();
     let tick_batch = batcher.clone();
     let tick_report = on_report.clone();
@@ -187,16 +176,18 @@ pub fn build_loading_page(on_report: Rc<dyn Fn(u32, u32)>) -> gtk::Box {
         let mut state = tick_engine.borrow_mut();
         state.set_reduced_motion(!crate::images::motion());
         state.step(dt);
-        if let Some(caption) = state.sub_caption() {
-            if sub_ref.text().as_str() != caption {
-                sub_ref.set_text(&caption);
+        if let Some(sub_ref) = &sub {
+            if let Some(caption) = state.sub_caption() {
+                if sub_ref.text().as_str() != caption {
+                    sub_ref.set_text(&caption);
+                }
+                sub_ref.set_opacity(1.0);
+            } else {
+                if sub_ref.text().as_str() != "psst — squish me" {
+                    sub_ref.set_text("psst — squish me");
+                }
+                sub_ref.set_opacity(f64::from(state.hint_opacity()));
             }
-            sub_ref.set_opacity(1.0);
-        } else {
-            if sub_ref.text().as_str() != "psst — squish me" {
-                sub_ref.set_text("psst — squish me");
-            }
-            sub_ref.set_opacity(f64::from(state.hint_opacity()));
         }
         drop(state);
         if let Some((squishes, flings)) = tick_batch.borrow_mut().tick(dt) {
@@ -206,16 +197,46 @@ pub fn build_loading_page(on_report: Rc<dyn Fn(u32, u32)>) -> gtk::Box {
         glib::ControlFlow::Continue
     });
 
-    // Flush any pending squishes as soon as the loading screen switches away.
+    // Flush any pending squishes as soon as the widget hides or unmaps.
     {
         let unmap_batch = batcher;
         let unmap_report = on_report;
-        page.connect_unmap(move |_| {
+        area.connect_unmap(move |_| {
             if let Some((squishes, flings)) = unmap_batch.borrow_mut().take() {
                 unmap_report(squishes, flings);
             }
         });
     }
+
+    (area, engine)
+}
+
+/// Builds the centered loading screen containing the Wordmark, the interactive
+/// Squishy Caper canvas, "Loading your spaces…", and a subtle delayed hint/quip.
+pub fn build_loading_page(on_report: Rc<dyn Fn(u32, u32)>) -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    page.set_halign(gtk::Align::Center);
+    page.set_valign(gtk::Align::Center);
+
+    if let Some(texture) = crate::images::wordmark(132, 35) {
+        let mark = gtk::Picture::for_paintable(&texture);
+        mark.set_size_request(132, 35);
+        mark.set_can_shrink(true);
+        mark.set_content_fit(gtk::ContentFit::ScaleDown);
+        mark.set_alternative_text(Some("Caper"));
+        mark.set_halign(gtk::Align::Center);
+        page.append(&mark);
+    }
+
+    let status = crate::ui::label("Loading your spaces…", &["muted"]);
+    status.set_halign(gtk::Align::Center);
+
+    let sub = crate::ui::label("psst — squish me", &["muted", "small"]);
+    sub.set_halign(gtk::Align::Center);
+    sub.set_opacity(0.0);
+
+    let (area, _engine) =
+        build_squishy_area_with_caption(CANVAS_SIZE, Some(sub.clone()), on_report);
 
     page.append(&area);
     page.append(&status);

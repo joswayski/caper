@@ -134,6 +134,37 @@ public final class SquishyCaperEngine {
         self.reducedMotion = reducedMotion
     }
 
+    public func reset(error: Bool = false) {
+        elapsed = 0
+        self.error = error
+        pressed = false
+        hovering = false
+        dragTarget = .zero
+        dragStart = .zero
+        dragTravel = 0
+        hoverPoint = .zero
+        pull = .zero
+        pullVelocity = .zero
+        squish = 0
+        squishVelocity = 0
+        spin = 0
+        spinVelocity = 0
+        hopPhase = 0
+        hopY = 0
+        idleSquish = 0
+        look = .zero
+        blinkTimer = 2.2
+        blinkProgress = 0
+        pokes = 0
+        rapidPokes = 0
+        lastPokeElapsed = -10
+        mood = error ? .worried : .idle
+        moodTimer = 0
+        ambientSparkleTimer = 0.72
+        particles = []
+        callout = nil
+    }
+
     public var totalSquish: CGFloat { squish + idleSquish }
     public var showBlush: Bool {
         mood == .squished || mood == .happy || mood == .blep || mood == .dizzy
@@ -983,6 +1014,13 @@ private final class WeakDisplayLinkProxy: NSObject {
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }
     }
+    /// Stops the 60fps display link and flushes pending squishes whenever hidden or inactive.
+    public var isActive: Bool = true {
+        didSet { syncLoop() }
+    }
+    public override var isHidden: Bool {
+        didSet { syncLoop() }
+    }
     private let reporter = SquishyReporter()
     nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
@@ -1009,11 +1047,33 @@ private final class WeakDisplayLinkProxy: NSObject {
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { startLoop() } else { stopLoop() }
+        syncLoop()
+    }
+
+    public func setError(_ error: Bool) {
+        guard engine.error != error else { return }
+        engine.error = error
+        engine.mood = error ? .worried : .idle
+        setNeedsDisplay()
+    }
+
+    public func reset(error: Bool = false) {
+        reporter.flush()
+        engine.reset(error: error)
+        calloutLabel.alpha = 0
+        setNeedsDisplay()
     }
 
     deinit {
         displayLink?.invalidate()
+    }
+
+    private func syncLoop() {
+        if window != nil && isActive && !isHidden {
+            startLoop()
+        } else {
+            stopLoop()
+        }
     }
 
     private func startLoop() {
@@ -1114,22 +1174,27 @@ private final class WeakDisplayLinkProxy: NSObject {
 }
 
 public struct SquishyCaperView: UIViewRepresentable {
+    public var error: Bool
     public var onReportSquishes: ((Int, Int) -> Void)?
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
     public init(
+        error: Bool = false,
         onReportSquishes: ((Int, Int) -> Void)? = nil,
         onCaptionChange: ((String?, CGFloat) -> Void)? = nil
     ) {
+        self.error = error
         self.onReportSquishes = onReportSquishes
         self.onCaptionChange = onCaptionChange
     }
     public func makeUIView(context: Context) -> UIKitSquishyCaperView {
         let view = UIKitSquishyCaperView()
+        view.setError(error)
         view.onReportSquishes = onReportSquishes
         view.onCaptionChange = onCaptionChange
         return view
     }
     public func updateUIView(_ uiView: UIKitSquishyCaperView, context: Context) {
+        uiView.setError(error)
         uiView.onReportSquishes = onReportSquishes
         uiView.onCaptionChange = onCaptionChange
     }
@@ -1169,12 +1234,19 @@ public struct SquishyCaperView: UIViewRepresentable {
     }
 }
 
-/// Interactive squishy Caper NSView for macOS loading screens.
+/// Interactive squishy Caper NSView for macOS loading and empty screens.
 @MainActor public final class AppKitSquishyCaperView: NSView {
     public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }
+    }
+    /// Stops the 60fps animation timer and flushes pending squishes whenever hidden or inactive.
+    public var isActive: Bool = true {
+        didSet { syncLoop() }
+    }
+    public override var isHidden: Bool {
+        didSet { syncLoop() }
     }
     private let reporter = SquishyReporter()
     nonisolated(unsafe) private var timer: Timer?
@@ -1211,11 +1283,33 @@ public struct SquishyCaperView: UIViewRepresentable {
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { startLoop() } else { stopLoop() }
+        syncLoop()
+    }
+
+    public func setError(_ error: Bool) {
+        guard engine.error != error else { return }
+        engine.error = error
+        engine.mood = error ? .worried : .idle
+        needsDisplay = true
+    }
+
+    public func reset(error: Bool = false) {
+        reporter.flush()
+        engine.reset(error: error)
+        calloutField.alphaValue = 0
+        needsDisplay = true
     }
 
     deinit {
         timer?.invalidate()
+    }
+
+    private func syncLoop() {
+        if window != nil && isActive && !isHidden {
+            startLoop()
+        } else {
+            stopLoop()
+        }
     }
 
     private func startLoop() {
@@ -1333,22 +1427,27 @@ public struct SquishyCaperView: UIViewRepresentable {
 }
 
 public struct SquishyCaperView: NSViewRepresentable {
+    public var error: Bool
     public var onReportSquishes: ((Int, Int) -> Void)?
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
     public init(
+        error: Bool = false,
         onReportSquishes: ((Int, Int) -> Void)? = nil,
         onCaptionChange: ((String?, CGFloat) -> Void)? = nil
     ) {
+        self.error = error
         self.onReportSquishes = onReportSquishes
         self.onCaptionChange = onCaptionChange
     }
     public func makeNSView(context: Context) -> AppKitSquishyCaperView {
         let view = AppKitSquishyCaperView()
+        view.setError(error)
         view.onReportSquishes = onReportSquishes
         view.onCaptionChange = onCaptionChange
         return view
     }
     public func updateNSView(_ nsView: AppKitSquishyCaperView, context: Context) {
+        nsView.setError(error)
         nsView.onReportSquishes = onReportSquishes
         nsView.onCaptionChange = onCaptionChange
     }

@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import SquishyCaper from "./SquishyCaper";
@@ -170,6 +171,45 @@ test("StatsPage renders aggregate Caper squishes and dizzy flings and tolerates 
 
   const legacy = renderToStaticMarkup(<StatsPage initial={base} />);
   expect(legacy).not.toContain("Caper squishes");
+});
+
+test("empty-state SquishyCaper omits loading captions and reports squishes to /api/squishes on poke", async () => {
+  const emptyMarkup = renderToStaticMarkup(<SquishyCaper size={148} showCaption={false} reportClient="web" />);
+  expect(emptyMarkup).toContain("squishy-caper-body");
+  expect(emptyMarkup).not.toContain("squishy-caper-meta");
+  expect(emptyMarkup).not.toContain("psst — squish me");
+
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { vi } = await import("vitest");
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(<SquishyCaper size={144} showCaption={false} reportClient="web" muted />);
+    });
+    const stage = container.querySelector<HTMLDivElement>(".squishy-caper-stage");
+    expect(stage).not.toBeNull();
+    await act(async () => {
+      stage!.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+      stage!.dispatchEvent(new KeyboardEvent("keydown", { key: " ", shiftKey: true, bubbles: true }));
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    const squishCalls = fetchSpy.mock.calls.filter(([url]) => url === "/api/squishes");
+    expect(squishCalls).toHaveLength(1);
+    const [, init] = squishCalls[0];
+    expect(init?.method).toBe("POST");
+    expect(init?.credentials).toBe("include");
+    expect(JSON.parse(String(init?.body))).toEqual({ squishes: 2, flings: 1, client: "web" });
+  } finally {
+    container.remove();
+    fetchSpy.mockRestore();
+  }
 });
 
 test("idle Caper sneaks a left-right look around, blushes softly, and spawns gentle ambient sparkles", async () => {

@@ -36,6 +36,9 @@ import Observation
             body.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
         ])
         if kind == .feedback {
+            emptyState.onReportSquishes = { [weak model] squishes, flings in
+                model?.reportSquishes(squishes: squishes, flings: flings)
+            }
             scroll.refreshControl = refresh
             refresh.addTarget(self, action: #selector(refreshFeedback), for: .valueChanged)
         }
@@ -144,25 +147,27 @@ import Observation
     }
 }
 
-/// The feedback inbox with nothing in it: the day's Caper, a heading and a
+/// The feedback inbox with nothing in it: an interactive Squishy Caper, a heading and a
 /// muted line, centered, as an empty channel or DM shows.
 @MainActor private final class FeedbackEmptyState: UIStackView {
-    private let caper = UIImageView()
+    private let caper = UIKitSquishyCaperView()
     private let heading = UIKitMessageDialog.label("", size: 14, bold: true)
     private let note = UIKitMessageDialog.label("", size: 12)
+    var onReportSquishes: ((Int, Int) -> Void)? {
+        didSet { caper.onReportSquishes = onReportSquishes }
+    }
     init() {
         super.init(frame: .zero)
         axis = .vertical; alignment = .center; spacing = 6
         isLayoutMarginsRelativeArrangement = true
-        directionalLayoutMargins = NSDirectionalEdgeInsets(top: 40, leading: 12, bottom: 24, trailing: 12)
-        caper.contentMode = .scaleAspectFit; caper.isAccessibilityElement = false
-        caper.image = CaperDailyIcon.brandingImage(for: CaperDailyIcon.current())
-        caper.widthAnchor.constraint(equalToConstant: 88).isActive = true
-        caper.heightAnchor.constraint(equalToConstant: 88).isActive = true
+        directionalLayoutMargins = NSDirectionalEdgeInsets(top: 32, leading: 12, bottom: 24, trailing: 12)
+        caper.translatesAutoresizingMaskIntoConstraints = false
+        caper.widthAnchor.constraint(equalToConstant: 124).isActive = true
+        caper.heightAnchor.constraint(equalToConstant: 124).isActive = true
         heading.textAlignment = .center; note.textAlignment = .center; note.numberOfLines = 0
         note.textColor = UIColor(CaperTheme.muted)
         [caper, heading, note].forEach(addArrangedSubview)
-        setCustomSpacing(12, after: caper)
+        setCustomSpacing(6, after: caper)
         accessibilityIdentifier = "feedback-empty"
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

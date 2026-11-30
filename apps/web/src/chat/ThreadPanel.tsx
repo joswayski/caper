@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Send, X } from "lucide-react";
 import AttachmentPicker from "./AttachmentPicker.tsx";
+import SquishyCaper from "../components/SquishyCaper";
 import MessageSkeleton from "./MessageSkeleton.tsx";
 import type { ChatClient, ChatViewState, PendingChatMessage } from "./client.ts";
 import { DraftAttachments } from "./Attachments.tsx";
@@ -771,7 +772,10 @@ export default function ThreadPanel({
             </button>
           )}
           {!state.thread.loading && !state.thread.error && !replies.length && (
-            <p className="chat-thread-status">{readOnly ? "No replies yet." : "No replies yet. Start the thread."}</p>
+            <div className="chat-thread-empty">
+              <SquishyCaper size={116} showCaption={false} reportClient="web" />
+              <p className="chat-thread-status">{readOnly ? "No replies yet." : "No replies yet. Start the thread."}</p>
+            </div>
           )}
           {renderedReplies}
           {state.thread.hasNewer && (

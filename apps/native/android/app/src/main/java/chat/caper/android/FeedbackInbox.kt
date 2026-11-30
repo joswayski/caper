@@ -7,7 +7,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -64,7 +63,7 @@ import chat.caper.android.ui.*
                 !inbox.loaded -> InboxNotice("Loading feedback…")
                 // A failed archive or restore keeps its error on show, even once the list is empty.
                 inbox.reports.isEmpty() && inbox.error != null -> InboxNotice(inbox.error)
-                inbox.reports.isEmpty() -> FeedbackEmpty(inbox.archived)
+                inbox.reports.isEmpty() -> FeedbackEmpty(inbox.archived, viewModel::reportSquishes)
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
                     inbox.error?.let { error -> item("error") {
                         Text(error, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), color = ErrorText, fontSize = 12.sp)
@@ -92,12 +91,11 @@ import chat.caper.android.ui.*
     }
 }
 
-/** The empty inbox or archive, like an empty conversation's: the day's Caper over a heading and a muted line. */
-@Composable private fun FeedbackEmpty(archived: Boolean) {
+/** The empty inbox or archive, like an empty conversation's: an interactive Squishy Caper over a heading and a muted line. */
+@Composable private fun FeedbackEmpty(archived: Boolean, onReportSquishes: (Int, Int) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically)) {
-        Image(painterResource(caperBrandingResources[LocalBrandAvatar.current.coerceIn(0, caperBrandingResources.lastIndex)]), null,
-            Modifier.padding(bottom = 6.dp).size(88.dp))
+        SquishyCaperMascot(size = 136.dp, onReportSquishes = onReportSquishes)
         Text(if (archived) "Nothing archived." else "No feedback yet.", color = Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         Text(if (archived) "Feedback you archive moves here, out of the inbox." else "When someone asks the Caper team for help, their conversation shows up here.",
             color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center)

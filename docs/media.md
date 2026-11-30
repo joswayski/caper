@@ -5652,7 +5652,8 @@ the server from the same totals, so link previews show the numbers (accounts
 and messages in the title, everything in the description). When the API is
 unavailable they fall back to static text.
 
-The account links in the header, the relative `updatedAt` timestamp and the
-join button beside the heading (Join Caper, Finish setup or Open your spaces)
-are filled in by the browser, so the publicly cached page is the same for every
-visitor.
+The account links in the header, the relative `updatedAt` timestamp, the
+signed-in visitor's own `by you` squish count (from `GET /api/account/squishes`),
+and the join button beside the heading (Join Caper, Finish setup or Open your
+spaces) are filled in by the browser, so the publicly cached page is the same
+for every visitor.

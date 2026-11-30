@@ -11,6 +11,7 @@ final class PinsViewController: UIViewController, UICollectionViewDelegate {
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var rows: [String: (state: MessageRowState, message: ChatMessage)] = [:]
     private let empty = UIStackView()
+    private var emptyCaper: UIKitSquishyCaperView?
     private let error = UIKitStyle.label(size: 12, color: UIKitStyle.error)
     private let observer = ModelObserver()
     private let presentations = UIKitPresentations()
@@ -68,17 +69,25 @@ final class PinsViewController: UIViewController, UICollectionViewDelegate {
         error.numberOfLines = 0
         error.isHidden = true
 
-        let icon = UIImageView(image: UIKitStyle.icon("pin")?.resized(to: 28))
-        icon.tintColor = UIKitStyle.muted
-        icon.contentMode = .center
+        let squishy = UIKitSquishyCaperView()
+        squishy.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            squishy.widthAnchor.constraint(equalToConstant: 120),
+            squishy.heightAnchor.constraint(equalToConstant: 120),
+        ])
+        squishy.isActive = false
+        squishy.onReportSquishes = { [weak model] squishes, flings in
+            model?.reportSquishes(squishes: squishes, flings: flings)
+        }
+        emptyCaper = squishy
         let emptyTitle = UIKitStyle.label("No pinned messages", size: 17, weight: .bold)
         let emptyNote = UIKitStyle.label("Pinned messages in this channel will appear here.", size: 13, color: UIKitStyle.muted)
         emptyNote.numberOfLines = 0
         emptyNote.textAlignment = .center
-        [icon, emptyTitle, emptyNote].forEach(empty.addArrangedSubview)
+        [squishy, emptyTitle, emptyNote].forEach(empty.addArrangedSubview)
         empty.axis = .vertical
         empty.alignment = .center
-        empty.spacing = 8
+        empty.spacing = 6
         empty.translatesAutoresizingMaskIntoConstraints = false
         empty.isHidden = true
         view.addSubview(empty)
@@ -172,6 +181,7 @@ final class PinsViewController: UIViewController, UICollectionViewDelegate {
         error.text = chat.jumpError.map { "  \($0)" }
         error.isHidden = chat.jumpError == nil
         empty.isHidden = !pins.isEmpty
+        emptyCaper?.isActive = pins.isEmpty
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(pins.map(\.id))

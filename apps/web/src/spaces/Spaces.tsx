@@ -70,6 +70,7 @@ import { messageLink, type MessageLink } from "../chat/message-links";
 import { excludePeople, withInvited, type MentionCandidate } from "../chat/mentions";
 import type { ChatAuthor, GeneralChatHistory } from "../chat/types";
 import type { FocusTarget } from "../chat/Chat";
+import SquishyCaper from "../components/SquishyCaper";
 import StatusPage from "../components/StatusPage";
 import Wordmark from "../components/Wordmark";
 import Avatar from "../components/Avatar";
@@ -4712,6 +4713,7 @@ export default function Spaces({
               {invitationButtons}
             </div>
           )}
+          <SquishyCaper size={124} showCaption={false} reportClient="web" className="spaces-empty-squishy" />
           <h1>Name your space</h1>
           <p>Pick a name you’ll recognize. You can always change it later.</p>
           <CreateSpaceForm
@@ -5447,7 +5449,13 @@ export default function Spaces({
       >
         <ArrowLeft aria-hidden="true" />
       </button>
-      <Hash aria-hidden="true" />
+      <SquishyCaper
+        key={detail.space.id || "no-space"}
+        size={148}
+        showCaption={false}
+        reportClient="web"
+        className="empty-channel-squishy"
+      />
       <h2>{spaces.length ? "No joined channels" : "Start a conversation"}</h2>
       <p>
         {!spaces.length

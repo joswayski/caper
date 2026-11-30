@@ -101,9 +101,9 @@ import kotlinx.coroutines.delay
             // Background polls keep what is shown: the bar only before this view's first answer, the empty state only after it.
             if (!inbox.loaded && inbox.visibleItems.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (inbox.loaded && inbox.visibleItems.isEmpty() && inbox.error == null && inbox.cursor == null) Column(
-                Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(painterResource(R.drawable.lucide_bell), null, tint = TextMuted)
+                SquishyCaperMascot(size = 124.dp, onReportSquishes = viewModel::reportSquishes)
                 Text(if (inbox.unreadOnly) "You’re all caught up" else "No notifications here yet", color = Text, fontWeight = FontWeight.Bold)
                 Text(if (inbox.unreadOnly) "No unread notifications in this view." else "Messages, mentions, replies and reactions will appear here.",
                     color = TextMuted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)

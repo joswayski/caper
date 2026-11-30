@@ -1083,7 +1083,7 @@ pub struct Ui {
     /// Over an empty conversation: "No messages yet." and its note, or
     /// "No joined channels" with Create channel for owners.
     pub empty: gtk::Box,
-    pub empty_caper: gtk::Image,
+    pub empty_caper: gtk::DrawingArea,
     pub empty_icon: gtk::Image,
     pub empty_title: gtk::Label,
     pub empty_note: gtk::Label,
@@ -1158,7 +1158,7 @@ impl Ui {
         window.add_css_class("caper");
         let pages = gtk::Stack::new();
 
-        let loading = crate::squishy::build_loading_page(on_report_squishes);
+        let loading = crate::squishy::build_loading_page(on_report_squishes.clone());
         pages.add_named(&loading, Some("loading"));
 
         // Sign-in, as desktop: the wordmark over a 440px column (email,
@@ -1682,11 +1682,7 @@ impl Ui {
         empty.set_halign(gtk::Align::Center);
         empty.set_valign(gtk::Align::Center);
         empty.set_visible(false);
-        let empty_caper = gtk::Image::builder()
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .build();
-        empty_caper.set_pixel_size(88);
-        empty_caper.set_margin_bottom(6);
+        let empty_caper = crate::squishy::build_squishy_area(144, on_report_squishes);
         empty_caper.set_visible(false);
         let empty_icon = images.icon_image(Icon::Hash, "#db6849", 32);
         empty_icon.set_visible(false);

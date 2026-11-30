@@ -619,6 +619,7 @@ export class DemoServer {
       return json(session);
     }
     // Read receipts and other bookkeeping succeed without changing anything.
+    if (method === "POST" && path === "/api/squishes") return new Response(null, { status: 204 });
     if (path.endsWith("/read") && (method === "PUT" || method === "POST")) return new Response(null, { status: 204 });
     if (method !== "GET") return demoOnly();
     console.debug(`[demo] no fixture for ${method} ${path}`);

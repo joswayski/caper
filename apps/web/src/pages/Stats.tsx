@@ -28,6 +28,11 @@ export type Stats = {
   updatedAt: string;
 };
 
+export type AccountSquishes = {
+  squishes: number;
+  flings: number;
+};
+
 /** Nothing to count yet (new kinds of activity start at 0): leave the line out. */
 const shown = (value: number | undefined) => value === undefined || value > 0;
 
@@ -57,6 +62,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
   const [now, setNow] = useState<number | null>(null);
   // Asked from the browser, never during the render: the page is cached publicly.
   const [account, setAccount] = useState<Account | null>();
+  const [mySquishes, setMySquishes] = useState<AccountSquishes | null>(null);
   useEffect(() => {
     setNow(Date.now());
     const interval = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -73,6 +79,20 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
     };
   }, []);
   useEffect(() => {
+    if (!account) {
+      setMySquishes(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetch("/api/account/squishes", { credentials: "include", signal: controller.signal })
+      .then((response) => (response.ok ? (response.json() as Promise<AccountSquishes>) : null))
+      .then((result) => {
+        if (result && !controller.signal.aborted) setMySquishes(result);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [account]);
+  useEffect(() => {
     // The server render had nowhere trusted to ask; the browser asks the same-origin API.
     if (initial) return;
     const controller = new AbortController();
@@ -88,6 +108,12 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
   }, [initial]);
 
   const updatedLabel = stats && now !== null ? formatUpdatedAt(stats.updatedAt, now) : null;
+  const totalSquishes =
+    stats === null
+      ? undefined
+      : stats.caperSquishes !== undefined || (mySquishes?.squishes ?? 0) > 0
+        ? Math.max(stats.caperSquishes ?? 0, mySquishes?.squishes ?? 0)
+        : undefined;
 
   return (
     <main className="grid min-h-dvh justify-items-center px-6 pt-[clamp(48px,10vh,96px)] pb-16 max-[480px]:px-5 max-[480px]:pt-8">
@@ -157,11 +183,9 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               <Parts parts={voiceParts(stats)} />
             </Stat>
           )}
-          {(!stats || stats.caperSquishes !== undefined) && (
-            <Stat name="Caper squishes" value={stats?.caperSquishes}>
-              {stats?.caperFlings !== undefined && (
-                <Parts parts={[[stats.caperFlings, plural(stats.caperFlings, "dizzy fling")]]} />
-              )}
+          {(!stats || totalSquishes !== undefined) && (
+            <Stat name="Caper squishes" value={totalSquishes}>
+              {stats && <Parts parts={squishParts(stats, mySquishes)} />}
             </Stat>
           )}
         </dl>
@@ -181,6 +205,22 @@ function Stat({ name, value, children }: Readonly<{ name: string; value: number 
       {children && <dd>{children}</dd>}
     </div>
   );
+}
+
+/** Sub-lines under Caper squishes: aggregate dizzy flings and, when signed in, your own squishes. */
+export function squishParts(
+  stats: Pick<Stats, "caperSquishes" | "caperFlings">,
+  mine?: AccountSquishes | null,
+): [number, string][] {
+  const parts: [number, string][] = [];
+  const flings = Math.max(stats.caperFlings ?? 0, mine?.flings ?? 0);
+  if (flings > 0) {
+    parts.push([flings, plural(flings, "dizzy fling")]);
+  }
+  if (mine && mine.squishes > 0) {
+    parts.push([mine.squishes, "by you"]);
+  }
+  return parts;
 }
 
 /** Whole minutes, or tenths while calls are still short. */

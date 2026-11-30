@@ -32,6 +32,20 @@ import AppKit
     private let rows = AppKitKit.stack([], spacing: 12)
     private var cards: [String: AppKitActivityRow] = [:]
     private let status = AppKitKit.label("", size: 13, color: AppKitKit.muted)
+    private lazy var emptyCaper: AppKitSquishyCaperView = {
+        let view = AppKitSquishyCaperView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            view.widthAnchor.constraint(equalToConstant: 124),
+            view.heightAnchor.constraint(equalToConstant: 124),
+        ])
+        view.isActive = false
+        view.isHidden = true
+        view.onReportSquishes = { [weak model] squishes, flings in
+            model?.reportSquishes(squishes: squishes, flings: flings)
+        }
+        return view
+    }()
     private var more: AppKitKitButton!
     var dismissDisabled: Bool { false }
 
@@ -76,8 +90,11 @@ import AppKit
         let controls = AppKitKit.stack([header, filterScroll, toggle, failures], spacing: 12)
         for view in [header, filterScroll, failures] as [NSView] { AppKitKit.fillWidth(view, of: controls) }
         more = AppKitKitButton("Load more") { [model] in Task { await model.loadActivity(reset: false) } }
-        let content = AppKitKit.stack([status, rows, more], spacing: 12)
-        AppKitKit.fillWidth(status, of: content); AppKitKit.fillWidth(rows, of: content)
+        let emptyWrap = NSStackView(views: [emptyCaper, status])
+        emptyWrap.orientation = .vertical; emptyWrap.alignment = .centerX; emptyWrap.spacing = 6
+        status.alignment = .center
+        let content = AppKitKit.stack([emptyWrap, rows, more], spacing: 12)
+        AppKitKit.fillWidth(emptyWrap, of: content); AppKitKit.fillWidth(rows, of: content)
         let scroll = appKitKitScroll(content, insets: NSEdgeInsets(top: 0, left: 20, bottom: 20, right: 20))
         addSubview(controls); addSubview(scroll)
         NSLayoutConstraint.activate([
@@ -120,6 +137,9 @@ import AppKit
         error.stringValue = model.activityError ?? ""; error.isHidden = model.activityError == nil
         retry.isHidden = model.activityError == nil; retry.isEnabled = !model.activityLoading
         let groups = model.activityVisibleGroups
+        let showEmpty = groups.isEmpty && model.activityLoaded && model.activityError == nil
+        emptyCaper.isHidden = !showEmpty
+        emptyCaper.isActive = showEmpty
         status.stringValue = groups.isEmpty ? !model.activityLoaded ? "Loading notifications…"
             : model.activityError == nil ? "No notifications match these filters." : "" : ""
         status.isHidden = status.stringValue.isEmpty
@@ -344,6 +364,7 @@ import Observation
     private let rows = UIStackView()
     private var cards: [String: UIKitActivityRow] = [:]
     private let empty = UIStackView()
+    private var emptyCaper: UIKitSquishyCaperView?
     private let emptyTitle = UIKitMessageDialog.label("", size: 15, bold: true)
     private let emptyDetail = UIKitMessageDialog.label("", size: 13)
     private var more: UIButton!
@@ -424,14 +445,23 @@ import Observation
         controls.setCustomSpacing(8, after: header)
         let divider = UIView(); divider.backgroundColor = UIColor(CaperTheme.border)
 
-        // Empty: a calm note in place of the list.
-        let bell = UIImageView(image: UIImage(systemName: "bell", withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .regular)))
-        bell.tintColor = UIColor(CaperTheme.muted); bell.contentMode = .scaleAspectFit
+        // Empty: an interactive Squishy Caper and calm note in place of the list.
+        let squishy = UIKitSquishyCaperView()
+        squishy.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            squishy.widthAnchor.constraint(equalToConstant: 124),
+            squishy.heightAnchor.constraint(equalToConstant: 124),
+        ])
+        squishy.isActive = false
+        squishy.onReportSquishes = { [weak model] squishes, flings in
+            model?.reportSquishes(squishes: squishes, flings: flings)
+        }
+        emptyCaper = squishy
         emptyTitle.textAlignment = .center; emptyDetail.textAlignment = .center; emptyDetail.textColor = UIColor(CaperTheme.muted)
-        [bell, emptyTitle, emptyDetail].forEach(empty.addArrangedSubview)
-        empty.axis = .vertical; empty.alignment = .center; empty.spacing = 8; empty.setCustomSpacing(14, after: bell)
+        [squishy, emptyTitle, emptyDetail].forEach(empty.addArrangedSubview)
+        empty.axis = .vertical; empty.alignment = .center; empty.spacing = 6; empty.setCustomSpacing(8, after: squishy)
         empty.isLayoutMarginsRelativeArrangement = true
-        empty.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 56, leading: 24, bottom: 24, trailing: 24)
+        empty.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 44, leading: 24, bottom: 24, trailing: 24)
 
         more = UIKitInboxStyle.action("Load more", symbol: "chevron.down") { [model] in Task { await model.loadActivity(reset: false) } }
         rows.axis = .vertical; rows.spacing = 0
@@ -505,6 +535,7 @@ import Observation
         // rows loaded ahead are already here. Background refreshes leave the
         // empty note alone: it waits only for the first answer.
         empty.isHidden = !groups.isEmpty || !model.activityLoaded || model.activityError != nil
+        emptyCaper?.isActive = !empty.isHidden
         emptyTitle.text = model.activityUnreadOnly && model.activityFilter == .all ? "You’re all caught up" : "Nothing here"
         emptyDetail.text = "No notifications match these filters."
         let ids = Set(groups.map(\.id))

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Archive, ArchiveRestore, ChevronDown, Inbox, LifeBuoy } from "lucide-react";
 import Avatar from "../components/Avatar";
-import DailyCaper from "../components/DailyCaper";
+import SquishyCaper from "../components/SquishyCaper";
 import Tooltip from "../components/Tooltip";
 import type { FeedbackReport } from "./client.ts";
 
@@ -145,7 +145,7 @@ export default function FeedbackInbox({
           </ul>
           {!loading && !error && !threads.length && (
             <div className="feedback-empty">
-              <DailyCaper />
+              <SquishyCaper size={108} showCaption={false} reportClient="web" className="feedback-empty-squishy" />
               <p>{archived ? "Nothing archived." : "No feedback yet."}</p>
               <small>
                 {archived

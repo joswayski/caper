@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUpdatedAt, plural, voiceParts } from "./Stats";
+import { formatUpdatedAt, plural, squishParts, voiceParts } from "./Stats";
 
 describe("stats formatting", () => {
   it("pluralizes singular and plural counts", () => {
@@ -57,5 +57,19 @@ describe("stats formatting", () => {
         voiceCalls: 3,
       }),
     ).toEqual([[3, "calls"]]);
+  });
+
+  it("builds squish sub-lines for dizzy flings and signed-in personal counts", () => {
+    expect(squishParts({ caperSquishes: 25, caperFlings: 1 })).toEqual([[1, "dizzy fling"]]);
+    expect(squishParts({ caperSquishes: 25, caperFlings: 4 }, { squishes: 7, flings: 2 })).toEqual([
+      [4, "dizzy flings"],
+      [7, "by you"],
+    ]);
+    // Personal flings still surface ahead of the hourly /api/stats refresh.
+    expect(squishParts({ caperSquishes: 0, caperFlings: 0 }, { squishes: 3, flings: 1 })).toEqual([
+      [1, "dizzy fling"],
+      [3, "by you"],
+    ]);
+    expect(squishParts({ caperSquishes: 5, caperFlings: 0 }, { squishes: 0, flings: 0 })).toEqual([]);
   });
 });

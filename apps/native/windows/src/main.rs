@@ -155,6 +155,7 @@ const TIMER_TYPING: usize = 19;
 const TIMER_ZOOM: usize = 22;
 /// Saves an edited draft to the server once typing pauses.
 const TIMER_DRAFT_SYNC: usize = 56;
+pub(crate) const TIMER_EMPTY_SQUISHY: usize = 59;
 pub(crate) const WHEEL_STEP: f64 = 48.0;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -540,9 +541,15 @@ pub struct App {
     /// button.
     pub rec: Option<recording::Rec>,
     pub rec_hover: Option<recording::RPart>,
-    /// An empty conversation's "No messages yet." and what it last drew.
+    /// An empty conversation's "No messages yet." and interactive Squishy Caper.
     empty_p: Panel,
     empty_drawn: Option<((Option<&'static str>, String), Option<usize>, f32, f32)>,
+    empty_squishy: caper_client::squishy::SquishyCaper,
+    empty_squishy_batcher: caper_client::squishy::SquishBatcher,
+    empty_squishy_last: Option<std::time::Instant>,
+    empty_squishy_bounds: Option<(f32, f32, f32, f32)>,
+    empty_squishy_key: Option<String>,
+    empty_squishy_timer: bool,
     pub reply: Option<actions::ReplyBar>,
     reply_p: Panel,
     /// "Waiting for @x to accept" above your own request's composer: its
@@ -1011,6 +1018,12 @@ impl App {
                 rec_hover: None,
                 empty_p,
                 empty_drawn: None,
+                empty_squishy: caper_client::squishy::SquishyCaper::new(!files::motion()),
+                empty_squishy_batcher: Default::default(),
+                empty_squishy_last: None,
+                empty_squishy_bounds: None,
+                empty_squishy_key: None,
+                empty_squishy_timer: false,
                 reply: None,
                 reply_p,
                 note: None,
@@ -3402,10 +3415,14 @@ impl App {
                     self.dirty.signin = true;
                     self.need = true;
                 }
+                TIMER_EMPTY_SQUISHY => self.empty_squishy_tick(),
                 _ => {}
             },
             WM_MOUSEMOVE => {
                 self.track_pointer(x, y);
+                if self.empty_squishy_move(x, y) {
+                    return None;
+                }
                 if self.playback.scrub.is_some() {
                     self.voice_message_scrub(x, false);
                 } else if self.composer_drag {
@@ -3424,6 +3441,7 @@ impl App {
             WM_MOUSELEAVE => {
                 self.tracking = false;
                 self.pointer = None;
+                self.empty_squishy_leave();
                 self.update_hover();
                 self.track_jump_hover();
                 self.track_ring_hover();
@@ -3437,6 +3455,9 @@ impl App {
             WM_LBUTTONDOWN => {
                 unsafe {
                     SetCapture(self.hwnd);
+                }
+                if self.empty_squishy_down(x, y) {
+                    return None;
                 }
                 if !self.jump_button_at(x, y) {
                     self.set_jump_kb(false);
@@ -3626,6 +3647,9 @@ impl App {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
+                if self.empty_squishy_up() {
+                    return None;
+                }
                 // A click (not a drag-selection) on a link opens it.
                 let clicked = self.selecting && self.sel.is_none_or(|(a, b)| a == b);
                 self.selecting = false;
@@ -3708,10 +3732,12 @@ impl App {
                             || self.embed_at(x, y).is_some()
                             || self.spoiler_at(x, y).is_some()
                             || self.person_at(x, y).is_some()
+                            || self.empty_squishy_hit(x, y)
                             || self.reply_cancel_rect().is_some_and(|(l, t, w, h)| {
                                 x >= l && x < l + w && y >= t && y < t + h
                             })
-                    });
+                    })
+                    || self.empty_squishy.pressed;
                 // Text takes the I-beam: the message box, and message text
                 // (or any spot while a selection is being dragged).
                 let beam = !hand
@@ -6287,7 +6313,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                with_app(|a| a.tray.hide());
+                with_app(|a| {
+                    a.flush_empty_squishy();
+                    a.tray.hide();
+                });
                 let _ = RevokeDragDrop(hwnd);
                 // The player's child window goes with ours.
                 with_app(|a| a.web_player = None);

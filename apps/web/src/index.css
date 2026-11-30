@@ -622,6 +622,9 @@
   margin-bottom: 22px;
   user-select: none;
 }
+.status-page-squishy {
+  margin-bottom: 10px;
+}
 .status-page-eyebrow {
   margin: 0 0 12px;
   color: var(--terracotta-bright);

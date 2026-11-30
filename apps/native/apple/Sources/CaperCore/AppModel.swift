@@ -34,6 +34,17 @@ public final class AppModel {
         }
     }
 
+    /// Reports batched Caper squishes and dizzy flings to `/api/squishes`.
+    public func reportSquishes(squishes: Int, flings: Int) {
+        guard squishes > 0 || flings > 0 else { return }
+        #if os(macOS)
+        let client = "macos"
+        #else
+        let client = "ios"
+        #endif
+        Task { [api] in await api.reportSquishes(squishes: squishes, flings: flings, client: client) }
+    }
+
     /// One writer drains the newest desired value; logout cannot race an older setter.
     private func updateApplicationBadge(_ count: Int) {
         desiredBadgeCount = max(0, count)

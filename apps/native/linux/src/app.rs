@@ -2861,6 +2861,10 @@ impl App {
         if rows.is_empty() {
             let empty = gtk::Box::new(gtk::Orientation::Vertical, 4);
             empty.add_css_class("pins-empty");
+            empty.append(&crate::squishy::build_squishy_area(
+                116,
+                self.squish_reporter(),
+            ));
             empty.append(&label("No pinned messages.", &["field"]));
             empty.append(&label(
                 "Messages you pin will appear here.",
@@ -6427,25 +6431,11 @@ impl App {
         };
         let empty_visible = !title.is_empty() || !note.is_empty();
         ui.empty.set_visible(empty_visible);
-        if empty_visible && !stage {
-            let caper_index = state
-                .channel
-                .as_deref()
-                .map(caper_client::daily_icon::conversation_index)
-                .unwrap_or(0);
-            if let Some(texture) = self.images.branding(caper_index) {
-                ui.empty_caper.set_paintable(Some(&texture));
-                ui.empty_caper.set_visible(true);
-            } else {
-                ui.empty_caper.set_visible(false);
-            }
-        } else {
-            ui.empty_caper.set_visible(false);
-        }
+        ui.empty_caper.set_visible(empty_visible);
         ui.empty_title.set_label(&title);
         ui.empty_title.set_visible(!title.is_empty());
         ui.empty_note.set_label(&note);
-        ui.empty_icon.set_visible(stage);
+        ui.empty_icon.set_visible(false);
         if stage {
             ui.empty.add_css_class("stage");
         } else {
@@ -6456,6 +6446,21 @@ impl App {
         ui.empty_action.set_sensitive(state.can_create_channel());
         ui.empty_action
             .set_tooltip_text(Some(&state.create_channel_tooltip()));
+    }
+
+    pub(super) fn squish_reporter(self: &Rc<Self>) -> Rc<dyn Fn(u32, u32)> {
+        let weak = Rc::downgrade(self);
+        Rc::new(move |squishes, flings| {
+            if squishes == 0 && flings == 0 {
+                return;
+            }
+            let Some(app) = weak.upgrade() else { return };
+            let token = app.state.borrow().token.clone();
+            let api = app.api.clone();
+            std::thread::spawn(move || {
+                api.report_squishes(token.as_deref(), squishes, flings, "linux");
+            });
+        })
     }
 
     /// The error banner's button.

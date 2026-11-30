@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import DailyCaper from "./DailyCaper";
+import SquishyCaper from "./SquishyCaper";
 import Wordmark from "./Wordmark";
 
 /**
- * Dead ends (not found, failed loads): the site header's wordmark, today's
- * character and one way forward, so an error still looks like Caper.
+ * Dead ends (not found, failed loads): the site header's wordmark, an
+ * interactive worried Caper and one way forward, so an error still looks like Caper.
  */
 export default function StatusPage({
   className,
@@ -23,7 +23,7 @@ export default function StatusPage({
         <Wordmark />
       </header>
       <section>
-        <DailyCaper className="status-page-caper" />
+        <SquishyCaper size={156} error showCaption={false} reportClient="web" className="status-page-squishy" />
         {eyebrow && <p className="status-page-eyebrow">{eyebrow}</p>}
         {title && <h1>{title}</h1>}
         {children}

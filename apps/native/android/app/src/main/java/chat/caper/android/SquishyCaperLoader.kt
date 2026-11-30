@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -647,14 +648,16 @@ internal object SquishyCaperSounds {
 }
 
 @Composable
-internal fun SquishyCaperLoader(
+internal fun SquishyCaperMascot(
+    size: Dp = 160.dp,
+    error: Boolean = false,
     modifier: Modifier = Modifier,
     onReportSquishes: ((Int, Int) -> Unit)? = null,
+    engine: SquishyCaperEngine = remember { SquishyCaperEngine() },
 ) {
     val reduce = reducedMotion()
     val view = LocalView.current
     val context = LocalContext.current
-    val engine = remember { SquishyCaperEngine(reducedMotion = reduce) }
     var frameTick by remember { mutableIntStateOf(0) }
     val latestReport by rememberUpdatedState(onReportSquishes)
     val pending = remember { intArrayOf(0, 0) }
@@ -690,8 +693,14 @@ internal fun SquishyCaperLoader(
     }
 
     LaunchedEffect(reduce) { engine.reducedMotion = reduce }
+    LaunchedEffect(error) {
+        if (engine.error != error) {
+            engine.error = error
+            engine.mood = if (error) SquishyMood.Worried else SquishyMood.Idle
+        }
+    }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(engine) {
         var lastNanos = 0L
         while (true) {
             withFrameNanos { now ->
@@ -703,71 +712,95 @@ internal fun SquishyCaperLoader(
         }
     }
 
+    Box(
+        modifier = modifier
+            .size(size)
+            .semantics { contentDescription = "Squishy Caper mascot, touch or drag to squish" }
+            .pointerInput(engine) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val scale = min(this.size.width, this.size.height) / 200f
+                    val cx = this.size.width / 2f
+                    val cy = this.size.height / 2f + 4f * scale
+                    val radius = max(1f, 52f * scale)
+                    engine.press((down.position.x - cx) / radius, (down.position.y - cy) / radius)
+                    recordEvent(1, 0)
+                    Haptics.tap(view)
+                    SquishyCaperSounds.play(context, SquishySoundKind.Squish, engine.pokes)
+                    frameTick++
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        if (!change.pressed) {
+                            val flung = engine.release()
+                            if (flung) recordEvent(0, 1)
+                            Haptics.tap(view)
+                            SquishyCaperSounds.play(context, SquishyCaperSounds.releaseKind(engine.mood), engine.pokes)
+                            frameTick++
+                            break
+                        }
+                        engine.move((change.position.x - cx) / radius, (change.position.y - cy) / radius)
+                        change.consume()
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        // Read frameTick inside Canvas so each frame redraws without recomposing outer chrome
+        Canvas(Modifier.size(size)) {
+            @Suppress("UNUSED_EXPRESSION")
+            frameTick
+            drawSquishyCaper(engine)
+        }
+
+        val calloutScale = size / 160.dp
+        engine.callout?.let { callout ->
+            val progress = (callout.age / callout.maxAge).coerceIn(0f, 1f)
+            val alpha = (1f - progress.pow(1.8f)).coerceIn(0f, 1f)
+            Text(
+                text = callout.text,
+                color = Text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = (callout.x * 42.dp.toPx() * calloutScale).roundToInt(),
+                            y = ((callout.y * 42.dp.toPx() - progress * 24.dp.toPx()) * calloutScale).roundToInt(),
+                        )
+                    }
+                    .alpha(alpha),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SquishyCaperLoader(
+    modifier: Modifier = Modifier,
+    onReportSquishes: ((Int, Int) -> Unit)? = null,
+) {
+    val reduce = reducedMotion()
+    val engine = remember { SquishyCaperEngine(reducedMotion = reduce) }
+    var captionTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(engine) {
+        while (true) {
+            delay(120L)
+            captionTick++
+        }
+    }
+
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(160.dp)
-                .semantics { contentDescription = "Squishy Caper mascot, touch or drag to squish" }
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val scale = min(size.width, size.height) / 200f
-                        val cx = size.width / 2f
-                        val cy = size.height / 2f + 4f * scale
-                        val radius = max(1f, 52f * scale)
-                        engine.press((down.position.x - cx) / radius, (down.position.y - cy) / radius)
-                        recordEvent(1, 0)
-                        Haptics.tap(view)
-                        SquishyCaperSounds.play(context, SquishySoundKind.Squish, engine.pokes)
-                        frameTick++
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (!change.pressed) {
-                                val flung = engine.release()
-                                if (flung) recordEvent(0, 1)
-                                Haptics.tap(view)
-                                SquishyCaperSounds.play(context, SquishyCaperSounds.releaseKind(engine.mood), engine.pokes)
-                                frameTick++
-                                break
-                            }
-                            engine.move((change.position.x - cx) / radius, (change.position.y - cy) / radius)
-                            change.consume()
-                        }
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            // Read frameTick inside Canvas so each frame redraws without recomposing outer chrome
-            Canvas(Modifier.size(160.dp)) {
-                @Suppress("UNUSED_EXPRESSION")
-                frameTick
-                drawSquishyCaper(engine)
-            }
-
-            engine.callout?.let { callout ->
-                val progress = (callout.age / callout.maxAge).coerceIn(0f, 1f)
-                val alpha = (1f - progress.pow(1.8f)).coerceIn(0f, 1f)
-                Text(
-                    text = callout.text,
-                    color = Text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier
-                        .offset {
-                            IntOffset(
-                                x = (callout.x * 42.dp.toPx()).roundToInt(),
-                                y = ((callout.y * 42.dp.toPx()) - progress * 24.dp.toPx()).roundToInt(),
-                            )
-                        }
-                        .alpha(alpha),
-                )
-            }
-        }
+        SquishyCaperMascot(
+            size = 160.dp,
+            onReportSquishes = onReportSquishes,
+            engine = engine,
+        )
 
         Text(
             text = "Loading your spaces…",
@@ -776,6 +809,8 @@ internal fun SquishyCaperLoader(
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
 
+        @Suppress("UNUSED_EXPRESSION")
+        captionTick
         val caption = engine.subCaption()
         val hintAlpha = engine.hintOpacity()
         Text(

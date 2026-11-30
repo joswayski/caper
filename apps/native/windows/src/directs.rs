@@ -1784,27 +1784,157 @@ impl App {
 
     /// "No messages yet." and its note in an empty live conversation,
     /// centred in the history.
+    pub fn flush_empty_squishy(&mut self) {
+        if let Some((squishes, flings)) = self.empty_squishy_batcher.take()
+            && let Some(l) = &self.live
+        {
+            l.report_squishes(squishes, flings);
+        }
+    }
+
+    fn set_empty_squishy_timer(&mut self, on: bool) {
+        if self.empty_squishy_timer == on {
+            return;
+        }
+        self.empty_squishy_timer = on;
+        unsafe {
+            if on {
+                let _ = SetTimer(Some(self.hwnd), crate::TIMER_EMPTY_SQUISHY, 16, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), crate::TIMER_EMPTY_SQUISHY);
+            }
+        }
+        if !on {
+            self.empty_squishy_last = None;
+        }
+    }
+
+    pub fn empty_squishy_tick(&mut self) {
+        if self.empty_squishy_bounds.is_none() {
+            self.set_empty_squishy_timer(false);
+            return;
+        }
+        let now = std::time::Instant::now();
+        let dt = self
+            .empty_squishy_last
+            .replace(now)
+            .map_or(1.0 / 60.0, |prev| now.duration_since(prev).as_secs_f32());
+        self.empty_squishy
+            .set_reduced_motion(!crate::files::motion());
+        self.empty_squishy.step(dt);
+        if let Some((squishes, flings)) = self.empty_squishy_batcher.tick(dt)
+            && let Some(l) = &self.live
+        {
+            l.report_squishes(squishes, flings);
+        }
+        self.empty_drawn = None;
+        self.need = true;
+    }
+
+    pub fn empty_squishy_hit(&self, x: f32, y: f32) -> bool {
+        let Some((bx, by, bw, bh)) = self.empty_squishy_bounds else {
+            return false;
+        };
+        x >= bx && x <= bx + bw && y >= by && y <= by + bh
+    }
+
+    pub fn empty_squishy_move(&mut self, x: f32, y: f32) -> bool {
+        let Some(bounds) = self.empty_squishy_bounds else {
+            return false;
+        };
+        let (nx, ny) = crate::squishy::to_normalized(x, y, bounds);
+        let dragging = self.empty_squishy.pressed;
+        if dragging || self.empty_squishy_hit(x, y) {
+            self.empty_squishy.move_pointer(nx, ny);
+            self.empty_drawn = None;
+            self.need = true;
+        } else if self.empty_squishy.hovering {
+            self.empty_squishy.leave_pointer();
+            self.empty_drawn = None;
+            self.need = true;
+        }
+        dragging
+    }
+
+    pub fn empty_squishy_leave(&mut self) {
+        if self.empty_squishy.hovering {
+            self.empty_squishy.leave_pointer();
+            self.empty_drawn = None;
+            self.need = true;
+        }
+    }
+
+    pub fn empty_squishy_down(&mut self, x: f32, y: f32) -> bool {
+        let Some(bounds) = self.empty_squishy_bounds else {
+            return false;
+        };
+        if !self.empty_squishy_hit(x, y) {
+            return false;
+        }
+        let (nx, ny) = crate::squishy::to_normalized(x, y, bounds);
+        self.empty_squishy.press(nx, ny);
+        caper_client::voice::play_squishy_sound(
+            caper_client::squishy::SquishySound::Squish,
+            self.empty_squishy.pokes,
+        );
+        if let Some((squishes, flings)) = self.empty_squishy_batcher.record(1, 0)
+            && let Some(l) = &self.live
+        {
+            l.report_squishes(squishes, flings);
+        }
+        self.empty_drawn = None;
+        self.need = true;
+        true
+    }
+
+    pub fn empty_squishy_up(&mut self) -> bool {
+        if !self.empty_squishy.pressed {
+            return false;
+        }
+        let flung = self.empty_squishy.release();
+        caper_client::voice::play_squishy_sound(
+            caper_client::squishy::SquishySound::for_release(self.empty_squishy.mood),
+            self.empty_squishy.pokes,
+        );
+        if flung
+            && let Some((squishes, flings)) = self.empty_squishy_batcher.record(0, 1)
+            && let Some(l) = &self.live
+        {
+            l.report_squishes(squishes, flings);
+        }
+        self.empty_drawn = None;
+        self.need = true;
+        true
+    }
+
     pub fn draw_empty(&mut self) -> Result<()> {
         let shown = self.live.is_some() && self.c.is_live() && self.c.messages.is_empty();
-        let caper = if shown && self.c.has_conversation() {
-            Some(
-                self.live
-                    .as_ref()
-                    .and_then(Live::channel_id)
-                    .map(caper_client::daily_icon::conversation_index)
-                    .unwrap_or(0),
-            )
-        } else {
-            None
-        };
-        let key = shown.then(|| (self.c.empty_text(), caper, self.list_w(), self.vh()));
-        if key == self.empty_drawn {
-            return Ok(());
-        }
-        self.empty_drawn = key.clone();
-        let Some(((title, note), caper, lw, vh)) = key else {
+        if !shown {
+            self.set_empty_squishy_timer(false);
+            self.flush_empty_squishy();
+            self.empty_squishy_bounds = None;
+            if self.empty_drawn.is_none() {
+                return Ok(());
+            }
+            self.empty_drawn = None;
             return self.empty_p.offset(-10_000.0, 0.0);
-        };
+        }
+        let scene_key = self
+            .live
+            .as_ref()
+            .and_then(Live::channel_id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| "empty-stage".to_owned());
+        if self.empty_squishy_key.as_deref() != Some(scene_key.as_str()) {
+            self.flush_empty_squishy();
+            self.empty_squishy = caper_client::squishy::SquishyCaper::new(!crate::files::motion());
+            self.empty_squishy_key = Some(scene_key);
+        }
+        self.set_empty_squishy_timer(true);
+        let (title, note) = self.c.empty_text();
+        let lw = self.list_w();
+        let vh = self.vh();
+        self.empty_drawn = Some(((title, note.clone()), Some(0), lw, vh));
         let s = self.scale;
         let g = &self.g;
         let w = (lw - 48.0).max(40.0);
@@ -1815,30 +1945,22 @@ impl App {
         for l in t.iter().chain([&n]) {
             unsafe { l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
         }
-        const CAPER_SIZE: f32 = 88.0;
-        let caper_h = if caper.is_some() {
-            CAPER_SIZE + 14.0
-        } else {
-            0.0
-        };
+        const CAPER_SIZE: f32 = 144.0;
+        let caper_h = CAPER_SIZE + 4.0;
         let th = t.as_ref().map_or(0.0, |l| gfx::metrics(l).height + 4.0);
         let h = caper_h + th + gfx::metrics(&n).height;
         let px = |v: f32| (v * s).ceil().max(1.0) as u32;
+        let panel_x = self.list_x() + 24.0;
+        let panel_y = self.history_y() + (vh - h) / 2.0;
+        let left = ((w - CAPER_SIZE) / 2.0).max(0.0);
+        self.empty_squishy_bounds = Some((panel_x + left, panel_y, CAPER_SIZE, CAPER_SIZE));
         self.empty_p.ensure(g, px(w), px(h))?;
-        self.empty_p.offset(
-            ((self.list_x() + 24.0) * s).round(),
-            ((self.history_y() + (vh - h) / 2.0) * s).round(),
-        )?;
+        self.empty_p
+            .offset((panel_x * s).round(), (panel_y * s).round())?;
+        let squishy = &self.empty_squishy;
         self.empty_p.draw(s, |dc| {
             unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
-            if let Some(index) = caper {
-                let left = ((w - CAPER_SIZE) / 2.0).max(0.0);
-                crate::avatars::draw_branding(
-                    dc,
-                    index,
-                    gfx::rect(left, 0.0, left + CAPER_SIZE, CAPER_SIZE),
-                );
-            }
+            crate::squishy::draw(g, dc, (left, 0.0, CAPER_SIZE, CAPER_SIZE), squishy)?;
             if let Some(t) = &t {
                 text::draw(dc, t, 0.0, caper_h, &g.brushes.text);
             }
