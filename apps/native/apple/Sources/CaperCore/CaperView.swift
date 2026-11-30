@@ -149,11 +149,11 @@ public enum CaperTheme {
         let tintColor = CaperThemeStore.color(fromHex: active.accent.bright) ?? CaperTheme.terracottaBright
         Group {
             switch model.phase {
-            case .loading: LoadingView()
+            case .loading: LoadingView(api: model.api)
             case .signedOut: LoginPage(model: model) {}
             case .onboarding: ProfileView(model: model)
             case .ready:
-                if model.restoringWorkspace { LoadingView() }
+                if model.restoringWorkspace { LoadingView(api: model.api) }
                 else if model.spaces.isEmpty && model.invitations.isEmpty && model.selectedDirectMessageID == nil && model.visit == nil && !model.navigationOpen && model.spacesLoaded { FirstSpaceView(model: model) }
                 else if model.spaces.isEmpty && model.invitations.isEmpty && model.selectedDirectMessageID == nil && model.visit == nil && !model.navigationOpen, let error = model.spacesError { SpacesUnavailableView(model: model, error: error) }
                 else { WorkspaceView(model: model) }
@@ -196,11 +196,37 @@ struct VoiceSpeaking: ViewModifier {
 }
 
 private struct LoadingView: View {
+    let api: APIClient
+    @State private var caption: String?
+    @State private var hintAlpha: CGFloat = 0
+
+    private static var squishClient: String {
+        #if os(iOS)
+        "ios"
+        #else
+        "macos"
+        #endif
+    }
+
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 10) {
             Wordmark()
-            ProgressView().controlSize(.small)
+            SquishyCaperView(
+                onReportSquishes: { squishes, flings in
+                    let api = self.api
+                    Task { await api.reportSquishes(squishes: squishes, flings: flings, client: Self.squishClient) }
+                },
+                onCaptionChange: { text, alpha in
+                    caption = text
+                    hintAlpha = alpha
+                }
+            )
+            .frame(width: 156, height: 156)
             Text("Loading your spaces…").font(CaperTheme.font(12, weight: .medium)).foregroundStyle(CaperTheme.muted)
+            Text(caption ?? "psst — squish me")
+                .font(CaperTheme.font(12, weight: .medium))
+                .foregroundStyle(caption != nil ? CaperTheme.terracottaBright : CaperTheme.muted)
+                .opacity(caption != nil ? 1 : hintAlpha)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(CaperTheme.blackout)
     }
 }
@@ -3784,7 +3810,10 @@ private struct ConversationStage: View {
             VStack(spacing: 8) {
                 // Wider windows already show Browse beside this, where the button did nothing.
                 if narrow { Button(action: browse) { Label { Text("Browse spaces") } icon: { CaperIcon(name: "arrow-left", size: 14) } }.buttonStyle(CaperSecondaryButton()) }
-                CaperIcon(name: "hash", size: 30).foregroundStyle(CaperTheme.terracottaBright)
+                SquishyCaperView { squishes, flings in
+                    model.reportSquishes(squishes: squishes, flings: flings)
+                }
+                .frame(width: 140, height: 140)
                 Text(model.spaces.isEmpty ? "Select a direct message" : "No joined channels").font(CaperTheme.font(20, weight: .bold))
                 Text(model.spaces.isEmpty ? "Open a conversation from Direct messages." : "Browse public channels or accept a private invitation from the channel list.")
                     .font(CaperTheme.font(13)).foregroundStyle(CaperTheme.muted)
@@ -4332,21 +4361,23 @@ private struct ChatView: View {
                                 .onAppear { revealPending(proxy) }
                         }
                         if chat.loadFailed, let error = chat.error {
-                            // Web's failed first load: the error with Try again, in place of the conversation.
+                            // Web's failed first load: worried Squishy Caper and the error with Try again.
                             VStack(spacing: 10) {
+                                SquishyCaperView(error: true) { squishes, flings in
+                                    model.reportSquishes(squishes: squishes, flings: flings)
+                                }
+                                .frame(width: 132, height: 132)
                                 Text(error).font(CaperTheme.font(13)).foregroundStyle(CaperTheme.muted).multilineTextAlignment(.center)
                                 Button("Try again") { if !SwipeTapGuard.swiping { Task { await chat.retryLoad() } } }.buttonStyle(CaperSecondaryButton())
                                     .accessibilityIdentifier("chat-try-again")
-                            }.padding(.top, 80).padding(.horizontal, 24)
+                            }.padding(.top, 48).padding(.horizontal, 24)
                         } else if chat.messages.isEmpty && !chat.loading && chat.pendingMessage == nil {
-                            let caperIndex = chat.channelID.map(CaperDailyIcon.conversationIndex(for:)) ?? CaperDailyIcon.current()
                             VStack(spacing: 7) {
-                                Image("caper-branding-\(caperIndex)", bundle: caperResourceBundle)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: 88, height: 88)
-                                    .padding(.bottom, 6)
-                                    .accessibilityHidden(true)
+                                SquishyCaperView { squishes, flings in
+                                    model.reportSquishes(squishes: squishes, flings: flings)
+                                }
+                                .id(chat.channelID ?? "empty")
+                                .frame(width: 140, height: 140)
                                 if let conversation = model.selectedDirectMessage, conversation.isSelf(accountID: model.account?.id) {
                                     Text("You can message yourself here to keep notes, reminders, and ideas.")
                                         .font(CaperTheme.font(14, weight: .medium)).foregroundStyle(CaperTheme.muted).multilineTextAlignment(.center)
@@ -4355,7 +4386,7 @@ private struct ChatView: View {
                                     Text(model.selectedDirectMessageID == nil ? "Start the conversation in #\(chat.channelName.lowercased())." : FeedbackInbox.emptyDirectNote(model.selectedDirectMessage, name: chat.channelName))
                                         .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted).multilineTextAlignment(.center).padding(.horizontal, 24)
                                 }
-                            }.padding(.top, 80)
+                            }.padding(.top, 56)
                         }
                     }
                     .modifier(TimelineArrivalMotion(key: chat.channelID ?? "", revision: arrivals.revision("channel"),
@@ -7226,9 +7257,18 @@ struct PinnedMessagesView: View {
                 .overlay(alignment: .bottom) { Rectangle().fill(CaperTheme.border).frame(height: 1) }
             if let error = chat.jumpError { Text(error).font(CaperTheme.font(12)).foregroundStyle(CaperTheme.error).padding(12) }
             if chat.displayedPins.isEmpty {
-                ContentUnavailableView("No pinned messages", systemImage: "pin", description: Text("Pinned messages in this channel will appear here."))
-                    // Fill the popover so its background reaches the bottom edge.
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 6) {
+                    SquishyCaperView { squishes, flings in
+                        model.reportSquishes(squishes: squishes, flings: flings)
+                    }
+                    .frame(width: 120, height: 120)
+                    Text("No pinned messages").font(CaperTheme.font(17, weight: .bold))
+                    Text("Pinned messages in this channel will appear here.")
+                        .font(CaperTheme.font(13)).foregroundStyle(CaperTheme.muted).multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 24)
+                // Fill the popover so its background reaches the bottom edge.
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
@@ -8040,10 +8080,12 @@ struct FeedbackInboxList: View {
                 if !model.feedbackLoaded && model.feedbackLoading {
                     Text("Loading…").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted).padding(.vertical, 8)
                 } else if model.feedbackLoaded {
-                    // Like an empty conversation: the day's Caper over a heading and a muted line.
+                    // Like an empty conversation: an interactive Squishy Caper over a heading and a muted line.
                     VStack(spacing: 4) {
-                        Image("caper-branding-\(CaperDailyIcon.conversationIndex(for: "feedback"))", bundle: caperResourceBundle)
-                            .resizable().scaledToFit().frame(width: 56, height: 56).padding(.bottom, 6).accessibilityHidden(true)
+                        SquishyCaperView { squishes, flings in
+                            model.reportSquishes(squishes: squishes, flings: flings)
+                        }
+                        .frame(width: 108, height: 108)
                         Text(archived ? FeedbackInbox.archivedEmpty : FeedbackInbox.empty)
                             .font(CaperTheme.font(12, weight: .bold)).foregroundStyle(CaperTheme.text)
                         Text(archived ? FeedbackInbox.archivedEmptyNote : FeedbackInbox.emptyNote)

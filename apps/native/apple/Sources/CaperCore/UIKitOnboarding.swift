@@ -53,6 +53,18 @@ import Observation
                 guard let self, self.presentedViewController == nil else { return }
                 self.present(UIKitActivity.inbox(model: self.model), animated: !CaperAccessibility.reduceMotion)
             }; inbox.accessibilityIdentifier = "activity-inbox-button"; activity = inbox; body.addArrangedSubview(inbox)
+            let caper = UIKitSquishyCaperView()
+            caper.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                caper.widthAnchor.constraint(equalToConstant: 124),
+                caper.heightAnchor.constraint(equalToConstant: 124),
+            ])
+            caper.onReportSquishes = { [weak model] squishes, flings in
+                model?.reportSquishes(squishes: squishes, flings: flings)
+            }
+            let caperWrap = UIStackView(arrangedSubviews: [caper])
+            caperWrap.axis = .vertical; caperWrap.alignment = .leading
+            body.addArrangedSubview(caperWrap)
             heading("Name your space")
             body.addArrangedSubview(UIKitMessageDialog.label("Choose something you will recognize easily. You can always change it later!", size: 14))
             field(name, label: "Space name", placeholder: "Gaming nights")
@@ -60,6 +72,19 @@ import Observation
             action.accessibilityIdentifier = "first-space-create"
             [action!, limit, error].forEach(body.addArrangedSubview)
         case .unavailable:
+            let caper = UIKitSquishyCaperView()
+            caper.setError(true)
+            caper.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                caper.widthAnchor.constraint(equalToConstant: 132),
+                caper.heightAnchor.constraint(equalToConstant: 132),
+            ])
+            caper.onReportSquishes = { [weak model] squishes, flings in
+                model?.reportSquishes(squishes: squishes, flings: flings)
+            }
+            let caperWrap = UIStackView(arrangedSubviews: [caper])
+            caperWrap.axis = .vertical; caperWrap.alignment = .leading
+            body.addArrangedSubview(caperWrap)
             heading("Spaces are unavailable."); body.addArrangedSubview(error)
             action = UIKitMessageDialog.button("Try again") { [model] in Task { await model.loadSpaces() } }
             body.addArrangedSubview(action)

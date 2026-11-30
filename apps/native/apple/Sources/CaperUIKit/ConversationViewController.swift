@@ -41,20 +41,22 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     private let subtitle = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
     private lazy var back = IconButton(icon: "arrow-left", label: "Back to Browse", size: 20) { [weak self] in self?.browse?() }
     /// In place of an empty timeline: loading, a failed first load with Try
-    /// again, or SwiftUI's "No messages yet." with its note.
-    private let emptyCaper: UIImageView = {
-        let view = UIImageView()
-        view.contentMode = .scaleAspectFit
+    /// again, or "No messages yet." with an interactive Squishy Caper.
+    private lazy var emptyCaper: UIKitSquishyCaperView = {
+        let view = UIKitSquishyCaperView()
         view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            view.widthAnchor.constraint(equalToConstant: 88),
-            view.heightAnchor.constraint(equalToConstant: 88),
+            view.widthAnchor.constraint(equalToConstant: 140),
+            view.heightAnchor.constraint(equalToConstant: 140),
         ])
-        view.isAccessibilityElement = false
+        view.isActive = false
         view.isHidden = true
+        view.onReportSquishes = { [weak model] squishes, flings in
+            model?.reportSquishes(squishes: squishes, flings: flings)
+        }
         return view
     }()
-    private var shownEmptyCaperIndex: Int?
+    private var shownEmptyCaperKey: String?
     private let status = UIKitStyle.label(size: 12, color: UIKitStyle.muted)
     private let statusTitle = UIKitStyle.label(size: 14, weight: .medium)
     private lazy var tryAgain: CaperButton = {
@@ -928,12 +930,25 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         }
         let viewer = model.account?.id ?? cached?.accountID
         var emptyTitle: String?, note: String?, titleColor = UIKitStyle.text
-        var emptyCaperIndex: Int?
-        if live, chat.loadFailed, let error = chat.error { note = error }
-        else if live, let error = chat.error, messages.isEmpty { note = error }
+        var showCaper = false
+        var caperError = false
+        var caperKey: String?
+        if live, chat.loadFailed, let error = chat.error {
+            note = error
+            showCaper = true
+            caperError = true
+            caperKey = "error:\(channelID ?? "")"
+        }
+        else if live, let error = chat.error, messages.isEmpty {
+            note = error
+            showCaper = true
+            caperError = true
+            caperKey = "error:\(channelID ?? "")"
+        }
         else if live, chat.loading && messages.isEmpty {}
         else if live, messages.isEmpty, pending == nil {
-            emptyCaperIndex = channelID.map(CaperDailyIcon.conversationIndex(for:)) ?? CaperDailyIcon.current()
+            showCaper = true
+            caperKey = channelID ?? "empty"
             if let conversation = model.selectedDirectMessage, conversation.isSelf(accountID: model.account?.id) {
                 emptyTitle = "You can message yourself here to keep notes, reminders, and ideas."
                 titleColor = UIKitStyle.muted
@@ -943,13 +958,17 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                     : FeedbackInbox.emptyDirectNote(model.selectedDirectMessage, name: chat.channelName)
             }
         }
-        if let emptyCaperIndex {
-            if shownEmptyCaperIndex != emptyCaperIndex {
-                shownEmptyCaperIndex = emptyCaperIndex
-                emptyCaper.image = CaperDailyIcon.brandingImage(for: emptyCaperIndex)
+        if showCaper {
+            if shownEmptyCaperKey != caperKey {
+                shownEmptyCaperKey = caperKey
+                emptyCaper.reset(error: caperError)
+            } else {
+                emptyCaper.setError(caperError)
             }
-            emptyCaper.isHidden = emptyCaper.image == nil
+            emptyCaper.isHidden = false
+            emptyCaper.isActive = true
         } else {
+            emptyCaper.isActive = false
             emptyCaper.isHidden = true
         }
         statusTitle.text = emptyTitle

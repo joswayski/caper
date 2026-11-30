@@ -1,0 +1,1455 @@
+import AVFoundation
+import CoreGraphics
+import Foundation
+import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+/// Shared spring-physics and malleable Bezier deformation engine for the
+/// interactive Squishy Caper loading screen across iOS (UIKit/SwiftUI) and macOS (AppKit).
+public final class SquishyCaperEngine {
+    public enum Mood: Equatable {
+        case idle, squished, stretched, happy, blep, dizzy, worried
+    }
+
+    public enum ParticleKind {
+        case bubble, star, heart
+    }
+
+    public struct Particle {
+        public var kind: ParticleKind
+        public var x: CGFloat
+        public var y: CGFloat
+        public var vx: CGFloat
+        public var vy: CGFloat
+        public var size: CGFloat
+        public var age: CGFloat
+        public var maxAge: CGFloat
+        public var rotation: CGFloat
+        public var spin: CGFloat
+    }
+
+    public struct Callout {
+        public var text: String
+        public var x: CGFloat
+        public var y: CGFloat
+        public var age: CGFloat
+        public var maxAge: CGFloat
+    }
+
+    public struct Cubic {
+        public let c1: CGPoint
+        public let c2: CGPoint
+        public let to: CGPoint
+    }
+
+    public static let fastLoadCalmSec: CGFloat = 0.22
+    public static let idleRampDurationSec: CGFloat = 0.35
+    public static let hintDelaySec: CGFloat = 2.0
+    public static let quipDelaySec: CGFloat = 2.6
+
+    public static let waitingQuips: [String] = [
+        "waking up the capers…",
+        "polishing the brine jar…",
+        "tuning the voice pipes…",
+        "rounding up your channels…",
+        "still going — squish away",
+    ]
+
+    public static let pokeCallouts: [String] = [
+        "boing!", "squish!", "bloop!", "plop!", "wheee!", "bonk!", "giggle!", "extra briny!",
+    ]
+
+    /// Authentic Caper silhouette from apps/web/public/caper-face.svg normalized around (989.5, 170.5) / 70.
+    public static let bodyStart = CGPoint(x: -0.1499, y: -0.7697)
+    public static let bodySegments: [Cubic] = [
+        Cubic(c1: CGPoint(x: -0.2009, y: -0.7586), c2: CGPoint(x: -0.3038, y: -0.7198), to: CGPoint(x: -0.3785, y: -0.6835)),
+        Cubic(c1: CGPoint(x: -0.4429, y: -0.6529), c2: CGPoint(x: -0.4629, y: -0.5729), to: CGPoint(x: -0.5300, y: -0.5657)),
+        Cubic(c1: CGPoint(x: -0.5943, y: -0.5586), c2: CGPoint(x: -0.6186, y: -0.5800), to: CGPoint(x: -0.6957, y: -0.5057)),
+        Cubic(c1: CGPoint(x: -0.9529, y: -0.2800), c2: CGPoint(x: -1.0100, y: 0.0486), to: CGPoint(x: -0.8514, y: 0.3271)),
+        Cubic(c1: CGPoint(x: -0.7314, y: 0.6329), c2: CGPoint(x: -0.3957, y: 0.8014), to: CGPoint(x: 0.0200, y: 0.7900)),
+        Cubic(c1: CGPoint(x: 0.3171, y: 0.8014), c2: CGPoint(x: 0.5709, y: 0.6866), to: CGPoint(x: 0.7647, y: 0.4931)),
+        Cubic(c1: CGPoint(x: 0.9256, y: 0.3325), c2: CGPoint(x: 0.9923, y: 0.1859), to: CGPoint(x: 0.9927, y: -0.0077)),
+        Cubic(c1: CGPoint(x: 0.9934, y: -0.3826), c2: CGPoint(x: 0.7260, y: -0.6918), to: CGPoint(x: 0.3327, y: -0.7707)),
+        Cubic(c1: CGPoint(x: 0.1988, y: -0.7976), c2: CGPoint(x: -0.0243, y: -0.7972), to: bodyStart),
+    ]
+
+    public static let leftEyeAnchor = CGPoint(x: -0.286, y: 0.071)
+    public static let rightEyeAnchor = CGPoint(x: 0.448, y: -0.143)
+    public static let mouthAnchor = CGPoint(x: 0.095, y: 0.150)
+    public static let leftCheekAnchor = CGPoint(x: -0.450, y: 0.250)
+    public static let rightCheekAnchor = CGPoint(x: 0.560, y: 0.050)
+    public static let shineStart = CGPoint(x: 0.803, y: 0.226)
+    public static let shineCubic = Cubic(
+        c1: CGPoint(x: 0.759, y: 0.311),
+        c2: CGPoint(x: 0.674, y: 0.403),
+        to: CGPoint(x: 0.582, y: 0.467)
+    )
+    public static let topShineStart = CGPoint(x: -0.340, y: -0.560)
+    public static let topShineCubic = Cubic(
+        c1: CGPoint(x: -0.120, y: -0.660),
+        c2: CGPoint(x: 0.180, y: -0.640),
+        to: CGPoint(x: 0.380, y: -0.520)
+    )
+
+    public var elapsed: CGFloat = 0
+    public var reducedMotion: Bool
+    public var error: Bool = false
+
+    public var pressed = false
+    public var hovering = false
+    private var dragTarget = CGPoint.zero
+    private var dragStart = CGPoint.zero
+    private var dragTravel: CGFloat = 0
+    private var hoverPoint = CGPoint.zero
+
+    public var pull = CGPoint.zero
+    private var pullVelocity = CGPoint.zero
+    public var squish: CGFloat = 0
+    private var squishVelocity: CGFloat = 0
+    public var spin: CGFloat = 0
+    private var spinVelocity: CGFloat = 0
+
+    private var hopPhase: CGFloat = 0
+    public var hopY: CGFloat = 0
+    public var idleSquish: CGFloat = 0
+    public var look = CGPoint.zero
+    private var blinkTimer: CGFloat = 2.2
+    public var blinkProgress: CGFloat = 0
+
+    public var pokes = 0
+    private var rapidPokes = 0
+    private var lastPokeElapsed: CGFloat = -10
+    public var mood: Mood = .idle
+    private var moodTimer: CGFloat = 0
+    private var ambientSparkleTimer: CGFloat = 0.72
+    private var nextID = 1
+    public var particles: [Particle] = []
+    public var callout: Callout?
+
+    public init(reducedMotion: Bool = false) {
+        self.reducedMotion = reducedMotion
+    }
+
+    public func reset(error: Bool = false) {
+        elapsed = 0
+        self.error = error
+        pressed = false
+        hovering = false
+        dragTarget = .zero
+        dragStart = .zero
+        dragTravel = 0
+        hoverPoint = .zero
+        pull = .zero
+        pullVelocity = .zero
+        squish = 0
+        squishVelocity = 0
+        spin = 0
+        spinVelocity = 0
+        hopPhase = 0
+        hopY = 0
+        idleSquish = 0
+        look = .zero
+        blinkTimer = 2.2
+        blinkProgress = 0
+        pokes = 0
+        rapidPokes = 0
+        lastPokeElapsed = -10
+        mood = error ? .worried : .idle
+        moodTimer = 0
+        ambientSparkleTimer = 0.72
+        particles = []
+        callout = nil
+    }
+
+    public var totalSquish: CGFloat { squish + idleSquish }
+    public var showBlush: Bool {
+        mood == .squished || mood == .happy || mood == .blep || mood == .dizzy
+    }
+    public var blushOpacity: CGFloat {
+        if error { return 0 }
+        if showBlush { return 0.62 }
+        if hovering { return 0.44 }
+        return 0.28 * idleRamp()
+    }
+
+    /// Sneaky "crossing the street" left/right eye look when idle.
+    public static func sneakyPeekGaze(elapsed: CGFloat) -> (lookX: CGFloat, lookY: CGFloat, lean: CGFloat) {
+        if elapsed <= fastLoadCalmSec { return (0, 0, 0) }
+        let t = (elapsed - fastLoadCalmSec).truncatingRemainder(dividingBy: 3.5)
+        if t < 0.14 { return (0, -0.04, 0) }
+        if t < 0.68 { return (-1.18, -0.08, -0.038) }
+        if t < 1.24 { return (1.18, -0.08, 0.038) }
+        if t < 1.60 { return (-0.92, -0.05, -0.028) }
+        if t < 2.02 { return (0, 0.04, 0) }
+        let rest = t - 2.02
+        return (sin(rest * 2.1) * 0.34, cos(rest * 1.6) * 0.14, 0)
+    }
+
+    public func idleRamp() -> CGFloat {
+        if error || reducedMotion { return 0 }
+        return Self.smoothstep((elapsed - Self.fastLoadCalmSec) / Self.idleRampDurationSec)
+    }
+
+    public func hintOpacity() -> CGFloat {
+        if error || pokes > 0 || pressed { return 0 }
+        return Self.smoothstep((elapsed - Self.hintDelaySec) / 0.45)
+    }
+
+    public func subCaption() -> String? {
+        if error { return nil }
+        if pokes > 0 {
+            if mood == .dizzy { return "whoaaa—dizzy!!" }
+            if mood == .blep { return "blep." }
+            if pokes >= 10 { return "\(pokes) squishes! new record?" }
+            if pokes >= 6 { return "okay okay, still loading!" }
+            if pokes >= 3 { return "hey, that tickles!" }
+            if pokes == 2 { return "squishy, right?" }
+            return "boing!"
+        }
+        guard elapsed >= Self.quipDelaySec else { return nil }
+        let idx = Int((elapsed - Self.quipDelaySec) / 3.4) % Self.waitingQuips.count
+        return Self.waitingQuips[max(0, idx)]
+    }
+
+    public func press(nx: CGFloat, ny: CGFloat) {
+        pressed = true
+        dragStart = CGPoint(x: Self.clamp(nx, -1.5, 1.5), y: Self.clamp(ny, -1.5, 1.5))
+        dragTarget = CGPoint(x: Self.clamp(nx * 0.25, -0.35, 0.35), y: Self.clamp(ny * 0.25, -0.35, 0.35))
+        dragTravel = 0
+
+        if reducedMotion {
+            pokes += 1
+            let cycle: [Mood] = [.happy, .blep, .squished]
+            mood = cycle[(pokes - 1) % cycle.count]
+            moodTimer = 1.6
+            callout = Callout(
+                text: Self.pokeCallouts[(pokes - 1) % Self.pokeCallouts.count],
+                x: 0, y: -0.95, age: 0, maxAge: 0.95
+            )
+            return
+        }
+
+        squishVelocity += 4.2
+        mood = .squished
+        moodTimer = 0
+    }
+
+    public func move(nx: CGFloat, ny: CGFloat) {
+        hovering = true
+        hoverPoint = CGPoint(x: Self.clamp(nx, -2.5, 2.5), y: Self.clamp(ny, -2.5, 2.5))
+        guard pressed, !reducedMotion else { return }
+
+        let dx = nx - dragStart.x
+        let dy = ny - dragStart.y
+        let nextX = Self.rubberBand(dx * 0.95, limit: 1.15)
+        let nextY = Self.rubberBand(dy * 0.95, limit: 1.15)
+        dragTravel = max(dragTravel, hypot(dx, dy))
+        dragTarget = CGPoint(x: nextX, y: nextY)
+        mood = hypot(nextX, nextY) > 0.42 ? .stretched : .squished
+    }
+
+    public func leave() {
+        hovering = false
+    }
+
+    @discardableResult
+    public func release() -> Bool {
+        guard pressed else { return false }
+        pressed = false
+        if reducedMotion { return false }
+
+        let stretch = hypot(pull.x, pull.y)
+        let flung = stretch > 0.58 || dragTravel > 0.72
+
+        let sinceLast = elapsed - lastPokeElapsed
+        rapidPokes = sinceLast < 0.85 ? rapidPokes + 1 : 1
+        lastPokeElapsed = elapsed
+        pokes += 1
+
+        squishVelocity -= flung ? 9.5 : 7.4
+        pullVelocity.x -= pull.x * 5.2
+        pullVelocity.y -= pull.y * 5.2
+
+        if flung || rapidPokes >= 6 {
+            let dir: CGFloat = pull.x >= 0 ? 1 : -1
+            spinVelocity += dir * (flung ? 14.5 : 12.0)
+            mood = .dizzy
+            moodTimer = 2.1
+            spawnParticles(count: 8, includeStars: true)
+            callout = Callout(
+                text: flung ? "wheee!" : "whoaaa!",
+                x: Self.clamp(pull.x * 0.4, -0.5, 0.5), y: -0.95, age: 0, maxAge: 0.95
+            )
+        } else if pokes.isMultiple(of: 5) || rapidPokes == 4 {
+            let dir: CGFloat = pokes.isMultiple(of: 2) ? 1 : -1
+            spinVelocity += dir * 4.5
+            mood = .blep
+            moodTimer = 1.9
+            spawnParticles(count: 5, includeStars: false)
+            callout = Callout(text: "blep!", x: 0.1, y: -0.92, age: 0, maxAge: 0.95)
+        } else {
+            let dir: CGFloat = pokes.isMultiple(of: 2) ? 1 : -1
+            spinVelocity += dir * 3.2
+            mood = .happy
+            moodTimer = 1.5
+            spawnParticles(count: 4, includeStars: false)
+            callout = Callout(
+                text: Self.pokeCallouts[(pokes - 1) % Self.pokeCallouts.count],
+                x: dir * 0.18, y: -0.92, age: 0, maxAge: 0.95
+            )
+        }
+
+        dragTarget = .zero
+        return flung
+    }
+
+    public func poke(fling: Bool = false) {
+        press(nx: fling ? 0.8 : 0, ny: fling ? -0.3 : 0.1)
+        if !reducedMotion {
+            if fling {
+                pull = CGPoint(x: 0.82, y: -0.34)
+                dragTravel = 0.9
+            } else {
+                squish = 0.36
+                pull = CGPoint(x: pokes.isMultiple(of: 2) ? 0.16 : -0.16, y: 0.12)
+            }
+        }
+        release()
+    }
+
+    public func step(rawDt: CGFloat) {
+        let dt = rawDt.isFinite ? Self.clamp(rawDt, 0, 0.05) : 0
+        guard dt > 0 else { return }
+        elapsed += dt
+
+        if !pressed, moodTimer > 0 {
+            moodTimer = max(0, moodTimer - dt)
+            if moodTimer == 0 { mood = error ? .worried : .idle }
+        }
+
+        if var c = callout {
+            c.age += dt
+            callout = c.age >= c.maxAge ? nil : c
+        }
+
+        if reducedMotion {
+            hopY = 0; idleSquish = 0; blinkProgress = 0; look = .zero
+            return
+        }
+
+        var remaining = dt
+        let maxStep: CGFloat = 1.0 / 60.0
+        while remaining > 1e-5 {
+            let h = min(remaining, maxStep)
+            stepSub(dt: h)
+            remaining -= h
+        }
+    }
+
+    private func stepSub(dt: CGFloat) {
+        let ramp = idleRamp()
+
+        let pullK: CGFloat = pressed ? 340 : 250
+        let pullC: CGFloat = pressed ? 24 : 11.2
+        let tx: CGFloat = pressed ? dragTarget.x : 0
+        let ty: CGFloat = pressed ? dragTarget.y : 0
+        pullVelocity.x += ((tx - pull.x) * pullK - pullVelocity.x * pullC) * dt
+        pullVelocity.y += ((ty - pull.y) * pullK - pullVelocity.y * pullC) * dt
+        pull.x = Self.clamp(pull.x + pullVelocity.x * dt, -1.45, 1.45)
+        pull.y = Self.clamp(pull.y + pullVelocity.y * dt, -1.45, 1.45)
+
+        let squishTarget: CGFloat = pressed ? max(0.14, 0.44 - hypot(dragTarget.x, dragTarget.y) * 0.25) : 0
+        let squishK: CGFloat = pressed ? 310 : 285
+        let squishC: CGFloat = pressed ? 22 : 11.6
+        squishVelocity += ((squishTarget - squish) * squishK - squishVelocity * squishC) * dt
+        squish = Self.clamp(squish + squishVelocity * dt, -0.65, 0.72)
+
+        let sneaky = (!pressed && !hovering && !error) ? Self.sneakyPeekGaze(elapsed: elapsed) : nil
+        let spinTarget: CGFloat
+        if pressed {
+            spinTarget = Self.clamp(pull.x * 0.28, -0.35, 0.35)
+        } else if hovering && !error {
+            spinTarget = Self.clamp(hoverPoint.x * 0.045, -0.06, 0.06)
+        } else {
+            spinTarget = (sneaky?.lean ?? 0) * ramp
+        }
+        let spinK: CGFloat = pressed ? 180 : 125
+        let spinC: CGFloat = pressed ? 18 : 8.4
+        spinVelocity += ((spinTarget - spin) * spinK - spinVelocity * spinC) * dt
+        spin = Self.clamp(spin + spinVelocity * dt, -.pi * 3, .pi * 3)
+
+        if !pressed && !error && ramp > 0 {
+            hopPhase += dt * 4.35
+            let raw = sin(hopPhase)
+            let bounce = max(0, raw)
+            let land = max(0, -raw)
+            let targetHop = -bounce * bounce * 0.24 * ramp
+            let targetSquish = (land * 0.14 - bounce * 0.09) * ramp
+            let blend = min(1, dt * 12)
+            hopY += (targetHop - hopY) * blend
+            idleSquish += (targetSquish - idleSquish) * blend
+
+            ambientSparkleTimer -= dt
+            if ambientSparkleTimer <= 0 {
+                ambientSparkleTimer = 1.05 + CGFloat((nextID * 23) % 5) * 0.14
+                if particles.count < 4 { spawnAmbientSparkle() }
+            }
+        } else {
+            let blend = min(1, dt * 14)
+            hopY += (0 - hopY) * blend
+            idleSquish += (0 - idleSquish) * blend
+        }
+
+        let targetLook: CGPoint
+        if pressed {
+            targetLook = CGPoint(x: Self.clamp(pull.x * 0.95, -1.2, 1.2), y: Self.clamp(pull.y * 0.95, -1.0, 1.0))
+        } else if hovering {
+            targetLook = CGPoint(x: Self.clamp(hoverPoint.x * 0.72, -1.25, 1.25), y: Self.clamp(hoverPoint.y * 0.65, -1.0, 1.0))
+        } else if let sneaky, ramp > 0 {
+            targetLook = CGPoint(x: sneaky.lookX * ramp, y: sneaky.lookY * ramp)
+        } else {
+            targetLook = .zero
+        }
+        let gazeBlend = min(1, dt * 14)
+        look.x += (targetLook.x - look.x) * gazeBlend
+        look.y += (targetLook.y - look.y) * gazeBlend
+
+        blinkTimer -= dt
+        if blinkTimer <= 0 {
+            blinkTimer = 2.6 + CGFloat(Int(elapsed * 13) % 7) * 0.28
+        }
+        blinkProgress = blinkTimer < 0.14 ? sin((blinkTimer / 0.14) * .pi) : 0
+
+        let dragDecay = pow(0.25, dt)
+        particles = particles.compactMap { var p = $0
+            p.age += dt
+            if p.age >= p.maxAge { return nil }
+            p.vy += 1.65 * dt
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.vx *= dragDecay
+            p.rotation += p.spin * dt
+            return p
+        }
+    }
+
+    private func spawnAmbientSparkle() {
+        let kinds: [ParticleKind] = [.star, .bubble, .heart, .bubble]
+        nextID += 1
+        let side: CGFloat = nextID.isMultiple(of: 2) ? 1 : -1
+        let angle = -.pi / 2 + side * (0.45 + CGFloat((nextID * 17) % 5) * 0.12)
+        particles.append(Particle(
+            kind: kinds[nextID % kinds.count],
+            x: side * (0.62 + CGFloat((nextID * 13) % 4) * 0.08),
+            y: -0.35 + CGFloat((nextID * 11) % 4) * 0.12,
+            vx: cos(angle) * 0.62,
+            vy: sin(angle) * 0.78 - 0.25,
+            size: 0.072 + CGFloat((nextID * 7) % 3) * 0.014,
+            age: 0,
+            maxAge: 0.85,
+            rotation: angle,
+            spin: side * 2.4
+        ))
+        if particles.count > 16 {
+            particles.removeFirst(particles.count - 16)
+        }
+    }
+
+    private func spawnParticles(count: Int, includeStars: Bool) {
+        let kinds: [ParticleKind] = includeStars
+            ? [.star, .bubble, .star, .bubble, .heart]
+            : [.bubble, .bubble, .star, .heart]
+        let denom = CGFloat(max(1, count - 1))
+        for i in 0..<count {
+            nextID += 1
+            let jitter = (CGFloat((nextID * 37) % 10) - 5) * 0.04
+            let angle = -.pi * 0.88 + (.pi * 0.76 * CGFloat(i)) / denom + jitter
+            let speed = 1.45 + CGFloat((nextID * 53) % 10) * 0.12
+            particles.append(Particle(
+                kind: kinds[(nextID + i) % kinds.count],
+                x: pull.x * 0.35 + cos(angle) * 0.55,
+                y: pull.y * 0.35 + sin(angle) * 0.45,
+                vx: cos(angle) * speed,
+                vy: sin(angle) * speed - 0.55,
+                size: 0.085 + CGFloat((nextID * 19) % 5) * 0.018,
+                age: 0,
+                maxAge: 0.65 + CGFloat((nextID * 29) % 5) * 0.08,
+                rotation: angle,
+                spin: i.isMultiple(of: 2) ? 3.8 : -3.8
+            ))
+        }
+        if particles.count > 16 {
+            particles.removeFirst(particles.count - 16)
+        }
+    }
+
+    public func deform(_ p: CGPoint, faceParallax: CGFloat = 0) -> CGPoint {
+        let s = Self.clamp(totalSquish, -0.58, 0.65)
+        let sy = Self.clamp(1 - s * 0.4, 0.58, 1.45)
+        var sx = 1 / sqrt(sy)
+        if s > 0 && p.y > 0 { sx += p.y * s * 0.18 }
+
+        var x = p.x * sx
+        var y = p.y * sy
+
+        let pullMag = hypot(pull.x, pull.y)
+        if pullMag > 0.001 {
+            let ux = pull.x / pullMag
+            let uy = pull.y / pullMag
+            let along = p.x * ux + p.y * uy
+            let perp = -p.x * uy + p.y * ux
+            let pullWeight = 0.42 + 0.58 * Self.clamp(along, -0.45, 1.0)
+            let cinch = 1 - 0.14 * min(pullMag, 1.15)
+            let stretchAlong = along + pullMag * 0.56 * pullWeight
+            let cinchedPerp = perp * cinch
+            let pulledX = stretchAlong * ux - cinchedPerp * uy
+            let pulledY = stretchAlong * uy + cinchedPerp * ux
+            let blend = min(1, pullMag * 1.4)
+            x += (pulledX - p.x) * blend
+            y += (pulledY - p.y) * blend
+        }
+
+        if faceParallax > 0 {
+            x += pull.x * faceParallax
+            y += pull.y * faceParallax
+        }
+
+        if abs(spin) > 0.0005 {
+            let c = cos(spin), sn = sin(spin)
+            let rx = x * c - y * sn
+            let ry = x * sn + y * c
+            x = rx; y = ry
+        }
+
+        let settleY: CGFloat = s > 0 ? s * 0.14 : 0
+        y += hopY + settleY
+        return CGPoint(x: x, y: y)
+    }
+
+    private static func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
+        min(hi, max(lo, v))
+    }
+
+    private static func smoothstep(_ t: CGFloat) -> CGFloat {
+        let c = clamp(t, 0, 1)
+        return c * c * (3 - 2 * c)
+    }
+
+    private static func rubberBand(_ value: CGFloat, limit: CGFloat) -> CGFloat {
+        let sign: CGFloat = value < 0 ? -1 : 1
+        return sign * limit * tanh(abs(value) / limit)
+    }
+}
+
+/// CoreGraphics renderer shared by UIKit (iOS) and AppKit (macOS).
+public enum SquishyCaperRenderer {
+    public static func draw(in ctx: CGContext, bounds: CGRect, engine: SquishyCaperEngine, isLightTheme: Bool) {
+        let scale = min(bounds.width, bounds.height) / 200.0
+        let cx = bounds.midX
+        let cy = bounds.midY + 4.0 * scale
+        let radius = 52.0 * scale
+
+        let mapBody: (CGPoint) -> CGPoint = { pt in
+            let d = engine.deform(pt, faceParallax: 0)
+            return CGPoint(x: cx + d.x * radius, y: cy + d.y * radius)
+        }
+        let mapFace: (CGPoint, CGFloat, CGFloat) -> CGPoint = { pt, ex, ey in
+            let d = engine.deform(CGPoint(x: pt.x + ex, y: pt.y + ey), faceParallax: 0.09)
+            return CGPoint(x: cx + d.x * radius, y: cy + d.y * radius)
+        }
+
+        // 1. Soft ground shadow
+        let totalSquish = engine.totalSquish
+        let shadowRx = max(20, (44 + totalSquish * 14) * (1 + engine.hopY * 0.85)) * scale
+        let shadowRy = max(4, (8.5 + totalSquish * 2) * (1 + engine.hopY * 0.65)) * scale
+        let shadowCx = cx + engine.pull.x * radius * 0.24
+        let shadowCy = cy + 54 * scale
+        let shadowAlpha = max(0.10, 0.28 + engine.hopY * 0.4) * (isLightTheme ? 0.48 : 1.0)
+        ctx.setFillColor(CGColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: shadowAlpha))
+        ctx.fillEllipse(in: CGRect(x: shadowCx - shadowRx, y: shadowCy - shadowRy, width: shadowRx * 2, height: shadowRy * 2))
+
+        // 2. Malleable Caper berry body
+        let body = CGMutablePath()
+        body.move(to: mapBody(SquishyCaperEngine.bodyStart))
+        for seg in SquishyCaperEngine.bodySegments {
+            body.addCurve(to: mapBody(seg.to), control1: mapBody(seg.c1), control2: mapBody(seg.c2))
+        }
+        body.closeSubpath()
+
+        ctx.addPath(body)
+        ctx.setFillColor(CGColor(srgbRed: 99 / 255, green: 142 / 255, blue: 70 / 255, alpha: 1))
+        ctx.fillPath()
+        ctx.addPath(body)
+        ctx.setStrokeColor(CGColor(srgbRed: 55 / 255, green: 84 / 255, blue: 38 / 255, alpha: 1))
+        ctx.setLineWidth(1.5 * scale)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+
+        // 3. Soft specular top sheen + iconic lower-right shine
+        ctx.setLineCap(.round)
+        let topShine = CGMutablePath()
+        topShine.move(to: mapBody(SquishyCaperEngine.topShineStart))
+        topShine.addCurve(
+            to: mapBody(SquishyCaperEngine.topShineCubic.to),
+            control1: mapBody(SquishyCaperEngine.topShineCubic.c1),
+            control2: mapBody(SquishyCaperEngine.topShineCubic.c2)
+        )
+        ctx.addPath(topShine)
+        ctx.setStrokeColor(CGColor(srgbRed: 122 / 255, green: 168 / 255, blue: 92 / 255, alpha: 0.55))
+        ctx.setLineWidth(4.2 * scale)
+        ctx.strokePath()
+
+        let shine = CGMutablePath()
+        shine.move(to: mapBody(SquishyCaperEngine.shineStart))
+        shine.addCurve(
+            to: mapBody(SquishyCaperEngine.shineCubic.to),
+            control1: mapBody(SquishyCaperEngine.shineCubic.c1),
+            control2: mapBody(SquishyCaperEngine.shineCubic.c2)
+        )
+        ctx.addPath(shine)
+        ctx.setStrokeColor(CGColor(srgbRed: 192 / 255, green: 224 / 255, blue: 168 / 255, alpha: 0.42))
+        ctx.setLineWidth(3.1 * scale)
+        ctx.strokePath()
+
+        // 4. Face (eyes, rosy blush, mouth)
+        let tilt = engine.spin - 16 * .pi / 180
+        let gazeX = engine.look.x * 0.165
+        let gazeY = engine.look.y * 0.115
+        let leftEye = mapFace(SquishyCaperEngine.leftEyeAnchor, gazeX, gazeY)
+        let rightEye = mapFace(SquishyCaperEngine.rightEyeAnchor, gazeX, gazeY)
+        let mouth = mapFace(SquishyCaperEngine.mouthAnchor, gazeX * 0.52, gazeY * 0.42)
+
+        let blushAlpha = engine.blushOpacity
+        if blushAlpha > 0.02 {
+            let blushColor = CGColor(srgbRed: 234 / 255, green: 131 / 255, blue: 131 / 255, alpha: blushAlpha)
+            for cheek in [mapFace(SquishyCaperEngine.leftCheekAnchor, gazeX * 0.3, gazeY * 0.25), mapFace(SquishyCaperEngine.rightCheekAnchor, gazeX * 0.3, gazeY * 0.25)] {
+                ctx.saveGState()
+                ctx.translateBy(x: cheek.x, y: cheek.y)
+                ctx.rotate(by: tilt)
+                ctx.setFillColor(blushColor)
+                ctx.fillEllipse(in: CGRect(x: -6.4 * scale, y: -4 * scale, width: 12.8 * scale, height: 8 * scale))
+                ctx.restoreGState()
+            }
+        }
+
+        let ink = CGColor(srgbRed: 22 / 255, green: 33 / 255, blue: 17 / 255, alpha: 1)
+        let glint = CGColor(srgbRed: 244 / 255, green: 244 / 255, blue: 246 / 255, alpha: 1)
+        let isBlinking = engine.mood == .idle && engine.blinkProgress > 0.35
+        let eyeScaleY: CGFloat = isBlinking ? max(0.14, 1 - engine.blinkProgress * 0.9) : 1
+
+        drawEye(in: ctx, at: leftEye, mood: engine.mood, isLeft: true, scale: scale, eyeScaleY: eyeScaleY, elapsed: engine.elapsed, tilt: tilt, ink: ink, glint: glint)
+        drawEye(in: ctx, at: rightEye, mood: engine.mood, isLeft: false, scale: scale, eyeScaleY: eyeScaleY, elapsed: engine.elapsed, tilt: tilt, ink: ink, glint: glint)
+        drawMouth(in: ctx, at: mouth, mood: engine.mood, scale: scale, tilt: tilt, ink: ink)
+
+        if engine.mood == .worried {
+            ctx.saveGState()
+            ctx.setFillColor(CGColor(srgbRed: 120 / 255, green: 185 / 255, blue: 247 / 255, alpha: 0.85))
+            let sx = rightEye.x + 15 * scale, sy = rightEye.y - 12 * scale
+            let drop = CGMutablePath()
+            drop.move(to: CGPoint(x: sx, y: sy))
+            drop.addCurve(to: CGPoint(x: sx, y: sy + 13 * scale), control1: CGPoint(x: sx + 4 * scale, y: sy + 7 * scale), control2: CGPoint(x: sx + 4 * scale, y: sy + 13 * scale))
+            drop.addCurve(to: CGPoint(x: sx, y: sy), control1: CGPoint(x: sx - 4 * scale, y: sy + 13 * scale), control2: CGPoint(x: sx - 4 * scale, y: sy + 7 * scale))
+            ctx.addPath(drop)
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+
+        // 5. Floating brine bubbles, stars, and hearts
+        for p in engine.particles {
+            let life = max(0, 1 - p.age / p.maxAge)
+            let px = cx + p.x * radius
+            let py = cy + p.y * radius
+            let r = p.size * radius * (0.65 + 0.5 * sin(life * .pi))
+            ctx.saveGState()
+            ctx.translateBy(x: px, y: py)
+            ctx.rotate(by: p.rotation)
+            switch p.kind {
+            case .bubble:
+                ctx.setFillColor(CGColor(srgbRed: 122 / 255, green: 168 / 255, blue: 92 / 255, alpha: life * 0.85))
+                ctx.fillEllipse(in: CGRect(x: -r, y: -r, width: r * 2, height: r * 2))
+            case .star:
+                let star = CGMutablePath()
+                for i in 0..<8 {
+                    let rad = i.isMultiple(of: 2) ? r * 1.15 : r * 0.48
+                    let a = CGFloat(i) * .pi / 4 - .pi / 2
+                    let pt = CGPoint(x: cos(a) * rad, y: sin(a) * rad)
+                    if i == 0 { star.move(to: pt) } else { star.addLine(to: pt) }
+                }
+                star.closeSubpath()
+                ctx.addPath(star)
+                ctx.setFillColor(CGColor(srgbRed: 226 / 255, green: 195 / 255, blue: 107 / 255, alpha: life))
+                ctx.fillPath()
+            case .heart:
+                let heart = CGMutablePath()
+                heart.move(to: CGPoint(x: 0, y: r * 0.75))
+                heart.addCurve(to: CGPoint(x: 0, y: -r * 0.25), control1: CGPoint(x: -r * 1.2, y: 0), control2: CGPoint(x: -r * 0.85, y: -r * 0.95))
+                heart.addCurve(to: CGPoint(x: 0, y: r * 0.75), control1: CGPoint(x: r * 0.85, y: -r * 0.95), control2: CGPoint(x: r * 1.2, y: 0))
+                ctx.addPath(heart)
+                ctx.setFillColor(CGColor(srgbRed: 235 / 255, green: 128 / 255, blue: 144 / 255, alpha: life))
+                ctx.fillPath()
+            }
+            ctx.restoreGState()
+        }
+    }
+
+    private static func drawEye(
+        in ctx: CGContext, at pt: CGPoint, mood: SquishyCaperEngine.Mood,
+        isLeft: Bool, scale: CGFloat, eyeScaleY: CGFloat, elapsed: CGFloat,
+        tilt: CGFloat, ink: CGColor, glint: CGColor
+    ) {
+        ctx.saveGState()
+        ctx.translateBy(x: pt.x, y: pt.y)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        switch mood {
+        case .squished:
+            ctx.rotate(by: tilt)
+            ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
+            let dir: CGFloat = isLeft ? 1 : -1
+            ctx.move(to: CGPoint(x: -4.5 * dir * scale, y: -3.8 * scale))
+            ctx.addLine(to: CGPoint(x: 3.2 * dir * scale, y: 0))
+            ctx.addLine(to: CGPoint(x: -4.5 * dir * scale, y: 3.8 * scale))
+            ctx.strokePath()
+        case .happy:
+            ctx.rotate(by: tilt)
+            ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
+            ctx.move(to: CGPoint(x: -4.8 * scale, y: 1.5 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 4.8 * scale, y: 1.5 * scale), control: CGPoint(x: 0, y: -5.5 * scale))
+            ctx.strokePath()
+        case .stretched:
+            ctx.setFillColor(ink)
+            ctx.fillEllipse(in: CGRect(x: -5.4 * scale, y: -5.4 * scale, width: 10.8 * scale, height: 10.8 * scale))
+            ctx.setFillColor(glint)
+            ctx.fillEllipse(in: CGRect(x: -3.5 * scale, y: -3.6 * scale, width: 3.6 * scale, height: 3.6 * scale))
+        case .dizzy:
+            let spinAngle = elapsed * 5.6 * (isLeft ? 1 : -1)
+            ctx.rotate(by: spinAngle)
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.2 * scale)
+            let steps = 20
+            for i in 0...steps {
+                let t = CGFloat(i) / CGFloat(steps)
+                let a = t * .pi * 3.8
+                let r = t * 5.0 * scale
+                let p = CGPoint(x: cos(a) * r, y: sin(a) * r)
+                if i == 0 { ctx.move(to: p) } else { ctx.addLine(to: p) }
+            }
+            ctx.strokePath()
+        case .blep:
+            if isLeft {
+                ctx.setFillColor(ink)
+                ctx.fillEllipse(in: CGRect(x: -5 * scale, y: -5 * scale, width: 10 * scale, height: 10 * scale))
+                ctx.setFillColor(glint)
+                ctx.fillEllipse(in: CGRect(x: -2.9 * scale, y: -3.0 * scale, width: 3 * scale, height: 3 * scale))
+            } else {
+                ctx.rotate(by: tilt)
+                ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
+                ctx.move(to: CGPoint(x: -4.5 * scale, y: 0.5 * scale))
+                ctx.addQuadCurve(to: CGPoint(x: 4.5 * scale, y: 0.5 * scale), control: CGPoint(x: 0, y: -4.5 * scale))
+                ctx.strokePath()
+            }
+        case .worried:
+            ctx.rotate(by: tilt)
+            ctx.setFillColor(ink)
+            ctx.fillEllipse(in: CGRect(x: -3.6 * scale, y: -2.8 * scale, width: 7.2 * scale, height: 7.2 * scale))
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)
+            if isLeft {
+                ctx.move(to: CGPoint(x: -5 * scale, y: -4.5 * scale))
+                ctx.addLine(to: CGPoint(x: 3.5 * scale, y: -6.8 * scale))
+            } else {
+                ctx.move(to: CGPoint(x: -3.5 * scale, y: -6.8 * scale))
+                ctx.addLine(to: CGPoint(x: 5 * scale, y: -4.5 * scale))
+            }
+            ctx.strokePath()
+        case .idle:
+            ctx.rotate(by: tilt)
+            ctx.setFillColor(ink)
+            let ry = 4.4 * eyeScaleY * scale
+            ctx.fillEllipse(in: CGRect(x: -4.4 * scale, y: -ry, width: 8.8 * scale, height: ry * 2))
+        }
+        ctx.restoreGState()
+    }
+
+    private static func drawMouth(
+        in ctx: CGContext, at pt: CGPoint, mood: SquishyCaperEngine.Mood,
+        scale: CGFloat, tilt: CGFloat, ink: CGColor
+    ) {
+        ctx.saveGState()
+        ctx.translateBy(x: pt.x, y: pt.y)
+        ctx.rotate(by: tilt)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        switch mood {
+        case .squished:
+            ctx.setFillColor(ink)
+            ctx.fillEllipse(in: CGRect(x: -3.1 * scale, y: -1.4 * scale, width: 6.2 * scale, height: 4.8 * scale))
+        case .stretched:
+            ctx.setFillColor(ink)
+            ctx.fillEllipse(in: CGRect(x: -4.2 * scale, y: -3.9 * scale, width: 8.4 * scale, height: 10.8 * scale))
+        case .happy:
+            ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
+            ctx.move(to: CGPoint(x: -7.5 * scale, y: -1.2 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 7.5 * scale, y: -1.2 * scale), control: CGPoint(x: 0, y: 8.5 * scale))
+            ctx.strokePath()
+        case .blep:
+            ctx.setStrokeColor(ink); ctx.setLineWidth(3.0 * scale)
+            ctx.move(to: CGPoint(x: -6.5 * scale, y: -0.5 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 6.5 * scale, y: -0.5 * scale), control: CGPoint(x: 0, y: 4.5 * scale))
+            ctx.strokePath()
+            let tongue = CGMutablePath()
+            tongue.move(to: CGPoint(x: -2.6 * scale, y: 1.8 * scale))
+            tongue.addCurve(to: CGPoint(x: 3.2 * scale, y: 1.8 * scale), control1: CGPoint(x: -3.2 * scale, y: 8.8 * scale), control2: CGPoint(x: 3.8 * scale, y: 8.8 * scale))
+            tongue.closeSubpath()
+            ctx.addPath(tongue)
+            ctx.setFillColor(CGColor(srgbRed: 232 / 255, green: 114 / 255, blue: 130 / 255, alpha: 1))
+            ctx.fillPath()
+            ctx.addPath(tongue)
+            ctx.setStrokeColor(ink); ctx.setLineWidth(1.8 * scale)
+            ctx.strokePath()
+        case .dizzy:
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)
+            ctx.move(to: CGPoint(x: -7.5 * scale, y: 1 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 0, y: 1 * scale), control: CGPoint(x: -3.8 * scale, y: -3 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 7.5 * scale, y: 1 * scale), control: CGPoint(x: 3.8 * scale, y: 5 * scale))
+            ctx.strokePath()
+        case .worried:
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)
+            ctx.move(to: CGPoint(x: -5.5 * scale, y: 3.2 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 5.5 * scale, y: 3.2 * scale), control: CGPoint(x: 0, y: -2.5 * scale))
+            ctx.strokePath()
+        case .idle:
+            ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
+            ctx.move(to: CGPoint(x: -6.4 * scale, y: -0.4 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 6.4 * scale, y: -1.2 * scale), control: CGPoint(x: 0, y: 5.2 * scale))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+}
+
+/// Tiny, subtle procedural sound effects for Squishy Caper interactions.
+/// Synthesizes 24 kHz mono 16-bit PCM WAV data in memory — zero extra bundle assets,
+/// never auto-plays while loading, and obeys the iOS silent switch / ambient audio mixing.
+@MainActor public final class SquishyCaperSounds {
+    public enum Kind { case squish, boing, blep, dizzy }
+
+    public static let shared = SquishyCaperSounds()
+    private static let pitchVariations: [Double] = [1.0, 1.06, 1.12, 1.19, 0.94]
+
+    private var players: [AVAudioPlayer] = []
+    private var lastPlayed: TimeInterval = 0
+
+    public static func releaseKind(for mood: SquishyCaperEngine.Mood) -> Kind {
+        switch mood {
+        case .dizzy: return .dizzy
+        case .blep: return .blep
+        default: return .boing
+        }
+    }
+
+    public func play(_ kind: Kind, pokeIndex: Int) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastPlayed >= 0.042 else { return }
+        lastPlayed = now
+        players.removeAll { !$0.isPlaying }
+        let data = Self.synthesizeWAV(kind: kind, pokeIndex: pokeIndex)
+        guard let player = try? AVAudioPlayer(data: data) else { return }
+        player.volume = 0.85
+        if player.play() {
+            players.append(player)
+        }
+    }
+
+    /// Synthesizes a short, soft, click-free 24 kHz mono 16-bit PCM WAV buffer.
+    public static func synthesizeWAV(kind: Kind, pokeIndex: Int) -> Data {
+        let sampleRate = 24_000
+        let pitchIdx = ((pokeIndex % pitchVariations.count) + pitchVariations.count) % pitchVariations.count
+        let pitch = pitchVariations[pitchIdx]
+        let duration: Double
+        switch kind {
+        case .squish: duration = 0.075
+        case .boing: duration = 0.145
+        case .blep: duration = 0.135
+        case .dizzy: duration = 0.21
+        }
+        let count = Int(Double(sampleRate) * duration)
+        var samples = [Int16](repeating: 0, count: count)
+        var phase = 0.0
+        var phase2 = 0.0
+
+        for i in 0..<count {
+            let t = Double(i) / Double(sampleRate)
+            let sample: Double
+            switch kind {
+            case .squish:
+                let u = min(1, t / 0.068)
+                let freq = (275 * pow(148.0 / 275.0, u)) * pitch
+                phase += 2 * .pi * freq / Double(sampleRate)
+                let env = min(1, t / 0.008) * exp(-t * 48)
+                sample = sin(phase) * env * 0.11
+            case .boing:
+                let u = min(1, t / 0.09)
+                let baseFreq = (u < 1 ? 210 * pow(415.0 / 210.0, u) : 415 * pow(340.0 / 415.0, min(1, (t - 0.09) / 0.055))) * pitch
+                let wobble = sin(2 * .pi * 24 * t) * 16 * pitch * exp(-t * 16)
+                phase += 2 * .pi * (baseFreq + wobble) / Double(sampleRate)
+                let env = min(1, t / 0.01) * exp(-t * 26)
+                sample = sin(phase) * env * 0.12
+            case .blep:
+                let s1: Double
+                if t < 0.055 {
+                    let freq = 345 * pitch * (1 + 0.12 * (t / 0.055))
+                    phase += 2 * .pi * freq / Double(sampleRate)
+                    s1 = sin(phase) * min(1, t / 0.007) * exp(-t * 42) * 0.10
+                } else {
+                    s1 = 0
+                }
+                let s2: Double
+                if t >= 0.048 {
+                    let t2 = t - 0.048
+                    let freq = 520 * pitch * (1 + 0.12 * min(1, t2 / 0.06))
+                    phase2 += 2 * .pi * freq / Double(sampleRate)
+                    s2 = sin(phase2) * min(1, t2 / 0.007) * exp(-t2 * 30) * 0.115
+                } else {
+                    s2 = 0
+                }
+                sample = s1 + s2
+            case .dizzy:
+                let u = min(1, t / 0.16)
+                let baseFreq = (260 * pow(585.0 / 260.0, u)) * pitch
+                let wobble = sin(2 * .pi * 30 * t) * 28 * pitch * exp(-t * 11)
+                phase += 2 * .pi * (baseFreq + wobble) / Double(sampleRate)
+                phase2 += 2 * .pi * (baseFreq * 2.0) / Double(sampleRate)
+                let env = min(1, t / 0.012) * exp(-t * 18)
+                sample = (sin(phase) * 0.115 + sin(phase2) * 0.025) * env
+            }
+            let clamped = max(-1.0, min(1.0, sample))
+            samples[i] = Int16(clamped * 32_767.0)
+        }
+
+        let dataSize = UInt32(count * 2)
+        let chunkSize = UInt32(36) + dataSize
+        var wav = Data(capacity: 44 + Int(dataSize))
+        wav.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // RIFF
+        var cs = chunkSize.littleEndian
+        wav.append(Data(bytes: &cs, count: 4))
+        wav.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // WAVE
+        wav.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // fmt 
+        var sub1: UInt32 = UInt32(16).littleEndian
+        wav.append(Data(bytes: &sub1, count: 4))
+        var fmt: UInt16 = UInt16(1).littleEndian
+        wav.append(Data(bytes: &fmt, count: 2))
+        var ch: UInt16 = UInt16(1).littleEndian
+        wav.append(Data(bytes: &ch, count: 2))
+        var sr: UInt32 = UInt32(sampleRate).littleEndian
+        wav.append(Data(bytes: &sr, count: 4))
+        var br: UInt32 = UInt32(sampleRate * 2).littleEndian
+        wav.append(Data(bytes: &br, count: 4))
+        var ba: UInt16 = UInt16(2).littleEndian
+        wav.append(Data(bytes: &ba, count: 2))
+        var bps: UInt16 = UInt16(16).littleEndian
+        wav.append(Data(bytes: &bps, count: 2))
+        wav.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // data
+        var ds = dataSize.littleEndian
+        wav.append(Data(bytes: &ds, count: 4))
+        for s in samples {
+            var le = s.littleEndian
+            wav.append(Data(bytes: &le, count: 2))
+        }
+        return wav
+    }
+}
+
+#if !os(macOS)
+private final class WeakDisplayLinkProxy: NSObject {
+    weak var target: UIKitSquishyCaperView?
+    init(_ target: UIKitSquishyCaperView) { self.target = target }
+    @objc func step(_ link: CADisplayLink) {
+        MainActor.assumeIsolated {
+            target?.tick(link)
+        }
+    }
+}
+
+@MainActor final class SquishyReporter {
+    private var pendingSquishes = 0
+    private var pendingFlings = 0
+    private var flushTask: Task<Void, Never>?
+    var onFlush: ((Int, Int) -> Void)?
+
+    func record(squishes: Int, flings: Int) {
+        guard onFlush != nil, squishes > 0 || flings > 0 else { return }
+        pendingSquishes += squishes
+        pendingFlings += flings
+        if pendingSquishes >= 200 || pendingFlings >= 200 {
+            flush()
+            return
+        }
+        flushTask?.cancel()
+        flushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
+    }
+
+    func flush() {
+        flushTask?.cancel()
+        flushTask = nil
+        let squishes = pendingSquishes
+        let flings = pendingFlings
+        pendingSquishes = 0
+        pendingFlings = 0
+        guard squishes > 0 || flings > 0 else { return }
+        onFlush?(squishes, flings)
+    }
+}
+
+/// Interactive squishy Caper UIView for iOS loading screens.
+@MainActor public final class UIKitSquishyCaperView: UIView {
+    public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
+    public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public var onReportSquishes: ((Int, Int) -> Void)? {
+        didSet { reporter.onFlush = onReportSquishes }
+    }
+    /// Stops the 60fps display link and flushes pending squishes whenever hidden or inactive.
+    public var isActive: Bool = true {
+        didSet { syncLoop() }
+    }
+    public override var isHidden: Bool {
+        didSet { syncLoop() }
+    }
+    private let reporter = SquishyReporter()
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval = 0
+    private var lastCaption: String?
+    private var lastHintAlpha: CGFloat = -1
+    private let calloutLabel = UILabel()
+    private let lightImpact = UIImpactFeedbackGenerator(style: .light)
+    private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = false
+        isAccessibilityElement = true
+        accessibilityLabel = "Squishy Caper mascot, tap or drag to squish"
+        accessibilityTraits = [.image]
+        calloutLabel.font = UIFont.systemFont(ofSize: 13, weight: .heavy)
+        calloutLabel.textColor = CaperTheme.UI.text
+        calloutLabel.textAlignment = .center
+        calloutLabel.alpha = 0
+        addSubview(calloutLabel)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncLoop()
+    }
+
+    public func setError(_ error: Bool) {
+        guard engine.error != error else { return }
+        engine.error = error
+        engine.mood = error ? .worried : .idle
+        setNeedsDisplay()
+    }
+
+    public func reset(error: Bool = false) {
+        reporter.flush()
+        engine.reset(error: error)
+        calloutLabel.alpha = 0
+        setNeedsDisplay()
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    private func syncLoop() {
+        if window != nil && isActive && !isHidden {
+            startLoop()
+        } else {
+            stopLoop()
+        }
+    }
+
+    private func startLoop() {
+        guard displayLink == nil else { return }
+        lastTimestamp = 0
+        let proxy = WeakDisplayLinkProxy(self)
+        let link = CADisplayLink(target: proxy, selector: #selector(WeakDisplayLinkProxy.step(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopLoop() {
+        displayLink?.invalidate()
+        displayLink = nil
+        reporter.flush()
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        let dt = lastTimestamp == 0 ? 1.0 / 60.0 : link.timestamp - lastTimestamp
+        lastTimestamp = link.timestamp
+        engine.reducedMotion = CaperAccessibility.reduceMotion
+        engine.step(rawDt: CGFloat(dt))
+        updateCallout()
+        notifyCaptionIfNeeded()
+        setNeedsDisplay()
+    }
+
+    private func updateCallout() {
+        guard let c = engine.callout else {
+            calloutLabel.alpha = 0
+            return
+        }
+        let scale = min(bounds.width, bounds.height) / 200.0
+        let radius = 52.0 * scale
+        let progress = c.age / c.maxAge
+        calloutLabel.text = c.text
+        calloutLabel.sizeToFit()
+        calloutLabel.center = CGPoint(
+            x: bounds.midX + c.x * radius,
+            y: bounds.midY + 4 * scale + c.y * radius - progress * 24 * scale
+        )
+        calloutLabel.alpha = max(0, 1 - pow(progress, 1.8))
+    }
+
+    private func notifyCaptionIfNeeded() {
+        let caption = engine.subCaption()
+        let hintAlpha = engine.hintOpacity()
+        if caption != lastCaption || abs(hintAlpha - lastHintAlpha) > 0.02 {
+            lastCaption = caption
+            lastHintAlpha = hintAlpha
+            onCaptionChange?(caption, hintAlpha)
+        }
+    }
+
+    private func normalized(_ pt: CGPoint) -> CGPoint {
+        let scale = max(1, min(bounds.width, bounds.height)) / 200.0
+        let radius = max(1, 52.0 * scale)
+        return CGPoint(x: (pt.x - bounds.midX) / radius, y: (pt.y - (bounds.midY + 4 * scale)) / radius)
+    }
+
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first else { return }
+        let n = normalized(t.location(in: self))
+        engine.press(nx: n.x, ny: n.y)
+        reporter.record(squishes: 1, flings: 0)
+        lightImpact.impactOccurred(intensity: 0.6)
+        SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
+        setNeedsDisplay()
+    }
+
+    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first else { return }
+        let n = normalized(t.location(in: self))
+        engine.move(nx: n.x, ny: n.y)
+    }
+
+    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let flung = engine.release()
+        if flung {
+            reporter.record(squishes: 0, flings: 1)
+            mediumImpact.impactOccurred(intensity: 0.85)
+        } else {
+            lightImpact.impactOccurred(intensity: 0.7)
+        }
+        SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
+        setNeedsDisplay()
+    }
+
+    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        engine.release()
+        setNeedsDisplay()
+    }
+
+    public override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        SquishyCaperRenderer.draw(in: ctx, bounds: bounds, engine: engine, isLightTheme: CaperThemeStore.isLightTheme)
+    }
+}
+
+public struct SquishyCaperView: UIViewRepresentable {
+    public var error: Bool
+    public var onReportSquishes: ((Int, Int) -> Void)?
+    public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public init(
+        error: Bool = false,
+        onReportSquishes: ((Int, Int) -> Void)? = nil,
+        onCaptionChange: ((String?, CGFloat) -> Void)? = nil
+    ) {
+        self.error = error
+        self.onReportSquishes = onReportSquishes
+        self.onCaptionChange = onCaptionChange
+    }
+    public func makeUIView(context: Context) -> UIKitSquishyCaperView {
+        let view = UIKitSquishyCaperView()
+        view.setError(error)
+        view.onReportSquishes = onReportSquishes
+        view.onCaptionChange = onCaptionChange
+        return view
+    }
+    public func updateUIView(_ uiView: UIKitSquishyCaperView, context: Context) {
+        uiView.setError(error)
+        uiView.onReportSquishes = onReportSquishes
+        uiView.onCaptionChange = onCaptionChange
+    }
+}
+#else
+@MainActor final class SquishyReporter {
+    private var pendingSquishes = 0
+    private var pendingFlings = 0
+    private var flushTask: Task<Void, Never>?
+    var onFlush: ((Int, Int) -> Void)?
+
+    func record(squishes: Int, flings: Int) {
+        guard onFlush != nil, squishes > 0 || flings > 0 else { return }
+        pendingSquishes += squishes
+        pendingFlings += flings
+        if pendingSquishes >= 200 || pendingFlings >= 200 {
+            flush()
+            return
+        }
+        flushTask?.cancel()
+        flushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
+    }
+
+    func flush() {
+        flushTask?.cancel()
+        flushTask = nil
+        let squishes = pendingSquishes
+        let flings = pendingFlings
+        pendingSquishes = 0
+        pendingFlings = 0
+        guard squishes > 0 || flings > 0 else { return }
+        onFlush?(squishes, flings)
+    }
+}
+
+/// Interactive squishy Caper NSView for macOS loading and empty screens.
+@MainActor public final class AppKitSquishyCaperView: NSView {
+    public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
+    public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public var onReportSquishes: ((Int, Int) -> Void)? {
+        didSet { reporter.onFlush = onReportSquishes }
+    }
+    /// Stops the 60fps animation timer and flushes pending squishes whenever hidden or inactive.
+    public var isActive: Bool = true {
+        didSet { syncLoop() }
+    }
+    public override var isHidden: Bool {
+        didSet { syncLoop() }
+    }
+    private let reporter = SquishyReporter()
+    nonisolated(unsafe) private var timer: Timer?
+    private var lastTick: TimeInterval = 0
+    private var lastCaption: String?
+    private var lastHintAlpha: CGFloat = -1
+    private let calloutField = NSTextField(labelWithString: "")
+
+    public override var isFlipped: Bool { true }
+    public override var acceptsFirstResponder: Bool { true }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        calloutField.font = NSFont.systemFont(ofSize: 13, weight: .heavy)
+        calloutField.textColor = CaperThemeStore.textColor
+        calloutField.alignment = .center
+        calloutField.alphaValue = 0
+        addSubview(calloutField)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("Squishy Caper mascot, click, drag, or press Space to squish")
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        ))
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncLoop()
+    }
+
+    public func setError(_ error: Bool) {
+        guard engine.error != error else { return }
+        engine.error = error
+        engine.mood = error ? .worried : .idle
+        needsDisplay = true
+    }
+
+    public func reset(error: Bool = false) {
+        reporter.flush()
+        engine.reset(error: error)
+        calloutField.alphaValue = 0
+        needsDisplay = true
+    }
+
+    deinit {
+        timer?.invalidate()
+    }
+
+    private func syncLoop() {
+        if window != nil && isActive && !isHidden {
+            startLoop()
+        } else {
+            stopLoop()
+        }
+    }
+
+    private func startLoop() {
+        guard timer == nil else { return }
+        lastTick = ProcessInfo.processInfo.systemUptime
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func stopLoop() {
+        timer?.invalidate()
+        timer = nil
+        reporter.flush()
+    }
+
+    private func tick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = now - lastTick
+        lastTick = now
+        engine.reducedMotion = CaperAccessibility.reduceMotion
+        engine.step(rawDt: CGFloat(dt))
+        updateCallout()
+        notifyCaptionIfNeeded()
+        needsDisplay = true
+    }
+
+    private func updateCallout() {
+        guard let c = engine.callout else {
+            calloutField.alphaValue = 0
+            return
+        }
+        let scale = min(bounds.width, bounds.height) / 200.0
+        let radius = 52.0 * scale
+        let progress = c.age / c.maxAge
+        calloutField.stringValue = c.text
+        calloutField.sizeToFit()
+        let size = calloutField.frame.size
+        calloutField.frame = NSRect(
+            x: bounds.midX + c.x * radius - size.width / 2,
+            y: bounds.midY + 4 * scale + c.y * radius - progress * 24 * scale - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+        calloutField.alphaValue = max(0, 1 - pow(progress, 1.8))
+    }
+
+    private func notifyCaptionIfNeeded() {
+        let caption = engine.subCaption()
+        let hintAlpha = engine.hintOpacity()
+        if caption != lastCaption || abs(hintAlpha - lastHintAlpha) > 0.02 {
+            lastCaption = caption
+            lastHintAlpha = hintAlpha
+            onCaptionChange?(caption, hintAlpha)
+        }
+    }
+
+    private func normalized(_ event: NSEvent) -> CGPoint {
+        let pt = convert(event.locationInWindow, from: nil)
+        let scale = max(1, min(bounds.width, bounds.height)) / 200.0
+        let radius = max(1, 52.0 * scale)
+        return CGPoint(x: (pt.x - bounds.midX) / radius, y: (pt.y - (bounds.midY + 4 * scale)) / radius)
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        let n = normalized(event)
+        engine.move(nx: n.x, ny: n.y)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        engine.leave()
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let n = normalized(event)
+        engine.press(nx: n.x, ny: n.y)
+        reporter.record(squishes: 1, flings: 0)
+        SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
+        needsDisplay = true
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        let n = normalized(event)
+        engine.move(nx: n.x, ny: n.y)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        let wasPressed = engine.pressed
+        let flung = engine.release()
+        if wasPressed {
+            if flung { reporter.record(squishes: 0, flings: 1) }
+            SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
+        }
+        needsDisplay = true
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if event.characters == " " || event.keyCode == 36 {
+            engine.poke(fling: event.modifierFlags.contains(.shift))
+            reporter.record(squishes: 1, flings: engine.mood == .dizzy ? 1 : 0)
+            SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
+            needsDisplay = true
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        SquishyCaperRenderer.draw(in: ctx, bounds: bounds, engine: engine, isLightTheme: CaperThemeStore.isLightTheme)
+    }
+}
+
+public struct SquishyCaperView: NSViewRepresentable {
+    public var error: Bool
+    public var onReportSquishes: ((Int, Int) -> Void)?
+    public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public init(
+        error: Bool = false,
+        onReportSquishes: ((Int, Int) -> Void)? = nil,
+        onCaptionChange: ((String?, CGFloat) -> Void)? = nil
+    ) {
+        self.error = error
+        self.onReportSquishes = onReportSquishes
+        self.onCaptionChange = onCaptionChange
+    }
+    public func makeNSView(context: Context) -> AppKitSquishyCaperView {
+        let view = AppKitSquishyCaperView()
+        view.setError(error)
+        view.onReportSquishes = onReportSquishes
+        view.onCaptionChange = onCaptionChange
+        return view
+    }
+    public func updateNSView(_ nsView: AppKitSquishyCaperView, context: Context) {
+        nsView.setError(error)
+        nsView.onReportSquishes = onReportSquishes
+        nsView.onCaptionChange = onCaptionChange
+    }
+}
+#endif

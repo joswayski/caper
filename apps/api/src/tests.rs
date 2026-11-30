@@ -3867,6 +3867,13 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
         .unwrap();
     }
 
+    sqlx::query(
+        "INSERT INTO public.caper_squish_totals(client,squishes,flings) VALUES ('ios',14,3),('web',6,1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
     let (mut state, _) = state();
     state.database = Some(pool.clone());
     let response = app(state)
@@ -3899,6 +3906,8 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             // Each call from its first join to its last leave: 60, 55, 10 and 10¼.
             "voiceCallMinutes": 135,
             "longestVoiceCallMinutes": 60,
+            "caperSquishes": 20,
+            "caperFlings": 4,
             "topReactions": [
                 { "emoji": "🎉", "count": 6 },
                 { "emoji": "😂", "count": 5 },
@@ -3908,4 +3917,101 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             ],
         })
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable Postgres DATABASE_URL"]
+async fn caper_squishes_track_global_and_per_account_totals(pool: sqlx::PgPool) {
+    let user_id: i64 = sqlx::query_scalar(
+        "INSERT INTO public.users(external_id,username,display_name) VALUES ('squish-user','squisher','Squisher') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let token = "squish-session-token";
+    sqlx::query(
+        "INSERT INTO public.account_sessions(token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')",
+    )
+    .bind(Sha256::digest(token.as_bytes()).as_slice())
+    .bind(user_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (mut state, _) = state();
+    state.database = Some(pool.clone());
+    state.auth = auth::AuthVerifier::new();
+
+    // Signed-out squish counts toward global totals only.
+    let signed_out = app(state.clone())
+        .oneshot(
+            Request::post("/api/squishes")
+                .header("content-type", "application/json")
+                .header("cf-connecting-ip", "203.0.113.10")
+                .body(Body::from(
+                    json!({"squishes": 5, "flings": 1, "client": "ios"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(signed_out.status(), StatusCode::NO_CONTENT);
+    assert_eq!(signed_out.headers()["cache-control"], "no-store");
+
+    // Signed-in squishes accumulate both per-account and globally.
+    for payload in [
+        json!({"squishes": 7, "flings": 2, "client": "web"}),
+        json!({"squishes": 3, "flings": 0, "client": "macos"}),
+    ] {
+        let response = app(state.clone())
+            .oneshot(
+                Request::post("/api/squishes")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    // Invalid empty batch is rejected.
+    let bad = app(state.clone())
+        .oneshot(
+            Request::post("/api/squishes")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"squishes": 0, "flings": 0}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // Per-account endpoint returns only the signed-in user's totals.
+    let mine = app(state.clone())
+        .oneshot(
+            Request::get("/api/account/squishes")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mine.status(), StatusCode::OK);
+    let mine_body: Value =
+        serde_json::from_slice(&to_bytes(mine.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(mine_body, json!({"squishes": 10, "flings": 2}));
+
+    // Public stats endpoint aggregates across signed-in and signed-out clients.
+    let stats_response = app(state)
+        .oneshot(Request::get("/api/stats").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(stats_response.status(), StatusCode::OK);
+    let stats_body: Value =
+        serde_json::from_slice(&to_bytes(stats_response.into_body(), 65536).await.unwrap())
+            .unwrap();
+    assert_eq!(stats_body["caperSquishes"], json!(15));
+    assert_eq!(stats_body["caperFlings"], json!(3));
 }

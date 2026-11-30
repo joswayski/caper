@@ -112,10 +112,18 @@ import CaperCore
     private lazy var stage = AppKitFileDropView(model: model, inThread: inThread)
     private let timeline = MessageTimeline(frame: .zero)
     private let emptyState = NativeView(.clear)
-    private let emptyCaper = NSImageView()
+    private lazy var emptyCaper: AppKitSquishyCaperView = {
+        let view = AppKitSquishyCaperView()
+        view.isActive = false
+        view.isHidden = true
+        view.onReportSquishes = { [weak model] squishes, flings in
+            model?.reportSquishes(squishes: squishes, flings: flings)
+        }
+        return view
+    }()
     private let emptyTitle = NativeStyle.label("", size: 16, bold: true)
     private let emptyNote = NativeStyle.label("", size: 12)
-    private var shownEmptyCaperIndex: Int?
+    private var shownEmptyCaperKey: String?
     /// Under the status row and composer, which float over the timeline's end.
     private let backdrop = AppKitComposerBackdrop()
     /// Under the status row while someone types, so messages pass behind its label.
@@ -247,8 +255,6 @@ import CaperCore
         scheduledBar.contentInset(10)
         emptyState.isHidden = true
         emptyState.setAccessibilityElement(false)
-        emptyCaper.imageScaling = .scaleProportionallyUpOrDown
-        emptyCaper.setAccessibilityElement(false)
         emptyTitle.alignment = .center
         emptyTitle.lineBreakMode = .byWordWrapping
         emptyTitle.maximumNumberOfLines = 0
@@ -889,17 +895,44 @@ import CaperCore
 
     private func updateEmptyState(visible: [ChatMessage], pending: PendingMessage?) {
         let chat = model.chat
-        guard !inThread, visible.isEmpty, pending == nil, !chat.loading, !chat.loadFailed, chat.error == nil,
-              !chat.hasMore, !chat.hasNewer, let channelID = chat.channelID else {
+        guard !inThread else {
+            emptyCaper.isActive = false
             emptyState.isHidden = true
             return
         }
-        let caperIndex = CaperDailyIcon.conversationIndex(for: channelID)
-        if shownEmptyCaperIndex != caperIndex {
-            shownEmptyCaperIndex = caperIndex
-            emptyCaper.image = CaperDailyIcon.brandingImage(for: caperIndex)
+        if chat.channelID == nil && model.selectedDirectMessageID == nil && model.visit == nil {
+            let key = "space:\(model.selectedSpaceID ?? "none")"
+            if shownEmptyCaperKey != key {
+                shownEmptyCaperKey = key
+                emptyCaper.reset(error: false)
+            }
+            emptyCaper.isHidden = false
+            emptyCaper.isActive = true
+            let noSpaces = model.spaces.isEmpty
+            emptyTitle.stringValue = noSpaces ? "Start a conversation" : "No joined channels"
+            emptyTitle.textColor = NativeStyle.text
+            emptyTitle.isHidden = false
+            emptyNote.stringValue = noSpaces
+                ? "Create a space for your people, or start a direct message."
+                : (model.isOwner ? "Browse channels or create one to start a conversation." : "Browse channels to find a conversation, or accept a private channel invitation.")
+            emptyNote.textColor = NativeStyle.muted
+            emptyNote.isHidden = false
+            emptyState.isHidden = false
+            layoutEmptyState()
+            return
         }
-        emptyCaper.isHidden = emptyCaper.image == nil
+        guard visible.isEmpty, pending == nil, !chat.loading, !chat.loadFailed, chat.error == nil,
+              !chat.hasMore, !chat.hasNewer, let channelID = chat.channelID else {
+            emptyCaper.isActive = false
+            emptyState.isHidden = true
+            return
+        }
+        if shownEmptyCaperKey != channelID {
+            shownEmptyCaperKey = channelID
+            emptyCaper.reset(error: false)
+        }
+        emptyCaper.isHidden = false
+        emptyCaper.isActive = true
         if let conversation = model.selectedDirectMessage, conversation.isSelf(accountID: model.account?.id) {
             emptyTitle.stringValue = ""
             emptyTitle.isHidden = true
@@ -925,10 +958,10 @@ import CaperCore
         var area = timeline.frame
         area.size.height = max(0, area.height - timeline.bottomReserve)
         let maxTextWidth = max(120, min(360, area.width - 48))
-        let caperSide: CGFloat = emptyCaper.isHidden ? 0 : 88
+        let caperSide: CGFloat = emptyCaper.isHidden ? 0 : 140
         let titleHeight: CGFloat = emptyTitle.isHidden ? 0 : ceil(emptyTitle.sizeThatFits(NSSize(width: maxTextWidth, height: 200)).height)
         let noteHeight: CGFloat = emptyNote.isHidden ? 0 : ceil(emptyNote.sizeThatFits(NSSize(width: maxTextWidth, height: 200)).height)
-        let caperGap: CGFloat = caperSide > 0 ? 12 : 0
+        let caperGap: CGFloat = caperSide > 0 ? 4 : 0
         let titleGap: CGFloat = !emptyTitle.isHidden && !emptyNote.isHidden ? 6 : 0
         let totalHeight = caperSide + caperGap + titleHeight + titleGap + noteHeight
         let boxWidth = max(caperSide, maxTextWidth)

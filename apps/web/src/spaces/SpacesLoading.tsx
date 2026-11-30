@@ -1,4 +1,5 @@
 import Wordmark from "../components/Wordmark";
+import SquishyCaper from "../components/SquishyCaper";
 import MessageSkeleton from "../chat/MessageSkeleton";
 import "../pages/call.css";
 import "../chat/chat.css";
@@ -35,7 +36,12 @@ export default function SpacesLoading() {
             Loading your spaces…
           </p>
           <div className="spaces-loading-messages">
-            <MessageSkeleton />
+            <div className="spaces-loading-skeleton-backdrop">
+              <MessageSkeleton />
+            </div>
+            <div className="spaces-loading-mascot">
+              <SquishyCaper size={156} reportClient="web" />
+            </div>
           </div>
           <div className="spaces-loading-composer" aria-hidden="true">
             <span className="spaces-skeleton-input" />

@@ -604,7 +604,7 @@ fn normalize_email(value: &str) -> Result<String, ApiError> {
 /// usually holds a whole /64, so each of its addresses would otherwise get a
 /// fresh hourly budget (and could drain the global one). IPv4-mapped IPv6
 /// addresses count as their IPv4 address.
-fn rate_limit_network(ip: IpAddr) -> IpAddr {
+pub(crate) fn rate_limit_network(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => ip,
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {

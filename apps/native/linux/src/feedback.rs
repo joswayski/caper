@@ -77,16 +77,9 @@ impl State {
 }
 
 impl App {
-    /// The empty inbox's Caper, like an empty conversation's.
-    fn feedback_caper(&self) -> gtk::Image {
-        let image = gtk::Image::builder()
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .build();
-        image.set_pixel_size(88);
-        image.set_margin_bottom(6);
-        let index = caper_client::daily_icon::conversation_index("feedback");
-        image.set_paintable(self.images.branding(index).as_ref());
-        image
+    /// The empty inbox's interactive Squishy Caper, like an empty conversation's.
+    fn feedback_caper(self: &Rc<Self>) -> gtk::DrawingArea {
+        crate::squishy::build_squishy_area(128, self.squish_reporter())
     }
 
     pub(super) fn connect_feedback(self: &Rc<Self>) {

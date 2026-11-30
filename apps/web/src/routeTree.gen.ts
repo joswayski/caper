@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as DemoRouteImport } from './routes/demo'
 import { Route as DownloadRouteImport } from './routes/download'
 import { Route as HealthRouteImport } from './routes/health'
+import { Route as LoaderPreviewRouteImport } from './routes/loader-preview'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MobileRouteImport } from './routes/mobile'
 import { Route as PrivacyRouteImport } from './routes/privacy'
@@ -42,6 +43,11 @@ const DownloadRoute = DownloadRouteImport.update({
 const HealthRoute = HealthRouteImport.update({
   id: '/health',
   path: '/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoaderPreviewRoute = LoaderPreviewRouteImport.update({
+  id: '/loader-preview',
+  path: '/loader-preview',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -102,6 +108,7 @@ export interface FileRoutesByFullPath {
   '/demo': typeof DemoRoute
   '/download': typeof DownloadRoute
   '/health': typeof HealthRoute
+  '/loader-preview': typeof LoaderPreviewRoute
   '/login': typeof LoginRoute
   '/mobile': typeof MobileRoute
   '/privacy': typeof PrivacyRoute
@@ -118,6 +125,7 @@ export interface FileRoutesByTo {
   '/demo': typeof DemoRoute
   '/download': typeof DownloadRoute
   '/health': typeof HealthRoute
+  '/loader-preview': typeof LoaderPreviewRoute
   '/login': typeof LoginRoute
   '/mobile': typeof MobileRoute
   '/privacy': typeof PrivacyRoute
@@ -135,6 +143,7 @@ export interface FileRoutesById {
   '/demo': typeof DemoRoute
   '/download': typeof DownloadRoute
   '/health': typeof HealthRoute
+  '/loader-preview': typeof LoaderPreviewRoute
   '/login': typeof LoginRoute
   '/mobile': typeof MobileRoute
   '/privacy': typeof PrivacyRoute
@@ -153,6 +162,7 @@ export interface FileRouteTypes {
     | '/demo'
     | '/download'
     | '/health'
+    | '/loader-preview'
     | '/login'
     | '/mobile'
     | '/privacy'
@@ -169,6 +179,7 @@ export interface FileRouteTypes {
     | '/demo'
     | '/download'
     | '/health'
+    | '/loader-preview'
     | '/login'
     | '/mobile'
     | '/privacy'
@@ -185,6 +196,7 @@ export interface FileRouteTypes {
     | '/demo'
     | '/download'
     | '/health'
+    | '/loader-preview'
     | '/login'
     | '/mobile'
     | '/privacy'
@@ -202,6 +214,7 @@ export interface RootRouteChildren {
   DemoRoute: typeof DemoRoute
   DownloadRoute: typeof DownloadRoute
   HealthRoute: typeof HealthRoute
+  LoaderPreviewRoute: typeof LoaderPreviewRoute
   LoginRoute: typeof LoginRoute
   MobileRoute: typeof MobileRoute
   PrivacyRoute: typeof PrivacyRoute
@@ -242,6 +255,13 @@ declare module '@tanstack/react-router' {
       path: '/health'
       fullPath: '/health'
       preLoaderRoute: typeof HealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/loader-preview': {
+      id: '/loader-preview'
+      path: '/loader-preview'
+      fullPath: '/loader-preview'
+      preLoaderRoute: typeof LoaderPreviewRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -322,6 +342,7 @@ const rootRouteChildren: RootRouteChildren = {
   DemoRoute: DemoRoute,
   DownloadRoute: DownloadRoute,
   HealthRoute: HealthRoute,
+  LoaderPreviewRoute: LoaderPreviewRoute,
   LoginRoute: LoginRoute,
   MobileRoute: MobileRoute,
   PrivacyRoute: PrivacyRoute,

@@ -507,14 +507,14 @@ internal data class VoiceJoinIntent(
             // Settings covers the app: what's underneath leaves the accessibility tree while it is open.
             Box(Modifier.fillMaxSize().then(if (settingsPage != null && homeVisible) Modifier.clearAndSetSemantics {} else Modifier)) {
             CompositionLocalProvider(LocalSettingsFocus provides settingsFocus) { when (val screen = state.screen) {
-                SessionScreen.Loading -> BrandLoading()
+                SessionScreen.Loading -> BrandLoading(viewModel::reportSquishes)
                 SessionScreen.SignedOut -> LoginScreen(state.busy, state.error, viewModel::clearError, viewModel::requestCode)
                 is SessionScreen.Verify -> VerifyScreen(screen, state.busy, state.error, viewModel::clearError, viewModel::showLogin, viewModel::verify, viewModel::resendCode)
                 is SessionScreen.Profile -> ProfileScreen(screen.account, state.busy, state.error, null, submit = viewModel::saveProfile)
                 is SessionScreen.Unavailable -> UnavailableScreen(screen, state.loggingOut, state.error, viewModel::retryLoading, viewModel::logout)
                 SessionScreen.Home, is SessionScreen.Spaces ->
                     // Launch stays on the brand screen until the first conversation is ready.
-                    if (state.restoring) BrandLoading()
+                    if (state.restoring) BrandLoading(viewModel::reportSquishes)
                     // Web's first-space page: an account with no spaces names one.
                     else if (state.account != null && state.limits != null && state.invitations.isEmpty() &&
                         state.spaces.none { !it.demo } && state.selectedDirectId == null && state.visit == null && !state.feedbackShown && !navigationOpen)
@@ -627,11 +627,10 @@ internal data class VoiceJoinIntent(
     }
 }
 
-@Composable private fun BrandLoading() = Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Wordmark(); CircularProgressIndicator(color = Terracotta)
-        Text("Loading your spaces…", color = TextMuted, fontSize = 12.sp,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+@Composable private fun BrandLoading(onReportSquishes: (Int, Int) -> Unit = { _, _ -> }) = Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Wordmark()
+        SquishyCaperLoader(onReportSquishes = onReportSquishes)
     }
 }
 
@@ -2379,7 +2378,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         // Like a conversation, the inbox swipes back to Browse on phones.
         if (state.feedbackShown) FeedbackInbox(state, viewModel, narrow, openNavigation,
             modifier.fillMaxHeight().browseSwipeRegion(LocalBrowseDrawer.current, enabled = narrow))
-        else EmptyChannel(state, narrow, show, openNavigation, browseChannels, modifier)
+        else EmptyChannel(state, narrow, show, openNavigation, browseChannels, viewModel::reportSquishes, modifier)
         return
     }
     // A feedback visit: the normal conversation (with the phone voice strip for a space channel), without a member list,
@@ -3007,7 +3006,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
 }
 
 /** Web's empty-channel stage: owners can create the first channel; narrow screens keep Browse spaces. */
-@Composable private fun EmptyChannel(state: AppUiState, narrow: Boolean, show: (Overlay) -> Unit, openNavigation: () -> Unit, browseChannels: () -> Unit, modifier: Modifier) {
+@Composable private fun EmptyChannel(state: AppUiState, narrow: Boolean, show: (Overlay) -> Unit, openNavigation: () -> Unit, browseChannels: () -> Unit, onReportSquishes: (Int, Int) -> Unit, modifier: Modifier) {
     val detail = state.selectedSpace
     // A space with channels is still opening one; do not flash the empty state.
     if (state.busy && detail?.channels?.isNotEmpty() == true) return Box(modifier.fillMaxSize().background(SurfaceConversation))
@@ -3016,7 +3015,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     Box(modifier.fillMaxSize().background(SurfaceConversation)) {
         if (narrow) BrowseButton("Browse spaces", R.drawable.lucide_hash, openNavigation, Modifier.align(Alignment.TopStart).padding(start = 11.dp, top = 8.dp))
         Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(painterResource(R.drawable.lucide_hash), null, tint = TerracottaBright)
+            key(detail?.space?.id ?: "no-space") {
+                SquishyCaperMascot(size = 144.dp, onReportSquishes = onReportSquishes)
+            }
             Text(if (noSpaces) "Start a conversation" else "No joined channels", fontWeight = FontWeight.Bold)
             Text(when {
                 noSpaces -> "Create a space for your people, or start a direct message."
@@ -3413,19 +3414,13 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             }
         } }
         if (empty) item(contentType = "empty") { Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
-            val emptyConversationId = state.selectedChannel?.id ?: state.selectedDirectId
-            val emptyCaperIndex = if (emptyConversationId != null) {
-                conversationBrandingAvatar(emptyConversationId)
-            } else {
-                LocalBrandAvatar.current.coerceIn(0, caperBrandingResources.lastIndex)
-            }
+            val emptyConversationId = state.selectedChannel?.id ?: state.selectedDirectId ?: "empty"
             // Inset like messages, so longer notes wrap clear of the edges on phones.
             Column(Modifier.padding(horizontal = 18.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (!inThread) {
-                    Image(
-                        painterResource(caperBrandingResources[emptyCaperIndex]),
-                        contentDescription = null,
-                        modifier = Modifier.padding(bottom = 6.dp).size(88.dp),
+                key(emptyConversationId, inThread) {
+                    SquishyCaperMascot(
+                        size = if (inThread) 116.dp else 144.dp,
+                        onReportSquishes = viewModel::reportSquishes,
                     )
                 }
                 if (emptyNotes) {
@@ -4109,7 +4104,10 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     LazyColumn(modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         state.messageContextError?.let { error -> item { Text(error, Modifier.padding(horizontal = 18.dp, vertical = 8.dp), color = ErrorText) } }
         if (state.displayedPins.isEmpty()) item {
-            Text("No pinned messages.", Modifier.fillMaxWidth().padding(24.dp), color = TextMuted, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SquishyCaperMascot(size = 120.dp, onReportSquishes = viewModel::reportSquishes)
+                Text("No pinned messages.", color = TextMuted, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
         }
         items(state.displayedPins, key = { "pin:${it.id}" }, contentType = { "pin" }) { message ->
             val goToMessage: () -> Unit = {
@@ -5254,6 +5252,7 @@ internal fun counterTone(count: Int): Color {
         state.spaces.count { !it.demo } < limits.totalSpaces
     AuthFrame {
         ActivityInboxEntry(viewModel) {}
+        SquishyCaperMascot(size = 120.dp, onReportSquishes = viewModel::reportSquishes)
         Text("Name your space", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text("Choose something you will recognize easily. You can always change it later!", color = TextMuted, fontSize = 12.sp)

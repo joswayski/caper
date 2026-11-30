@@ -448,58 +448,39 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 140px;
-  height: 140px;
+  width: 184px;
+  min-height: 184px;
   padding: 0;
-  border: 0;
-  border-radius: 50%;
   background: transparent;
-  cursor: pointer;
   pointer-events: auto;
-  touch-action: manipulation;
+  overflow: visible;
   -webkit-tap-highlight-color: transparent;
 }
 .live-stage[data-demo-state="revealed"] .live-loader-caper {
   pointer-events: none;
 }
-.live-loader-caper:focus-visible {
-  outline: 2px solid var(--accent-bright);
-  outline-offset: 8px;
-}
-.live-loader-face {
+.live-loader-squishy {
   position: relative;
   z-index: 2;
-  width: 112px;
-  height: 112px;
-  transform-origin: 50% 82%;
-  filter: drop-shadow(0 14px 28px rgb(99 142 70 / 32%));
-  will-change: transform;
-}
-.live-loader-shadow {
-  position: absolute;
-  bottom: 12px;
-  z-index: 1;
-  width: 68px;
-  height: 14px;
-  border-radius: 50%;
-  background: rgb(0 0 0 / 56%);
-  filter: blur(7px);
-  transform-origin: center;
-  pointer-events: none;
-}
-:root[data-appearance="light"] .live-loader-shadow {
-  background: rgb(15 23 42 / 18%);
+  filter: drop-shadow(0 14px 28px rgb(99 142 70 / 28%));
 }
 .live-loader-ring {
   position: absolute;
-  inset: -6px;
+  top: 12px;
+  left: 50%;
+  width: 152px;
+  height: 152px;
+  margin-left: -76px;
   border-radius: 50%;
   border: 1.5px solid color-mix(in srgb, var(--accent-bright) 38%, transparent);
   pointer-events: none;
   animation: live-loader-pulse 1.9s var(--ease-out) infinite;
 }
 .live-loader-ring-outer {
-  inset: -20px;
+  top: -4px;
+  width: 184px;
+  height: 184px;
+  margin-left: -92px;
   border-color: color-mix(in srgb, var(--text) 14%, transparent);
   animation-delay: 0.45s;
 }
@@ -526,17 +507,18 @@
 }
 @media (max-width: 640px) {
   .live-loader-caper {
-    width: 112px;
-    height: 112px;
+    width: 156px;
+    min-height: 156px;
   }
-  .live-loader-face {
-    width: 88px;
-    height: 88px;
+  .live-loader-ring {
+    width: 132px;
+    height: 132px;
+    margin-left: -66px;
   }
-  .live-loader-shadow {
-    bottom: 9px;
-    width: 54px;
-    height: 12px;
+  .live-loader-ring-outer {
+    width: 162px;
+    height: 162px;
+    margin-left: -81px;
   }
 }
 

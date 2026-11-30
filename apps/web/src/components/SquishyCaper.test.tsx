@@ -1,0 +1,229 @@
+// @vitest-environment happy-dom
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, test } from "vitest";
+import SquishyCaper from "./SquishyCaper";
+import {
+  buildCaperBodyPath,
+  createSquishyState,
+  deformCaperPoint,
+  FAST_LOAD_CALM_SEC,
+  HINT_DELAY_SEC,
+  idleMotionRamp,
+  moveSquishy,
+  pokeSquishy,
+  pressSquishy,
+  QUIP_DELAY_SEC,
+  releaseSquishy,
+  setSquishyOptions,
+  squishyHintOpacity,
+  squishySubCaption,
+  stepSquishy,
+} from "./squishy-caper";
+import { pitchMultiplierForPoke, playSquishySound } from "./squishy-sounds";
+
+test("ultra-fast loads stay completely calm with no hint or quip flash", () => {
+  const state = createSquishyState();
+  for (let i = 0; i < 10; i++) {
+    stepSquishy(state, 0.016); // 160ms total (< 220ms calm threshold)
+  }
+  expect(state.elapsed).toBeLessThan(FAST_LOAD_CALM_SEC);
+  expect(idleMotionRamp(state.elapsed)).toBe(0);
+  expect(state.hopY).toBe(0);
+  expect(state.idleSquish).toBe(0);
+  expect(squishyHintOpacity(state)).toBe(0);
+  expect(squishySubCaption(state)).toBeNull();
+});
+
+test("idle bounce ramps smoothly after the fast-load window and hints wait for slow loads", () => {
+  const state = createSquishyState();
+  for (let i = 0; i < 60; i++) {
+    stepSquishy(state, 0.016); // ~960ms
+  }
+  expect(idleMotionRamp(state.elapsed)).toBe(1);
+  expect(squishyHintOpacity(state)).toBe(0);
+  expect(squishySubCaption(state)).toBeNull();
+
+  // Advance past 2.6s slow-load threshold
+  for (let i = 0; i < 120; i++) {
+    stepSquishy(state, 0.02); // +2.4s => ~3.36s
+  }
+  expect(state.elapsed).toBeGreaterThan(HINT_DELAY_SEC);
+  expect(state.elapsed).toBeGreaterThan(QUIP_DELAY_SEC);
+  expect(squishyHintOpacity(state)).toBeGreaterThan(0.95);
+  expect(squishySubCaption(state)).not.toBeNull();
+
+  // Poking hides the "psst — squish me" hint immediately
+  pokeSquishy(state);
+  expect(squishyHintOpacity(state)).toBe(0);
+});
+
+test("pulling stretches the caper malleably and releasing springs back into a goofy reaction", () => {
+  const state = createSquishyState();
+  pressSquishy(state, 0.2, 0.1);
+  expect(state.mood).toBe("squished");
+
+  // Pull far up-right like soft putty
+  moveSquishy(state, 1.3, -0.7);
+  for (let i = 0; i < 20; i++) {
+    stepSquishy(state, 0.016);
+  }
+  expect(state.mood).toBe("stretched");
+  const rightEdge = deformCaperPoint(state, 1, 0);
+  const leftEdge = deformCaperPoint(state, -1, 0);
+  // Pulled right edge extends farther right than rest
+  expect(rightEdge.x).toBeGreaterThan(1.1);
+  expect(leftEdge.x).toBeGreaterThan(-1.0);
+
+  // Release flings into dizzy spin with celebratory particles
+  const release = releaseSquishy(state);
+  expect(release.flung).toBe(true);
+  expect(state.mood).toBe("dizzy");
+  expect(state.particles.length).toBeGreaterThan(0);
+  expect(state.callout?.text).toBe("wheee!");
+
+  // Springs settle cleanly back near rest without exploding
+  for (let i = 0; i < 240; i++) {
+    stepSquishy(state, 0.016);
+  }
+  expect(Math.abs(state.pullX)).toBeLessThan(0.02);
+  expect(Math.abs(state.pullY)).toBeLessThan(0.02);
+  expect(Math.abs(state.spin)).toBeLessThan(0.08);
+  expect(state.mood).toBe("idle");
+});
+
+test("large frame stalls clamp safely and never produce NaN or unbounded springs", () => {
+  const state = createSquishyState();
+  pokeSquishy(state, true);
+  stepSquishy(state, 5.0);
+  stepSquishy(state, Number.POSITIVE_INFINITY);
+  stepSquishy(state, Number.NaN);
+  expect(Number.isFinite(state.pullX)).toBe(true);
+  expect(Number.isFinite(state.pullY)).toBe(true);
+  expect(Number.isFinite(state.squish)).toBe(true);
+  expect(Number.isFinite(state.spin)).toBe(true);
+  const path = buildCaperBodyPath(state, 100, 100, 50);
+  expect(path).not.toContain("NaN");
+});
+
+test("reduced motion disables bounce and wobble while still swapping faces on poke", () => {
+  const state = createSquishyState({ reducedMotion: true });
+  for (let i = 0; i < 60; i++) {
+    stepSquishy(state, 0.016);
+  }
+  expect(state.hopY).toBe(0);
+  expect(state.idleSquish).toBe(0);
+
+  pokeSquishy(state, true);
+  expect(state.pokes).toBe(1);
+  expect(state.mood).toBe("happy");
+  expect(state.pullX).toBe(0);
+  expect(state.spin).toBe(0);
+  expect(state.particles.length).toBe(0);
+});
+
+test("error state switches to a calm worried face and hides waiting quips", () => {
+  const state = createSquishyState();
+  setSquishyOptions(state, { error: true });
+  for (let i = 0; i < 180; i++) {
+    stepSquishy(state, 0.02);
+  }
+  expect(state.mood).toBe("worried");
+  expect(state.hopY).toBe(0);
+  expect(squishyHintOpacity(state)).toBe(0);
+  expect(squishySubCaption(state)).toBeNull();
+});
+
+test("SquishyCaper SSR markup is accessible and contains no button elements", () => {
+  const markup = renderToStaticMarkup(<SquishyCaper size={156} />);
+  expect(markup).toContain('role="img"');
+  expect(markup).toContain("squishy-caper-body");
+  expect(markup).not.toContain("<button");
+});
+
+test("subtle interaction sound helpers vary pitch gently and fail safely without AudioContext", () => {
+  const pitches = [0, 1, 2, 3, 4].map((i) => pitchMultiplierForPoke(i));
+  expect(new Set(pitches).size).toBe(5);
+  expect(pitchMultiplierForPoke(-1)).toBeGreaterThan(0.8);
+  expect(() => playSquishySound("squish", 0, false)).not.toThrow();
+  expect(() => playSquishySound("dizzy", 7, true)).not.toThrow();
+});
+
+test("StatsPage renders aggregate Caper squishes and dizzy flings and tolerates legacy payloads", async () => {
+  const { default: StatsPage } = await import("../pages/Stats");
+  const base = {
+    accounts: 12,
+    spaces: 4,
+    channels: 9,
+    messages: 345,
+    reactions: 67,
+    voiceMessages: 8,
+    attachments: 19,
+    voiceMinutes: 42,
+    voiceCalls: 3,
+    topReactions: [],
+    updatedAt: "2026-11-30T00:00:00Z",
+  };
+  const withSquishes = renderToStaticMarkup(<StatsPage initial={{ ...base, caperSquishes: 1234, caperFlings: 56 }} />);
+  expect(withSquishes).toContain("Caper squishes");
+  expect(withSquishes).toContain("1,234");
+  expect(withSquishes).toContain("dizzy flings");
+  expect(withSquishes).toContain("56");
+
+  const legacy = renderToStaticMarkup(<StatsPage initial={base} />);
+  expect(legacy).not.toContain("Caper squishes");
+});
+
+test("empty-state SquishyCaper omits loading captions and reports squishes to /api/squishes on poke", async () => {
+  const emptyMarkup = renderToStaticMarkup(<SquishyCaper size={148} showCaption={false} reportClient="web" />);
+  expect(emptyMarkup).toContain("squishy-caper-body");
+  expect(emptyMarkup).not.toContain("squishy-caper-meta");
+  expect(emptyMarkup).not.toContain("psst — squish me");
+
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { vi } = await import("vitest");
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(<SquishyCaper size={144} showCaption={false} reportClient="web" muted />);
+    });
+    const stage = container.querySelector<HTMLDivElement>(".squishy-caper-stage");
+    expect(stage).not.toBeNull();
+    await act(async () => {
+      stage!.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+      stage!.dispatchEvent(new KeyboardEvent("keydown", { key: " ", shiftKey: true, bubbles: true }));
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    const squishCalls = fetchSpy.mock.calls.filter(([url]) => url === "/api/squishes");
+    expect(squishCalls).toHaveLength(1);
+    const [, init] = squishCalls[0];
+    expect(init?.method).toBe("POST");
+    expect(init?.credentials).toBe("include");
+    expect(JSON.parse(String(init?.body))).toEqual({ squishes: 2, flings: 1, client: "web" });
+  } finally {
+    container.remove();
+    fetchSpy.mockRestore();
+  }
+});
+
+test("idle Caper sneaks a left-right look around, blushes softly, and spawns gentle ambient sparkles", async () => {
+  const { sneakyPeekGaze, squishyBlushOpacity } = await import("./squishy-caper");
+  expect(sneakyPeekGaze(0.1).lookX).toBe(0);
+  expect(sneakyPeekGaze(0.55).lookX).toBeLessThan(-0.9); // peek left
+  expect(sneakyPeekGaze(1.1).lookX).toBeGreaterThan(0.9); // peek right
+  expect(sneakyPeekGaze(1.65).lookX).toBeLessThan(-0.7); // quick re-check left
+  expect(sneakyPeekGaze(2.0).lookX).toBe(0); // coast is clear
+
+  const state = createSquishyState();
+  for (let i = 0; i < 90; i++) {
+    stepSquishy(state, 0.016); // ~1.44s
+  }
+  expect(squishyBlushOpacity(state)).toBeGreaterThan(0.2);
+  expect(state.particles.length).toBeGreaterThan(0);
+});

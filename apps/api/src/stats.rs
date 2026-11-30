@@ -1,21 +1,33 @@
-//! Public aggregate totals for caper.chat/stats. Counts only: never names,
-//! spaces or anything that identifies a person. One query per hour per
-//! process, whatever the traffic.
-use crate::{ApiError, AppState};
+//! Public aggregate totals for caper.chat/stats, plus loader caper squish
+//! tracking (aggregate by client and per-account when signed in).
+//! Counts only on `/api/stats`: never names, spaces or anything that identifies
+//! a person. One query per hour per process, whatever the traffic.
+use crate::{ApiError, AppState, auth};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::State,
-    http::{HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr},
+    time::{Duration, Instant},
+};
 use tokio::sync::Mutex;
 
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+const MAX_SQUISHES_PER_BATCH: u32 = 200;
+const MAX_FLINGS_PER_BATCH: u32 = 200;
+const SQUISH_WINDOW: Duration = Duration::from_secs(60);
+const SQUISH_REQUESTS_PER_MINUTE: u32 = 30;
+const SQUISH_EVENTS_PER_MINUTE: u32 = 600;
+const MAX_RATE_LIMIT_KEYS: usize = 4096;
 
 #[derive(Clone, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +48,10 @@ struct Totals {
     voice_call_minutes: i64,
     /// The longest single call, in whole minutes.
     longest_voice_call_minutes: i64,
+    /// Caper squishes across all clients.
+    caper_squishes: i64,
+    /// Fast flings that made the Caper dizzy across all clients.
+    caper_flings: i64,
     /// The five most used emoji, most first.
     #[sqlx(skip)]
     top_reactions: Vec<TopReaction>,
@@ -48,14 +64,118 @@ struct TopReaction {
     count: i64,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum SquishClient {
+    Ios,
+    Android,
+    Macos,
+    Windows,
+    Linux,
+    #[default]
+    Web,
+}
+
+impl SquishClient {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ios => "ios",
+            Self::Android => "android",
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::Web => "web",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SquishInput {
+    #[serde(default)]
+    squishes: u32,
+    #[serde(default)]
+    flings: u32,
+    #[serde(default)]
+    client: SquishClient,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, sqlx::FromRow, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AccountSquishes {
+    squishes: i64,
+    flings: i64,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum RateKey {
+    User(i64),
+    Network(IpAddr),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RateBucket {
+    window_start: Instant,
+    requests: u32,
+    events: u32,
+}
+
+#[derive(Default)]
+struct SquishLimiter {
+    buckets: HashMap<RateKey, RateBucket>,
+}
+
+impl SquishLimiter {
+    fn check(&mut self, key: RateKey, events: u32, now: Instant) -> Result<(), ApiError> {
+        if self.buckets.len() >= MAX_RATE_LIMIT_KEYS && !self.buckets.contains_key(&key) {
+            self.buckets
+                .retain(|_, bucket| now.duration_since(bucket.window_start) < SQUISH_WINDOW);
+            if self.buckets.len() >= MAX_RATE_LIMIT_KEYS
+                && let Some(oldest) = self
+                    .buckets
+                    .iter()
+                    .min_by_key(|(_, bucket)| bucket.window_start)
+                    .map(|(k, _)| *k)
+            {
+                self.buckets.remove(&oldest);
+            }
+        }
+        let bucket = self.buckets.entry(key).or_insert(RateBucket {
+            window_start: now,
+            requests: 0,
+            events: 0,
+        });
+        if now.duration_since(bucket.window_start) >= SQUISH_WINDOW {
+            bucket.window_start = now;
+            bucket.requests = 0;
+            bucket.events = 0;
+        }
+        if bucket.requests.saturating_add(1) > SQUISH_REQUESTS_PER_MINUTE
+            || bucket.events.saturating_add(events) > SQUISH_EVENTS_PER_MINUTE
+        {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many squishes",
+            ));
+        }
+        bucket.requests += 1;
+        bucket.events += events;
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Stats {
     /// The last totals, and when to query again.
     cache: Mutex<(Option<Totals>, Option<Instant>)>,
+    /// Per-account or per-network sliding-window rate limit for squish batches.
+    squish_limiter: Mutex<SquishLimiter>,
 }
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/api/stats", get(stats))
+    Router::new()
+        .route("/api/stats", get(stats))
+        .route("/api/squishes", post(record_squishes))
 }
 
 async fn stats(State(state): State<AppState>) -> Result<Response, ApiError> {
@@ -83,6 +203,116 @@ async fn stats(State(state): State<AppState>) -> Result<Response, ApiError> {
         HeaderValue::from_static("public, max-age=300"),
     );
     Ok(response)
+}
+
+fn validate_squish_input(input: &SquishInput) -> Result<(i64, i64), ApiError> {
+    if input.squishes == 0 && input.flings == 0 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "at least one squish or fling is required",
+        ));
+    }
+    if input.squishes > MAX_SQUISHES_PER_BATCH || input.flings > MAX_FLINGS_PER_BATCH {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "squish batch too large",
+        ));
+    }
+    Ok((i64::from(input.squishes), i64::from(input.flings)))
+}
+
+async fn record_squishes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<SquishInput>,
+) -> Result<StatusCode, ApiError> {
+    let (squishes, flings) = validate_squish_input(&input)?;
+    let pool = state.database.as_ref().ok_or_else(unavailable)?;
+    // Optional session: signed-in callers credit both the global client total
+    // and their own per-account counter; signed-out callers still count globally.
+    let user_id = match crate::account_token(&headers) {
+        Some(token) => match state
+            .auth
+            .authenticate(token, state.database.as_ref())
+            .await
+        {
+            Ok(principal) => Some(principal.user.id),
+            Err(error) if error.status == StatusCode::UNAUTHORIZED => None,
+            Err(error) => return Err(error),
+        },
+        None => None,
+    };
+    let rate_key = match user_id {
+        Some(id) => RateKey::User(id),
+        None => {
+            let ip = headers
+                .get("cf-connecting-ip")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+            RateKey::Network(auth::rate_limit_network(ip))
+        }
+    };
+    {
+        let mut limiter = state.stats.squish_limiter.lock().await;
+        limiter.check(
+            rate_key,
+            input.squishes.saturating_add(input.flings),
+            Instant::now(),
+        )?;
+    }
+
+    let mut tx = pool.begin().await.map_err(|_| unavailable())?;
+    sqlx::query(
+        "INSERT INTO public.caper_squish_totals (client, squishes, flings, updated_at)
+         VALUES ($1, $2, $3, now())
+         ON CONFLICT (client) DO UPDATE
+         SET squishes = public.caper_squish_totals.squishes + EXCLUDED.squishes,
+             flings = public.caper_squish_totals.flings + EXCLUDED.flings,
+             updated_at = now()",
+    )
+    .bind(input.client.as_str())
+    .bind(squishes)
+    .bind(flings)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| unavailable())?;
+
+    if let Some(user_id) = user_id {
+        sqlx::query(
+            "INSERT INTO public.user_caper_squishes (user_id, squishes, flings, updated_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (user_id) DO UPDATE
+             SET squishes = public.user_caper_squishes.squishes + EXCLUDED.squishes,
+                 flings = public.user_caper_squishes.flings + EXCLUDED.flings,
+                 updated_at = now()",
+        )
+        .bind(user_id)
+        .bind(squishes)
+        .bind(flings)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| unavailable())?;
+    }
+
+    tx.commit().await.map_err(|_| unavailable())?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Lifetime loader caper squishes and dizzy flings for the signed-in account.
+pub(super) async fn account_squishes(
+    State(state): State<AppState>,
+    Extension(principal): Extension<auth::Principal>,
+) -> Result<Json<AccountSquishes>, ApiError> {
+    let pool = state.database.as_ref().ok_or_else(unavailable)?;
+    let row: Option<AccountSquishes> = sqlx::query_as(
+        "SELECT squishes, flings FROM public.user_caper_squishes WHERE user_id = $1",
+    )
+    .bind(principal.user.id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(Json(row.unwrap_or_default()))
 }
 
 /// Messages that count: not deleted and not in the retired demo space.
@@ -141,6 +371,8 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(left_at, now()) - joined_at))/60), 0)::int8
               FROM public.voice_sessions) AS voice_minutes,
              calls.voice_calls, calls.voice_call_minutes, calls.longest_voice_call_minutes,
+             (SELECT coalesce(sum(squishes), 0)::int8 FROM public.caper_squish_totals) AS caper_squishes,
+             (SELECT coalesce(sum(flings), 0)::int8 FROM public.caper_squish_totals) AS caper_flings,
              now() AS updated_at
          FROM files, calls"
     ))
@@ -160,4 +392,59 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
 
 fn unavailable() -> ApiError {
     ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "stats unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn squish_input_validates_bounds_and_defaults_client() {
+        let parsed: SquishInput = serde_json::from_str(r#"{"squishes": 5}"#).unwrap();
+        assert_eq!(parsed.client, SquishClient::Web);
+        assert_eq!(validate_squish_input(&parsed).unwrap(), (5, 0));
+
+        let fling_only: SquishInput =
+            serde_json::from_str(r#"{"flings": 1, "client": "ios"}"#).unwrap();
+        assert_eq!(fling_only.client, SquishClient::Ios);
+        assert_eq!(validate_squish_input(&fling_only).unwrap(), (0, 1));
+
+        let empty: SquishInput = serde_json::from_str(r#"{"squishes": 0, "flings": 0}"#).unwrap();
+        assert_eq!(
+            validate_squish_input(&empty).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let oversized: SquishInput = serde_json::from_str(r#"{"squishes": 201}"#).unwrap();
+        assert_eq!(
+            validate_squish_input(&oversized).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        assert!(
+            serde_json::from_str::<SquishInput>(r#"{"squishes": 1, "client": "toaster"}"#).is_err()
+        );
+        assert!(serde_json::from_str::<SquishInput>(r#"{"squishes": 1, "extra": true}"#).is_err());
+    }
+
+    #[test]
+    fn squish_limiter_enforces_request_and_event_budgets_and_resets() {
+        let mut limiter = SquishLimiter::default();
+        let key = RateKey::User(42);
+        let start = Instant::now();
+
+        for _ in 0..3 {
+            limiter.check(key, 200, start).unwrap();
+        }
+        // 600 events reached within the 60s window.
+        let err = limiter
+            .check(key, 1, start + Duration::from_secs(10))
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::TOO_MANY_REQUESTS);
+
+        // A new window resets the budget.
+        limiter
+            .check(key, 10, start + SQUISH_WINDOW + Duration::from_secs(1))
+            .unwrap();
+    }
 }

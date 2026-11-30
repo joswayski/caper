@@ -1,17 +1,22 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { dropPlan, dropPose } from "../chat/drop";
 import { attachLiveMotion } from "./liveMotion";
+import SquishyCaper, { type SquishyCaperHandle, type SquishyInteractionEvent } from "./SquishyCaper";
 import "./live-window.css";
 
 type DemoPhase = "loading" | "popping" | "revealed";
 
-interface Spark {
+type BurstKind = "bubble" | "star" | "heart";
+
+interface BurstParticle {
+  kind: BurstKind;
   x: number;
   y: number;
   vx: number;
   vy: number;
   radius: number;
+  rotation: number;
+  spin: number;
   color: string;
   alpha: number;
   decay: number;
@@ -25,50 +30,74 @@ interface Shockwave {
   alpha: number;
 }
 
-const SPARK_COLORS = ["#6f9948", "#77a659", "#b9d9a3", "#4cc970", "#f4f4f6"] as const;
-/** Brief floor so an instant cached iframe load still feels intentional rather than a blip. */
-const MIN_INTRO_MS = 320;
+const BUBBLE_COLORS = ["#6f9948", "#77a659", "#b9d9a3", "#4cc970"] as const;
+/**
+ * Give the Caper time to do its sneaky left/right "crossing the street" look
+ * and let visitors hover or squish it before bursting into the live demo.
+ */
+const MIN_INTRO_MS = 3_000;
+/** Extra breathing room while hovering directly over the Caper so it doesn't vanish mid-reach. */
+const HOVER_GRACE_MS = 1_800;
+/** Extra playtime after each squish/poke/fling so visitors can keep playing before the burst. */
+const PLAY_GRACE_MS = 2_600;
 /** Anticipation crouch before the Caper pops open into the live window. */
-const POP_ANTICIPATION_MS = 140;
+const POP_ANTICIPATION_MS = 180;
 /** Ceiling so the demo reveals even if the frame message is never delivered. */
-const READY_FALLBACK_MS = 4500;
+const READY_FALLBACK_MS = 6_000;
 /** Remove the overlay and particle canvas once the burst settles. */
-const FX_CLEANUP_MS = 720;
+const FX_CLEANUP_MS = 820;
+
+function drawStar(ctx: CanvasRenderingContext2D, r: number) {
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const rad = i % 2 === 0 ? r * 1.2 : r * 0.48;
+    const a = (i * Math.PI) / 4 - Math.PI / 2;
+    const x = Math.cos(a) * rad;
+    const y = Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawHeart(ctx: CanvasRenderingContext2D, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(0, r * 0.78);
+  ctx.bezierCurveTo(-r * 1.2, 0, -r * 0.85, -r * 0.95, 0, -r * 0.24);
+  ctx.bezierCurveTo(r * 0.85, -r * 0.95, r * 1.2, 0, 0, r * 0.78);
+  ctx.closePath();
+  ctx.fill();
+}
 
 /**
  * The homepage's window onto Caper: the real app (the /demo route) running
  * against an in-browser demo server with fictional people. While `/demo` boots
- * quietly behind it, a hopping, squishable Caper character fills the stage and
- * bursts automatically into the live 3D window once the conversation paints.
+ * quietly behind it, an interactive Squishy Caper watches your mouse, sneaks a
+ * left-right look around, lets you squish/stretch/fling it with bloops, stars,
+ * hearts, and blushing, and then bursts open into the live 3D window.
  */
 export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" | "/spaces" }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const caperFaceRef = useRef<HTMLImageElement>(null);
-  const caperShadowRef = useRef<HTMLSpanElement>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement>(null);
+  const squishyRef = useRef<SquishyCaperHandle>(null);
+
   const [phase, setPhase] = useState<DemoPhase>("loading");
   const [fxVisible, setFxVisible] = useState(true);
   const phaseRef = useRef<DemoPhase>("loading");
   phaseRef.current = phase;
 
-  const squishRef = useRef({
+  const burstRef = useRef<() => void>(() => undefined);
+  const scheduleRevealRef = useRef<() => void>(() => undefined);
+  const interactionRef = useRef({
+    demoReady: false,
+    mountedAt: 0,
+    earliestRevealAt: 0,
     pressed: false,
-    sx: 1,
-    sy: 1,
-    vx: 0,
-    vy: 0,
-    tx: 1,
-    ty: 1,
-    y: 0,
-    vyPos: 0,
-    tyPos: 0,
-    rot: 0,
-    vRot: 0,
-    tRot: 0,
+    hovering: false,
   });
-  const burstRef = useRef<(big: boolean) => void>(() => undefined);
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
@@ -99,19 +128,28 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     return () => observer.disconnect();
   }, []);
 
-  // Wait for /demo to paint its first messages, then automatically pop into the 3D window.
+  // Wait for /demo to paint AND let the sneaky peek + any active squishing finish before bursting open.
   useEffect(() => {
     const frame = frameRef.current;
-    const mountedAt = performance.now();
-    let triggered = false;
+    const now = performance.now();
+    interactionRef.current = {
+      demoReady: false,
+      mountedAt: now,
+      earliestRevealAt: now + MIN_INTRO_MS,
+      pressed: false,
+      hovering: false,
+    };
+
+    let poppingStarted = false;
     let delayTimer = 0;
     let popTimer = 0;
     let cleanupTimer = 0;
 
-    const triggerReveal = () => {
-      if (triggered) return;
-      triggered = true;
+    const beginPop = () => {
+      if (poppingStarted) return;
+      poppingStarted = true;
       window.clearTimeout(fallbackTimer);
+      window.clearTimeout(delayTimer);
 
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (reduced) {
@@ -121,24 +159,52 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
         return;
       }
 
-      const wait = Math.max(0, MIN_INTRO_MS - (performance.now() - mountedAt));
-      delayTimer = window.setTimeout(() => {
-        phaseRef.current = "popping";
-        setPhase("popping");
-        const spring = squishRef.current;
-        spring.pressed = false;
-        spring.tx = 1.38;
-        spring.ty = 0.64;
-        spring.tyPos = 12;
-        spring.tRot = 0;
+      phaseRef.current = "popping";
+      setPhase("popping");
+      squishyRef.current?.crouch();
 
-        popTimer = window.setTimeout(() => {
-          burstRef.current(true);
-          phaseRef.current = "revealed";
-          setPhase("revealed");
-          cleanupTimer = window.setTimeout(() => setFxVisible(false), FX_CLEANUP_MS);
-        }, POP_ANTICIPATION_MS);
+      popTimer = window.setTimeout(() => {
+        burstRef.current();
+        phaseRef.current = "revealed";
+        setPhase("revealed");
+        cleanupTimer = window.setTimeout(() => setFxVisible(false), FX_CLEANUP_MS);
+      }, POP_ANTICIPATION_MS);
+    };
+
+    const scheduleReveal = () => {
+      if (poppingStarted) return;
+      const state = interactionRef.current;
+      if (!state.demoReady) return;
+      window.clearTimeout(delayTimer);
+      // Never yank the Caper away mid-grab!
+      if (state.pressed) return;
+
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (reduced) {
+        beginPop();
+        return;
+      }
+
+      const wait = Math.max(0, state.earliestRevealAt - performance.now());
+      delayTimer = window.setTimeout(() => {
+        // Re-check in case the user grabbed it right before the timer fired.
+        if (interactionRef.current.pressed) return;
+        const remaining = interactionRef.current.earliestRevealAt - performance.now();
+        if (remaining > 16) {
+          scheduleReveal();
+          return;
+        }
+        beginPop();
       }, wait);
+    };
+
+    scheduleRevealRef.current = scheduleReveal;
+
+    const markReady = () => {
+      if (interactionRef.current.demoReady) return;
+      interactionRef.current.demoReady = true;
+      window.clearTimeout(fallbackTimer);
+      scheduleReveal();
     };
 
     const ping = () => {
@@ -148,15 +214,16 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       const data = event.data as { type?: unknown } | null;
-      if (data?.type === "caper-demo-ready") triggerReveal();
+      if (data?.type === "caper-demo-ready") markReady();
     };
 
     window.addEventListener("message", onMessage);
     frame?.addEventListener("load", ping);
     ping();
-    const fallbackTimer = window.setTimeout(triggerReveal, READY_FALLBACK_MS);
+    const fallbackTimer = window.setTimeout(markReady, READY_FALLBACK_MS);
 
     return () => {
+      scheduleRevealRef.current = () => undefined;
       window.removeEventListener("message", onMessage);
       frame?.removeEventListener("load", ping);
       window.clearTimeout(fallbackTimer);
@@ -166,7 +233,38 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     };
   }, []);
 
-  // Drive the loading Caper with drop.ts squash-and-stretch hops plus interactive squish sparks.
+  const handleInteraction = useCallback((event: SquishyInteractionEvent) => {
+    if (phaseRef.current !== "loading") return;
+    const state = interactionRef.current;
+    const now = performance.now();
+    switch (event.type) {
+      case "hover":
+        state.hovering = true;
+        state.earliestRevealAt = Math.max(state.earliestRevealAt, now + HOVER_GRACE_MS);
+        scheduleRevealRef.current();
+        break;
+      case "leave":
+        state.hovering = false;
+        scheduleRevealRef.current();
+        break;
+      case "press":
+        state.pressed = true;
+        state.earliestRevealAt = Math.max(state.earliestRevealAt, now + PLAY_GRACE_MS);
+        scheduleRevealRef.current();
+        break;
+      case "release":
+        state.pressed = false;
+        state.earliestRevealAt = Math.max(state.earliestRevealAt, now + PLAY_GRACE_MS);
+        scheduleRevealRef.current();
+        break;
+      case "poke":
+        state.earliestRevealAt = Math.max(state.earliestRevealAt, now + PLAY_GRACE_MS);
+        scheduleRevealRef.current();
+        break;
+    }
+  }, []);
+
+  // Celebratory burst canvas (stars, hearts, green bubbles, and shockwave ring) when popping into the 3D window.
   useEffect(() => {
     if (!fxVisible) return;
     const stage = stageRef.current;
@@ -176,9 +274,7 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     if (reduced.matches) return;
 
     const ctx = canvas.getContext("2d");
-    const plan = dropPlan(Math.floor(Math.random() * 2 ** 32));
-    const started = performance.now();
-    const sparks: Spark[] = [];
+    const particles: BurstParticle[] = [];
     const waves: Shockwave[] = [];
     let frameId = 0;
 
@@ -193,71 +289,13 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     const resizeObserver = new ResizeObserver(sizeCanvas);
     resizeObserver.observe(stage);
 
-    burstRef.current = (big) => {
-      const rect = stage.getBoundingClientRect();
-      const cx = rect.width / 2;
-      const cy = rect.height / 2;
-      const count = big ? 26 : 9;
-      for (let i = 0; i < count; i++) {
-        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
-        const speed = (big ? 3.2 : 1.7) + Math.random() * (big ? 6.2 : 2.8);
-        sparks.push({
-          x: cx + (Math.random() - 0.5) * 16,
-          y: cy + (Math.random() - 0.5) * 16,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - (big ? 1.4 : 0.9),
-          radius: (big ? 3.2 : 2.1) + Math.random() * (big ? 4.4 : 2.2),
-          color: SPARK_COLORS[i % SPARK_COLORS.length],
-          alpha: 1,
-          decay: (big ? 0.021 : 0.036) + Math.random() * 0.014,
-        });
-      }
-      if (big) {
-        waves.push({
-          x: cx,
-          y: cy,
-          radius: 36,
-          maxRadius: Math.min(rect.width, rect.height) * 0.44,
-          alpha: 0.55,
-        });
-      }
-    };
-
-    const draw = (now: number) => {
+    const draw = () => {
       frameId = 0;
-      const current = phaseRef.current;
-      const spring = squishRef.current;
-
-      // Damped harmonic spring for pointer squish and anticipation crouch.
-      spring.vx = (spring.vx + (spring.tx - spring.sx) * 0.24) * 0.72;
-      spring.vy = (spring.vy + (spring.ty - spring.sy) * 0.24) * 0.72;
-      spring.sx += spring.vx;
-      spring.sy += spring.vy;
-      spring.vyPos = (spring.vyPos + (spring.tyPos - spring.y) * 0.22) * 0.74;
-      spring.y += spring.vyPos;
-      spring.vRot = (spring.vRot + (spring.tRot - spring.rot) * 0.2) * 0.76;
-      spring.rot += spring.vRot;
-
-      if (current !== "revealed" && caperFaceRef.current) {
-        // Offset elapsed slightly so the first hop arrives right away instead of after a pause.
-        const elapsed = (now - started) / 1000 + 0.55;
-        const hop = current === "loading" && !spring.pressed ? dropPose(plan, elapsed, false).character : null;
-        const liftY = (hop ? Math.min(0, hop.y) : 0) + spring.y;
-        const scaleX = (hop ? hop.scaleX : 1) * spring.sx;
-        const scaleY = (hop ? hop.scaleY : 1) * spring.sy;
-        const turn = (hop ? hop.turn : 0) + spring.rot;
-        caperFaceRef.current.style.transform = `translate3d(0, ${liftY.toFixed(2)}px, 0) rotate(${turn.toFixed(2)}deg) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`;
-        if (caperShadowRef.current) {
-          const shadowScale = Math.max(0.62, 1 - Math.max(0, -liftY) * 0.022) * scaleX;
-          caperShadowRef.current.style.transform = `scale(${shadowScale.toFixed(3)}, 1)`;
-        }
-      }
-
       if (ctx) {
         const rect = stage.getBoundingClientRect();
         ctx.clearRect(0, 0, rect.width, rect.height);
         for (let i = waves.length - 1; i >= 0; i--) {
-          const wave = waves[i];
+          const wave = waves[i]!;
           wave.radius += (wave.maxRadius - wave.radius) * 0.16;
           wave.alpha *= 0.9;
           if (wave.alpha <= 0.02) {
@@ -271,67 +309,86 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
           ctx.arc(wave.x, wave.y, wave.radius, 0, Math.PI * 2);
           ctx.stroke();
         }
-        for (let i = sparks.length - 1; i >= 0; i--) {
-          const spark = sparks[i];
-          spark.x += spark.vx;
-          spark.y += spark.vy;
-          spark.vy += 0.15;
-          spark.vx *= 0.96;
-          spark.alpha -= spark.decay;
-          if (spark.alpha <= 0) {
-            sparks.splice(i, 1);
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i]!;
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vy += 0.14;
+          p.vx *= 0.96;
+          p.rotation += p.spin;
+          p.alpha -= p.decay;
+          if (p.alpha <= 0) {
+            particles.splice(i, 1);
             continue;
           }
-          ctx.globalAlpha = spark.alpha;
-          ctx.fillStyle = spark.color;
-          ctx.beginPath();
-          ctx.arc(spark.x, spark.y, spark.radius, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.save();
+          ctx.globalAlpha = p.alpha;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rotation);
+          ctx.fillStyle = p.color;
+          if (p.kind === "star") {
+            drawStar(ctx, p.radius);
+          } else if (p.kind === "heart") {
+            drawHeart(ctx, p.radius);
+          } else {
+            ctx.beginPath();
+            ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
         }
         ctx.globalAlpha = 1;
       }
 
-      if (current !== "revealed" || sparks.length > 0 || waves.length > 0) {
+      if (particles.length > 0 || waves.length > 0) {
         frameId = requestAnimationFrame(draw);
       }
     };
 
-    const releaseSquish = () => {
-      const spring = squishRef.current;
-      if (!spring.pressed) return;
-      spring.pressed = false;
-      spring.tx = 1;
-      spring.ty = 1;
-      spring.tyPos = 0;
-      spring.tRot = 0;
-      spring.vx -= 0.16;
-      spring.vy += 0.24;
-      spring.vyPos -= 5.2;
-      burstRef.current(false);
+    burstRef.current = () => {
+      const rect = stage.getBoundingClientRect();
+      const cx = rect.width / 2;
+      const cy = rect.height / 2;
+      const kinds: BurstKind[] = ["bubble", "star", "bubble", "heart", "star"];
+      const count = 30;
+      for (let i = 0; i < count; i++) {
+        const kind = kinds[i % kinds.length] ?? "bubble";
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.38;
+        const speed = 3.2 + Math.random() * 6.4;
+        const color =
+          kind === "star" ? "#e2c36b" : kind === "heart" ? "#eb8090" : BUBBLE_COLORS[i % BUBBLE_COLORS.length]!;
+        particles.push({
+          kind,
+          x: cx + (Math.random() - 0.5) * 18,
+          y: cy + (Math.random() - 0.5) * 18,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 1.5,
+          radius: (kind === "bubble" ? 3.2 : 5.2) + Math.random() * 4.2,
+          rotation: Math.random() * Math.PI * 2,
+          spin: (Math.random() - 0.5) * 0.16,
+          color,
+          alpha: 1,
+          decay: 0.019 + Math.random() * 0.014,
+        });
+      }
+      waves.push({
+        x: cx,
+        y: cy,
+        radius: 40,
+        maxRadius: Math.min(rect.width, rect.height) * 0.45,
+        alpha: 0.55,
+      });
+      if (!frameId) {
+        frameId = requestAnimationFrame(draw);
+      }
     };
-
-    window.addEventListener("pointerup", releaseSquish);
-    window.addEventListener("pointercancel", releaseSquish);
-    frameId = requestAnimationFrame(draw);
 
     return () => {
       cancelAnimationFrame(frameId);
       resizeObserver.disconnect();
-      window.removeEventListener("pointerup", releaseSquish);
-      window.removeEventListener("pointercancel", releaseSquish);
       burstRef.current = () => undefined;
     };
   }, [fxVisible]);
-
-  const onCaperPress = () => {
-    if (phaseRef.current !== "loading") return;
-    const spring = squishRef.current;
-    spring.pressed = true;
-    spring.tx = 1.32;
-    spring.ty = 0.7;
-    spring.tyPos = 9;
-    spring.tRot = (Math.random() - 0.5) * 14;
-  };
 
   return (
     <div className="live-stage" data-demo-state={phase} ref={stageRef} suppressHydrationWarning>
@@ -384,29 +441,18 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
       {fxVisible && (
         <>
           <div className="live-loader" data-live-control aria-hidden={phase === "revealed"}>
-            <button
-              type="button"
-              className="live-loader-caper"
-              data-live-control
-              aria-label="Loading Caper demo"
-              tabIndex={phase === "revealed" ? -1 : 0}
-              onPointerDown={onCaperPress}
-            >
+            <div className="live-loader-caper" data-live-control>
               <span className="live-loader-ring" aria-hidden="true" />
               <span className="live-loader-ring live-loader-ring-outer" aria-hidden="true" />
-              <span className="live-loader-shadow" ref={caperShadowRef} aria-hidden="true" />
-              <img
-                ref={caperFaceRef}
-                className="live-loader-face"
-                src="/caper-face.svg?v=4"
-                alt=""
-                width="112"
-                height="112"
-                draggable={false}
-                decoding="sync"
-                fetchPriority="high"
+              <SquishyCaper
+                size={168}
+                reportClient="web"
+                trackWindowPointer
+                handleRef={squishyRef}
+                onInteraction={handleInteraction}
+                className="live-loader-squishy"
               />
-            </button>
+            </div>
           </div>
           <canvas className="live-fx" ref={fxCanvasRef} aria-hidden="true" />
         </>

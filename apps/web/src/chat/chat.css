@@ -609,11 +609,52 @@
 .chat-state small {
   margin-top: 7px;
 }
-/* An empty conversation: today's character, centred where the first messages will land. */
+/* An empty conversation: interactive Squishy Caper, centred where the first messages will land. */
 .chat-state.chat-empty {
   height: 100%;
   padding: 24px 24px calc(24px + var(--composer-overlap));
   background: radial-gradient(320px 220px at 50% 44%, rgb(111 153 72 / 9%), transparent 72%);
+}
+.chat-empty-squishy {
+  margin-bottom: 4px;
+}
+.chat-pins-empty {
+  gap: 4px;
+  padding: 20px 16px;
+}
+.chat-thread-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 12px 0;
+}
+.chat-loading {
+  position: relative;
+  height: 100%;
+}
+.chat-loading-skeleton {
+  height: 100%;
+  opacity: 0.4;
+}
+.chat-loading-mascot {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding-bottom: var(--composer-overlap);
+  opacity: 0;
+  animation: chat-loading-mascot-in 260ms var(--ease-out) 180ms forwards;
+}
+@keyframes chat-loading-mascot-in {
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-loading-mascot {
+    animation-duration: 0ms;
+  }
 }
 .chat-empty-caper {
   width: 88px;

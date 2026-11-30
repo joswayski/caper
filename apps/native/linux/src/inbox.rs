@@ -49,6 +49,7 @@ pub(super) struct InboxWindow {
     unread_label: gtk::Label,
     error: gtk::Label,
     retry: gtk::Button,
+    empty_caper: gtk::DrawingArea,
     status: gtk::Label,
     list: gtk::Box,
     more: gtk::Button,
@@ -217,6 +218,8 @@ impl App {
         error_line.append(&retry);
         // As web, loading, empty and error states sit in the results, which
         // keep their height, so nothing above or below them moves.
+        let empty_caper = crate::squishy::build_squishy_area(124, self.squish_reporter());
+        empty_caper.set_visible(false);
         let status = label("", &["muted"]);
         status.set_vexpand(true);
         status.set_valign(gtk::Align::Center);
@@ -226,6 +229,7 @@ impl App {
         more.set_halign(gtk::Align::Start);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.append(&error_line);
+        content.append(&empty_caper);
         content.append(&status);
         content.append(&list);
         content.append(&more);
@@ -353,6 +357,7 @@ impl App {
             unread_label,
             error,
             retry,
+            empty_caper,
             status,
             list,
             more,
@@ -430,6 +435,8 @@ impl App {
         let visible = inbox.visible_groups();
         // Loading until this filter first answers; a poll keeps the empty state.
         let status = inbox.placeholder().unwrap_or_default();
+        open.empty_caper
+            .set_visible(!status.is_empty() && inbox.loaded);
         open.status.set_label(status);
         open.status.set_visible(!status.is_empty());
         open.more.set_visible(inbox.cursor.is_some());

@@ -225,6 +225,40 @@ impl VoiceSound {
     }
 }
 
+/// Plays a tiny subtle Squishy Caper interaction sound on the default output
+/// device with a short cooldown so rapid taps never stack audio threads.
+pub fn play_squishy_sound(sound: crate::squishy::SquishySound, poke_index: u32) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let prev = LAST_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(prev) < 42
+        || LAST_MS
+            .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+
+    let wav = crate::squishy::synthesize_wav(sound, poke_index);
+    std::thread::spawn(move || {
+        let Ok(stream) = rodio::OutputStreamBuilder::open_default_stream() else {
+            return;
+        };
+        let Ok(source) = rodio::Decoder::new(std::io::Cursor::new(wav)) else {
+            return;
+        };
+        let sink = rodio::Sink::connect_new(stream.mixer());
+        sink.set_volume(0.85);
+        sink.append(source);
+        sink.sleep_until_end();
+    });
+}
+
 /// What the chimes compare between updates.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Heard {

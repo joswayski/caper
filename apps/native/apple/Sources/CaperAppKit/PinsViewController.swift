@@ -15,6 +15,15 @@ import CaperCore
     private let closeButton: NativeButton
     private let rule = CALayer()
     private let error = NativeStyle.label("", size: 12)
+    private lazy var emptyCaper: AppKitSquishyCaperView = {
+        let view = AppKitSquishyCaperView()
+        view.isActive = false
+        view.isHidden = true
+        view.onReportSquishes = { [weak model] squishes, flings in
+            model?.reportSquishes(squishes: squishes, flings: flings)
+        }
+        return view
+    }()
     private let empty = NativeStyle.label("No pinned messages", size: 17, bold: true)
     private let hint = NSTextField(wrappingLabelWithString: "Pinned messages in this channel will appear here.")
     private var cards: [String: PinCard] = [:]
@@ -45,7 +54,7 @@ import CaperCore
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
             name: NSView.boundsDidChangeNotification, object: scroll.contentView)
-        [titleLabel, closeButton, scroll, error, empty, hint].forEach { view.addSubview($0) }
+        [titleLabel, closeButton, scroll, error, emptyCaper, empty, hint].forEach { view.addSubview($0) }
     }
     override func viewDidAppear() {
         super.viewDidAppear(); active = true
@@ -58,7 +67,7 @@ import CaperCore
             self.render()
         }
     }
-    override func viewDidDisappear() { super.viewDidDisappear(); active = false }
+    override func viewDidDisappear() { super.viewDidDisappear(); active = false; emptyCaper.isActive = false }
     @objc private func scrolled() { ordered.forEach { $0.row.refreshHover() } }
     override func cancelOperation(_ sender: Any?) { close() }
 
@@ -81,7 +90,10 @@ import CaperCore
             return card
         }
         error.stringValue = chat.jumpError ?? ""; error.isHidden = chat.jumpError == nil
-        empty.isHidden = !messages.isEmpty; hint.isHidden = !messages.isEmpty
+        let isEmpty = messages.isEmpty
+        emptyCaper.isHidden = !isEmpty
+        emptyCaper.isActive = isEmpty && active
+        empty.isHidden = !isEmpty; hint.isHidden = !isEmpty
         document.setAccessibilityChildren(ordered)
         view.needsLayout = true
     }
@@ -96,7 +108,10 @@ import CaperCore
         CATransaction.commit()
         error.frame = NSRect(x: 12, y: 62, width: width, height: max(0, errorHeight - 24))
         scroll.frame = NSRect(x: 0, y: 50 + errorHeight, width: view.bounds.width, height: max(0, view.bounds.height - 50 - errorHeight))
-        empty.frame = NSRect(x: 12, y: max(50 + errorHeight, scroll.frame.midY - 25), width: width, height: 24)
+        let caperSide: CGFloat = 116
+        let blockTop = max(50 + errorHeight, scroll.frame.midY - (caperSide + 84) / 2)
+        emptyCaper.frame = NSRect(x: floor((view.bounds.width - caperSide) / 2), y: blockTop, width: caperSide, height: caperSide)
+        empty.frame = NSRect(x: 12, y: emptyCaper.frame.maxY + 4, width: width, height: 24)
         hint.frame = NSRect(x: 24, y: empty.frame.maxY + 8, width: max(1, width - 24), height: 56)
         let cardWidth = max(1, scroll.contentSize.width - 24)
         var y: CGFloat = 12

@@ -49,6 +49,7 @@ mod schedule;
 mod settings;
 mod space_order;
 mod space_settings;
+mod squishy;
 mod suggest;
 mod tips;
 mod tray;
@@ -154,6 +155,7 @@ const TIMER_TYPING: usize = 19;
 const TIMER_ZOOM: usize = 22;
 /// Saves an edited draft to the server once typing pauses.
 const TIMER_DRAFT_SYNC: usize = 56;
+pub(crate) const TIMER_EMPTY_SQUISHY: usize = 60;
 pub(crate) const WHEEL_STEP: f64 = 48.0;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -539,9 +541,15 @@ pub struct App {
     /// button.
     pub rec: Option<recording::Rec>,
     pub rec_hover: Option<recording::RPart>,
-    /// An empty conversation's "No messages yet." and what it last drew.
+    /// An empty conversation's "No messages yet." and interactive Squishy Caper.
     empty_p: Panel,
     empty_drawn: Option<((Option<&'static str>, String), Option<usize>, f32, f32)>,
+    empty_squishy: caper_client::squishy::SquishyCaper,
+    empty_squishy_batcher: caper_client::squishy::SquishBatcher,
+    empty_squishy_last: Option<std::time::Instant>,
+    empty_squishy_bounds: Option<(f32, f32, f32, f32)>,
+    empty_squishy_key: Option<String>,
+    empty_squishy_timer: bool,
     pub reply: Option<actions::ReplyBar>,
     reply_p: Panel,
     /// "Waiting for @x to accept" above your own request's composer: its
@@ -1010,6 +1018,12 @@ impl App {
                 rec_hover: None,
                 empty_p,
                 empty_drawn: None,
+                empty_squishy: caper_client::squishy::SquishyCaper::new(!files::motion()),
+                empty_squishy_batcher: Default::default(),
+                empty_squishy_last: None,
+                empty_squishy_bounds: None,
+                empty_squishy_key: None,
+                empty_squishy_timer: false,
                 reply: None,
                 reply_p,
                 note: None,
@@ -2079,11 +2093,16 @@ impl App {
     }
 
     fn arm_signin_timer(&mut self) {
-        let Some(s) = &self.signin else { return };
-        // The spinner turns and the countdown ticks only while shown.
-        let tick = if s.restoring && s.failure.is_none() {
-            Some(std::time::Duration::from_millis(33))
+        let Some(s) = &mut self.signin else { return };
+        // The squishy mascot animates while restoring; the code countdown ticks only while shown.
+        let tick = if s.restoring {
+            Some(std::time::Duration::from_millis(16))
         } else {
+            if let Some((squishes, flings)) = s.take_pending_squishes()
+                && let Some(l) = &self.live
+            {
+                l.report_squishes(squishes, flings);
+            }
             s.next_tick()
         };
         unsafe {
@@ -2162,8 +2181,13 @@ impl App {
 
     /// Signed in and loaded: the conversation replaces the sign-in screen.
     fn close_signin(&mut self) -> Result<()> {
-        if self.signin.take().is_none() {
+        let Some(mut signin) = self.signin.take() else {
             return Ok(());
+        };
+        if let Some((squishes, flings)) = signin.take_pending_squishes()
+            && let Some(l) = &self.live
+        {
+            l.report_squishes(squishes, flings);
         }
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_SIGNIN);
@@ -3380,17 +3404,25 @@ impl App {
                     }
                 }
                 TIMER_SIGNIN => {
-                    if let Some(s) = &mut self.signin {
-                        s.spin = (s.spin + 0.21) % std::f32::consts::TAU;
+                    let batch = self
+                        .signin
+                        .as_mut()
+                        .and_then(|s| s.step_squishy(crate::files::motion()));
+                    if let (Some((squishes, flings)), Some(l)) = (batch, &self.live) {
+                        l.report_squishes(squishes, flings);
                     }
                     self.arm_signin_timer();
                     self.dirty.signin = true;
                     self.need = true;
                 }
+                TIMER_EMPTY_SQUISHY => self.empty_squishy_tick(),
                 _ => {}
             },
             WM_MOUSEMOVE => {
                 self.track_pointer(x, y);
+                if self.empty_squishy_move(x, y) {
+                    return None;
+                }
                 if self.playback.scrub.is_some() {
                     self.voice_message_scrub(x, false);
                 } else if self.composer_drag {
@@ -3409,6 +3441,7 @@ impl App {
             WM_MOUSELEAVE => {
                 self.tracking = false;
                 self.pointer = None;
+                self.empty_squishy_leave();
                 self.update_hover();
                 self.track_jump_hover();
                 self.track_ring_hover();
@@ -3422,6 +3455,9 @@ impl App {
             WM_LBUTTONDOWN => {
                 unsafe {
                     SetCapture(self.hwnd);
+                }
+                if self.empty_squishy_down(x, y) {
+                    return None;
                 }
                 if !self.jump_button_at(x, y) {
                     self.set_jump_kb(false);
@@ -3611,6 +3647,9 @@ impl App {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
+                if self.empty_squishy_up() {
+                    return None;
+                }
                 // A click (not a drag-selection) on a link opens it.
                 let clicked = self.selecting && self.sel.is_none_or(|(a, b)| a == b);
                 self.selecting = false;
@@ -3693,10 +3732,12 @@ impl App {
                             || self.embed_at(x, y).is_some()
                             || self.spoiler_at(x, y).is_some()
                             || self.person_at(x, y).is_some()
+                            || self.empty_squishy_hit(x, y)
                             || self.reply_cancel_rect().is_some_and(|(l, t, w, h)| {
                                 x >= l && x < l + w && y >= t && y < t + h
                             })
-                    });
+                    })
+                    || self.empty_squishy.pressed;
                 // Text takes the I-beam: the message box, and message text
                 // (or any spot while a selection is being dragged).
                 let beam = !hand
@@ -3813,6 +3854,12 @@ impl App {
                 self.track_leave();
                 self.pointer = Some((x, y));
                 let s = self.signin.as_mut()?;
+                if s.restoring {
+                    s.squishy_move(x, y);
+                    self.dirty.signin = true;
+                    self.need = true;
+                    return done;
+                }
                 let hover = s.hit(x, y);
                 let dragging = s.pressed == Some(signin::Part::Field);
                 if dragging {
@@ -3835,6 +3882,7 @@ impl App {
                 self.pointer = None;
                 if let Some(s) = &mut self.signin {
                     s.hover = None;
+                    s.squishy_leave();
                 }
                 self.dirty.signin = true;
                 self.need = true;
@@ -3845,6 +3893,17 @@ impl App {
                     SetCapture(self.hwnd);
                 }
                 let s = self.signin.as_mut()?;
+                if s.restoring {
+                    let (hit, batch) = s.squishy_down(x, y);
+                    if let (Some((squishes, flings)), Some(l)) = (batch, &self.live) {
+                        l.report_squishes(squishes, flings);
+                    }
+                    if hit {
+                        self.dirty.signin = true;
+                        self.need = true;
+                    }
+                    return done;
+                }
                 let part = s.hit(x, y);
                 s.pressed = part;
                 if part == Some(signin::Part::Field) {
@@ -3865,6 +3924,17 @@ impl App {
                     let _ = ReleaseCapture();
                 }
                 let s = self.signin.as_mut()?;
+                if s.restoring {
+                    let (handled, batch) = s.squishy_up();
+                    if let (Some((squishes, flings)), Some(l)) = (batch, &self.live) {
+                        l.report_squishes(squishes, flings);
+                    }
+                    if handled {
+                        self.dirty.signin = true;
+                        self.need = true;
+                    }
+                    return done;
+                }
                 let pressed = s.pressed.take();
                 let released = s.hit(x, y);
                 self.dirty.signin = true;
@@ -3879,10 +3949,18 @@ impl App {
             WM_LBUTTONDBLCLK | WM_MOUSEWHEEL => done,
             WM_SETCURSOR => {
                 let s = self.signin.as_ref()?;
-                let cursor = match self.pointer.and_then(|(x, y)| s.hit(x, y)) {
-                    Some(signin::Part::Field) => IDC_IBEAM,
-                    Some(_) => IDC_HAND,
-                    None => IDC_ARROW,
+                let cursor = if s.restoring {
+                    if self.pointer.is_some_and(|(x, y)| s.squishy_hit(x, y)) || s.squishy.pressed {
+                        IDC_HAND
+                    } else {
+                        IDC_ARROW
+                    }
+                } else {
+                    match self.pointer.and_then(|(x, y)| s.hit(x, y)) {
+                        Some(signin::Part::Field) => IDC_IBEAM,
+                        Some(_) => IDC_HAND,
+                        None => IDC_ARROW,
+                    }
                 };
                 unsafe {
                     SetCursor(LoadCursorW(None, cursor).ok());
@@ -6235,7 +6313,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                with_app(|a| a.tray.hide());
+                with_app(|a| {
+                    a.flush_empty_squishy();
+                    a.tray.hide();
+                });
                 let _ = RevokeDragDrop(hwnd);
                 // The player's child window goes with ours.
                 with_app(|a| a.web_player = None);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, Check } from "lucide-react";
+import SquishyCaper from "../components/SquishyCaper";
 import Avatar from "../components/Avatar";
 import Tooltip from "../components/Tooltip";
 import { setApplicationBadge, UNREAD_CHANGED } from "../account/app-badge";
@@ -478,7 +479,7 @@ export default function NotificationsInbox({
           )}
           {!loading && !error && !visibleItems.length && !cursor && (
             <div className="inbox-empty">
-              <Bell aria-hidden="true" />
+              <SquishyCaper size={128} showCaption={false} reportClient="web" className="inbox-empty-squishy" />
               <strong>{unread ? "You’re all caught up" : "No notifications here yet"}</strong>
               <p>
                 {unread

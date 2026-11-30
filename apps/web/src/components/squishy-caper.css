@@ -1,0 +1,149 @@
+.squishy-caper-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.squishy-caper-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  cursor: grab;
+  border-radius: 50%;
+  outline: none;
+}
+
+.squishy-caper-stage.is-pressed {
+  cursor: grabbing;
+}
+
+.squishy-caper-stage:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-bright);
+}
+
+.squishy-caper-svg {
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.squishy-caper-shadow {
+  fill: #000000;
+}
+
+:root[data-appearance="light"] .squishy-caper-shadow {
+  fill: rgb(15 23 42 / 48%);
+}
+
+.squishy-caper-body {
+  fill: var(--caper, #638e46);
+  stroke: color-mix(in srgb, var(--caper, #638e46) 72%, #13200c);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.squishy-caper-top-shine {
+  fill: none;
+  stroke: var(--caper-bright, #7aa85c);
+  stroke-width: 4.2;
+  stroke-linecap: round;
+  opacity: 0.55;
+}
+
+.squishy-caper-shine {
+  fill: none;
+  stroke: color-mix(in srgb, var(--caper-bright, #7aa85c) 65%, #e8f5da);
+  stroke-width: 3.1;
+  stroke-linecap: round;
+  opacity: 0.42;
+}
+
+.squishy-caper-face-fill {
+  fill: #162111;
+}
+
+.squishy-caper-face-stroke {
+  fill: none;
+  stroke: #162111;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.squishy-caper-face-stroke-thin {
+  fill: none;
+  stroke: #162111;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.squishy-caper-eye-glint {
+  fill: #f4f4f6;
+}
+
+.squishy-caper-blush {
+  fill: #ea8383;
+}
+
+.squishy-caper-tongue {
+  fill: #e87282;
+  stroke: #162111;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+
+.squishy-caper-sweat {
+  fill: #78b9f7;
+  opacity: 0.85;
+}
+
+.squishy-caper-bubble {
+  fill: var(--caper-bright, #7aa85c);
+  stroke: color-mix(in srgb, var(--caper-bright, #7aa85c) 45%, #ffffff);
+  stroke-width: 1.2;
+}
+
+.squishy-caper-star {
+  fill: var(--pin-gold, #e2c36b);
+}
+
+.squishy-caper-heart {
+  fill: #eb8090;
+}
+
+.squishy-caper-callout {
+  fill: var(--text, #f4f4f6);
+  font-family: var(--font-display, system-ui, sans-serif);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.squishy-caper-meta {
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.squishy-caper-hint,
+.squishy-caper-quip {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted, #8f919c);
+  letter-spacing: 0.01em;
+  transition: opacity var(--motion-base, 200ms) var(--ease-out, ease-out);
+}
+
+.squishy-caper-quip {
+  color: var(--accent-soft-text, #b9d9a3);
+}
+
+:root[data-appearance="light"] .squishy-caper-quip {
+  color: var(--accent, #4e7835);
+}

@@ -126,6 +126,29 @@ impl Api {
         self.request(Method::GET, "api/account/me", Some(token), None, None)
     }
 
+    /// Fire-and-forget batch of loader caper squishes and dizzy flings.
+    pub fn report_squishes(&self, token: Option<&str>, squishes: u32, flings: u32, client: &str) {
+        let mut remaining_squishes = squishes;
+        let mut remaining_flings = flings;
+        while remaining_squishes > 0 || remaining_flings > 0 {
+            let batch_squishes = remaining_squishes.min(200);
+            let batch_flings = remaining_flings.min(200);
+            remaining_squishes -= batch_squishes;
+            remaining_flings -= batch_flings;
+            let _ = self.raw(
+                Method::POST,
+                "api/squishes",
+                token,
+                None,
+                Some(json!({
+                    "squishes": batch_squishes,
+                    "flings": batch_flings,
+                    "client": client,
+                })),
+            );
+        }
+    }
+
     pub fn request_code(&self, email: &str) -> Result<String, ApiError> {
         let value: Value = self.request(
             Method::POST,

@@ -268,6 +268,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     internal val whatsNew = WhatsNewClient(application, api)
     internal val phoneUpdate = PhoneUpdateClient(application, api)
     internal fun refreshWhatsNew() { viewModelScope.launch { whatsNew.refresh() } }
+    internal fun reportSquishes(squishes: Int, flings: Int) {
+        if (squishes <= 0 && flings <= 0) return
+        val token = accountToken
+        viewModelScope.launch { api.reportSquishes(squishes, flings, token) }
+    }
     private val tokens = TokenStore(application)
     private val mutable = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = mutable.map { it.withAccountProfile() }

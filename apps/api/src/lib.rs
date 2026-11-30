@@ -1186,6 +1186,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
     let protected = Router::new()
         .route("/api/account/me", get(account_me))
         .route("/api/account/profile", post(account_profile))
+        .route("/api/account/squishes", get(stats::account_squishes))
         .route("/api/auth/logout", post(auth_logout))
         .merge(spaces::routes())
         .merge(assets::routes())
