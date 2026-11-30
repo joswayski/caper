@@ -53,10 +53,13 @@ public enum SpaceGlow {
     /// How the cell's ends chase its centre: (angular frequency in radians per
     /// second, damping ratio). The leading end is quick and overshoots a little;
     /// the trailing end lags, then snaps in after it. The leading end chases
-    /// where the centre will be `ahead` seconds on, so it reaches out first.
+    /// where the centre will be `ahead` seconds on, so it reaches out first,
+    /// but never more than `reachAhead` points ahead: on a long jump it would
+    /// otherwise race ahead early, then stall while the cell folds in behind it.
     static let lead: (Float, Float) = (34, 0.35)
     static let trail: (Float, Float) = (14, 0.42)
     static let ahead: Float = 0.06
+    static let reachAhead: Float = 20
 
     /// One frame's inputs.
     public struct Frame {
@@ -155,7 +158,8 @@ public enum SpaceGlow {
             let (centre, speed) = (y, velocity)
             func chase(_ p: inout Float, _ v: inout Float, _ spring: ((Float, Float), Float)) {
                 let ((w, z), ahead) = spring
-                v += (w * w * (centre + speed * ahead - p) - 2 * z * w * v) * h
+                let goal = centre + SpaceGlow.clamp(speed * ahead, -SpaceGlow.reachAhead, SpaceGlow.reachAhead)
+                v += (w * w * (goal - p) - 2 * z * w * v) * h
                 p += v * h
             }
             for _ in 0..<Int(steps) {
