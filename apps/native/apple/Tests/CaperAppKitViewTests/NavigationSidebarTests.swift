@@ -312,13 +312,15 @@ import XCTest
             for channel in channels(planningPrivate: planningPrivate) {
                 let selected = channel.id == "planning"
                 let name = channel.name + (channel.private ? ", private" : "")
-                for prefix in browsing ? ["channel", "browse-channel"] : ["channel"] {
+                // Browse replaces the joined list rather than repeating it.
+                if browsing { XCTAssertNil(button("channel-\(channel.id)"), "Browse lists each channel once") }
+                for prefix in browsing ? ["browse-channel"] : ["channel"] {
                     if prefix == "channel", !channel.joined {
                         XCTAssertNil(button("\(prefix)-\(channel.id)"), "Previews must not appear in joined navigation")
                         continue
                     }
                     let row = try XCTUnwrap(button("\(prefix)-\(channel.id)"))
-                    let status = channel.joined ? "Joined" : "Read-only preview"
+                    let status = channel.joined ? "Joined" : "Not joined"
                     XCTAssertEqual(row.accessibilityLabel(), prefix == "browse-channel" && channel.private ? "\(name), \(status)" : name)
                     XCTAssertEqual(row.title, channel.name + (selected ? "  •" : ""), "Privacy belongs in the accessible name, not the visible title")
                     XCTAssertEqual(row.accessibilityValue() as? String, selected ? "Selected, Unread activity, Muted" : "")
@@ -327,7 +329,9 @@ import XCTest
                     XCTAssertEqual(image.tiffRepresentation, symbol.tiffRepresentation)
                     if prefix == "browse-channel" {
                         XCTAssertEqual(row.accessibilityHelp(), status)
-                        XCTAssertTrue(try XCTUnwrap(row.superview).subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == status })
+                        // Only joined channels carry a visible tag.
+                        let tags = try XCTUnwrap(row.superview).subviews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+                        XCTAssertEqual(tags.contains("Joined"), channel.joined)
                     }
                 }
             }

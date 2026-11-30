@@ -1579,14 +1579,14 @@ private struct ChannelSidebar: View {
                         HStack {
                             CaperIcon(name: channel.private ? "lock" : "hash", size: 16); Text(channel.name).lineLimit(1); Spacer()
                             if unread { Circle().fill(CaperTheme.text).frame(width: 6, height: 6).accessibilityHidden(true) }
-                            Text(channel.joined ? "Joined" : "Read-only preview").font(CaperTheme.font(10))
+                            if channel.joined { Text("Joined").font(CaperTheme.font(10)) }
                         }
                         // The whole row is the target, including the gap before Joined/Preview.
                         .padding(.vertical, 6)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain).modifier(ControlHover())
-                        .accessibilityLabel("\(channel.name)\(channel.private ? ", private" : ""), \(channel.joined ? "Joined" : "Read-only preview")")
+                        .accessibilityLabel("\(channel.name)\(channel.private ? ", private" : ""), \(channel.joined ? "Joined" : "Not joined")")
                         .accessibilityValue(unread ? "Unread activity" : "")
                     // Web's owner-only Manage button, also for channels you haven't joined.
                     if model.isOwner {

@@ -1659,8 +1659,8 @@ final class SearchFieldCell: UICollectionViewListCell, UITextFieldDelegate {
     func textFieldShouldReturn(_ textField: UITextField) -> Bool { textField.resignFirstResponder(); return true }
 }
 
-/// A Browse channels result: icon and name, unread dot, Joined or
-/// Read-only preview, and Manage for owners.
+/// A Browse channels result: icon and name, unread dot, Joined for a joined
+/// channel, and Manage for owners.
 final class BrowseResultCell: UICollectionViewListCell {
     private let icon = UIImageView()
     private let name = UIKitStyle.label(size: 15, weight: .medium, color: UIKitStyle.muted)
@@ -1701,7 +1701,8 @@ final class BrowseResultCell: UICollectionViewListCell {
         icon.image = UIKitStyle.icon(channel.private ? "lock" : "hash")?.resized(to: 16)
         name.text = channel.name
         dot.isHidden = !unread
-        state.text = channel.joined ? "Joined" : "Read-only preview"
+        state.text = channel.joined ? "Joined" : ""
+        state.isHidden = !channel.joined
         manageAction = action
         manage.isHidden = !owner
         manage.accessibilityLabel = "Manage \(channel.name)"
@@ -1709,7 +1710,7 @@ final class BrowseResultCell: UICollectionViewListCell {
         isAccessibilityElement = false
         contentView.accessibilityElements = owner ? [name, manage] : [name]
         // The lock is hidden from VoiceOver, so the name says it, as on web.
-        name.accessibilityLabel = "\(channel.name)\(channel.private ? ", private" : ""), \(state.text ?? "")"
+        name.accessibilityLabel = "\(channel.name)\(channel.private ? ", private" : ""), \(channel.joined ? "Joined" : "Not joined")"
         name.accessibilityValue = unread ? "Unread activity" : ""
         name.accessibilityTraits = .button
         accessibilityIdentifier = "browse-channel-\(channel.name)"

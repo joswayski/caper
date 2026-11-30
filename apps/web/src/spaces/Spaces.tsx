@@ -2236,7 +2236,7 @@ function BrowseChannelsDialog({
                 {item.private ? <LockKeyhole aria-hidden="true" /> : <Hash aria-hidden="true" />}
                 <span>
                   {item.name}
-                  <small>{item.joined !== false ? "Joined" : "Read-only preview"}</small>
+                  {item.joined !== false && <small>Joined</small>}
                 </span>
                 {unread(item.id) && <i className="channel-unread" aria-hidden="true" />}
               </button>

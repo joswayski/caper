@@ -58,6 +58,9 @@ import CaperCore
     private var requestButtons: [String: NativeButton] = [:]
     private var directRows: [String: NativeDirectRow] = [:]
     private var channelCards: [String: NativeVoiceCard] = [:]
+    /// Browse results, kept across renders like the joined rows: replacing a
+    /// row mid-click or mid-hover drops the click and flickers its wash.
+    private var browseRows: [String: NavigationRow] = [:]
     private var categoryHeadings: [String: NativeCategoryHeading] = [:]
     private var externalCards: [String: NativeVoiceCard] = [:]
     private lazy var voicePanels = NativeVoicePanels(model: model)
@@ -123,6 +126,10 @@ import CaperCore
             }], at: self.options)
     }
     private lazy var channelHeading = NativeSidebarHeading(title: heading, actions: [create, options], disclosure: true)
+    /// Browse channels replaces the joined list with every channel and a
+    /// search, as on Android; the x (or Escape) goes back to the joined list.
+    private lazy var exitBrowse = NativeButton.icon("Done browsing", symbol: "xmark") { [weak self] in self?.setBrowsing(false) }
+    private lazy var browseHeading = NativeSidebarHeading(title: NativeStyle.label("Browse channels", size: 13, bold: true), actions: [exitBrowse])
     /// Web's voice panel: the account row floats in its own bordered card,
     /// 42 points tall and 16 above the bottom like the message field beside it.
     /// Notifications and Feedback rows grow the card upward, above a hairline.
@@ -221,6 +228,9 @@ import CaperCore
         search.delegate = self
         search.setAccessibilityIdentifier("browse-channels-search")
         search.setAccessibilityLabel("Search channels")
+        search.sendsSearchStringImmediately = true
+        exitBrowse.setAccessibilityIdentifier("exit-browse-channels")
+        exitBrowse.toolTip = "Done browsing"
         space.setAccessibilityIdentifier("selected-space-name")
         close.setAccessibilityIdentifier("close-navigation")
         space.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
@@ -538,46 +548,50 @@ import CaperCore
         create.toolTip = model.canCreateChannel ? "Create channel" : "Channel limit reached (\(model.limits?.channelsPerSpace ?? 100))"
         channels.beginUpdates(); directs.beginUpdates()
         updateExternalVoice(joined: joined)
-        channels.append(channelHeading, height: 44)
-        channelCards = channelCards.filter { id, _ in joined.contains { $0.id == id } }
-        // Read every row's liveness even while expanded: collapsing renders
-        // outside observation, so the tracked render must already depend on it.
-        let live = Set(joined.filter { VoicePresentation.isLive(model, $0) }.map(\.id))
-        // Uncategorized channels under Channels, then each category under its
-        // own heading; collapsing Channels or a category keeps live rows.
-        let groups = model.channelGroups
-        LiveNow.listed(groups.first?.channels ?? [], expanded: expanded) { live.contains($0.id) }.forEach { addChannel($0) }
-        var nextHeadings: [String: NativeCategoryHeading] = [:]
-        for group in groups.dropFirst() {
-            guard let category = group.category else { continue }
-            let open = expanded && !model.collapsedCategoryIDs.contains(category.id)
-            let heading = categoryHeadings[category.id] ?? NativeCategoryHeading(
-                toggle: { [weak self, id = category.id] in self?.toggleCategory(id) },
-                create: { [weak self, id = category.id] in self?.createChannel(inCategory: id) },
-                edit: { [weak self, id = category.id] in self?.editCategory(id) })
-            if model.isOwner {
-                // Right-click: the owner's category actions, as the hover buttons.
-                heading.toggle.contextMenu = { [weak self, weak heading, id = category.id] in
-                    guard let self, let heading, let category = self.model.detail?.categories.first(where: { $0.id == id }) else { return }
-                    self.popup([NavigationMenuItem("Create channel in \(category.name)", enabled: self.model.canCreateChannel) { [weak self] in
-                        self?.show?(.createChannelIn(category))
-                    }, NavigationMenuItem("Edit category") { [weak self] in self?.show?(.editCategory(category)) }], at: heading.toggle)
-                }
-            } else { heading.toggle.contextMenu = nil }
-            heading.update(category, count: group.channels.count, expanded: open, owner: model.isOwner, canCreate: model.canCreateChannel,
-                           limit: model.limits?.channelsPerSpace ?? 100)
-            nextHeadings[category.id] = heading
-            channels.append(heading.view, height: 36)
-            LiveNow.listed(group.channels, expanded: open) { live.contains($0.id) }.forEach { addChannel($0) }
-        }
-        categoryHeadings = nextHeadings
         if browsing {
+            channels.append(browseHeading, height: 44)
             channels.append(search, height: 30)
             let query = String(search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "#" }))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let matches = (model.detail?.channels ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
             if matches.isEmpty { channels.append(NativeStyle.label(query.isEmpty ? "This space has no channels yet." : "No channels match your search.", size: 12)) }
+            browseRows = browseRows.filter { id, _ in matches.contains { $0.id == id } }
             matches.forEach { addChannel($0, browsing: true) }
+        } else {
+            browseRows = [:]
+            channels.append(channelHeading, height: 44)
+            channelCards = channelCards.filter { id, _ in joined.contains { $0.id == id } }
+            // Read every row's liveness even while expanded: collapsing renders
+            // outside observation, so the tracked render must already depend on it.
+            let live = Set(joined.filter { VoicePresentation.isLive(model, $0) }.map(\.id))
+            // Uncategorized channels under Channels, then each category under its
+            // own heading; collapsing Channels or a category keeps live rows.
+            let groups = model.channelGroups
+            LiveNow.listed(groups.first?.channels ?? [], expanded: expanded) { live.contains($0.id) }.forEach { addChannel($0) }
+            var nextHeadings: [String: NativeCategoryHeading] = [:]
+            for group in groups.dropFirst() {
+                guard let category = group.category else { continue }
+                let open = expanded && !model.collapsedCategoryIDs.contains(category.id)
+                let heading = categoryHeadings[category.id] ?? NativeCategoryHeading(
+                    toggle: { [weak self, id = category.id] in self?.toggleCategory(id) },
+                    create: { [weak self, id = category.id] in self?.createChannel(inCategory: id) },
+                    edit: { [weak self, id = category.id] in self?.editCategory(id) })
+                if model.isOwner {
+                    // Right-click: the owner's category actions, as the hover buttons.
+                    heading.toggle.contextMenu = { [weak self, weak heading, id = category.id] in
+                        guard let self, let heading, let category = self.model.detail?.categories.first(where: { $0.id == id }) else { return }
+                        self.popup([NavigationMenuItem("Create channel in \(category.name)", enabled: self.model.canCreateChannel) { [weak self] in
+                            self?.show?(.createChannelIn(category))
+                        }, NavigationMenuItem("Edit category") { [weak self] in self?.show?(.editCategory(category)) }], at: heading.toggle)
+                    }
+                } else { heading.toggle.contextMenu = nil }
+                heading.update(category, count: group.channels.count, expanded: open, owner: model.isOwner, canCreate: model.canCreateChannel,
+                               limit: model.limits?.channelsPerSpace ?? 100)
+                nextHeadings[category.id] = heading
+                channels.append(heading.view, height: 36)
+                LiveNow.listed(group.channels, expanded: open) { live.contains($0.id) }.forEach { addChannel($0) }
+            }
+            categoryHeadings = nextHeadings
         }
         if model.detail?.channelInvitations.isEmpty == false {
             channels.append(NativeStyle.label("Private invitations", size: 12, bold: true), height: 28)
@@ -730,7 +744,7 @@ import CaperCore
     }
 
     private func addChannel(_ channel: Channel, browsing: Bool = false) {
-        let row = (!browsing ? channelCards[channel.id]?.heading as? NavigationRow : nil) ?? NavigationRow(channel.name, symbol: channel.private ? "lock" : "number", selected: model.selectedChannelID == channel.id,
+        let row = (browsing ? browseRows[channel.id] : channelCards[channel.id]?.heading as? NavigationRow) ?? NavigationRow(channel.name, symbol: channel.private ? "lock" : "number", selected: model.selectedChannelID == channel.id,
             unread: model.channelUnread(channel.id), muted: model.notificationsMuted(.channel(spaceID: channel.spaceId, channelID: channel.id)),
             open: { [weak self, id = channel.id] in
                 guard let self, let channel = self.model.detail?.channels.first(where: { $0.id == id }) else { return }
@@ -742,9 +756,11 @@ import CaperCore
         let accessibleName = channel.name + (channel.private ? ", private" : "")
         row.open.setAccessibilityLabel(accessibleName)
         if browsing {
-            row.detail.stringValue = channel.joined ? "Joined" : "Read-only preview"
-            if channel.private { row.open.setAccessibilityLabel("\(accessibleName), \(row.detail.stringValue)") }
-            row.open.setAccessibilityHelp(row.detail.stringValue)
+            // Only joined channels are tagged; opening any other one previews it.
+            row.detail.stringValue = channel.joined ? "Joined" : ""
+            let state = channel.joined ? "Joined" : "Not joined"
+            if channel.private { row.open.setAccessibilityLabel("\(accessibleName), \(state)") }
+            row.open.setAccessibilityHelp(state)
         }
         row.options.setAccessibilityIdentifier("\(browsing ? "browse-options" : "channel-options")-\(channel.id)")
         row.options.setAccessibilityLabel("Channel options for \(channel.name)")
@@ -766,7 +782,7 @@ import CaperCore
             }
             self.popup(items, at: row.options)
         }
-        if browsing { channels.append(row) }
+        if browsing { browseRows[channel.id] = row; channels.append(row) }
         else {
             let card = channelCards[channel.id] ?? NativeVoiceCard(model: model, channelID: channel.id, heading: row, panels: voicePanels) { [weak self, id = channel.id] in
                 guard let self, let channel = self.model.detail?.channels.first(where: { $0.id == id }) else { return }
@@ -881,8 +897,7 @@ import CaperCore
         }
         var items: [NSMenuItem] = [NavigationMenuItem(browsing && target == nil ? "Exit Browse channels" : "Browse channels") { [weak self] in
             run {
-                guard let self else { return }; self.browsing = target == nil ? !self.browsing : true; self.search.stringValue = ""; self.render()
-                if self.browsing { self.window?.makeFirstResponder(self.search) }
+                guard let self else { return }; self.setBrowsing(target == nil ? !self.browsing : true)
             }
         }]
         if space.demo != true, let account = model.account {
@@ -936,6 +951,18 @@ import CaperCore
     }
 
     func controlTextDidChange(_ notification: Notification) { render() }
+
+    /// Escape clears the search, then leaves Browse channels.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === search, selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        if search.stringValue.isEmpty { setBrowsing(false) } else { search.stringValue = ""; render() }
+        return true
+    }
+
+    private func setBrowsing(_ value: Bool) {
+        browsing = value; search.stringValue = ""; render()
+        window?.makeFirstResponder(value ? search : nil)
+    }
 }
 
 /// Stable children keep keyboard focus and each list's own native scroll origin.
@@ -1427,12 +1454,17 @@ final class NavigationRow: NativeView {
     }
     override func layout() {
         super.layout()
-        let detailWidth = detail.stringValue.isEmpty ? 0 : detail.cell?.cellSize.width ?? 0
-        let trailing = bounds.width - 34 - trailingReserve - detailWidth
+        let detailSize = detail.stringValue.isEmpty ? .zero : detail.cell?.cellSize ?? .zero
+        let detailWidth = ceil(detailSize.width)
+        // The tag ends 8 points before the options, clear of their hover wash.
+        let trailing = bounds.width - 28 - (detailWidth > 0 ? 8 : 6) - trailingReserve - detailWidth
         let leading: CGFloat = inCallCard ? 20 : 6
         open.frame = NSRect(x: leading, y: 0, width: max(0, trailing - leading - (bell.isHidden ? 0 : 20)), height: bounds.height)
         bell.frame = NSRect(x: trailing - 14, y: (bounds.height - 14) / 2, width: 14, height: 14)
-        detail.frame = NSRect(x: trailing, y: (bounds.height - 16) / 2, width: detailWidth, height: 16)
+        // Centered on its own line height, level with the name and the options;
+        // a taller fixed frame drew the text high.
+        let detailHeight = ceil(detailSize.height)
+        detail.frame = NSRect(x: trailing, y: ((bounds.height - detailHeight) / 2).rounded(), width: detailWidth, height: detailHeight)
         // Under the section heading's own options, so they line up down the list.
         options.frame = NSRect(x: bounds.width - 28, y: 0, width: 28, height: bounds.height)
     }
