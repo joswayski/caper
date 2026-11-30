@@ -7,7 +7,7 @@ import {
   resetChatSessionsForTests,
   type ChatViewState,
 } from "../chat/client.ts";
-import { AppGateway, setAppGatewayForTests } from "../gateway/client.ts";
+import { AppGateway, setAppGateway } from "../gateway/client.ts";
 import {
   isChatMessage,
   type ChatEvent,
@@ -127,10 +127,10 @@ function installBrowser(t: TestContext) {
     },
     () => 0,
   );
-  setAppGatewayForTests(gateway);
+  setAppGateway(gateway);
   t.onTestFinished(() => {
     gateway.destroy();
-    setAppGatewayForTests(undefined);
+    setAppGateway(undefined);
     Object.defineProperties(globalThis, {
       window: { configurable: true, value: originals.window },
       localStorage: { configurable: true, value: originals.localStorage },

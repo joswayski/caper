@@ -2,8 +2,8 @@
 
 ## Scope and architecture
 
-The homepage shows a labelled, client-only simulated conversation. Its join
-button opens email-code sign-in/sign-up; it does not connect to a real channel.
+The homepage shows a labelled, client-only simulated conversation: the real web
+app against an in-browser demo server. It never connects to a real channel.
 The former **Public demo / General** is retired. Account-owned spaces contain
 unified text/voice channels; history, live messages, presence and calls require
 membership. See [spaces and channel access](#spaces-and-channel-access).
@@ -414,26 +414,30 @@ rollout is described in the
 
 ### Homepage simulation
 
-The public demo was retired. `LiveWindow.tsx` renders a local scripted
-conversation with fictional participants, typing, visual speaking indicators and
-a bundled AI-generated capybara meme (`public/images/demo-tiny-hat.webp`). It has
-an accessible simulation label. Its profile and mic/headphone/settings icons are
-passive illustration. It plays no audio and requests no chat/media capability or
-gateway subscription. Reduced-motion visitors get a static illustration. The
-centered join CTA (to `/spaces`; signed-out visitors reach email-code sign-in) is
-its only navigation; channels, roster, composer and reactions are read-only.
-Message text goes through the app's formatting and link rendering, so spoilers
-reveal on click, and scrolling up shows Jump to latest with a count of new posts.
-The sidebar mirrors the app's unread states (space rail dot and mentions, channel
-dot, DM count, Notifications badge), and one post is a voice message whose
-transcript lands after "Transcribing…". Seven of the 25 scripted posts receive
-one to three delayed reactions. Messages stay in
-local history for one earlier loop; older loops are dropped and the clock pauses
-off screen or in a hidden tab. Avatars (`public/images/demo-avatars.webp`) were
-generated from `caper-face.svg`; the bundled Twemoji 15.0 SVGs carry their CC BY
-4.0 attribution in `images/demo-emoji`. Contact rows link to the #feedback
-invite and X, and copy the email address, showing it when clipboard access is
-denied.
+The public demo was retired. The homepage's `LiveWindow.tsx` frames the `/demo`
+route, which renders the real `Spaces` app against `src/demo`, an in-memory
+server that runs in that page. `demo/install.ts` routes the page's `/api`
+requests and the gateway socket (`setAppGateway` with `DemoSocket`, speaking the
+gateway wire protocol) to it, keeps the page's storage in memory so the
+visitor's real Caper tabs are untouched, and stops history entries. Responses use
+the app's own client types, so UI changes reach the demo with no demo edits; a
+new endpoint or event the demo should show needs a fixture in `demo/server.ts`.
+
+`demo/scenario.ts` holds the fictional cast, seed history and a 49-second loop
+of posts, typing, reactions, thread replies, an edit, a forward, voice joins and
+presence changes. The visitor is Maya: sends and reactions work and stay in that
+tab's memory; uploads, GIFs, voice joins and other changes answer with a demo
+refusal. Nothing plays audio or asks for the microphone. The loop pauses off
+screen or in a hidden tab (the homepage posts `caper-demo-visibility`).
+
+At rest the window is a tilted picture. On wide screens its pill (or a click on
+the window) opens it flat over the hero as the usable app; Close demo, a press
+outside or an unhandled Escape (posted as `caper-demo-escape`) closes it. On
+phones the pill leads to sign-in. Only `/demo` may be framed, and only by Caper
+(`frame-ancestors 'self'`). The capybara meme (`public/images/demo-tiny-hat.webp`)
+is AI-generated; the Caper space icon is a Twemoji 15.0 SVG with its CC BY 4.0
+attribution in `images/demo-emoji`. Contact rows link to the #feedback invite
+and X, and copy the email address, showing it when clipboard access is denied.
 
 The API does not seed General or expose `/api/chat/general` or unscoped
 `/api/media/*` (both 404). Chat session creation requires an account. Shared

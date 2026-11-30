@@ -753,7 +753,7 @@ export function watchPresence(
   return () => subscription.unsubscribe();
 }
 
-/** Test-only singleton replacement. */
-export function setAppGatewayForTests(value: AppGateway | undefined) {
+/** Replaces the shared gateway: tests, and the homepage demo's in-browser server. */
+export function setAppGateway(value: AppGateway | undefined) {
   singleton = value;
 }

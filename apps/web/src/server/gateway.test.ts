@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext, vi } from "vitest";
-import { AppGateway, setAppGatewayForTests, watchPresence } from "../gateway/client.ts";
+import { AppGateway, setAppGateway, watchPresence } from "../gateway/client.ts";
 import { watchPresence as watchMediaPresence } from "../media/presence.ts";
 import { callSnapshot } from "../media/events.ts";
 import { watchBrowserNotifications, setBrowserNotificationsEnabled } from "../account/browser-notifications.ts";
@@ -653,8 +653,8 @@ test("candidate presence snapshots remain hidden until promotion and only the la
 test("legacy spectator presence reports live status across gateway reconnect", (t) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const f = setup(t);
-  setAppGatewayForTests(f.gateway);
-  t.onTestFinished(() => setAppGatewayForTests(undefined));
+  setAppGateway(f.gateway);
+  t.onTestFinished(() => setAppGateway(undefined));
   const live: boolean[] = [];
   const stop = watchMediaPresence(
     () => undefined,
@@ -692,8 +692,8 @@ test("presence subscriptions reject more than 100 users", (t) => {
 
 test.for([false, true])("watchPresence delivers explicit or whole-space member states (all=%s)", (all, t) => {
   const f = setup(t);
-  setAppGatewayForTests(f.gateway);
-  t.onTestFinished(() => setAppGatewayForTests(undefined));
+  setAppGateway(f.gateway);
+  t.onTestFinished(() => setAppGateway(undefined));
   const received: unknown[] = [];
   const stop = watchPresence("space", all ? "all" : ["one"], (members) => received.push(members));
   t.onTestFinished(stop);
@@ -823,7 +823,7 @@ test("notification handoff replays sparse account IDs once and waits for a real 
 
 test("browser alerts show the sender avatar, suppress reading/disabled/stale messages and fence clicks on logout", async (t) => {
   const f = setup(t);
-  setAppGatewayForTests(f.gateway);
+  setAppGateway(f.gateway);
   let focused = true;
   const doc = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => focused });
   const storage = new Map<string, string>();
@@ -868,7 +868,7 @@ test("browser alerts show the sender avatar, suppress reading/disabled/stale mes
   const stop = watchBrowserNotifications("account", () => "chan00000001");
   t.onTestFinished(() => {
     stop();
-    setAppGatewayForTests(undefined);
+    setAppGateway(undefined);
   });
   f.hello(0);
   const id = f.subscribe(0).id;
@@ -991,7 +991,7 @@ test("browser alerts show the sender avatar, suppress reading/disabled/stale mes
 
 test("a clicked browser alert opens in place when the page can, and loads its location otherwise", async (t) => {
   const f = setup(t);
-  setAppGatewayForTests(f.gateway);
+  setAppGateway(f.gateway);
   vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden", hasFocus: () => false }));
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
   vi.stubGlobal("navigator", {});
@@ -1024,7 +1024,7 @@ test("a clicked browser alert opens in place when the page can, and loads its lo
   );
   t.onTestFinished(() => {
     stop();
-    setAppGatewayForTests(undefined);
+    setAppGateway(undefined);
   });
   f.hello(0);
   const id = f.subscribe(0).id;
@@ -1073,7 +1073,7 @@ test("a clicked browser alert opens in place when the page can, and loads its lo
 
 test("browser alerts download images outside the cross-tab lock and coalesce unread refreshes", async (t) => {
   const f = setup(t);
-  setAppGatewayForTests(f.gateway);
+  setAppGateway(f.gateway);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden", hasFocus: () => false }));
   const storage = new Map<string, string>();
@@ -1116,7 +1116,7 @@ test("browser alerts download images outside the cross-tab lock and coalesce unr
   );
   t.onTestFinished(() => {
     stop();
-    setAppGatewayForTests(undefined);
+    setAppGateway(undefined);
   });
   f.hello(0);
   const id = f.subscribe(0).id;

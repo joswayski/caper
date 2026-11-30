@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext, vi } from "vitest";
-import { AppGateway, setAppGatewayForTests } from "../gateway/client.ts";
+import { AppGateway, setAppGateway } from "../gateway/client.ts";
 import { PublicCallClient, prepareVoiceJoin, waitFor } from "../media/client.ts";
 import { NoiseAssets } from "../media/noise-assets.ts";
 import { callAudio } from "../media/call-audio.ts";
@@ -268,7 +268,7 @@ function setup(t: TestContext, config: { eventsReady?: boolean } = {}) {
     () => new Socket(),
     () => 0,
   );
-  setAppGatewayForTests(gateway);
+  setAppGateway(gateway);
   const transport: typeof fetch = (input, init) => fetch(input, init);
   const client = new PublicCallClient((state) => states.push(state), "/api/media", transport);
   // These tests isolate signaling with raw mock tracks; enhanced audio is tested separately.
@@ -277,7 +277,7 @@ function setup(t: TestContext, config: { eventsReady?: boolean } = {}) {
     client.leaveImmediately();
     await tick();
     gateway.destroy();
-    setAppGatewayForTests(undefined);
+    setAppGateway(undefined);
     restore.reverse().forEach((fn) => fn());
   });
   return {
@@ -3360,13 +3360,13 @@ test("join preparation targets member channels only, at most every few seconds",
   const commands: Array<{ method: string; channelId?: string }> = [];
   const restoreWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { value: globalThis, configurable: true });
-  setAppGatewayForTests({
+  setAppGateway({
     command: async (request: { method: string; channelId?: string }) => {
       commands.push(request);
     },
   } as unknown as AppGateway);
   t.onTestFinished(() => {
-    setAppGatewayForTests(undefined);
+    setAppGateway(undefined);
     if (restoreWindow) Object.defineProperty(globalThis, "window", restoreWindow);
     else Reflect.deleteProperty(globalThis, "window");
   });

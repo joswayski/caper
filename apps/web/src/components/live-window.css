@@ -220,127 +220,44 @@
   backface-visibility: hidden;
 }
 
-.live-app {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  transform-style: preserve-3d;
-}
-.live-app .call-header {
-  display: none;
-}
-.live-app :is(.spaces-state, .spaces-empty) {
-  min-height: 0;
-  height: 100%;
-  overflow: auto;
-}
-.live-app .space-rail {
-  border-radius: 6px 0 0 6px;
-}
-.live-app .space-member-presence {
-  border-radius: 0 6px 6px 0;
-  padding-top: 48px;
-}
-
-/* The real room (pages/Call.tsx), fitted to the window instead of the page. */
-.live-app .call-page {
-  height: 100%;
-  min-height: 0;
-  background: transparent;
-  transform-style: preserve-3d;
-}
-.live-app .call-room {
+/* The real app (the /demo route) in a frame. It is a picture until opened. */
+.live-frame {
   width: 100%;
   height: 100%;
-  min-height: 0;
-  margin: 0;
-  overflow: visible;
   border: 0;
-  border-radius: 0 0 6px 6px;
-  background: transparent;
-  transform-style: preserve-3d;
+  background: var(--surface);
+  pointer-events: none;
 }
-/* Edge-to-edge room surfaces share the chassis plane. Raising the whole room
-   projects its right edge beyond the titlebar when tilted. Only inset panels
-   lift above it. */
-.live-app .people-panel {
-  transform-style: preserve-3d;
+.live-stage[data-active] .live-frame {
+  pointer-events: auto;
 }
-.live-app .call-room:not(.spaces-room) > .people-panel {
-  border-radius: 6px 0 0 6px;
+.live-stage[data-active] .live-activator {
+  display: none;
 }
-.live-app .spaces-room > .people-panel {
-  border-radius: 0;
+.live-close {
+  position: absolute;
+  top: -44px;
+  right: 0;
+  z-index: 21;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: var(--surface-raised);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
 }
-.live-app .voice-panel {
-  transform: translateZ(calc(var(--depth) * 18px));
+.live-stage[data-active] .live-scene[data-mode="expand"][data-settled] .live-close {
+  display: inline-flex;
+  animation: live-fade var(--motion-short, 0.2s) var(--ease-out) backwards;
 }
-.live-app .stage {
-  overflow: hidden auto;
-  border-radius: 0 6px 6px 0;
-}
-.live-app .spaces-room:has(> .space-member-presence) > .stage {
-  border-radius: 0;
-}
-@media (min-width: 761px) {
-  /* Put the sidebar's channel and the chat header on one 60px header line. */
-  .live-app .sidebar-channels {
-    padding-top: 10px;
-  }
-  .live-app .chat-layout {
-    --chat-header-height: 61px;
-  }
-  /* Spaces already provide their own aligned 54px navigation header. */
-  .live-app .spaces-room .sidebar-channels {
-    padding-top: 0;
-  }
-  .live-app .spaces-room .chat-layout {
-    --chat-header-height: 54px;
-  }
-  /* A wide saved app sidebar must not overwhelm the homepage room. */
-  .live-app .people-panel {
-    max-width: 260px;
-  }
-  .live-app .spaces-room > .people-panel {
-    max-width: min(260px, max(220px, calc(100cqw - 380px)));
-  }
-}
-@media (min-width: 761px) and (max-width: 1099px) {
-  .live-app .spaces-room:has(> .space-member-presence) > .stage {
-    border-radius: 0 6px 0 0;
-  }
-  .live-app .spaces-room:has(> .space-member-presence) > .space-member-presence {
-    border-radius: 0 0 6px 0;
-  }
-}
-@media (max-width: 760px) {
-  .live-app .people-panel {
-    border-radius: 0;
-  }
-  .live-app .stage {
-    border-radius: 0 0 6px 6px;
-  }
-  .live-app .spaces-room:has(> .space-member-presence) > .stage {
-    border-radius: 0;
-  }
-  .live-app .spaces-room:has(> .space-member-presence) > .space-member-presence {
-    border-radius: 0 0 6px 0;
-  }
-  .live-app .space-member-presence {
-    padding-top: 0;
-  }
-  /* The phone layout stacks the roster above the chat. In the small resting
-     card, keep the roster short so the conversation shows; opening the window
-     restores the full layout. */
-  .live-stage:not([data-active]) .live-app .sidebar-channels {
-    flex: none;
-    padding: 10px 12px;
-  }
-  .live-stage:not([data-active]) .live-app .voice-occupants {
-    display: none;
-  }
-  .live-stage:not([data-active]) .live-app .voice-panel {
-    display: none;
+@media (hover: hover) {
+  .live-close:hover {
+    color: var(--text);
   }
 }
 
@@ -349,7 +266,7 @@
    instead of the control drawn on top). The chassis has no thickness by now,
    so dropping the 3D structure causes no visible change. */
 .live-scene[data-settled],
-.live-scene[data-settled] :is(.live-window, .live-app, .call-page, .call-room, .people-panel, .voice-panel) {
+.live-scene[data-settled] .live-window {
   transform: none;
   transform-style: flat;
 }
@@ -364,14 +281,6 @@
 .live-scene[data-mode="expand"][data-settled] .live-window {
   overflow: hidden;
 }
-.live-scene[data-mode="expand"][data-settled] .live-app .call-room,
-.live-scene[data-mode="expand"][data-settled]
-  .live-app
-  .call-room
-  > :is(.space-rail, .people-panel, .stage, .space-member-presence) {
-  border-radius: 0;
-}
-
 /* The join pill floats above the window in the same 3D scene, so rotating the
    demo moves the pill with perspective and parallax, not just an in-place tilt.
    A generous Z offset keeps tilted content planes from ever clipping through it. */
@@ -515,327 +424,11 @@
   }
 }
 
-/* The conversation keeps a native scrolling history in the tilted scene. */
-.sim-demo {
-  --channel-sidebar-inset: 12px;
-  height: 100%;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 60px 260px minmax(0, 1fr);
-  overflow: hidden;
-  border-radius: inherit;
-  background: var(--surface-conversation);
-}
-/* Decorative content must not trigger the real app's hover styles or profile
-   tooltips. Keep hit testing only on scroll regions; presses still reach the
-   stage's drag handler. The join link sits outside this illustration. */
-.sim-demo,
-.sim-demo * {
-  pointer-events: none;
-}
-.sim-demo :is(.sim-channel-list, .sim-messages, .chat-jump-latest button, .chat-text-spoiler) {
-  pointer-events: auto;
-}
-/* Use the real sidebar/channel/voice CSS, not a second imitation of its roster. */
-.sim-sidebar .sidebar-channels {
-  padding: 0 16px 18px;
-}
-.sim-brand {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 8px;
-  font-size: 0.94rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-.sim-brand svg {
-  width: 16px;
-  color: var(--text-muted);
-}
-.sim-section-toggle {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
-  color: var(--text-muted);
-  font-size: 0.76rem;
-  font-weight: 700;
-}
-.sim-section-toggle .section-count {
-  margin-left: 0;
-}
-.sim-section-actions {
-  display: flex;
-  gap: 8px;
-  color: var(--text-muted);
-}
-.sim-sidebar .browse-channels {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  color: var(--text-muted);
-  font-size: 0.76rem;
-}
-.sim-sidebar .browse-channels svg {
-  flex: none;
-  width: 30px;
-  height: 16px;
-}
-/* Just two rows, one of them #general's live card: keep them whole; on short
-   screens the sidebar scrolls below them, as in the app. */
-.sim-sidebar .sim-channel-list {
-  flex: none;
-}
-.sim-demo
-  :is(
-    .channel-select,
-    .channel-manage,
-    .channel-join,
-    .browse-channels,
-    .voice-hangup,
-    .account-profile,
-    .voice-icon-button,
-    .call-settings-trigger,
-    .member-list-toggle,
-    .chat-reaction,
-    .chat-thread-summary,
-    .chat-edited,
-    .live-card,
-    .space-rail button,
-    .notifications-entry,
-    .chat-attach,
-    .chat-composer-tool,
-    .chat-rich-input,
-    .chat-voice-play
-  ) {
-  cursor: inherit;
-}
-.sim-demo :is(.live-avatar, .direct-avatar, .account-avatar, .chat-avatar, .chat-thread-avatars > span) > .sim-avatar {
-  width: 100%;
-  height: 100%;
-}
-/* Like the app (#451, #644), the 40px account row and its border pixels match
-   the 42px single-line composer, sharing its --workspace-bottom-inset. */
-.sim-voice-panel {
-  margin-bottom: var(--workspace-bottom-inset);
-}
-/* A desktop canvas on every device: touch screens keep the 32px row the
-   account row beside it keeps, not the app's 44px touch target. */
-.sim-voice-panel .account-shortcuts .notifications-entry {
-  min-height: 32px;
-}
-.sim-avatar {
-  width: 34px;
-  height: 34px;
-  display: block;
-  flex: none;
-  border-radius: var(--radius-avatar);
-  background-size: 100% 100%;
-}
-.sim-chat {
-  min-height: 0;
-  grid-template-rows: 54px minmax(0, 1fr) auto auto;
-}
-.sim-channel-heading {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-/* Voice lives in the sidebar's live cards, as in the app; the header keeps only Members. */
-.sim-chat > .chat-heading > .member-list-toggle {
-  margin-left: auto;
-}
-.sim-channel-heading > svg {
-  width: 14px;
-  height: 14px;
-  color: var(--text-muted);
-}
-/* The scaled desktop canvas keeps the desktop composer on phones and touch screens. */
-.sim-demo .chat-composer form[data-voice] .chat-rich-input {
-  padding-right: 84px;
-}
-/* Positions Jump to latest over the timeline's corner, as in the app. */
-.sim-timeline {
-  position: relative;
-  min-height: 0;
-  display: grid;
-}
-.sim-messages {
-  min-height: 0;
-  overflow: hidden auto;
-  scrollbar-width: none;
-}
-.sim-messages::-webkit-scrollbar {
-  display: none;
-}
-.sim-messages:focus-visible {
-  outline: 2px solid var(--terracotta);
-  outline-offset: -2px;
-}
-.sim-message-list {
-  display: flex;
-  flex-direction: column;
-  /* As in the app, clear of the typing row and composer over the list's end. */
-  padding: 12px 0 calc(16px + var(--composer-overlap));
-}
-.sim-message {
-  flex-shrink: 0;
-  animation: sim-enter 0.35s ease-out both;
-}
-/* As in the app, messages recede as they slide under the composer (motion.css). */
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .sim-message {
-      transform-origin: 50% 100%;
-      animation:
-        sim-enter 0.35s ease-out both,
-        caper-recede linear backwards;
-      animation-timeline: auto, view(block auto var(--composer-overlap));
-      animation-range:
-        normal,
-        entry 0% entry 40px;
-    }
-  }
-}
-/* There are no message action buttons to reserve space for in the illustration. */
-.sim-message header,
-.sim-message .chat-pin-marker,
-.sim-demo .sim-message > .chat-avatar + div {
-  padding-right: 0;
-}
-.sim-message header .sim-avatar {
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-avatar);
-}
-.sim-forward-summary {
-  display: inline-block;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--text);
-  font-size: 0.8rem;
-}
-.sim-meme {
-  display: block;
-  width: 140px;
-  max-width: 100%;
-  height: auto;
-  margin-top: 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-.sim-reactions:empty {
-  display: none;
-}
-.sim-reaction img {
-  width: 18px;
-  height: 18px;
-}
-@keyframes sim-enter {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
-
-@media (max-width: 760px) {
-  /* The scene is a scaled desktop canvas even on phones. Override only the
-     real app's phone presentation; signed-in rooms keep their mobile layout. */
-  .sim-demo > .sim-sidebar {
-    display: flex;
-    border-right: 1px solid var(--border);
-    border-bottom: 0;
-  }
-  .sim-sidebar .voice-panel::before {
-    content: "";
-  }
-  .sim-demo .sim-account {
-    height: 40px;
-  }
-  .sim-demo .account-profile,
-  .sim-demo .sim-account :is(.voice-icon-button, .call-settings-trigger) {
-    height: 32px;
-  }
-  .sim-demo .sim-account :is(.voice-icon-button, .call-settings-trigger) {
-    width: 28px;
-  }
-  .sim-demo .sim-account .device-menu .call-settings-trigger {
-    width: 16px;
-  }
-  .sim-chat > .chat-heading {
-    gap: 16px;
-    padding: 8px 18px;
-  }
-  .sim-chat .member-list-toggle {
-    display: grid;
-    width: 34px;
-    height: 34px;
-  }
-  /* Decorative rows need desktop sizing, not finger-sized touch targets. */
-  .sim-sidebar .channel-select {
-    min-height: 38px;
-  }
-  .sim-direct .channel-select,
-  .sim-direct .channel-section-heading {
-    min-height: 28px;
-  }
-  .sim-message {
-    padding: 10px 18px;
-  }
-  .sim-chat :is(.sim-footer, .sim-typing) {
-    padding-inline: 18px;
-  }
-  .sim-reaction {
-    min-height: 30px;
-    padding-inline: 8px;
-  }
-}
-
-/* Touch screens see the same scaled desktop canvas: keep the live cards' desktop sizes. */
-@media (hover: none), (pointer: coarse) {
-  .sim-demo .live-join {
-    height: 30px;
-    padding: 0 12px;
-    font-size: 0.78rem;
-  }
-  .sim-demo .live-controls :is(.voice-icon-button, .voice-leave) {
-    width: 34px;
-    height: 34px;
-    min-height: 34px;
-  }
-  .sim-demo .live-face {
-    width: 36px;
-    height: 36px;
-  }
-  .sim-demo .live-face > .live-avatar {
-    width: 34px;
-    height: 34px;
-  }
-  .sim-demo .chat-composer-tool {
-    width: 32px;
-    height: 32px;
-  }
-  .sim-demo .chat-composer-tools {
-    margin: 5px 5px 5px 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .live-stage[data-ready],
   .live-stage[data-ready] .live-scene,
   .live-invite,
-  .live-invite i::after,
-  .sim-message,
-  .sim-typing i {
+  .live-invite i::after {
     animation: none;
   }
   .live-glow,
