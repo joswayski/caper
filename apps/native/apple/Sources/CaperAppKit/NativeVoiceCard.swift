@@ -12,8 +12,12 @@ import CaperCore
     private let openChat: () -> Void
     private let observation = NativeObservation()
     private let body = NativeView()
+    /// Your call's Connecting… or running time sits on its heading row, at the
+    /// right like the channel list's counts; another room's names and time sit
+    /// above its faces.
     private let state = NativeStyle.label("", size: 11, bold: true)
-    private let clock = NativeStyle.label("", size: 11)
+    private let clock = NativeStyle.label("", size: 11, bold: true)
+    private let count = NativeStyle.label("", size: 11)
     private let roomOverflow = NativeStyle.label("", size: 10, bold: true)
     private var timer: Timer?
     private var availability: Task<Void, Never>?
@@ -50,8 +54,8 @@ import CaperCore
         self.model = model; self.channelID = channelID; self.heading = heading
         self.panels = panels; self.openChat = openChat
         super.init()
-        addSubview(heading); addSubview(body); addSubview(join)
-        [state, clock, roomOverflow, mute, deafen, leave].forEach { body.addSubview($0) }
+        addSubview(heading); addSubview(body); addSubview(state); addSubview(clock); addSubview(join)
+        [count, roomOverflow, mute, deafen, leave].forEach { body.addSubview($0) }
         roomOverflow.alignment = .center; roomOverflow.wantsLayer = true
         roomOverflow.layer?.backgroundColor = NativeStyle.raised.cgColor
         roomOverflow.layer?.cornerRadius = 10
@@ -62,6 +66,8 @@ import CaperCore
         clock.alignment = .right
         clock.setAccessibilityLabel("Voice session duration")
         state.setAccessibilityIdentifier("voice-call-status")
+        count.textColor = NativeStyle.muted
+        count.setAccessibilityIdentifier("voice-call-count")
         mute.setAccessibilityIdentifier("voice-call-mute")
         deafen.setAccessibilityIdentifier("voice-call-deafen")
         leave.setAccessibilityIdentifier("voice-call-leave")
@@ -97,10 +103,14 @@ import CaperCore
         layer?.borderWidth = live ? 1 : 0
         layer?.borderColor = (own ? CaperThemeStore.callBorderColor : CaperThemeStore.roomBorderColor).cgColor
         setAccessibilityIdentifier(own ? "voice-call-card" : "live-room-\(channelID)")
-        state.stringValue = own ? VoicePresentation.pending(model.voice) ?? "You’re in · \(people.count)"
-            : LiveNow.names(occupants.map(\.name))
+        let pending = own ? VoicePresentation.pending(model.voice) : nil
+        state.stringValue = own ? pending ?? "" : LiveNow.names(occupants.map(\.name))
         state.toolTip = state.stringValue
-        state.textColor = own && VoicePresentation.pending(model.voice) != nil ? NSColor(VoicePresentation.connecting) : NativeStyle.muted
+        state.textColor = pending != nil ? NSColor(VoicePresentation.connecting) : NativeStyle.muted
+        state.alignment = own ? .right : .left
+        state.isHidden = !live || (own && pending == nil)
+        count.stringValue = LiveNow.people(people.count)
+        count.isHidden = !own || people.isEmpty
         mute.isHidden = !own; deafen.isHidden = !own; leave.isHidden = !own
         updateToggle(mute, on: model.voice.muted, onLabel: "Unmute microphone", offLabel: "Mute microphone", onSymbol: "mic.slash", offSymbol: "mic", value: "Muted")
         updateToggle(deafen, on: model.voice.deafened, onLabel: "Undeafen audio", offLabel: "Deafen audio", onSymbol: "speaker.slash", offSymbol: "headphones", value: "Deafened")
@@ -142,8 +152,11 @@ import CaperCore
 
     func height(width: CGFloat) -> CGFloat {
         guard live else { return 32 }
-        return own ? 32 + 28 + CGFloat(faceRows(width: width)) * 44 + 54 : 112
+        guard own else { return 112 }
+        // Heading, faces, "N people", then the controls, on one 12-point inset.
+        return Self.ownBodyTop + CGFloat(faceRows(width: width)) * 44 + (people.isEmpty ? 0 : 20) + 10 + 32 + 12
     }
+    private static let ownBodyTop: CGFloat = 40
     private func faceRows(width: CGFloat) -> Int {
         let columns = LiveNow.columns(width: Double(max(0, width - 24)), pitch: 44)
         let count = min(people.count, LiveNow.faceSlots(columns: columns))
@@ -155,13 +168,28 @@ import CaperCore
         // A quiet channel's row spans the card, as web's: its highlight runs
         // under the headphones, which sit left of the row's options.
         let row = heading as? NavigationRow
-        row?.trailingReserve = live ? 0 : 28
         heading.frame = NSRect(x: live ? 3 : 0, y: live ? 3 : 0, width: max(0, bounds.width - (live ? 6 : row == nil ? 32 : 0)), height: 32)
-        body.frame = NSRect(x: 12, y: 36, width: max(0, bounds.width - 24), height: max(0, bounds.height - 48))
+        let top = own ? Self.ownBodyTop : 36
+        body.frame = NSRect(x: 12, y: top, width: max(0, bounds.width - 24), height: max(0, bounds.height - top - 12))
         let width = body.bounds.width
-        clock.frame = NSRect(x: max(0, width - 58), y: 0, width: 58, height: 18)
-        state.frame = NSRect(x: 0, y: 0, width: max(0, width - (clock.isHidden ? 0 : 64)), height: 18)
+        if own {
+            // Centered on the heading's line, ending where the row's options begin,
+            // so the name, status and options read as one row.
+            let shown = state.isHidden ? clock : state
+            let textWidth = min(ceil(shown.cell?.cellSize.width ?? 0), max(0, heading.frame.width / 2))
+            let textHeight = ceil(shown.cell?.cellSize.height ?? 16)
+            let trailing = heading.frame.maxX - (row == nil ? 9 : 32)
+            state.frame = NSRect(x: trailing - textWidth, y: heading.frame.midY - textHeight / 2, width: textWidth, height: textHeight)
+            clock.frame = state.frame
+            // The name truncates before the status rather than running under it.
+            if let row { row.trailingReserve = textWidth + 8 } else { heading.frame.size.width -= textWidth + 8 }
+        } else {
+            row?.trailingReserve = live ? 0 : 28
+            clock.frame = NSRect(x: body.frame.maxX - 58, y: top, width: 58, height: 18)
+            state.frame = NSRect(x: body.frame.minX, y: top, width: max(0, width - (clock.isHidden ? 0 : 64)), height: 18)
+        }
         updateFaces()
+        count.frame = NSRect(x: 0, y: CGFloat(faceRows(width: bounds.width)) * 44 + 4, width: width, height: 16)
         mute.frame = NSRect(x: 0, y: body.bounds.height - 32, width: 32, height: 32)
         deafen.frame = NSRect(x: 38, y: body.bounds.height - 32, width: 32, height: 32)
         leave.frame = NSRect(x: max(76, width - 32), y: body.bounds.height - 32, width: 32, height: 32)
@@ -204,7 +232,7 @@ import CaperCore
         let roomPitch = min(26, max(0, (roomWidth - 32 - (overflowWidth > 0 ? overflowWidth + 4 : 0)) / CGFloat(max(1, faceOrder.count - 1))))
         for (index, face) in faceOrder.enumerated() {
             if face.superview == nil { body.addSubview(face) }
-            face.frame = own ? NSRect(x: CGFloat(index % columns) * 44, y: 24 + CGFloat(index / columns) * 44, width: 44, height: 44)
+            face.frame = own ? NSRect(x: CGFloat(index % columns) * 44 - 4, y: CGFloat(index / columns) * 44, width: 44, height: 44)
                 : NSRect(x: CGFloat(index) * roomPitch, y: 28, width: 32, height: 32)
         }
         roomOverflow.frame = NSRect(x: CGFloat(max(0, faceOrder.count - 1)) * roomPitch + 36, y: 34, width: overflowWidth, height: 20)
@@ -255,9 +283,11 @@ import CaperCore
         RunLoop.main.add(timer, forMode: .common); self.timer = timer
     }
     private func updateClock() {
-        clock.isHidden = startedAt == nil
+        clock.isHidden = startedAt == nil || !live || (own && VoicePresentation.pending(model.voice) != nil)
         clock.stringValue = startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) } ?? ""
         clock.setAccessibilityValue(clock.stringValue)
+        // Your call's clock is sized to its text; give it room as it grows (1:00:00).
+        if own, !clock.isHidden, ceil(clock.cell?.cellSize.width ?? 0) > clock.frame.width, clock.frame.width < heading.frame.width / 2 { needsLayout = true }
     }
 }
 

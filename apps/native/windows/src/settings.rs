@@ -3162,10 +3162,21 @@ impl App {
                     audio.deafened,
                 ),
             ] {
+                let (bx, by, _, bh) = self.foot_button_rect(button);
+                let (cx, _, cw, _) = self.foot_button_rect(chevron);
+                let pair = rect(bx - dx, by, cx - dx + cw, by + bh);
                 if off {
-                    let (bx, by, _, bh) = self.foot_button_rect(button);
-                    let (cx, _, cw, _) = self.foot_button_rect(chevron);
-                    fill_round(dc, rect(bx - dx, by, cx - dx + cw, by + bh), 6.0, &wash);
+                    fill_round(dc, pair, 6.0, &wash);
+                }
+                // A chevron's menu is for the control beside it: hovering or
+                // opening it washes the pair, the chevron a step brighter.
+                let menu = if chevron == FootButton::InputOptions {
+                    MenuKind::Input
+                } else {
+                    MenuKind::Output
+                };
+                if self.audio_hover == Some(chevron) || open == Some(menu) {
+                    fill_round(dc, pair, 6.0, if off { &wash } else { &g.brushes.hover });
                 }
             }
             for b in FootButton::ALL {
@@ -3190,7 +3201,7 @@ impl App {
                     FootButton::Mute => (Icon::Mic, 5.0),
                     FootButton::Deafen if on => (Icon::VolumeX, 5.0),
                     FootButton::Deafen => (Icon::Headphones, 5.0),
-                    _ => (Icon::ChevronDown, 2.0),
+                    _ => (Icon::ChevronDown, 3.0),
                 };
                 let side = (bw - 2.0 * inset).min(18.0);
                 let (ix, iy) = (r.left + (bw - side) / 2.0, r.top + (bh - side) / 2.0);

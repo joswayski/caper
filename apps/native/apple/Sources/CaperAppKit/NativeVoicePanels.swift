@@ -8,6 +8,9 @@ import CaperCore
     private var popover: NSPopover?
     private weak var previousResponder: NSResponder?
     private weak var parentWindow: NSWindow?
+    /// The control whose popover is open, so its owner can keep it lit.
+    private(set) weak var anchor: NSView?
+    var anchorChanged: (() -> Void)?
     init(model: AppModel) { self.model = model; super.init() }
 
     func participants(from view: NSView, expanding id: String?) {
@@ -31,6 +34,7 @@ import CaperCore
         controller.preferredContentSize = content.frame.size
         popover.contentViewController = controller
         popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxX)
+        anchor = view; anchorChanged?()
     }
     func close() { popover?.animates = false; popover?.close() }
     func popoverShouldClose(_ popover: NSPopover) -> Bool { popover.animates = false; return true }
@@ -39,6 +43,7 @@ import CaperCore
         closed.contentViewController = nil
         guard popover === closed else { return }
         popover = nil
+        anchor = nil; anchorChanged?()
         if let previousResponder, let parentWindow,
            (previousResponder as? NSView)?.window === parentWindow {
             parentWindow.makeFirstResponder(previousResponder)

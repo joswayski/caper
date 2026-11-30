@@ -663,6 +663,10 @@ impl App {
             }
             glib::ControlFlow::Continue
         });
+        if let Some(pair) = anchor.parent() {
+            pair.add_css_class("menu-open");
+            popover.connect_closed(move |_| pair.remove_css_class("menu-open"));
+        }
         super::popup(&popover, anchor.upcast_ref());
     }
 

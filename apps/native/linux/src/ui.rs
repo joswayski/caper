@@ -1443,7 +1443,7 @@ impl Ui {
         deafen.add_css_class("flat");
         let options = |name: &str| {
             let button: gtk::Button = crate::app::named("GtkButton", name);
-            let image = images.icon_image(Icon::ChevronDown, "#b9bcbe", 12);
+            let image = images.icon_image(Icon::ChevronDown, "#b9bcbe", 10);
             image.set_halign(gtk::Align::Center);
             image.set_valign(gtk::Align::Center);
             button.set_child(Some(&image));
@@ -1457,10 +1457,22 @@ impl Ui {
         dock.append(&dnd);
         dock.append(&names);
         let audio = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        audio.append(&mic);
-        audio.append(&input_options);
-        audio.append(&deafen);
-        audio.append(&output_options);
+        // Each control with its chevron: the chevron's menu is for the control
+        // beside it, so hovering the chevron washes the pair (`menu-open` while
+        // its menu shows, `audio::device_menu`).
+        for (control, chevron) in [(&mic, &input_options), (&deafen, &output_options)] {
+            let pair = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            pair.add_css_class("audio-pair");
+            pair.append(control);
+            pair.append(chevron);
+            let motion = gtk::EventControllerMotion::new();
+            let lit = pair.clone();
+            motion.connect_enter(move |_, _, _| lit.add_css_class("chevron-hover"));
+            let lit = pair.clone();
+            motion.connect_leave(move |_| lit.remove_css_class("chevron-hover"));
+            chevron.add_controller(motion);
+            audio.append(&pair);
+        }
         dock.append(&audio);
         dock.append(&settings);
         let call_card = gtk::Box::new(gtk::Orientation::Vertical, 6);

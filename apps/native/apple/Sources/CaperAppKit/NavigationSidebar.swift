@@ -136,6 +136,10 @@ import CaperCore
     private lazy var outputOptions: NativeButton = NativeButton.icon("Audio output options", symbol: "chevron.down") { [weak self] in
         guard let self else { return }; self.voicePanels.audio(input: false, from: self.outputOptions)
     }
+    /// Washes behind Mute and Deafen with their chevrons: a chevron's menu is
+    /// for the control beside it, so hovering or opening it lights the pair.
+    private let inputPair = NativeView(), outputPair = NativeView()
+    private var inputOptionsHovered = false, outputOptionsHovered = false
     /// The gear opens Settings, where every account preference lives.
     private lazy var settings = NativeButton.icon("Account settings", symbol: "gearshape") { [weak self] in self?.showSettings?() }
     /// Do Not Disturb's quick menu; while it is on, a moon replaces the
@@ -165,7 +169,7 @@ import CaperCore
         railScroll.documentView = rail; railScroll.drawsBackground = false
         rail.addSubview(glow)
         glow.sidebarColor = { NativeStyle.sidebar }
-        [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel, panelDivider, activity, feedback,
+        [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel, inputPair, outputPair, panelDivider, activity, feedback,
          accountAvatar, accountName, accountStatus, account, doNotDisturb, mute, inputOptions, deafen, outputOptions, settings,
          moonBadge].forEach { sidebar.addSubview($0) }
         accountStatus.setAccessibilityElement(false)
@@ -230,6 +234,18 @@ import CaperCore
         deafen.setAccessibilityIdentifier("deafen-toggle")
         inputOptions.setAccessibilityIdentifier("microphone-options")
         outputOptions.setAccessibilityIdentifier("output-options")
+        // A small chevron beside its control, not a second icon its size.
+        for button in [inputOptions, outputOptions] {
+            button.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+            button.imageScaling = .scaleNone
+        }
+        for pair in [inputPair, outputPair] {
+            pair.layer?.cornerRadius = 8; pair.isHidden = true; pair.setAccessibilityElement(false)
+        }
+        inputOptions.hoverChanged = { [weak self] hovered in self?.inputOptionsHovered = hovered; self?.updatePairs() }
+        outputOptions.hoverChanged = { [weak self] hovered in self?.outputOptionsHovered = hovered; self?.updatePairs() }
+        voicePanels.anchorChanged = { [weak self] in self?.updatePairs() }
         settings.setAccessibilityIdentifier("account-settings-menu")
         error.textColor = NativeStyle.error
         observation.start { [weak self] in self?.render() }
@@ -318,6 +334,8 @@ import CaperCore
         inputOptions.frame = NSRect(x: deafen.frame.minX - 18, y: row, width: 16, height: 32)
         mute.frame = NSRect(x: inputOptions.frame.minX - 28, y: row, width: 28, height: 32)
         doNotDisturb.frame = NSRect(x: mute.frame.minX - 28, y: row, width: 28, height: 32)
+        inputPair.frame = mute.frame.union(inputOptions.frame)
+        outputPair.frame = deafen.frame.union(outputOptions.frame)
         account.frame = NSRect(x: accountPanel.frame.minX + 5, y: row, width: max(0, doNotDisturb.frame.minX - 4 - accountPanel.frame.minX - 5), height: 32)
         accountAvatar.frame = NSRect(x: account.frame.minX + 4, y: row + 1, width: 30, height: 30)
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -346,6 +364,14 @@ import CaperCore
         }
         glow.update(railWidth: Self.railWidth, tileSide: NativeRailFace.side, tileRadius: NativeRailFace.corner, tiles: tiles,
                     selected: model.openingSpaceID ?? model.selectedSpaceID)
+    }
+
+    private func updatePairs() {
+        for (pair, options, hovered, off) in [(inputPair, inputOptions, inputOptionsHovered, model.voice.muted),
+                                              (outputPair, outputOptions, outputOptionsHovered, model.voice.deafened)] {
+            pair.isHidden = !(hovered || voicePanels.anchor === options) || !options.isEnabled
+            pair.layer?.backgroundColor = (off ? NativeStyle.voiceOff.withAlphaComponent(0.16) : NativeStyle.hoverWash).cgColor
+        }
     }
 
     private func render() {
@@ -563,6 +589,7 @@ import CaperCore
         deafen.setAccessibilityValue(model.voice.deafened ? "Deafened" : "On")
         deafen.contentTintColor = model.voice.deafened ? NativeStyle.voiceOff : NativeStyle.muted
         outputOptions.contentTintColor = deafen.contentTintColor
+        updatePairs()
         error.stringValue = model.voice.error ?? model.notificationError ?? model.error ?? ""
         if !error.stringValue.isEmpty { channels.append(error, height: 30) }
         channels.endUpdates(); directs.endUpdates()

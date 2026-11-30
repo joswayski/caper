@@ -2174,6 +2174,14 @@ try {
     screenshot("voice-prejoin-deafened-hover");
     click("Undeafen audio");
     if (evaluate(`return !!document.querySelector('[aria-label="Unmute microphone"]');`)) click("Unmute microphone");
+    // A chevron's menu is for the control beside it: hovering the chevron lights the
+    // pair; hovering the microphone lights only the microphone.
+    const inputPair = `getComputedStyle(document.querySelector('[aria-label="Input Options"]').closest('.voice-action-group')).backgroundColor`;
+    browser("hover", '[aria-label="Mute microphone"]');
+    wait(`${inputPair} === 'rgba(0, 0, 0, 0)'`);
+    browser("hover", '[aria-label="Input Options"]');
+    wait(`${inputPair} !== 'rgba(0, 0, 0, 0)'`);
+    screenshot("voice-input-chevron-hover");
     // One click on the channel row joins; your call card appears at the top of the channels.
     click("Join voice in #general");
     wait(`document.querySelector('.live-call [aria-label="Leave voice"]')`);

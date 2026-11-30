@@ -850,7 +850,7 @@ impl App {
                         b.remove_css_class("voice-off");
                     }
                 }
-                let image = self.images.icon_image(Icon::ChevronDown, tint(off), 12);
+                let image = self.images.icon_image(Icon::ChevronDown, tint(off), 10);
                 image.set_halign(gtk::Align::Center);
                 image.set_valign(gtk::Align::Center);
                 chevron.set_child(Some(&image));

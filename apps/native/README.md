@@ -335,17 +335,18 @@ management, using real clicks and keyboard input.
 - Voice (design H): channels are text and voice together, and the conversation
   header has no voice controls. A live channel's row grows in place into a card
   (no "Live now" heading); pressing the card outside its controls opens that
-  chat. Your call's card shows "You're in · N" or Connecting…, a timer, faces
-  (you first, at most two rows, "+N" past ten), and Mute, Deafen and Leave (or
-  Cancel). Right-click, long press or the accessibility action on a face opens
-  the full list with per-person volume (beside the sidebar when wide, a sheet on
-  phones). Other live rows add faces, names, timer and Join/Switch. Only voice
-  with no row in the listed space (your call elsewhere, a visited feedback
-  channel) sits above Channels; collapsing Channels keeps live cards. Quiet rows
-  keep a headphones join (hover-revealed on Mac and Rust desktop; dimmed with a
-  44-point target on touch and in Rust desktop windows 760px or narrower).
-  Phones add a 56-point strip under the chat header: your call's faces (up to
-  five, or four and "+N") and Mute, or who is talking there with Join.
+  chat. Your call's card keeps Connecting… or its timer on the channel's row,
+  then faces (you first, at most two rows, "+N" past ten), "N people", and Mute,
+  Deafen and Leave (or Cancel). Right-click, long press or the accessibility
+  action on a face opens the full list with per-person volume (beside the
+  sidebar when wide, a sheet on phones). Other live rows add faces, names, timer
+  and Join/Switch. Only voice with no row in the listed space (your call
+  elsewhere, a visited feedback channel) sits above Channels; collapsing
+  Channels keeps live cards. Quiet rows keep a headphones join (hover-revealed
+  on Mac and Rust desktop; dimmed with a 44-point target on touch and in Rust
+  desktop windows 760px or narrower). Phones add a 56-point strip under the chat
+  header: your call's faces (up to five, or four and "+N") and Mute, or who is
+  talking there with Join.
 - Members stay on the right: a column when there is room, an overlay below the
   chat header otherwise; never under the composer.
 - Desktop sidebar drag, arrow keys, bounds, double-click reset and restored

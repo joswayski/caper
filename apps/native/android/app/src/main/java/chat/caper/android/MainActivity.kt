@@ -1724,10 +1724,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             if (!narrow && BuildConfig.ENABLE_NATIVE_VOICE) {
                 // Web: mute and deafen wait while the Audio test holds the microphone.
                 val monitoring = Modifier.semantics { if (voice.monitoring) stateDescription = "Stop mic test to change mute" }
-                IconButton({ Haptics.toggle(view, on = !voice.muted); VoiceCallService.toggleMute(context) }, Modifier.size(40.dp).then(monitoring).then(if (voice.muted) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.muted) painterResource(R.drawable.lucide_mic_off) else painterResource(R.drawable.lucide_mic), if (voice.muted) "Unmute microphone" else "Mute microphone", Modifier.size(18.dp), tint = if (voice.muted) VoiceOff else TextMuted) }
-                AudioOptionsMenu(input = true, voice = voice)
-                IconButton({ Haptics.toggle(view, on = !voice.deafened); VoiceCallService.toggleDeafen(context) }, Modifier.size(40.dp).semantics { if (voice.monitoring) stateDescription = "Stop mic test to change deafen" }.then(if (voice.deafened) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.deafened) painterResource(R.drawable.lucide_volume_x) else painterResource(R.drawable.lucide_headphones), if (voice.deafened) "Undeafen audio" else "Deafen audio", Modifier.size(18.dp), tint = if (voice.deafened) VoiceOff else TextMuted) }
-                AudioOptionsMenu(input = false, voice = voice)
+                AudioOptionsMenu(input = true, voice = voice, off = voice.muted) {
+                    IconButton({ Haptics.toggle(view, on = !voice.muted); VoiceCallService.toggleMute(context) }, Modifier.size(40.dp).then(monitoring).then(if (voice.muted) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.muted) painterResource(R.drawable.lucide_mic_off) else painterResource(R.drawable.lucide_mic), if (voice.muted) "Unmute microphone" else "Mute microphone", Modifier.size(18.dp), tint = if (voice.muted) VoiceOff else TextMuted) }
+                }
+                AudioOptionsMenu(input = false, voice = voice, off = voice.deafened) {
+                    IconButton({ Haptics.toggle(view, on = !voice.deafened); VoiceCallService.toggleDeafen(context) }, Modifier.size(40.dp).semantics { if (voice.monitoring) stateDescription = "Stop mic test to change deafen" }.then(if (voice.deafened) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.deafened) painterResource(R.drawable.lucide_volume_x) else painterResource(R.drawable.lucide_headphones), if (voice.deafened) "Undeafen audio" else "Deafen audio", Modifier.size(18.dp), tint = if (voice.deafened) VoiceOff else TextMuted) }
+                }
             }
             if (state.account != null) DoNotDisturbButton(state, viewModel)
             IconButton({ show(Overlay.Settings) }, Modifier.size(40.dp).then(LocalSettingsFocus.current?.let { Modifier.focusRequester(it) } ?: Modifier)) {

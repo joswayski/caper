@@ -43,7 +43,7 @@ class VoiceStripUiTest {
 
     @Test fun outputOptionsKeepVolumeAndSelectedDeviceButMoveChoicesToDialog() {
         compose.setContent { CaperTheme {
-            AudioOptionsMenu(false, VoiceState(routes = listOf(AudioRoute(1, "Phone speaker"), AudioRoute(2, "Headset")), selectedRouteId = 1))
+            AudioOptionsMenu(false, VoiceState(routes = listOf(AudioRoute(1, "Phone speaker"), AudioRoute(2, "Headset")), selectedRouteId = 1), off = false) {}
         } }
         compose.onNodeWithContentDescription("Output Options").performClick()
         compose.onNodeWithContentDescription("Output volume").assertExists()

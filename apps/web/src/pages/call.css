@@ -1180,15 +1180,22 @@
 .call-account .voice-icon-button.active {
   color: var(--terracotta-bright);
 }
-/* The chevron half matches its icon half's hover. */
+/* A chevron's menu is for the control beside it, so hovering or opening it washes
+   the whole pair, with the chevron half a step brighter on top. */
+.call-account .voice-action-group:has(.call-settings-trigger:is(:focus-visible, [aria-expanded="true"])) {
+  background: var(--surface-hover);
+}
 .voice-action-group .call-settings-trigger:is(:focus-visible, [aria-expanded="true"]) {
-  background: var(--surface-composer);
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 @media (hover: hover) {
+  .call-account .voice-action-group:has(.call-settings-trigger:hover) {
+    background: var(--surface-hover);
+  }
   .voice-action-group .call-settings-trigger:hover {
-    background: var(--surface-composer);
-    color: #fff;
+    background: var(--surface-hover);
+    color: var(--text);
   }
 }
 .call-account .voice-icon-button[aria-disabled="true"] {
@@ -1240,6 +1247,14 @@
 }
 .call-account .voice-action-group.active {
   background: rgb(212 67 85 / 0.14);
+}
+.call-account .voice-action-group.active:has(.call-settings-trigger:is(:focus-visible, [aria-expanded="true"])) {
+  background: rgb(212 67 85 / 0.2);
+}
+@media (hover: hover) {
+  .call-account .voice-action-group.active:has(.call-settings-trigger:hover) {
+    background: rgb(212 67 85 / 0.2);
+  }
 }
 .call-account .voice-action-group.active :is(.voice-icon-button, .call-settings-trigger) {
   color: var(--voice-off);

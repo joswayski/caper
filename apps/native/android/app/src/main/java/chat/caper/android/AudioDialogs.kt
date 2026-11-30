@@ -11,12 +11,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -74,28 +78,41 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
     MenuButton("What’s new", action = openWhatsNew)
 }
 
-/** Web's Input Options / Output Options menus beside mute and deafen. */
-@Composable internal fun AudioOptionsMenu(input: Boolean, voice: VoiceState) {
+/**
+ * Web's Input Options / Output Options menus beside mute and deafen, with the
+ * control they are for. Hovering or opening the chevron washes the pair, the
+ * chevron a step brighter, since its menu is for the control beside it.
+ */
+@Composable internal fun AudioOptionsMenu(input: Boolean, voice: VoiceState, off: Boolean, control: @Composable () -> Unit) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("audio", android.content.Context.MODE_PRIVATE) }
     var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton({ open = true }, Modifier.size(width = 32.dp, height = 40.dp)) {
-            Icon(painterResource(R.drawable.lucide_chevron_down), if (input) "Input Options" else "Output Options", Modifier.size(12.dp), tint = TextMuted)
-        }
-        DropdownMenu(open, { open = false }, Modifier.width(280.dp), containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AudioDeviceSelector(input, voice)
-                if (input) {
-                    var gain by remember { mutableIntStateOf(preferences.getInt("inputGain", 100)) }
-                    VolumeRow("Input volume", gain)
-                    DefaultSlider(gain.toFloat(), { gain = it.toInt(); VoiceCallService.setInputGain(context, gain) },
-                        Modifier.semantics { contentDescription = "Input volume" }, valueRange = 0f..200f, defaultValue = 100f)
-                } else {
-                    var volume by remember { mutableIntStateOf(preferences.getInt("outputVolume", 100)) }
-                    VolumeRow("Output volume", volume)
-                    DefaultSlider(volume.toFloat(), { volume = it.toInt(); VoiceCallService.setOutputVolume(context, volume) },
-                        Modifier.semantics { contentDescription = "Output volume" }, valueRange = 0f..200f, defaultValue = 100f)
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    val lit = hovered || open
+    val wash = if (off) VoiceOff.copy(alpha = 0.1f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    Row(Modifier.clip(RoundedCornerShape(8.dp)).background(if (lit) wash else Color.Transparent), verticalAlignment = Alignment.CenterVertically) {
+        control()
+        Box {
+            IconButton({ open = true }, Modifier.size(width = 32.dp, height = 40.dp)
+                .background(if (lit) wash else Color.Transparent, RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)), interactionSource = hover) {
+                Icon(painterResource(R.drawable.lucide_chevron_down), if (input) "Input Options" else "Output Options", Modifier.size(12.dp),
+                    tint = if (off) VoiceOff else if (lit) MaterialTheme.colorScheme.onSurface else TextMuted)
+            }
+            DropdownMenu(open, { open = false }, Modifier.width(280.dp), containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AudioDeviceSelector(input, voice)
+                    if (input) {
+                        var gain by remember { mutableIntStateOf(preferences.getInt("inputGain", 100)) }
+                        VolumeRow("Input volume", gain)
+                        DefaultSlider(gain.toFloat(), { gain = it.toInt(); VoiceCallService.setInputGain(context, gain) },
+                            Modifier.semantics { contentDescription = "Input volume" }, valueRange = 0f..200f, defaultValue = 100f)
+                    } else {
+                        var volume by remember { mutableIntStateOf(preferences.getInt("outputVolume", 100)) }
+                        VolumeRow("Output volume", volume)
+                        DefaultSlider(volume.toFloat(), { volume = it.toInt(); VoiceCallService.setOutputVolume(context, volume) },
+                            Modifier.semantics { contentDescription = "Output volume" }, valueRange = 0f..200f, defaultValue = 100f)
+                    }
                 }
             }
         }

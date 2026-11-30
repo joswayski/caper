@@ -125,7 +125,7 @@ final class NativeChannelView: UIStackView {
         card = NativeVoiceCard(model: model, channelID: id, present: present, open: open)
         super.init(frame: .zero); axis = .vertical; spacing = 0
         header.spacing = 2; header.alignment = .center
-        for view in [name, muteIcon, countIcon, count, quick, options] { header.addArrangedSubview(view) }
+        for view in [name, muteIcon, countIcon, count, card.headingStatus, quick, options] { header.addArrangedSubview(view) }
         addArrangedSubview(header); addArrangedSubview(card)
         layer.cornerRadius = 10
         name.titleLabel?.font = UIKitStyle.font(13, .medium); name.contentHorizontalAlignment = .leading
@@ -195,7 +195,11 @@ final class NativeChannelView: UIStackView {
         name.accessibilityIdentifier = external ? (own ? "voice-call-channel" : "live-room-channel-\(id)") : "channel-\(id)"
         count.text = "\(people.count)"; count.accessibilityLabel = directCall ? DirectCall.inCall(people.count) : "\(people.count) in voice"; count.accessibilityIdentifier = "voice-count-\(id)"
         count.isHidden = people.isEmpty || own; countIcon.isHidden = count.isHidden
-        options.isHidden = external || model.detail?.space.demo == true; options.accessibilityLabel = "Channel options for \(channelName)"; options.accessibilityIdentifier = "channel-options-\(id)"
+        options.isHidden = external || model.detail?.space.demo == true
+        // Without options, your call's status keeps the card's inset from the edge.
+        header.isLayoutMarginsRelativeArrangement = options.isHidden
+        header.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 12)
+        options.accessibilityLabel = "Channel options for \(channelName)"; options.accessibilityIdentifier = "channel-options-\(id)"
         quick.isHidden = live || channel == nil
         if let channel {
             let action = ChannelVoiceAction(model: model, channel: channel)
@@ -220,8 +224,11 @@ private final class NativeVoiceCard: UIView {
     private let present: (UIViewController) -> Void
     private let open: () -> Void
     private let observer = ModelObserver()
+    /// Another room's names and time sit above its faces. Your call's count sits
+    /// under its faces, and its Connecting… or running time on the channel's row.
     private let status = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
     private let clock = UIKitStyle.label(size: 11, color: UIColor(CaperTheme.voiceSessionGreen))
+    let headingStatus = UIKitStyle.label(size: 11, weight: .bold, color: UIColor(CaperTheme.voiceSessionGreen))
     private var faces: [String: NativeVoiceFace] = [:]
     private var order: [NativeVoiceFace] = []
     private let overflow = UIKitStyle.label(size: 11, weight: .bold)
@@ -256,6 +263,7 @@ private final class NativeVoiceCard: UIView {
         super.init(frame: .zero)
         for view in [status, clock, overflow, mute, deafen, speaker, leave, join] { view.translatesAutoresizingMaskIntoConstraints = true; addSubview(view) }
         status.accessibilityIdentifier = "voice-call-count"; clock.accessibilityLabel = "Voice session duration"; clock.textAlignment = .right
+        headingStatus.setContentCompressionResistancePriority(.required, for: .horizontal); headingStatus.textAlignment = .right
         mute.accessibilityIdentifier = "voice-call-mute"; deafen.accessibilityIdentifier = "voice-call-deafen"; speaker.accessibilityIdentifier = "voice-call-loudspeaker"; leave.accessibilityIdentifier = "voice-call-leave"
         join.addAction(UIAction { [weak self] _ in if let self, let channel { model.prepareVoiceJoin(channel: channel) } }, for: .touchDown)
         let tap = UITapGestureRecognizer(target: self, action: #selector(opened)); tap.delegate = self; addGestureRecognizer(tap)
@@ -277,9 +285,11 @@ private final class NativeVoiceCard: UIView {
         startedAt = own ? VoicePresentation.startedAt(model) : model.voicePresence.sessionStartedAt(for: channelID) ?? model.visitVoicePresence.sessionStartedAt(for: channelID)
             ?? model.directCallPresence.sessionStartedAt(for: channelID)
         let pending = own ? VoicePresentation.pending(model.voice) : nil
-        status.text = pending ?? (own ? LiveNow.people(people.count) : LiveNow.names(occupants.map(\.name)))
-        status.textColor = pending != nil ? UIColor(VoicePresentation.connecting) : UIKitStyle.muted
-        status.accessibilityIdentifier = pending != nil ? "voice-call-status" : "voice-call-count"
+        status.text = own ? LiveNow.people(people.count) : LiveNow.names(occupants.map(\.name))
+        status.isHidden = own && people.isEmpty
+        headingStatus.textColor = pending != nil ? UIColor(VoicePresentation.connecting) : UIColor(CaperTheme.voiceSessionGreen)
+        headingStatus.accessibilityIdentifier = pending != nil ? "voice-call-status" : "voice-call-duration"
+        headingStatus.accessibilityLabel = pending ?? "Voice session duration"
         mute.isHidden = !own; deafen.isHidden = !own; leave.isHidden = !own; join.isHidden = own || channel == nil
         speaker.isHidden = !own || !model.voice.builtInOutput
         let loud = model.voice.speakerOutput
@@ -297,7 +307,14 @@ private final class NativeVoiceCard: UIView {
         }
         updateClock(); setNeedsLayout(); invalidateIntrinsicContentSize()
     }
-    private func updateClock() { clock.text = startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) }; clock.accessibilityValue = clock.text }
+    private func updateClock() {
+        clock.text = startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) }; clock.accessibilityValue = clock.text
+        clock.isHidden = own
+        let pending = own ? VoicePresentation.pending(model.voice) : nil
+        headingStatus.text = pending ?? clock.text
+        headingStatus.accessibilityValue = pending == nil ? clock.text : nil
+        headingStatus.isHidden = !own || headingStatus.text?.isEmpty != false
+    }
     private var columns: Int { LiveNow.columns(width: Double(max(1, bounds.width - 24)), pitch: 44) }
     override var intrinsicContentSize: CGSize {
         let slots = min(people.count, LiveNow.faceSlots(columns: columns))
@@ -305,7 +322,9 @@ private final class NativeVoiceCard: UIView {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        status.frame = CGRect(x: 12, y: 2, width: max(0, bounds.width - 90), height: 18)
+        let rows = own ? CGFloat((min(people.count, LiveNow.faceSlots(columns: columns)) + columns - 1) / columns) : 0
+        status.frame = own ? CGRect(x: 12, y: 8 + rows * 44, width: max(0, bounds.width - 24), height: 16)
+            : CGRect(x: 12, y: 2, width: max(0, bounds.width - 90), height: 18)
         clock.frame = CGRect(x: max(12, bounds.width - 72), y: 2, width: 60, height: 18)
         var next: [String: NativeVoiceFace] = [:]; order = []
         if own {
@@ -330,7 +349,7 @@ private final class NativeVoiceCard: UIView {
         for (id, face) in faces where next[id] == nil { face.removeFromSuperview() }; faces = next
         for (index, face) in order.enumerated() {
             if face.superview == nil { addSubview(face) }
-            face.frame = own ? CGRect(x: 8 + CGFloat(index % columns) * 44, y: 24 + CGFloat(index / columns) * 44, width: 44, height: 44)
+            face.frame = own ? CGRect(x: 8 + CGFloat(index % columns) * 44, y: 4 + CGFloat(index / columns) * 44, width: 44, height: 44)
                 : CGRect(x: 8 + CGFloat(index) * 26, y: 28, width: 32, height: 32)
         }
         overflow.isHidden = own || occupants.count <= 3; overflow.text = "+\(max(0, occupants.count - 3))"

@@ -2125,6 +2125,22 @@ popover.menu check:checked {
   background: alpha(@caper_voice_off, 0.16);
 }
 
+/* A chevron's menu is for the control beside it: hovering or opening it
+   washes the pair, the chevron's own hover a step brighter on top. */
+.dock .audio-pair {
+  border-radius: 6px;
+}
+
+.dock .audio-pair.chevron-hover,
+.dock .audio-pair.menu-open {
+  background: @caper_surface_hover;
+}
+
+.dock .audio-pair.menu-open button.device-options {
+  background: @caper_surface_hover;
+  color: @caper_text;
+}
+
 .voice-roster .voice-timer {
   color: #4aa86b;
   font-feature-settings: "tnum";
