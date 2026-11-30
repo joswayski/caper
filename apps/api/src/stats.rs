@@ -30,7 +30,18 @@ struct Totals {
     /// Other files on messages: photos, videos, audio and documents.
     attachments: i64,
     voice_minutes: i64,
+    /// Separate calls: a channel's voice from the first join until everyone left.
+    voice_calls: i64,
+    /// The most used emoji, most first.
+    #[sqlx(skip)]
+    top_reactions: Vec<TopReaction>,
     updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Serialize, sqlx::FromRow)]
+struct TopReaction {
+    emoji: String,
+    count: i64,
 }
 
 #[derive(Default)]
@@ -70,17 +81,25 @@ async fn stats(State(state): State<AppState>) -> Result<Response, ApiError> {
     Ok(response)
 }
 
-async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
-    // All time. Deleted rows, the Caper team account and the retired public
-    // demo space are excluded; reactions and attachments count only on
-    // messages that are. Open voice stays count up to now.
-    sqlx::query_as(
+/// Messages that count: not deleted and not in the retired demo space.
+macro_rules! live_messages {
+    () => {
         "WITH live AS (
              SELECT m.id FROM public.messages m
              JOIN public.channels c ON c.id=m.channel_id
              LEFT JOIN public.spaces s ON s.id=c.space_id
              WHERE m.deleted_at IS NULL AND NOT coalesce(s.demo,false)
-         ), files AS (
+         )"
+    };
+}
+
+async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
+    // All time. Deleted rows, the Caper team account and the retired public
+    // demo space are excluded; reactions and attachments count only on
+    // messages that are. Open voice stays count up to now.
+    let mut totals: Totals = sqlx::query_as(concat!(
+        live_messages!(),
+        ", files AS (
              SELECT count(*) FILTER (WHERE a.voice) AS voice_messages,
                     count(*) FILTER (WHERE NOT a.voice) AS attachments
              FROM public.assets a JOIN live ON live.id=a.message_id
@@ -97,11 +116,28 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              files.voice_messages, files.attachments,
              (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(left_at, now()) - joined_at))/60), 0)::int8
               FROM public.voice_sessions) AS voice_minutes,
+             -- A stay that starts after every earlier stay in its channel
+             -- ended starts a new call.
+             (SELECT count(*) FILTER (WHERE previous_end IS NULL OR joined_at > previous_end)
+              FROM (SELECT joined_at, max(coalesce(left_at, now())) OVER (
+                        PARTITION BY channel_id ORDER BY joined_at, id
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_end
+                    FROM public.voice_sessions) stays) AS voice_calls,
              now() AS updated_at
-         FROM files",
-    )
+         FROM files"
+    ))
     .fetch_one(pool)
-    .await
+    .await?;
+    totals.top_reactions = sqlx::query_as(concat!(
+        live_messages!(),
+        " SELECT r.emoji, count(*) AS count
+          FROM public.message_reactions r JOIN live ON live.id=r.message_id
+          WHERE r.deleted_at IS NULL
+          GROUP BY r.emoji ORDER BY count DESC, r.emoji LIMIT 3"
+    ))
+    .fetch_all(pool)
+    .await?;
+    Ok(totals)
 }
 
 fn unavailable() -> ApiError {

@@ -3714,7 +3714,7 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
     };
     // Migrations add the Caper team account, which is not a person.
     let owner = fixture("INSERT INTO public.users(external_id,username,display_name) VALUES ('stats-owner','stats_owner','Owner') RETURNING id").await;
-    fixture("INSERT INTO public.users(external_id,username,display_name) VALUES ('stats-other','stats_other','Other') RETURNING id").await;
+    let other = fixture("INSERT INTO public.users(external_id,username,display_name) VALUES ('stats-other','stats_other','Other') RETURNING id").await;
     fixture("INSERT INTO public.users(external_id,username,display_name,deleted_at) VALUES ('stats-gone','stats_gone','Gone',now()) RETURNING id").await;
     let bind = |sql: &'static str, ids: Vec<i64>| {
         let pool = pool.clone();
@@ -3749,17 +3749,27 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
         }
     };
     let recent = message(channel, 1, false).await;
-    message(channel, 40, false).await;
+    let old = message(channel, 40, false).await;
     let deleted = message(channel, 1, true).await;
-    message(direct, 2, false).await;
+    let dm = message(direct, 2, false).await;
     let demo_message = message(demo_channel, 1, false).await;
-    // (message, emoji, removed): only live reactions on counted messages.
-    for (message, emoji, removed) in [
-        (recent, "🔥", false),
-        (recent, "🎉", false),
-        (recent, "👍", true),
-        (deleted, "🔥", false),
-        (demo_message, "🔥", false),
+    // (message, emoji, person, removed): only live reactions on counted
+    // messages. Counting the excluded ones would put 🔥 first.
+    for (message, emoji, user, removed) in [
+        (recent, "🎉", owner, false),
+        (recent, "🎉", other, false),
+        (old, "🎉", owner, false),
+        (old, "🎉", other, false),
+        (old, "😂", owner, false),
+        (old, "😂", other, false),
+        (dm, "😂", owner, false),
+        (recent, "🔥", owner, false),
+        (dm, "🔥", owner, false),
+        (old, "👀", owner, false),
+        (dm, "🔥", other, true),
+        (recent, "👍", owner, true),
+        (deleted, "🔥", owner, false),
+        (demo_message, "🔥", owner, false),
     ] {
         sqlx::query(
             "INSERT INTO public.message_reactions(message_id,emoji,user_id,deleted_at)
@@ -3767,7 +3777,7 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
         )
         .bind(message)
         .bind(emoji)
-        .bind(owner)
+        .bind(user)
         .bind(removed)
         .execute(&pool)
         .await
@@ -3788,19 +3798,40 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
                      VALUES ($1,$2,'attachment',$3,$4,'audio','audio/mp4','a.m4a',10,now(),$5,CASE WHEN $6 THEN now() END)")
             .bind(external).bind(owner).bind(channel).bind(message).bind(voice).bind(removed).execute(&pool).await.unwrap();
     }
-    // 60 + 45 minutes closed, and an open stay of 10 min 15 s (both edges move
-    // by the same amount between insert and query).
-    for (joined, left) in [
-        ("40 days", Some("40 days -1 hour")),
-        ("2 days", Some("2 days -45 minutes")),
-        ("10 minutes 15 seconds", None),
+    // (channel, person, joined ago, left ago): 60 + 45 + 10 + 11 + 10 minutes
+    // closed, and an open stay of 10 min 15 s (both edges move by the same
+    // amount between insert and query). Four calls: the other person's
+    // stays are inside the owner's 45-minute call or carry it on after the
+    // owner leaves, while the DM stay at the same time is a call of its own.
+    for (channel, user, joined, left) in [
+        (channel, owner, "40 days", Some("40 days -1 hour")),
+        (channel, owner, "2 days", Some("2 days -45 minutes")),
+        (
+            channel,
+            other,
+            "2 days -10 minutes",
+            Some("2 days -20 minutes"),
+        ),
+        (
+            channel,
+            other,
+            "2 days -44 minutes",
+            Some("2 days -55 minutes"),
+        ),
+        (
+            direct,
+            other,
+            "2 days -5 minutes",
+            Some("2 days -15 minutes"),
+        ),
+        (channel, owner, "10 minutes 15 seconds", None),
     ] {
         sqlx::query(
             "INSERT INTO public.voice_sessions(participant_id,channel_id,user_id,joined_at,left_at)
                      VALUES (gen_random_uuid(),$1,$2,now()-$3::interval,now()-$4::interval)",
         )
         .bind(channel)
-        .bind(owner)
+        .bind(user)
         .bind(joined)
         .bind(left)
         .execute(&pool)
@@ -3832,10 +3863,16 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             "spaces": 1,
             "channels": 1,
             "messages": 3,
-            "reactions": 2,
+            "reactions": 10,
             "voiceMessages": 1,
             "attachments": 2,
-            "voiceMinutes": 60 + 45 + 10,
+            "voiceMinutes": 60 + 45 + 10 + 11 + 10 + 10,
+            "voiceCalls": 4,
+            "topReactions": [
+                { "emoji": "🎉", "count": 4 },
+                { "emoji": "😂", "count": 3 },
+                { "emoji": "🔥", "count": 2 },
+            ],
         })
     );
 }

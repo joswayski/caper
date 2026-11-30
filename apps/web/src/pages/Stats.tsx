@@ -11,6 +11,9 @@ export type Stats = {
   voiceMessages: number;
   attachments: number;
   voiceMinutes: number;
+  voiceCalls: number;
+  /** The most used emoji, most first; at most three. */
+  topReactions: { emoji: string; count: number }[];
   updatedAt: string;
 };
 
@@ -56,8 +59,32 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               </ul>
             )}
           </Stat>
+          {stats && stats.topReactions.length > 0 && (
+            <div className="min-w-0 border-t border-border pt-3">
+              <dt className="text-sm">Top reactions</dt>
+              <dd>
+                <ol className="stats-emoji mt-1">
+                  {stats.topReactions.map(({ emoji, count }) => (
+                    <li key={emoji}>
+                      <span className="stats-value">{emoji}</span>
+                      <span className="text-sm">
+                        <span className="text-content tabular-nums">{count.toLocaleString("en-US")}</span>
+                        <span className="sr-only"> times</span>
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </dd>
+            </div>
+          )}
           {/* Voice time is recorded from November 2026; show it once there is some. */}
-          {stats && stats.voiceMinutes > 0 && <Stat name="Minutes in voice" value={stats.voiceMinutes} />}
+          {stats && stats.voiceMinutes > 0 && (
+            <Stat name="Minutes in voice" value={stats.voiceMinutes}>
+              <ul className="stats-parts mt-3 text-sm">
+                <Part value={stats.voiceCalls} label={stats.voiceCalls === 1 ? "call" : "calls"} />
+              </ul>
+            </Stat>
+          )}
         </dl>
       </article>
     </main>

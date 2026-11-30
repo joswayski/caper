@@ -20,6 +20,21 @@
   padding-left: 10px;
 }
 
+/* Top reactions: each emoji at the size of a total, its count beneath. */
+.stats-emoji {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+.stats-emoji li {
+  display: grid;
+  justify-items: center;
+}
+/* Color emoji first, so no text font's outline glyph wins. */
+.stats-emoji .stats-value {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", emoji, sans-serif;
+}
+
 /* Odometer: every digit is a 0–9 strip translated to its value. */
 .stats-odometer {
   display: inline-flex;
