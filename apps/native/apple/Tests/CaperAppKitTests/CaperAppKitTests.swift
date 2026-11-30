@@ -3235,19 +3235,30 @@ import XCTest
         XCTAssertEqual(persistedPins.compactMap { $0["id"] as? String }, ["chan00000002m01"])
         let pinner = try XCTUnwrap(persistedPins.first?["pin"] as? [String: Any])
         XCTAssertEqual((pinner["author"] as? [String: Any])?["id"] as? String, "member000001")
+        XCTAssertFalse(app.buttons["channel-chan00000001"].exists, "Browse replaces the joined list instead of repeating it")
         app.buttons["join-channel"].click()
         XCTAssertTrue(app.textViews["message-composer"].waitForExistence(timeout: 10))
-        XCTAssertTrue(design.exists)
+        XCTAssertFalse(app.buttons["join-channel"].exists)
         XCTAssertTrue(app.staticTexts["# design"].exists)
+        capture("browse result after joining", app: app)
+        app.buttons["exit-browse-channels"].click()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5)); XCTAssertFalse(result.exists)
+        XCTAssertTrue(design.waitForExistence(timeout: 5))
         app.buttons["channels-toggle"].click()
         XCTAssertTrue(design.exists, "The fixture's live #design room survives collapse after rejoining")
         XCTAssertFalse(app.buttons["channel-chan00000001"].exists, "Quiet joined channels collapse")
-        XCTAssertTrue(result.exists, "Browse remains available while the joined section is collapsed")
         try await Self.control(["media": ["channelId": "chan00000002", "participants": []]])
         XCTAssertTrue(design.waitForNonExistence(timeout: 10), "The joined row disappears when its last voice participant leaves")
-        XCTAssertTrue(result.exists, "The browse result is independent of live-room filtering")
         app.buttons["channels-toggle"].click()
         XCTAssertTrue(design.exists)
+        // Escape clears the search, then leaves Browse channels.
+        app.buttons["selected-space-name"].click(); app.menuItems["Browse channels"].click()
+        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.typeText("des")
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: []); XCTAssertTrue(search.exists)
+        XCTAssertFalse((search.value as? String ?? "").contains("des"), "The first Escape clears the search")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5)); XCTAssertTrue(design.waitForExistence(timeout: 5))
     }
 
     func testPendingChannelLeaveRejectsEscapeAndBackdropUntilFailure() async throws {
@@ -3811,9 +3822,8 @@ import XCTest
         let notes = directs.buttons["dm-self"]
         let requests = directs.buttons["message-requests"]
         let newMessage = directs.buttons["new-message"]
-        let search = channels.searchFields["browse-channels-search"]
         let lastID = try XCTUnwrap(extraChannels.last)
-        let browseResult = channels.buttons["browse-channel-\(lastID)"]
+        let lastRow = channels.buttons["channel-\(lastID)"]
         let draft = "TEST FIXTURE — independent sidebar sections keep this unsent draft"
         XCTAssertTrue(channels.waitForExistence(timeout: 5)); XCTAssertTrue(directs.exists)
         XCTAssertTrue(divider.exists); XCTAssertEqual(divider.label, "Channels and direct messages divider")
@@ -3836,9 +3846,7 @@ import XCTest
         XCTAssertEqual(XCTWaiter.wait(for: [muted], timeout: 5), .completed)
         revealSidebar(requests, in: directs); requests.click()
         XCTAssertTrue(directs.buttons["message-request-dm0000000003"].waitForExistence(timeout: 5))
-        space.click(); app.menuItems["Browse channels"].click()
-        revealSidebar(search, in: channels); search.click(); search.typeText("sidebar-fixture-lima")
-        XCTAssertTrue(browseResult.waitForExistence(timeout: 5))
+        XCTAssertTrue(lastRow.waitForExistence(timeout: 5))
         let unread = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "Unread activity"), object: design)
         XCTAssertEqual(XCTWaiter.wait(for: [unread], timeout: 10), .completed)
 
@@ -3852,8 +3860,6 @@ import XCTest
             XCTAssertEqual(app.buttons["deafen-toggle"].value as? String, "On")
             XCTAssertEqual(activity.value as? String, "2 unread")
             XCTAssertEqual(requests.value as? String, "1 request, Expanded")
-            XCTAssertEqual(search.value as? String, "sidebar-fixture-lima")
-            XCTAssertTrue(browseResult.exists)
             XCTAssertTrue(space.isHittable); XCTAssertTrue(account.isHittable)
         }
         for width in [CGFloat(1280), CGFloat(900)] {
@@ -3890,21 +3896,21 @@ import XCTest
             assertGeometry(available - lower)
             channels.scroll(byDeltaX: 0, deltaY: 10000); directs.scroll(byDeltaX: 0, deltaY: 10000)
             let generalY = general.frame.minY, notesFrame = notes.frame, activityFrame = activity.frame
-            XCTAssertFalse(channels.frame.contains(browseResult.frame), "The fixture must really overflow channels")
+            XCTAssertFalse(channels.frame.contains(lastRow.frame), "The fixture must really overflow channels")
             channels.scroll(byDeltaX: 0, deltaY: -10000)
-            XCTAssertTrue(browseResult.isHittable); XCTAssertTrue(channels.frame.contains(browseResult.frame))
+            XCTAssertTrue(lastRow.isHittable); XCTAssertTrue(channels.frame.contains(lastRow.frame))
             XCTAssertLessThan(general.frame.minY, generalY - 20)
             XCTAssertEqual(notes.frame, notesFrame, "Scrolling channels must not scroll direct messages")
-            browseResult.hover(); channels.buttons["browse-options-\(lastID)"].hover(); browseResult.hover()
+            lastRow.hover(); channels.buttons["channel-options-\(lastID)"].hover(); lastRow.hover()
             assertGeometry(available - lower); assertState()
-            capture("sidebar channels independently scrolled to Browse result \(Int(width))", app: app)
-            let resultFrame = browseResult.frame
+            capture("sidebar channels independently scrolled to the last channel \(Int(width))", app: app)
+            let resultFrame = lastRow.frame
             XCTAssertFalse(directs.frame.contains(newMessage.frame), "The supported DM rows must really overflow the minimum pane")
             directs.scroll(byDeltaX: 0, deltaY: -10000)
             XCTAssertTrue(newMessage.isHittable); XCTAssertTrue(directs.frame.contains(newMessage.frame))
             XCTAssertLessThan(notes.frame.minY, notesFrame.minY - 20)
             XCTAssertEqual(activity.frame, activityFrame, "The account panel's Notifications row never scrolls")
-            XCTAssertEqual(browseResult.frame, resultFrame, "Scrolling direct messages must not scroll channels")
+            XCTAssertEqual(lastRow.frame, resultFrame, "Scrolling direct messages must not scroll channels")
             // These are real pointer movements over a DM, its separate menu,
             // New message and the fixed account bar, not a fabricated hover.
             revealSidebar(directs.buttons["dm-dm0000000001"], in: directs)
@@ -3917,7 +3923,7 @@ import XCTest
                 ["id": refreshedPeer, "name": "TEST FIXTURE — sidebar refresh \(Int(width))", "muted": true, "deafened": false],
             ]]])
             XCTAssertTrue(channels.buttons["room-face-\(refreshedPeer)"].waitForExistence(timeout: 10))
-            XCTAssertEqual(browseResult.frame, resultFrame, "A live roster refresh keeps the channel scroll origin")
+            XCTAssertEqual(lastRow.frame, resultFrame, "A live roster refresh keeps the channel scroll origin")
             XCTAssertEqual(newMessage.frame, directBottomFrame, "A live roster refresh cannot reset the independent DM scroll origin")
             assertGeometry(available - lower); assertState()
             capture("sidebar direct messages independently scrolled with live fixture refresh and fixed account \(Int(width))", app: app)
@@ -3951,7 +3957,7 @@ import XCTest
             XCTAssertTrue(mute.exists); XCTAssertTrue(design.exists, "Both live rooms survive collapsing quiet channels")
             XCTAssertFalse(channels.buttons["channel-\(lastID)"].exists)
             assertState(); assertGeometry(available / 2)
-            capture("sidebar reset and collapsed channels retain live call Browse requests and draft \(Int(width))", app: app)
+            capture("sidebar reset and collapsed channels retain live call requests and draft \(Int(width))", app: app)
             heading.click()
             XCTAssertEqual(heading.value as? String, "Expanded")
         }

@@ -1,8 +1,8 @@
 //! Browse channels, as web's dialog (egui lists the same channels in its
 //! sidebar): every channel in the open space under a search, each row
-//! opening it, as a read-only preview while you haven't joined it. A row
-//! shows its lock or hash, "Joined" or "Read-only preview", and the unread
-//! dot of a channel with something new.
+//! opening it, as a preview while you haven't joined it. A row shows its
+//! lock or hash, "Joined" under a joined channel's name, and the unread dot
+//! of a channel with something new.
 use crate::App;
 use crate::composer::LINE;
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
@@ -412,12 +412,22 @@ impl Dialog {
             } else if row.joined {
                 "Joined"
             } else {
-                "Read-only preview"
+                ""
             };
-            let note = layout(g, status, &g.formats.direct_note, tw)?;
-            let top = y + (h - height(&name) - height(&note)) / 2.0;
-            crate::text::draw(dc, &name, x + 36.0, top, &g.brushes.text);
-            crate::text::draw(dc, &note, x + 36.0, top + height(&name), &g.brushes.muted);
+            if status.is_empty() {
+                crate::text::draw(
+                    dc,
+                    &name,
+                    x + 36.0,
+                    y + (h - height(&name)) / 2.0,
+                    &g.brushes.text,
+                );
+            } else {
+                let note = layout(g, status, &g.formats.direct_note, tw)?;
+                let top = y + (h - height(&name) - height(&note)) / 2.0;
+                crate::text::draw(dc, &name, x + 36.0, top, &g.brushes.text);
+                crate::text::draw(dc, &note, x + 36.0, top + height(&name), &g.brushes.muted);
+            }
             // egui's small text-coloured dot for a channel with anything new.
             if row.unread {
                 let cy = y + h / 2.0;

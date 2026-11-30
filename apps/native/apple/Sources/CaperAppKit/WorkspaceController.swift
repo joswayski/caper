@@ -836,17 +836,23 @@ import CaperCore
                                     width: min(max(0, center - 40), ceil(scheduledBar.fittingSize.width) + 20), height: 28)
         let stackTop = quoteBottom - quoteHeight - recoveryHeight - barHeight
         let ringOverlap: CGFloat = stackTop == fieldTop && !composerField.isHidden ? 4 : 0
-        let statusY = directBar.isHidden ? stackTop + ringOverlap - (roomyStatus ? 24 : 18) : height - max(138, directBar.preferredHeight(width: center - 40) + 32) + 6
+        // A preview has no composer: Join channel takes the field's place on the
+        // right, and the status row's explanation is centred on it, as web's bar.
+        let previewJoin = !join.isHidden
+        let joinWidth = min(max(124, ceil(join.fittingSize.width) + 28), max(0, center - 40))
+        join.frame = NSRect(x: center - 20 - joinWidth, y: (composerField.frame.midY - 19).rounded(), width: joinWidth, height: 38)
+        let statusY = previewJoin ? (join.frame.midY - statusHeight / 2).rounded()
+            : directBar.isHidden ? stackTop + ringOverlap - (roomyStatus ? 24 : 18) : height - max(138, directBar.preferredHeight(width: center - 40) + 32) + 6
         let top: CGFloat = 48
         // The timeline runs on to the pane's bottom, under the status row and
         // composer, and reserves what they cover at its end.
         timeline.frame = NSRect(x: 0, y: top, width: center, height: max(0, height - top))
-        timeline.bottomReserve = max(0, height - max(top, statusY))
+        timeline.bottomReserve = max(0, height - max(top, previewJoin ? join.frame.minY - 8 : statusY))
         layoutEmptyState()
         // Solid from the input's midline (or the direct-message bar's), easing out above it.
         let solidTop = max(top, (directBar.isHidden ? stackTop : statusY + statusHeight) + ComposerBackdrop.sink)
         backdrop.frame = NSRect(x: 0, y: solidTop - ComposerBackdrop.fade, width: center, height: max(0, height - solidTop + ComposerBackdrop.fade))
-        statusFrame = NSRect(x: 20, y: statusY, width: center - (retry.isHidden ? 40 : 116), height: statusHeight)
+        statusFrame = NSRect(x: 20, y: statusY, width: max(0, center - (retry.isHidden ? 40 : 116) - (previewJoin ? joinWidth + 12 : 0)), height: statusHeight)
         placeStatus()
         // The status row's own band, the timeline's width, ending at the row's
         // bottom: 2 points short of the field (or whatever stacks on it).
@@ -857,10 +863,9 @@ import CaperCore
         // A checkbox toggles only on its box and title, so its frame (and the
         // accessibility frame pointer clients aim at) must not run past them.
         broadcast.frame = NSRect(x: 20, y: height - 26, width: min(center - 40, broadcast.fittingSize.width), height: 22)
-        join.frame = NSRect(x: 20, y: height - 80, width: min(140, center - 40), height: 38)
         layoutSuggestions()
         layoutFormatToolbar()
-        retry.frame = NSRect(x: center - 84, y: statusY, width: 64, height: 24)
+        retry.frame = NSRect(x: (previewJoin ? join.frame.minX - 12 : center - 20) - 64, y: previewJoin ? join.frame.midY - 12 : statusY, width: 64, height: 24)
         layoutJumpToLatest()
         editRejected.frame = NSRect(x: 20, y: quoteBottom - quoteHeight - recoveryHeight, width: min(200, center - 40), height: 30)
         if !inThread {
@@ -1079,7 +1084,12 @@ import CaperCore
         if counter.isHidden != hideCounter { counter.isHidden = hideCounter; view.needsLayout = true }
         counter.stringValue = "\(count.formatted()) / 4,000"
         counter.textColor = AppKitComposerCounter.color(count)
-        join.isHidden = inThread || !model.previewingChannel
+        let hideJoin = inThread || !model.previewingChannel
+        if join.isHidden != hideJoin { join.isHidden = hideJoin; view.needsLayout = true }
+        // Beside Join channel the explanation may take two lines.
+        status.maximumNumberOfLines = hideJoin ? 1 : 2
+        status.lineBreakMode = hideJoin ? .byTruncatingTail : .byWordWrapping
+        status.cell?.truncatesLastVisibleLine = true
         join.isEnabled = joiningChannelID == nil
         join.title = joiningChannelID == model.selectedChannelID ? "Joining…" : "Join channel"
         broadcast.isHidden = !inThread || hidden
@@ -1165,7 +1175,7 @@ import CaperCore
         status.textColor = error == nil ? NativeStyle.muted : NSColor(CaperTheme.error)
         status.stringValue = error
             ?? (inThread ? (chat.threadLoading ? "Loading replies…" : chat.threadMessages.isEmpty ? "No replies yet. Start the thread." : "")
-                : model.previewingChannel ? "Preview · Join #\(chat.channelName) to interact with people here" : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
+                : model.previewingChannel ? "Preview · Join #\(chat.channelName) to send messages and join voice." : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
                     : chat.typingNames.count > 2 ? "Several people are typing…"
                     : "\(chat.typingNames.joined(separator: " and ")) \(chat.typingNames.count == 1 ? "is" : "are") typing…")
         // A short confirmation, such as joining the official space, shows here for a few seconds.
@@ -1188,6 +1198,13 @@ import CaperCore
     /// (web's 18pt dots and 7pt gap), with the dots centred on its 16pt line.
     private func placeStatus() {
         let inset: CGFloat = typingDots.isHidden ? 0 : 25
+        if !join.isHidden, let font = status.font {
+            // Up to two lines, centred on Join channel beside them.
+            let text = NSAttributedString(string: status.stringValue, attributes: [.font: font])
+            let height = min(NativePresentation.textHeight(text, width: max(1, statusFrame.width - 4)) + 2, 36)
+            status.frame = NSRect(x: statusFrame.minX, y: (join.frame.midY - height / 2).rounded(), width: statusFrame.width, height: height)
+            return
+        }
         status.frame = NSRect(x: statusFrame.minX + inset, y: statusFrame.minY,
                               width: max(0, statusFrame.width - inset), height: statusFrame.height)
         typingDots.frame = NSRect(x: statusFrame.minX, y: statusFrame.minY + 3, width: 18, height: 10)
