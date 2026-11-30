@@ -7690,13 +7690,13 @@ struct ComposerBezelModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(CaperTheme.composer)
-            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: CaperTheme.Radius.composer)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.composer, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.075), lineWidth: 1)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: CaperTheme.Radius.composer - 1)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.composer - 1, style: .continuous)
                     .inset(by: 1)
                     .strokeBorder(
                         LinearGradient(
@@ -7720,10 +7720,10 @@ struct ComposerBezelModifier: ViewModifier {
                     startPoint: .top,
                     endPoint: .bottom
                 ),
-                in: RoundedRectangle(cornerRadius: CaperTheme.Radius.composer + 4)
+                in: RoundedRectangle(cornerRadius: CaperTheme.Radius.composer + 4, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: CaperTheme.Radius.composer + 4)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.composer + 4, style: .continuous)
                     .stroke(Color.white.opacity(0.055), lineWidth: 1)
             )
     }

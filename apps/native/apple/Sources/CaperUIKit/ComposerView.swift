@@ -128,6 +128,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         field.translatesAutoresizingMaskIntoConstraints = false
         field.backgroundColor = UIKitStyle.composer
         field.layer.cornerRadius = CaperTheme.Radius.composer
+        field.layer.cornerCurve = .continuous
         field.clipsToBounds = true
         addSubview(field)
 
@@ -208,6 +209,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         recordingBar.isHidden = true
         recordingBar.backgroundColor = UIKitStyle.composer
         recordingBar.layer.cornerRadius = CaperTheme.Radius.composer
+        recordingBar.layer.cornerCurve = .continuous
         recordingBar.clipsToBounds = true
         addSubview(recordingBar)
         // Outside the clipped box, so the held microphone's lock hint can rise above it.

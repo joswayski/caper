@@ -1690,6 +1690,7 @@ private final class AppKitComposerField: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.cornerRadius = CaperTheme.Radius.composer
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         // Unflipped: (0.5, 1) is top and (0.5, 0) is bottom.
         sheen.startPoint = CGPoint(x: 0.5, y: 1)

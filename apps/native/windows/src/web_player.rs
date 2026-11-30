@@ -23,7 +23,9 @@ use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+use wry::WebViewExtWindows;
 
 /// Rechecks a card that left the laid-out history.
 pub const TIMER_WEB_PLAYER: usize = 31;
@@ -131,7 +133,8 @@ impl Player {
     }
 
     /// Moves the view over its box and shows it, or hides it where it is.
-    pub fn place(&mut self, bounds: Option<Bounds>) {
+    /// `radius` (physical pixels) rounds its corners as the card's poster.
+    pub fn place(&mut self, bounds: Option<Bounds>, radius: i32) {
         let Some(view) = &self.view else {
             return;
         };
@@ -139,6 +142,7 @@ impl Player {
             && self.sent_bounds != Some(bounds)
         {
             let _ = view.set_bounds(rect(bounds));
+            round(view, bounds, radius);
             self.sent_bounds = Some(bounds);
         }
         let shown = bounds.is_some();
@@ -153,6 +157,16 @@ impl Player {
         if let Some(view) = &self.view {
             let _ = view.focus_parent();
         }
+    }
+}
+
+/// Clips the view's window to rounded corners, as every client clips its
+/// embed players; the window owns the region from here on.
+fn round(view: &wry::WebView, bounds: Bounds, radius: i32) {
+    let (w, h) = (bounds.width as i32, bounds.height as i32);
+    unsafe {
+        let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * radius, 2 * radius);
+        SetWindowRgn(HWND(view.hwnd().0), Some(region), true);
     }
 }
 
@@ -317,6 +331,7 @@ impl crate::App {
         let shown = rect.filter(|r| !self.web_player_covered() && inside(*r, history));
         let bounds = shown.map(|r| physical(r, self.scale));
         let hwnd = self.hwnd;
+        let radius = (crate::theme::RADIUS_ITEM * self.scale).round() as i32;
         let Some(p) = &mut self.web_player else {
             return;
         };
@@ -337,7 +352,7 @@ impl crate::App {
                 );
             }
         }
-        p.place(bounds);
+        p.place(bounds, radius);
     }
 }
 
