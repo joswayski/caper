@@ -1103,7 +1103,8 @@ delivering at once. Space updates sent to every member (`space.updated`) omit
 
 #### Clients
 
-Web and Android never repeat the algorithm: they show controls from the bits
+Clients (web, Android, Apple, Linux and Windows) never repeat the algorithm:
+they show controls from the bits
 the API sends (space `permissions` for space settings, channel `permissions`
 for the composer, attach, reactions, pins, delete and voice) and hide controls
 the viewer can't use. `ownerId` only marks the owner as a person (the Owner
@@ -1116,10 +1117,10 @@ and channel settings has a Permissions section with a three-state (deny,
 inherit, allow) toggle per channel bit for `@everyone`, roles and members, plus
 a Read-only preset. People with View audit log see an Audit log section.
 Without Connect, voice join is disabled; without Speak, calls stay muted;
-without Stream, web offers no Share screen.
+without Stream, clients don't offer Share screen.
 When a space or channel arrives without `permissions`, clients keep the bits
 they had, or fall back to every bit for the owner and `everyoneDefault` for
-others. Apple and the Rust desktop clients still gate on `ownerId`.
+others.
 
 #### Name characters
 
