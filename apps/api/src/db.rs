@@ -229,6 +229,9 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
         format!("GRANT SELECT, INSERT, UPDATE ON public.feedback_reports TO {role}"),
         format!("GRANT USAGE ON SEQUENCE public.feedback_reports_id_seq TO {role}"),
         format!("GRANT EXECUTE ON FUNCTION public.feedback_access(bigint, bigint) TO {role}"),
+        format!(
+            "GRANT EXECUTE ON FUNCTION public.space_permissions(bigint, bigint), public.channel_permissions(bigint, bigint), public.can_view_channel(bigint, bigint) TO {role}"
+        ),
         // Devices are revoked and preferences updated in place; only finished
         // jobs and deliveries (operational state) are pruned.
         format!(

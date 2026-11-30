@@ -44,7 +44,7 @@ async fn destinations(
          WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
            AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$1 AND sm.deleted_at IS NULL)
            AND EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$1 AND cj.deleted_at IS NULL)
-           AND (NOT c.private OR s.owner_id=$1 OR EXISTS(SELECT 1 FROM public.channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=$1 AND cm.deleted_at IS NULL))
+           AND public.can_view_channel(c.id,$1)
          UNION ALL
          SELECT jsonb_build_object('id',c.external_id,'name',u.display_name,'spaceName','Direct messages','direct',true),
            (SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id), u.display_name

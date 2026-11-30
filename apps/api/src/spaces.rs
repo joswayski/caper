@@ -12,6 +12,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 mod invite_links;
 mod joining;
 mod official;
+pub(crate) mod permissions;
 mod unread;
 mod voice_activity;
 pub(crate) use invite_links::{accept as accept_invite_link, preview as preview_invite_link};
@@ -134,8 +135,7 @@ macro_rules! channel_access_sql {
          WHERE c.external_id = $1 AND c.deleted_at IS NULL AND s.deleted_at IS NULL
            AND NOT s.demo AND $2::bigint IS NOT NULL
                  AND EXISTS (SELECT 1 FROM public.space_members sm WHERE sm.space_id = s.id AND sm.user_id = $2 AND sm.deleted_at IS NULL)
-                 AND (s.owner_id = $2 OR NOT c.private OR
-                      EXISTS (SELECT 1 FROM public.channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = $2 AND cm.deleted_at IS NULL))
+                 AND public.can_view_channel(c.id,$2)
                  AND (NOT $3 OR EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL))
          UNION ALL
          SELECT c.id,c.last_seq,NULL::bigint FROM public.channels c
@@ -277,6 +277,10 @@ struct Space {
     /// The official Caper space, shown with an Official badge.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     official: bool,
+    /// The viewer's resolved permission bits as a decimal string; absent from
+    /// updates sent to every member.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -372,7 +376,13 @@ async fn set_join_channel(
     Json(input): Json<JoinChannelInput>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_SPACE,
+    )
+    .await?;
     let channel: Option<i64> = match &input.channel_id {
         Some(channel) => Some(
             sqlx::query_scalar("SELECT id FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND NOT private")
@@ -541,8 +551,8 @@ async fn list_spaces(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<Value>, ApiError> {
-    let spaces: Vec<Space> = sqlx::query_as::<_, (String, String, String, Option<String>, bool)>(
-        "SELECT s.external_id, s.name, owner.external_id, s.icon_asset, s.official
+    let spaces: Vec<Space> = sqlx::query_as::<_, (String, String, String, Option<String>, bool, i64)>(
+        "SELECT s.external_id, s.name, owner.external_id, s.icon_asset, s.official, public.space_permissions(s.id, $1)
          FROM public.space_members sm JOIN public.spaces s ON s.id = sm.space_id
          JOIN public.users owner ON owner.id = s.owner_id
          WHERE sm.user_id = $1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
@@ -553,12 +563,13 @@ async fn list_spaces(
     .await
     .map_err(database_error)?
     .into_iter()
-    .map(|(id, name, owner_id, icon_asset, official)| Space {
+    .map(|(id, name, owner_id, icon_asset, official, held)| Space {
         id,
         name,
         owner_id,
         icon_asset,
         official,
+        permissions: Some(held.to_string()),
     })
     .collect();
     // Owners are the only inviters; share their public identity, never the member list.
@@ -685,6 +696,7 @@ async fn create_space(
             owner_id: principal.user.external_id,
             icon_asset: None,
             official: false,
+            permissions: Some(permissions::ALL.to_string()),
         }),
     ))
 }
@@ -695,9 +707,10 @@ async fn get_space(
     Path(space): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    let row: (i64, String, String, String, Option<String>, bool, Option<String>) = sqlx::query_as(
+    let row: (i64, String, String, String, Option<String>, bool, Option<String>, i64) = sqlx::query_as(
         "SELECT s.id,s.name,s.external_id,o.external_id,s.icon_asset,s.official,
-                (SELECT c.external_id FROM public.channels c WHERE c.id=s.join_channel_id AND c.deleted_at IS NULL AND NOT c.private)
+                (SELECT c.external_id FROM public.channels c WHERE c.id=s.join_channel_id AND c.deleted_at IS NULL AND NOT c.private),
+                public.space_permissions(s.id,$2)
          FROM public.spaces s
          JOIN public.users o ON o.id=s.owner_id
          WHERE s.external_id=$1 AND s.deleted_at IS NULL AND NOT s.demo
@@ -716,7 +729,7 @@ async fn get_space(
          FROM public.channels c
          JOIN public.spaces s ON s.id=c.space_id
          WHERE c.space_id=$1 AND c.deleted_at IS NULL
-           AND (s.owner_id=$2 OR NOT c.private OR EXISTS (SELECT 1 FROM public.channel_members WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL))
+           AND public.can_view_channel(c.id,$2)
          ORDER BY c.id",
     ))
     .bind(row.0)
@@ -750,18 +763,17 @@ async fn get_space(
         .into_iter().map(|(id,name,username,display_name)|json!({"channel":Channel{id,space_id:space.clone(),name,private:true,joined:false,category_id:None},"inviter":{"username":username,"displayName":display_name}})).collect();
     let members = members(pool, row.0, None, None, MEMBER_PAGE).await?;
     let member_count = member_count(pool, row.0).await?;
-    // Who can read each private channel you can see (the owner and its grants),
+    // Who can read each private channel you can see (Administrators and grants),
     // so member lists can lead with the channel's own people.
     let channel_members: serde_json::Map<String, Value> = sqlx::query_as::<_, (String, Vec<String>)>(
         "SELECT c.external_id, ARRAY(
              SELECT u.external_id FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
              WHERE sm.space_id=c.space_id AND sm.deleted_at IS NULL AND u.deleted_at IS NULL
-               AND (u.id=s.owner_id OR EXISTS(SELECT 1 FROM public.channel_members cm
-                    WHERE cm.channel_id=c.id AND cm.user_id=u.id AND cm.deleted_at IS NULL))
+               AND public.can_view_channel(c.id,u.id)
              ORDER BY u.id)
          FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
          WHERE c.space_id=$1 AND c.private AND c.deleted_at IS NULL
-           AND (s.owner_id=$2 OR EXISTS (SELECT 1 FROM public.channel_members WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL))",
+           AND public.can_view_channel(c.id,$2)",
     )
     .bind(row.0)
     .bind(principal.user.id)
@@ -772,7 +784,7 @@ async fn get_space(
     .map(|(channel, ids)| (channel, json!(ids)))
     .collect();
     Ok(Json(
-        json!({"space":Space{id:row.2,name:row.1,owner_id:row.3,icon_asset:row.4,official:row.5},"channels":channels,"categories":categories,"members":members,"channelMembers":channel_members,"channelInvitations":invitations,"joinChannelId":row.6,"memberCount":member_count}),
+        json!({"space":Space{id:row.2,name:row.1,owner_id:row.3,icon_asset:row.4,official:row.5,permissions:Some(row.7.to_string())},"channels":channels,"categories":categories,"members":members,"channelMembers":channel_members,"channelInvitations":invitations,"joinChannelId":row.6,"memberCount":member_count}),
     ))
 }
 
@@ -783,16 +795,25 @@ async fn rename_space(
     Json(input): Json<NameInput>,
 ) -> Result<Json<Space>, ApiError> {
     let name = space_name(&input.name)?;
-    let row: Option<(i64, String, String, Option<String>, bool)> = sqlx::query_as(
-        "UPDATE public.spaces SET name=$3 WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo RETURNING id,external_id,(SELECT external_id FROM public.users WHERE id=$2),icon_asset,official",
+    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
+    let internal = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_SPACE,
     )
-    .bind(&space)
-    .bind(principal.user.id)
+    .await?;
+    let (id, owner_id, icon_asset, official, held): (String, String, Option<String>, bool, i64) = sqlx::query_as(
+        "UPDATE public.spaces s SET name=$2 FROM public.users o WHERE s.id=$1 AND o.id=s.owner_id
+         RETURNING s.external_id,o.external_id,s.icon_asset,s.official,public.space_permissions(s.id,$3)",
+    )
+    .bind(internal)
     .bind(&name)
-    .fetch_optional(pool(&state)?)
+    .bind(principal.user.id)
+    .fetch_one(&mut *tx)
     .await
     .map_err(database_error)?;
-    let (internal, id, owner_id, icon_asset, official) = row.ok_or_else(not_found)?;
+    tx.commit().await.map_err(database_error)?;
     crate::profiles::space_changed(&state, internal);
     Ok(Json(Space {
         id,
@@ -800,6 +821,7 @@ async fn rename_space(
         owner_id,
         icon_asset,
         official,
+        permissions: Some(held.to_string()),
     }))
 }
 
@@ -821,6 +843,7 @@ pub(crate) async fn summary(pool: &PgPool, space: i64) -> Result<Value, ApiError
         owner_id,
         icon_asset,
         official,
+        permissions: None,
     }))
 }
 
@@ -855,7 +878,13 @@ async fn create_channel(
 ) -> Result<(StatusCode, Json<Channel>), ApiError> {
     let name = channel_name(&input.name)?;
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_CHANNELS,
+    )
+    .await?;
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM public.channels WHERE space_id=$1 AND deleted_at IS NULL",
     )
@@ -916,7 +945,13 @@ async fn update_channel(
         ));
     }
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_CHANNELS,
+    )
+    .await?;
     let changed=sqlx::query("UPDATE public.channels SET name=$3,private=$4 WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL")
         .bind(&channel).bind(space_id).bind(name).bind(input.private).execute(&mut *tx).await.map_err(|error| constraint_or_database(error,"channel name already exists"))?;
     if changed.rows_affected() != 1 {
@@ -948,7 +983,13 @@ async fn create_category(
     let name = category_name(&input.name)?;
     let emoji = category_emoji(input.emoji.as_deref())?;
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_CHANNELS,
+    )
+    .await?;
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM public.channel_categories WHERE space_id=$1 AND deleted_at IS NULL",
     )
@@ -990,7 +1031,13 @@ async fn update_category(
     let name = category_name(&input.name)?;
     let emoji = category_emoji(input.emoji.as_deref())?;
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_CHANNELS,
+    )
+    .await?;
     let id = space_category(&mut tx, space_id, &category).await?;
     sqlx::query("UPDATE public.channel_categories SET name=$2,emoji=$3 WHERE id=$1")
         .bind(id)
@@ -1014,7 +1061,13 @@ async fn delete_category(
     Path((space, category)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_CHANNELS,
+    )
+    .await?;
     let id = space_category(&mut tx, space_id, &category).await?;
     sqlx::query("UPDATE public.channel_categories SET deleted_at=now() WHERE id=$1")
         .bind(id)
@@ -1033,7 +1086,13 @@ async fn set_channel_category(
     Json(input): Json<ChannelCategoryInput>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_CHANNELS,
+    )
+    .await?;
     let category = match input.category.as_deref() {
         Some(category) => Some(space_category(&mut tx, space_id, category).await?),
         None => None,
@@ -1053,7 +1112,13 @@ async fn delete_channel(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_CHANNELS,
+    )
+    .await?;
     let changed=sqlx::query("UPDATE public.channels SET deleted_at=now() WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL")
         .bind(channel).bind(space_id).execute(&mut *tx).await.map_err(database_error)?;
     if changed.rows_affected() != 1 {
@@ -1103,14 +1168,16 @@ async fn add_space_member(
     let pool = pool(&state)?;
     // Authorize before revealing account lookup errors. Charge attempts outside
     // the invite transaction so errors/rollbacks cannot bypass the shared limit.
-    let owns: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.spaces WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo)")
-        .bind(&space).bind(principal.user.id).fetch_one(pool).await.map_err(database_error)?;
-    if !owns {
-        return Err(not_found());
-    }
+    permitted_space(pool, &space, principal.user.id, permissions::CREATE_INVITES).await?;
     invite_rate_limit(pool, principal.user.id).await?;
     let mut tx = pool.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::CREATE_INVITES,
+    )
+    .await?;
     let member = find_user_for_update(&mut tx, &input.username).await?;
     ensure_invitee_allows(&mut tx, member.0, principal.user.id).await?;
     let exists: bool = sqlx::query_scalar(
@@ -1216,8 +1283,13 @@ async fn list_invitations(
     // A read: check ownership without the exclusive space lock that writers
     // take, which would stall every send in the space behind this request.
     let pool = pool(&state)?;
-    let id: i64 = sqlx::query_scalar("SELECT id FROM public.spaces WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo")
-        .bind(&space).bind(principal.user.id).fetch_optional(pool).await.map_err(database_error)?.ok_or_else(not_found)?;
+    let id = permitted_space(
+        pool,
+        &space,
+        principal.user.id,
+        permissions::VIEW_SETTINGS | permissions::CREATE_INVITES | permissions::MANAGE_INVITES,
+    )
+    .await?;
     let rows: Vec<Member> = sqlx::query_as::<_, (String, i16, Option<String>, String, String, bool)>(
         "SELECT u.external_id,u.avatar_id,u.avatar_asset,u.username,u.display_name,EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL) FROM public.space_invitations i
          JOIN public.users u ON u.id=i.user_id WHERE i.space_id=$1 AND i.status='pending'
@@ -1282,6 +1354,7 @@ async fn accept_invitation(
         .bind(id).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
     official::quiet(&mut tx, id, principal.user.id).await?;
     let announced = crate::chat::announce_join(&mut tx, id, principal.user.id).await?;
+    let held = held_permissions(&mut tx, id, principal.user.id).await?;
     tx.commit().await.map_err(database_error)?;
     crate::chat::wake(&state, announced);
     Ok(Json(Space {
@@ -1290,6 +1363,7 @@ async fn accept_invitation(
         owner_id,
         icon_asset,
         official,
+        permissions: Some(held.to_string()),
     }))
 }
 
@@ -1317,7 +1391,13 @@ async fn cancel_invitation(
     Path((space, user)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_INVITES,
+    )
+    .await?;
     let changed = sqlx::query(
         "UPDATE public.space_invitations i SET status='revoked',updated_at=now()
         FROM public.users u WHERE i.space_id=$1 AND i.user_id=u.id AND u.external_id=$2
@@ -1358,8 +1438,14 @@ async fn remove_space_member(
     .map_err(database_error)?;
     let target = target.ok_or_else(not_found)?;
     // Authorize first so outsiders can't learn whether a space exists or who owns it.
-    if principal.user.id != owner_id && principal.user.id != target {
-        return Err(not_found());
+    if principal.user.id != target {
+        require_held(
+            &mut tx,
+            space_id,
+            principal.user.id,
+            permissions::REMOVE_MEMBERS,
+        )
+        .await?;
     }
     if target == owner_id {
         return Err(conflict("owner cannot be removed"));
@@ -1408,13 +1494,20 @@ async fn list_channel_members(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    let (space_id, channel_id) = owned_channel(pool, &space, &channel, principal.user.id).await?;
+    let (space_id, channel_id) = permitted_channel(
+        pool,
+        &space,
+        &channel,
+        principal.user.id,
+        permissions::VIEW_SETTINGS | permissions::MANAGE_ROLES,
+    )
+    .await?;
     let rows: Vec<Member> = sqlx::query_as::<_, (String, i16, Option<String>, String, String, bool, bool)>(
         "SELECT u.external_id,u.avatar_id,u.avatar_asset,u.username,u.display_name,s.owner_id=u.id,EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)
          FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
          JOIN public.spaces s ON s.id=sm.space_id
          WHERE sm.space_id=$2 AND sm.deleted_at IS NULL AND u.deleted_at IS NULL
-           AND (s.owner_id=u.id OR EXISTS(SELECT 1 FROM public.channel_members cm WHERE cm.channel_id=$1 AND cm.user_id=u.id AND cm.deleted_at IS NULL))
+           AND public.can_view_channel($1,u.id)
          ORDER BY (s.owner_id=u.id) DESC,lower(u.username),u.id",
     )
     .bind(channel_id)
@@ -1463,6 +1556,7 @@ async fn lock_onboarded_user(
     Ok(())
 }
 
+/// Only the owner deletes a space; no permission grants it.
 async fn owner_space(
     tx: &mut Transaction<'_, Postgres>,
     space: &str,
@@ -1470,6 +1564,61 @@ async fn owner_space(
 ) -> Result<i64, ApiError> {
     sqlx::query_scalar("SELECT id FROM public.spaces WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo FOR UPDATE")
         .bind(space).bind(user).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)
+}
+
+/// Locks the space and returns its id when `user` holds any of `permissions`
+/// there. Permissions are read after the lock is granted, never from a
+/// snapshot taken before a concurrent revocation.
+pub(crate) async fn require_space(
+    tx: &mut Transaction<'_, Postgres>,
+    space: &str,
+    user: i64,
+    permissions: i64,
+) -> Result<i64, ApiError> {
+    let id: i64 = sqlx::query_scalar("SELECT id FROM public.spaces WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo FOR UPDATE")
+        .bind(space).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)?;
+    require_held(tx, id, user, permissions).await?;
+    Ok(id)
+}
+
+/// Every permission bit `user` holds in the space; 0 for non-members.
+async fn held_permissions(
+    tx: &mut Transaction<'_, Postgres>,
+    space: i64,
+    user: i64,
+) -> Result<i64, ApiError> {
+    sqlx::query_scalar("SELECT public.space_permissions($1,$2)")
+        .bind(space)
+        .bind(user)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(database_error)
+}
+
+/// Fails as not found, like an unknown space, unless `user` holds any of
+/// `permissions` in the space.
+async fn require_held(
+    tx: &mut Transaction<'_, Postgres>,
+    space: i64,
+    user: i64,
+    permissions: i64,
+) -> Result<(), ApiError> {
+    if held_permissions(tx, space, user).await? & permissions == 0 {
+        return Err(not_found());
+    }
+    Ok(())
+}
+
+/// The space's id when `user` holds any of `permissions` there, without the
+/// exclusive lock writers take: for reads and pre-checks.
+async fn permitted_space(
+    pool: &PgPool,
+    space: &str,
+    user: i64,
+    permissions: i64,
+) -> Result<i64, ApiError> {
+    sqlx::query_scalar("SELECT id FROM public.spaces WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo AND public.space_permissions(id,$2)&$3<>0")
+        .bind(space).bind(user).bind(permissions).fetch_optional(pool).await.map_err(database_error)?.ok_or_else(not_found)
 }
 
 async fn accessible_space(pool: &PgPool, space: &str, user: i64) -> Result<i64, ApiError> {
@@ -1486,14 +1635,16 @@ async fn channel_for_update(
         .bind(channel).bind(space).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)
 }
 
-async fn owned_channel(
+/// The space and channel ids when `user` holds any of `permissions` in the space.
+async fn permitted_channel(
     pool: &PgPool,
     space: &str,
     channel: &str,
     user: i64,
+    permissions: i64,
 ) -> Result<(i64, i64), ApiError> {
-    sqlx::query_as("SELECT s.id,c.id FROM public.spaces s JOIN public.channels c ON c.space_id=s.id WHERE s.external_id=$1 AND c.external_id=$2 AND s.owner_id=$3 AND s.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT s.demo")
-        .bind(space).bind(channel).bind(user).fetch_optional(pool).await.map_err(database_error)?.ok_or_else(not_found)
+    sqlx::query_as("SELECT s.id,c.id FROM public.spaces s JOIN public.channels c ON c.space_id=s.id WHERE s.external_id=$1 AND c.external_id=$2 AND s.deleted_at IS NULL AND c.deleted_at IS NULL AND NOT s.demo AND public.space_permissions(s.id,$3)&$4<>0")
+        .bind(space).bind(channel).bind(user).bind(permissions).fetch_optional(pool).await.map_err(database_error)?.ok_or_else(not_found)
 }
 
 async fn find_user_for_update(
@@ -1858,6 +2009,13 @@ mod tests {
         move_to(owner, &games.id, None).await.unwrap();
         let Json(seen) = detail(owner).await.unwrap();
         assert_eq!(category_of(&seen, &games.id), None);
+
+        // Clients gate controls on these bits: the owner holds all 53, other
+        // members the @everyone defaults (bits 0-5, 7-9 and 25: view, send,
+        // attach, react, @everyone, pin, connect, speak, stream, add emoji).
+        assert_eq!(seen["space"]["permissions"], "9007199254740991");
+        let Json(seen) = detail(member).await.unwrap();
+        assert_eq!(seen["space"]["permissions"], "33555391");
 
         pool.close().await;
         admin

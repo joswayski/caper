@@ -19,8 +19,7 @@ WITH visible AS (
         OR (c.space_id IS NULL AND public.direct_group_member(c.id,$1))
         OR (s.deleted_at IS NULL AND NOT s.demo
             AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$1 AND sm.deleted_at IS NULL)
-            AND (NOT c.private OR s.owner_id=$1 OR EXISTS(SELECT 1 FROM public.channel_members cm
-                WHERE cm.channel_id=c.id AND cm.user_id=$1 AND cm.deleted_at IS NULL))))
+            AND public.can_view_channel(c.id,$1)))
 ), message_activity AS (
     SELECT 'm:' || m.id AS id,
         CASE WHEN mention.mentioned THEN 'mention' WHEN m.thread_root_id IS NOT NULL THEN 'reply' ELSE 'message' END AS kind,

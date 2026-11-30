@@ -178,8 +178,7 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
              SELECT p.channel_id, p.actor_id,
                     (SELECT count(*) FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
                      WHERE sm.space_id=ch.space_id AND sm.deleted_at IS NULL AND u.deleted_at IS NULL AND sm.user_id<>p.actor_id
-                     AND (NOT ch.private OR s.owner_id=sm.user_id OR EXISTS(SELECT 1 FROM public.channel_members cm
-                          WHERE cm.channel_id=ch.id AND cm.user_id=sm.user_id AND cm.deleted_at IS NULL))) AS recipient_count
+                     AND public.can_view_channel(ch.id,sm.user_id)) AS recipient_count
              FROM (SELECT DISTINCT n.channel_id, n.actor_id FROM claimed c
                    JOIN public.notifications n ON n.id=c.notification_id) p
              JOIN public.channels ch ON ch.id=p.channel_id
@@ -207,8 +206,7 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
                  ELSE
                      NOT s.demo
                      AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=n.user_id AND sm.deleted_at IS NULL)
-                     AND (NOT ch.private OR s.owner_id=n.user_id OR EXISTS(SELECT 1 FROM public.channel_members cm
-                         WHERE cm.channel_id=ch.id AND cm.user_id=n.user_id AND cm.deleted_at IS NULL))
+                     AND public.can_view_channel(ch.id,n.user_id)
                      AND (n.kind IN ('mention.user','feedback') OR EXISTS(SELECT 1 FROM public.channel_joins cj
                          WHERE cj.channel_id=ch.id AND cj.user_id=n.user_id AND cj.deleted_at IS NULL))
                  END

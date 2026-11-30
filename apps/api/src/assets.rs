@@ -1082,10 +1082,11 @@ async fn create(
                 None => None,
                 Some(space) => Some(
                     sqlx::query_scalar::<_, i64>(
-                        "SELECT id FROM public.spaces WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo",
+                        "SELECT id FROM public.spaces WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo AND public.space_permissions(id,$2)&$3<>0",
                     )
                     .bind(space)
                     .bind(principal.user.id)
+                    .bind(crate::spaces::permissions::MANAGE_SPACE)
                     .fetch_optional(&assets.pool)
                     .await
                     .map_err(database_error)?

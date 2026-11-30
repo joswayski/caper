@@ -17,11 +17,12 @@ async fn member_channel(
     channel: &str,
     user: i64,
 ) -> Result<(i64, i64, String, bool, bool, Option<String>), ApiError> {
-    let (space_id, owner): (i64,i64) = sqlx::query_as("SELECT id,owner_id FROM public.spaces WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo FOR UPDATE")
+    let space_id: i64 = sqlx::query_scalar("SELECT id FROM public.spaces WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo FOR UPDATE")
         .bind(space).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)?;
-    let row: (i64,String,bool,Option<String>) = sqlx::query_as(&format!("SELECT c.id,c.name,c.private,{CHANNEL_CATEGORY} FROM public.channels c WHERE c.space_id=$1 AND c.external_id=$2 AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$3 AND deleted_at IS NULL) FOR UPDATE OF c"))
-        .bind(space_id).bind(channel).bind(user).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)?;
-    Ok((space_id, row.0, row.1, row.2, owner == user, row.3))
+    // Administrators (the owner among them) read private channels without a grant.
+    let row: (i64,String,bool,Option<String>,bool) = sqlx::query_as(&format!("SELECT c.id,c.name,c.private,{CHANNEL_CATEGORY},public.space_permissions($1,$3)&$4<>0 FROM public.channels c WHERE c.space_id=$1 AND c.external_id=$2 AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$3 AND deleted_at IS NULL) FOR UPDATE OF c"))
+        .bind(space_id).bind(channel).bind(user).bind(permissions::ADMINISTRATOR).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)?;
+    Ok((space_id, row.0, row.1, row.2, row.4, row.3))
 }
 
 pub(super) async fn join_channel(
@@ -30,9 +31,9 @@ pub(super) async fn join_channel(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<Json<Channel>, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id, name, private, owner, category_id) =
+    let (_, id, name, private, admin, category_id) =
         member_channel(&mut tx, &space, &channel, principal.user.id).await?;
-    if private && !owner {
+    if private && !admin {
         let granted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.channel_members WHERE channel_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
             .bind(id).bind(principal.user.id).fetch_one(&mut *tx).await.map_err(database_error)?;
         if !granted {
@@ -64,9 +65,9 @@ pub(super) async fn leave_channel(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id, _, private, owner, _) =
+    let (_, id, _, private, admin, _) =
         member_channel(&mut tx, &space, &channel, principal.user.id).await?;
-    if private && !owner {
+    if private && !admin {
         let granted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.channel_members WHERE channel_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
             .bind(id).bind(principal.user.id).fetch_one(&mut *tx).await.map_err(database_error)?;
         if !granted {
@@ -79,7 +80,7 @@ pub(super) async fn leave_channel(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-    if private && !owner {
+    if private && !admin {
         sqlx::query("UPDATE public.channel_members SET deleted_at=now() WHERE channel_id=$1 AND user_id=$2 AND deleted_at IS NULL")
             .bind(id)
             .bind(principal.user.id)
@@ -102,11 +103,24 @@ pub(super) async fn add_channel_member(
     Json(input): Json<MemberInput>,
 ) -> Result<(StatusCode, Json<Member>), ApiError> {
     let pool = pool(&state)?;
-    owned_channel(pool, &space, &channel, principal.user.id).await?;
+    permitted_channel(
+        pool,
+        &space,
+        &channel,
+        principal.user.id,
+        permissions::MANAGE_ROLES,
+    )
+    .await?;
     // Share the owner's invitation-attempt budget across spaces and channels.
     invite_rate_limit(pool, principal.user.id).await?;
     let mut tx = pool.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_ROLES,
+    )
+    .await?;
     let id = channel_for_update(&mut tx, space_id, &channel).await?;
     let private: bool = sqlx::query_scalar("SELECT private FROM public.channels WHERE id=$1")
         .bind(id)
@@ -189,7 +203,13 @@ pub(super) async fn remove_channel_member(
     Path((space, channel, user)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_ROLES,
+    )
+    .await?;
     let id = channel_for_update(&mut tx, space_id, &channel).await?;
     let target: i64 = sqlx::query_scalar(
         "SELECT id FROM public.users WHERE external_id=$1 AND deleted_at IS NULL FOR UPDATE",

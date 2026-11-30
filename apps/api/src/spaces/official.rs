@@ -33,7 +33,7 @@ pub(super) async fn offer(
         return Ok(Json(json!({ "space": null })));
     };
     Ok(Json(json!({
-        "space": Space { id, name, owner_id, icon_asset, official: true },
+        "space": Space { id, name, owner_id, icon_asset, official: true, permissions: None },
         "memberCount": members,
         "member": member,
         "offer": offer && principal.user.onboarded(),
@@ -113,10 +113,11 @@ pub(super) async fn join(
     }
     answer(&mut tx, user).await?;
     let announced = !member && crate::chat::announce_join(&mut tx, space_id, user).await?;
+    let held = held_permissions(&mut tx, space_id, user).await?;
     tx.commit().await.map_err(database_error)?;
     crate::chat::wake(&state, announced);
     Ok(Json(json!({
-        "space": Space { id: space, name, owner_id, icon_asset, official: true },
+        "space": Space { id: space, name, owner_id, icon_asset, official: true, permissions: Some(held.to_string()) },
         "channelId": channel.map(|(_, id)| id),
         "joined": !member,
     })))

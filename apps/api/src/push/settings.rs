@@ -326,8 +326,7 @@ async fn settings(pool: &PgPool, user: i64) -> Result<Value, ApiError> {
            AND ((s.id IS NOT NULL AND s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members m WHERE m.space_id=s.id AND m.user_id=$1 AND m.deleted_at IS NULL)
                  AND (o.space_id IS NOT NULL
-                      OR (c.deleted_at IS NULL AND (NOT c.private OR s.owner_id=$1
-                          OR EXISTS(SELECT 1 FROM public.channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=$1 AND cm.deleted_at IS NULL)))))
+                      OR (c.deleted_at IS NULL AND public.can_view_channel(c.id,$1))))
                 OR (c.space_id IS NULL AND c.deleted_at IS NULL AND EXISTS(
                     SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id

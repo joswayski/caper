@@ -199,8 +199,13 @@ pub(super) async fn list_links(
     Path(space): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    let id: i64 = sqlx::query_scalar("SELECT id FROM public.spaces WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo")
-        .bind(&space).bind(principal.user.id).fetch_optional(pool).await.map_err(database_error)?.ok_or_else(not_found)?;
+    let id = permitted_space(
+        pool,
+        &space,
+        principal.user.id,
+        permissions::VIEW_SETTINGS | permissions::CREATE_INVITES | permissions::MANAGE_INVITES,
+    )
+    .await?;
     let links: Vec<InviteLink> = sqlx::query_as::<_, LinkRow>(&format!(
         "{LINK_SELECT} WHERE l.space_id=$1 AND NOT l.vanity AND {LIVE} ORDER BY l.created_at DESC,l.id DESC"
     ))
@@ -224,7 +229,13 @@ pub(super) async fn default_link(
     Query(input): Query<PrepareInput>,
 ) -> Result<Json<InviteLink>, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::CREATE_INVITES,
+    )
+    .await?;
     let channel_id = match input.channel_id.as_deref() {
         Some(channel) => Some(selected_channel(&mut tx, space_id, channel).await?),
         None => landing_channel(&mut tx, space_id, None).await?,
@@ -276,7 +287,13 @@ pub(super) async fn regenerate_link(
     Path((space, code)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<InviteLink>), ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_INVITES,
+    )
+    .await?;
     let previous: Option<(Option<i64>,)> = sqlx::query_as(
         "UPDATE public.space_invite_links SET revoked_at=now()
          WHERE space_id=$1 AND code=$2 AND NOT vanity AND revoked_at IS NULL RETURNING channel_id",
@@ -313,15 +330,17 @@ pub(super) async fn create_link(
 ) -> Result<(StatusCode, Json<InviteLink>), ApiError> {
     validate(&input)?;
     let pool = pool(&state)?;
-    let owns: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.spaces WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo)")
-        .bind(&space).bind(principal.user.id).fetch_one(pool).await.map_err(database_error)?;
-    if !owns {
-        return Err(not_found());
-    }
+    permitted_space(pool, &space, principal.user.id, permissions::CREATE_INVITES).await?;
     // Share the owner's invitation budget so links cannot be minted in bulk.
     invite_rate_limit(pool, principal.user.id).await?;
     let mut tx = pool.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::CREATE_INVITES,
+    )
+    .await?;
     let channel_id = match &input.channel_id {
         None => None,
         Some(channel) => Some(selected_channel(&mut tx, space_id, channel).await?),
@@ -399,7 +418,13 @@ pub(super) async fn revoke_link(
     Path((space, code)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_INVITES,
+    )
+    .await?;
     let changed = sqlx::query(
         "UPDATE public.space_invite_links SET revoked_at=now()
          WHERE space_id=$1 AND code=$2 AND NOT vanity AND revoked_at IS NULL",
@@ -618,10 +643,11 @@ pub(crate) async fn accept(
         ),
         None => None,
     };
+    let held = held_permissions(&mut tx, space_id, user).await?;
     tx.commit().await.map_err(database_error)?;
     crate::chat::wake(&state, announced);
     Ok(Json(json!({
-        "space": Space { id: space, name, owner_id, icon_asset, official },
+        "space": Space { id: space, name, owner_id, icon_asset, official, permissions: Some(held.to_string()) },
         "channelId": channel,
         "joined": !member,
     })))
@@ -640,7 +666,13 @@ pub(super) async fn vanity_link(
     Path(space): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::VIEW_SETTINGS | permissions::MANAGE_INVITES,
+    )
+    .await?;
     let code = live_vanity(&mut tx, space_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(json!({ "code": code })))
@@ -679,7 +711,13 @@ pub(super) async fn set_vanity_link(
         return Err(conflict("vanity link is taken"));
     }
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_INVITES,
+    )
+    .await?;
     if live_vanity(&mut tx, space_id).await?.as_deref() == Some(code.as_str()) {
         return Ok(Json(json!({ "code": code })));
     }
@@ -744,7 +782,13 @@ pub(super) async fn remove_vanity_link(
     Path(space): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let space_id = owner_space(&mut tx, &space, principal.user.id).await?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_INVITES,
+    )
+    .await?;
     sqlx::query(
         "UPDATE public.space_invite_links SET revoked_at=now()
          WHERE space_id=$1 AND vanity AND revoked_at IS NULL",

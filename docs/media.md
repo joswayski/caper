@@ -794,8 +794,9 @@ Owners invite existing accounts by exact username and can remove members or
 cancel pending invitations. Every client confirms before removing a space member
 ("Remove {name}?") or a private-channel member ("Remove {name} from #channel?");
 cancelling an invitation stays one click. Invitees must accept before becoming
-members. Owners can also share [invite links](#invite-links). There are no custom
-roles, ownership transfers or public space discovery.
+members. Owners can also share [invite links](#invite-links). Each action
+checks a [space permission](#space-permissions). There are no custom roles,
+ownership transfers or public space discovery.
 
 Username fields suggest people the client already has. The space invite field
 offers `GET /api/people` (people you share an active space or visible DM with)
@@ -843,6 +844,52 @@ bearer authentication. Only owners manage resources, except a member removing
 their own membership or an invitee accepting/declining. Text history and commands
 use `/api/chat/channels/{channel}/...`; subscriptions use `/api/chat/events`. Both
 check membership and channel visibility, including replay and live delivery.
+
+### Space permissions
+
+Space management and channel visibility are guarded by permission bits.
+`public.space_permissions(space, account)` resolves an account's bits in a space
+and `public.channel_permissions(channel, account)` in a channel (migration `202612040001_space_permissions.sql`); every
+visibility query, push expansion, unread count and the gateway use
+`public.can_view_channel(channel, account)`. Handlers lock the space, then read
+permissions (`require_space` in `apps/api/src/spaces.rs`), so a concurrent
+revocation is never read from an older snapshot. A missing bit answers 404, like
+an unknown space.
+
+| Bit | Permission | Guards |
+| --- | --- | --- |
+| 0 | View channel | Seeing a channel, its history, joining it |
+| 1 | Send messages | |
+| 2 | Attach files | |
+| 3 | Add reactions | |
+| 4 | Mention everyone | `@everyone` and `@here` |
+| 5 | Pin messages | |
+| 7 | Connect | Joining voice |
+| 8 | Speak | |
+| 9 | Stream | Starting a screen share in a voice call |
+| 16 | Administrator | Every bit, and private channels without a grant |
+| 17 | Manage space | Name, icon, join-message channel |
+| 18 | Manage roles | Private-channel grants |
+| 19 | Manage channels | Creating, editing, ordering and deleting channels and categories |
+| 20 | View settings | Reading invite links, pending invitations and private-channel grants |
+| 22 | Create invites | Invite links and username invitations |
+| 23 | Manage invites | Revoking and regenerating links, the vanity link, cancelling invitations |
+| 24 | Remove members | Removing a member (anyone may leave) |
+| 25 | Create expressions | Adding custom emoji; renaming or removing your own |
+| 26 | Manage expressions | Renaming or removing anyone's custom emoji |
+
+The owner holds every bit below 2^53 (`9007199254740991`); other members hold
+bits 0–5, 7–9 and 25 (`33555391`); other accounts hold none. There are no custom roles yet,
+so only the owner manages a space. Only the owner can delete a space. Without
+View channel an account holds nothing in that channel; a private channel shows
+only to its grants and Administrators. Of the channel bits, only View channel is
+checked so far; every member holds the others. Bits 6 and 10–15 are reserved for future
+channel permissions and 21 for the audit log.
+
+The API sends the viewer's bits as a decimal string, `permissions`, on each
+space in `GET /api/spaces`, `GET /api/spaces/{space}`, renames and joins. Space
+updates sent to every member (`summary`) omit it, and clients keep the bits
+they had. Clients test bits with arbitrary-precision integers.
 
 #### Name characters
 

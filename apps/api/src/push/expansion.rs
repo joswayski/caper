@@ -347,8 +347,7 @@ async fn resolve(
              JOIN public.space_members sm ON sm.space_id=s.id AND sm.deleted_at IS NULL
              JOIN public.users u ON u.id=sm.user_id
              WHERE $2::bigint IS NOT NULL AND c.id=$1 AND u.deleted_at IS NULL AND u.id<>$3
-               AND (NOT c.private OR s.owner_id=u.id OR EXISTS(SELECT 1 FROM public.channel_members cm
-                   WHERE cm.channel_id=c.id AND cm.user_id=u.id AND cm.deleted_at IS NULL))
+               AND public.can_view_channel(c.id,u.id)
                AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
                    WHERE b.blocker_id=u.id AND b.blocked_id=$3 AND b.deleted_at IS NULL)),
          visitors AS (

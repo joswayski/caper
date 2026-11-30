@@ -514,8 +514,7 @@ async fn time_zones(
            SELECT sm.user_id FROM public.channels c
              JOIN public.spaces s ON s.id=c.space_id AND s.deleted_at IS NULL
              JOIN public.space_members sm ON sm.space_id=s.id AND sm.deleted_at IS NULL
-           WHERE c.id=$1 AND (s.owner_id=sm.user_id OR NOT c.private OR EXISTS(SELECT 1 FROM public.channel_members cm
-               WHERE cm.channel_id=c.id AND cm.user_id=sm.user_id AND cm.deleted_at IS NULL))
+           WHERE c.id=$1 AND public.can_view_channel(c.id,sm.user_id)
            UNION SELECT low_user_id FROM public.direct_conversations WHERE channel_id=$1
            UNION SELECT high_user_id FROM public.direct_conversations WHERE channel_id=$1
            UNION SELECT user_id FROM public.direct_group_members WHERE channel_id=$1 AND deleted_at IS NULL)

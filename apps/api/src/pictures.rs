@@ -266,13 +266,23 @@ pub(crate) async fn apply(
                 .fetch_optional(&mut *tx)
                 .await?
         }
-        (Purpose::SpaceIcon, Some(space)) => sqlx::query(
-            "SELECT 1 FROM public.spaces WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo FOR UPDATE",
-        )
-        .bind(space)
-        .bind(owner)
-        .fetch_optional(&mut *tx)
-        .await?,
+        (Purpose::SpaceIcon, Some(space)) => {
+            let locked = sqlx::query(
+                "SELECT 1 FROM public.spaces WHERE id=$1 AND deleted_at IS NULL AND NOT demo FOR UPDATE",
+            )
+            .bind(space)
+            .fetch_optional(&mut *tx)
+            .await?;
+            // Read permissions after the lock, as every space writer does.
+            let permitted: bool =
+                sqlx::query_scalar("SELECT public.space_permissions($1,$2)&$3<>0")
+                    .bind(space)
+                    .bind(owner)
+                    .bind(crate::spaces::permissions::MANAGE_SPACE)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            locked.filter(|_| permitted)
+        }
         _ => None,
     };
     if locked.is_none() {
@@ -318,11 +328,10 @@ pub(crate) async fn apply(
         .execute(&mut *tx)
         .await?,
         (Purpose::SpaceIcon, Some(space)) => sqlx::query(
-            "UPDATE public.spaces SET icon_asset=$1 WHERE id=$2 AND owner_id=$3 AND deleted_at IS NULL AND NOT demo",
+            "UPDATE public.spaces SET icon_asset=$1 WHERE id=$2 AND deleted_at IS NULL AND NOT demo",
         )
         .bind(asset)
         .bind(space)
-        .bind(owner)
         .execute(&mut *tx)
         .await?,
         _ => return Ok(Outcome::Gone),
@@ -627,15 +636,25 @@ pub(crate) async fn remove_icon(
     Path(space): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    let id: i64 = sqlx::query_scalar(
-        "UPDATE public.spaces SET icon_asset=NULL WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL AND NOT demo RETURNING id",
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| crate::assets::unavailable())?;
+    let id = crate::spaces::require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        crate::spaces::permissions::MANAGE_SPACE,
     )
-    .bind(&space)
-    .bind(principal.user.id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|_| crate::assets::unavailable())?
-    .ok_or_else(crate::spaces::not_found)?;
+    .await?;
+    sqlx::query("UPDATE public.spaces SET icon_asset=NULL WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| crate::assets::unavailable())?;
+    tx.commit()
+        .await
+        .map_err(|_| crate::assets::unavailable())?;
     crate::profiles::space_changed(&state, id);
     Ok(Json(crate::spaces::summary(pool, id).await?))
 }

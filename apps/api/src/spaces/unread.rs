@@ -22,8 +22,7 @@ pub(super) async fn list(
           LEFT JOIN public.channel_reads r ON r.channel_id=c.id AND r.user_id=$1
           WHERE sm.user_id=$1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
             AND c.deleted_at IS NULL AND c.last_seq>COALESCE(r.seq,0)
-            AND (NOT c.private OR s.owner_id=$1 OR EXISTS(SELECT 1 FROM public.channel_members cm
-                 WHERE cm.channel_id=c.id AND cm.user_id=$1 AND cm.deleted_at IS NULL))
+            AND public.can_view_channel(c.id,$1)
         ), mentioned AS (
           -- Few messages mention any one person: find them once through
           -- messages_mentions instead of walking each unread history. OFFSET 0
@@ -115,8 +114,7 @@ pub(super) async fn read(
          FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
          WHERE s.external_id=$1 AND c.external_id=$2 AND s.deleted_at IS NULL AND NOT s.demo AND c.deleted_at IS NULL
            AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$3 AND sm.deleted_at IS NULL)
-           AND (NOT c.private OR s.owner_id=$3 OR EXISTS(SELECT 1 FROM public.channel_members cm
-                WHERE cm.channel_id=c.id AND cm.user_id=$3 AND cm.deleted_at IS NULL))",
+           AND public.can_view_channel(c.id,$3)",
     )
     .bind(space)
     .bind(channel)
