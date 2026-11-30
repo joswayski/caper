@@ -892,7 +892,9 @@ join dialog and loads its preview, after sign-in and the profile step if needed.
 One space can be marked official (`spaces.official`, at most one). Every client
 shows it with an Official badge: a check on its rail tile, beside its name in the
 space header, and an "Official" pill on its invite page. Only SQL sets it, so no
-owner can claim it from the app:
+owner can claim it from the app. Migration
+`202612020003_mark_caper_chat_official.sql` marks Caper Chat, the space behind
+the `/invite/feedback` vanity link. To change it, add a migration like:
 
 ```sql
 -- Mark (clears any previous one first)
