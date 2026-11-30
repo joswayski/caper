@@ -1689,7 +1689,12 @@ function StartDirectDialog({
             </div>
           ) : recipient ? (
             <p className="start-direct-recipient">
-              {recipient.displayName} (@{recipient.username})
+              <span className="direct-avatar" aria-hidden="true">
+                <Avatar person={recipient} name={recipient.displayName} />
+              </span>
+              <span>
+                {recipient.displayName} (@{recipient.username})
+              </span>
               {!full && recipient.id !== account?.id && (
                 <button type="button" className="start-direct-add" disabled={pending} onClick={addRecipient}>
                   <Plus aria-hidden="true" />

@@ -114,6 +114,8 @@ import UIKit
     private let people = UIKitPeopleField(identifier: "dm-username", listIdentifier: "dm-username-suggestions", normalize: ProfileValidation.normalizeUsername)
     private let chosen = UIStackView()
     private let status = UIKitMessageDialog.label("")
+    /// The found person's face, beside their name in `status`.
+    private let recipientAvatar = UIKitAvatar(side: 20)
     private let existingBox = UIStackView()
     private var button: UIButton!, addAnother: UIButton!, openExisting: UIButton!, startNew: UIButton!
     private var shownChosen: [String]?
@@ -124,7 +126,9 @@ import UIKit
         super.viewDidLoad(); body.addArrangedSubview(Self.label(GroupDirect.newMessageDetail))
         chosen.axis = .vertical; chosen.spacing = 6; chosen.accessibilityIdentifier = "dm-chosen-people"
         body.addArrangedSubview(chosen); body.addArrangedSubview(people)
-        status.heightAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true; body.addArrangedSubview(status)
+        recipientAvatar.isAccessibilityElement = false
+        let statusRow = UIStackView(arrangedSubviews: [recipientAvatar, status]); statusRow.spacing = 8; statusRow.alignment = .center
+        statusRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true; body.addArrangedSubview(statusRow)
         addAnother = Self.button(GroupDirect.addSomeoneElse, icon: "plus") { [weak self] in self?.state.addRecipient() }
         addAnother.accessibilityIdentifier = "dm-add-someone"; body.addArrangedSubview(addAnother)
         openExisting = Self.button("Open") { [weak self] in guard let self else { return }; self.state.openExisting(close: self.close) }
@@ -153,6 +157,10 @@ import UIKit
         status.textColor = UIColor(state.error == nil ? CaperTheme.muted : CaperTheme.error)
         status.accessibilityIdentifier = state.error == nil ? nil : "dm-create-error"
         status.isAccessibilityElement = status.text != nil
+        if let person = state.recipient, state.error == nil {
+            recipientAvatar.show(name: person.displayName, avatarID: person.avatarId, picture: person.avatarPicture)
+            recipientAvatar.isHidden = false
+        } else { recipientAvatar.isHidden = true }
         existingBox.isHidden = state.existing == nil
         if let existing = state.existing { openExisting.configuration?.title = "Open \(existing.title)"; openExisting.accessibilityLabel = "Open \(existing.title)" }
         openExisting.isEnabled = !state.pending; startNew.isEnabled = !state.pending

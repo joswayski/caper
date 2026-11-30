@@ -847,7 +847,8 @@ struct DirectDialog {
     /// The people added so far, each with a remove button.
     chosen: gtk::Box,
     recipient: gtk::Label,
-    /// `recipient` and its "Add someone else".
+    recipient_avatar: AvatarView,
+    /// `recipient`'s avatar and name, and its "Add someone else".
     recipient_line: gtk::Box,
     error: gtk::Label,
     /// "You already have a group with these people." and its choices.
@@ -2268,6 +2269,9 @@ impl App {
         let field = crate::people::PeopleField::new(self.images.clone(), "Username");
         root.append(&field.root);
         let recipient_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let recipient_avatar = AvatarView::new(22, false);
+        recipient_avatar.root.set_valign(gtk::Align::Center);
+        recipient_line.append(&recipient_avatar.root);
         let recipient = label("", &[]);
         recipient.set_hexpand(true);
         recipient.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -2349,6 +2353,7 @@ impl App {
             field: field.clone(),
             chosen,
             recipient,
+            recipient_avatar,
             recipient_line,
             error,
             existing,
@@ -2597,6 +2602,15 @@ impl App {
         let recipient = Self::direct_recipient(&state, &text);
         match &recipient {
             Some(person) => {
+                dialog.recipient_avatar.set(
+                    &self.images,
+                    &Avatar::new(
+                        &person.display_name,
+                        person.avatar_id,
+                        &person.avatar_asset,
+                        &person.avatar_url,
+                    ),
+                );
                 dialog
                     .recipient
                     .set_label(&format!("{} · @{}", person.display_name, person.username));

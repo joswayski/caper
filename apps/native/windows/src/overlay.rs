@@ -547,6 +547,8 @@ pub const OPEN_GROUP: u8 = 1;
 pub const NEW_GROUP: u8 = 2;
 /// A suggested person's row, and the highlighted row's fill (egui's).
 const SUGGEST_H: f32 = 44.0;
+/// The found person's 20-DIP avatar and the gap after it.
+const RECIPIENT_FACE: f32 = 28.0;
 
 /// What a Leave dialog leaves: a space, or one of its channels; its name,
 /// and whether leaving loses access (a private channel you don't own).
@@ -1390,11 +1392,13 @@ impl Dialog {
                 }
                 y += 4.0;
             }
+            // Who the field finds: their face, then name and @username.
             if let Some(label) = self.recipient_label() {
                 y += 8.0;
-                let l = layout(g, &label, &g.formats.dialog_note, inner)?;
-                parts.push((Part::Hint, (0.0, y, inner, height(&l))));
-                y += height(&l);
+                let l = layout(g, &label, &g.formats.dialog_note, inner - RECIPIENT_FACE)?;
+                let h = height(&l).max(RECIPIENT_FACE - 8.0);
+                parts.push((Part::Hint, (0.0, y, inner, h)));
+                y += h;
             }
             if self.can_add_recipient(self.me.as_deref()) {
                 y += 8.0;
@@ -1591,8 +1595,35 @@ impl Dialog {
                             Kind::CreateChannel => &g.brushes.muted,
                             _ => &g.brushes.text,
                         };
-                        let l = layout(g, &self.hint_text(), format, pw)?;
-                        crate::text::draw(dc, &l, x, y, brush);
+                        match self
+                            .recipient
+                            .as_ref()
+                            .filter(|_| self.kind == Kind::StartDirect)
+                        {
+                            Some(p) => {
+                                let face = crate::live::person(
+                                    &p.id,
+                                    &p.display_name,
+                                    crate::avatars::Face::avatar(p),
+                                );
+                                let r = (RECIPIENT_FACE - 8.0) / 2.0;
+                                crate::avatars::circle(
+                                    g,
+                                    dc,
+                                    &face.avatar,
+                                    (x + r, y + ph / 2.0, r),
+                                    face.color,
+                                    &face.initials,
+                                )?;
+                                let l = layout(g, &self.hint_text(), format, pw - RECIPIENT_FACE)?;
+                                let ty = y + (ph - height(&l)) / 2.0;
+                                crate::text::draw(dc, &l, x + RECIPIENT_FACE, ty, brush);
+                            }
+                            None => {
+                                let l = layout(g, &self.hint_text(), format, pw)?;
+                                crate::text::draw(dc, &l, x, y, brush);
+                            }
+                        }
                     }
                     Part::Label if self.kind == Kind::Category => {
                         let l = layout(g, "Category name", &g.formats.dialog_note, pw)?;

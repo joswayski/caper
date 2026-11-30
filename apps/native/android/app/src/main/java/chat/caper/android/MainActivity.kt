@@ -5213,7 +5213,11 @@ internal fun counterTone(count: Int): Color {
                     }
                 }
                 recipient != null -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("${recipient.displayName} (@${recipient.username})", color = TextMuted, fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(recipient.displayName, 20.dp, avatarId = recipient.avatarId, avatarAsset = recipient.avatarAsset, avatarUrl = recipient.avatarUrl)
+                        Spacer(Modifier.width(8.dp))
+                        Text("${recipient.displayName} (@${recipient.username})", color = TextMuted, fontSize = 12.sp)
+                    }
                     if (!full && recipient.id != self) TextButton(::addRecipient, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) {
                         Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Add someone else")
                     }

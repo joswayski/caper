@@ -178,6 +178,8 @@ import AppKit
                                            listIdentifier: "dm-username-suggestions", normalize: ProfileValidation.normalizeUsername)
     private let chosen = AppKitKit.stack([], spacing: 6)
     private let status = AppKitKit.label("", size: 12)
+    /// The found person's face, beside their name in `status`.
+    private let recipientAvatar = AppKitAvatar()
     private let existingNote = AppKitKit.label(GroupDirect.existing, size: 12)
     private var existingBox: NSStackView!
     private var openExisting: AppKitKitButton!, startNew: AppKitKitButton!, addAnother: AppKitKitButton!, submitButton: AppKitKitButton!
@@ -209,7 +211,11 @@ import AppKit
         let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let actions = NSStackView(views: [addAnother, spacer, submitButton]); actions.orientation = .horizontal; actions.spacing = 8
         chosen.setAccessibilityIdentifier("dm-chosen-people")
-        setRows([chosen, people, status, existingBox, actions])
+        recipientAvatar.translatesAutoresizingMaskIntoConstraints = false
+        recipientAvatar.widthAnchor.constraint(equalToConstant: 20).isActive = true; recipientAvatar.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        recipientAvatar.setAccessibilityElement(false)
+        let statusRow = NSStackView(views: [recipientAvatar, status]); statusRow.orientation = .horizontal; statusRow.spacing = 8
+        setRows([chosen, people, statusRow, existingBox, actions])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -247,6 +253,10 @@ import AppKit
             status.stringValue = line; status.textColor = AppKitKit.muted
             status.setAccessibilityIdentifier(nil); status.isHidden = false
         } else { status.isHidden = true }
+        if let person = state.recipient, state.error == nil {
+            recipientAvatar.update(name: person.displayName, avatarId: person.avatarId, picture: person.avatarPicture)
+            recipientAvatar.isHidden = false
+        } else { recipientAvatar.isHidden = true }
         existingBox.isHidden = state.existing == nil
         if let existing = state.existing { openExisting.title = "Open \(existing.title)"; openExisting.setAccessibilityLabel(openExisting.title) }
         openExisting.isEnabled = !state.pending; startNew.isEnabled = !state.pending

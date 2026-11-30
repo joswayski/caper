@@ -8671,8 +8671,14 @@ struct NewDirectMessageSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("dm-create-error")
                 } else if let recipientName {
-                    Text("\(recipientName) (@\(resolved?.username ?? username))")
-                        .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+                    HStack(spacing: 8) {
+                        if let person = resolved ?? model.people?.first(where: { $0.username == username }) {
+                            Avatar(name: person.displayName, size: 20, avatarID: person.avatarId, picture: person.avatarPicture)
+                                .accessibilityHidden(true)
+                        }
+                        Text("\(recipientName) (@\(resolved?.username ?? username))")
+                            .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
