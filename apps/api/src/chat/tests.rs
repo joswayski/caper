@@ -3589,3 +3589,143 @@ async fn thread_unread_http_contract(pool: PgPool) {
         StatusCode::NOT_FOUND
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL"]
+async fn channel_bits_gate_message_writes(pool: PgPool) {
+    use crate::spaces::permissions::{self, withhold_for_test};
+    let mut users = Vec::new();
+    for name in ["bits-owner", "bits-alice", "bits-bob"] {
+        let user: i64 = sqlx::query_scalar("INSERT INTO public.users(external_id,username,display_name,avatar_id) VALUES($1,$1,$1,1) RETURNING id")
+            .bind(name).fetch_one(&pool).await.unwrap();
+        let hash = Sha256::digest(name.as_bytes()).to_vec();
+        sqlx::query("INSERT INTO public.account_sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 day')")
+            .bind(&hash).bind(user).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO public.chat_sessions(external_id,token_hash,name,user_id,account_session_hash) VALUES($1,$2,$1,$3,$2)")
+            .bind(name).bind(hash).bind(user).execute(&pool).await.unwrap();
+        users.push(user);
+    }
+    let bob = users[2];
+    withhold_for_test(&pool, bob, 0).await;
+    let space: i64 = sqlx::query_scalar("INSERT INTO public.spaces(external_id,name,owner_id) VALUES('bits-space','Bits',$1) RETURNING id")
+        .bind(users[0]).fetch_one(&pool).await.unwrap();
+    let channel: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name) VALUES('bits-channel',$1,'bits') RETURNING id")
+        .bind(space).fetch_one(&pool).await.unwrap();
+    for user in &users {
+        sqlx::query("INSERT INTO public.space_members(space_id,user_id) VALUES($1,$2)")
+            .bind(space)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) VALUES($1,$2)")
+            .bind(channel)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let channel = "bits-channel";
+    let missing = |result: Result<Value, ApiError>| {
+        let error = result.unwrap_err();
+        assert_eq!(
+            (error.status, error.message),
+            (StatusCode::FORBIDDEN, "missing permission")
+        );
+    };
+    let everyone = |message: &Value| {
+        message["content"]["mentions"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|m| m["type"] == "everyone"))
+    };
+
+    // Members hold the @everyone defaults: send, react, pin, @everyone.
+    let alice = persist(&pool, channel, "bits-alice", Uuid::new_v4(), "@everyone hi")
+        .await
+        .unwrap();
+    assert!(everyone(&alice));
+    let alice = alice["id"].as_str().unwrap();
+    let bob_message = persist(&pool, channel, "bits-bob", Uuid::new_v4(), "mine")
+        .await
+        .unwrap();
+    let bob_message = bob_message["id"].as_str().unwrap();
+    persist_reaction(&pool, channel, alice, "bits-bob", "🚀", true)
+        .await
+        .unwrap();
+
+    // Without Mention everyone the message sends; @everyone is plain text.
+    withhold_for_test(&pool, bob, permissions::MENTION_EVERYONE).await;
+    let plain = persist(
+        &pool,
+        channel,
+        "bits-bob",
+        Uuid::new_v4(),
+        "@everyone @here hi",
+    )
+    .await
+    .unwrap();
+    assert_eq!(plain["content"]["text"], "@everyone @here hi");
+    assert!(plain["content"].get("mentions").is_none(), "{plain}");
+
+    // Without Attach files, text still sends but files are refused first.
+    withhold_for_test(&pool, bob, permissions::ATTACH_FILES).await;
+    let files = ["bits-upload".to_owned()];
+    missing(
+        send_message(
+            &pool,
+            channel,
+            "bits-bob",
+            Uuid::new_v4(),
+            "",
+            &files,
+            None,
+            false,
+            None,
+        )
+        .await,
+    );
+    persist(&pool, channel, "bits-bob", Uuid::new_v4(), "text only")
+        .await
+        .unwrap();
+
+    // Without Send messages: no messages or thread replies.
+    withhold_for_test(&pool, bob, permissions::SEND_MESSAGES).await;
+    missing(persist(&pool, channel, "bits-bob", Uuid::new_v4(), "hello").await);
+    missing(
+        persist_message(
+            &pool,
+            channel,
+            "bits-bob",
+            Uuid::new_v4(),
+            "reply",
+            Some(alice),
+            false,
+        )
+        .await,
+    );
+
+    // Adding needs Add reactions; removing your own never does.
+    withhold_for_test(&pool, bob, permissions::ADD_REACTIONS).await;
+    missing(persist_reaction(&pool, channel, alice, "bits-bob", "👍", true).await);
+    persist_reaction(&pool, channel, alice, "bits-bob", "🚀", false)
+        .await
+        .unwrap();
+
+    withhold_for_test(&pool, bob, permissions::PIN_MESSAGES).await;
+    missing(persist_pin(&pool, channel, alice, "bits-bob", true).await);
+    persist_pin(&pool, channel, alice, "bits-alice", true)
+        .await
+        .unwrap();
+
+    // Manage messages: the owner deletes anyone's message, and it keeps its
+    // author; a member deletes only their own.
+    missing(deletion::persist_delete(&pool, channel, bob_message, "bits-alice").await);
+    let deleted = deletion::persist_delete(&pool, channel, bob_message, "bits-owner")
+        .await
+        .unwrap();
+    assert!(deleted["deletedAt"].is_string());
+    assert_eq!(deleted["author"]["name"], "bits-bob");
+    deletion::persist_delete(&pool, channel, alice, "bits-alice")
+        .await
+        .unwrap();
+}

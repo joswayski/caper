@@ -2,7 +2,7 @@
 //! files are kept; readers get a tombstone in its place, so threads, replies
 //! and delivery order stay intact around it.
 use super::*;
-use editing::locked_channel;
+use editing::locked_channel_permissions;
 
 /// What every reader sees of a deleted message's content.
 fn tombstone_content() -> Value {
@@ -54,8 +54,9 @@ async fn retract_live(chat: &Chat, channel: &str, message: &str) {
         .await;
 }
 
-/// Deletes the author's own message. Repeating it returns the same tombstone,
-/// so a retry after a lost response never fails.
+/// Deletes a message: the author's own, or anyone's in a space channel with
+/// Manage messages. Repeating it returns the same tombstone, so a retry after
+/// a lost response never fails.
 pub(super) async fn persist_delete(
     pool: &PgPool,
     channel: &str,
@@ -64,33 +65,73 @@ pub(super) async fn persist_delete(
 ) -> Result<Value, ApiError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
     let (_, _, name, user, avatar, _) = authorize_sender(&mut tx, token).await?;
-    let current_name = user.map(|_| name.as_str());
     // Unlike edits, a block never stops people removing their own messages.
-    let (channel_id, head, _) = locked_channel(&mut tx, channel, user, true).await?;
-    let row = sqlx::query_as::<_, (i64, Value, Option<i64>, bool, i64, Option<i64>)>(
-        "SELECT m.id,m.payload,cs.user_id,m.deleted_at IS NOT NULL,m.channel_seq,m.thread_root_id FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.external_id=$2 FOR UPDATE OF m",
+    let (channel_id, head, _, bits) =
+        locked_channel_permissions(&mut tx, channel, user, true).await?;
+    let row = sqlx::query_as::<
+        _,
+        (
+            i64,
+            Value,
+            Option<i64>,
+            bool,
+            i64,
+            Option<i64>,
+            Option<i16>,
+            Option<String>,
+        ),
+    >(
+        "SELECT m.id,m.payload,cs.user_id,m.deleted_at IS NOT NULL,m.channel_seq,m.thread_root_id,u.avatar_id,u.display_name
+         FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id
+         LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+         WHERE m.channel_id=$1 AND m.external_id=$2 FOR UPDATE OF m",
     )
     .bind(channel_id)
     .bind(message)
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    let (message_id, mut payload, author, deleted, message_seq, thread_root) =
-        row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
-    let Some(owner) = user.filter(|user| Some(*user) == author) else {
+    let (
+        message_id,
+        mut payload,
+        author,
+        deleted,
+        message_seq,
+        thread_root,
+        author_avatar,
+        author_name,
+    ) = row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
+    let Some(deleter) = user else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "only the author can delete this message",
         ));
     };
+    let own = author == Some(deleter);
+    // The author keeps the name their session carries; a moderator's
+    // deletion keeps the author's.
+    let (avatar, current_name) = if own {
+        (avatar, Some(name.as_str()))
+    } else if bits.is_none() {
+        // DMs and the feedback team's visits: only the author.
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "only the author can delete this message",
+        ));
+    } else {
+        permissions::require(bits, permissions::MANAGE_MESSAGES)?;
+        (author_avatar, author_name.as_deref())
+    };
     if deleted {
         return Ok(enrich_author(payload, avatar, current_name));
     }
+    // Your own deletions, or every deletion in the channel for a moderator's.
     let recent: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND cs.user_id=$2 AND m.deleted_at>now()-interval '1 minute'",
+        "SELECT count(*) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND ($3 OR cs.user_id=$2) AND m.deleted_at>now()-interval '1 minute'",
     )
     .bind(channel_id)
-    .bind(owner)
+    .bind(deleter)
+    .bind(!own)
     .fetch_one(&mut *tx)
     .await
     .map_err(database_error)?;

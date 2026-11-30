@@ -70,7 +70,7 @@ async fn deletion_keeps_the_row_scrubs_content_and_only_lets_the_author_delete()
         sqlx::query("INSERT INTO public.chat_sessions(external_id,token_hash,name,user_id,account_session_hash) VALUES($1,$2,$1,$3,$2)")
             .bind(token).bind(&hash).bind(id).execute(&pool).await.unwrap();
     }
-    let space: i64 = sqlx::query_scalar("INSERT INTO public.spaces(external_id,name,owner_id) SELECT 'delete-space','Deletes',id FROM public.users WHERE external_id='delete-peer' RETURNING id")
+    let space: i64 = sqlx::query_scalar("INSERT INTO public.spaces(external_id,name,owner_id) SELECT 'delete-space','Deletes',id FROM public.users WHERE external_id='delete-author' RETURNING id")
         .fetch_one(&pool).await.unwrap();
     sqlx::query("INSERT INTO public.space_members(space_id,user_id) SELECT $1,id FROM public.users WHERE external_id!='delete-outsider'")
         .bind(space).execute(&pool).await.unwrap();
@@ -118,7 +118,8 @@ async fn deletion_keeps_the_row_scrubs_content_and_only_lets_the_author_delete()
         "secret plans @delete-peer"
     );
 
-    // Only the author deletes; others can't, outsiders can't even see it.
+    // Members without Manage messages delete only their own; outsiders
+    // can't even see it.
     assert_eq!(
         command(&app, "DELETE", &path, "delete-peer", Value::Null)
             .await

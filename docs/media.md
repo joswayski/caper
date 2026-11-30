@@ -901,14 +901,34 @@ math, following Discord:
 4. Without View channel an account holds nothing in the channel; without Send
    messages it holds neither Attach files nor Mention everyone.
 
-Of the channel bits, only View channel is enforced so far; the others are
-resolved and sent to clients but not yet checked on sends, reactions, pins,
-deletion or voice.
-
 Every visibility query, push expansion, unread count and the gateway use
 `public.can_view_channel(channel, account)`. Handlers lock the space, then read
 permissions (`require_space` in `apps/api/src/spaces.rs`). A missing space bit
-answers 404, like an unknown space.
+answers 404, like an unknown space; a missing channel bit answers 403
+`missing permission`.
+
+**Channel bits** are checked in space channels only, in the query that locks
+the channel and checks access, inside the write's transaction:
+
+- Send messages: sends, thread replies, notification replies, forwards into
+  the channel, edits of your own messages, and scheduled messages, both when
+  scheduled and again when sent (a refused one is marked failed with
+  `missing permission`).
+- Attach files: a send or scheduled message with files or a GIF, an edit that
+  changes files, and forwarding a message that has files or a GIF.
+- Mention everyone: without it the message still sends, but `@everyone` and
+  `@here` are left out of `content.mentions` (sends, edits and forward notes),
+  so they stay plain text and notify nobody.
+- Add reactions, Pin messages: adding a reaction; pinning and unpinning.
+- Manage messages: deleting someone else's message.
+- Connect: `join`, `prepare` and `warm` on `/api/channels/{channel}/media`.
+- Speak: `publish`, and a `join` that carries `publish`. Without it a muted
+  join still works. Mic-test monitors are never heard by others, so they need
+  no Speak.
+- Stream: nothing yet, since Caper has no screen sharing.
+
+DMs and group DMs have no bits. The feedback team, taking part in a space
+channel only through a report there, is not limited by bits either.
 
 **Hierarchy.** Roles are ordered by `position` (`@everyone` is 0, higher
 outranks lower). Your rank is your highest role's position; the owner outranks
@@ -3043,8 +3063,9 @@ apps/native/android/gradlew -p apps/native/android --no-daemon --max-workers=1 \
 ## Message deletion
 
 Authors can delete their own messages on every client, from the message actions
-after a confirmation. Nobody else can delete them; space owners have no moderation
-delete.
+after a confirmation. In a space channel, anyone with Manage messages can also
+delete other people's messages, and the tombstone keeps the author. In DMs, only
+the author can.
 
 `DELETE /api/chat/channels/{channel}/messages/{message}` (chat session token, like
 an edit) is idempotent and returns a tombstone: `deletedAt`, empty text, no files
@@ -3064,7 +3085,8 @@ stored replay events and reply quotes are rewritten so replays never hand the
 content out again. Edits, reactions, pins, quoting, forwarding and version history
 are refused for a deleted message; thread replies under it are still allowed.
 Deleted messages stop counting as unread and never notify. At most 60 deletions
-per person per channel per minute.
+per person per channel per minute. Deleting someone else's message counts every
+deletion in the channel in that minute instead.
 
 Notifications already shown are taken back. Deleting writes a
 `notification_retractions` row (operational, pruned after a week) for every device

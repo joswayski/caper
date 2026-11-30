@@ -3,6 +3,43 @@
 //! in docs/media.md ("Space permissions") and the `space_permissions` and
 //! `channel_permissions` SQL functions.
 
+use crate::ApiError;
+use axum::http::StatusCode;
+
+/// Messages, thread replies, forwards into the channel and scheduled sends.
+pub(crate) const SEND_MESSAGES: i64 = 1 << 1;
+/// Files and GIFs on a message.
+pub(crate) const ATTACH_FILES: i64 = 1 << 2;
+/// Adding a reaction; removing your own is always allowed.
+pub(crate) const ADD_REACTIONS: i64 = 1 << 3;
+/// `@everyone` and `@here` notify; without it they stay plain text.
+pub(crate) const MENTION_EVERYONE: i64 = 1 << 4;
+/// Pinning and unpinning.
+pub(crate) const PIN_MESSAGES: i64 = 1 << 5;
+/// Deleting other people's messages.
+pub(crate) const MANAGE_MESSAGES: i64 = 1 << 6;
+/// Joining voice.
+pub(crate) const CONNECT: i64 = 1 << 7;
+/// Publishing a microphone track.
+pub(crate) const SPEAK: i64 = 1 << 8;
+
+/// An account's bits in a channel as the channel queries select them:
+/// `CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(channel_permissions, 0) END`.
+/// `None` is a DM or group DM, or the feedback team taking part where it was
+/// asked for (0 bits yet past the access check); neither is limited by bits.
+pub(crate) fn holds(channel: Option<i64>, bits: i64) -> bool {
+    channel.is_none_or(|held| held & bits == bits)
+}
+
+/// 403 `missing permission` unless [`holds`].
+pub(crate) fn require(channel: Option<i64>, bits: i64) -> Result<(), ApiError> {
+    if holds(channel, bits) {
+        Ok(())
+    } else {
+        Err(ApiError::new(StatusCode::FORBIDDEN, "missing permission"))
+    }
+}
+
 /// Every permission, and private channels without a grant.
 pub(crate) const ADMINISTRATOR: i64 = 1 << 16;
 /// Name, icon and the join-message channel.
@@ -125,4 +162,34 @@ mod tests {
         }
         assert_eq!(template("admin").unwrap().1, every & !ADMINISTRATOR);
     }
+}
+
+/// Tests only: from now on `account` lacks `bits` in every channel, on top of
+/// whatever `channel_permissions` resolves; 0 gives them back. Wraps the
+/// function in place, so every query that calls it by name sees the change.
+#[cfg(test)]
+pub(crate) async fn withhold_for_test(pool: &sqlx::PgPool, account: i64, bits: i64) {
+    use sqlx::Executor;
+    pool.execute(
+        "DO $$ BEGIN
+           IF to_regprocedure('public.channel_permissions_resolved(bigint,bigint)') IS NULL THEN
+             CREATE TABLE public.test_withheld_permissions(account bigint PRIMARY KEY, bits bigint NOT NULL);
+             ALTER FUNCTION public.channel_permissions(bigint,bigint) RENAME TO channel_permissions_resolved;
+             CREATE FUNCTION public.channel_permissions(channel bigint, account bigint) RETURNS bigint
+             LANGUAGE sql STABLE AS 'SELECT public.channel_permissions_resolved(channel, account)
+               & ~COALESCE((SELECT w.bits FROM public.test_withheld_permissions w WHERE w.account = $2), 0)';
+           END IF;
+         END $$",
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.test_withheld_permissions(account,bits) VALUES($1,$2)
+         ON CONFLICT (account) DO UPDATE SET bits=EXCLUDED.bits",
+    )
+    .bind(account)
+    .bind(bits)
+    .execute(pool)
+    .await
+    .unwrap();
 }

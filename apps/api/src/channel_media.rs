@@ -1,6 +1,7 @@
 //! Account channels use the existing media state machine with an isolated room.
 //! A media capability never grants space membership or survives account logout.
 use super::*;
+use crate::spaces::permissions;
 use axum::{
     extract::{Path, Request},
     routing::any,
@@ -24,20 +25,31 @@ async fn dispatch(
     state.media_channel = Some(channel);
     state.media_session = Some(Sha256::digest(token.as_bytes()).to_vec());
     state.check_media_access().await?;
+    let mut monitor = false;
     if let Some(token) = request
         .headers()
         .get("x-caper-media-token")
         .and_then(|v| v.to_str().ok())
     {
-        state
+        monitor = state
             .read(|r| {
                 let id = authenticate(r, token)?;
                 if r.participants[&id].account_session != state.media_session {
                     return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized"));
                 }
-                Ok(())
+                Ok(r.participants[&id].monitor.is_some())
             })
             .await?;
+    }
+    // `join` checks its own bits, since a join can publish too. A mic test's
+    // loopback is never heard by others, so it needs no Speak.
+    let required = match operation.as_str() {
+        "prepare" | "warm" => permissions::CONNECT,
+        "publish" if !monitor => permissions::SPEAK,
+        _ => 0,
+    };
+    if required != 0 {
+        state.require_media_permission(required).await?;
     }
     // Reuse every signaling handler, including monitor and TURN lifecycles. The
     // channel is server-selected state, never a client-supplied provider session.
@@ -83,6 +95,29 @@ impl AppState {
             ));
         }
         Ok(())
+    }
+
+    /// 403 `missing permission` unless this account holds `bits` in this
+    /// space channel. Runs after `check_media_access`, so 0 bits there means
+    /// the feedback team's access, which voice never limited; DMs and the
+    /// public room have no bits.
+    pub(super) async fn require_media_permission(&self, bits: i64) -> Result<(), ApiError> {
+        let (Some(channel), Some(session)) = (&self.media_channel, &self.media_session) else {
+            return Ok(());
+        };
+        let pool = self.database.as_ref().ok_or_else(chat::unavailable)?;
+        let held: Option<i64> = sqlx::query_scalar(
+            "SELECT CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,a.user_id),0) END
+             FROM public.channels c CROSS JOIN public.account_sessions a
+             WHERE c.external_id=$1 AND a.token_hash=$2 AND a.revoked_at IS NULL AND a.expires_at>now()",
+        )
+        .bind(channel)
+        .bind(session)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| chat::unavailable())?
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized"))?;
+        permissions::require(held, bits)
     }
 
     pub(super) async fn media_rooms(&self) -> Result<Vec<Self>, ApiError> {

@@ -2051,6 +2051,18 @@ async fn join(
     {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid request"));
     }
+    // A member joins with Connect, and joins already publishing only with
+    // Speak; without it they join muted. A mic test is never heard by others.
+    let speaking = input.publish.is_some() && input.monitor.is_none();
+    s.require_media_permission(
+        spaces::permissions::CONNECT
+            | if speaking {
+                spaces::permissions::SPEAK
+            } else {
+                0
+            },
+    )
+    .await?;
     // Verified before anything is reserved. Expired, foreign or malformed: the
     // browser discards it and joins the ordinary way.
     let warm = match &input.warm {

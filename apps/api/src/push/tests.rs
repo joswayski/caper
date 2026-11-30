@@ -5360,7 +5360,11 @@ async fn drafts_sync_between_sessions_and_follow_access(pool: PgPool) {
             .unwrap();
         let update: Value =
             serde_json::from_str(&message.get_payload::<String>().unwrap()).unwrap();
-        if update["event"]["type"] == "draft.updated" && update["audience"] == json!([alice.id]) {
+        // Tests share Valkey and their account ids repeat, so match the channel too.
+        if update["event"]["type"] == "draft.updated"
+            && update["audience"] == json!([alice.id])
+            && update["event"]["draft"]["channelId"] == general.as_str()
+        {
             break update;
         }
     };

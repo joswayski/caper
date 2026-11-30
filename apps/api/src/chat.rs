@@ -7,7 +7,7 @@ use crate::{
     assets::{self, CdnSigner},
     auth::random_id,
     mentions::{self, Mention},
-    spaces::{channel_participation, session_user},
+    spaces::{channel_participation, permissions, session_user},
 };
 use axum::{
     Json, Router,
@@ -1221,8 +1221,10 @@ pub(crate) async fn send_as(
             .map_err(database_error)?
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     }
-    let row: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT c.id,c.last_seq FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+    // The third column is the sender's channel bits (`permissions::holds`).
+    let row: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT c.id,c.last_seq,CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,$2),0) END
+         FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
@@ -1240,8 +1242,12 @@ pub(crate) async fn send_as(
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    let (channel_id, head) =
+    let (channel_id, head, bits) =
         row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
+    permissions::require(bits, permissions::SEND_MESSAGES)?;
+    if !attachment_ids.is_empty() || content.get("gif").is_some() {
+        permissions::require(bits, permissions::ATTACH_FILES)?;
+    }
     if let (None, Some(user_id)) = (space_id, user_id) {
         crate::direct::authorize_send(&mut *tx, channel_id, user_id).await?;
     }
@@ -1370,6 +1376,7 @@ pub(crate) async fn send_as(
     }
     let admin = crate::feedback::team_member(&mut *tx, user_id).await?;
     let mut found = mentions::parse(text, space_id.is_some());
+    without_everyone(&mut found, bits);
     // Only accounts can ask the team for help; a guest's @feedback is text.
     // In the Caper DM, every new top-level message is feedback by itself.
     let reported = user_id.is_some()
@@ -1550,6 +1557,14 @@ pub(crate) fn wake(state: &AppState, committed: bool) {
     }
 }
 
+/// Without Mention everyone, `@everyone` and `@here` stay plain text: they
+/// are not recorded, so they neither notify nor highlight.
+fn without_everyone(found: &mut Vec<Mention>, bits: Option<i64>) {
+    if !permissions::holds(bits, permissions::MENTION_EVERYONE) {
+        found.retain(|mention| !matches!(mention, Mention::Everyone | Mention::Here));
+    }
+}
+
 /// Adds `content.mentions` for `@everyone`/`@here` and for any existing
 /// account named, in channels and DMs alike, so people can point each other at
 /// someone. Tagging is not access: notifications must check read access
@@ -1623,8 +1638,9 @@ async fn persist_reaction(
             .map_err(database_error)?
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     }
-    let access: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT c.id,c.last_seq FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+    let access: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT c.id,c.last_seq,CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,$2),0) END
+         FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
@@ -1637,8 +1653,11 @@ async fn persist_reaction(
                 OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
          FOR UPDATE OF c")
         .bind(channel).bind(user_id).fetch_optional(&mut *tx).await.map_err(database_error)?;
-    let (channel_id, head) =
+    let (channel_id, head, bits) =
         access.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
+    if active {
+        permissions::require(bits, permissions::ADD_REACTIONS)?;
+    }
     if let (None, Some(user_id)) = (space_id, user_id) {
         crate::direct::authorize_interaction(&mut tx, channel_id, user_id).await?;
     }
@@ -1780,8 +1799,9 @@ async fn persist_pin(
             .map_err(database_error)?
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     }
-    let access: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT c.id,c.last_seq FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+    let access: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT c.id,c.last_seq,CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,$2),0) END
+         FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
@@ -1794,8 +1814,9 @@ async fn persist_pin(
                 OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
          FOR UPDATE OF c")
         .bind(channel).bind(user_id).fetch_optional(&mut *tx).await.map_err(database_error)?;
-    let (channel_id, head) =
+    let (channel_id, head, bits) =
         access.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
+    permissions::require(bits, permissions::PIN_MESSAGES)?;
     if let (None, Some(user_id)) = (space_id, user_id) {
         crate::direct::authorize_interaction(&mut tx, channel_id, user_id).await?;
     }

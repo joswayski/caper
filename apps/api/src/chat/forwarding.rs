@@ -130,6 +130,17 @@ async fn persist_forward(
     // exhaust the pool when concurrent forwards each hold a transaction.
     channel_access(&mut *tx, &input.source_channel_id, user).await?;
     let destination = channel_participation(&mut *tx, channel, user).await?;
+    // The forwarder's bits in the destination (`permissions::holds`), read
+    // under the same locks as its access.
+    let bits: Option<i64> = sqlx::query_scalar(
+        "SELECT CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,$2),0) END FROM public.channels c WHERE c.id=$1",
+    )
+    .bind(destination.id)
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    permissions::require(bits, permissions::SEND_MESSAGES)?;
     // Forwards are sends: blocks and message requests gate them the same way.
     if let (None, Some(user)) = (destination.space_id, user) {
         crate::direct::authorize_send(&mut tx, destination.id, user).await?;
@@ -140,6 +151,14 @@ async fn persist_forward(
     let forward = source_snapshot(&mut tx, source, &input.source_message_id)
         .await?
         .ok_or_else(not_found)?;
+    let shown = &forward["message"]["content"];
+    if shown["attachments"]
+        .as_array()
+        .is_some_and(|files| !files.is_empty())
+        || shown.get("gif").is_some()
+    {
+        permissions::require(bits, permissions::ATTACH_FILES)?;
+    }
     let hash = Sha256::digest(
         serde_json::to_vec(&json!({"source":source,"text":input.text}))
             .map_err(|_| unavailable())?,
@@ -186,6 +205,7 @@ async fn persist_forward(
     // Mentions in the note are highlighted and open profile cards like any
     // message's. The forward notifies as a message; its note's mentions don't.
     let mut found = mentions::parse(&input.text, destination.space_id.is_some());
+    without_everyone(&mut found, bits);
     // A note can't report anything, so its @feedback stays plain text.
     found.retain(|mention| *mention != Mention::Feedback);
     let content = with_mentions(&mut tx, content, &found).await?;

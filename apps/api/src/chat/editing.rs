@@ -49,6 +49,18 @@ pub(super) async fn locked_channel(
     user: Option<i64>,
     writing: bool,
 ) -> Result<(i64, i64, bool), ApiError> {
+    let (id, head, direct, _) = locked_channel_permissions(tx, channel, user, writing).await?;
+    Ok((id, head, direct))
+}
+
+/// [`locked_channel`] with the account's channel bits, read in its access
+/// check (`permissions::holds`).
+pub(super) async fn locked_channel_permissions(
+    tx: &mut Transaction<'_, Postgres>,
+    channel: &str,
+    user: Option<i64>,
+    writing: bool,
+) -> Result<(i64, i64, bool, Option<i64>), ApiError> {
     let space: Option<i64> =
         sqlx::query_scalar("SELECT space_id FROM public.channels WHERE external_id=$1")
             .bind(channel)
@@ -76,8 +88,9 @@ pub(super) async fn locked_channel(
     .await
     .map_err(database_error)?;
     let row = row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    let allowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+    let allowed: Option<Option<i64>> = sqlx::query_scalar(
+        "SELECT CASE WHEN c.space_id IS NULL THEN NULL ELSE NULLIF(public.channel_permissions(c.id,$2),0) END
+         FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
          WHERE c.id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
@@ -87,19 +100,19 @@ pub(super) async fn locked_channel(
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
                     WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
                 OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2))
-                OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2))))",
+                OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))",
     )
     .bind(row.0)
     .bind(user)
     .bind(writing)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(database_error)?;
-    if !allowed {
+    let Some(bits) = allowed else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "channel not found"));
-    }
+    };
     // A channel never moves between a space and DMs, so the unlocked read holds.
-    Ok((row.0, row.1, space.is_none()))
+    Ok((row.0, row.1, space.is_none(), bits))
 }
 
 /// A text-only edit, as clients sent before files could be edited.
@@ -140,7 +153,9 @@ async fn persist_edit_with(
     let (_, _, name, user, avatar, _) = authorize_sender(&mut tx, token).await?;
     // The editor is the author, so their session already carries the current name.
     let current_name = user.map(|_| name.as_str());
-    let (channel_id, head, direct) = locked_channel(&mut tx, channel, user, true).await?;
+    let (channel_id, head, direct, bits) =
+        locked_channel_permissions(&mut tx, channel, user, true).await?;
+    permissions::require(bits, permissions::SEND_MESSAGES)?;
     if let (true, Some(user)) = (direct, user) {
         crate::direct::authorize_interaction(&mut tx, channel_id, user).await?;
     }
@@ -236,6 +251,7 @@ async fn persist_edit_with(
         .bind(message_id).bind(&payload["content"]).bind(payload["createdAt"].as_str())
         .execute(&mut *tx).await.map_err(database_error)?;
     if let Some(plan) = &plan {
+        permissions::require(bits, permissions::ATTACH_FILES)?;
         content["attachments"] = Value::Array(
             edited_files(&mut tx, plan, shown.as_ref(), message_id, channel_id, owner).await?,
         );
@@ -243,6 +259,7 @@ async fn persist_edit_with(
     // Edited text is re-resolved like a new message, so added or removed
     // `@mentions` follow the latest revision.
     let mut found = mentions::parse(text, !direct);
+    without_everyone(&mut found, bits);
     if crate::feedback::reported(&mut tx, message_id).await? {
         // The team was notified when it was sent, so it stays marked that way
         // even when the edit drops the `@feedback` text, or never had it (each

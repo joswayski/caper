@@ -237,6 +237,8 @@ async fn isolation_and_revocation(shared: bool) {
             .bind(Sha256::digest(token.as_bytes()).as_slice()).bind(id).execute(&pool).await.unwrap();
         users.push(id);
     }
+    // Installed before any statement that resolves the function is prepared.
+    crate::spaces::permissions::withhold_for_test(&pool, users[1], 0).await;
     let space: i64 = sqlx::query_scalar("INSERT INTO public.spaces (external_id,name,owner_id) VALUES ('SpaceExample','Example',$1) RETURNING id")
         .bind(users[0]).fetch_one(&pool).await.unwrap();
     for user in &users[..2] {
@@ -275,6 +277,7 @@ async fn isolation_and_revocation(shared: bool) {
     };
     voice_start_notifications(&state, &pool).await;
     direct_calls(&state, &pool, &users).await;
+    voice_bits(&state, &pool, users[1]).await;
     assert_eq!(
         voice_activity(&state, Some("member-session")).await,
         (StatusCode::OK, json!({"spaceIds":[]}))
@@ -691,6 +694,81 @@ async fn memory_channels_isolate_rosters_tokens_tracks_and_revoke_access() {
 #[ignore = "requires disposable loopback CHAT_TEST_DATABASE_URL and TEST_VALKEY_URL"]
 async fn shared_channels_isolate_and_recover_cleanup_on_fresh_pod() {
     isolation_and_revocation(true).await;
+}
+
+/// Connect gates joining and preparing; Speak gates the microphone, at join
+/// and later, but never a muted join. Publishing with Speak is covered by the
+/// main flow.
+async fn voice_bits(state: &AppState, pool: &sqlx::PgPool, member: i64) {
+    use crate::spaces::permissions::{CONNECT, SPEAK, withhold_for_test};
+    let missing = |(status, body): (StatusCode, Value)| {
+        assert_eq!(
+            (status, &body["error"]),
+            (StatusCode::FORBIDDEN, &json!("missing permission")),
+            "{body}"
+        );
+    };
+    let publish =
+        json!({"kind":"microphone","mid":"0","sessionDescription":{"type":"offer","sdp":"offer"}});
+    withhold_for_test(pool, member, CONNECT).await;
+    for operation in ["join", "prepare"] {
+        missing(
+            request(
+                state,
+                "ChannelBravo",
+                operation,
+                Some("member-session"),
+                None,
+                json!({}),
+            )
+            .await,
+        );
+    }
+    withhold_for_test(pool, member, SPEAK).await;
+    missing(
+        request(
+            state,
+            "ChannelBravo",
+            "join",
+            Some("member-session"),
+            None,
+            json!({"publish": {"mid":"0","sessionDescription":{"type":"offer","sdp":"offer"}}}),
+        )
+        .await,
+    );
+    let (status, joined) = request(
+        state,
+        "ChannelBravo",
+        "join",
+        Some("member-session"),
+        None,
+        json!({"muted": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    let token = joined["token"].as_str();
+    missing(
+        request(
+            state,
+            "ChannelBravo",
+            "publish",
+            Some("member-session"),
+            token,
+            publish,
+        )
+        .await,
+    );
+    withhold_for_test(pool, member, 0).await;
+    let (status, body) = request(
+        state,
+        "ChannelBravo",
+        "leave",
+        Some("member-session"),
+        token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
 /// Calls in DMs: who may join a conversation's voice room, and who it rings.
