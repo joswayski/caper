@@ -8,7 +8,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -228,7 +228,7 @@ pub(super) struct Stats {
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/stats", get(stats))
-        .route("/api/squishes", post(record_squishes))
+        .route("/api/squishes", get(squish_country).post(record_squishes))
 }
 
 async fn stats(State(state): State<AppState>) -> Result<Response, ApiError> {
@@ -256,6 +256,19 @@ async fn stats(State(state): State<AppState>) -> Result<Response, ApiError> {
         HeaderValue::from_static("public, max-age=300"),
     );
     Ok(response)
+}
+
+#[derive(Serialize)]
+struct SquishCountry {
+    country: Option<String>,
+}
+
+/// The country this caller's squishes count toward, so the stats page can
+/// bump that row live. Not cached: it differs per caller.
+async fn squish_country(headers: HeaderMap) -> Json<SquishCountry> {
+    Json(SquishCountry {
+        country: crate::request_country(&headers),
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]

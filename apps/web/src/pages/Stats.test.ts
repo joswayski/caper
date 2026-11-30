@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { countryFlag, countryName, formatUpdatedAt, plural, screenParts, squishParts, voiceParts } from "./Stats";
+import {
+  countryFlag,
+  countryName,
+  formatUpdatedAt,
+  plural,
+  screenParts,
+  squishParts,
+  voiceParts,
+  withPageSquishes,
+} from "./Stats";
 
 describe("stats formatting", () => {
   it("pluralizes singular and plural counts", () => {
@@ -83,4 +92,24 @@ it("turns country codes into flags and names", () => {
   expect(countryFlag("US")).toBe("🇺🇸");
   expect(countryFlag("jp")).toBe("🇯🇵");
   expect(countryName("DE")).toBe("Germany");
+});
+
+it("adds this page's squishes to the visitor's country and re-ranks", () => {
+  const list = [
+    { country: "CA", squishes: 625 },
+    { country: "US", squishes: 433 },
+    { country: "DE", squishes: 20 },
+  ];
+  // US passes Canada once it gains enough squishes.
+  expect(withPageSquishes(list, "US", 200)).toEqual([
+    { country: "US", squishes: 633 },
+    { country: "CA", squishes: 625 },
+    { country: "DE", squishes: 20 },
+  ]);
+  // A new country joins a short list (it had no squishes yet).
+  expect(withPageSquishes(list, "MX", 3)?.at(-1)).toEqual({ country: "MX", squishes: 3 });
+  // A full list leaves an unlisted country out: its real total is unknown.
+  const full = Array.from({ length: 10 }, (_, i) => ({ country: `A${i}`, squishes: 100 - i }));
+  expect(withPageSquishes(full, "MX", 500)).toBe(full);
+  expect(withPageSquishes(list, null, 5)).toBe(list);
 });

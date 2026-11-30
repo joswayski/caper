@@ -4280,6 +4280,27 @@ async fn caper_squishes_track_global_and_per_account_totals(pool: sqlx::PgPool) 
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 
+    // Callers can ask which country their squishes count toward.
+    for (header, expected) in [
+        (Some("ca"), json!("CA")),
+        (Some("XX"), Value::Null),
+        (None, Value::Null),
+    ] {
+        let mut request = Request::get("/api/squishes");
+        if let Some(country) = header {
+            request = request.header("cf-ipcountry", country);
+        }
+        let response = app(state.clone())
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(body, json!({ "country": expected }));
+    }
+
     // Invalid empty batch is rejected.
     let bad = app(state.clone())
         .oneshot(

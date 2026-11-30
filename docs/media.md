@@ -6069,7 +6069,11 @@ counters in `user_caper_squishes` (readable by that account via
 `GET /api/account/squishes`). Each batch also adds to its country's running
 totals in `caper_squish_countries` (from `CF-IPCountry`, nothing else about the
 request); `caperCountries` lists the top ten, and `caperSquishes` is the sum
-over all countries, so squishes without a known country are not shown. `caper_squish_moods` still counts
+over all countries, so squishes without a known country are not shown. `GET /api/squishes`
+returns the caller's own country (`{"country": "CA"}`, or `null`; never cached),
+so the stats page's Caper adds its squishes to that row and re-ranks the list
+as they happen (a country missing from a full top ten stays out, since its
+real total is unknown). `caper_squish_moods` still counts
 triggered moods and `caperFlings` dizzy flings, but the page shows neither. `customReactions` counts the reactions using a
 [custom emoji](#custom-emoji) and `customEmojis` the emoji spaces currently
 have; custom emoji never appear in `topReactions`, since their names and images

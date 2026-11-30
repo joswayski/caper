@@ -92,6 +92,8 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
   const [mySquishes, setMySquishes] = useState<AccountSquishes | null>(null);
   // Squishes on this page's Caper, counted the moment they happen (it reports them like every Caper).
   const [pageSquishes, setPageSquishes] = useState(0);
+  // Where those squishes count (Cloudflare's country for this visitor), so its row climbs too.
+  const [myCountry, setMyCountry] = useState<string | null>(null);
   useEffect(() => {
     setNow(Date.now());
     const interval = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -122,6 +124,16 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
     return () => controller.abort();
   }, [account]);
   useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/squishes", { signal: controller.signal })
+      .then((response) => (response.ok ? (response.json() as Promise<{ country?: string | null }>) : null))
+      .then((result) => {
+        if (result?.country && !controller.signal.aborted) setMyCountry(result.country);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  useEffect(() => {
     // The server render had nowhere trusted to ask; the browser asks the same-origin API.
     if (initial) return;
     const controller = new AbortController();
@@ -136,6 +148,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
     return () => controller.abort();
   }, [initial]);
 
+  const countries = withPageSquishes(stats?.caperCountries, myCountry, pageSquishes);
   const updatedLabel = stats && now !== null ? formatUpdatedAt(stats.updatedAt, now) : null;
   const mine =
     account && (mySquishes || pageSquishes > 0)
@@ -248,12 +261,12 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               {stats && <Parts parts={squishParts(mine)} />}
             </Stat>
           )}
-          {stats?.caperCountries && stats.caperCountries.length > 0 && (
+          {countries && countries.length > 0 && (
             <div className="stats-countries min-w-0 border-t border-border pt-3">
               <dt className="text-sm">Squishes by country</dt>
               <dd>
                 <ol className="stats-country-list mt-2">
-                  {stats.caperCountries.map(({ country, squishes }, index) => (
+                  {countries.map(({ country, squishes }, index) => (
                     <li key={country}>
                       <span className="stats-country-rank tabular-nums">{index + 1}</span>
                       <img src={emojiAsset(emojiCode(countryFlag(country)))} alt="" />
@@ -300,6 +313,27 @@ function Stat({
       {children && <dd>{children}</dd>}
     </div>
   );
+}
+
+/** The API lists at most this many countries (`TOP_COUNTRIES` in apps/api/src/stats.rs). */
+const TOP_COUNTRIES = 10;
+
+/**
+ * The country list with this page's squishes added to the visitor's country, re-ranked.
+ * A country missing from a full list stays out: its real total is unknown.
+ */
+export function withPageSquishes(
+  countries: { country: string; squishes: number }[] | undefined,
+  country: string | null,
+  squishes: number,
+): { country: string; squishes: number }[] | undefined {
+  if (!countries || !country || squishes <= 0) return countries;
+  const listed = countries.some((entry) => entry.country === country);
+  if (!listed && countries.length >= TOP_COUNTRIES) return countries;
+  const updated = listed
+    ? countries.map((entry) => (entry.country === country ? { ...entry, squishes: entry.squishes + squishes } : entry))
+    : [...countries, { country, squishes }];
+  return updated.sort((a, b) => b.squishes - a.squishes || a.country.localeCompare(b.country));
 }
 
 /** Sub-line under Caper squishes: your own squishes, when signed in. */
