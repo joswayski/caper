@@ -3132,6 +3132,11 @@ impl Timeline {
         self.messages.values()
     }
 
+    /// The loaded message with this ID, without scanning the timeline.
+    pub fn get(&self, id: &str) -> Option<&Message> {
+        self.ids.get(id).and_then(|seq| self.messages.get(seq))
+    }
+
     pub fn pinned_messages(&self) -> impl DoubleEndedIterator<Item = &Message> {
         self.pinned.values().rev()
     }

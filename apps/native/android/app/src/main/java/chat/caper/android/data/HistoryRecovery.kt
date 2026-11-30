@@ -35,7 +35,7 @@ internal fun recoverHistory(
         byId[fresh.id] = if (old != null) newerCall(newerAttachments(merged, old), old) else merged
     }
     return refreshed.copy(
-        messages = byId.values.sortedBy { BigInteger(it.seq) },
+        messages = byId.values.sortedBySeq(),
         hasMore = if (retainedOlderPrefix) retainedHasMore else refreshed.hasMore,
     )
 }

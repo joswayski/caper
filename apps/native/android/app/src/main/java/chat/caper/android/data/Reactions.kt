@@ -110,8 +110,12 @@ internal fun mergeMessages(
         val thread = summaries[root] ?: updated.thread.takeIf { root !in emptiedThreads }
         // An unchanged message keeps its instance, so its timeline row skips recomposition.
         if (thread == updated.thread) updated else updated.copy(thread = thread)
-    }.sortedWith(compareBy { BigInteger(it.seq) })
+    }.sortedBySeq()
 }
+
+/** Sorted by sequence, parsing each once rather than twice per comparison (stable, like `sortedBy`). */
+internal fun Iterable<ChatMessage>.sortedBySeq(): List<ChatMessage> =
+    map { BigInteger(it.seq) to it }.sortedBy { it.first }.map { it.second }
 
 /** Returns false when a new unseen message would exceed the bound and needs a resync. */
 internal fun cacheUnseenReaction(

@@ -3452,7 +3452,7 @@ impl Live {
 
     /// Message `id` again, after its pending reactions changed.
     fn republish(&mut self, id: &str) {
-        if let Some(m) = self.timeline.messages().find(|m| m.id == id)
+        if let Some(m) = self.timeline.get(id)
             && self.in_channel(m)
         {
             let shown = self.shown(m);
@@ -3764,7 +3764,7 @@ impl Live {
     /// Who reacted to message `id` with `emoji`, as every client words it:
     /// known names (yours as "You"), else a count until they load.
     pub fn reactor_summary(&self, id: &str, emoji: &str) -> Option<String> {
-        let m = self.timeline.messages().find(|m| m.id == id)?;
+        let m = self.timeline.get(id)?;
         let shown = self.shown(m);
         let reaction = shown.reactions.iter().find(|r| r.emoji == emoji)?;
         let me = self.me.as_deref();
@@ -3790,7 +3790,7 @@ impl Live {
 
     /// A shown message as the server last sent it, by id.
     pub fn message(&self, id: &str) -> Option<core::Message> {
-        self.timeline.messages().find(|m| m.id == id).cloned()
+        self.timeline.get(id).cloned()
     }
 
     pub fn forward_sent(&mut self, message: core::Message) {
@@ -4263,7 +4263,7 @@ impl Live {
             invitations: Vec::new(),
             limits: None,
         };
-        let root = self.timeline.messages().find(|m| m.id == t.root);
+        let root = self.timeline.get(&t.root);
         let count = root
             .and_then(|m| m.thread.as_ref())
             .map(|s| s.reply_count)

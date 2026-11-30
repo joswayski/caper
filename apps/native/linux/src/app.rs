@@ -506,15 +506,12 @@ impl State {
     }
 
     fn message(&self, id: &str) -> Option<&Message> {
-        self.timeline
-            .messages()
-            .find(|message| message.id == id)
-            .or_else(|| {
-                self.thread
-                    .as_ref()
-                    .and_then(|thread| thread.message.as_ref())
-                    .filter(|message| message.id == id)
-            })
+        self.timeline.get(id).or_else(|| {
+            self.thread
+                .as_ref()
+                .and_then(|thread| thread.message.as_ref())
+                .filter(|message| message.id == id)
+        })
     }
 
     /// Where Mark unread on `id` moves the read position back, when it is
@@ -7298,8 +7295,7 @@ impl App {
             let timeline = &state.timeline;
             let sent = |id: &str| {
                 timeline
-                    .messages()
-                    .find(|message| message.id == id)
+                    .get(id)
                     .map(|message| message.client_message_id.clone())
             };
             rows::mark_arrivals(
@@ -7313,11 +7309,7 @@ impl App {
             state.rows = main;
             let thread = match &state.thread {
                 Some(thread) => {
-                    let root = state
-                        .timeline
-                        .messages()
-                        .find(|message| message.id == thread.root)
-                        .or(thread.message.as_ref());
+                    let root = state.timeline.get(&thread.root).or(thread.message.as_ref());
                     rows::build(
                         root.into_iter()
                             .chain(state.timeline.messages().filter(|message| {

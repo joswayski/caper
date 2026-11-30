@@ -13,6 +13,14 @@ import java.time.format.DateTimeFormatterBuilder
 import java.time.format.FormatStyle
 import java.time.temporal.TemporalAccessor
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+// Parsing a pattern builds a new formatter; timeline rows format several
+// times per recomposition. Formatters are immutable and thread-safe.
+private val patternFormatters = ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
+
+private fun patternFormatter(pattern: String, locale: Locale): DateTimeFormatter =
+    patternFormatters.getOrPut(pattern to locale) { DateTimeFormatter.ofPattern(pattern, locale) }
 
 /** The reader's date order, the same values on every client. [Auto] follows the system locale. */
 internal enum class DateOrder(val id: String, val label: String) {
@@ -68,9 +76,9 @@ internal object DateFormatStore {
 internal fun numericDate(date: TemporalAccessor, order: DateOrder = DateFormatStore.order, locale: Locale = Locale.getDefault()): String =
     when (order) {
         DateOrder.Auto -> DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT).withLocale(locale)
-        DateOrder.Mdy -> DateTimeFormatter.ofPattern("M/d/yy", locale)
-        DateOrder.Dmy -> DateTimeFormatter.ofPattern("d/M/yy", locale)
-        DateOrder.Ymd -> DateTimeFormatter.ofPattern("yyyy-MM-dd", locale)
+        DateOrder.Mdy -> patternFormatter("M/d/yy", locale)
+        DateOrder.Dmy -> patternFormatter("d/M/yy", locale)
+        DateOrder.Ymd -> patternFormatter("yyyy-MM-dd", locale)
     }.format(date)
 
 /** A full written date: the locale's for [DateOrder.Auto], else "Monday, 30 November 2026" (day first) or "Monday, November 30, 2026". */
@@ -87,14 +95,14 @@ internal fun shortDate(date: TemporalAccessor, withYear: Boolean = false, order:
         order == DateOrder.Dmy -> if (withYear) "d MMM yyyy" else "d MMM"
         else -> if (withYear) "MMM d, yyyy" else "MMM d"
     }
-    return DateTimeFormatter.ofPattern(pattern, locale).format(date)
+    return patternFormatter(pattern, locale).format(date)
 }
 
 private fun written(date: TemporalAccessor, order: DateOrder, locale: Locale, style: FormatStyle, dayFirst: String, monthFirst: String): String =
     when (order) {
         DateOrder.Auto -> DateTimeFormatter.ofLocalizedDate(style).withLocale(locale)
-        DateOrder.Dmy -> DateTimeFormatter.ofPattern(dayFirst, locale)
-        DateOrder.Mdy, DateOrder.Ymd -> DateTimeFormatter.ofPattern(monthFirst, locale)
+        DateOrder.Dmy -> patternFormatter(dayFirst, locale)
+        DateOrder.Mdy, DateOrder.Ymd -> patternFormatter(monthFirst, locale)
     }.format(date)
 
 /** The reader's clock, the same values on every client. [Auto] follows the system's 12/24-hour setting. */
@@ -160,8 +168,8 @@ internal fun timeFormatSample(today: java.time.LocalDate = java.time.LocalDate.n
 
 /** A clock time: "1:45 PM" (locale AM/PM markers), or "13:45" when [hour24]. */
 internal fun clockTime(time: TemporalAccessor, hour24: Boolean = TimeFormatStore.hour24(), locale: Locale = Locale.getDefault()): String =
-    DateTimeFormatter.ofPattern(if (hour24) "HH:mm" else "h:mm a", locale).format(time)
+    patternFormatter(if (hour24) "HH:mm" else "h:mm a", locale).format(time)
 
 /** The narrow gutter time without AM/PM: "1:45", or "13:45" when [hour24]. */
 internal fun shortClockTime(time: TemporalAccessor, hour24: Boolean = TimeFormatStore.hour24(), locale: Locale = Locale.getDefault()): String =
-    DateTimeFormatter.ofPattern(if (hour24) "HH:mm" else "h:mm", locale).format(time)
+    patternFormatter(if (hour24) "HH:mm" else "h:mm", locale).format(time)

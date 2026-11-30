@@ -6567,7 +6567,16 @@ public final class ChatModel {
             updated.thread = summaries[message.threadRootId ?? message.id]
             return updated
         }
-        messages = byID.values.sorted { (try? Sequence.compare($0.seq, $1.seq)) == .orderedAscending }
+        // Parse each sequence once, not twice per comparison: this runs for every
+        // incoming message over all loaded history. A value that is not a
+        // canonical sequence keeps the full comparison.
+        let keyed = byID.values.map { message -> (UInt64?, ChatMessage) in
+            (UInt64(message.seq).flatMap { String($0) == message.seq ? $0 : nil }, message)
+        }
+        messages = keyed.sorted { left, right in
+            if let a = left.0, let b = right.0 { return a < b }
+            return (try? Sequence.compare(left.1.seq, right.1.seq)) == .orderedAscending
+        }.map(\.1)
         renderReactions()
     }
 
