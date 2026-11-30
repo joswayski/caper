@@ -6,7 +6,9 @@ import chat.caper.android.model.Participant
 import chat.caper.android.model.Space
 import chat.caper.android.model.SpaceDetail
 import chat.caper.android.model.VisitUi
+import chat.caper.android.voice.CallRing
 import chat.caper.android.voice.VoiceState
+import chat.caper.android.voice.ringing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -129,6 +131,27 @@ class LiveNowTest {
         assertEquals("Microphone disconnected", callStatusLabel(VoiceState(phase = VoiceState.Phase.CONNECTED, microphoneLost = true)))
         assertEquals("Reconnecting…", callStatusLabel(VoiceState(phase = VoiceState.Phase.RECONNECTING, microphoneLost = true)))
         assertNull(callStatusLabel(VoiceState(phase = VoiceState.Phase.IDLE, microphoneLost = true)))
+    }
+
+    @Test fun `a DM call you start says Calling until someone joins, and a call already going never rings`() {
+        val dm = VoiceState(phase = VoiceState.Phase.CONNECTED, channelId = "dm0000000001", selfId = "me")
+        // Undecided until your own roster arrives.
+        assertNull(ringing(dm).ring)
+        val alone = ringing(dm.copy(participants = listOf(person("me"))))
+        assertEquals(CallRing.CALLING, alone.ring)
+        assertEquals("Calling…", callStatusLabel(alone))
+        assertEquals("No answer", callStatusLabel(alone.copy(ring = CallRing.NO_ANSWER)))
+        val answered = ringing(alone.copy(ring = CallRing.NO_ANSWER, participants = listOf(person("me"), person("maya"))))
+        assertNull(answered.ring)
+        // Their leaving later is not a new ring.
+        assertNull(ringing(answered.copy(participants = listOf(person("me")))).ring)
+        assertNull(ringing(dm.copy(participants = listOf(person("maya"), person("me")))).ring)
+        // A space channel's voice never rings.
+        assertNull(ringing(dm.copy(spaceId = "space0000001", participants = listOf(person("me")))).ring)
+        // Leaving forgets it, so the next call decides again.
+        val left = ringing(alone.copy(phase = VoiceState.Phase.IDLE))
+        assertNull(left.ring)
+        assertFalse(left.ringDecided)
     }
 
     @Test fun `the full list says speaking first, then your local mute, deafened and muted`() {

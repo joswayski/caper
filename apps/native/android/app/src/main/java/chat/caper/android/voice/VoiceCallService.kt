@@ -56,10 +56,32 @@ data class VoiceState(
     val monitoring: Boolean = false,
     /** The input went away and none could be reopened: muted until an unmute opens one (web's "Microphone disconnected"). */
     val microphoneLost: Boolean = false,
+    /** Your DM call while nobody has joined it, when you started it: see [ringing]. */
+    val ring: CallRing? = null,
+    /** Whether this call's [ring] was decided: it rings only when you joined it empty, and stops for good once someone joins. */
+    val ringDecided: Boolean = false,
 ) {
     enum class Phase { IDLE, CONNECTING, CONNECTED, RECONNECTING, FAILED }
     /** A DM's call: its [channelId] is the conversation's, it has no space, and [channelName] is the DM's name. */
     val direct: Boolean get() = channelId != null && spaceId == null
+}
+
+/** A DM call you started: [CALLING] until someone joins, then [NO_ANSWER] once it stops ringing them; hang up or keep waiting. */
+enum class CallRing(val label: String) { CALLING("Calling…"), NO_ANSWER("No answer") }
+
+/**
+ * [state] with its ring decided once your own roster arrives (so joining a call someone is already
+ * in never shows "Calling…"): a DM call you joined empty rings, until anyone joins it.
+ */
+internal fun ringing(state: VoiceState): VoiceState {
+    if (state.phase == VoiceState.Phase.IDLE || state.phase == VoiceState.Phase.FAILED) return state.copy(ring = null, ringDecided = false)
+    val others = state.participants.count { it.id != state.selfId }
+    return when {
+        !state.ringDecided && state.direct && state.phase == VoiceState.Phase.CONNECTED && state.participants.any { it.id == state.selfId } ->
+            state.copy(ringDecided = true, ring = if (others == 0) CallRing.CALLING else null)
+        state.ring != null && others > 0 -> state.copy(ring = null)
+        else -> state
+    }
 }
 
 /** Web: RMS >= 0.004 is speech, released 180 ms after the last loud sample; muted people never light up. */
@@ -644,10 +666,22 @@ class VoiceCallService : Service() {
         val state: StateFlow<VoiceState> = mutableState
         /** Outlives the service, so Leave still chimes as the call's service stops. */
         @Volatile private var sounds: VoiceSounds? = null
+        /** Turns your call's "Calling…" into "No answer" once it stops ringing the others. */
+        private var ringTimeout: Job? = null
         private fun update(block: (VoiceState) -> VoiceState) {
             var change: Pair<VoiceState, VoiceState>? = null
-            mutableState.update { before -> block(before).also { change = before to it } }
-            change?.let { (before, after) -> voiceSound(before, after)?.let { sounds?.play(it, after.outputVolume) } }
+            mutableState.update { before -> ringing(block(before)).also { change = before to it } }
+            change?.let { (before, after) ->
+                voiceSound(before, after)?.let { sounds?.play(it, after.outputVolume) }
+                if (after.ring == CallRing.CALLING && before.ring != CallRing.CALLING) {
+                    val call = after.channelId
+                    ringTimeout?.cancel()
+                    ringTimeout = active?.scope?.launch {
+                        delay(chat.caper.android.push.IncomingCall.RING_MS)
+                        update { if (it.ring == CallRing.CALLING && it.channelId == call) it.copy(ring = CallRing.NO_ANSWER) else it }
+                    }
+                }
+            }
         }
         internal fun beginJoinAuthorization(): Long = controlEpoch.begin()
         internal fun joinAuthorizationCurrent(epoch: Long): Boolean = controlEpoch.isCurrent(epoch)

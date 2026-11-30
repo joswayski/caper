@@ -2256,6 +2256,8 @@ public struct CallPerson: Identifiable {
     public static func people(_ model: AppModel) -> [CallPerson] { callPeople(model) }
     public static func startedAt(_ model: AppModel) -> Double? { callStartedAt(model) }
     public static func pending(_ voice: VoiceClient) -> String? { callPending(voice) }
+    /// Your call's status line: connection progress, else a DM call's "Calling…" or "No answer".
+    public static func status(_ voice: VoiceClient) -> String? { callPending(voice) ?? voice.ring?.label }
     public static func active(_ voice: VoiceClient) -> Bool { inVoiceCall(voice) }
     public static func isLive(_ model: AppModel, _ channel: Channel) -> Bool { channelIsLive(model, channel) }
     public static func isVisit(_ model: AppModel, _ channel: Channel) -> Bool { model.isVisitVoice(channel) }
@@ -2418,6 +2420,11 @@ struct LiveNowSection: View {
     }
 }
 
+/// Ringing is live, not trouble; nobody answering is quiet.
+@MainActor private func callRingColor(_ ring: DirectCall.Ring) -> Color {
+    ring == .calling ? CaperTheme.voiceSessionGreen : CaperTheme.muted
+}
+
 /// Connecting… and Reconnecting… in amber. Not a control: a tap on it opens
 /// the chat like the rest of the card.
 private struct CallStatusText: View {
@@ -2426,6 +2433,12 @@ private struct CallStatusText: View {
         if let pending = callPending(voice) {
             Text(pending).font(CaperTheme.font(12, weight: .bold))
                 .foregroundStyle(LiveNowPalette.connecting)
+                .lineLimit(1).fixedSize()
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("voice-call-status")
+        } else if let ring = voice.ring {
+            Text(ring.label).font(CaperTheme.font(12, weight: .bold))
+                .foregroundStyle(callRingColor(ring))
                 .lineLimit(1).fixedSize()
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("voice-call-status")
@@ -3178,6 +3191,9 @@ struct PhoneVoiceStrip: View {
                     .fixedSize()
                     if let pending {
                         Text(pending).font(CaperTheme.font(12, weight: .bold)).foregroundStyle(LiveNowPalette.connecting)
+                            .lineLimit(1).fixedSize()
+                    } else if let ring = voice.ring {
+                        Text(ring.label).font(CaperTheme.font(12, weight: .bold)).foregroundStyle(callRingColor(ring))
                             .lineLimit(1).fixedSize()
                     }
                     Spacer(minLength: 4)

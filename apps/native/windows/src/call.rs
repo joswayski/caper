@@ -845,7 +845,7 @@ impl App {
             VPart::Status => match &card {
                 Some(Card::Call(call)) => {
                     let mut s = format!("Your call in {} \u{b7} {}", call.channel, call.space);
-                    if let Some(status) = call.status {
+                    if let Some(status) = call.status.or(call.ring) {
                         s += &format!(", {status}");
                     }
                     if let Some(timer) = &call.timer {
@@ -1210,10 +1210,15 @@ impl App {
                         &g.solid(dot_color)?,
                     );
                 }
-                let (state, tone, tone_alpha) = match (call.status, &call.timer) {
-                    (Some(s), _) => (s.to_owned(), VOICE_AMBER, 1.0),
-                    (None, Some(t)) => (t.clone(), crate::theme::voice_green(), 0.78),
-                    (None, None) => (String::new(), crate::theme::voice_green(), 0.78),
+                let (state, tone, tone_alpha) = match (call.status, call.ring, &call.timer) {
+                    (Some(s), _, _) => (s.to_owned(), VOICE_AMBER, 1.0),
+                    // Nobody picked up: quiet, not live.
+                    (None, Some(r @ caper_client::voice::NO_ANSWER), _) => {
+                        (r.to_owned(), crate::theme::text_muted(), 1.0)
+                    }
+                    (None, Some(r), _) => (r.to_owned(), crate::theme::voice_green(), 1.0),
+                    (None, None, Some(t)) => (t.clone(), crate::theme::voice_green(), 0.78),
+                    (None, None, None) => (String::new(), crate::theme::voice_green(), 0.78),
                 };
                 let sl = g.layout(&gfx::wide(&state), &g.formats.direct_note, 1e6)?;
                 let sw = gfx::metrics(&sl).widthIncludingTrailingWhitespace;

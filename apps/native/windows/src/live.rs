@@ -600,6 +600,8 @@ pub enum VoiceAction {
 pub struct CallView {
     /// Connecting, reconnecting, a lost microphone or connected (None).
     pub status: Option<&'static str>,
+    /// Your DM call while nobody has joined: "Calling…", then "No answer".
+    pub ring: Option<&'static str>,
     /// `#channel`, or a DM call's person or group.
     pub channel: String,
     pub space: String,
@@ -5582,6 +5584,7 @@ impl Live {
                 Phase::Joining(_) => Some("Connecting\u{2026}"),
                 _ => Some("Reconnecting\u{2026}"),
             },
+            ring: self.voice.ring_status(std::time::Instant::now()),
             channel: caper_client::voice::Voice::call_title(call, self.voice.direct),
             space: call.space_name.clone(),
             names: caper_client::voice::room_names(&names),

@@ -60,6 +60,7 @@ import chat.caper.android.model.ownPicture
 import chat.caper.android.model.voiceJoinUnavailableLabel
 import chat.caper.android.model.voiceRootKey
 import chat.caper.android.ui.*
+import chat.caper.android.voice.CallRing
 import chat.caper.android.voice.VoiceCallService
 import chat.caper.android.voice.VoiceState
 import java.util.Locale
@@ -192,7 +193,7 @@ internal fun voiceListTitle(channelName: String, count: Int, direct: Boolean = f
 internal fun callStatusLabel(voice: VoiceState): String? = when (voice.phase) {
     VoiceState.Phase.CONNECTING -> "Connecting…"
     VoiceState.Phase.RECONNECTING -> "Reconnecting…"
-    VoiceState.Phase.CONNECTED -> if (voice.microphoneLost) "Microphone disconnected" else null
+    VoiceState.Phase.CONNECTED -> if (voice.microphoneLost) "Microphone disconnected" else voice.ring?.label
     else -> null
 }
 
@@ -487,7 +488,9 @@ private class VoiceListRequest(val openId: String?)
     val reconnecting = voice.phase == VoiceState.Phase.RECONNECTING
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         callStatusLabel(voice)?.let {
-            Text(it, color = VoiceAmber, fontSize = 11.sp,
+            // Ringing is live, not trouble; nobody answering is quiet.
+            val color = when (it) { CallRing.CALLING.label -> VoiceSessionGreen; CallRing.NO_ANSWER.label -> TextMuted; else -> VoiceAmber }
+            Text(it, color = color, fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, style = TabularNumbers)
         }
         if (voice.phase != VoiceState.Phase.CONNECTING) {
@@ -912,13 +915,15 @@ private class VoiceListRequest(val openId: String?)
         VoiceState.Phase.RECONNECTING -> "Reconnecting…"
         else -> null
     }
+    // Your DM call while nobody has joined: "Calling…", then "No answer".
+    val ring = voice.ring?.takeIf { voice.phase == VoiceState.Phase.CONNECTED }
     // A DM's call is named by the DM (the peer or the group), a channel's by "#channel".
     val channel = if (voice.direct) voice.channelName.orEmpty() else "#${voice.channelName.orEmpty()}"
     val summary = if (voice.direct) "In a call with $channel" else "In voice in $channel"
     VoiceStripFrame(modifier, openBrowse, "Show your call") {
         Row(
             Modifier.weight(1f).clearAndSetSemantics {
-                contentDescription = listOfNotNull(summary + if (count > 0) ", ${peopleCount(count)}" else "", phase).joinToString(". ")
+                contentDescription = listOfNotNull(summary + if (count > 0) ", ${peopleCount(count)}" else "", phase ?: ring?.label).joinToString(". ")
             },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -927,6 +932,7 @@ private class VoiceListRequest(val openId: String?)
             Text(channel, Modifier.weight(1f, fill = false), color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (count > 0) VoiceStripFaces(voice, account)
             phase?.let { Text(it, Modifier.weight(1f, fill = false), color = VoiceAmber, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                ?: ring?.let { Text(it.label, Modifier.weight(1f, fill = false), color = if (it == CallRing.NO_ANSWER) TextMuted else VoiceSessionGreen, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         sessionStartedAt?.takeIf { voice.phase != VoiceState.Phase.CONNECTING }?.let { VoiceSessionTimer(it) }
         CallMuteToggle(voice, toggleMute ?: { VoiceCallService.toggleMute(context) })

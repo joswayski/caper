@@ -78,6 +78,7 @@ import RoomResize from "./RoomResize";
 import { useBrowseSwipe } from "../spaces/browseTransition";
 import { haptics } from "../haptics.ts";
 import { useMembersDrawer } from "../spaces/membersDrawer";
+import { RING_MS } from "../spaces/IncomingCall";
 import { STRIP_FACES, callCardFaces, liveNames } from "../media/live-now";
 import "./call.css";
 
@@ -1820,11 +1821,43 @@ export default function Call({
     const self = people.filter((person) => person.id === state.selfId);
     return { people: [...self, ...people.filter((person) => person.id !== state.selfId)], ...rest };
   };
+  // Starting a DM call rings everyone else. Until someone joins, your call says
+  // "Calling…", then "No answer" once the ring gives up; hang up or keep waiting.
+  // Joining a call someone is already in rings nobody.
+  const [ring, setRing] = useState<{ id: string; at: number; over: boolean }>();
+  const ringKey = useRef<string | undefined>(undefined);
+  const ringPeople = connected && voiceChannel?.direct ? callPeople().people : [];
+  // Decide once your own roster has arrived, so an existing call never flashes "Calling…".
+  const ringRosterReady = ringPeople.some((person) => person.id === state.selfId);
+  const ringOthers = ringPeople.length - 1;
+  useEffect(() => {
+    const id = connected && voiceChannel?.direct ? voiceChannel.id : undefined;
+    if (!id) {
+      // Reconnecting keeps the ring; leaving ends it.
+      if (idle) {
+        ringKey.current = undefined;
+        setRing(undefined);
+      }
+      return;
+    }
+    if (!ringRosterReady) return;
+    if (ringKey.current !== id) {
+      ringKey.current = id;
+      setRing(ringOthers === 0 ? { id, at: Date.now(), over: false } : undefined);
+    } else if (ringOthers > 0) setRing(undefined);
+  }, [connected, idle, voiceChannel?.id, voiceChannel?.direct, ringRosterReady, ringOthers]);
+  useEffect(() => {
+    if (!ring || ring.over) return;
+    const timer = window.setTimeout(
+      () => setRing((current) => (current === ring ? { ...ring, over: true } : current)),
+      Math.max(0, ring.at + RING_MS - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [ring]);
+  const ringText = ring && ring.id === voiceChannel?.id ? (ring.over ? "No answer" : "Calling…") : undefined;
   const callStatusText = () =>
     connected
-      ? state.listening
-        ? "Listening only"
-        : null
+      ? (ringText ?? (state.listening ? "Listening only" : null))
       : state.phase === "joining"
         ? "Connecting…"
         : state.phase === "reconnecting"
@@ -1937,7 +1970,11 @@ export default function Call({
               {joining ? connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
             </div>
           )}
-          {statusText && <span className="live-status live-call-substatus">{statusText}</span>}
+          {statusText && (
+            <span className="live-status live-call-substatus" data-quiet={statusText === "No answer" ? "" : undefined}>
+              {statusText}
+            </span>
+          )}
           {!joining && people.length > 0 && (
             <ul
               className="live-faces"
@@ -2135,7 +2172,7 @@ export default function Call({
               {hidden.length > 0 && <span className="live-chip">+{hidden.length}</span>}
             </span>
             <span className="voice-strip-detail">
-              {connected ? "" : state.phase === "joining" ? "Connecting…" : "Reconnecting…"}
+              {connected ? (ringText ?? "") : state.phase === "joining" ? "Connecting…" : "Reconnecting…"}
             </span>
             {startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
           </button>
@@ -2181,7 +2218,9 @@ export default function Call({
   const headerSubtitle =
     [
       memberCount != null && `${memberCount} ${memberCount === 1 ? "member" : "members"}`,
-      inVoiceHere > 0 && `${inVoiceHere} in ${channel?.direct ? "call" : "voice"}`,
+      // Ringing replaces "1 in call" (only you) in the DM's own header.
+      (voiceChannel?.id === channel?.id && ringText) ||
+        (inVoiceHere > 0 && `${inVoiceHere} in ${channel?.direct ? "call" : "voice"}`),
     ]
       .filter(Boolean)
       .join(" · ") || undefined;

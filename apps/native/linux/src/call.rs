@@ -900,11 +900,12 @@ impl App {
             .map(|context| self.voice_people(&state, &context.channel_id))
             .unwrap_or_default();
         let key = format!(
-            "{:?}|{:?}|{:?}|{}|{}",
+            "{:?}|{:?}|{:?}|{}|{:?}|{}",
             voice.state.phase,
             error,
             toggles,
             voice.microphone_lost,
+            voice.ring_status(now),
             people
                 .iter()
                 .map(|person| format!(
@@ -1052,6 +1053,12 @@ impl App {
             Phase::Connected(_) if self.voice.borrow().microphone_lost => {
                 voice::MICROPHONE_DISCONNECTED
             }
+            // Your DM call: "Calling…", then "No answer".
+            Phase::Connected(_) => self
+                .voice
+                .borrow()
+                .ring_status(Instant::now())
+                .unwrap_or_default(),
             _ => "",
         };
         if !status_text.is_empty() {

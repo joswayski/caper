@@ -301,9 +301,11 @@ private final class NativeVoiceCard: UIView {
             deckBorder.backgroundColor = UIColor(VoicePresentation.callTrayBorder)
         }
         deck.isHidden = !own
-        status.text = pending ?? (own ? LiveNow.people(people.count) : LiveNow.names(occupants.map(\.name)))
-        status.textColor = pending != nil ? UIColor(VoicePresentation.connecting) : UIKitStyle.muted
-        status.accessibilityIdentifier = pending != nil ? "voice-call-status" : "voice-call-count"
+        // A DM call you started: "Calling…" (live green), then "No answer" (quiet).
+        let ring = own && pending == nil ? model.voice.ring : nil
+        status.text = pending ?? ring?.label ?? (own ? LiveNow.people(people.count) : LiveNow.names(occupants.map(\.name)))
+        status.textColor = pending != nil ? UIColor(VoicePresentation.connecting) : ring == .calling ? CaperTheme.UI.voiceSessionGreen : UIKitStyle.muted
+        status.accessibilityIdentifier = pending != nil || ring != nil ? "voice-call-status" : "voice-call-count"
         mute.isHidden = !own; deafen.isHidden = !own; leave.isHidden = !own; join.isHidden = own || channel == nil
         speaker.isHidden = !own || !model.voice.builtInOutput
         let loud = model.voice.speakerOutput
@@ -657,7 +659,7 @@ final class NativeVoiceStripController: UIViewController {
         height.constant = visible ? 56 : 0; view.accessibilityElementsHidden = !visible
         open.isEnabled = own; mute.isHidden = !own; join.isHidden = own; clock.isHidden = !own || view.bounds.width < 360
         if own, let context = model.voice.context {
-            let pending = VoicePresentation.pending(model.voice)
+            let pending = VoicePresentation.status(model.voice)
             open.setTitle(" \(context.label)\(pending.map { " · \($0)" } ?? "")", for: .normal)
             open.accessibilityLabel = context.direct ? "Call with \(context.channelName)" : "Voice in #\(context.channelName)"; open.accessibilityValue = [pending, LiveNow.people(VoicePresentation.people(model).count)].compactMap { $0 }.joined(separator: ", ")
             open.accessibilityIdentifier = "voice-strip-open"

@@ -66,6 +66,11 @@ pub fn speaking_at(last_loud: Option<Instant>, muted: bool, now: Instant) -> boo
     !muted && last_loud.is_some_and(|loud| now.saturating_duration_since(loud) < SPEAKING_RELEASE)
 }
 
+/// Your DM call's status while it rings the others and nobody has joined.
+pub const CALLING: &str = "Calling\u{2026}";
+/// Your DM call's status once it stopped ringing and nobody joined.
+pub const NO_ANSWER: &str = "No answer";
+
 /// The call's status while its input is gone and none replaced it.
 pub const MICROPHONE_DISCONNECTED: &str = "Microphone disconnected";
 /// What the call says when it mutes for a lost input, or cannot unmute.
@@ -273,6 +278,12 @@ pub struct Voice {
     pub active_space: Option<String>,
     /// The call is a DM's (`join_direct`), named by its person or group.
     pub direct: bool,
+    /// When your DM call started ringing the others, while nobody has joined
+    /// it; see [`Voice::ring_status`].
+    ring: Option<Instant>,
+    /// Whether this call's ring was decided: it rings only when you joined it
+    /// empty, and stops for good once someone joins.
+    ring_decided: bool,
     /// The call's input went away and none replaced it: the call is muted
     /// and shows [`MICROPHONE_DISCONNECTED`] until an input opens again.
     pub microphone_lost: bool,
@@ -400,6 +411,8 @@ impl Voice {
             repaint,
             active_space: None,
             direct: false,
+            ring: None,
+            ring_decided: false,
             heard: Heard::default(),
             sound: None,
         }
@@ -813,6 +826,8 @@ impl Voice {
         self.commands = None;
         self.active_space = None;
         self.direct = false;
+        self.ring = None;
+        self.ring_decided = false;
         self.participants.clear();
         self.snapshot_revision = None;
         self.session_started_at = None;
@@ -826,6 +841,21 @@ impl Voice {
         self.call_default_input = None;
         self.state.leave_now();
         self.listen();
+    }
+
+    /// Your DM call's ringing, once you started it: "Calling…" until someone
+    /// joins, then "No answer" once it stops ringing them
+    /// ([`crate::calls::RING_FOR`]); you can hang up or keep waiting. `None`
+    /// once anyone joins, and for a call someone was already in.
+    pub fn ring_status(&self, now: Instant) -> Option<&'static str> {
+        let at = self.ring?;
+        Some(
+            if now.saturating_duration_since(at) < crate::calls::RING_FOR {
+                CALLING
+            } else {
+                NO_ANSWER
+            },
+        )
     }
 
     /// The chime the latest updates call for, once; clients play it.
@@ -849,6 +879,18 @@ impl Voice {
                 .map(|participant| participant.id.clone())
                 .collect(),
         };
+        // Decide once your own roster has arrived, so joining a call someone
+        // is already in never shows "Calling…".
+        if self.direct
+            && heard.connected
+            && self.participants.iter().any(|p| p.id == self.self_id)
+            && !self.ring_decided
+        {
+            self.ring_decided = true;
+            self.ring = heard.others.is_empty().then(Instant::now);
+        } else if !heard.others.is_empty() {
+            self.ring = None;
+        }
         if let Some(sound) = voice_sound(&self.heard, &heard, self.state.audio.deafened) {
             self.sound = Some(sound);
         }
@@ -1947,6 +1989,76 @@ mod tests {
         assert_eq!(voice.take_sound(), None, "a reconnect is silent");
         voice.leave();
         assert_eq!(voice.take_sound(), Some(VoiceSound::Leave));
+    }
+
+    #[test]
+    fn a_dm_call_you_start_says_calling_then_no_answer_until_someone_joins() {
+        let mut voice = Voice::new(
+            Url::parse("http://127.0.0.1:9/").unwrap(),
+            Repaint::new(|_| ()),
+        );
+        let mut revision = 0;
+        let mut roster = |voice: &mut Voice, ids: &[&str]| {
+            revision += 1;
+            let participants: Vec<_> = ids
+                .iter()
+                .map(|id| serde_json::json!({"id": id, "name": id, "muted": false, "deafened": false, "tracks": []}))
+                .collect();
+            let snapshot = serde_json::from_value::<Snapshot>(
+                serde_json::json!({"revision": revision, "participants": participants}),
+            )
+            .unwrap();
+            voice
+                .events
+                .send(Report::Roster(voice.state.generation, snapshot))
+                .unwrap();
+            voice.receive();
+        };
+        let connect = |voice: &mut Voice, generation| {
+            voice.direct = true;
+            voice
+                .events
+                .send(Report::Connected(generation, "me".into(), vec![], vec![]))
+                .unwrap();
+            voice.receive();
+        };
+
+        // You start it: alone in the call.
+        let generation = voice.state.join(context("Maya"));
+        connect(&mut voice, generation);
+        assert_eq!(
+            voice.ring_status(Instant::now()),
+            None,
+            "not before your roster"
+        );
+        roster(&mut voice, &["me"]);
+        let now = Instant::now();
+        assert_eq!(voice.ring_status(now), Some(CALLING));
+        let over = now + crate::calls::RING_FOR + Duration::from_secs(1);
+        assert_eq!(voice.ring_status(over), Some(NO_ANSWER));
+        // Someone answers; their leaving later is not "No answer" again.
+        roster(&mut voice, &["me", "maya"]);
+        assert_eq!(voice.ring_status(over), None);
+        roster(&mut voice, &["me"]);
+        assert_eq!(voice.ring_status(over), None);
+
+        // Joining a call someone is already in rings nobody.
+        voice.leave();
+        let generation = voice.state.join(context("Maya"));
+        connect(&mut voice, generation);
+        roster(&mut voice, &["maya", "me"]);
+        assert_eq!(voice.ring_status(Instant::now()), None);
+
+        // A channel's voice never rings.
+        voice.leave();
+        let generation = voice.state.join(context("general"));
+        voice
+            .events
+            .send(Report::Connected(generation, "me".into(), vec![], vec![]))
+            .unwrap();
+        voice.receive();
+        roster(&mut voice, &["me"]);
+        assert_eq!(voice.ring_status(Instant::now()), None);
     }
 
     #[test]

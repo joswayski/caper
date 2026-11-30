@@ -154,10 +154,14 @@ import CaperCore
         }
 
         setAccessibilityIdentifier(own ? "voice-call-card" : "live-room-\(channelID)")
-        state.isHidden = own && pending == nil
-        state.stringValue = own ? (pending ?? "") : LiveNow.names(occupants.map(\.name))
+        // A DM call you started: "Calling…" (live green), then "No answer" (quiet).
+        let ring = own && pending == nil ? model.voice.ring : nil
+        state.isHidden = own && pending == nil && ring == nil
+        state.stringValue = own ? (pending ?? ring?.label ?? "") : LiveNow.names(occupants.map(\.name))
         state.toolTip = state.stringValue.isEmpty ? nil : state.stringValue
-        state.textColor = own ? NSColor(VoicePresentation.connecting) : NativeStyle.muted
+        state.textColor = !own ? NativeStyle.muted
+            : pending != nil ? NSColor(VoicePresentation.connecting)
+            : ring == .calling ? NativeStyle.voiceSessionGreen : NativeStyle.muted
 
         updateMuteButton(muted: model.voice.muted)
         updateDeafenButton(deafened: model.voice.deafened)

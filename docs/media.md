@@ -4569,6 +4569,13 @@ silence them); the space voice-start toggle does not apply. There is no
 decline, cancel or missed-call record: Decline only dismisses the ring on that
 device.
 
+While a call you started rings and nobody has joined, your call controls say
+"Calling…", then "No answer" after the same 45 seconds; you can hang up or keep
+waiting, and anyone joining clears it. Each client decides this once its own
+roster arrives, so joining a call someone is already in never says "Calling…".
+Nothing tells the caller why nobody answered: busy, away and app builds from
+before calls look the same.
+
 Every client shows a call button in the DM header (hang-up while in the call),
 "N in call · Join" when others are talking, call controls named after the
 person or group, and an incoming-call card with Accept (opens the DM and joins)

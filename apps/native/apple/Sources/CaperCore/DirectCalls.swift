@@ -8,6 +8,12 @@ import Foundation
 public enum DirectCall {
     /// How long an incoming call rings before its card goes on its own.
     public static let ringSeconds: TimeInterval = 45
+    /// A DM call you started: calling until someone joins, then no answer
+    /// once it stops ringing them; you can hang up or keep waiting.
+    public enum Ring: Equatable, Sendable {
+        case calling, noAnswer
+        public var label: String { self == .calling ? "Calling…" : "No answer" }
+    }
     /// Allowance for a clock behind the server's when judging a ring's age.
     static let clockSkew: TimeInterval = 30
     /// The shortest ring a late (but still current) notification gets.

@@ -132,6 +132,7 @@ public final class VoiceClient {
             let inCall: (Phase) -> Bool = { $0 == .connected || $0 == .reconnecting }
             if oldValue == .joining && phase == .connected { sounds.play(.join, gain: outputGain) }
             else if inCall(oldValue) && !inCall(phase) { sounds.play(.leave, gain: outputGain) }
+            updateRing()
         }
     }
     public var muted = false
@@ -140,7 +141,7 @@ public final class VoiceClient {
         didSet {
             // Others coming and going while you are in. A reconnect changes your
             // id, so its first roster only sets who is already here.
-            defer { heardSelfID = selfID }
+            defer { heardSelfID = selfID; updateRing() }
             guard phase == .connected, !deafened, let selfID, heardSelfID == selfID else { return }
             let others = { (people: [VoiceParticipant]) in Set(people.map(\.id).filter { $0 != selfID }) }
             let before = others(oldValue), after = others(participants)
@@ -148,6 +149,14 @@ public final class VoiceClient {
             else if !before.isSubset(of: after) { sounds.play(.peerLeave, gain: outputGain) }
         }
     }
+    /// A DM call you started, while nobody has joined it: "Calling…", then
+    /// "No answer" once it stops ringing them. Nil once anyone joins, and for
+    /// a call someone was already in.
+    public private(set) var ring: DirectCall.Ring?
+    /// Whether this call's ring was decided: it rings only when you joined it
+    /// empty, and stops for good once someone joins.
+    @ObservationIgnored private var ringDecided = false
+    @ObservationIgnored private var ringTimeout: Task<Void, Never>?
     @ObservationIgnored private let sounds = VoiceSounds()
     @ObservationIgnored private var heardSelfID: String?
     public private(set) var sessionStartedAt: Double?
@@ -517,6 +526,35 @@ public final class VoiceClient {
     public func setParticipantGain(_ value: Int, participantID: String) {
         participantGains[participantID] = min(200, max(0, value))
         refreshLocalPlayback(participantID: participantID)
+    }
+
+    /// Decides the ring once your own roster arrives, so joining a call
+    /// someone is already in never shows "Calling…". Reconnecting keeps it.
+    private func updateRing() {
+        switch phase {
+        case .reconnecting: return
+        case .connected: break
+        default: ringDecided = false; setRing(nil); return
+        }
+        let others = participants.filter { $0.id != selfID }.count
+        if !ringDecided, context?.direct == true, let selfID, participants.contains(where: { $0.id == selfID }) {
+            ringDecided = true
+            setRing(others == 0 ? .calling : nil)
+        } else if ring != nil, others > 0 {
+            setRing(nil)
+        }
+    }
+
+    private func setRing(_ value: DirectCall.Ring?) {
+        guard ring != value else { return }
+        ring = value
+        ringTimeout?.cancel()
+        guard value == .calling else { return }
+        ringTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(DirectCall.ringSeconds))
+            guard !Task.isCancelled, let self, self.ring == .calling else { return }
+            self.ring = .noAnswer
+        }
     }
 
     public var currentSelfID: String? { selfID }

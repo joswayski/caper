@@ -2477,6 +2477,10 @@
 .live-call:not([data-phase="connected"]) .live-status {
   color: #d8a64f;
 }
+/* "No answer": nobody picked up your call, which is quiet, not live. */
+.live-status[data-quiet] {
+  color: var(--text-muted);
+}
 .live-card-heading > :is(.voice-session-timer, .live-signal) {
   flex: none;
   margin-left: auto;
