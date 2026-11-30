@@ -1,9 +1,11 @@
 //! The selected space's liquid glow in the space rail, as web's
 //! `apps/web/src/spaces/spaceGlow.ts` shader: a plate in the sidebar's colour
 //! that melts out of the sidebar around the selected tile, rimmed in the space
-//! icon's own colours. Switching spaces is a liquid merge: a drop pulls out
-//! of the tab, glides to the new tile picking up the colours it passes, and
-//! sinks into a tab welling up there; a light sweeps the rim once on arrival. Tiles cast soft shadows on the light.
+//! icon's own colours. Switching spaces moves it like a soft cell: its leading
+//! end reaches ahead, its trailing end lags and then snaps after it, pinching
+//! a waist as it stretches and bulging as it squashes, and it wobbles still,
+//! picking up the colours of the tiles it passes; a light sweeps the rim once
+//! on arrival. Tiles cast soft shadows on the light.
 //!
 //! [`render`] rasterises one frame into premultiplied RGBA for the band of the
 //! rail around the plate, so callers only redraw a small image. Coordinates are
@@ -40,8 +42,24 @@ pub const REACH: f32 = 150.0;
 /// spills, as a soft halo; the plate and its texture stay in the rail.
 pub const SPILL: f32 = 16.0;
 
-/// How wide the gooey necks between the liquid's shapes are, in points.
-const GOO: f32 = 16.0;
+/// How far the cell's ends may part beyond its resting length, and how far
+/// they may squash together, in points.
+const STRETCH: f32 = 40.0;
+const SQUASH: f32 = 9.0;
+
+/// How deep the waist a stretched cell pinches in at its middle is, and how
+/// tall, in points; and how far a squashed cell bulges, per point it squashes.
+const WAIST: f32 = 12.0;
+const WAIST_SPREAD: f32 = 16.0;
+const BULGE: f32 = 1.0;
+
+/// How the cell's ends chase its centre: (angular frequency in radians per
+/// second, damping ratio). The leading end is quick and overshoots a little;
+/// the trailing end lags, then snaps in after it. The leading end chases
+/// where the centre will be [`AHEAD`] seconds on, so it reaches out first.
+const LEAD: (f32, f32) = (34.0, 0.35);
+const TRAIL: (f32, f32) = (14.0, 0.42);
+const AHEAD: f32 = 0.06;
 
 /// One frame's inputs.
 pub struct Frame<'a> {
@@ -52,13 +70,14 @@ pub struct Frame<'a> {
     pub tile_radius: f32,
     /// Every space tile's centre y, top to bottom; tiles sit centred in the rail.
     pub tiles: &'a [f32],
-    /// The travelling drop's centre and its velocity (points per second), and
-    /// the glide's start and end, from [`Spring`]: the tab it leaves and the
-    /// tab it gathers into. All three meet at rest.
+    /// The cell's centre and its velocity (points per second), and where its
+    /// two ends are, from [`Spring`]: its top edge sits a tab's half-height
+    /// above `upper` and its bottom edge as far below `lower`. All three meet
+    /// at rest.
     pub y: f32,
     pub velocity: f32,
-    pub from: f32,
-    pub to: f32,
+    pub upper: f32,
+    pub lower: f32,
     /// Seconds since the selection changed, for the rim's light sweep.
     pub since_select: f32,
     /// A free-running clock in seconds, for the glow's slow drift and breathing.
@@ -69,25 +88,28 @@ pub struct Frame<'a> {
     pub sidebar: Rgb,
 }
 
-/// The liquid's motion toward the selected tile. A drop glides eased out
-/// from the tab it leaves (`from`) to the tab it gathers into (`to`): it
-/// leaves at speed and settles without overshoot, longer for longer trips
-/// (about 0.28 s to the next tile, at most 0.42 s). A new target mid-flight
-/// starts a new glide from where the drop is, keeping its speed when it
-/// already heads that way. A step covers at most [`MAX_STEP`], so a frame the
-/// app was too busy to draw slows the glide rather than making it jump.
+/// The liquid's motion toward the selected tile. Its centre glides eased
+/// out: it leaves at speed and settles without overshoot, longer for longer
+/// trips (about 0.28 s to the next tile, at most 0.42 s). A new target
+/// mid-flight starts a new glide from where it is, keeping its speed when it
+/// already heads that way. Its two ends chase the centre on damped springs
+/// ([`LEAD`] and [`TRAIL`]), held within [`STRETCH`] and [`SQUASH`] of each
+/// other, and it settles once they rest on it. A step covers at most
+/// [`MAX_STEP`], so a frame the app was too busy to draw slows the glide
+/// rather than making it jump.
 pub const MAX_STEP: f32 = 1.0 / 30.0;
-
-/// How far around the tabs a glide leaves and gathers into their light reaches.
-const TAB_REACH: f32 = 60.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pub y: f32,
     pub velocity: f32,
-    /// Where the glide started and where it ends.
-    pub from: f32,
-    pub to: f32,
+    /// The cell's ends: see [`Frame::upper`].
+    pub upper: f32,
+    pub lower: f32,
+    upper_velocity: f32,
+    lower_velocity: f32,
+    from: f32,
+    to: f32,
     start_velocity: f32,
     elapsed: f32,
     duration: f32,
@@ -98,6 +120,10 @@ impl Spring {
         Self {
             y,
             velocity: 0.0,
+            upper: y,
+            lower: y,
+            upper_velocity: 0.0,
+            lower_velocity: 0.0,
             from: y,
             to: y,
             start_velocity: 0.0,
@@ -130,24 +156,58 @@ impl Spring {
                 ..*self
             };
         }
-        if self.duration <= 0.0 {
+        let dt = dt.clamp(0.0, MAX_STEP);
+        if self.elapsed < self.duration {
+            self.elapsed = (self.elapsed + dt).min(self.duration);
+            let t = self.elapsed / self.duration;
+            // A cubic from (from, start_velocity) to (to, at rest).
+            let (t2, t3) = (t * t, t * t * t);
+            let span = self.to - self.from;
+            self.y = self.from
+                + span * (3.0 * t2 - 2.0 * t3)
+                + self.start_velocity * self.duration * (t3 - 2.0 * t2 + t);
+            self.velocity = span * (6.0 * t - 6.0 * t2) / self.duration
+                + self.start_velocity * (3.0 * t2 - 4.0 * t + 1.0);
+        }
+        // The ends, in steps of at most 1/240 s so every frame rate moves them
+        // alike.
+        let down = self.to >= self.from;
+        let (upper, lower) = if down {
+            ((TRAIL, 0.0), (LEAD, AHEAD))
+        } else {
+            ((LEAD, AHEAD), (TRAIL, 0.0))
+        };
+        let steps = (dt * 240.0).ceil().max(1.0);
+        let h = dt / steps;
+        for _ in 0..steps as usize {
+            let goal = |ahead: f32| self.y + self.velocity * ahead;
+            let chase = |p: &mut f32, v: &mut f32, ((w, z), ahead): ((f32, f32), f32)| {
+                *v += (w * w * (goal(ahead) - *p) - 2.0 * z * w * *v) * h;
+                *p += *v * h;
+            };
+            chase(&mut self.upper, &mut self.upper_velocity, upper);
+            chase(&mut self.lower, &mut self.lower_velocity, lower);
+            // The leading end drags the trailing one along past the stretch it
+            // holds, and pushes it back past the squash.
+            let length = (self.lower - self.upper).clamp(-SQUASH, STRETCH);
+            if length != self.lower - self.upper {
+                if down {
+                    self.upper = self.lower - length;
+                    self.upper_velocity = self.lower_velocity;
+                } else {
+                    self.lower = self.upper + length;
+                    self.lower_velocity = self.upper_velocity;
+                }
+            }
+        }
+        let still = |p: f32, v: f32| (p - self.y).abs() < 0.15 && v.abs() < 4.0;
+        if self.elapsed >= self.duration
+            && still(self.upper, self.upper_velocity)
+            && still(self.lower, self.lower_velocity)
+        {
             *self = Self::at(target);
             return false;
         }
-        self.elapsed = (self.elapsed + dt.clamp(0.0, MAX_STEP)).min(self.duration);
-        let t = self.elapsed / self.duration;
-        if t >= 1.0 {
-            *self = Self::at(target);
-            return false;
-        }
-        // A cubic from (from, start_velocity) to (to, at rest).
-        let (t2, t3) = (t * t, t * t * t);
-        let span = self.to - self.from;
-        self.y = self.from
-            + span * (3.0 * t2 - 2.0 * t3)
-            + self.start_velocity * self.duration * (t3 - 2.0 * t2 + t);
-        self.velocity = span * (6.0 * t - 6.0 * t2) / self.duration
-            + self.start_velocity * (3.0 * t2 - 4.0 * t + 1.0);
         true
     }
 }
@@ -226,36 +286,13 @@ pub fn icon_colors(rgba: &[u8]) -> Option<[Rgb; 2]> {
     ])
 }
 
-/// How big the glide's three parts are, 0 to 1: the tab it leaves, the drop
-/// travelling between, and the tab it gathers into. The left tab drains back
-/// into the sidebar as the drop pulls away from it; the drop swells out of it
-/// and sinks into the new tab, which wells up out of the sidebar to meet it.
-/// At rest only the new tab is left, at full size.
-fn merge(f: &Frame) -> [f32; 3] {
-    let span = f.to - f.from;
-    let p = if span.abs() < 0.5 {
-        1.0
-    } else {
-        ((f.y - f.from) / span).clamp(0.0, 1.0)
-    };
-    [
-        1.0 - smoothstep(0.0, 0.6, p),
-        smoothstep(0.0, 0.2, p) * (1.0 - smoothstep(0.8, 1.0, p)),
-        smoothstep(0.35, 1.0, p),
-    ]
-}
-
 /// The rows of the rail a frame draws, in points from its top: [`REACH`]
-/// around the drop, and the tabs it leaves and gathers into while they show.
+/// around the cell.
 pub fn band(frame: &Frame) -> (f32, f32) {
-    let [left, _, gather] = merge(frame);
-    let mut band = (frame.y - REACH, frame.y + REACH);
-    for (tab, size) in [(frame.from, left), (frame.to, gather)] {
-        if size > 0.0 {
-            band = (band.0.min(tab - TAB_REACH), band.1.max(tab + TAB_REACH));
-        }
-    }
-    band
+    (
+        frame.y.min(frame.upper) - REACH,
+        frame.y.max(frame.lower) + REACH,
+    )
 }
 
 /// Rasterises rows `top..top + rows` (in device pixels, `scale` per point) of
@@ -313,12 +350,12 @@ pub fn render_spill(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u
     let scene = Scene::new(frame, 1.0 / scale);
     for (i, line) in out.chunks_exact_mut(width * 4).enumerate() {
         let l = scene.line((top + i) as f32 / scale + 0.5 / scale);
-        let (_, c, rim) = scene.shade_parts(&l, frame.rail_width);
-        if rim * 255.0 < 0.5 {
+        let (_, c, strength, d) = scene.shade_parts(&l, frame.rail_width);
+        if scene.spill(c, strength, d, 0.0)[3] * 255.0 < 0.5 {
             continue;
         }
         for (col, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let v = scene.spill(c, rim, col as f32 / scale + 0.5 / scale);
+            let v = scene.spill(c, strength, d, col as f32 / scale + 0.5 / scale);
             for (o, v) in px.iter_mut().zip(v) {
                 *o = (v * 255.0 + 0.5) as u8;
             }
@@ -335,8 +372,8 @@ pub fn shade(f: &Frame, tiles: &[f32], px: f32, py: f32, pixel: f32) -> [f32; 4]
     let scene = Scene::new(&frame, pixel);
     let l = scene.line(py);
     if px > f.rail_width {
-        let (_, c, rim) = scene.shade_parts(&l, f.rail_width);
-        return scene.spill(c, rim, px - f.rail_width);
+        let (_, c, strength, d) = scene.shade_parts(&l, f.rail_width);
+        return scene.spill(c, strength, d, px - f.rail_width);
     }
     scene.shade_parts(&l, px).0
 }
@@ -347,10 +384,11 @@ struct Scene<'a> {
     /// A device pixel's size in points.
     pixel: f32,
     cx: f32,
-    /// The liquid's shapes, each a rounded box (centre x and y, half width and
-    /// height, radius) merged into those before it with a smooth union this
-    /// wide (the first is the base).
-    blobs: Vec<([f32; 5], f32)>,
+    /// The cell: a rounded box (centre x and y, half width and height,
+    /// radius), how deep its waist pinches in, and how far it bulges.
+    body: [f32; 5],
+    waist: f32,
+    bulge: f32,
     /// Tiles that shade the light: centre y and strength.
     shadows: Vec<(f32, f32)>,
     breathe: f32,
@@ -393,68 +431,40 @@ impl Line {
 impl<'a> Scene<'a> {
     fn new(f: &'a Frame<'a>, pixel: f32) -> Self {
         let (h, w) = (f.tile_half, f.rail_width);
-        // A liquid merge: the tab, from just inside the rail's left edge out
-        // under the sidebar, pulls a drop out of itself that glides to the new
-        // tile and sinks into a tab welling up there, joined by gooey necks
-        // while they are close. The tabs grow and shrink toward a point out in
-        // the sidebar, so they melt in and out of it; the drop grows and shrinks
-        // about its own centre, inside the tabs, and stretches as it speeds.
-        let [left, drop, gather] = merge(f);
-        let (half_w, half_h, r) = ((w + 4.0) * 0.5, h + 5.0, f.tile_radius + 2.0);
-        let right = w + 10.0;
-        let sink = w + 40.0;
-        let tab = |y: f32, s: f32| {
-            [
-                sink + (right - half_w - sink) * s,
-                y,
-                half_w * s,
-                half_h * s,
-                r * s,
-            ]
-        };
-        let q = smoothstep(0.0, 800.0, f.velocity.abs());
-        let dh = half_h * (1.0 + 0.15 * q) * drop;
-        let blobs = vec![
-            (tab(f.from, left), 0.0),
-            (
-                [right - half_w, f.y, half_w * drop, dh, (r * drop).min(dh)],
-                GOO,
-            ),
-            (tab(f.to, gather), GOO),
-        ];
+        // The cell: the resting tab, from just inside the rail's left edge out
+        // under the sidebar, spanning its two ends. Stretched, it pinches a
+        // waist in at its middle, as a cell does dividing; squashed, it bulges.
+        // Its right side reaches far under the sidebar, so near the rail only
+        // its top, bottom and left edges count.
+        let (half_w, r) = ((w + 44.0) * 0.5, f.tile_radius + 2.0);
+        let length = f.lower - f.upper;
+        let half_h = (h + 5.0 + length * 0.5).max(h);
+        let body = [6.0 + half_w, (f.upper + f.lower) * 0.5, half_w, half_h, r];
+        let waist = WAIST * smoothstep(6.0, STRETCH, length);
+        let bulge = BULGE * (-length).max(0.0);
         let mut shadows = Vec::new();
         // Only tiles near the liquid shade its light.
         for &t in f.tiles.iter().filter(|&&t| (t - f.y).abs() < REACH + 60.0) {
             // Every other tile casts a soft shadow on the light, from slightly
-            // above; the tiles the glide leaves and gathers into, and those the
-            // drop covers, do not.
-            let away = ((t - f.y).abs() - half_h * drop)
-                .max(0.0)
-                .min((t - f.from).abs())
-                .min((t - f.to).abs())
-                / 22.0;
+            // above; those the cell covers do not.
+            let away = ((t - body[1]).abs() - (half_h - h - 5.0).max(0.0)).max(0.0) / 22.0;
             let other = 1.0 - (-away * away).exp();
             if other > 1e-4 {
                 shadows.push((t, other));
             }
         }
-        let mut reach = 0.0f32;
-        for ([_, y, _, half_h, _], _) in &blobs {
-            reach = reach.max((y - f.y).abs() + half_h);
-        }
-        // Each smooth union rounds its joint out by at most a quarter of its width.
-        reach += 3.0 + blobs.iter().map(|(_, k)| k / 4.0).sum::<f32>();
         Self {
             f,
             pixel,
             cx: f.rail_width * 0.5,
-            blobs,
+            body,
+            waist,
+            bulge,
             shadows,
             breathe: 0.85 + 0.15 * (f.time * 1.3).sin(),
             sweep_at: -std::f32::consts::FRAC_PI_2 + f.since_select * 7.0,
             sweep_fade: 1.0 - smoothstep(0.2, 1.1, f.since_select),
-            // The smooth unions round each joint by at most a quarter of their width.
-            reach,
+            reach: (body[1] - f.y).abs() + half_h + bulge + 3.0,
         }
     }
 
@@ -517,23 +527,23 @@ impl<'a> Scene<'a> {
         }
     }
 
-    /// The point's premultiplied colour, with the light's colour and the
-    /// rim's strength there, which the spill carries on.
-    fn shade_parts(&self, l: &Line, px: f32) -> ([f32; 4], [f32; 3], f32) {
+    /// The point's premultiplied colour, with the light's colour, the rim
+    /// line's strength and the distance to it there, which the spill carries on.
+    fn shade_parts(&self, l: &Line, px: f32) -> ([f32; 4], [f32; 3], f32, f32) {
         let f = self.f;
         let w = f.rail_width;
         let h = f.tile_half;
         let cx = self.cx;
         let (qx, qy, py) = (px - cx, l.qy, l.py);
-        let mut plate = f32::MAX;
-        for &([bx, by, half_w, half_h, r], k) in &self.blobs {
-            let d = sd_box(px - bx, py - by, half_w, half_h, r);
-            plate = if k > 0.0 { smin(plate, d, k) } else { d };
-        }
+        let [bx, by, half_w, half_h, r] = self.body;
+        let (dy, across) = (py - by, (py - by) / half_h);
+        let plate = sd_box(px - bx, dy, half_w, half_h, r)
+            + self.waist * (-(dy / WAIST_SPREAD).powi(2)).exp()
+            - self.bulge * (1.0 - across * across).max(0.0);
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there), which keeps CPU rendering cheap.
         if plate > 16.0 && px < w - 12.0 {
-            return ([0.0; 4], [0.0; 3], 0.0);
+            return ([0.0; 4], [0.0; 3], 0.0, 0.0);
         }
         let mut shadow = 1.0f32;
         for &(t, other) in &l.shadows {
@@ -567,12 +577,8 @@ impl<'a> Scene<'a> {
             * shadow
             * (-(qx * qx + qy * qy).sqrt() / 52.0).exp()
             * blend;
-        let rim = (-soft(d, self.pixel) / 1.3).exp()
-            * edge
-            * 0.95
-            * breathe
-            * mix(1.0, shadow, 0.6)
-            * inner;
+        let strength = edge * 0.95 * breathe * mix(1.0, shadow, 0.6);
+        let rim = (-soft(d, self.pixel) / 1.3).exp() * strength * inner;
         let haze = if d >= 0.0 {
             (-d / 10.0).exp() * near_plate * 0.45 * breathe * shadow
         } else {
@@ -587,22 +593,37 @@ impl<'a> Scene<'a> {
         } else {
             0.0
         };
-        let light = wash + rim + haze;
+        // Inside the plate by the rail's edge, the halo the spill carries on
+        // past the edge, so the light wraps round the tab's corners without a
+        // seam at the edge.
+        let bend = if d < 0.0 {
+            let x = soft(d, self.pixel);
+            strength
+                * 0.55
+                * (-x / 6.0).exp()
+                * (1.0 - smoothstep(SPILL - 6.0, SPILL, x))
+                * (1.0 - blend)
+        } else {
+            0.0
+        };
+        let light = wash + rim + haze + bend;
         let white = sweep * (rim * 1.3 + haze);
         let alpha = (fill + light + sweep * rim).clamp(0.0, 1.0);
         // The light covers the plate rather than adding to it, so it still shows on
         // light themes' near-white sidebars.
         let cover = 1.0 - light.min(1.0);
         let channel = |i: usize| (f.sidebar[i] * fill * cover + c[i] * light + white).min(alpha);
-        ([channel(0), channel(1), channel(2), alpha], c, rim)
+        ([channel(0), channel(1), channel(2), alpha], c, strength, d)
     }
 
     /// The spill `x` points past the rail's edge, from the edge's light colour
-    /// `c` and rim strength: the line's own falloff, then a long soft halo
-    /// that is gone by [`SPILL`].
-    fn spill(&self, c: [f32; 3], rim: f32, x: f32) -> [f32; 4] {
-        let x = soft(x, self.pixel);
-        let s = rim
+    /// `c`, the rim line's strength, and `d`, how far the edge is from the line
+    /// on this row: the line's own falloff, then a long soft halo that is gone
+    /// by [`SPILL`]. Measuring from the line itself lets the halo wrap round
+    /// the tab's corners, where the line curves away from the edge.
+    fn spill(&self, c: [f32; 3], strength: f32, d: f32, x: f32) -> [f32; 4] {
+        let x = soft((x * x + d * d).sqrt(), self.pixel);
+        let s = strength
             * (0.45 * (-x / 1.3).exp() + 0.55 * (-x / 6.0).exp())
             * (1.0 - smoothstep(SPILL - 6.0, SPILL, x));
         [c[0] * s, c[1] * s, c[2] * s, s]
@@ -686,8 +707,8 @@ mod tests {
             tiles,
             y,
             velocity,
-            from: y,
-            to: y,
+            upper: y,
+            lower: y,
             since_select: 5.0,
             time: 1.0,
             colors: [[0.2, 0.3, 1.0], [1.0, 0.2, 0.3]],
@@ -722,6 +743,14 @@ mod tests {
         assert!(shade(&f, &tiles, 60.0 + SPILL, 104.0, 0.5)[3] < 0.5 / 255.0);
         // Beside the tab, where the plate melts into the sidebar, nothing spills.
         assert!(shade(&f, &tiles, 63.0, 134.0, 0.5)[3] < 0.02);
+        // Round the tab's corners the glow wraps on, either side of the edge
+        // alike, rather than stopping where the line curves off it.
+        let (inside, past) = (
+            shade(&f, &tiles, 59.5, 113.0, 0.5),
+            shade(&f, &tiles, 60.5, 113.0, 0.5),
+        );
+        assert!(past[3] > 0.1, "{past:?}");
+        assert!((inside[0] - past[0]).abs() < 0.05, "{inside:?} {past:?}");
         // The spill render matches the shader.
         let px = render_spill(&f, 2.0, 208, 1);
         let at = (6.0f32 * 2.0) as usize * 4;
@@ -734,26 +763,25 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_carries_the_liquid_from_one_tab_into_the_next() {
-        let tiles = [34.0, 84.0, 134.0, 184.0, 234.0, 284.0, 334.0];
-        let glide = |from: f32, y: f32, to: f32| Frame {
-            from,
-            to,
-            ..frame(&tiles, y, 600.0)
+    fn a_switch_squishes_the_tab_like_a_cell() {
+        let tiles = [34.0, 84.0, 134.0, 184.0];
+        let cell = |y: f32, upper: f32, lower: f32| Frame {
+            upper,
+            lower,
+            ..frame(&tiles, y, 0.0)
         };
-        // Halfway to the next tile the two tabs are one drop across both
-        // tiles, left of them as at rest.
-        let next = glide(84.0, 109.0, 134.0);
-        for y in [92.0, 109.0, 126.0] {
-            assert!(shade(&next, &tiles, 8.0, y, 0.5)[3] > 0.99, "{y}");
-        }
-        // Halfway down a long jump only the drop wraps a tile: no body
-        // stretches back to the tab it left or ahead to the next.
-        let far = glide(34.0, 184.0, 334.0);
-        assert!(shade(&far, &tiles, 8.0, 184.0, 0.5)[3] > 0.99);
-        for y in [34.0, 109.0, 259.0, 334.0] {
-            assert!(shade(&far, &tiles, 8.0, y, 0.5)[3] < 0.1, "{y}");
-        }
+        // Stretched across two tiles it covers both, left of them as at rest,
+        // and pinches a waist in between, as a cell does dividing.
+        let stretched = cell(109.0, 92.0, 126.0);
+        assert!(shade(&stretched, &tiles, 8.0, 84.0, 0.5)[3] > 0.99);
+        assert!(shade(&stretched, &tiles, 8.0, 134.0, 0.5)[3] > 0.99);
+        assert!(shade(&stretched, &tiles, 8.0, 109.0, 0.5)[3] < 0.5);
+        assert!(shade(&stretched, &tiles, 20.0, 109.0, 0.5)[3] > 0.99);
+        // Squashed, it bulges out past where it rests.
+        let resting = cell(134.0, 134.0, 134.0);
+        let squashed = cell(134.0, 139.0, 129.0);
+        assert!(shade(&resting, &tiles, 3.0, 134.0, 0.5)[3] < 0.99);
+        assert!(shade(&squashed, &tiles, 3.0, 134.0, 0.5)[3] > 0.99);
     }
 
     #[test]
@@ -764,8 +792,8 @@ mod tests {
             for i in 0..80 {
                 spring.step(to, if i == 0 { 0.0 } else { 1.0 / 120.0 });
                 let f = Frame {
-                    from: spring.from,
-                    to: spring.to,
+                    upper: spring.upper,
+                    lower: spring.lower,
                     since_select: i as f32 / 120.0,
                     ..frame(&tiles, spring.y, spring.velocity)
                 };
@@ -828,20 +856,30 @@ mod tests {
     #[test]
     fn the_glide_eases_out_and_settles_on_its_target() {
         let mut spring = Spring::at(0.0);
-        let mut path = vec![0.0];
+        let (mut path, mut lengths) = (vec![0.0], vec![]);
         while spring.step(200.0, 1.0 / 60.0) {
             path.push(spring.y);
-            assert!(path.len() < 60, "unsettled after a second");
+            lengths.push(spring.lower - spring.upper);
+            assert!(path.len() < 120, "unsettled after two seconds");
         }
         path.push(spring.y);
         assert_eq!(spring, Spring::at(200.0));
-        // About 0.4 s, never past the target.
-        assert!((22..=28).contains(&path.len()), "{}", path.len());
+        // The centre arrives in about 0.4 s, never past the target.
+        let arrived = path.iter().position(|&y| y == 200.0).unwrap();
+        assert!((22..=28).contains(&arrived), "{arrived}");
         assert!(path.iter().all(|&y| (0.0..=200.0).contains(&y)));
         // Off at speed, then ever slower into the tile.
         let steps: Vec<f32> = path.windows(2).map(|w| w[1] - w[0]).collect();
         assert!(steps.windows(2).all(|w| w[1] <= w[0] + 1e-3), "{steps:?}");
+        let steps = &steps[..arrived];
         assert!(steps[steps.len() - 1] < steps[0] / 8.0, "{steps:?}");
+        // Its ends part as the leading one reaches ahead, then squash together
+        // as the trailing one snaps in, within their limits.
+        let (most, least) = lengths
+            .iter()
+            .fold((0.0f32, 0.0f32), |(a, b), &l| (a.max(l), b.min(l)));
+        assert!(most > 20.0 && most <= STRETCH, "{lengths:?}");
+        assert!((-SQUASH..-2.0).contains(&least), "{lengths:?}");
         // A new target mid-flight carries on from there without a jump.
         let mut spring = Spring::at(0.0);
         for _ in 0..5 {
