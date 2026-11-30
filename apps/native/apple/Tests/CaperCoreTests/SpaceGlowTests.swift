@@ -60,15 +60,37 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertNil(SpaceGlow.iconColors(Array([[UInt8]](repeating: [128, 128, 128, 255], count: 50).joined())))
     }
 
-    func testTheSpringSettlesOnItsTarget() {
+    func testTheGlideEasesOutAndSettlesOnItsTarget() {
         var spring = SpaceGlow.Spring.at(0)
-        var steps = 0
+        var path: [Float] = [spring.y]
+        // Retargeting starts the glide without moving the plate.
+        XCTAssertTrue(spring.step(200, 1.0 / 60.0))
+        XCTAssertEqual(spring.y, 0)
         while spring.step(200, 1.0 / 60.0) {
-            steps += 1
-            XCTAssertLessThan(steps, 240, "unsettled after four seconds")
-            if steps >= 240 { return }
+            path.append(spring.y)
+            if path.count >= 60 { return XCTFail("unsettled after a second") }
         }
+        path.append(spring.y)
         XCTAssertEqual(spring, .at(200))
+        // Under half a second, never past the target.
+        XCTAssertTrue((22...28).contains(path.count), "\(path.count)")
+        XCTAssertTrue(path.allSatisfy { (0...200).contains($0) }, "\(path)")
+        // Fastest off the mark, slowing all the way into the tile.
+        let steps = zip(path, path.dropFirst()).map { $1 - $0 }
+        XCTAssertTrue(zip(steps, steps.dropFirst()).allSatisfy { $1 <= $0 + 1e-4 }, "\(steps)")
+        XCTAssertLessThan(steps.last!, steps.first! / 8)
+        // A new target mid-flight carries on from where the plate is.
+        var flight = SpaceGlow.Spring.at(0)
+        for _ in 0..<10 { flight.step(200, 1.0 / 60.0) }
+        let y = flight.y
+        flight.step(50, 1.0 / 60.0)
+        XCTAssertEqual(flight.y, y)
+        // A long hitch mid-glide moves the plate no further than a 1/30 s frame.
+        var hitch = SpaceGlow.Spring.at(0), frame = SpaceGlow.Spring.at(0)
+        for _ in 0..<5 { hitch.step(200, 1.0 / 60.0); frame.step(200, 1.0 / 60.0) }
+        XCTAssertTrue(hitch.step(200, 1.0))
+        frame.step(200, 1.0 / 30.0)
+        XCTAssertLessThanOrEqual(hitch.y, frame.y)
     }
 
     func testRenderCoversTheRequestedRows() {

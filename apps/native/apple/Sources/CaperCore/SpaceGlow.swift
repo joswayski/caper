@@ -61,30 +61,56 @@ public enum SpaceGlow {
         }
     }
 
-    /// The plate's critically-damped-ish spring toward the selected tile.
+    /// The plate's motion toward the selected tile: an eased-out glide that
+    /// leaves briskly and settles without overshoot, longer for longer trips
+    /// (about 0.28 s to the next tile, at most 0.42 s). A new target mid-flight
+    /// starts a new glide from where the plate is, keeping its speed when it
+    /// already heads that way.
     public struct Spring: Equatable, Sendable {
         public var y: Float
         public var velocity: Float
+        private var from: Float
+        private var to: Float
+        private var startVelocity: Float = 0
+        private var elapsed: Float = 0
+        private var duration: Float = 0
 
         public static func at(_ y: Float) -> Spring {
-            Spring(y: y, velocity: 0)
+            Spring(y: y, velocity: 0, from: y, to: y)
         }
 
         /// Advances `dt` seconds toward `target`. Returns false once settled.
         @discardableResult
         public mutating func step(_ target: Float, _ dt: Float) -> Bool {
-            // Small steps keep the spring stable when a frame arrives late.
-            var left = SpaceGlow.clamp(dt, 0, 0.1)
-            while left > 0 {
-                let h = min(left, 1.0 / 120.0)
-                velocity += (170 * (target - y) - 22 * velocity) * h
-                y += velocity * h
-                left -= h
+            // A late frame slows the glide a touch rather than jumping it.
+            var dt = min(max(dt, 0), 1.0 / 30.0)
+            if target != to {
+                // The glide starts where the plate is now.
+                dt = 0
+                let span = target - y
+                duration = min(0.24 + abs(span) * 0.0008, 0.42)
+                // It leaves at two to three times its average speed, faster if
+                // already heading there: an ease-out that never overshoots.
+                let average = abs(span) / duration
+                let sign: Float = span < 0 ? -1 : 1
+                startVelocity = span == 0 ? 0 : sign * SpaceGlow.clamp(velocity * sign, 2 * average, 3 * average)
+                (from, to, elapsed) = (y, target, 0)
             }
-            if abs(target - y) < 0.05 && abs(velocity) < 1 {
+            if duration <= 0 {
                 self = .at(target)
                 return false
             }
+            elapsed = min(elapsed + dt, duration)
+            let t = elapsed / duration
+            if t >= 1 {
+                self = .at(target)
+                return false
+            }
+            // A cubic from (from, startVelocity) to (to, at rest).
+            let (t2, t3) = (t * t, t * t * t)
+            let span = to - from
+            y = from + span * (3 * t2 - 2 * t3) + startVelocity * duration * (t3 - 2 * t2 + t)
+            velocity = span * (6 * t - 6 * t2) / duration + startVelocity * (3 * t2 - 4 * t + 1)
             return true
         }
     }
@@ -481,15 +507,18 @@ public enum SpaceGlow {
     """
 }
 
-/// The Metal device and pipeline for `SpaceGlow.shader`, built once. Nil where
-/// Metal is unavailable or the shader fails to compile; the rail then rings the
-/// selected tile instead.
-@MainActor final class SpaceGlowRenderer {
+/// The Metal device and pipeline for `SpaceGlow.shader`, built once, and the
+/// thread every glow draws on, so a busy main thread (a space opening) never
+/// holds a frame back. Nil where Metal is unavailable or the shader fails to
+/// compile; the rail then rings the selected tile instead.
+final class SpaceGlowRenderer: @unchecked Sendable {
     static let shared: SpaceGlowRenderer? = SpaceGlowRenderer()
 
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
+    /// The glow thread's run loop; its display links run here.
+    private var runLoop: CFRunLoop!
 
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
@@ -505,36 +534,59 @@ public enum SpaceGlow {
         descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor) else { return nil }
         self.device = device; self.queue = queue; self.pipeline = pipeline
+        let started = DispatchSemaphore(value: 0)
+        let thread = Thread { [self] in
+            runLoop = CFRunLoopGetCurrent()
+            // A port keeps the run loop waiting while no display link runs.
+            RunLoop.current.add(NSMachPort(), forMode: .default)
+            started.signal()
+            while true { RunLoop.current.run(mode: .default, before: .distantFuture) }
+        }
+        thread.name = "Caper space glow"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        started.wait()
     }
 
-    /// Draws `frame` into the layer's next drawable: the band whose top is
-    /// `bandTop` points down the rail. Presented with the current transaction,
-    /// so the band moves in the same frame as its picture.
-    func draw(_ frame: SpaceGlow.Frame, bandTop: Float, scale: Float, into layer: CAMetalLayer) {
+    /// Runs `work` on the glow thread, after any work posted before it.
+    func perform(_ work: @escaping () -> Void) {
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue, work)
+        CFRunLoopWakeUp(runLoop)
+    }
+
+    /// Draws `frame` into the layer's next drawable, which covers the rail
+    /// from its top: the rows `band` covers, cleared everywhere else. Glow thread only.
+    func draw(_ frame: SpaceGlow.Frame, band: Range<Int>, scale: Float, into layer: CAMetalLayer) {
         guard frame.colors.count == 2, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
+        let texture = drawable.texture
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-        let (a, b, s) = (frame.colors[0], frame.colors[1], frame.sidebar)
-        let glow: [SIMD4<Float>] = [
-            SIMD4<Float>(frame.railWidth, frame.tileHalf, frame.tileRadius, frame.y),
-            SIMD4<Float>(frame.velocity, frame.sinceSelect, frame.time, scale),
-            SIMD4<Float>(a[0], a[1], a[2], bandTop),
-            SIMD4<Float>(b[0], b[1], b[2], Float(min(frame.tiles.count, 256))),
-            SIMD4<Float>(s[0], s[1], s[2], 0),
-        ]
-        // Metal needs bytes to bind even when no tile is near.
-        let tiles = frame.tiles.isEmpty ? [Float(0)] : Array(frame.tiles.prefix(256))
-        encoder.setRenderPipelineState(pipeline)
-        glow.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
-        tiles.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        let rows = band.clamped(to: 0..<texture.height)
+        if !rows.isEmpty {
+            let (a, b, s) = (frame.colors[0], frame.colors[1], frame.sidebar)
+            let glow: [SIMD4<Float>] = [
+                SIMD4<Float>(frame.railWidth, frame.tileHalf, frame.tileRadius, frame.y),
+                SIMD4<Float>(frame.velocity, frame.sinceSelect, frame.time, scale),
+                SIMD4<Float>(a[0], a[1], a[2], 0),
+                SIMD4<Float>(b[0], b[1], b[2], Float(min(frame.tiles.count, 256))),
+                SIMD4<Float>(s[0], s[1], s[2], 0),
+            ]
+            // Metal needs bytes to bind even when no tile is near.
+            let tiles = frame.tiles.isEmpty ? [Float(0)] : Array(frame.tiles.prefix(256))
+            // Only the band around the plate can glow: the shader runs there alone.
+            encoder.setScissorRect(MTLScissorRect(x: 0, y: rows.lowerBound, width: texture.width, height: rows.count))
+            encoder.setRenderPipelineState(pipeline)
+            glow.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+            tiles.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
         encoder.endEncoding()
+        buffer.present(drawable)
         buffer.commit()
-        buffer.waitUntilScheduled()
-        drawable.present()
     }
 }
 
@@ -613,43 +665,38 @@ public typealias SpaceGlowColor = UIColor
 
 /// The selected space's glow, behind the rail's tiles. Put it beneath the tiles
 /// in the rail's scrolled content, covering it from the top, and call `update`
-/// whenever the tiles or the selection change. It draws a band `SpaceGlow.reach`
-/// points above and below the plate: at the display's rate while the plate
-/// flows or the rim's light sweeps, at 20 fps for the slow drift, and not at
-/// all while the window is hidden, the app inactive or `covered` is set. Reduce
-/// Motion jumps the plate, stops the clock and draws once per change.
+/// whenever the tiles, the selection or the view's size change. The main thread
+/// only publishes what to draw; `SpaceGlowRenderer`'s thread draws it into a
+/// Metal layer that covers the rail, in a band `SpaceGlow.reach` points above
+/// and below the plate: at the display's rate while the plate glides or the
+/// rim's light sweeps, at 20 fps for the slow drift, and not at all while the
+/// window is hidden, the app inactive or `covered` is set. Reduce Motion jumps
+/// the plate, stops the clock and draws once per change.
 @MainActor public final class SpaceGlowView: SpaceGlowBaseView {
     /// Whether the glow can draw; the rail rings the selected tile otherwise.
     public static var available: Bool { SpaceGlowRenderer.shared != nil }
 
-    /// The plate's fill: the channel sidebar's colour, read on every frame.
-    public var sidebarColor: @MainActor () -> SpaceGlowColor = { .black }
+    /// The plate's fill: the channel sidebar's colour, read again when the theme or appearance changes.
+    public var sidebarColor: @MainActor () -> SpaceGlowColor = { .black } { didSet { themeChanged() } }
     /// Something covers the rail (iPhone's conversation over Browse): hold still.
     public var covered = false { didSet { if covered != oldValue { refresh() } } }
 
     private let metal = CAMetalLayer()
+    private let driver: SpaceGlowDriver
+    private var tiles: [SpaceGlowTile] = []
+    private var selectedID: String?
     /// Rail width, half a tile's side and its corner radius.
     private var geometry = SIMD3<Float>(60, 20, 13)
-    private var tiles: [SpaceGlowTile] = []
-    private var palettes: [[SpaceGlow.Rgb]] = []
-    private var selectedID: String?
-    /// The selected tile's centre; nil draws nothing.
-    private var targetY: Float?
-    private var spring = SpaceGlow.Spring.at(0)
-    private var selectedAt: CFTimeInterval = 0
-    private var time: Float = 0
-    private var lastTick: CFTimeInterval?
+    /// The running display link, which the glow thread owns; nil when stopped.
     private var link: CADisplayLink?
-    private var fast = false
-    /// Something changed since the last frame drawn.
-    private var stale = true
 
     public init() {
+        driver = SpaceGlowDriver(layer: metal)
         super.init(frame: .zero)
         metal.pixelFormat = .bgra8Unorm
         metal.framebufferOnly = true
         metal.isOpaque = false
-        metal.presentsWithTransaction = true
+        metal.device = SpaceGlowRenderer.shared?.device
         metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         metal.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "contents": NSNull()]
         metal.isHidden = true
@@ -671,6 +718,9 @@ public typealias SpaceGlowColor = UIColor
             center.addObserver(self, selector: #selector(visibilityChanged), name: name, object: nil)
         }
         center.addObserver(self, selector: #selector(motionChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (view: SpaceGlowView, _: UITraitCollection) in
+            view.themeChanged()
+        }
         #endif
         center.addObserver(self, selector: #selector(themeChanged), name: CaperThemeStore.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(paletteLoaded), name: SpaceGlowPalette.didLoadNotification, object: nil)
@@ -680,26 +730,53 @@ public typealias SpaceGlowColor = UIColor
     /// `tiles` are the space tiles top to bottom, each centred in a rail
     /// `railWidth` wide; `selected` is the selected space's id, nil for none.
     public func update(railWidth: CGFloat, tileSide: CGFloat, tileRadius: CGFloat, tiles: [SpaceGlowTile], selected: String?) {
+        layoutMetal()
         let geometry = SIMD3<Float>(Float(railWidth), Float(tileSide / 2), Float(tileRadius))
         guard tiles != self.tiles || selected != selectedID || geometry != self.geometry else { return }
         let reselected = selected != selectedID
         let next = selected.flatMap { id in tiles.firstIndex { $0.id == id } }.map { Float(tiles[$0].center) }
-        if let next {
-            if targetY == nil || CaperAccessibility.reduceMotion {
-                spring = .at(next)
-            } else if !reselected, let targetY, spring == .at(targetY) {
-                // Layout moved the resting plate's tile: it moves with it, without a flight.
-                spring = .at(next)
+        let (now, reduceMotion) = (CACurrentMediaTime(), CaperAccessibility.reduceMotion)
+        let palettes = tiles.map { SpaceGlowPalette.colors(for: $0.picture) }
+        driver.mutate { s in
+            if let next {
+                if s.targetY == nil || reduceMotion {
+                    s.spring = .at(next)
+                } else if !reselected, let targetY = s.targetY, s.spring == .at(targetY) {
+                    // Layout moved the resting plate's tile: it moves with it, without a flight.
+                    s.spring = .at(next)
+                }
+                if reselected {
+                    s.selectedAt = now
+                    // The glide starts at the click, however long ago the last slow-drift frame was.
+                    s.lastTick = s.lastTick.map { max($0, now) }
+                }
             }
-            if reselected { selectedAt = CACurrentMediaTime() }
+            s.geometry = geometry
+            s.centers = tiles.map { Float($0.center) }
+            s.palettes = palettes
+            s.targetY = next
+            s.stale = true
         }
         self.tiles = tiles
         self.geometry = geometry
-        palettes = tiles.map { SpaceGlowPalette.colors(for: $0.picture) }
         selectedID = selected
-        targetY = next
-        stale = true
         refresh()
+    }
+
+    /// The Metal layer covers the rail from its top, in whole 512-point steps
+    /// so live resizing seldom reallocates its drawables; the rail's scroll
+    /// view clips what lies past it. It only moves when the rail does.
+    private func layoutMetal() {
+        let scale = displayScale
+        let height = max(512, (bounds.height / 512).rounded(.up) * 512)
+        let frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        guard metal.frame != frame || metal.contentsScale != scale else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        metal.frame = frame
+        metal.contentsScale = scale
+        CATransaction.commit()
+        let size = CGSize(width: (frame.width * scale).rounded(.up), height: (height * scale).rounded(.up))
+        driver.mutate { $0.size = size; $0.scale = Float(scale); $0.stale = true }
     }
 
     // MARK: Pacing
@@ -734,106 +811,77 @@ public typealias SpaceGlowColor = UIColor
     /// Starts or stops the display link for the current state, and draws a
     /// still frame when holding still after a change.
     private func refresh() {
-        let showing = targetY != nil && Self.available
+        let showing = driver.mutate { $0.targetY != nil } && Self.available
         metal.isHidden = !showing
-        let animates = showing && onScreen && active && !covered && !CaperAccessibility.reduceMotion
+        let visible = showing && onScreen
+        let reduceMotion = CaperAccessibility.reduceMotion
+        let animates = visible && active && !covered && !reduceMotion
+        let now = CACurrentMediaTime()
+        let still = driver.mutate { s -> Bool in
+            s.visible = visible
+            s.reduceMotion = reduceMotion
+            guard !animates else { return false }
+            // Holding still: the plate lands and the sweep ends, so the still frame is at rest.
+            if let targetY = s.targetY, s.spring != .at(targetY) { s.spring = .at(targetY); s.stale = true }
+            if now - s.selectedAt < 1.1 { s.selectedAt = 0; s.stale = true }
+            return visible && s.stale
+        }
         if animates {
             if link == nil { startLink() }
-            pace(CACurrentMediaTime())
-            return
+            driver.pace()
+        } else {
+            if link != nil { link = nil; driver.stop() }
+            if still { driver.drawStill() }
         }
-        link?.invalidate(); link = nil; lastTick = nil
-        // Holding still: the plate lands and the sweep ends, so the still frame is at rest.
-        if let targetY, spring != .at(targetY) { spring = .at(targetY); stale = true }
-        if CACurrentMediaTime() - selectedAt < 1.1 { selectedAt = 0; stale = true }
-        if showing && onScreen && stale { drawFrame(CACurrentMediaTime()) }
     }
 
     private func startLink() {
-        let target = SpaceGlowLinkTarget()
-        target.view = self
+        let target = SpaceGlowLinkTarget(driver)
         #if os(macOS)
         let link = displayLink(target: target, selector: #selector(SpaceGlowLinkTarget.tick(_:)))
         #else
         let link = CADisplayLink(target: target, selector: #selector(SpaceGlowLinkTarget.tick(_:)))
         #endif
-        fast = true
-        link.preferredFrameRateRange = .default
-        link.add(to: .main, forMode: .common)
         self.link = link
-        lastTick = nil
-    }
-
-    /// The display's rate while the plate flows or the light sweeps; 20 fps for the drift.
-    private func pace(_ now: CFTimeInterval) {
-        let moving = targetY.map { spring != .at($0) } ?? false
-        let fast = moving || now - selectedAt < 1.1
-        guard fast != self.fast else { return }
-        self.fast = fast
-        link?.preferredFrameRateRange = fast ? .default : CAFrameRateRange(minimum: 8, maximum: 20, preferred: 20)
-    }
-
-    /// `now` is when this frame will show (the link's target timestamp):
-    /// stepping by it rather than by when the callback runs keeps the motion
-    /// even however late the main thread gets to it.
-    fileprivate func tick(_ now: CFTimeInterval) {
-        let dt = Float(max(0, now - (lastTick ?? now)))
-        lastTick = now
-        time += dt
-        if let targetY { spring.step(targetY, dt) }
-        drawFrame(now)
-        pace(now)
-    }
-
-    private func drawFrame(_ now: CFTimeInterval) {
-        guard targetY != nil, let renderer = SpaceGlowRenderer.shared, onScreen else { return }
-        stale = false
-        let scale = Float(displayScale)
-        let centers = tiles.map { Float($0.center) }
-        let frame = SpaceGlow.Frame(
-            railWidth: geometry.x, tileHalf: geometry.y, tileRadius: geometry.z,
-            tiles: centers.filter { abs($0 - spring.y) < SpaceGlow.reach + 60 },
-            y: spring.y, velocity: spring.velocity,
-            sinceSelect: CaperAccessibility.reduceMotion ? 5 : min(Float(now - selectedAt), 5),
-            time: time, colors: SpaceGlow.colorsAt(centers, palettes, spring.y), sidebar: sidebarRgb())
-        // The band starts on a device pixel, so its rows match `render`'s.
-        let top = ((spring.y - SpaceGlow.reach) * scale).rounded(.down)
-        let rows = Int((2 * SpaceGlow.reach * scale).rounded(.up))
-        let width = Int((geometry.x * scale).rounded(.up))
-        let size = CGSize(width: width, height: rows)
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        if metal.device == nil { metal.device = renderer.device }
-        if metal.drawableSize != size { metal.drawableSize = size }
-        metal.contentsScale = CGFloat(scale)
-        metal.frame = CGRect(x: 0, y: CGFloat(top / scale), width: CGFloat(width) / CGFloat(scale), height: CGFloat(rows) / CGFloat(scale))
-        renderer.draw(frame, bandTop: top / scale, scale: scale, into: metal)
-        CATransaction.commit()
-    }
-
-    private func sidebarRgb() -> SpaceGlow.Rgb {
-        #if os(macOS)
-        let color = sidebarColor().cgColor
-        #else
-        let color = sidebarColor().resolvedColor(with: traitCollection).cgColor
-        #endif
-        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
-              let c = color.converted(to: srgb, intent: .defaultIntent, options: nil)?.components, c.count >= 3 else {
-            return SpaceGlow.Rgb(13, 14, 17) / 255
-        }
-        return SpaceGlow.Rgb(Float(c[0]), Float(c[1]), Float(c[2]))
+        driver.start(link)
     }
 
     @objc private func visibilityChanged() { refresh() }
-    @objc private func themeChanged() { stale = true; refresh() }
+    @objc private func themeChanged() {
+        #if os(macOS)
+        var color: CGColor = NSColor.black.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { color = sidebarColor().cgColor }
+        #else
+        let color = sidebarColor().resolvedColor(with: traitCollection).cgColor
+        #endif
+        var rgb = SpaceGlow.Rgb(13, 14, 17) / 255
+        if let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+           let c = color.converted(to: srgb, intent: .defaultIntent, options: nil)?.components, c.count >= 3 {
+            rgb = SpaceGlow.Rgb(Float(c[0]), Float(c[1]), Float(c[2]))
+        }
+        driver.mutate { $0.sidebar = rgb; $0.stale = true }
+        layoutMetal()
+        refresh()
+    }
     @objc private func paletteLoaded() {
-        palettes = tiles.map { SpaceGlowPalette.colors(for: $0.picture) }
-        stale = true
+        let palettes = tiles.map { SpaceGlowPalette.colors(for: $0.picture) }
+        driver.mutate { $0.palettes = palettes; $0.stale = true }
         refresh()
     }
     @objc private func motionChanged() {
-        if CaperAccessibility.reduceMotion, let targetY { spring = .at(targetY) }
-        stale = true
+        let reduceMotion = CaperAccessibility.reduceMotion
+        driver.mutate { s in
+            if reduceMotion, let targetY = s.targetY { s.spring = .at(targetY) }
+            s.stale = true
+        }
         refresh()
+    }
+
+    /// A display link follows its view's window; a new window needs a new link.
+    private func movedToWindow() {
+        if link != nil { link = nil; driver.stop() }
+        driver.mutate { $0.stale = true }
+        themeChanged()
     }
 
     #if os(macOS)
@@ -847,30 +895,145 @@ public typealias SpaceGlowColor = UIColor
             NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged),
                 name: NSWindow.didChangeOcclusionStateNotification, object: window)
         }
-        // A display link follows its view's window; a new window needs a new link.
-        link?.invalidate(); link = nil
-        stale = true
-        refresh()
+        movedToWindow()
     }
     public override func viewDidHide() { super.viewDidHide(); refresh() }
-    public override func viewDidUnhide() { super.viewDidUnhide(); stale = true; refresh() }
-    public override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); stale = true; refresh() }
+    public override func viewDidUnhide() { super.viewDidUnhide(); driver.mutate { $0.stale = true }; refresh() }
+    public override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); themeChanged() }
+    public override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); themeChanged() }
     #else
     public override func didMoveToWindow() {
         super.didMoveToWindow()
-        link?.invalidate(); link = nil
-        stale = true
-        refresh()
+        movedToWindow()
     }
     #endif
 }
 
-/// The display link's target: the link retains it, not the view.
-@MainActor private final class SpaceGlowLinkTarget: NSObject {
-    weak var view: SpaceGlowView?
+/// What `SpaceGlowView` publishes for its glow thread to draw. The view writes
+/// it under the driver's lock; the glow thread steps the plate and the clock.
+private struct SpaceGlowState {
+    var geometry = SIMD3<Float>(60, 20, 13)
+    /// Every tile's centre and colours, top to bottom.
+    var centers: [Float] = []
+    var palettes: [[SpaceGlow.Rgb]] = []
+    /// The selected tile's centre; nil draws nothing.
+    var targetY: Float?
+    var spring = SpaceGlow.Spring.at(0)
+    var selectedAt: CFTimeInterval = 0
+    var time: Float = 0
+    /// When the last frame showed; nil restarts the clock.
+    var lastTick: CFTimeInterval?
+    var sidebar = SpaceGlow.Rgb(13, 14, 17) / 255
+    /// The Metal layer's drawable size, `scale` pixels per point.
+    var size = CGSize.zero
+    var scale: Float = 2
+    /// On screen with a selection: frames may draw.
+    var visible = false
+    var reduceMotion = false
+    /// Something changed since the last frame drawn.
+    var stale = true
+}
+
+/// Draws one `SpaceGlowView` on `SpaceGlowRenderer`'s thread. `state` is shared
+/// under `lock`; `link` and `fast` belong to the glow thread.
+private final class SpaceGlowDriver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var state = SpaceGlowState()
+    private let layer: CAMetalLayer
+    private var link: CADisplayLink?
+    private var fast = false
+
+    init(layer: CAMetalLayer) { self.layer = layer }
+
+    @discardableResult
+    func mutate<T>(_ body: (inout SpaceGlowState) -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        return body(&state)
+    }
+
+    /// Runs `link` on the glow thread, in place of any link before it.
+    func start(_ link: CADisplayLink) {
+        SpaceGlowRenderer.shared?.perform { [self] in
+            self.link?.invalidate()
+            self.link = link
+            fast = true
+            link.preferredFrameRateRange = .default
+            mutate { $0.lastTick = nil }
+            link.add(to: .current, forMode: .default)
+        }
+    }
+
+    func stop() {
+        SpaceGlowRenderer.shared?.perform { [self] in
+            link?.invalidate(); link = nil
+            mutate { $0.lastTick = nil }
+        }
+    }
+
+    /// Sets the link's rate for the current state at once, so a new selection
+    /// doesn't wait for the next slow-drift frame.
+    func pace() {
+        SpaceGlowRenderer.shared?.perform { [self] in pace(CACurrentMediaTime()) }
+    }
+
+    func drawStill() {
+        SpaceGlowRenderer.shared?.perform { [self] in draw(CACurrentMediaTime(), advance: false) }
+    }
+
+    /// One display frame on the glow thread. `now` is when it will show (the
+    /// link's target timestamp): stepping by it keeps the motion even.
+    func tick(_ now: CFTimeInterval) {
+        // A rate change can fire the link twice for one display frame; draw it once.
+        guard mutate({ $0.lastTick != now }) else { return }
+        draw(now, advance: true)
+        pace(now)
+    }
+
+    /// The display's rate while the plate glides or the light sweeps; 20 fps for the drift.
+    private func pace(_ now: CFTimeInterval) {
+        guard let link else { return }
+        let fast = mutate { s in (s.targetY.map { s.spring != .at($0) } ?? false) || now - s.selectedAt < 1.1 }
+        guard fast != self.fast else { return }
+        self.fast = fast
+        link.preferredFrameRateRange = fast ? .default : CAFrameRateRange(minimum: 8, maximum: 20, preferred: 20)
+    }
+
+    private func draw(_ now: CFTimeInterval, advance: Bool) {
+        let state = mutate { s -> SpaceGlowState? in
+            if advance {
+                let dt = Float(max(0, now - (s.lastTick ?? now)))
+                s.lastTick = now
+                s.time += dt
+                if let targetY = s.targetY { s.spring.step(targetY, dt) }
+            }
+            guard s.visible, s.targetY != nil, s.size.width > 0 else { return nil }
+            s.stale = false
+            return s
+        }
+        guard let s = state, let renderer = SpaceGlowRenderer.shared else { return }
+        if layer.drawableSize != s.size { layer.drawableSize = s.size }
+        let y = s.spring.y
+        let frame = SpaceGlow.Frame(
+            railWidth: s.geometry.x, tileHalf: s.geometry.y, tileRadius: s.geometry.z,
+            tiles: s.centers.filter { abs($0 - y) < SpaceGlow.reach + 60 },
+            y: y, velocity: s.spring.velocity,
+            sinceSelect: s.reduceMotion ? 5 : min(Float(now - s.selectedAt), 5),
+            time: s.time, colors: SpaceGlow.colorsAt(s.centers, s.palettes, y), sidebar: s.sidebar)
+        // The band's rows, as `render` would draw them.
+        let top = Int(((y - SpaceGlow.reach) * s.scale).rounded(.down))
+        let rows = Int((2 * SpaceGlow.reach * s.scale).rounded(.up))
+        renderer.draw(frame, band: top..<top + rows, scale: s.scale, into: layer)
+    }
+}
+
+/// The display link's target: the link retains it, not the driver.
+private final class SpaceGlowLinkTarget: NSObject {
+    private weak var driver: SpaceGlowDriver?
+
+    init(_ driver: SpaceGlowDriver) { self.driver = driver }
 
     @objc func tick(_ link: CADisplayLink) {
-        guard let view else { link.invalidate(); return }
-        view.tick(link.targetTimestamp)
+        guard let driver else { link.invalidate(); return }
+        driver.tick(link.targetTimestamp)
     }
 }
