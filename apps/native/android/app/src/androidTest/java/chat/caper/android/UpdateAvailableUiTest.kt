@@ -39,8 +39,8 @@ class UpdateAvailableUiTest {
             }
         }
         compose.onNodeWithText("Update available").assertHasClickAction()
-        // The first glint starts at once and crosses in 0.78 s; ease-out puts it mid-button early.
-        compose.mainClock.advanceTimeBy(80)
+        // The first glint starts at once and crosses in 0.78 s at constant speed: mid-button at about 0.4 s.
+        compose.mainClock.advanceTimeBy(400)
         capture("update-available-glint-test-fixture.png")
         compose.mainClock.advanceTimeBy(1_500)
         capture("update-available-test-fixture.png")

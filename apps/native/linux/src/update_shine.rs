@@ -38,7 +38,8 @@ pub fn shine(button: &gtk::Button) -> gtk::Overlay {
             .filter(|_| sweeping(layer))
             .map(|start| start.elapsed().as_secs_f64() % SHINE_PERIOD)
             .filter(|phase| *phase < SHINE_SWEEP)
-            .map(|phase| crate::ui::ease_out(phase / SHINE_SWEEP));
+            // Constant speed: an ease-out spends most of it past the right edge.
+            .map(|phase| phase / SHINE_SWEEP);
         draw_shine(
             cr,
             f64::from(width),

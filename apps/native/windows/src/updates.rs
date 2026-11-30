@@ -540,18 +540,12 @@ impl App {
             && !unsafe { IsIconic(self.hwnd) }.as_bool()
     }
 
-    /// The sweep's eased progress now, while one is passing.
+    /// The sweep's progress now, while one is passing.
     fn shine_progress(&self) -> Option<f32> {
         let start = self.update_shine?;
         let phase = start.elapsed().as_secs_f32() % SHINE_EVERY;
-        (phase < SHINE_SWEEP && self.shine_running()).then(|| {
-            let t = phase / SHINE_SWEEP;
-            if t >= 1.0 {
-                1.0
-            } else {
-                1.0 - 2f32.powf(-10.0 * t)
-            }
-        })
+        // Constant speed: an ease-out spends most of it past the right edge.
+        (phase < SHINE_SWEEP && self.shine_running()).then(|| phase / SHINE_SWEEP)
     }
 
     /// egui's and macOS's UpdateButtonShine: a still prismatic edge (a soft

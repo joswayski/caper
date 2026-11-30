@@ -1142,9 +1142,6 @@ final class CaperUIKitTests: XCTestCase {
         XCTAssertTrue(update.isHittable)
         XCTAssertLessThanOrEqual(update.frame.maxY, app.buttons["activity-inbox"].frame.minY, "It sits above the account bar")
         screenshot("uikit-update-available")
-        // The glint repeats every 6 s and lasts 0.78 s: a burst catches one mid-sweep.
-        Thread.sleep(forTimeInterval: 5.6)
-        for frame in 1...6 { screenshot("uikit-update-available-glint-\(frame)"); Thread.sleep(forTimeInterval: 0.1) }
     }
 
     /// Notifications sits in the account bar, above the account row, and opens the activity inbox.

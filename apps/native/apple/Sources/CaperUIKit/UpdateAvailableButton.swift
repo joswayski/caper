@@ -168,7 +168,8 @@ import UIKit
         let move = CABasicAnimation(keyPath: "position.x")
         move.fromValue = -80; move.toValue = bounds.width + 80
         move.duration = Self.duration
-        move.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+        // Constant speed: an ease-out spends most of the sweep past the right edge.
+        move.timingFunction = CAMediaTimingFunction(name: .linear)
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in self?.sweep.isHidden = true }
         sweep.isHidden = false

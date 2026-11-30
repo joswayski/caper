@@ -91,7 +91,8 @@ private fun installedFromPlay(context: Context): Boolean = runCatching {
             val start = withFrameMillis { it }
             do {
                 val elapsed = withFrameMillis { it } - start
-                sweep = EaseOut.transform((elapsed.toFloat() / SHINE_SWEEP).coerceAtMost(1f))
+                // Constant speed: an ease-out spends most of it past the right edge.
+                sweep = (elapsed.toFloat() / SHINE_SWEEP).coerceAtMost(1f)
             } while (elapsed < SHINE_SWEEP)
             sweep = -1f
             delay(SHINE_PERIOD - SHINE_SWEEP)
