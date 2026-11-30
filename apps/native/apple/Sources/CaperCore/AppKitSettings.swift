@@ -179,6 +179,10 @@ import ServiceManagement
     private var hovered = false
     private var pressed = false
     private var tracking: NSTrackingArea?
+    /// Focus that Tab or VoiceOver gave, as web's `:focus-visible`. The window
+    /// focuses the first card when Settings opens; that draws no ring, so
+    /// only the selected card reads as chosen.
+    private var focusVisible = false
 
     var isSelected = false {
         didSet {
@@ -247,12 +251,14 @@ import ServiceManagement
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
+        focusVisible = NSApp.currentEvent?.type == .keyDown
         needsDisplay = true
         return ok
     }
 
     override func resignFirstResponder() -> Bool {
         let ok = super.resignFirstResponder()
+        focusVisible = false
         needsDisplay = true
         return ok
     }
@@ -265,7 +271,7 @@ import ServiceManagement
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         let isLight = CaperThemeStore.shared.active.isLight
-        let focused = window?.firstResponder === self && window?.isKeyWindow == true
+        let focused = focusVisible && window?.firstResponder === self && window?.isKeyWindow == true
         let cardRect = bounds.insetBy(dx: 2, dy: 2)
         let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 13, yRadius: 13)
 
@@ -284,14 +290,20 @@ import ServiceManagement
             haloPath.stroke()
         }
 
-        let borderColor: NSColor = (isSelected || focused)
+        let borderColor: NSColor = isSelected
             ? AppKitKit.terracottaBright
             : hovered
                 ? AppKitKit.border.blended(withFraction: isLight ? 0.16 : 0.22, of: isLight ? .black : .white) ?? AppKitKit.border
                 : AppKitKit.border
         borderColor.setStroke()
-        cardPath.lineWidth = (isSelected || focused) ? 1.5 : 1
+        cardPath.lineWidth = isSelected ? 1.5 : 1
         cardPath.stroke()
+        // Keyboard focus: a dashed inner ring, distinct from the selected border.
+        if focused {
+            let ring = NSBezierPath(roundedRect: cardRect.insetBy(dx: 3, dy: 3), xRadius: 10, yRadius: 10)
+            ring.lineWidth = 1.5; ring.setLineDash([4, 3], count: 2, phase: 0)
+            AppKitKit.terracottaBright.setStroke(); ring.stroke()
+        }
 
         // Miniature Caper preview swatch
         let swatchRect = NSRect(x: cardRect.minX + 10, y: cardRect.minY + 10, width: cardRect.width - 20, height: 54)
@@ -536,6 +548,8 @@ import ServiceManagement
         page = next
         next.translatesAutoresizingMaskIntoConstraints = false
         scroll.isHidden = true; header.isHidden = true
+        // A page returns to Settings, so its header leads with Back, not ✕.
+        (next as? AppKitSettingsDialog)?.header.showBack()
         view.addSubview(next)
         NSLayoutConstraint.activate([
             next.leadingAnchor.constraint(equalTo: view.leadingAnchor), next.trailingAnchor.constraint(equalTo: view.trailingAnchor),

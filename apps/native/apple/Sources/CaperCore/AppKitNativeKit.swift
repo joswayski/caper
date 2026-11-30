@@ -1031,8 +1031,10 @@ final class AppKitKitFlippedView: NSView {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
 
+        let isLight = CaperThemeStore.shared.active.isLight
+        // Paper's raised surface is already white: hover darkens it instead.
         let base = hovered || isOpen
-            ? (AppKitKit.raised.blended(withFraction: 0.1, of: .white) ?? AppKitKit.raised)
+            ? (AppKitKit.raised.blended(withFraction: isLight ? 0.04 : 0.1, of: isLight ? .black : .white) ?? AppKitKit.raised)
             : AppKitKit.raised
         base.withAlphaComponent(opacity).setFill()
         path.fill()
@@ -1042,15 +1044,18 @@ final class AppKitKitFlippedView: NSView {
             let rim = NSBezierPath()
             rim.move(to: NSPoint(x: rect.minX + 10, y: rect.minY + 1))
             rim.line(to: NSPoint(x: rect.maxX - 10, y: rect.minY + 1))
-            NSColor.white.withAlphaComponent(hovered || isOpen ? 0.22 : 0.12).setStroke()
+            (isLight ? CaperThemeStore.surfaceRimColor : NSColor.white.withAlphaComponent(hovered || isOpen ? 0.22 : 0.12)).setStroke()
             rim.lineWidth = 1
             rim.stroke()
         }
 
         let borderColor = focused && isEnabled
             ? AppKitKit.terracottaBright
-            : isOpen ? AppKitKit.terracotta : NSColor.white.withAlphaComponent(hovered ? 0.24 : 0.12)
-        borderColor.withAlphaComponent(opacity).setStroke()
+            : isOpen ? AppKitKit.terracotta
+            : isLight ? NSColor.black.withAlphaComponent(hovered ? 0.22 : 0.12)
+            : NSColor.white.withAlphaComponent(hovered ? 0.24 : 0.12)
+        // withAlphaComponent replaces alpha, so only a disabled select restates it.
+        (isEnabled ? borderColor : borderColor.withAlphaComponent(0.45 * borderColor.alphaComponent)).setStroke()
         path.lineWidth = focused && isEnabled ? 2 : 1
         path.stroke()
 

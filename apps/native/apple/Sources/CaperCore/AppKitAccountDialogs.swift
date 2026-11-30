@@ -83,6 +83,10 @@ import AppKit
         layer?.backgroundColor = AppKitKit.surface.cgColor
         setAccessibilityElement(true); setAccessibilityRole(.group)
         setAccessibilityIdentifier(identifier)
+        // Rows keep their own heights: a dialog taller than its rows (a page
+        // in the Settings window) leaves the spare height below them instead
+        // of stretching one row, such as "All messages", to fill it.
+        body.setHuggingPriority(.init(NSLayoutConstraint.Priority.defaultHigh.rawValue + 1), for: .vertical)
         let scroll = appKitKitScroll(body, insets: NSEdgeInsets(top: 22, left: 22, bottom: 22, right: 22))
         self.scroll = scroll
         addSubview(header); addSubview(scroll)

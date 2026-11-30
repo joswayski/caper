@@ -331,11 +331,15 @@ private final class NonInteractiveLabel: NSTextField {
     private var choosable: Bool { isEnabled && !current }
     override var acceptsFirstResponder: Bool { choosable && KeyboardTabOrder.keyboardFocusAllowed }
     override var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor && window != nil }
-    override func becomeFirstResponder() -> Bool { let became = super.becomeFirstResponder(); refresh(); return became }
-    override func resignFirstResponder() -> Bool { let resigned = super.resignFirstResponder(); refresh(); return resigned }
+    /// Keyboard focus only, as web's `:focus-visible`; a focus the window gave draws nothing.
+    private var focusVisible = false
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder(); focusVisible = NSApp.currentEvent?.type == .keyDown; refresh(); return became
+    }
+    override func resignFirstResponder() -> Bool { let resigned = super.resignFirstResponder(); focusVisible = false; refresh(); return resigned }
 
     private func refresh() {
-        let focused = window?.firstResponder === self
+        let focused = focusVisible && window?.firstResponder === self
         let accent = AppKitKit.terracottaBright
         CATransaction.begin(); CATransaction.setDisableActions(true)
         ring.frame = bounds

@@ -96,32 +96,55 @@ extension AppKitDialogContent { var initialFocus: NSView? { nil } }
     let close: AppKitKitButton
     let titleLabel: NSTextField
     let detailLabel: NSTextField?
+    private var trailingClose: [NSLayoutConstraint] = []
+    private let text: NSStackView
 
     init(title: String, detail: String? = nil, closeLabel: String = "Close", close action: @escaping () -> Void) {
         close = AppKitKitButton("✕", kind: .plain, action: action)
         titleLabel = AppKitKit.label(title, size: 20, weight: .bold)
         detailLabel = detail.map { AppKitKit.label($0, size: 12, color: AppKitKit.muted) }
+        var rows: [NSView] = [titleLabel]
+        if let detailLabel { rows.append(detailLabel) }
+        text = AppKitKit.stack(rows, spacing: 2)  // The subtitle sits right under its title.
         super.init(frame: .zero)
         // Dialog text can be selected and copied, as on web.
         titleLabel.isSelectable = true; detailLabel?.isSelectable = true
         translatesAutoresizingMaskIntoConstraints = false
         close.setAccessibilityLabel(closeLabel)
-        var rows: [NSView] = [titleLabel]
-        if let detailLabel { rows.append(detailLabel) }
-        let text = AppKitKit.stack(rows, spacing: 2)  // The subtitle sits right under its title.
         for row in rows { AppKitKit.fillWidth(row, of: text) }
         let line = AppKitKit.divider()
         addSubview(text); addSubview(close); addSubview(line)
-        NSLayoutConstraint.activate([
+        trailingClose = [
             text.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22),
-            text.topAnchor.constraint(equalTo: topAnchor, constant: 22),
             text.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -12),
-            text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -22),
             close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
             close.topAnchor.constraint(equalTo: topAnchor, constant: 22),
+        ]
+        NSLayoutConstraint.activate(trailingClose + [
+            text.topAnchor.constraint(equalTo: topAnchor, constant: 22),
+            text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -22),
             close.heightAnchor.constraint(equalToConstant: 27), close.widthAnchor.constraint(equalToConstant: 27),
             line.leadingAnchor.constraint(equalTo: leadingAnchor), line.trailingAnchor.constraint(equalTo: trailingAnchor),
             line.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    /// A page inside the Settings window goes back to Settings rather than
+    /// closing it: its ✕ becomes a back chevron before the title. The button,
+    /// its action and its enabled state stay the same.
+    func showBack(label: String = "Back to Settings") {
+        guard !trailingClose.isEmpty else { return }
+        NSLayoutConstraint.deactivate(trailingClose); trailingClose = []
+        close.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        close.imagePosition = .imageOnly
+        close.title = ""
+        close.setAccessibilityLabel(label); close.toolTip = label
+        NSLayoutConstraint.activate([
+            close.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            close.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            text.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 8),
+            text.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
         ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

@@ -436,7 +436,7 @@ private final class CaperMenuRow: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         if highlighted, item.isInteractive {
-            NSColor.white.withAlphaComponent(0.06).setFill()
+            AppKitKit.hoverWash.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: CaperMenuMetrics.itemRadius, yRadius: CaperMenuMetrics.itemRadius).fill()
         }
         let color: NSColor

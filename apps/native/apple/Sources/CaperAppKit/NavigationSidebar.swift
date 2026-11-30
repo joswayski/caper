@@ -1383,7 +1383,7 @@ private final class NativeFeedbackRow: NativeView {
     override func mouseEntered(with event: NSEvent) { hovered = true; updateHover() }
     override func mouseExited(with event: NSEvent) { hovered = false; updateHover() }
     private func updateHover() {
-        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : hovered ? NSColor.white.withAlphaComponent(0.06) : .clear).cgColor
+        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : hovered ? NativeStyle.hoverWash : .clear).cgColor
     }
 }
 
