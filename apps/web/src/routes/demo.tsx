@@ -95,5 +95,9 @@ function DemoPage() {
     };
   }, []);
 
-  return <Spaces {...Route.useLoaderData()} />;
+  return (
+    <div className="demo-shell">
+      <Spaces {...Route.useLoaderData()} />
+    </div>
+  );
 }

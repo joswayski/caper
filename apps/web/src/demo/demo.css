@@ -1,14 +1,19 @@
-/* The demo app fills its homepage frame: the window's chassis is the page edge. */
-.call-page:has(> .spaces-room) {
+/* The demo app fills its homepage frame: the window's chassis is the page edge.
+   Scoped under .demo-shell because Vite shares route stylesheets across /spaces. */
+.demo-shell {
+  height: 100dvh;
+  overflow: hidden;
+}
+.demo-shell > .call-page:has(> .spaces-room) {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
   background: var(--surface);
 }
-.call-page > .call-header {
+.demo-shell > .call-page > .call-header {
   display: none;
 }
-.call-page > .call-room {
+.demo-shell > .call-page > .call-room {
   width: 100%;
   height: 100%;
   min-height: 0;
