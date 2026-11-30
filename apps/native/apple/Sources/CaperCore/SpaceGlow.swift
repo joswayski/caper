@@ -222,8 +222,12 @@ public enum SpaceGlow {
         let edge = max(nearPlate, trailOff * smoothstep(w - 12, w - 1, px))
         let breathe = 0.85 + 0.15 * sin(t * 1.3)
         let falloff = exp(-(qx * qx + qy * qy).squareRoot() / 52)
-        let wash = fill * nearPlate * (0.12 + 0.3 * n) * breathe * shadow * falloff
-        let rim = exp(-abs(d) / 1.3) * edge * 0.95 * breathe * mix(1, shadow, 0.6)
+        // The plate's inner light fades out before the rail's edge, so the plate meets the
+        // sidebar in its exact colour; the rim's thin line stays.
+        let blend = 1 - smoothstep(w - 20, w - 1, px)
+        let inner: Float = d < 0 ? max(blend, smoothstep(-2, 0, d)) : 1
+        let wash = fill * nearPlate * (0.12 + 0.3 * n) * breathe * shadow * falloff * blend
+        let rim = exp(-abs(d) / 1.3) * edge * 0.95 * breathe * mix(1, shadow, 0.6) * inner
         let haze: Float = d >= 0 ? exp(-d / 10) * nearPlate * 0.45 * breathe * shadow : 0
         let sweepAt = -Float.pi / 2 + f.sinceSelect * 7
         let off = atan2(sin(angle - sweepAt), cos(angle - sweepAt))
@@ -443,8 +447,11 @@ public enum SpaceGlow {
         float trail_off = exp(-along / 70.0f) * (1.0f - smooth_step(REACH * 0.6f, REACH, along));
         float edge = max(near_plate, trail_off * smooth_step(w - 12.0f, w - 1.0f, px));
         float breathe = 0.85f + 0.15f * sin(t * 1.3f);
-        float wash = fill * near_plate * (0.12f + 0.3f * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52.0f);
-        float rim = exp(-fabs(d) / 1.3f) * edge * 0.95f * breathe * mix(1.0f, shadow, 0.6f);
+        float blend = 1.0f - smooth_step(w - 20.0f, w - 1.0f, px);
+        float inner = d < 0.0f ? max(blend, smooth_step(-2.0f, 0.0f, d)) : 1.0f;
+        float wash = fill * near_plate * (0.12f + 0.3f * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52.0f)
+            * blend;
+        float rim = exp(-fabs(d) / 1.3f) * edge * 0.95f * breathe * mix(1.0f, shadow, 0.6f) * inner;
         float haze = d >= 0.0f ? exp(-d / 10.0f) * near_plate * 0.45f * breathe * shadow : 0.0f;
         float sweep_at = -M_PI_2_F + since_select * 7.0f;
         float off = atan2(sin(angle - sweep_at), cos(angle - sweep_at));

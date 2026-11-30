@@ -233,8 +233,12 @@ internal object SpaceGlow {
         val trailOff = exp(-along / 70f) * (1f - smoothstep(REACH * 0.6f, REACH, along))
         val edge = max(nearPlate, trailOff * smoothstep(w - 12f, w - 1f, px))
         val breathe = 0.85f + 0.15f * sin(t * 1.3f)
-        val wash = fill * nearPlate * (0.12f + 0.3f * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52f)
-        val rim = exp(-abs(d) / 1.3f) * edge * 0.95f * breathe * mix(1f, shadow, 0.6f)
+        // The plate's inner light fades out before the rail's edge, so the plate meets the
+        // sidebar in its exact colour; the rim's thin line stays.
+        val blend = 1f - smoothstep(w - 20f, w - 1f, px)
+        val inner = if (d < 0f) max(blend, smoothstep(-2f, 0f, d)) else 1f
+        val wash = fill * nearPlate * (0.12f + 0.3f * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52f) * blend
+        val rim = exp(-abs(d) / 1.3f) * edge * 0.95f * breathe * mix(1f, shadow, 0.6f) * inner
         val haze = if (d >= 0f) exp(-d / 10f) * nearPlate * 0.45f * breathe * shadow else 0f
         val sweepAt = -(PI.toFloat() / 2f) + f.sinceSelect * 7f
         val off = atan2(sin(angle - sweepAt), cos(angle - sweepAt))
@@ -444,8 +448,11 @@ half4 main(float2 fragCoord) {
     float trailOff = exp(-along / 70.0) * (1.0 - smoothstepClamped(REACH * 0.6, REACH, along));
     float edge = max(nearPlate, trailOff * smoothstepClamped(w - 12.0, w - 1.0, px));
     float breathe = 0.85 + 0.15 * sin(time * 1.3);
-    float wash = fill * nearPlate * (0.12 + 0.3 * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52.0);
-    float rim = exp(-abs(d) / 1.3) * edge * 0.95 * breathe * mix(1.0, shadow, 0.6);
+    float blend = 1.0 - smoothstepClamped(w - 20.0, w - 1.0, px);
+    float inner = d < 0.0 ? max(blend, smoothstepClamped(-2.0, 0.0, d)) : 1.0;
+    float wash = fill * nearPlate * (0.12 + 0.3 * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52.0)
+        * blend;
+    float rim = exp(-abs(d) / 1.3) * edge * 0.95 * breathe * mix(1.0, shadow, 0.6) * inner;
     float haze = d >= 0.0 ? exp(-d / 10.0) * nearPlate * 0.45 * breathe * shadow : 0.0;
     float sweepAt = -1.5707964 + sinceSelect * 7.0;
     float off = atan(sin(angle - sweepAt), cos(angle - sweepAt));

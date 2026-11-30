@@ -189,8 +189,13 @@ void main() {
   float trailOff = exp(-along / 70.) * (1. - ss(REACH * .6, REACH, along));
   float edge = max(nearPlate, trailOff * ss(w - 12., w - 1., p.x));
   float breathe = .85 + .15 * sin(time * 1.3);
-  float wash = fill * nearPlate * (.12 + .3 * n) * breathe * shadow * exp(-length(vec2(qx, qy)) / 52.);
-  float rim = exp(-abs(d) / 1.3) * edge * .95 * breathe * mix(1., shadow, .6);
+  // The plate's inner light fades out before the rail's edge, so the plate meets the
+  // sidebar in its exact colour; the rim's thin line stays.
+  float blend = 1. - ss(w - 20., w - 1., p.x);
+  float inner = d < 0. ? max(blend, ss(-2., 0., d)) : 1.;
+  float wash = fill * nearPlate * (.12 + .3 * n) * breathe * shadow * exp(-length(vec2(qx, qy)) / 52.)
+    * blend;
+  float rim = exp(-abs(d) / 1.3) * edge * .95 * breathe * mix(1., shadow, .6) * inner;
   float haze = d >= 0. ? exp(-d / 10.) * nearPlate * .45 * breathe * shadow : 0.;
   float sweepAt = -1.5707964 + uSince * 7.;
   float off = atan(sin(angle - sweepAt), cos(angle - sweepAt));

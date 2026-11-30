@@ -251,13 +251,22 @@ pub fn shade(f: &Frame, tiles: &[f32], px: f32, py: f32) -> [f32; 4] {
     let trail_off = (-along / 70.0).exp() * (1.0 - smoothstep(REACH * 0.6, REACH, along));
     let edge = near_plate.max(trail_off * smoothstep(w - 12.0, w - 1.0, px));
     let breathe = 0.85 + 0.15 * (t * 1.3).sin();
+    // The plate's inner light fades out before the rail's edge, so the plate
+    // meets the sidebar in its exact colour; the rim's thin line stays.
+    let blend = 1.0 - smoothstep(w - 20.0, w - 1.0, px);
+    let inner = if d < 0.0 {
+        blend.max(smoothstep(-2.0, 0.0, d))
+    } else {
+        1.0
+    };
     let wash = fill
         * near_plate
         * (0.12 + 0.3 * n)
         * breathe
         * shadow
-        * (-(qx * qx + qy * qy).sqrt() / 52.0).exp();
-    let rim = (-d.abs() / 1.3).exp() * edge * 0.95 * breathe * mix(1.0, shadow, 0.6);
+        * (-(qx * qx + qy * qy).sqrt() / 52.0).exp()
+        * blend;
+    let rim = (-d.abs() / 1.3).exp() * edge * 0.95 * breathe * mix(1.0, shadow, 0.6) * inner;
     let haze = if d >= 0.0 {
         (-d / 10.0).exp() * near_plate * 0.45 * breathe * shadow
     } else {
