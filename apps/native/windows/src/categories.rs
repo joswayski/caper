@@ -110,9 +110,10 @@ impl App {
             headings.push((k, y));
             y += HEADING_H;
             let collapsed = self.category_collapsed(k);
-            for i in c.start..(c.start + c.count).min(n) {
+            let end = (c.start + c.count).min(n);
+            for (i, row) in rows.iter_mut().enumerate().take(end).skip(c.start) {
                 if !collapsed || self.channel_live(i) {
-                    rows[i] = Some(y);
+                    *row = Some(y);
                     y += CHANNEL_H;
                 }
             }
@@ -127,7 +128,7 @@ impl App {
     /// Channel row `i`'s top, None while a collapsed category hides it.
     pub fn channel_top(&self, i: usize) -> Option<f32> {
         if self.c.categories.is_empty() {
-            return (i < self.c.channels.len()).then(|| CHANNEL_TOP + CHANNEL_H * i as f32);
+            return (i < self.c.channels.len()).then_some(CHANNEL_TOP + CHANNEL_H * i as f32);
         }
         self.channel_layout().rows.get(i).copied().flatten()
     }
@@ -293,10 +294,10 @@ impl App {
                 let id = d.settings_channel().map(|c| c.id.clone());
                 let saved = id.and_then(|id| self.live.as_ref()?.channel_category(&id));
                 d.categories = categories.unwrap_or_default();
-                if let Some(op) = d.category_saved(saved) {
-                    if let Some(live) = &self.live {
-                        live.admin(op);
-                    }
+                if let Some(op) = d.category_saved(saved)
+                    && let Some(live) = &self.live
+                {
+                    live.admin(op);
                 }
                 self.dialog_changed();
             }
