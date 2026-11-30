@@ -139,10 +139,10 @@ import CaperCore
     private let accountPresence = CALayer()
     private let accountName = NativeStyle.label("", size: 13)
     private lazy var account = NativeButton("") { [weak self] in self?.show?(.profile) }
-    private lazy var mute = NativeButton.icon("Mute microphone", symbol: "mic") { [weak self] in
+    private lazy var mute: NativeButton = NativeButton.icon("Mute microphone", symbol: "mic") { [weak self] in
         guard let self else { return }; VoicePresentation.toggleMute(self.model.voice); self.mute.squashGlyph()
     }
-    private lazy var deafen = NativeButton.icon("Deafen audio", symbol: "headphones") { [weak self] in
+    private lazy var deafen: NativeButton = NativeButton.icon("Deafen audio", symbol: "headphones") { [weak self] in
         guard let self else { return }; VoicePresentation.toggleDeafen(self.model.voice); self.deafen.squashGlyph()
     }
     private lazy var inputOptions: NativeButton = NativeButton.icon("Input options", symbol: "chevron.down") { [weak self] in

@@ -230,7 +230,7 @@ final class NativeButton: NSButton, HoverSyncing {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if glyphImage !== image || glyphTint != tint {
             glyphImage = image; glyphTint = tint
-            glyph.contents = NSImage(size: frame.size, flipped: false) { rect in
+            glyph.contents = NSImage(size: image.size, flipped: false) { rect in
                 image.draw(in: rect)
                 tint.set(); rect.fill(using: .sourceAtop)
                 return true
@@ -238,9 +238,12 @@ final class NativeButton: NSButton, HoverSyncing {
         }
         glyph.contentsScale = window?.backingScaleFactor ?? 2
         // The bell swings from its top; everything else turns about its centre.
-        let top = min(0.5, 2 / max(1, frame.height))
+        let top = min(0.5, 2 / max(1, image.size.height))
         glyph.anchorPoint = CGPoint(x: 0.5, y: motion.kind.pivotsFromTop ? (isFlipped ? top : 1 - top) : 0.5)
-        glyph.frame = frame
+        // AppKit hands an imageOnly cell a squat frame (10pt tall for every
+        // glyph); only its centre is right, so the glyph keeps its own size.
+        glyph.frame = NSRect(x: frame.midX - image.size.width / 2, y: frame.midY - image.size.height / 2,
+                             width: image.size.width, height: image.size.height)
         CATransaction.commit()
         return true
     }
