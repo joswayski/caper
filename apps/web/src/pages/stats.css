@@ -14,7 +14,7 @@
   line-height: 1.2;
   white-space: nowrap;
 }
-/* Parts of a total hang off it on a hairline, so they read as included in it. */
+/* What messages carry hangs off their total on a hairline, so it reads as part of messages. */
 .stats-parts {
   border-left: 1px solid var(--border);
   padding-left: 10px;

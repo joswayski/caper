@@ -50,12 +50,12 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
           <Stat name="Messages" value={stats?.messages}>
             {stats && (
               <ul className="stats-parts mt-3 space-y-1 text-sm">
+                <Part value={stats.reactions} label="reactions" />
                 <Part value={stats.voiceMessages} label="voice messages" />
                 <Part value={stats.attachments} label="attachments" />
               </ul>
             )}
           </Stat>
-          <Stat name="Reactions" value={stats?.reactions} />
           {/* Voice time is recorded from November 2026; show it once there is some. */}
           {stats && stats.voiceMinutes > 0 && <Stat name="Minutes in voice" value={stats.voiceMinutes} />}
         </dl>
