@@ -17,11 +17,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -108,7 +106,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.input.InputMode
@@ -838,7 +838,14 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
         closeMenu()
         if (spaceId == currentSpaceId) action() else { afterOpen = spaceId to action; viewModel.selectSpace(spaceId) }
     }
-    Column(modifier.fillMaxHeight().background(Blackout).verticalScroll(rememberScrollState()).padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val context = LocalContext.current
+    val glowScope = rememberCoroutineScope()
+    // Each space tile's centre y in the rail's scrolled content: the selected space's glow flows between them.
+    val tileCentres = remember { mutableStateMapOf<String, Float>() }
+    Column(modifier.fillMaxHeight().background(Blackout).verticalScroll(rememberScrollState()).padding(vertical = 14.dp)
+        // Tiles are 48dp with MaterialTheme.shapes.medium's 13dp corners.
+        .spaceGlow(state.spaces, currentSpaceId, tileCentres, tileHalf = 24f, tileRadius = 13f),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         state.spaces.forEach { space ->
             val selected = state.selectedSpace?.space?.id == space.id
             val muted = state.notificationSettings?.spaceMuted(space.id, now) == true
@@ -850,48 +857,26 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
             val voiceActive = state.account != null && (connected || space.id in state.voiceActivitySpaceIds)
             val interaction = remember(space.id) { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
-            // Selection blooms in and settles; deselection is instant. Compose's
-            // animation clock honors the system animator duration scale.
-            val glow = remember(space.id) { Animatable(if (selected) 1f else 0f) }
-            LaunchedEffect(selected) {
-                if (!selected) glow.snapTo(0f) else if (glow.value < 1f) {
-                    glow.snapTo(0f)
-                    glow.animateTo(1.5f, tween(300, easing = FastOutSlowInEasing))
-                    glow.animateTo(1f, tween(400, easing = FastOutSlowInEasing))
-                }
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                // New messages: a small dot in the rail margin, beside the tile.
-                // The selected space, and a hovered one, show a pill at the rail's edge
-                // instead, centred on the tile; it eases in and leaves at once.
+            // The tile sits centred across the rail, as the glow behind it expects.
+            Box(Modifier.fillMaxWidth().onPlaced { tile ->
+                val centre = tile.positionInParent().y + tile.size.height / 2f
+                if (tileCentres[space.id] != centre) tileCentres[space.id] = centre
+            }, contentAlignment = Alignment.Center) {
+                // New messages: a small dot in the rail margin, beside the tile. The
+                // selected space's glow takes its place.
                 val lifted = hovered && !selected
-                val pill = selected || lifted
-                Box(Modifier.width(6.dp), contentAlignment = Alignment.CenterStart) {
-                    androidx.compose.animation.AnimatedVisibility(pill, enter = fadeIn(tween(140)) + expandVertically(tween(140), expandFrom = Alignment.CenterVertically), exit = ExitTransition.None) {
-                        Box(Modifier.size(4.dp, 20.dp).background(Text, RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)))
-                    }
-                    if (!pill) androidx.compose.animation.AnimatedVisibility(unread, Modifier.align(Alignment.Center), enter = fadeIn(tween(200)) + slideInHorizontally(tween(200)) { -it }, exit = ExitTransition.None) {
+                Box(Modifier.align(Alignment.CenterStart).width(6.dp), contentAlignment = Alignment.Center) {
+                    if (!selected) androidx.compose.animation.AnimatedVisibility(unread, enter = fadeIn(tween(200)) + slideInHorizontally(tween(200)) { -it }, exit = ExitTransition.None) {
                         Box(Modifier.size(6.dp).background(Text, CircleShape))
                     }
                 }
-                Spacer(Modifier.width(2.dp))
                 Box {
                     val shape = MaterialTheme.shapes.medium
                     Surface(
                         Modifier.size(48.dp)
-                            // Selected: a terracotta ring and soft outer glow. Hover: a lift and brighter outline.
+                            // Hover: a lift and brighter outline. The selected space shows the rail's glow instead.
                             .drawBehind {
-                                val g = glow.value
-                                if (g > 0f) {
-                                    val radius = 12.dp.toPx()
-                                    for (step in 1..4) {
-                                        val spread = step * (3.dp.toPx() + 1.dp.toPx() * (g - 1f).coerceAtLeast(0f))
-                                        drawRoundRect(Terracotta.copy(alpha = 0.09f * g / step), topLeft = Offset(-spread, -spread), size = Size(size.width + 2 * spread, size.height + 2 * spread), cornerRadius = CornerRadius(radius + spread))
-                                    }
-                                    drawRoundRect(Terracotta.copy(alpha = 0.9f * g.coerceAtMost(1f)), topLeft = Offset(-1.dp.toPx(), -1.dp.toPx()), size = Size(size.width + 2.dp.toPx(), size.height + 2.dp.toPx()), cornerRadius = CornerRadius(radius + 1.dp.toPx()))
-                                } else if (hovered) {
-                                    drawRoundRect(Text.copy(alpha = 0.26f), topLeft = Offset(-0.5.dp.toPx(), -0.5.dp.toPx()), size = Size(size.width + 1.dp.toPx(), size.height + 1.dp.toPx()), cornerRadius = CornerRadius(12.5.dp.toPx()), style = Stroke(1.dp.toPx()))
-                                }
+                                if (lifted) drawRoundRect(Text.copy(alpha = 0.26f), topLeft = Offset(-0.5.dp.toPx(), -0.5.dp.toPx()), size = Size(size.width + 1.dp.toPx(), size.height + 1.dp.toPx()), cornerRadius = CornerRadius(12.5.dp.toPx()), style = Stroke(1.dp.toPx()))
                             }
                             .background(if (lifted) SurfaceRaised else Surface, shape)
                             .alpha(if (muted) MUTED_ALPHA else 1f).clip(shape).hoverable(interaction).combinedClickable(interactionSource = interaction, indication = null, role = Role.Button,
@@ -901,7 +886,10 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                                 }) { afterOpen = null; viewModel.selectSpace(space.id) }
                             .semantics { contentDescription = space.name; if (selected) this.selected = true; stateDescription = listOfNotNull(if (unread) "Unread messages" else null, mentionLabel, if (muted) "Muted" else null, if (connected) "Connected to voice" else if (voiceActive) "Voice active" else null).joinToString(", ") },
                         color = if (lifted) SurfaceRaised else Surface, shape = MaterialTheme.shapes.medium,
-                    ) { SpaceTileFace(space.name, space.iconAsset, space.iconUrl, 48.dp, if (lifted) Text else TextMuted) }
+                    ) {
+                        SpaceTileFace(space.name, space.iconAsset, space.iconUrl, 48.dp, if (lifted) Text else TextMuted,
+                            onPictureShown = { picture -> glowScope.launch { SpaceGlowColors.sample(context, picture) } })
+                    }
                     // Out from the tile's side, tops aligned, rather than below it.
                     DropdownMenu(menuSpaceId == space.id, closeMenu, offset = DpOffset(56.dp, (-48).dp), containerColor = SurfaceRaised,
                         shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {

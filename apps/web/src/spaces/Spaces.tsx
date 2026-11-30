@@ -67,7 +67,7 @@ import StatusPage from "../components/StatusPage";
 import Wordmark from "../components/Wordmark";
 import Avatar from "../components/Avatar";
 import SpaceIcon from "../components/SpaceIcon";
-import { pictureUrl, withSpaceIcon } from "../account/pictures";
+import { pictureSource, pictureUrl, withSpaceIcon } from "../account/pictures";
 import { usePeopleSuggestions } from "../components/PeopleSuggestions";
 import { Dialog } from "./Dialog";
 import Call, { type VoiceSlot } from "../pages/Call";
@@ -75,6 +75,7 @@ import ChannelSidebar from "../pages/ChannelSidebar";
 import SidebarSections from "./SidebarSections";
 import MemberPresence from "./MemberPresence";
 import SpacesLoading from "./SpacesLoading";
+import SpaceGlow from "./SpaceGlow";
 import FeedbackInbox from "./FeedbackInbox";
 import NotificationsInbox, { type PreloadedInbox } from "./NotificationsInbox";
 import { listInbox, type InboxItem } from "./client";
@@ -1868,6 +1869,8 @@ const SpaceRailItem = memo(function SpaceRailItem({
     <div
       className="space-rail-item"
       data-active={active}
+      data-space-id={space.id}
+      data-icon={pictureSource(space.iconAsset, space.iconUrl)}
       data-muted={muted ? "" : undefined}
       data-voice={voiceActive ? "" : undefined}
     >
@@ -1959,6 +1962,7 @@ const SpaceRail = memo(function SpaceRail({
 }) {
   return (
     <nav className="space-rail" aria-label="Spaces">
+      <SpaceGlow spaces={spaces} activeSpaceId={activeSpaceId} />
       {spaces.map((space) => {
         const muted = isMuted(overrideFor(notifications, { spaceId: space.id })?.mutedUntil);
         const unread = unreadSpaces.find((item) => item.id === space.id);

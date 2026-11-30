@@ -900,6 +900,9 @@ pub struct Ui {
     /// "Notifications" on the first-space page.
     pub first_inbox: gtk::Button,
     pub rail: gtk::Box,
+    /// The selected space's glow behind the rail; its host shows and hides
+    /// in place of the rail.
+    pub rail_glow: std::rc::Rc<crate::glow::RailGlow>,
     pub sidebar: gtk::Box,
     /// Narrow windows: Browse in the conversation header, Close navigation
     /// in Browse, and the member list's drawer (`app::narrow`).
@@ -1231,7 +1234,8 @@ impl Ui {
         rail.set_orientation(gtk::Orientation::Vertical);
         rail.set_spacing(8);
         rail.add_css_class("rail");
-        chat.append(&rail);
+        let rail_glow = crate::glow::RailGlow::new(&rail);
+        chat.append(&rail_glow.host);
 
         let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar.add_css_class("sidebar");
@@ -1850,6 +1854,7 @@ impl Ui {
             first_logout,
             first_inbox,
             rail,
+            rail_glow,
             sidebar,
             browse,
             browse_close,

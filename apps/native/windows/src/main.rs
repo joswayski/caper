@@ -30,6 +30,7 @@ mod emoji;
 mod files;
 mod forward;
 mod gifs;
+mod glow;
 mod invite_people;
 mod invites;
 mod jump;
@@ -372,6 +373,10 @@ pub struct App {
     /// The row currently drawn with the hover highlight (active menu/picker, else hovered).
     lit_row: Option<usize>,
     hover_space: Option<usize>,
+    /// The selected space's glow behind the rail's tiles, and whether its
+    /// drift timer is armed.
+    glow: glow::Glow,
+    glow_timer: bool,
     hover_channel: Option<usize>,
     /// Whether the pointer is on the hovered channel's options button, or
     /// the sidebar header's space options button.
@@ -841,6 +846,8 @@ impl App {
                 hover_row: None,
                 lit_row: None,
                 hover_space: None,
+                glow: glow::Glow::default(),
+                glow_timer: false,
                 hover_channel: None,
                 hover_channel_options: false,
                 voice_hover: None,
@@ -1550,6 +1557,50 @@ impl App {
             RAIL_ITEM,
             RAIL_ITEM,
         )
+    }
+
+    /// The space whose tile the glow marks: the open one, none in a DM or
+    /// before a space has loaded.
+    fn glow_space(&self) -> Option<usize> {
+        let i = self.c.space;
+        if self.c.direct.is_some() || i >= self.c.spaces.len() {
+            return None;
+        }
+        match &self.live {
+            Some(live) if self.c.is_live() => {
+                (live.detail_space_id() == self.ids.spaces.get(i).map(String::as_str)).then_some(i)
+            }
+            _ => Some(i),
+        }
+    }
+
+    /// Moves the glow toward the selected tile and paces its frames: every
+    /// display frame while it moves or sweeps, then the drift timer, still
+    /// in the background, minimized or with animations off.
+    fn glow_tick(&mut self) {
+        let animate = files::motion()
+            && unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() };
+        let target = self.glow_space().map(|i| {
+            let (_, y, _, h) = Self::space_rect(i);
+            (i, y + h / 2.0)
+        });
+        self.dirty.rail |= self.glow.follow(target, animate);
+        let pace = self.glow.pace(animate);
+        if pace == glow::Pace::Fast {
+            self.dirty.rail = true;
+            self.need = true;
+        }
+        let drift = pace == glow::Pace::Slow;
+        if drift != self.glow_timer {
+            self.glow_timer = drift;
+            unsafe {
+                if drift {
+                    SetTimer(Some(self.hwnd), glow::TIMER_GLOW, glow::DRIFT_MS, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), glow::TIMER_GLOW);
+                }
+            }
+        }
     }
 
     pub fn channel_rect(&self, i: usize) -> (f32, f32, f32, f32) {
@@ -2852,6 +2903,9 @@ impl App {
         // Brought to the front: GIFs that paused behind other windows play.
         if msg == WM_ACTIVATE && wp.0 & 0xffff != 0 {
             self.resume_gifs();
+            // The space glow's drift resumes.
+            self.dirty.rail = true;
+            self.need = true;
         }
         if let Some(r) = self.autoscroll_input(msg, wp, x, y) {
             return Some(r);
@@ -3015,7 +3069,12 @@ impl App {
             }
             WM_ENTERSIZEMOVE => self.sizing = true,
             WM_EXITSIZEMOVE => self.sizing = false,
-            WM_SETTINGCHANGE => self.motion_changed(),
+            WM_SETTINGCHANGE => {
+                self.motion_changed();
+                // The glow jumps or resumes with Windows' animation setting.
+                self.dirty.rail = true;
+                self.need = true;
+            }
             WM_TIMER => match wp.0 {
                 TIMER_BENCH if self.bench.tick() => self.quit = true,
                 TIMER_LIVE => unsafe {
@@ -3035,6 +3094,14 @@ impl App {
                 invite_people::TIMER_COPIED => self.copied_tick(),
                 TIMER_MEDIA => self.next_gif_frame(),
                 TIMER_AVATARS => self.next_avatar_frame(),
+                glow::TIMER_GLOW => {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), glow::TIMER_GLOW);
+                    }
+                    self.glow_timer = false;
+                    self.dirty.rail = true;
+                    self.need = true;
+                }
                 drop_overlay::TIMER_DROP => self.need = true,
                 autoscroll::TIMER_AUTOSCROLL => self.autoscroll_tick(),
                 motion::TIMER_ARRIVAL => self.arrivals_tick(),
@@ -4709,8 +4776,34 @@ impl App {
         if d.rail {
             avatars::take_due();
             let hover = self.hover_space;
+            let selected = self.glow_space();
+            // The selected space's glow, under its tile and melting into
+            // the sidebar.
+            let glow_paint = selected.and_then(|_| {
+                let tiles = (0..c.spaces.len())
+                    .map(|i| {
+                        let (_, y, _, h) = Self::space_rect(i);
+                        y + h / 2.0
+                    })
+                    .collect();
+                let colors: Vec<_> = c
+                    .spaces
+                    .iter()
+                    .map(|space| avatars::glow_colors(&space.icon))
+                    .collect();
+                self.glow.paint(
+                    tiles,
+                    &colors,
+                    glow::rgb(theme::surface_sidebar()),
+                    files::motion(),
+                )
+            });
+            let rail_h = self.h;
             self.rail.draw(s, |dc| unsafe {
                 dc.Clear(Some(&gfx::color(theme::blackout(), 1.0)));
+                if let Some(p) = &glow_paint {
+                    glow::draw(dc, p, RAIL_W, rail_h, RAIL_ITEM / 2.0, 13.0, s)?;
+                }
                 for (i, space) in c.spaces.iter().enumerate() {
                     let (x, y, w, h) = Self::space_rect(i);
                     let r = rect(x, y, x + w, y + h);
@@ -4718,25 +4811,17 @@ impl App {
                         dc,
                         r,
                         12.0,
-                        if hover == Some(i) {
+                        if hover == Some(i) || selected == Some(i) {
                             &g.brushes.raised
                         } else {
                             &g.brushes.composer
                         },
                     );
-                    if i == c.space {
-                        stroke_round(
-                            dc,
-                            rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
-                            15.5,
-                            &g.brushes.terracotta,
-                        );
-                    }
                     // An uploaded icon fills the tile in place of the initial.
                     let icon = avatars::draw(dc, &space.icon, r, 13.0);
-                    // A hovered space shows a quiet offset neutral ring that upgrades
-                    // seamlessly to botanical green when selected.
-                    let lifted = hover == Some(i) && i != c.space;
+                    // A hovered space shows a quiet offset neutral ring; the
+                    // selected one has its glow instead.
+                    let lifted = hover == Some(i) && selected != Some(i);
                     if lifted {
                         stroke_round(
                             dc,
@@ -4813,19 +4898,8 @@ impl App {
                     // terracotta mention count on the tile's corner.
                     let (unread, mentions) = space_badges.get(i).copied().unwrap_or_default();
                     let cy = r.top + h / 2.0;
-                    // As web: a chalk pill at the rail's edge, centred on the
-                    // tile: tall for the open space, short for a hovered one,
-                    // in its unread dot's place. Its rounded left end sits
-                    // off the rail, leaving 4 DIPs.
-                    if i == c.space || lifted {
-                        let half = if i == c.space { 10.0 } else { 5.0 };
-                        fill_round(
-                            dc,
-                            rect(-2.0, cy - half, 4.0, cy + half),
-                            2.0,
-                            &g.brushes.text,
-                        );
-                    } else if unread {
+                    // As web, the selected space's glow takes its dot's place.
+                    if unread && selected != Some(i) {
                         fill_round(
                             dc,
                             rect(r.left - 7.0, cy - 3.0, r.left - 1.0, cy + 3.0),
@@ -5520,6 +5594,7 @@ impl App {
         self.draw_tip()?;
         self.dirty.narrow |= self.dirty.sidebar;
         self.draw_narrow()?;
+        self.glow_tick();
         self.draw_panels()?;
         self.draw_drop()?;
         self.draw_autoscroll()?;

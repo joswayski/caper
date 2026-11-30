@@ -306,14 +306,18 @@ button.remove:hover {
   border-color: #a33b48;
 }
 
-/* Space rail */
-.rail {
+/* Space rail: the tiles over the selected space's glow (glow.rs), so the
+   rail's ground is its host's. */
+.rail-host {
   background: @caper_blackout;
+}
+
+.rail {
   padding: 12px 0;
 }
 
 /* The tiles' 12px sides are their own, so a space's row spans the rail and
-   its edge pill and unread dot sit at the rail's edge. */
+   its unread dot sits at the rail's edge. */
 .rail > button,
 .rail-item > button {
   margin: 0 12px;
@@ -336,49 +340,21 @@ button.remove:hover {
   background: @caper_surface_raised;
 }
 
-/* Hover lifts the tile with an offset neutral ring that upgrades into the
-   botanical green selection ring on click. */
+/* Hover lifts the tile with an offset neutral ring; the selected space has
+   its glow instead. */
 .rail-item > button:not(.selected):hover {
   box-shadow:
     0 0 0 2px @caper_blackout,
     0 0 0 3.5px alpha(@caper_text, 0.26);
 }
 
-/* As web: a pill at the rail's edge, centred on the tile. The open space's
-   is tall; a hovered space grows a short one in its unread dot's place.
-   Arriving eases in; leaving is instant. */
-.rail-item > .rail-hover-pill {
-  min-width: 4px;
-  min-height: 20px;
-  border-radius: 0 4px 4px 0;
-  background: @caper_text;
-  opacity: 0;
-  transform: scale(1, 0.3);
-}
-
-.rail-item > button.selected ~ .rail-hover-pill {
-  opacity: 1;
-  transform: none;
-}
-
-.rail-item:hover > button:not(.selected) ~ .rail-hover-pill {
-  opacity: 1;
-  transform: scale(1, 0.5);
-  transition:
-    opacity 140ms ease-out,
-    transform 140ms ease-out;
-}
-
-.rail-item > button.selected ~ .unread-dot,
-.rail-item:hover > button:not(.selected) ~ .unread-dot {
+/* As web, the selected space's glow takes its unread dot's place. */
+.rail-item > button.selected ~ .unread-dot {
   opacity: 0;
 }
 
 .rail button.selected {
   background: @caper_surface_raised;
-  box-shadow:
-    0 0 0 2px @caper_blackout,
-    0 0 0 4px @caper_terracotta_bright;
 }
 
 @keyframes space-bloom {
@@ -2239,10 +2215,6 @@ popover.editor-text > contents {
 .rail button.icon {
   background: none;
   padding: 0;
-}
-
-.rail button.icon.selected {
-  box-shadow: 0 0 0 2px @caper_terracotta;
 }
 
 /* "Replied to a thread · View thread" above a broadcast reply. */

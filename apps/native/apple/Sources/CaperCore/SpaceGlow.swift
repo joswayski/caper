@@ -1,0 +1,867 @@
+import CoreGraphics
+import Foundation
+import Metal
+import QuartzCore
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+/// The selected space's liquid glow in the space rail, as the Rust reference
+/// `apps/native/client/src/space_glow.rs`: a plate in the sidebar's colour
+/// that melts out of the sidebar around the selected tile, rimmed in the space
+/// icon's own colours. Switching spaces flows the plate to the new tile on a
+/// spring, coating each tile it passes and picking up its colours; a light
+/// sweeps the rim once on arrival. Tiles cast soft shadows on the light.
+///
+/// The functions below port the Rust ones line for line (snake_case names in
+/// camelCase); `shader` is the same `shade` in Metal, which `SpaceGlowView`
+/// draws. Keep all of them in step with the Rust file.
+public enum SpaceGlow {
+    /// An RGB colour with channels in 0...1.
+    public typealias Rgb = SIMD3<Float>
+
+    /// Monogram tiles and icons without a clear colour glow in Caper green.
+    public static let defaultColors: [Rgb] = [
+        Rgb(0x77, 0xa6, 0x59) / 255,
+        Rgb(0x4c, 0xc9, 0x70) / 255,
+    ]
+
+    /// How far above and below the plate the glow reaches, in points: the band
+    /// `render` needs to cover.
+    public static let reach: Float = 150
+
+    /// One frame's inputs.
+    public struct Frame {
+        /// The rail's width, its right edge meeting the sidebar.
+        public var railWidth: Float
+        /// Half a tile's side and its corner radius.
+        public var tileHalf: Float
+        public var tileRadius: Float
+        /// Every space tile's centre y, top to bottom; tiles sit centred in the rail.
+        public var tiles: [Float]
+        /// The plate's centre y and velocity (points per second), from `Spring`.
+        public var y: Float
+        public var velocity: Float
+        /// Seconds since the selection changed, for the rim's light sweep.
+        public var sinceSelect: Float
+        /// A free-running clock in seconds, for the glow's slow drift and breathing.
+        public var time: Float
+        /// The two glow colours where the plate is now, from `colorsAt`.
+        public var colors: [Rgb]
+        /// The sidebar's colour, which the plate is filled with.
+        public var sidebar: Rgb
+
+        public init(railWidth: Float, tileHalf: Float, tileRadius: Float, tiles: [Float], y: Float, velocity: Float,
+                    sinceSelect: Float, time: Float, colors: [Rgb], sidebar: Rgb) {
+            self.railWidth = railWidth; self.tileHalf = tileHalf; self.tileRadius = tileRadius; self.tiles = tiles
+            self.y = y; self.velocity = velocity; self.sinceSelect = sinceSelect; self.time = time
+            self.colors = colors; self.sidebar = sidebar
+        }
+    }
+
+    /// The plate's critically-damped-ish spring toward the selected tile.
+    public struct Spring: Equatable, Sendable {
+        public var y: Float
+        public var velocity: Float
+
+        public static func at(_ y: Float) -> Spring {
+            Spring(y: y, velocity: 0)
+        }
+
+        /// Advances `dt` seconds toward `target`. Returns false once settled.
+        @discardableResult
+        public mutating func step(_ target: Float, _ dt: Float) -> Bool {
+            // Small steps keep the spring stable when a frame arrives late.
+            var left = SpaceGlow.clamp(dt, 0, 0.1)
+            while left > 0 {
+                let h = min(left, 1.0 / 120.0)
+                velocity += (170 * (target - y) - 22 * velocity) * h
+                y += velocity * h
+                left -= h
+            }
+            if abs(target - y) < 0.05 && abs(velocity) < 1 {
+                self = .at(target)
+                return false
+            }
+            return true
+        }
+    }
+
+    /// The glow colours at plate position `y`, blending between the two nearest
+    /// tiles so a moving plate takes on each icon it passes.
+    public static func colorsAt(_ tiles: [Float], _ colors: [[Rgb]], _ y: Float) -> [Rgb] {
+        let count = min(tiles.count, colors.count)
+        if count == 0 {
+            return defaultColors
+        }
+        if y <= tiles[0] {
+            return colors[0]
+        }
+        for i in 1..<count {
+            if y <= tiles[i] {
+                let span = max(tiles[i] - tiles[i - 1], 1)
+                let m = smoothstep(0, 1, (y - tiles[i - 1]) / span)
+                let mix3 = { (a: Rgb, b: Rgb) -> Rgb in Rgb(mix(a[0], b[0], m), mix(a[1], b[1], m), mix(a[2], b[2], m)) }
+                return [mix3(colors[i - 1][0], colors[i][0]), mix3(colors[i - 1][1], colors[i][1])]
+            }
+        }
+        return colors[count - 1]
+    }
+
+    /// The two strongest hues in an icon's RGBA pixels (straight alpha, any size;
+    /// 32x32 or smaller is plenty), brightened to glow. Nil for grey icons.
+    public static func iconColors(_ rgba: [UInt8]) -> [Rgb]? {
+        let bins = 12
+        var weight = [Float](repeating: 0, count: bins)
+        var sum = [Rgb](repeating: .zero, count: bins)
+        for i in stride(from: 0, to: rgba.count - 3, by: 4) {
+            if rgba[i + 3] < 128 {
+                continue
+            }
+            let rgb = Rgb(Float(rgba[i]) / 255, Float(rgba[i + 1]) / 255, Float(rgba[i + 2]) / 255)
+            let (h, s, v) = hsv(rgb)
+            if s < 0.25 || v < 0.2 {
+                continue
+            }
+            let bin = min(Int(h * Float(bins)), bins - 1)
+            let w = s * v
+            weight[bin] += w
+            for c in 0..<3 {
+                sum[bin][c] += rgb[c] * w
+            }
+        }
+        guard let top = maxBy(Array(0..<bins), weight) else { return nil }
+        // At least one percent of the icon's pixels must be colourful.
+        if weight[top] < 0.01 * Float(rgba.count / 4) {
+            return nil
+        }
+        let second = maxBy((0..<bins).filter { b in
+            let apart = abs(b - top)
+            return min(apart, bins - apart) >= 2 && weight[b] >= 0.15 * weight[top]
+        }, weight)
+        func glow(_ bin: Int, _ lift: Float) -> Rgb {
+            let w = weight[bin]
+            let (h, s, v) = hsv(Rgb(sum[bin][0] / w, sum[bin][1] / w, sum[bin][2] / w))
+            return rgbFromHsv(h, clamp(s, 0.5, 0.9), min(max(v, 0.85) + lift, 1))
+        }
+        let first = glow(top, 0)
+        return [first, second.map { glow($0, 0) } ?? glow(top, 0.15)]
+    }
+
+    /// Rasterises rows `top..<top + rows` (in device pixels, `scale` per point) of
+    /// the rail, `ceil(railWidth * scale)` pixels wide, as premultiplied RGBA8.
+    public static func render(_ frame: Frame, _ scale: Float, _ top: Int, _ rows: Int) -> [UInt8] {
+        let width = Int((frame.railWidth * scale).rounded(.up))
+        var out = [UInt8](repeating: 0, count: width * rows * 4)
+        // Only tiles near the plate shape it or shade its light.
+        let near = frame.tiles.filter { abs($0 - frame.y) < reach + 60 }
+        for row in 0..<rows {
+            let py = Float(top + row) / scale + 0.5 / scale
+            for col in 0..<width {
+                let px = Float(col) / scale + 0.5 / scale
+                let c = shade(frame, near, px, py)
+                let i = (row * width + col) * 4
+                out[i] = byte(c[0])
+                out[i + 1] = byte(c[1])
+                out[i + 2] = byte(c[2])
+                out[i + 3] = byte(c[3])
+            }
+        }
+        return out
+    }
+
+    /// One point's premultiplied colour: the shader.
+    public static func shade(_ f: Frame, _ tiles: [Float], _ px: Float, _ py: Float) -> SIMD4<Float> {
+        let w = f.railWidth
+        let h = f.tileHalf
+        let cx = w * 0.5
+        let (qx, qy) = (px - cx, py - f.y)
+        let moving = clamp(abs(f.velocity) / 260, 0, 1)
+        let stretch = min(abs(f.velocity) * 0.02, 18)
+        // The plate runs from just inside the rail's left edge out under the sidebar.
+        var plate = sdBox(px - (cx + 8), qy, cx + 2, h + 5 + stretch, f.tileRadius + 2)
+        let trail = sdBox(px - (cx + 10), py - (f.y - f.velocity * 0.06), h + 6, h - 4, f.tileRadius)
+        plate = smin(plate, trail, 12)
+        for t in tiles {
+            // While moving, the liquid coats each tile it passes, then drains off.
+            let dy = (t - f.y) / 46
+            let g = moving * exp(-dy * dy)
+            if g > 0.001 {
+                let side = h - 4 + 7 * g
+                let coat = sdBox(px - cx, py - t, side, side, f.tileRadius + 2 * g)
+                plate = smin(plate, coat + (1 - g) * 30, 10 * g + 0.01)
+            }
+        }
+        // Away from the plate and the rail's edge nothing is drawn (exact: every
+        // term below is zero there), which keeps CPU rendering cheap.
+        if plate > 16 && px < w - 12 {
+            return .zero
+        }
+        var shadow: Float = 1
+        for t in tiles {
+            // Every other tile casts a soft shadow on the light, from slightly above.
+            let away = (t - f.y) / 22
+            let other = 1 - exp(-away * away)
+            let s = sdBox(px - cx - 1, py - t - 3, h, h, f.tileRadius)
+            shadow = min(shadow, 1 - 0.7 * other * exp(-max(s, 0) / 5))
+        }
+        let d = smin(plate, w - px, 9)
+        let fill = 1 - smoothstep(-0.5, 0.5, d)
+        let t = f.time
+        let n = fbm(px * 0.05 + t * 0.14, py * 0.05 - t * 0.1)
+        let angle = atan2(qy, qx)
+        let m = clamp(0.5 + 0.5 * sin(angle + t * 0.5) + (n - 0.5) * 1.2, 0, 1)
+        let a = f.colors[0], b = f.colors[1]
+        let c = Rgb(mix(a[0], b[0], m), mix(a[1], b[1], m), mix(a[2], b[2], m))
+        let nearPlate = smoothstep(16, -2, plate)
+        // The rim keeps glowing along the rail's edge, fading away from the plate.
+        let along = abs(py - f.y)
+        let trailOff = exp(-along / 70) * (1 - smoothstep(reach * 0.6, reach, along))
+        let edge = max(nearPlate, trailOff * smoothstep(w - 12, w - 1, px))
+        let breathe = 0.85 + 0.15 * sin(t * 1.3)
+        let falloff = exp(-(qx * qx + qy * qy).squareRoot() / 52)
+        let wash = fill * nearPlate * (0.12 + 0.3 * n) * breathe * shadow * falloff
+        let rim = exp(-abs(d) / 1.3) * edge * 0.95 * breathe * mix(1, shadow, 0.6)
+        let haze: Float = d >= 0 ? exp(-d / 10) * nearPlate * 0.45 * breathe * shadow : 0
+        let sweepAt = -Float.pi / 2 + f.sinceSelect * 7
+        let off = atan2(sin(angle - sweepAt), cos(angle - sweepAt))
+        let sweep = exp(-off * off * 5) * (1 - smoothstep(0.2, 1.1, f.sinceSelect)) * nearPlate
+        let light = wash + rim + haze
+        let white = sweep * (rim * 1.3 + haze)
+        let alpha = clamp(fill + light + sweep * rim, 0, 1)
+        // The light covers the plate rather than adding to it, so it still shows on
+        // light themes' near-white sidebars.
+        let cover = 1 - min(light, 1)
+        func channel(_ i: Int) -> Float { min(f.sidebar[i] * fill * cover + c[i] * light + white, alpha) }
+        return SIMD4<Float>(channel(0), channel(1), channel(2), alpha)
+    }
+
+    static func sdBox(_ x: Float, _ y: Float, _ halfW: Float, _ halfH: Float, _ r: Float) -> Float {
+        let qx = abs(x) - halfW + r
+        let qy = abs(y) - halfH + r
+        let outside = (max(qx, 0) * max(qx, 0) + max(qy, 0) * max(qy, 0)).squareRoot()
+        return outside + min(max(qx, qy), 0) - r
+    }
+
+    static func smin(_ a: Float, _ b: Float, _ k: Float) -> Float {
+        let h = clamp(0.5 + 0.5 * (b - a) / k, 0, 1)
+        return mix(b, a, h) - k * h * (1 - h)
+    }
+
+    static func mix(_ a: Float, _ b: Float, _ t: Float) -> Float {
+        a + (b - a) * t
+    }
+
+    static func smoothstep(_ e0: Float, _ e1: Float, _ x: Float) -> Float {
+        let t = clamp((x - e0) / (e1 - e0), 0, 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    static func hash(_ x: Float, _ y: Float) -> Float {
+        let v = sin(x * 127.1 + y * 311.7) * 43758.547
+        return v - v.rounded(.down)
+    }
+
+    static func noise(_ x: Float, _ y: Float) -> Float {
+        let (ix, iy) = (x.rounded(.down), y.rounded(.down))
+        let (fx, fy) = (x - ix, y - iy)
+        let (ux, uy) = (fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy))
+        let top = mix(hash(ix, iy), hash(ix + 1, iy), ux)
+        let bottom = mix(hash(ix, iy + 1), hash(ix + 1, iy + 1), ux)
+        return mix(top, bottom, uy)
+    }
+
+    /// Three octaves of value noise: the glow's slow colour drift.
+    static func fbm(_ x: Float, _ y: Float) -> Float {
+        var (x, y) = (x, y)
+        var (v, a): (Float, Float) = (0, 0.5)
+        for _ in 0..<3 {
+            v += a * noise(x, y)
+            x = x * 2.03 + 1.7
+            y = y * 2.03 + 9.2
+            a *= 0.5
+        }
+        return v
+    }
+
+    static func hsv(_ rgb: Rgb) -> (Float, Float, Float) {
+        let (r, g, b) = (rgb[0], rgb[1], rgb[2])
+        let high = max(r, g, b)
+        let low = min(r, g, b)
+        let delta = high - low
+        let h: Float
+        if delta == 0 {
+            h = 0
+        } else if high == r {
+            h = remEuclid((g - b) / delta, 6) / 6
+        } else if high == g {
+            h = ((b - r) / delta + 2) / 6
+        } else {
+            h = ((r - g) / delta + 4) / 6
+        }
+        return (h, high == 0 ? 0 : delta / high, high)
+    }
+
+    static func rgbFromHsv(_ h: Float, _ s: Float, _ v: Float) -> Rgb {
+        func k(_ n: Float) -> Float {
+            let k = remEuclid(n + h * 6, 6)
+            return v - v * s * clamp(min(k, 4 - k), 0, 1)
+        }
+        return Rgb(k(5), k(3), k(1))
+    }
+
+    // Rust's f32 helpers.
+
+    static func clamp(_ x: Float, _ low: Float, _ high: Float) -> Float {
+        min(max(x, low), high)
+    }
+
+    static func remEuclid(_ x: Float, _ y: Float) -> Float {
+        let r = x.truncatingRemainder(dividingBy: y)
+        return r < 0 ? r + abs(y) : r
+    }
+
+    /// `Iterator::max_by` with `total_cmp`: the last of equal maxima.
+    static func maxBy(_ bins: [Int], _ weight: [Float]) -> Int? {
+        var best: Int?
+        for bin in bins where best.map({ weight[bin] >= weight[$0] }) ?? true {
+            best = bin
+        }
+        return best
+    }
+
+    /// Rust's saturating `as u8`.
+    static func byte(_ x: Float) -> UInt8 {
+        x.isNaN ? 0 : UInt8(clamp(x * 255 + 0.5, 0, 255))
+    }
+
+    /// `shade` in the Metal Shading Language, compiled at runtime. It draws the
+    /// band `glow.color0.w` points down the rail, `glow.motion.w` pixels per point.
+    static let shader = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    constant float REACH = 150.0f;
+
+    struct Glow {
+        float4 rail;    // rail_width, tile_half, tile_radius, y
+        float4 motion;  // velocity, since_select, time, scale
+        float4 color0;  // colors[0], the band's top in points
+        float4 color1;  // colors[1], the tile count
+        float4 sidebar; // sidebar, unused
+    };
+
+    struct GlowVertex {
+        float4 position [[position]];
+    };
+
+    static float sd_box(float x, float y, float half_w, float half_h, float r) {
+        float qx = fabs(x) - half_w + r;
+        float qy = fabs(y) - half_h + r;
+        float outside = sqrt(max(qx, 0.0f) * max(qx, 0.0f) + max(qy, 0.0f) * max(qy, 0.0f));
+        return outside + min(max(qx, qy), 0.0f) - r;
+    }
+
+    static float smin(float a, float b, float k) {
+        float h = clamp(0.5f + 0.5f * (b - a) / k, 0.0f, 1.0f);
+        return mix(b, a, h) - k * h * (1.0f - h);
+    }
+
+    // Rust's smoothstep, which (unlike Metal's) allows e0 > e1.
+    static float smooth_step(float e0, float e1, float x) {
+        float t = clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    static float glow_hash(float x, float y) {
+        float v = sin(x * 127.1f + y * 311.7f) * 43758.547f;
+        return v - floor(v);
+    }
+
+    static float glow_noise(float x, float y) {
+        float ix = floor(x), iy = floor(y);
+        float fx = x - ix, fy = y - iy;
+        float ux = fx * fx * (3.0f - 2.0f * fx), uy = fy * fy * (3.0f - 2.0f * fy);
+        float top = mix(glow_hash(ix, iy), glow_hash(ix + 1.0f, iy), ux);
+        float bottom = mix(glow_hash(ix, iy + 1.0f), glow_hash(ix + 1.0f, iy + 1.0f), ux);
+        return mix(top, bottom, uy);
+    }
+
+    static float glow_fbm(float x, float y) {
+        float v = 0.0f, a = 0.5f;
+        for (int i = 0; i < 3; i++) {
+            v += a * glow_noise(x, y);
+            x = x * 2.03f + 1.7f;
+            y = y * 2.03f + 9.2f;
+            a *= 0.5f;
+        }
+        return v;
+    }
+
+    static float4 shade(constant Glow &f, constant float *tiles, uint count, float px, float py) {
+        float w = f.rail.x, h = f.rail.y, radius = f.rail.z, y = f.rail.w;
+        float velocity = f.motion.x, since_select = f.motion.y;
+        float cx = w * 0.5f;
+        float qx = px - cx, qy = py - y;
+        float moving = clamp(fabs(velocity) / 260.0f, 0.0f, 1.0f);
+        float stretch = min(fabs(velocity) * 0.02f, 18.0f);
+        float plate = sd_box(px - (cx + 8.0f), qy, cx + 2.0f, h + 5.0f + stretch, radius + 2.0f);
+        float trail = sd_box(px - (cx + 10.0f), py - (y - velocity * 0.06f), h + 6.0f, h - 4.0f, radius);
+        plate = smin(plate, trail, 12.0f);
+        for (uint i = 0; i < count; i++) {
+            float t = tiles[i];
+            float dy = (t - y) / 46.0f;
+            float g = moving * exp(-dy * dy);
+            if (g > 0.001f) {
+                float side = h - 4.0f + 7.0f * g;
+                float coat = sd_box(px - cx, py - t, side, side, radius + 2.0f * g);
+                plate = smin(plate, coat + (1.0f - g) * 30.0f, 10.0f * g + 0.01f);
+            }
+        }
+        if (plate > 16.0f && px < w - 12.0f) {
+            return float4(0.0f);
+        }
+        float shadow = 1.0f;
+        for (uint i = 0; i < count; i++) {
+            float t = tiles[i];
+            float away = (t - y) / 22.0f;
+            float other = 1.0f - exp(-away * away);
+            float s = sd_box(px - cx - 1.0f, py - t - 3.0f, h, h, radius);
+            shadow = min(shadow, 1.0f - 0.7f * other * exp(-max(s, 0.0f) / 5.0f));
+        }
+        float d = smin(plate, w - px, 9.0f);
+        float fill = 1.0f - smooth_step(-0.5f, 0.5f, d);
+        float t = f.motion.z;
+        float n = glow_fbm(px * 0.05f + t * 0.14f, py * 0.05f - t * 0.1f);
+        float angle = atan2(qy, qx);
+        float m = clamp(0.5f + 0.5f * sin(angle + t * 0.5f) + (n - 0.5f) * 1.2f, 0.0f, 1.0f);
+        float3 c = mix(f.color0.xyz, f.color1.xyz, float3(m));
+        float near_plate = smooth_step(16.0f, -2.0f, plate);
+        float along = fabs(py - y);
+        float trail_off = exp(-along / 70.0f) * (1.0f - smooth_step(REACH * 0.6f, REACH, along));
+        float edge = max(near_plate, trail_off * smooth_step(w - 12.0f, w - 1.0f, px));
+        float breathe = 0.85f + 0.15f * sin(t * 1.3f);
+        float wash = fill * near_plate * (0.12f + 0.3f * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52.0f);
+        float rim = exp(-fabs(d) / 1.3f) * edge * 0.95f * breathe * mix(1.0f, shadow, 0.6f);
+        float haze = d >= 0.0f ? exp(-d / 10.0f) * near_plate * 0.45f * breathe * shadow : 0.0f;
+        float sweep_at = -M_PI_2_F + since_select * 7.0f;
+        float off = atan2(sin(angle - sweep_at), cos(angle - sweep_at));
+        float sweep = exp(-off * off * 5.0f) * (1.0f - smooth_step(0.2f, 1.1f, since_select)) * near_plate;
+        float light = wash + rim + haze;
+        float white = sweep * (rim * 1.3f + haze);
+        float alpha = clamp(fill + light + sweep * rim, 0.0f, 1.0f);
+        float cover = 1.0f - min(light, 1.0f);
+        float3 rgb = min(f.sidebar.xyz * (fill * cover) + c * light + float3(white), float3(alpha));
+        return float4(rgb, alpha);
+    }
+
+    vertex GlowVertex glow_vertex(uint id [[vertex_id]]) {
+        float2 p = float2(float((id << 1) & 2u), float(id & 2u));
+        GlowVertex out;
+        out.position = float4(p * 2.0f - 1.0f, 0.0f, 1.0f);
+        return out;
+    }
+
+    fragment float4 glow_fragment(GlowVertex in [[stage_in]], constant Glow &f [[buffer(0)]],
+                                  constant float *tiles [[buffer(1)]]) {
+        float scale = f.motion.w;
+        float px = in.position.x / scale;
+        float py = f.color0.w + in.position.y / scale;
+        return shade(f, tiles, uint(f.color1.w), px, py);
+    }
+    """
+}
+
+/// The Metal device and pipeline for `SpaceGlow.shader`, built once. Nil where
+/// Metal is unavailable or the shader fails to compile; the rail then rings the
+/// selected tile instead.
+@MainActor final class SpaceGlowRenderer {
+    static let shared: SpaceGlowRenderer? = SpaceGlowRenderer()
+
+    let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private let pipeline: MTLRenderPipelineState
+
+    private init?() {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
+        let options = MTLCompileOptions()
+        // The noise hashes large sines, which fast math would band.
+        options.fastMathEnabled = false
+        guard let library = try? device.makeLibrary(source: SpaceGlow.shader, options: options),
+              let vertex = library.makeFunction(name: "glow_vertex"),
+              let fragment = library.makeFunction(name: "glow_fragment") else { return nil }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = vertex
+        descriptor.fragmentFunction = fragment
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        guard let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor) else { return nil }
+        self.device = device; self.queue = queue; self.pipeline = pipeline
+    }
+
+    /// Draws `frame` into the layer's next drawable: the band whose top is
+    /// `bandTop` points down the rail. Presented with the current transaction,
+    /// so the band moves in the same frame as its picture.
+    func draw(_ frame: SpaceGlow.Frame, bandTop: Float, scale: Float, into layer: CAMetalLayer) {
+        guard frame.colors.count == 2, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        let (a, b, s) = (frame.colors[0], frame.colors[1], frame.sidebar)
+        let glow: [SIMD4<Float>] = [
+            SIMD4<Float>(frame.railWidth, frame.tileHalf, frame.tileRadius, frame.y),
+            SIMD4<Float>(frame.velocity, frame.sinceSelect, frame.time, scale),
+            SIMD4<Float>(a[0], a[1], a[2], bandTop),
+            SIMD4<Float>(b[0], b[1], b[2], Float(min(frame.tiles.count, 256))),
+            SIMD4<Float>(s[0], s[1], s[2], 0),
+        ]
+        // Metal needs bytes to bind even when no tile is near.
+        let tiles = frame.tiles.isEmpty ? [Float(0)] : Array(frame.tiles.prefix(256))
+        encoder.setRenderPipelineState(pipeline)
+        glow.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+        tiles.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        buffer.commit()
+        buffer.waitUntilScheduled()
+        drawable.present()
+    }
+}
+
+/// Each space icon's two glow colours, sampled once per icon and kept for the
+/// session. Posts `didLoadNotification` when a new icon's colours arrive.
+@MainActor public enum SpaceGlowPalette {
+    public static let didLoadNotification = Notification.Name("CaperSpaceGlowPaletteDidLoad")
+    private static var cache: [String: [SpaceGlow.Rgb]] = [:]
+    private static var loading: Set<String> = []
+
+    /// The icon's colours, or Caper green for monograms, grey icons and icons
+    /// still loading.
+    public static func colors(for picture: CaperPicture?) -> [SpaceGlow.Rgb] {
+        guard let picture else { return SpaceGlow.defaultColors }
+        if let hit = cache[picture.asset] { return hit }
+        if loading.insert(picture.asset).inserted {
+            Task { @MainActor in
+                // The tile's own load already holds the file; this decodes a 32-pixel copy.
+                let frames = await ProfilePictureLoader.shared.load(asset: picture.asset, url: picture.url, pixelSize: 32)
+                SpaceGlowPalette.loading.remove(picture.asset)
+                guard let image = frames?.images.first else { return }
+                let pixels = SpaceGlowPalette.rgba(image)
+                SpaceGlowPalette.cache[picture.asset] = pixels.isEmpty ? SpaceGlow.defaultColors
+                    : SpaceGlow.iconColors(pixels) ?? SpaceGlow.defaultColors
+                NotificationCenter.default.post(name: SpaceGlowPalette.didLoadNotification, object: nil)
+            }
+        }
+        return SpaceGlow.defaultColors
+    }
+
+    /// The image at 32 pixels or fewer on its longer side, as straight-alpha RGBA.
+    nonisolated static func rgba(_ image: CGImage) -> [UInt8] {
+        let fit = min(1, 32 / Double(max(image.width, image.height, 1)))
+        let width = max(1, Int((Double(image.width) * fit).rounded()))
+        let height = max(1, Int((Double(image.height) * fit).rounded()))
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return [] }
+        // Bitmap contexts draw premultiplied only: undo it for icon_colors.
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = Int(pixels[i + 3])
+            guard alpha > 0, alpha < 255 else { continue }
+            for c in i..<i + 3 { pixels[c] = UInt8(min(255, (Int(pixels[c]) * 255 + alpha / 2) / alpha)) }
+        }
+        return pixels
+    }
+}
+
+/// One space tile for `SpaceGlowView`.
+public struct SpaceGlowTile: Equatable {
+    public let id: String
+    /// The tile's centre y in the rail's scrolled content, in points, y down.
+    public let center: CGFloat
+    public let picture: CaperPicture?
+
+    public init(id: String, center: CGFloat, picture: CaperPicture?) {
+        self.id = id; self.center = center; self.picture = picture
+    }
+}
+
+#if os(macOS)
+public typealias SpaceGlowBaseView = NSView
+public typealias SpaceGlowColor = NSColor
+#else
+public typealias SpaceGlowBaseView = UIView
+public typealias SpaceGlowColor = UIColor
+#endif
+
+/// The selected space's glow, behind the rail's tiles. Put it beneath the tiles
+/// in the rail's scrolled content, covering it from the top, and call `update`
+/// whenever the tiles or the selection change. It draws a band `SpaceGlow.reach`
+/// points above and below the plate: at the display's rate while the plate
+/// flows or the rim's light sweeps, at 20 fps for the slow drift, and not at
+/// all while the window is hidden, the app inactive or `covered` is set. Reduce
+/// Motion jumps the plate, stops the clock and draws once per change.
+@MainActor public final class SpaceGlowView: SpaceGlowBaseView {
+    /// Whether the glow can draw; the rail rings the selected tile otherwise.
+    public static var available: Bool { SpaceGlowRenderer.shared != nil }
+
+    /// The plate's fill: the channel sidebar's colour, read on every frame.
+    public var sidebarColor: @MainActor () -> SpaceGlowColor = { .black }
+    /// Something covers the rail (iPhone's conversation over Browse): hold still.
+    public var covered = false { didSet { if covered != oldValue { refresh() } } }
+
+    private let metal = CAMetalLayer()
+    /// Rail width, half a tile's side and its corner radius.
+    private var geometry = SIMD3<Float>(60, 20, 13)
+    private var tiles: [SpaceGlowTile] = []
+    private var palettes: [[SpaceGlow.Rgb]] = []
+    private var selectedID: String?
+    /// The selected tile's centre; nil draws nothing.
+    private var targetY: Float?
+    private var spring = SpaceGlow.Spring.at(0)
+    private var selectedAt: CFTimeInterval = 0
+    private var time: Float = 0
+    private var lastTick: CFTimeInterval?
+    private var link: CADisplayLink?
+    private var fast = false
+    /// Something changed since the last frame drawn.
+    private var stale = true
+
+    public init() {
+        super.init(frame: .zero)
+        metal.pixelFormat = .bgra8Unorm
+        metal.framebufferOnly = true
+        metal.isOpaque = false
+        metal.presentsWithTransaction = true
+        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metal.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "contents": NSNull()]
+        metal.isHidden = true
+        let center = NotificationCenter.default
+        #if os(macOS)
+        wantsLayer = true
+        layer?.addSublayer(metal)
+        setAccessibilityElement(false)
+        center.addObserver(self, selector: #selector(visibilityChanged), name: NSApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(visibilityChanged), name: NSApplication.didResignActiveNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        #else
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        layer.addSublayer(metal)
+        for name in [UIScene.didActivateNotification, UIScene.willDeactivateNotification,
+                     UIScene.didEnterBackgroundNotification, UIScene.willEnterForegroundNotification] {
+            center.addObserver(self, selector: #selector(visibilityChanged), name: name, object: nil)
+        }
+        center.addObserver(self, selector: #selector(motionChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        #endif
+        center.addObserver(self, selector: #selector(themeChanged), name: CaperThemeStore.didChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(paletteLoaded), name: SpaceGlowPalette.didLoadNotification, object: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// `tiles` are the space tiles top to bottom, each centred in a rail
+    /// `railWidth` wide; `selected` is the selected space's id, nil for none.
+    public func update(railWidth: CGFloat, tileSide: CGFloat, tileRadius: CGFloat, tiles: [SpaceGlowTile], selected: String?) {
+        let geometry = SIMD3<Float>(Float(railWidth), Float(tileSide / 2), Float(tileRadius))
+        guard tiles != self.tiles || selected != selectedID || geometry != self.geometry else { return }
+        let reselected = selected != selectedID
+        let next = selected.flatMap { id in tiles.firstIndex { $0.id == id } }.map { Float(tiles[$0].center) }
+        if let next {
+            if targetY == nil || CaperAccessibility.reduceMotion {
+                spring = .at(next)
+            } else if !reselected, let targetY, spring == .at(targetY) {
+                // Layout moved the resting plate's tile: it moves with it, without a flight.
+                spring = .at(next)
+            }
+            if reselected { selectedAt = CACurrentMediaTime() }
+        }
+        self.tiles = tiles
+        self.geometry = geometry
+        palettes = tiles.map { SpaceGlowPalette.colors(for: $0.picture) }
+        selectedID = selected
+        targetY = next
+        stale = true
+        refresh()
+    }
+
+    // MARK: Pacing
+
+    private var displayScale: CGFloat {
+        #if os(macOS)
+        return window?.backingScaleFactor ?? 2
+        #else
+        return max(1, traitCollection.displayScale)
+        #endif
+    }
+
+    private var onScreen: Bool {
+        #if os(macOS)
+        guard let window, !isHiddenOrHasHiddenAncestor else { return false }
+        return window.occlusionState.contains(.visible)
+        #else
+        guard let window, !isHidden else { return false }
+        let state = window.windowScene?.activationState
+        return state == .foregroundActive || state == .foregroundInactive
+        #endif
+    }
+
+    private var active: Bool {
+        #if os(macOS)
+        return NSApplication.shared.isActive
+        #else
+        return window?.windowScene?.activationState == .foregroundActive
+        #endif
+    }
+
+    /// Starts or stops the display link for the current state, and draws a
+    /// still frame when holding still after a change.
+    private func refresh() {
+        let showing = targetY != nil && Self.available
+        metal.isHidden = !showing
+        let animates = showing && onScreen && active && !covered && !CaperAccessibility.reduceMotion
+        if animates {
+            if link == nil { startLink() }
+            pace(CACurrentMediaTime())
+            return
+        }
+        link?.invalidate(); link = nil; lastTick = nil
+        // Holding still: the plate lands and the sweep ends, so the still frame is at rest.
+        if let targetY, spring != .at(targetY) { spring = .at(targetY); stale = true }
+        if CACurrentMediaTime() - selectedAt < 1.1 { selectedAt = 0; stale = true }
+        if showing && onScreen && stale { drawFrame(CACurrentMediaTime()) }
+    }
+
+    private func startLink() {
+        let target = SpaceGlowLinkTarget()
+        target.view = self
+        #if os(macOS)
+        let link = displayLink(target: target, selector: #selector(SpaceGlowLinkTarget.tick(_:)))
+        #else
+        let link = CADisplayLink(target: target, selector: #selector(SpaceGlowLinkTarget.tick(_:)))
+        #endif
+        fast = true
+        link.preferredFrameRateRange = .default
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        lastTick = nil
+    }
+
+    /// The display's rate while the plate flows or the light sweeps; 20 fps for the drift.
+    private func pace(_ now: CFTimeInterval) {
+        let moving = targetY.map { spring != .at($0) } ?? false
+        let fast = moving || now - selectedAt < 1.1
+        guard fast != self.fast else { return }
+        self.fast = fast
+        link?.preferredFrameRateRange = fast ? .default : CAFrameRateRange(minimum: 8, maximum: 20, preferred: 20)
+    }
+
+    fileprivate func tick() {
+        let now = CACurrentMediaTime()
+        let dt = Float(now - (lastTick ?? now))
+        lastTick = now
+        time += dt
+        if let targetY { spring.step(targetY, dt) }
+        drawFrame(now)
+        pace(now)
+    }
+
+    private func drawFrame(_ now: CFTimeInterval) {
+        guard targetY != nil, let renderer = SpaceGlowRenderer.shared, onScreen else { return }
+        stale = false
+        let scale = Float(displayScale)
+        let centers = tiles.map { Float($0.center) }
+        let frame = SpaceGlow.Frame(
+            railWidth: geometry.x, tileHalf: geometry.y, tileRadius: geometry.z,
+            tiles: centers.filter { abs($0 - spring.y) < SpaceGlow.reach + 60 },
+            y: spring.y, velocity: spring.velocity,
+            sinceSelect: CaperAccessibility.reduceMotion ? 5 : min(Float(now - selectedAt), 5),
+            time: time, colors: SpaceGlow.colorsAt(centers, palettes, spring.y), sidebar: sidebarRgb())
+        // The band starts on a device pixel, so its rows match `render`'s.
+        let top = ((spring.y - SpaceGlow.reach) * scale).rounded(.down)
+        let rows = Int((2 * SpaceGlow.reach * scale).rounded(.up))
+        let width = Int((geometry.x * scale).rounded(.up))
+        let size = CGSize(width: width, height: rows)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if metal.device == nil { metal.device = renderer.device }
+        if metal.drawableSize != size { metal.drawableSize = size }
+        metal.contentsScale = CGFloat(scale)
+        metal.frame = CGRect(x: 0, y: CGFloat(top / scale), width: CGFloat(width) / CGFloat(scale), height: CGFloat(rows) / CGFloat(scale))
+        renderer.draw(frame, bandTop: top / scale, scale: scale, into: metal)
+        CATransaction.commit()
+    }
+
+    private func sidebarRgb() -> SpaceGlow.Rgb {
+        #if os(macOS)
+        let color = sidebarColor().cgColor
+        #else
+        let color = sidebarColor().resolvedColor(with: traitCollection).cgColor
+        #endif
+        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let c = color.converted(to: srgb, intent: .defaultIntent, options: nil)?.components, c.count >= 3 else {
+            return SpaceGlow.Rgb(13, 14, 17) / 255
+        }
+        return SpaceGlow.Rgb(Float(c[0]), Float(c[1]), Float(c[2]))
+    }
+
+    @objc private func visibilityChanged() { refresh() }
+    @objc private func themeChanged() { stale = true; refresh() }
+    @objc private func paletteLoaded() {
+        palettes = tiles.map { SpaceGlowPalette.colors(for: $0.picture) }
+        stale = true
+        refresh()
+    }
+    @objc private func motionChanged() {
+        if CaperAccessibility.reduceMotion, let targetY { spring = .at(targetY) }
+        stale = true
+        refresh()
+    }
+
+    #if os(macOS)
+    public override var isFlipped: Bool { true }
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        // A display link follows its view's window; a new window needs a new link.
+        link?.invalidate(); link = nil
+        stale = true
+        refresh()
+    }
+    public override func viewDidHide() { super.viewDidHide(); refresh() }
+    public override func viewDidUnhide() { super.viewDidUnhide(); stale = true; refresh() }
+    public override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); stale = true; refresh() }
+    #else
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        link?.invalidate(); link = nil
+        stale = true
+        refresh()
+    }
+    #endif
+}
+
+/// The display link's target: the link retains it, not the view.
+@MainActor private final class SpaceGlowLinkTarget: NSObject {
+    weak var view: SpaceGlowView?
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let view else { link.invalidate(); return }
+        view.tick()
+    }
+}

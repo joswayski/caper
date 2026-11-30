@@ -55,6 +55,7 @@ pub mod profile_edit;
 pub mod reactions;
 pub mod saved_drafts;
 pub mod sign_in;
+pub mod space_glow;
 pub mod speaker_test;
 pub mod startup;
 #[path = "../../desktop/voice-spike/src/state.rs"]

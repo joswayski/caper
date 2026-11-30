@@ -92,6 +92,9 @@ struct Cache {
     motion: (bool, Option<Instant>),
     loading: HashSet<String>,
     failed: HashMap<String, String>,
+    /// Each loaded picture's two glow colours (`caper_client::space_glow`),
+    /// `None` for one without a clear colour.
+    glows: HashMap<String, Option<[caper_client::space_glow::Rgb; 2]>>,
 }
 
 impl Default for Cache {
@@ -109,6 +112,7 @@ impl Default for Cache {
             motion: (true, None),
             loading: HashSet::new(),
             failed: HashMap::new(),
+            glows: HashMap::new(),
         }
     }
 }
@@ -143,6 +147,7 @@ pub fn clear() {
         c.decoded.clear();
         c.pictures.clear();
         c.failed.clear();
+        c.glows.clear();
     });
 }
 
@@ -183,6 +188,8 @@ pub fn poll() -> bool {
                 Some(image) => {
                     c.failed.remove(&asset);
                     c.pictures.remove(&asset);
+                    c.glows
+                        .insert(asset.clone(), image.first().and_then(|(i, _)| glow(i)));
                     c.decoded.insert(asset, image);
                     ready = true;
                 }
@@ -192,6 +199,28 @@ pub fn poll() -> bool {
             }
         }
         ready
+    })
+}
+
+/// A picture's glow colours, sampled at most 32 px square.
+fn glow(image: &caper_client::Rgba) -> Option<[caper_client::space_glow::Rgb; 2]> {
+    let [w, h] = image.size;
+    if w.max(h) <= 32 {
+        return caper_client::space_glow::icon_colors(&image.pixels);
+    }
+    let full = image::RgbaImage::from_raw(w as u32, h as u32, image.pixels.clone())?;
+    caper_client::space_glow::icon_colors(&image::imageops::thumbnail(&full, 32, 32))
+}
+
+/// `avatar`'s glow colours: its loaded picture's, else (a monogram, a
+/// picture still loading or without a clear colour) Caper green.
+pub fn glow_colors(avatar: &Avatar) -> [caper_client::space_glow::Rgb; 2] {
+    CACHE.with_borrow(|c| {
+        avatar
+            .picture
+            .as_ref()
+            .and_then(|(asset, _)| *c.glows.get(asset)?)
+            .unwrap_or(caper_client::space_glow::DEFAULT_COLORS)
     })
 }
 

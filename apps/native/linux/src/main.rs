@@ -11,6 +11,7 @@ mod fonts;
 #[allow(dead_code)]
 #[path = "../../../../shared/messages/formatting.rs"]
 mod formatting;
+mod glow;
 mod host;
 mod images;
 #[allow(dead_code)]

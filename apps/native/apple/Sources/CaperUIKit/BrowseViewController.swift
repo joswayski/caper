@@ -25,6 +25,12 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
 
     private let rail = UIStackView()
     private let railScroll = UIScrollView()
+    /// The selected space's liquid plate, behind the tiles and scrolling with them.
+    private let glow = SpaceGlowView()
+    private var glowSpaces: [Space] = []
+    private var glowSelected: String?
+    /// The phone's conversation covers the rail: its glow holds still.
+    var railCovered = false { didSet { glow.covered = railCovered } }
     private let card = UIView()
     private let spaceName = UIKitStyle.label(size: 15, weight: .bold)
     /// SwiftUI's narrow "Close navigation": back to the open conversation.
@@ -174,6 +180,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         rail.alignment = .center
         rail.translatesAutoresizingMaskIntoConstraints = false
         railScroll.addSubview(rail)
+        railScroll.insertSubview(glow, at: 0)
+        glow.sidebarColor = { UIKitStyle.sidebar }
         view.addSubview(railScroll)
         // A group, so VoiceOver names the column when focus enters it.
         railScroll.accessibilityContainerType = .semanticGroup
@@ -297,7 +305,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         [sidebarColumn, railRule, sidebarRule].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             $0.isHidden = true
-            view.insertSubview($0, belowSubview: card)
+            // The rail's rule sits under the rail, so the glow's plate melts over it into the sidebar.
+            view.insertSubview($0, belowSubview: $0 === railRule ? railScroll : card)
         }
         sidebarColumn.backgroundColor = UIKitStyle.sidebar
         railRule.backgroundColor = UIKitStyle.border
@@ -408,6 +417,18 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         layoutSplit()
+        updateGlow()
+    }
+
+    /// The plate sits on the selected space's tile; space tiles lead the rail.
+    private func updateGlow() {
+        railScroll.layoutIfNeeded()
+        let tiles = zip(glowSpaces, rail.arrangedSubviews).map { space, tile in
+            SpaceGlowTile(id: space.id, center: rail.frame.minY + tile.frame.midY, picture: space.iconPicture)
+        }
+        glow.frame = CGRect(x: 0, y: 0, width: railScroll.bounds.width, height: max(railScroll.contentSize.height, railScroll.bounds.height))
+        glow.update(railWidth: railScroll.bounds.width, tileSide: NativeSpaceTile.side, tileRadius: NativeSpaceTile.corner,
+                    tiles: tiles, selected: glowSelected)
     }
 
     /// Channels, its count, and the owner's Create channel and ⋯ menu.
@@ -562,6 +583,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         selectedChannelID = live ? model.selectedChannelID : cached?.channelID
         unread = live ? Set(model.unreadSpaces.flatMap(\.channels).map(\.id)) : []
         renderRail(spaces, selected: selectedSpace, unreadSpaces: live ? Set(model.unreadSpaces.map(\.id)) : [])
+        glowSpaces = spaces; glowSelected = selectedSpace
+        updateGlow()
 
         spaceName.text = detail.map { $0.space.demo == true ? "Caper" : $0.space.name } ?? ""
         spaceMenu.accessibilityLabel = spaceName.text
@@ -702,7 +725,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             tile.layer.cornerRadius = 12
             tile.layer.cornerCurve = .continuous
             let isSelected = space.id == selected
-            tile.layer.borderWidth = isSelected ? 2 : 0
+            // The glow marks the selection; a thin ring only where it can't draw.
+            tile.layer.borderWidth = isSelected && !SpaceGlowView.available ? 1.5 : 0
             tile.layer.borderColor = UIKitStyle.terracotta.cgColor
             tile.accessibilityLabel = name
             tile.accessibilityValue = [isSelected ? "Selected" : "", unreadSpaces.contains(space.id) ? "Unread messages" : ""]

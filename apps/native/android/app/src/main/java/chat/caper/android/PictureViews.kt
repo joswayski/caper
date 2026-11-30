@@ -107,16 +107,18 @@ internal fun pictureRequest(context: Context, picture: Picture, px: Int, animate
 
 /**
  * A space tile's face: the owner's icon filling the tile (its shape clips it), over the initial,
- * which shows while the icon loads, when it fails, and when there is none.
+ * which shows while the icon loads, when it fails, and when there is none. [onPictureShown]
+ * runs each time the icon loads.
  */
 @Composable internal fun SpaceTileFace(
     name: String, iconAsset: String?, iconUrl: String?, size: Dp, color: Color, fontSize: TextUnit = TextUnit.Unspecified,
+    onPictureShown: (Picture) -> Unit = {},
 ) {
     val picture = pictureOf(iconAsset, iconUrl)
     var shown by remember(picture) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (!shown) Text(initialOf(name), fontWeight = FontWeight.Black, color = color, fontSize = fontSize)
-        if (picture != null) PictureImage(picture, size, Modifier.fillMaxSize()) { shown = it }
+        if (picture != null) PictureImage(picture, size, Modifier.fillMaxSize()) { shown = it; if (it) onPictureShown(picture) }
     }
 }
 

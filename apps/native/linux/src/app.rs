@@ -900,6 +900,8 @@ pub fn start(
         settings.set_gtk_application_prefer_dark_theme(!active_theme.is_light());
     }
     theme_style.load_from_data(&settings::theme_css(&active_theme));
+    ui.rail_glow
+        .set_sidebar(crate::glow::rgb(&active_theme.surfaces.sidebar));
     let repaint = wakes.clone();
     let voice = caper_client::voice::Voice::new(
         api.base().clone(),
@@ -1563,6 +1565,8 @@ impl App {
             self.prefs.set("zoom", factor);
             self.style
                 .load_from_data(&crate::zoom::scale_css(STYLE, factor));
+            // The tiles grow or shrink under the glow.
+            self.ui.rail_glow.kick();
         }
         let notice = &self.ui.zoom_notice;
         notice.set_label(&format!("Zoom {:.0}%", factor * 100.0));
@@ -7153,13 +7157,6 @@ impl App {
                 let overlay = gtk::Overlay::new();
                 overlay.add_css_class("rail-item");
                 overlay.set_child(Some(&button));
-                // Hover's pill at the rail's edge, over the unread dot (CSS).
-                let pill = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                pill.add_css_class("rail-hover-pill");
-                pill.set_halign(gtk::Align::Start);
-                pill.set_valign(gtk::Align::Center);
-                pill.set_can_target(false);
-                overlay.add_overlay(&pill);
                 if space_unread(&space.id) {
                     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                     dot.add_css_class("unread-dot");
@@ -7196,6 +7193,35 @@ impl App {
         } else {
             self.sync_rail_selection(selected_space);
         }
+        // The selected space's glow, in its icon's colours (Caper green for
+        // an initial).
+        let glow_colors = state
+            .spaces
+            .iter()
+            .map(|space| {
+                space
+                    .icon()
+                    .map_or(caper_client::space_glow::DEFAULT_COLORS, |icon| {
+                        self.images.glow_colors(&crate::images::Avatar {
+                            name: space.name.clone(),
+                            mascot: None,
+                            picture: Some((
+                                icon.asset.to_owned(),
+                                icon.url.unwrap_or_default().to_owned(),
+                            )),
+                        })
+                    })
+            })
+            .collect();
+        ui.rail_glow.set(
+            self.rail_buttons
+                .borrow()
+                .iter()
+                .map(|(_, button)| button.clone())
+                .collect(),
+            glow_colors,
+            selected_space.and_then(|id| state.spaces.iter().position(|space| space.id == id)),
+        );
         self.render_admin_sidebar(&state);
 
         let detail = state.detail.as_ref();

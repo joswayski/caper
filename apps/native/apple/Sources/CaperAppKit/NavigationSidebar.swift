@@ -21,6 +21,8 @@ import CaperCore
     private let railScroll = NSScrollView()
     private var railButtons: [String: NativeButton] = [:]
     private var railOrder: [NativeButton] = []
+    /// The selected space's liquid plate, behind the tiles and scrolling with them.
+    private let glow = SpaceGlowView()
     /// Rail tiles sit 10 points apart, as on web: 40-point faces on a 50-point pitch.
     private static let railPitch: CGFloat = 50
     private lazy var createSpace = NativeRailFace.button("Create space", face: .symbol("plus", NSColor(CaperTheme.terracottaBright))) { [weak self] in
@@ -161,6 +163,8 @@ import CaperCore
         super.init()
         [railScroll, sidebar].forEach { addSubview($0) }
         railScroll.documentView = rail; railScroll.drawsBackground = false
+        rail.addSubview(glow)
+        glow.sidebarColor = { NativeStyle.sidebar }
         [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel, panelDivider, activity, feedback,
          accountAvatar, accountName, accountStatus, account, doNotDisturb, mute, inputOptions, deafen, outputOptions, settings,
          moonBadge].forEach { sidebar.addSubview($0) }
@@ -262,6 +266,8 @@ import CaperCore
             child.frame = NSRect(x: 0, y: 14 - NativeRailFace.inset + CGFloat(index) * Self.railPitch,
                                  width: Self.railWidth, height: NativeRailFace.height)
         }
+        glow.frame = rail.bounds
+        updateGlow()
         sidebar.frame = NSRect(x: Self.railWidth, y: 0, width: bounds.width - Self.railWidth, height: bounds.height)
         let width = sidebar.bounds.width
         close.isHidden = !narrow
@@ -332,6 +338,16 @@ import CaperCore
         accountStatus.isHidden = !paused || accountName.isHidden
     }
 
+    /// The plate sits on the selected space's tile, where layout() places it:
+    /// 40-point faces from 14 points down, on the rail's pitch.
+    private func updateGlow() {
+        let tiles = model.spaces.enumerated().map { index, space in
+            SpaceGlowTile(id: space.id, center: 14 + CGFloat(index) * Self.railPitch + NativeRailFace.side / 2, picture: space.iconPicture)
+        }
+        glow.update(railWidth: Self.railWidth, tileSide: NativeRailFace.side, tileRadius: NativeRailFace.corner, tiles: tiles,
+                    selected: model.openingSpaceID ?? model.selectedSpaceID)
+    }
+
     private func render() {
         if spaceID != model.selectedSpaceID { spaceID = model.selectedSpaceID; browsing = false; search.stringValue = "" }
         // Retain controls across model refreshes: detaching a pressed/focused
@@ -386,8 +402,9 @@ import CaperCore
         railButtons = next
         railOrder.append(createSpace) // Enabled even at the space limit: its dialog also joins by invite link.
         railOrder.append(joinInvite)
-        for child in rail.subviews where !railOrder.contains(where: { $0 === child }) { child.removeFromSuperview() }
+        for child in rail.subviews where child !== glow && !railOrder.contains(where: { $0 === child }) { child.removeFromSuperview() }
         for child in railOrder where child.superview == nil { rail.addSubview(child) }
+        updateGlow()
         space.title = model.detail?.space.name ?? "Browse"
         space.setAccessibilityLabel(space.title)
         space.isEnabled = model.detail != nil && model.detail?.space.demo != true
@@ -1350,10 +1367,11 @@ private final class NativeFeedbackRow: NativeView {
     }
 }
 
-/// A rail tile, as on web: the space's icon over its initial, a green ring and
-/// chalk edge pill while selected, a lift and short edge pill on hover, the unread dot in
-/// the rail margin, and the mention, muted and voice badges. The NativeButton
-/// around it spans the rail, so the dot and badges stay inside its bounds.
+/// A rail tile, as on web: the space's icon over its initial, a lift and
+/// brighter ring on hover, the unread dot in the rail margin, and the mention,
+/// muted and voice badges. The selected space sits in the rail's SpaceGlowView
+/// plate behind it; only where that can't draw does a thin accent ring mark it.
+/// The NativeButton around it spans the rail, so the dot and badges stay inside its bounds.
 @MainActor final class NativeRailFace: NativeView {
     enum Face { case space, invitation, symbol(String, NSColor) }
     enum Voice { case active, connected }
@@ -1361,6 +1379,7 @@ private final class NativeFeedbackRow: NativeView {
     /// Room above and below the face for its corner badges.
     static let inset: CGFloat = 5
     static var height: CGFloat { side + 2 * inset }
+    static let corner: CGFloat = 13
     private let face: Face
     private let tile = NativeView(NativeStyle.surface)
     private let initial = NativeStyle.label("", size: 15, bold: true)
@@ -1368,11 +1387,8 @@ private final class NativeFeedbackRow: NativeView {
     private let symbol = NSImageView()
     private let dash = CAShapeLayer()
     private let dot = CALayer()
-    /// The pill at the rail's edge: full height in chalk beside the selected
-    /// space, a short muted one on hover, each in the unread dot's place.
-    private let pill = CALayer()
-    /// Offset outer ring around the tile: subtle neutral halo on hover,
-    /// upgrading smoothly to botanical green when selected.
+    /// Offset outer ring around the tile: the keyboard focus ring, a subtle
+    /// neutral halo on hover, or the selection where the glow can't draw.
     private let ring = CALayer()
     private let mentionBadge = NativeView(NativeStyle.accent)
     private let mentionText = NativeStyle.label("", size: 11, bold: true)
@@ -1391,9 +1407,8 @@ private final class NativeFeedbackRow: NativeView {
         [mutedBadge, voiceBadge, mentionBadge].forEach { addSubview($0) }
         mentionBadge.addSubview(mentionText)
         layer?.addSublayer(dot)
-        layer?.addSublayer(pill)
         tile.layer?.addSublayer(dash)
-        tile.layer?.cornerRadius = 13
+        tile.layer?.cornerRadius = Self.corner
         tile.layer?.cornerCurve = .continuous
         tile.layer?.shadowColor = NSColor.black.cgColor
         tile.layer?.shadowOffset = NSSize(width: 0, height: -4); tile.layer?.shadowRadius = 6; tile.layer?.shadowOpacity = 0
@@ -1408,7 +1423,6 @@ private final class NativeFeedbackRow: NativeView {
         symbol.imageScaling = .scaleNone
         dash.fillColor = nil; dash.lineWidth = 1; dash.lineDashPattern = [4, 4]; dash.isHidden = true
         dot.backgroundColor = NativeStyle.text.cgColor; dot.cornerRadius = 2.5; dot.isHidden = true
-        pill.cornerRadius = 2; pill.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]; pill.isHidden = true
         mentionBadge.layer?.cornerRadius = 9; mentionBadge.isHidden = true
         mentionBadge.layer?.borderWidth = 2; mentionBadge.layer?.borderColor = NativeStyle.blackout.cgColor
         mentionText.alignment = .center
@@ -1499,11 +1513,11 @@ private final class NativeFeedbackRow: NativeView {
             ring.isHidden = false
             ring.borderWidth = 2
             ring.borderColor = NativeStyle.accentBright.cgColor
-        } else if selected {
+        } else if selected && !SpaceGlowView.available {
             ring.isHidden = false
-            ring.borderWidth = 2
+            ring.borderWidth = 1.5
             ring.borderColor = NativeStyle.accentBright.cgColor
-        } else if hovered && isSpace {
+        } else if hovered && isSpace && !selected {
             ring.isHidden = false
             ring.borderWidth = 1.5
             ring.borderColor = NativeStyle.text.withAlphaComponent(0.26).cgColor
@@ -1516,22 +1530,7 @@ private final class NativeFeedbackRow: NativeView {
         layer.backgroundColor = ((hovered || selected) ? NativeStyle.raised : NativeStyle.surface).cgColor
         if isSpace { initial.textColor = selected || hovered ? NativeStyle.text : NativeStyle.muted }
         if case .symbol = face { dash.strokeColor = (hovered ? NativeStyle.muted : NativeStyle.border).cgColor }
-        let pillHeight: CGFloat? = !isSpace ? nil : selected ? 20 : hovered ? 10 : nil
-        let arriving = pillHeight != nil && (pill.isHidden || pill.bounds.height != pillHeight)
-        pill.isHidden = pillHeight == nil
-        dot.opacity = pillHeight == nil ? 1 : 0
-        if let pillHeight {
-            pill.backgroundColor = (selected ? NativeStyle.text : NativeStyle.muted).cgColor
-            pill.frame = NSRect(x: 0, y: Self.inset + Self.side / 2 - pillHeight / 2, width: 4, height: pillHeight)
-        }
         CATransaction.commit()
-        // It grows in from the edge; leaving is instant.
-        if arriving, window != nil, !CaperAccessibility.reduceMotion {
-            let grow = CABasicAnimation(keyPath: "transform.scale.y")
-            grow.fromValue = 0.4; grow.toValue = 1; grow.duration = 0.15
-            grow.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-            pill.add(grow, forKey: "arrive")
-        }
     }
 
     override func layout() {
@@ -1540,7 +1539,7 @@ private final class NativeFeedbackRow: NativeView {
         tile.frame = NSRect(x: x, y: y, width: side, height: side)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         ring.frame = tile.frame.insetBy(dx: -3.0, dy: -3.0)
-        tile.layer?.shadowPath = CGPath(roundedRect: tile.bounds, cornerWidth: 13, cornerHeight: 13, transform: nil)
+        tile.layer?.shadowPath = CGPath(roundedRect: tile.bounds, cornerWidth: Self.corner, cornerHeight: Self.corner, transform: nil)
         dash.frame = tile.bounds
         dash.path = CGPath(roundedRect: tile.bounds.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 12.5, cornerHeight: 12.5, transform: nil)
         dot.frame = NSRect(x: 1, y: y + side / 2 - 2.5, width: 5, height: 5)

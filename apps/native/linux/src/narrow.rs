@@ -135,7 +135,7 @@ impl App {
         let browsing = narrow && (self.browsing.get() || !conversation);
         ui.browse.set_visible(narrow);
         ui.browse_close.set_visible(browsing && conversation);
-        ui.rail.set_visible(!narrow || browsing);
+        ui.rail_glow.host.set_visible(!narrow || browsing);
         ui.sidebar.set_visible(!narrow || browsing);
         ui.sidebar.set_hexpand(browsing);
         // A narrow thread takes the conversation's place beside it.

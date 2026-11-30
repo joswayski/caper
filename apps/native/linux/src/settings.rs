@@ -628,6 +628,9 @@ impl App {
             settings.set_gtk_application_prefer_dark_theme(!doc.is_light());
         }
         self.theme_style.load_from_data(&theme_css(&doc));
+        self.ui
+            .rail_glow
+            .set_sidebar(crate::glow::rgb(&doc.surfaces.sidebar));
     }
 
     pub(super) fn load_notifications(&self, state: &mut State) {

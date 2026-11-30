@@ -1,0 +1,446 @@
+//! The selected space's liquid glow in the space rail, as web's
+//! `apps/web/src/spaces/spaceGlow.ts` shader: a plate in the sidebar's colour
+//! that melts out of the sidebar around the selected tile, rimmed in the space
+//! icon's own colours. Switching spaces flows the plate to the new tile on a
+//! spring, coating each tile it passes and picking up its colours; a light
+//! sweeps the rim once on arrival. Tiles cast soft shadows on the light.
+//!
+//! [`render`] rasterises one frame into premultiplied RGBA for the band of the
+//! rail around the plate, so callers only redraw a small image. Coordinates are
+//! the rail's points, y down, scrolled with the tiles. Apple
+//! (`SpaceGlow.swift`) and Android (`SpaceGlow.kt`) port these functions line
+//! for line; keep the four in step.
+
+/// An RGB colour with channels in 0..=1.
+pub type Rgb = [f32; 3];
+
+/// Monogram tiles and icons without a clear colour glow in Caper green.
+pub const DEFAULT_COLORS: [Rgb; 2] = [
+    [
+        0x77 as f32 / 255.0,
+        0xa6 as f32 / 255.0,
+        0x59 as f32 / 255.0,
+    ],
+    [
+        0x4c as f32 / 255.0,
+        0xc9 as f32 / 255.0,
+        0x70 as f32 / 255.0,
+    ],
+];
+
+/// How far above and below the plate the glow reaches, in points: the band
+/// [`render`] needs to cover.
+pub const REACH: f32 = 150.0;
+
+/// One frame's inputs.
+pub struct Frame<'a> {
+    /// The rail's width, its right edge meeting the sidebar.
+    pub rail_width: f32,
+    /// Half a tile's side and its corner radius.
+    pub tile_half: f32,
+    pub tile_radius: f32,
+    /// Every space tile's centre y, top to bottom; tiles sit centred in the rail.
+    pub tiles: &'a [f32],
+    /// The plate's centre y and velocity (points per second), from [`Spring`].
+    pub y: f32,
+    pub velocity: f32,
+    /// Seconds since the selection changed, for the rim's light sweep.
+    pub since_select: f32,
+    /// A free-running clock in seconds, for the glow's slow drift and breathing.
+    pub time: f32,
+    /// The two glow colours where the plate is now, from [`colors_at`].
+    pub colors: [Rgb; 2],
+    /// The sidebar's colour, which the plate is filled with.
+    pub sidebar: Rgb,
+}
+
+/// The plate's critically-damped-ish spring toward the selected tile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    pub y: f32,
+    pub velocity: f32,
+}
+
+impl Spring {
+    pub fn at(y: f32) -> Self {
+        Self { y, velocity: 0.0 }
+    }
+
+    /// Advances `dt` seconds toward `target`. Returns false once settled.
+    pub fn step(&mut self, target: f32, dt: f32) -> bool {
+        // Small steps keep the spring stable when a frame arrives late.
+        let mut left = dt.clamp(0.0, 0.1);
+        while left > 0.0 {
+            let h = left.min(1.0 / 120.0);
+            self.velocity += (170.0 * (target - self.y) - 22.0 * self.velocity) * h;
+            self.y += self.velocity * h;
+            left -= h;
+        }
+        if (target - self.y).abs() < 0.05 && self.velocity.abs() < 1.0 {
+            *self = Self::at(target);
+            return false;
+        }
+        true
+    }
+}
+
+/// The glow colours at plate position `y`, blending between the two nearest
+/// tiles so a moving plate takes on each icon it passes.
+pub fn colors_at(tiles: &[f32], colors: &[[Rgb; 2]], y: f32) -> [Rgb; 2] {
+    let count = tiles.len().min(colors.len());
+    if count == 0 {
+        return DEFAULT_COLORS;
+    }
+    if y <= tiles[0] {
+        return colors[0];
+    }
+    for i in 1..count {
+        if y <= tiles[i] {
+            let span = (tiles[i] - tiles[i - 1]).max(1.0);
+            let m = smoothstep(0.0, 1.0, (y - tiles[i - 1]) / span);
+            let mix3 =
+                |a: Rgb, b: Rgb| [mix(a[0], b[0], m), mix(a[1], b[1], m), mix(a[2], b[2], m)];
+            return [
+                mix3(colors[i - 1][0], colors[i][0]),
+                mix3(colors[i - 1][1], colors[i][1]),
+            ];
+        }
+    }
+    colors[count - 1]
+}
+
+/// The two strongest hues in an icon's RGBA pixels (straight alpha, any size;
+/// 32x32 or smaller is plenty), brightened to glow. None for grey icons.
+pub fn icon_colors(rgba: &[u8]) -> Option<[Rgb; 2]> {
+    const BINS: usize = 12;
+    let mut weight = [0.0f32; BINS];
+    let mut sum = [[0.0f32; 3]; BINS];
+    for px in rgba.as_chunks::<4>().0 {
+        if px[3] < 128 {
+            continue;
+        }
+        let rgb = [
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+        ];
+        let (h, s, v) = hsv(rgb);
+        if s < 0.25 || v < 0.2 {
+            continue;
+        }
+        let bin = ((h * BINS as f32) as usize).min(BINS - 1);
+        let w = s * v;
+        weight[bin] += w;
+        for c in 0..3 {
+            sum[bin][c] += rgb[c] * w;
+        }
+    }
+    let top = (0..BINS).max_by(|&a, &b| weight[a].total_cmp(&weight[b]))?;
+    // At least one percent of the icon's pixels must be colourful.
+    if weight[top] < 0.01 * (rgba.len() / 4) as f32 {
+        return None;
+    }
+    let second = (0..BINS)
+        .filter(|&b| {
+            let apart = b.abs_diff(top);
+            apart.min(BINS - apart) >= 2 && weight[b] >= 0.15 * weight[top]
+        })
+        .max_by(|&a, &b| weight[a].total_cmp(&weight[b]));
+    let glow = |bin: usize, lift: f32| {
+        let w = weight[bin];
+        let (h, s, v) = hsv([sum[bin][0] / w, sum[bin][1] / w, sum[bin][2] / w]);
+        rgb_from_hsv(h, s.clamp(0.5, 0.9), (v.max(0.85) + lift).min(1.0))
+    };
+    let first = glow(top, 0.0);
+    Some([
+        first,
+        second.map_or_else(|| glow(top, 0.15), |b| glow(b, 0.0)),
+    ])
+}
+
+/// Rasterises rows `top..top + rows` (in device pixels, `scale` per point) of
+/// the rail, `ceil(rail_width * scale)` pixels wide, as premultiplied RGBA8.
+pub fn render(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u8> {
+    let width = (frame.rail_width * scale).ceil() as usize;
+    let mut out = vec![0u8; width * rows * 4];
+    // Only tiles near the plate shape it or shade its light.
+    let near: Vec<f32> = frame
+        .tiles
+        .iter()
+        .copied()
+        .filter(|&t| (t - frame.y).abs() < REACH + 60.0)
+        .collect();
+    for row in 0..rows {
+        let py = (top + row) as f32 / scale + 0.5 / scale;
+        for col in 0..width {
+            let px = col as f32 / scale + 0.5 / scale;
+            let [r, g, b, a] = shade(frame, &near, px, py);
+            let i = (row * width + col) * 4;
+            out[i] = (r * 255.0 + 0.5) as u8;
+            out[i + 1] = (g * 255.0 + 0.5) as u8;
+            out[i + 2] = (b * 255.0 + 0.5) as u8;
+            out[i + 3] = (a * 255.0 + 0.5) as u8;
+        }
+    }
+    out
+}
+
+/// One point's premultiplied colour: the shader.
+pub fn shade(f: &Frame, tiles: &[f32], px: f32, py: f32) -> [f32; 4] {
+    let w = f.rail_width;
+    let h = f.tile_half;
+    let cx = w * 0.5;
+    let (qx, qy) = (px - cx, py - f.y);
+    let moving = (f.velocity.abs() / 260.0).clamp(0.0, 1.0);
+    let stretch = (f.velocity.abs() * 0.02).min(18.0);
+    // The plate runs from just inside the rail's left edge out under the sidebar.
+    let mut plate = sd_box(
+        px - (cx + 8.0),
+        qy,
+        cx + 2.0,
+        h + 5.0 + stretch,
+        f.tile_radius + 2.0,
+    );
+    let trail = sd_box(
+        px - (cx + 10.0),
+        py - (f.y - f.velocity * 0.06),
+        h + 6.0,
+        h - 4.0,
+        f.tile_radius,
+    );
+    plate = smin(plate, trail, 12.0);
+    for &t in tiles {
+        // While moving, the liquid coats each tile it passes, then drains off.
+        let dy = (t - f.y) / 46.0;
+        let g = moving * (-dy * dy).exp();
+        if g > 0.001 {
+            let coat = sd_box(
+                px - cx,
+                py - t,
+                h - 4.0 + 7.0 * g,
+                h - 4.0 + 7.0 * g,
+                f.tile_radius + 2.0 * g,
+            );
+            plate = smin(plate, coat + (1.0 - g) * 30.0, 10.0 * g + 0.01);
+        }
+    }
+    // Away from the plate and the rail's edge nothing is drawn (exact: every
+    // term below is zero there), which keeps CPU rendering cheap.
+    if plate > 16.0 && px < w - 12.0 {
+        return [0.0; 4];
+    }
+    let mut shadow = 1.0f32;
+    for &t in tiles {
+        // Every other tile casts a soft shadow on the light, from slightly above.
+        let away = (t - f.y) / 22.0;
+        let other = 1.0 - (-away * away).exp();
+        let s = sd_box(px - cx - 1.0, py - t - 3.0, h, h, f.tile_radius);
+        shadow = shadow.min(1.0 - 0.7 * other * (-s.max(0.0) / 5.0).exp());
+    }
+    let d = smin(plate, w - px, 9.0);
+    let fill = 1.0 - smoothstep(-0.5, 0.5, d);
+    let t = f.time;
+    let n = fbm(px * 0.05 + t * 0.14, py * 0.05 - t * 0.1);
+    let angle = qy.atan2(qx);
+    let m = (0.5 + 0.5 * (angle + t * 0.5).sin() + (n - 0.5) * 1.2).clamp(0.0, 1.0);
+    let [a, b] = f.colors;
+    let c = [mix(a[0], b[0], m), mix(a[1], b[1], m), mix(a[2], b[2], m)];
+    let near_plate = smoothstep(16.0, -2.0, plate);
+    // The rim keeps glowing along the rail's edge, fading away from the plate.
+    let along = (py - f.y).abs();
+    let trail_off = (-along / 70.0).exp() * (1.0 - smoothstep(REACH * 0.6, REACH, along));
+    let edge = near_plate.max(trail_off * smoothstep(w - 12.0, w - 1.0, px));
+    let breathe = 0.85 + 0.15 * (t * 1.3).sin();
+    let wash = fill
+        * near_plate
+        * (0.12 + 0.3 * n)
+        * breathe
+        * shadow
+        * (-(qx * qx + qy * qy).sqrt() / 52.0).exp();
+    let rim = (-d.abs() / 1.3).exp() * edge * 0.95 * breathe * mix(1.0, shadow, 0.6);
+    let haze = if d >= 0.0 {
+        (-d / 10.0).exp() * near_plate * 0.45 * breathe * shadow
+    } else {
+        0.0
+    };
+    let sweep_at = -std::f32::consts::FRAC_PI_2 + f.since_select * 7.0;
+    let off = (angle - sweep_at).sin().atan2((angle - sweep_at).cos());
+    let sweep =
+        (-off * off * 5.0).exp() * (1.0 - smoothstep(0.2, 1.1, f.since_select)) * near_plate;
+    let light = wash + rim + haze;
+    let white = sweep * (rim * 1.3 + haze);
+    let alpha = (fill + light + sweep * rim).clamp(0.0, 1.0);
+    // The light covers the plate rather than adding to it, so it still shows on
+    // light themes' near-white sidebars.
+    let cover = 1.0 - light.min(1.0);
+    let channel = |i: usize| (f.sidebar[i] * fill * cover + c[i] * light + white).min(alpha);
+    [channel(0), channel(1), channel(2), alpha]
+}
+
+fn sd_box(x: f32, y: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
+    let qx = x.abs() - half_w + r;
+    let qy = y.abs() - half_h + r;
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    outside + qx.max(qy).min(0.0) - r
+}
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    mix(b, a, h) - k * h * (1.0 - h)
+}
+
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn hash(x: f32, y: f32) -> f32 {
+    let v = (x * 127.1 + y * 311.7).sin() * 43758.547;
+    v - v.floor()
+}
+
+fn noise(x: f32, y: f32) -> f32 {
+    let (ix, iy) = (x.floor(), y.floor());
+    let (fx, fy) = (x - ix, y - iy);
+    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let top = mix(hash(ix, iy), hash(ix + 1.0, iy), ux);
+    let bottom = mix(hash(ix, iy + 1.0), hash(ix + 1.0, iy + 1.0), ux);
+    mix(top, bottom, uy)
+}
+
+/// Three octaves of value noise: the glow's slow colour drift.
+fn fbm(mut x: f32, mut y: f32) -> f32 {
+    let (mut v, mut a) = (0.0, 0.5);
+    for _ in 0..3 {
+        v += a * noise(x, y);
+        x = x * 2.03 + 1.7;
+        y = y * 2.03 + 9.2;
+        a *= 0.5;
+    }
+    v
+}
+
+fn hsv([r, g, b]: Rgb) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let h = if delta == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / delta).rem_euclid(6.0) / 6.0
+    } else if max == g {
+        ((b - r) / delta + 2.0) / 6.0
+    } else {
+        ((r - g) / delta + 4.0) / 6.0
+    };
+    (h, if max == 0.0 { 0.0 } else { delta / max }, max)
+}
+
+fn rgb_from_hsv(h: f32, s: f32, v: f32) -> Rgb {
+    let k = |n: f32| {
+        let k = (n + h * 6.0).rem_euclid(6.0);
+        v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+    };
+    [k(5.0), k(3.0), k(1.0)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIDEBAR: Rgb = [13.0 / 255.0, 14.0 / 255.0, 17.0 / 255.0];
+
+    fn frame(tiles: &[f32], y: f32, velocity: f32) -> Frame<'_> {
+        Frame {
+            rail_width: 60.0,
+            tile_half: 20.0,
+            tile_radius: 13.0,
+            tiles,
+            y,
+            velocity,
+            since_select: 5.0,
+            time: 1.0,
+            colors: [[0.2, 0.3, 1.0], [1.0, 0.2, 0.3]],
+            sidebar: SIDEBAR,
+        }
+    }
+
+    #[test]
+    fn the_plate_fills_around_the_selected_tile_and_nowhere_else() {
+        let tiles = [34.0, 84.0, 134.0, 184.0];
+        let f = frame(&tiles, 134.0, 0.0);
+        // Beside the tile, between it and the sidebar: opaque sidebar colour.
+        let beside = shade(&f, &tiles, 55.0, 134.0);
+        assert_eq!(beside[3], 1.0);
+        // Two tiles up, in the rail's middle: nothing drawn.
+        assert!(shade(&f, &tiles, 30.0, 34.0)[3] < 0.01);
+        // The rim just left of the tile glows in the icon's colours.
+        let rim = shade(&f, &tiles, 6.0, 134.0);
+        assert!(rim[3] > 0.3 && rim[2] > rim[1], "{rim:?}");
+    }
+
+    #[test]
+    fn a_moving_plate_coats_the_tile_it_passes() {
+        let tiles = [34.0, 84.0, 134.0];
+        // Between tiles, left of centre: bare rail at rest, liquid in motion.
+        let at_rest = shade(&frame(&tiles, 70.0, 0.0), &tiles, 12.0, 98.0);
+        let moving = shade(&frame(&tiles, 70.0, 900.0), &tiles, 12.0, 98.0);
+        assert!(
+            at_rest[3] < 0.5 && moving[3] > 0.99,
+            "{at_rest:?} {moving:?}"
+        );
+    }
+
+    #[test]
+    fn colors_blend_between_the_tiles_the_plate_passes() {
+        let red = [[1.0, 0.0, 0.0]; 2];
+        let blue = [[0.0, 0.0, 1.0]; 2];
+        let tiles = [0.0, 50.0];
+        assert_eq!(colors_at(&tiles, &[red, blue], -10.0), red);
+        assert_eq!(colors_at(&tiles, &[red, blue], 50.0), blue);
+        let middle = colors_at(&tiles, &[red, blue], 25.0)[0];
+        assert!((middle[0] - 0.5).abs() < 1e-6 && (middle[2] - 0.5).abs() < 1e-6);
+        assert_eq!(colors_at(&[], &[], 0.0), DEFAULT_COLORS);
+    }
+
+    #[test]
+    fn icon_colors_find_the_two_strongest_hues() {
+        // A blue icon with a red stripe on a white ground.
+        let mut rgba = Vec::new();
+        for i in 0..100 {
+            let px: [u8; 4] = match i {
+                0..=49 => [26, 31, 168, 255],
+                50..=69 => [194, 26, 43, 255],
+                _ => [245, 247, 251, 255],
+            };
+            rgba.extend_from_slice(&px);
+        }
+        let [first, second] = icon_colors(&rgba).expect("colourful");
+        assert!(first[2] > first[0] && first[2] > first[1], "{first:?}");
+        assert!(second[0] > second[2], "{second:?}");
+        // Grey icons fall back to the default.
+        assert_eq!(icon_colors(&[128, 128, 128, 255].repeat(50)), None);
+    }
+
+    #[test]
+    fn the_spring_settles_on_its_target() {
+        let mut spring = Spring::at(0.0);
+        let mut steps = 0;
+        while spring.step(200.0, 1.0 / 60.0) {
+            steps += 1;
+            assert!(steps < 240, "unsettled after four seconds");
+        }
+        assert_eq!(spring, Spring::at(200.0));
+    }
+
+    #[test]
+    fn render_covers_the_requested_rows() {
+        let tiles = [34.0];
+        let pixels = render(&frame(&tiles, 34.0, 0.0), 2.0, 10, 20);
+        assert_eq!(pixels.len(), 120 * 20 * 4);
+    }
+}

@@ -1,0 +1,80 @@
+package chat.caper.android
+
+import chat.caper.android.SpaceGlow.Frame
+import chat.caper.android.SpaceGlow.Rgb
+import chat.caper.android.SpaceGlow.Spring
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The cases of `space_glow.rs`'s tests, which this port must keep passing. */
+class SpaceGlowTest {
+    private val sidebar = Rgb(13f / 255f, 14f / 255f, 17f / 255f)
+
+    private fun frame(tiles: FloatArray, y: Float, velocity: Float) = Frame(
+        railWidth = 60f, tileHalf = 20f, tileRadius = 13f, tiles = tiles, y = y, velocity = velocity,
+        sinceSelect = 5f, time = 1f, colors = Rgb(0.2f, 0.3f, 1f) to Rgb(1f, 0.2f, 0.3f), sidebar = sidebar,
+    )
+
+    @Test fun thePlateFillsAroundTheSelectedTileAndNowhereElse() {
+        val tiles = floatArrayOf(34f, 84f, 134f, 184f)
+        val f = frame(tiles, 134f, 0f)
+        // Beside the tile, between it and the sidebar: opaque sidebar colour.
+        assertEquals(1f, SpaceGlow.shade(f, tiles, 55f, 134f)[3], 0f)
+        // Two tiles up, in the rail's middle: nothing drawn.
+        assertTrue(SpaceGlow.shade(f, tiles, 30f, 34f)[3] < 0.01f)
+        // The rim just left of the tile glows in the icon's colours.
+        val rim = SpaceGlow.shade(f, tiles, 6f, 134f)
+        assertTrue(rim.contentToString(), rim[3] > 0.3f && rim[2] > rim[1])
+    }
+
+    @Test fun aMovingPlateCoatsTheTileItPasses() {
+        val tiles = floatArrayOf(34f, 84f, 134f)
+        // Between tiles, left of centre: bare rail at rest, liquid in motion.
+        val atRest = SpaceGlow.shade(frame(tiles, 70f, 0f), tiles, 12f, 98f)
+        val moving = SpaceGlow.shade(frame(tiles, 70f, 900f), tiles, 12f, 98f)
+        assertTrue("${atRest.contentToString()} ${moving.contentToString()}", atRest[3] < 0.5f && moving[3] > 0.99f)
+    }
+
+    @Test fun colorsBlendBetweenTheTilesThePlatePasses() {
+        val red = Rgb(1f, 0f, 0f).let { it to it }
+        val blue = Rgb(0f, 0f, 1f).let { it to it }
+        val tiles = floatArrayOf(0f, 50f)
+        assertEquals(red, SpaceGlow.colorsAt(tiles, listOf(red, blue), -10f))
+        assertEquals(blue, SpaceGlow.colorsAt(tiles, listOf(red, blue), 50f))
+        val middle = SpaceGlow.colorsAt(tiles, listOf(red, blue), 25f).first
+        assertEquals(0.5f, middle.r, 1e-6f)
+        assertEquals(0.5f, middle.b, 1e-6f)
+        assertEquals(SpaceGlow.DEFAULT_COLORS, SpaceGlow.colorsAt(floatArrayOf(), emptyList(), 0f))
+    }
+
+    @Test fun iconColorsFindTheTwoStrongestHues() {
+        // A blue icon with a red stripe on a white ground.
+        val argb = IntArray(100) {
+            when (it) {
+                in 0..49 -> 0xff1a1fa8.toInt()
+                in 50..69 -> 0xffc21a2b.toInt()
+                else -> 0xfff5f7fb.toInt()
+            }
+        }
+        val colors = SpaceGlow.iconColors(argb)
+        assertNotNull(colors)
+        val (first, second) = colors!!
+        assertTrue("$first", first.b > first.r && first.b > first.g)
+        assertTrue("$second", second.r > second.b)
+        // Grey icons fall back to the default.
+        assertNull(SpaceGlow.iconColors(IntArray(50) { 0xff808080.toInt() }))
+    }
+
+    @Test fun theSpringSettlesOnItsTarget() {
+        val spring = Spring.at(0f)
+        var steps = 0
+        while (spring.step(200f, 1f / 60f)) {
+            steps += 1
+            assertTrue("unsettled after four seconds", steps < 240)
+        }
+        assertEquals(Spring.at(200f), spring)
+    }
+}

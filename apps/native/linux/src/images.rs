@@ -175,6 +175,9 @@ struct Pictures {
     /// Pictures (asset id and URL) asked for while the fetches were busy,
     /// the latest last: one starts as each fetch finishes.
     waiting: Vec<(String, String)>,
+    /// Each loaded picture's two glow colours (`caper_client::space_glow`),
+    /// `None` for one without a clear colour.
+    glows: HashMap<String, Option<[caper_client::space_glow::Rgb; 2]>>,
 }
 
 pub struct Images {
@@ -411,6 +414,9 @@ impl Images {
     ) {
         let mut pictures = self.pictures.borrow_mut();
         pictures.loading.remove(&asset);
+        if let Some((first, _)) = frames.as_ref().and_then(|frames| frames.first()) {
+            pictures.glows.insert(asset.clone(), glow(first));
+        }
         let frames: Option<AnimationFrames> = frames.and_then(|frames| {
             frames
                 .iter()
@@ -449,6 +455,18 @@ impl Images {
         self.pictures.borrow().animations.get(asset).cloned()
     }
 
+    /// `avatar`'s glow colours: its loaded picture's, else (an initial, a
+    /// picture still loading or without a clear colour) Caper green.
+    pub fn glow_colors(&self, avatar: &Avatar) -> [caper_client::space_glow::Rgb; 2] {
+        let pictures = self.pictures.borrow();
+        avatar
+            .picture
+            .as_ref()
+            .filter(|(asset, _)| pictures.ready.contains_key(asset))
+            .and_then(|(asset, _)| *pictures.glows.get(asset)?)
+            .unwrap_or(caper_client::space_glow::DEFAULT_COLORS)
+    }
+
     pub fn clear_pictures(&self) {
         self.media.clear();
         let mut pictures = self.pictures.borrow_mut();
@@ -457,6 +475,7 @@ impl Images {
         pictures.shown.clear();
         pictures.waiting.clear();
         pictures.failed.clear();
+        pictures.glows.clear();
     }
 }
 
@@ -637,6 +656,16 @@ fn fit(frames: caper_client::pictures::Frames, edge: u32) -> caper_client::pictu
             (Rgba::from_image(fitted), delay)
         })
         .collect()
+}
+
+/// A picture's glow colours, sampled at most 32 px square.
+fn glow(image: &Rgba) -> Option<[caper_client::space_glow::Rgb; 2]> {
+    let [width, height] = image.size;
+    if width.max(height) <= 32 {
+        return caper_client::space_glow::icon_colors(&image.pixels);
+    }
+    let full = image::RgbaImage::from_raw(width as u32, height as u32, image.pixels.clone())?;
+    caper_client::space_glow::icon_colors(&image::imageops::thumbnail(&full, 32, 32))
 }
 
 fn texture(image: &Rgba) -> Option<gdk::Texture> {
