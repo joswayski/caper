@@ -4,20 +4,45 @@ import SwiftUI
 import UIKit
 #elseif os(macOS)
 import AppKit
+import SwiftUI
 #endif
 
 // Scheduled messages' native surfaces (docs/media.md, "Scheduled messages >
-// Clients"): the clock button's Schedule message menu, the list behind the bar
-// above the composer, the custom time dialog and Delete's confirmation. The
-// rules and wording come from `ScheduleTime`, `ScheduleMenu` and `ChatModel`.
+// Clients"): the clock button's Schedule message menu, the list under the bar
+// above the composer, the custom time dialog, Edit, and the confirmations of
+// Delete and Send now. The rules and wording come from `ScheduleTime`,
+// `ScheduleMenu` and `ChatModel`.
+
+/// Edit's text, shared by its field and Save; `changed` follows typing.
+@MainActor final class ScheduledEditDraft {
+    var text: String { didSet { changed?() } }
+    var changed: (() -> Void)?
+    init(_ text: String) { self.text = text }
+}
 
 @MainActor enum ScheduleActions {
-    /// Runs one list action; a refusal shows where the conversation's errors do.
-    static func run(_ chat: ChatModel, _ work: @escaping () async throws -> Void) {
+    /// Send now. In a one-to-one DM whose recipient has Do Not Disturb on,
+    /// `confirm` asks first with the notice instead; a refusal shows where
+    /// the conversation's errors do.
+    static func sendNow(_ chat: ChatModel, _ message: ScheduledMessage, confirm: @escaping (String) -> Void) {
         Task { @MainActor in
-            do { try await work() } catch { chat.error = FriendlyError.message(for: error) }
+            await chat.loadConversationTimeZones()
+            if let notice = chat.sendNowNotice(message) { confirm(notice); return }
+            do { try await chat.sendScheduledNow(message) } catch { chat.error = FriendlyError.message(for: error) }
         }
     }
+
+    /// What the list's rows show, so they are rebuilt only when it changes.
+    static func signature(_ list: [ScheduledMessage], now: Date = Date(), zone: TimeZone = .current) -> [String] {
+        list.map { message in
+            [message.id, ScheduleTime.rowContext(message) ?? "", ScheduleTime.rowText(message) ?? "",
+             ScheduleTime.rowDetail(message, now: now, in: zone)].joined(separator: "\u{1}")
+        }
+    }
+
+    static let sendNowTitle = "Send now?"
+    static let editTitle = "Edit scheduled message"
+    static let editDetail = "It keeps its time."
 
     /// Whether a rescheduled message was picked in the DM recipient's zone, so the dialog starts there.
     static func recipientTime(target: ScheduleTarget, rescheduling message: ScheduledMessage?) -> Bool {
@@ -114,32 +139,92 @@ import AppKit
         return elements
     }
 
-    /// The bar's list: a row per message (a reply or forward's context, its
-    /// text or file count, then when it sends or why it was not sent) with
-    /// Send now, Reschedule, Edit and Delete.
-    public static func listMenu(chat: ChatModel, reschedule: @escaping (ScheduledMessage) -> Void,
-                                delete: @escaping (ScheduledMessage) -> Void) -> [UIMenuElement] {
+    /// The list under the bar: a row per message (a reply or forward's
+    /// context, its text on up to two lines, then when it sends or why it was
+    /// not sent) and a menu of Send now, Reschedule, Edit and Delete, whose
+    /// dialogs open over `presenter`.
+    static func listRows(chat: ChatModel, from presenter: UIViewController) -> [UIView] {
         let now = Date(), zone = TimeZone.current
-        return chat.scheduledHere.map { message -> UIMenuElement in
-            var actions: [UIMenuElement] = [
-                UIAction(title: "Send now", image: UIImage(systemName: "paperplane")) { _ in
-                    ScheduleActions.run(chat) { try await chat.sendScheduledNow(message) }
-                },
-                UIAction(title: "Reschedule", image: UIImage(systemName: "clock")) { _ in reschedule(message) },
-            ]
-            if chat.canEditScheduled(message) {
-                actions.append(UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
-                    ScheduleActions.run(chat) { try await chat.editScheduled(message) }
-                })
+        return chat.scheduledHere.map { message -> UIView in
+            var lines: [UIView] = []
+            if let context = ScheduleTime.rowContext(message) {
+                let label = UIKitMessageDialog.label(context, size: 11, bold: true)
+                label.textColor = CaperTheme.UI.muted
+                lines.append(label)
             }
-            actions.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in delete(message) })
-            // A reply or forward's context heads the row, its text under it.
-            let heading = ScheduleTime.rowHeading(message)
-            let row = UIMenu(title: heading.title, children: actions)
-            let detail = ScheduleTime.rowDetail(message, now: now, in: zone)
-            row.subtitle = heading.preview.map { "\($0)\n\(detail)" } ?? detail
+            if let text = ScheduleTime.rowText(message) {
+                let label = UIKitMessageDialog.label(text, size: 13)
+                label.numberOfLines = 2; label.lineBreakMode = .byTruncatingTail
+                lines.append(label)
+            }
+            let detail = UIKitMessageDialog.label(ScheduleTime.rowDetail(message, now: now, in: zone), size: 11, error: message.isFailed)
+            if !message.isFailed { detail.textColor = CaperTheme.UI.muted }
+            lines.append(detail)
+            let text = UIStackView(arrangedSubviews: lines)
+            text.axis = .vertical; text.spacing = 2
+            var config = UIButton.Configuration.plain()
+            config.image = UIImage(systemName: "ellipsis.circle")
+            config.baseForegroundColor = CaperTheme.UI.muted
+            let more = UIButton(configuration: config)
+            more.accessibilityLabel = "Scheduled message actions"
+            more.showsMenuAsPrimaryAction = true
+            more.menu = UIMenu(children: rowActions(chat: chat, message: message, from: presenter))
+            more.setContentHuggingPriority(.required, for: .horizontal)
+            more.setContentCompressionResistancePriority(.required, for: .horizontal)
+            more.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            let row = UIStackView(arrangedSubviews: [text, more])
+            row.alignment = .center; row.spacing = 8
+            row.accessibilityIdentifier = "scheduled-message-row"
             return row
         }
+    }
+
+    /// One row's Send now, Reschedule, Edit and Delete.
+    private static func rowActions(chat: ChatModel, message: ScheduledMessage, from presenter: UIViewController) -> [UIMenuElement] {
+        [
+            UIAction(title: "Send now", image: UIImage(systemName: "paperplane")) { [weak presenter] _ in
+                ScheduleActions.sendNow(chat, message) { notice in
+                    guard let presenter else { return }
+                    presentSendNow(chat: chat, message: message, notice: notice, from: presenter)
+                }
+            },
+            UIAction(title: "Reschedule", image: UIImage(systemName: "clock")) { [weak presenter] _ in
+                Task { @MainActor in
+                    await chat.loadConversationTimeZones()
+                    guard let presenter else { return }
+                    presentCustomTime(chat: chat, rescheduling: message, from: presenter)
+                }
+            },
+            UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { [weak presenter] _ in
+                guard let presenter else { return }
+                presentEdit(chat: chat, message: message, from: presenter)
+            },
+            UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak presenter] _ in
+                guard let presenter else { return }
+                presentDelete(chat: chat, message: message, from: presenter)
+            },
+        ]
+    }
+
+    /// Edit: the text in a field with Cancel and Save, as a sheet over `presenter`.
+    static func presentEdit(chat: ChatModel, message: ScheduledMessage, from presenter: UIViewController) {
+        guard presenter.presentedViewController == nil else { return }
+        let dialog = UIKitScheduledEditDialog(chat: chat, message: message, close: { [weak presenter] in
+            presenter?.presentedViewController?.dismiss(animated: true)
+        })
+        UIKitHosting.sheet(dialog, background: CaperTheme.raised)
+        presenter.present(dialog, animated: true)
+    }
+
+    /// Send now asks first when the DM recipient has Do Not Disturb on.
+    static func presentSendNow(chat: ChatModel, message: ScheduledMessage, notice: String, from presenter: UIViewController) {
+        guard presenter.presentedViewController == nil else { return }
+        let confirmation = UIKitConfirmationDialog(title: ScheduleActions.sendNowTitle, detail: notice, action: "Send now",
+                                                   pendingLabel: "Sending…",
+                                                   close: { [weak presenter] in presenter?.presentedViewController?.dismiss(animated: false) },
+                                                   perform: { try await chat.sendScheduledNow(message) })
+        UIKitHosting.sheet(confirmation, background: CaperTheme.surface)
+        presenter.present(confirmation, animated: false)
     }
 
     /// Custom time… (or Reschedule for `message`) as a sheet over `presenter`.
@@ -288,6 +373,89 @@ import AppKit
         }
     }
 }
+
+/// The list under the scheduled bar: as tall as its rows, up to `cap`, then it scrolls.
+@MainActor final class UIKitScheduledListScroll: UIScrollView {
+    var cap: CGFloat = 220
+    override var contentSize: CGSize {
+        didSet { if oldValue.height != contentSize.height { invalidateIntrinsicContentSize() } }
+    }
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: min(contentSize.height, cap))
+    }
+}
+
+/// Edit: the scheduled message's text in a field with Cancel and Save. It
+/// keeps its time; Escape cancels and Command-Return saves.
+@MainActor final class UIKitScheduledEditDialog: UIKitMessageDialog {
+    private let chat: ChatModel
+    private let message: ScheduledMessage
+    private let draft: ScheduledEditDraft
+    private var composer: NativeDialogComposer!
+    private let status = UIKitMessageDialog.label("", error: true)
+    private var save: UIButton?
+    private var cancel: UIButton?
+    private var pending = false
+    override var dismissDisabled: Bool { pending }
+
+    init(chat: ChatModel, message: ScheduledMessage, close: @escaping () -> Void) {
+        self.chat = chat; self.message = message; draft = ScheduledEditDraft(message.text)
+        super.init(title: ScheduleActions.editTitle, close: close)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.accessibilityIdentifier = "scheduled-edit-dialog"
+        let draft = self.draft
+        composer = NativeDialogComposer(text: Binding(get: { draft.text }, set: { draft.text = $0 }),
+                                        placeholder: "Message", identifier: "scheduled-edit-text", height: 150)
+        draft.changed = { [weak self] in self?.render() }
+        let note = Self.label(ScheduleActions.editDetail)
+        note.textColor = CaperTheme.UI.muted
+        let cancel = Self.button("Cancel") { [weak self] in if self?.pending == false { self?.close() } }
+        let save = Self.button("Save", primary: true) { [weak self] in self?.run() }
+        save.accessibilityIdentifier = "scheduled-edit-save"
+        self.cancel = cancel; self.save = save
+        let actions = UIStackView(arrangedSubviews: [cancel, save]); actions.spacing = 8; actions.distribution = .fillEqually
+        for row in [note, composer!, status, actions] as [UIView] { body.addArrangedSubview(row) }
+        render()
+    }
+    override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); composer.focus() }
+    override var keyCommands: [UIKeyCommand]? {
+        let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelEdit))
+        escape.wantsPriorityOverSystemBehavior = true
+        return [escape, UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(saveEdit))]
+    }
+    @objc private func cancelEdit() { if !pending { close() } }
+    @objc private func saveEdit() { run() }
+
+    override func render() {
+        save?.isEnabled = !pending && message.canSave(text: draft.text)
+        save?.configuration?.title = pending ? "Saving…" : "Save"
+        cancel?.isEnabled = !pending
+        status.isHidden = status.text?.isEmpty != false
+        updateDismissGuard()
+    }
+
+    private func run() {
+        guard !pending, message.canSave(text: draft.text) else { return }
+        pending = true; status.text = nil; composer.update(editable: false); render()
+        let text = draft.text
+        Task { [weak self, chat, message] in
+            do {
+                try await chat.editScheduled(message, text: text)
+                self?.pending = false
+                self?.close()
+            } catch {
+                self?.pending = false
+                self?.status.text = FriendlyError.message(for: error)
+                self?.composer.update(editable: true)
+                self?.render()
+            }
+        }
+    }
+}
 #endif
 
 #if os(macOS)
@@ -322,21 +490,16 @@ import AppKit
         return items
     }
 
-    /// The bar's list (see `UIKitSchedule.listMenu`).
-    public static func listItems(chat: ChatModel, reschedule: @escaping (ScheduledMessage) -> Void,
-                                 delete: @escaping (ScheduledMessage) -> Void) -> [CaperMenuItem] {
-        let now = Date(), zone = TimeZone.current
-        return chat.scheduledHere.map { message -> CaperMenuItem in
-            var actions: [CaperMenuItem] = [.note(ScheduleTime.rowDetail(message, now: now, in: zone))]
-            actions.append(.action("Send now") { ScheduleActions.run(chat) { try await chat.sendScheduledNow(message) } })
-            actions.append(.action("Reschedule") { reschedule(message) })
-            if chat.canEditScheduled(message) {
-                actions.append(.action("Edit") { ScheduleActions.run(chat) { try await chat.editScheduled(message) } })
-            }
-            actions.append(.action("Delete", destructive: true) { delete(message) })
-            // A reply or forward's context heads the row, its text under it.
-            let heading = ScheduleTime.rowHeading(message)
-            return CaperMenuItem(title: heading.title, detail: heading.preview, kind: .submenu(actions))
+    /// Edit: the text in a field with Cancel and Save, as a sheet on `parent`'s window.
+    static func presentEdit(chat: ChatModel, message: ScheduledMessage, in parent: NSView) {
+        present(in: parent, width: 500) { close in AppKitScheduledEditDialog(chat: chat, message: message, close: close) }
+    }
+
+    /// Send now asks first when the DM recipient has Do Not Disturb on.
+    static func presentSendNow(chat: ChatModel, message: ScheduledMessage, notice: String, in parent: NSView) {
+        present(in: parent, width: 500) { close in
+            AppKitConfirmationDialog(title: ScheduleActions.sendNowTitle, detail: notice, action: "Send now", pendingLabel: "Sending…",
+                                     close: close, perform: { try await chat.sendScheduledNow(message) })
         }
     }
 
@@ -626,6 +789,200 @@ import AppKit
     private func show(_ problem: String) {
         error.stringValue = problem; error.isHidden = false
         render()
+    }
+}
+
+/// The list under the scheduled bar (see `UIKitSchedule.listRows`): each
+/// message's context, its text on up to two lines, when it sends or why it
+/// was not sent, then Send now, Reschedule, Edit and Delete. As tall as its
+/// rows up to `cap`, then it scrolls.
+@MainActor public final class AppKitScheduledList: NSView {
+    private let chat: ChatModel
+    private let stack = AppKitKit.stack([], spacing: 12)
+    private let document = AppKitKitFlippedView()
+    private let scroll = NSScrollView()
+    private var stackWidth: NSLayoutConstraint!
+    private var wrapping: [NSTextField] = []
+    private var signature: [String] = []
+    private let cap: CGFloat = 220
+    public override var isFlipped: Bool { true }
+
+    public init(chat: ChatModel) {
+        self.chat = chat
+        super.init(frame: .zero)
+        setAccessibilityIdentifier("scheduled-messages-list")
+        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
+        scroll.documentView = document
+        document.addSubview(stack)
+        let width = stack.widthAnchor.constraint(equalToConstant: 1); stackWidth = width
+        NSLayoutConstraint.activate([
+            width, stack.leadingAnchor.constraint(equalTo: document.leadingAnchor), stack.topAnchor.constraint(equalTo: document.topAnchor),
+        ])
+        addSubview(scroll)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        scroll.frame = bounds
+    }
+
+    /// Rebuilds the rows when what they show changed; true when it did.
+    @discardableResult public func update() -> Bool {
+        let now = Date(), zone = TimeZone.current, list = chat.scheduledHere
+        let next = ScheduleActions.signature(list, now: now, zone: zone)
+        guard next != signature else { return false }
+        signature = next
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        wrapping = []
+        for message in list {
+            let row = self.row(message, now: now, zone: zone)
+            stack.addArrangedSubview(row)
+            AppKitKit.fillWidth(row, of: stack)
+        }
+        return true
+    }
+
+    /// The rows' height at `width`, up to `cap`.
+    public func height(for width: CGFloat) -> CGFloat {
+        guard !signature.isEmpty else { return 0 }
+        let width = max(1, width)
+        stackWidth.constant = width
+        for label in wrapping { label.preferredMaxLayoutWidth = width }
+        stack.layoutSubtreeIfNeeded()
+        let height = ceil(stack.fittingSize.height)
+        document.setFrameSize(NSSize(width: width, height: height))
+        return min(height, cap)
+    }
+
+    private func row(_ message: ScheduledMessage, now: Date, zone: TimeZone) -> NSView {
+        var lines: [NSView] = []
+        if let context = ScheduleTime.rowContext(message) {
+            lines.append(AppKitKit.label(context, size: 11, weight: .bold, color: AppKitKit.muted, wraps: false))
+        }
+        if let text = ScheduleTime.rowText(message) {
+            let label = AppKitKit.label(text, size: 13)
+            label.maximumNumberOfLines = 2
+            label.lineBreakMode = .byWordWrapping
+            label.cell?.truncatesLastVisibleLine = true
+            wrapping.append(label); lines.append(label)
+        }
+        let detail = AppKitKit.label(ScheduleTime.rowDetail(message, now: now, in: zone), size: 11,
+                                     color: message.isFailed ? AppKitKit.error : AppKitKit.muted)
+        wrapping.append(detail); lines.append(detail)
+        let buttons = NSStackView(views: [
+            AppKitKitButton("Send now", kind: .plain) { [weak self] in self?.sendNow(message) },
+            AppKitKitButton("Reschedule", kind: .plain) { [weak self] in self?.reschedule(message) },
+            AppKitKitButton("Edit", kind: .plain) { [weak self] in self?.edit(message) },
+            AppKitKitButton("Delete", kind: .plain) { [weak self] in self?.delete(message) },
+        ])
+        buttons.orientation = .horizontal; buttons.spacing = 4
+        let row = AppKitKit.stack(lines + [buttons as NSView], spacing: 2)
+        row.setAccessibilityIdentifier("scheduled-message-row")
+        for line in lines { AppKitKit.fillWidth(line, of: row) }
+        return row
+    }
+
+    private func sendNow(_ message: ScheduledMessage) {
+        let chat = self.chat
+        ScheduleActions.sendNow(chat, message) { [weak self] notice in
+            guard let self else { return }
+            AppKitSchedule.presentSendNow(chat: chat, message: message, notice: notice, in: self)
+        }
+    }
+
+    private func reschedule(_ message: ScheduledMessage) {
+        let chat = self.chat
+        Task { @MainActor [weak self] in
+            await chat.loadConversationTimeZones()
+            guard let self else { return }
+            AppKitSchedule.presentCustomTime(chat: chat, rescheduling: message, in: self)
+        }
+    }
+
+    private func edit(_ message: ScheduledMessage) { AppKitSchedule.presentEdit(chat: chat, message: message, in: self) }
+    private func delete(_ message: ScheduledMessage) { AppKitSchedule.presentDelete(chat: chat, message: message, in: self) }
+}
+
+/// Edit on the Mac (see `UIKitScheduledEditDialog`): the text in a field with
+/// Cancel and Save. Return saves and Escape cancels; it keeps its time.
+@MainActor final class AppKitScheduledEditDialog: NSView, AppKitDialogContent {
+    private let chat: ChatModel
+    private let message: ScheduledMessage
+    private let draft: ScheduledEditDraft
+    private let close: () -> Void
+    private let header: AppKitDialogHeader
+    private var composer: NativeDialogComposer!
+    private let error = AppKitKit.label("", size: 12, color: AppKitKit.error)
+    private var cancel: AppKitKitButton!
+    private var save: AppKitKitButton!
+    private var focused = false
+    private(set) var dismissDisabled = false
+
+    init(chat: ChatModel, message: ScheduledMessage, close: @escaping () -> Void) {
+        let draft = ScheduledEditDraft(message.text)
+        self.chat = chat; self.message = message; self.draft = draft; self.close = close
+        var dismiss: () -> Void = {}
+        header = AppKitDialogHeader(title: ScheduleActions.editTitle, detail: ScheduleActions.editDetail) { dismiss() }
+        super.init(frame: .zero)
+        dismiss = { [weak self] in if self?.dismissDisabled == false { close() } }
+        setAccessibilityIdentifier("scheduled-edit-dialog")
+        let composer = NativeDialogComposer(text: Binding(get: { draft.text }, set: { draft.text = $0 }), placeholder: "Message",
+                                            identifier: "scheduled-edit-text", height: 120, submit: { [weak self] in self?.run() })
+        self.composer = composer
+        draft.changed = { [weak self] in self?.render() }
+        cancel = AppKitKitButton("Cancel") { [weak self] in if self?.dismissDisabled == false { close() } }
+        cancel.keyEquivalent = "\u{1b}"
+        save = AppKitKitButton("Save", kind: .primary) { [weak self] in self?.run() }
+        save.setAccessibilityIdentifier("scheduled-edit-save")
+        error.isHidden = true
+        let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let buttons = NSStackView(views: [spacer, cancel, save]); buttons.orientation = .horizontal; buttons.spacing = 8
+        let body = AppKitKit.stack([composer, error, buttons], spacing: 12)
+        for row in [composer, error, buttons] as [NSView] { AppKitKit.fillWidth(row, of: body) }
+        addSubview(header); addSubview(body)
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: leadingAnchor), header.trailingAnchor.constraint(equalTo: trailingAnchor),
+            header.topAnchor.constraint(equalTo: topAnchor),
+            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
+            body.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 22),
+            body.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -22),
+        ])
+        render()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !focused else { return }
+        focused = true
+        DispatchQueue.main.async { [weak self] in self?.composer.focus() }
+    }
+
+    private func render() {
+        save.isEnabled = !dismissDisabled && message.canSave(text: draft.text)
+        save.title = dismissDisabled ? "Saving…" : "Save"
+        cancel.isEnabled = !dismissDisabled; header.close.isEnabled = !dismissDisabled
+    }
+
+    private func run() {
+        guard !dismissDisabled, message.canSave(text: draft.text) else { return }
+        dismissDisabled = true; error.isHidden = true; composer.update(editable: false); render()
+        let text = draft.text
+        Task { [weak self, chat, message, close] in
+            do {
+                try await chat.editScheduled(message, text: text)
+                self?.dismissDisabled = false
+                close()
+            } catch {
+                self?.dismissDisabled = false
+                self?.error.stringValue = FriendlyError.message(for: error)
+                self?.error.isHidden = false
+                self?.composer.update(editable: true)
+                self?.render()
+            }
+        }
     }
 }
 #endif

@@ -204,8 +204,12 @@ import CaperCore
     /// Schedule message, beside the composer's tools while there is something
     /// to send and no reply is set (the conversation's composer only).
     private lazy var schedule = NativeButton.icon("Schedule message", symbol: "clock") { [weak self] in self?.showScheduleMenu() }
-    /// The conversation's pending and failed scheduled messages: opens their list.
-    private lazy var scheduledBar = NativeButton("") { [weak self] in self?.showScheduledList() }
+    /// The conversation's pending and failed scheduled messages: shows and
+    /// hides their list under it, open when the conversation opens.
+    private lazy var scheduledBar = NativeButton("") { [weak self] in self?.toggleScheduledList() }
+    private lazy var scheduledList = AppKitScheduledList(chat: model.chat)
+    private var scheduledListOpen = true
+    private var scheduledListChannel: String?
     private var joiningChannelID: String?
     private lazy var join = NativeButton("Join channel", primary: true) { [weak self] in
         guard let self, self.joiningChannelID == nil, let channel = self.model.selectedChannel else { return }
@@ -245,6 +249,8 @@ import CaperCore
         [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
         stage.addSubview(schedule, positioned: .below, relativeTo: send)
         stage.addSubview(scheduledBar, positioned: .below, relativeTo: suggestions)
+        stage.addSubview(scheduledList, positioned: .below, relativeTo: suggestions)
+        scheduledList.isHidden = true
         schedule.isHidden = true
         schedule.setAccessibilityIdentifier("schedule-message")
         scheduledBar.isHidden = true
@@ -832,11 +838,15 @@ import CaperCore
         // Directly over the field, the row takes the 4 points its ring used
         // to, as web's typing row sits 2 above the field: the field then has
         // as much room above it as below.
-        // The scheduled bar sits on top of what stacks over the field.
+        // The scheduled bar sits on top of what stacks over the field, its open list under it.
         let barHeight: CGFloat = scheduledBar.isHidden ? 0 : 32
-        scheduledBar.frame = NSRect(x: 20, y: quoteBottom - quoteHeight - recoveryHeight - barHeight,
+        let listHeight: CGFloat = scheduledList.isHidden ? 0 : scheduledList.height(for: max(1, center - 40))
+        let listBlock: CGFloat = listHeight > 0 ? listHeight + 4 : 0
+        let barY = quoteBottom - quoteHeight - recoveryHeight - listBlock - barHeight
+        scheduledBar.frame = NSRect(x: 20, y: barY,
                                     width: min(max(0, center - 40), ceil(scheduledBar.fittingSize.width) + 20), height: 28)
-        let stackTop = quoteBottom - quoteHeight - recoveryHeight - barHeight
+        scheduledList.frame = NSRect(x: 20, y: barY + barHeight, width: max(0, center - 40), height: listHeight)
+        let stackTop = barY
         let ringOverlap: CGFloat = stackTop == fieldTop && !composerField.isHidden ? 4 : 0
         // A preview has no composer: Join channel takes the field's place on the
         // right, and the status row's explanation is centred on it, as web's bar.
@@ -1070,6 +1080,13 @@ import CaperCore
         if let barTitle, scheduledBar.title != barTitle {
             scheduledBar.title = barTitle; scheduledBar.setAccessibilityLabel(barTitle); view.needsLayout = true
         }
+        if !inThread {
+            if chat.channelID != scheduledListChannel { scheduledListChannel = chat.channelID; scheduledListOpen = true }
+            if scheduledList.update() { view.needsLayout = true }
+            let hideList = scheduledBar.isHidden || !scheduledListOpen || chat.scheduledHere.isEmpty
+            if scheduledList.isHidden != hideList { scheduledList.isHidden = hideList; view.needsLayout = true }
+            scheduledBar.setAccessibilityExpanded(scheduledListOpen)
+        }
         attach.isHidden = composerScroll.isHidden
         attach.isEnabled = chat.canAttach && composer.isEditable
         attach.toolTip = chat.canAttach ? "Attach files" : chat.attachUnavailableReason
@@ -1247,20 +1264,11 @@ import CaperCore
         })
     }
 
-    /// The scheduled bar's list: Send now, Reschedule, Edit and Delete for each.
-    private func showScheduledList() {
-        let chat = model.chat
-        guard !chat.scheduledHere.isEmpty else { return }
-        CaperMenu.show(AppKitSchedule.listItems(chat: chat, reschedule: { [weak self] message in
-            Task { [weak self] in
-                await chat.loadConversationTimeZones()
-                guard let self else { return }
-                AppKitSchedule.presentCustomTime(chat: chat, rescheduling: message, in: self.view)
-            }
-        }, delete: { [weak self] message in
-            guard let self else { return }
-            AppKitSchedule.presentDelete(chat: chat, message: message, in: self.view)
-        }), below: scheduledBar)
+    /// The scheduled bar shows and hides the list under it.
+    private func toggleScheduledList() {
+        guard !model.chat.scheduledHere.isEmpty else { return }
+        scheduledListOpen.toggle()
+        updateComposer()
     }
 
     private func configurePin(_ row: MessageCell) {
