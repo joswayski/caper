@@ -1425,6 +1425,15 @@ fn cross_origin_socket(headers: &HeaderMap) -> bool {
         })
 }
 
+/// The caller's two-letter country from Cloudflare's `CF-IPCountry`, without
+/// unknown (`XX`) or Tor (`T1`) locations.
+pub(crate) fn request_country(headers: &HeaderMap) -> Option<String> {
+    let code = headers.get("cf-ipcountry")?.to_str().ok()?.trim();
+    (code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()))
+        .then(|| code.to_ascii_uppercase())
+        .filter(|code| code != "XX")
+}
+
 fn account_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("authorization")
@@ -1551,7 +1560,21 @@ async fn auth_logout(
 async fn account_me(
     State(state): State<AppState>,
     Extension(principal): Extension<auth::Principal>,
+    headers: HeaderMap,
 ) -> Json<Value> {
+    // Every client loads the account at launch and sign-in: keep the country
+    // the account uses Caper from current, writing only when it changed. A
+    // database hiccup never fails the account itself.
+    if let (Some(pool), Some(country)) = (&state.database, request_country(&headers)) {
+        let _ = sqlx::query(
+            "UPDATE public.users SET country = $2, country_updated_at = now()
+             WHERE id = $1 AND country IS DISTINCT FROM $2",
+        )
+        .bind(principal.user.id)
+        .bind(country)
+        .execute(pool)
+        .await;
+    }
     Json(own_account(&state, &principal.user).await)
 }
 

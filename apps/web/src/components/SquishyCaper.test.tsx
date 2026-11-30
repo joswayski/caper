@@ -181,8 +181,7 @@ test("StatsPage renders aggregate Caper squishes and dizzy flings and tolerates 
   expect(withSquishes).toContain("dizzy flings");
   expect(withSquishes).toContain("56");
   expect(withSquishes).not.toContain("Caper moods");
-  expect(withSquishes).toContain("lovestruck blushes");
-  expect(withSquishes).toContain("star-struck sparkles");
+  expect(withSquishes).not.toContain("lovestruck blushes");
 
   const legacy = renderToStaticMarkup(<StatsPage initial={base} />);
   expect(legacy).not.toContain("Caper squishes");

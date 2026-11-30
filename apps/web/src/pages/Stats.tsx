@@ -29,6 +29,8 @@ export type Stats = {
   caperSquishes?: number;
   caperFlings?: number;
   caperMoods?: { mood: string; count: number }[];
+  /** Countries with the most Caper squishes, most first (two-letter codes); absent from older APIs. */
+  caperCountries?: { country: string; squishes: number }[];
   /** Reactions with a space's custom emoji (part of `reactions`), and the custom emoji spaces have; absent from older APIs. */
   customReactions?: number;
   customEmojis?: number;
@@ -42,18 +44,20 @@ export type AccountSquishes = {
   flings: number;
 };
 
-const MOOD_LABELS: Record<string, [string, string?]> = {
-  dizzy: ["dizzy fling"],
-  happy: ["happy bloop"],
-  blep: ["silly blep"],
-  giggle: ["ticklish giggle"],
-  love: ["lovestruck blush", "lovestruck blushes"],
-  shy: ["shy squirm"],
-  starry: ["star-struck sparkle"],
-  smug: ["smug smirk"],
-  surprised: ["startled boop"],
-  sleepy: ["sleepy yawn"],
-};
+const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+
+/** A two-letter country code as its flag emoji (regional indicator pair). */
+export function countryFlag(code: string): string {
+  return String.fromCodePoint(...Array.from(code.toUpperCase(), (letter) => 0x1f1e6 + letter.charCodeAt(0) - 65));
+}
+
+export function countryName(code: string): string {
+  try {
+    return regionNames.of(code.toUpperCase()) ?? code;
+  } catch {
+    return code;
+  }
+}
 
 /** Nothing to count yet (new kinds of activity start at 0): leave the line out. */
 const shown = (value: number | undefined) => value === undefined || value > 0;
@@ -222,6 +226,26 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               {stats && <Parts parts={squishParts(stats, mySquishes)} />}
             </Stat>
           )}
+          {stats?.caperCountries && stats.caperCountries.length > 0 && (
+            <div className="stats-countries min-w-0 border-t border-border pt-3">
+              <dt className="text-sm">Squishes by country</dt>
+              <dd>
+                <ol className="stats-country-list mt-2">
+                  {stats.caperCountries.map(({ country, squishes }, index) => (
+                    <li key={country}>
+                      <span className="stats-country-rank tabular-nums">{index + 1}</span>
+                      <img src={emojiAsset(emojiCode(countryFlag(country)))} alt="" />
+                      <span className="stats-country-name text-content">{countryName(country)}</span>
+                      <span className="text-content tabular-nums">
+                        {squishes.toLocaleString("en-US")}
+                        <span className="sr-only"> {plural(squishes, "squish", "squishes")}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </dd>
+            </div>
+          )}
         </dl>
       </article>
     </main>
@@ -241,20 +265,15 @@ function Stat({ name, value, children }: Readonly<{ name: string; value: number 
   );
 }
 
-/** Sub-lines under Caper squishes: dizzy flings, triggered moods, and (when signed in) your own squishes. */
+/** Sub-lines under Caper squishes: dizzy flings and (when signed in) your own squishes. */
 export function squishParts(
-  stats: Pick<Stats, "caperSquishes" | "caperFlings" | "caperMoods">,
+  stats: Pick<Stats, "caperSquishes" | "caperFlings">,
   mine?: AccountSquishes | null,
 ): [number, string][] {
   const parts: [number, string][] = [];
   const flings = Math.max(stats.caperFlings ?? 0, mine?.flings ?? 0);
   if (flings > 0) {
     parts.push([flings, plural(flings, "dizzy fling")]);
-  }
-  for (const { mood, count } of stats.caperMoods ?? []) {
-    if (count <= 0 || (mood === "dizzy" && flings > 0)) continue;
-    const label = MOOD_LABELS[mood];
-    parts.push([count, label ? plural(count, label[0], label[1]) : mood]);
   }
   if (mine && mine.squishes > 0) {
     parts.push([mine.squishes, "by you"]);

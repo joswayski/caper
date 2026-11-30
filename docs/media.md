@@ -236,9 +236,9 @@ The API replaces a signed-in participant's submitted name with the account
 display name. Participant IDs, not names, distinguish people. With `VALKEY_URL`
 configured, live call state is shared in Valkey; without it, development uses
 process memory. Up to 25 people can join a call; the 26th gets 409
-`call_full` ("This call is full."). Caper does not collect country codes
-and no client renders flags; old Valkey participant records with country fields
-still decode and drop them when rewritten.
+`call_full` ("This call is full."). Call rosters carry no country codes and
+no client renders flags on them; old Valkey participant records with country
+fields still decode and drop them when rewritten.
 
 Visitors see the roster before joining through a `media` subscription on the
 application WebSocket. That projection includes each participant's session ID,
@@ -4466,8 +4466,13 @@ fallback. Do not infer TURN success from ordinary Wi-Fi.
 The web login page sends email codes and then requires a unique username and
 display name. Account login is enabled when `AUTH_SECRET`, the database URLs and
 SES settings are configured. When a valid account bearer token or session cookie
-accompanies a voice join, the API uses the stored display name. Country codes are
-neither stored nor shown.
+accompanies a voice join, the API uses the stored display name.
+
+`GET /api/account/me` records the country the account last used Caper from in
+`users.country` (Cloudflare's two-letter `CF-IPCountry`; unknown `XX` and Tor
+`T1` are ignored) with `country_updated_at`, writing only when it changes, so
+country-specific rules can be applied when required. It is never returned by
+the API or shown to other people.
 
 Each code is six uppercase characters from `ABCDEFGHJKMNPQRSTWXYZ23456789`
 (excluding ambiguous `0/O`, `1/I/L` and `U/V`). Codes expire after 10 minutes, are
@@ -6023,10 +6028,11 @@ messages, with reactions (and how many use custom emoji), voice messages and oth
 under messages, the five most used standard reaction emoji (drawn with the app's Twemoji set),
 minutes in voice (voice history started in November 2026; the sum of every
 participant's stay) with the call count, average call length and (once more than
-one call exists) longest call underneath, and Caper squishes with dizzy flings
-as a sub-line, and minutes of screen sharing with the share count, minutes
-watched and (once more than one share exists) the longest share underneath.
-A call is one stretch of voice in a channel or DM, from the first
+one call exists) longest call underneath, Caper squishes with dizzy flings
+as a sub-line, minutes of screen sharing with the share count, minutes
+watched and (once more than one share exists) the longest share underneath,
+and a leaderboard of the ten countries with the most squishes (Twemoji flag,
+English country name, count). A call is one stretch of voice in a channel or DM, from the first
 join until everyone left; its length is that span, not each person's time. The
 page leaves out any total or sub-line that is still 0. The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
 while rendering, or the browser asks the same-origin API when that is unset.
@@ -6050,11 +6056,14 @@ Clients batch Caper squishes and dizzy flings to
 network, never sent unless interacted with), updating aggregate per-client
 totals in `caper_squish_totals` and, when signed in, the caller's lifetime
 counters in `user_caper_squishes` (readable by that account via
-`GET /api/account/squishes`). `customReactions` counts the reactions using a
+`GET /api/account/squishes`). Each batch also adds to its country's running
+totals in `caper_squish_countries` (from `CF-IPCountry`, nothing else about the
+request); `caperCountries` lists the top ten. `caper_squish_moods` still counts
+triggered moods, but the page no longer shows them. `customReactions` counts the reactions using a
 [custom emoji](#custom-emoji) and `customEmojis` the emoji spaces currently
 have; custom emoji never appear in `topReactions`, since their names and images
 belong to their spaces. The `/api/stats` response carries
-counts and `updatedAt` only, never names or per-space figures.
+counts, country codes and `updatedAt` only, never names or per-space figures.
 
 The page's `og:title`, `og:description` and `description` tags are rendered on
 the server from the same totals, so link previews show the numbers (accounts
