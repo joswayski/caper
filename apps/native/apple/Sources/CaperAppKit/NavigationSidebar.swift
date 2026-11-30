@@ -227,7 +227,7 @@ import CaperCore
         space.imagePosition = .imageRight
         space.alignment = .left; space.font = NativeStyle.font(15, bold: true)
         // The wash spans the list's column; the name starts on the rows' icons.
-        space.contentInset(6)
+        space.contentInset(6, trailing: 4) // The chevron image brings 2 points of its own margin.
         heading.alignment = .left; heading.font = NativeStyle.font(12, bold: true)
         heading.setAccessibilityIdentifier("channels-toggle")
         [space, heading, account].forEach { $0.layer?.backgroundColor = NSColor.clear.cgColor }
