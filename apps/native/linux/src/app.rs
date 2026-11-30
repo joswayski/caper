@@ -942,6 +942,7 @@ pub fn start(
             );
         }
     }
+    crate::hover::install();
     let (sender, receiver) = async_channel::unbounded();
     let wakes = Wakes::new(sender.clone());
     let images = Rc::new(Images::new(api.clone(), sender.clone()));

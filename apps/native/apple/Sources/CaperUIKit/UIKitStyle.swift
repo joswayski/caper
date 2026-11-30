@@ -193,20 +193,42 @@ final class CaperButton: UIButton {
 /// A square icon control with at least a 44pt target.
 final class IconButton: UIButton {
     private let handler: () -> Void
+    /// The glyph's IconMotion: a press squashes it, and on release it plays
+    /// its pose briefly; an iPad pointer holds the pose while hovering.
+    private var motion: IconMotionPlayer?
+    /// Shows on pointer hover (iPad trackpad) as Caper's tooltip; phones never show it.
+    var tip: String?
     init(icon: String, label: String, size: CGFloat = 20, side: CGFloat = 44, handler: @escaping () -> Void) {
         self.handler = handler
         super.init(frame: .zero)
         setImage(UIKitStyle.icon(icon)?.resized(to: size), for: .normal)
         tintColor = UIKitStyle.text
         accessibilityLabel = label
-        // Shows on pointer hover (iPad trackpad, Mac); phones never show it.
-        toolTip = label
+        tip = label
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side)])
-        addAction(UIAction { [weak self] _ in self?.handler() }, for: .primaryActionTriggered)
+        addAction(UIAction { [weak self] _ in self?.handler(); self?.motion?.flourish() }, for: .primaryActionTriggered)
+        if let kind = IconMotion(icon: icon), let glyph = imageView?.layer { motion = IconMotionPlayer(kind, layer: glyph, flipped: true) }
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var isEnabled: Bool { didSet { alpha = isEnabled ? 1 : 0.45 } }
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            motion?.press(isHighlighted && isEnabled)
+            if isHighlighted { UIKitTooltip.hide() }
+        }
+    }
+    @objc private func hovered(_ recognizer: UIHoverGestureRecognizer) {
+        let on = recognizer.state == .began || recognizer.state == .changed
+        motion?.hover(on && isEnabled)
+        UIKitTooltip.hover(self, text: tip, entered: on)
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { motion?.reset(); UIKitTooltip.hover(self, text: nil, entered: false) }
+    }
     /// Hardware-keyboard Tab stops, as web's buttons, whatever Full Keyboard Access says.
     override var canBecomeFocused: Bool { isEnabled && !isHidden }
     /// Smaller buttons still take touches across 44 × 44pt around their centre.

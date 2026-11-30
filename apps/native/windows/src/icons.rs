@@ -1,6 +1,7 @@
 //! The egui client's Lucide icons (`apps/native/desktop/resources/icons`),
 //! drawn as vectors with Direct2D's SVG renderer. Each icon and colour pair
 //! is parsed once into an SVG document and reused.
+use crate::icon_motion::Pose;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::Win32::Foundation::E_OUTOFMEMORY;
@@ -150,6 +151,20 @@ fn document(
 /// Draws `icon` filling the square `r` (DIPs, in the context's current
 /// transform) in colour `color` at opacity `alpha`.
 pub fn draw(dc: &ID2D1DeviceContext, icon: Icon, r: D2D_RECT_F, color: u32, alpha: f32) {
+    draw_posed(dc, icon, r, color, alpha, Pose::default(), 0.5);
+}
+
+/// `draw`, with the glyph grown about its centre, turned about the point
+/// `pivot_y` down its middle and moved (`icon_motion`).
+pub fn draw_posed(
+    dc: &ID2D1DeviceContext,
+    icon: Icon,
+    r: D2D_RECT_F,
+    color: u32,
+    alpha: f32,
+    pose: Pose,
+    pivot_y: f32,
+) {
     let Ok(dc5) = dc.cast::<ID2D1DeviceContext5>() else {
         return;
     };
@@ -168,8 +183,37 @@ pub fn draw(dc: &ID2D1DeviceContext, icon: Icon, r: D2D_RECT_F, color: u32, alph
             M31: r.left,
             M32: r.top,
         };
-        dc.SetTransform(&(local * old));
+        dc.SetTransform(&(local * posed(r, pose, pivot_y) * old));
         dc5.DrawSvgDocument(&doc);
         dc.SetTransform(&old);
     }
+}
+
+/// The pose as a transform of the icon's square `r`: grown about its
+/// centre, turned about (centre, `pivot_y` down) and moved.
+fn posed(r: D2D_RECT_F, pose: Pose, pivot_y: f32) -> Matrix3x2 {
+    if pose == Pose::default() {
+        return Matrix3x2::identity();
+    }
+    let cx = (r.left + r.right) / 2.0;
+    let k = 1.0 + pose.grow;
+    let grow = Matrix3x2 {
+        M11: k,
+        M12: 0.0,
+        M21: 0.0,
+        M22: k,
+        M31: cx - k * cx,
+        M32: (r.top + r.bottom) / 2.0 * (1.0 - k),
+    };
+    let py = r.top + (r.bottom - r.top) * pivot_y;
+    let (sin, cos) = pose.turn.to_radians().sin_cos();
+    let turn = Matrix3x2 {
+        M11: cos,
+        M12: sin,
+        M21: -sin,
+        M22: cos,
+        M31: cx - cos * cx + sin * py,
+        M32: py - sin * cx - cos * py,
+    };
+    grow * turn * Matrix3x2::translation(pose.dx, pose.dy)
 }

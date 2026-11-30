@@ -3,6 +3,7 @@
 @import "../../../shared/design.css" layer(base);
 @import "tailwindcss";
 @import "./motion.css";
+@import "./icon-motion.css";
 @import "./fonts.css";
 
 @theme inline {

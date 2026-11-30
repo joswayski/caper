@@ -286,6 +286,9 @@ impl Images {
             image.set_paintable(Some(&texture));
         }
         image.set_pixel_size(size);
+        if let Some(kind) = icon_motion(icon) {
+            image.add_css_class(kind);
+        }
         image
     }
 
@@ -724,6 +727,36 @@ fn svg_texture(svg: &[u8], width: u32, height: u32) -> Option<gdk::Texture> {
 
 /// An animated picture's frames and how long each shows.
 type AnimationFrames = crate::animate::Frames;
+
+/// How `icon` moves while the pointer rests on its button, as Discord's
+/// icons: style.css's `motion-*` rule of that name (a gear's turn, a bell's
+/// wiggle), only while animations are on.
+fn icon_motion(icon: Icon) -> Option<&'static str> {
+    Some(match icon {
+        Icon::Settings => "motion-gear",
+        Icon::Bell | Icon::BellOff | Icon::BellRing | Icon::Phone | Icon::PhoneOff => "motion-bell",
+        Icon::Mic | Icon::MicOff | Icon::Thread | Icon::Copy | Icon::Link | Icon::ExternalLink => {
+            "motion-lift"
+        }
+        Icon::Headphones | Icon::HeadphoneOff => "motion-rock",
+        Icon::ChevronDown | Icon::Download => "motion-nudge",
+        Icon::Smile | Icon::SmilePlus => "motion-emoji",
+        Icon::Plus => "motion-plus",
+        Icon::Gif => "motion-gif",
+        Icon::Reply => "motion-back",
+        Icon::Forward => "motion-forward",
+        Icon::Pin | Icon::PinOff => "motion-pin",
+        Icon::Users => "motion-grow",
+        Icon::Search => "motion-search",
+        Icon::Moon => "motion-moon",
+        Icon::Send => "motion-send",
+        Icon::Close => "motion-close",
+        Icon::Trash => "motion-shake",
+        Icon::More => "motion-more",
+        Icon::Pencil => "motion-pencil",
+        _ => return None,
+    })
+}
 
 /// Whether pictures may move: GTK's animation setting, which follows the
 /// desktop's reduced-motion choice.

@@ -1,5 +1,6 @@
 package chat.caper.android
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
@@ -352,8 +353,9 @@ internal fun brushRingDiameter(strokePoints: Float, density: Float): Float = max
         ) {
             // The same bar with or without a tool chosen.
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(cancel, Modifier.semantics { contentDescription = "Cancel editing" }) {
-                    Icon(painterResource(R.drawable.lucide_x), null, tint = Text)
+                val interactions = remember { MutableInteractionSource() }
+                IconButton(cancel, Modifier.semantics { contentDescription = "Cancel editing" }, interactionSource = interactions) {
+                    Icon(painterResource(R.drawable.lucide_x), null, Modifier.iconMotion(IconMotion.Close, interactions), tint = Text)
                 }
                 // Web's bar: what you're doing, with the file under it where there's room (web hides it at 420px and below).
                 Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {

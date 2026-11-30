@@ -2228,6 +2228,7 @@ export default function Call({
                 type="button"
                 className="voice-icon-button"
                 aria-label="Close"
+                title="Close"
                 onClick={() => {
                   setEveryoneOpen(false);
                   setVolumeParticipant(undefined);
@@ -2481,7 +2482,12 @@ export default function Call({
               <div className="voice-dock">
                 <p className="voice-error" role="alert">
                   <span>{voiceError}</span>
-                  <button type="button" aria-label="Dismiss voice error" onClick={() => setVoiceError(undefined)}>
+                  <button
+                    type="button"
+                    aria-label="Dismiss voice error"
+                    title="Dismiss"
+                    onClick={() => setVoiceError(undefined)}
+                  >
                     <X aria-hidden="true" />
                   </button>
                 </p>
@@ -2744,7 +2750,12 @@ export default function Call({
                     {composerBanner}
                     <p className="voice-error voice-error-inline" role="alert">
                       <span>{voiceError}</span>
-                      <button type="button" aria-label="Dismiss voice error" onClick={() => setVoiceError(undefined)}>
+                      <button
+                        type="button"
+                        aria-label="Dismiss voice error"
+                        title="Dismiss"
+                        onClick={() => setVoiceError(undefined)}
+                      >
                         <X aria-hidden="true" />
                       </button>
                     </p>
@@ -2882,7 +2893,13 @@ export default function Call({
       >
         <div className="audio-dialog-heading">
           <h2 id="profile-dialog-title">Edit profile</h2>
-          <button type="button" className="voice-icon-button" aria-label="Close profile" onClick={closeProfile}>
+          <button
+            type="button"
+            className="voice-icon-button"
+            aria-label="Close profile"
+            title="Close"
+            onClick={closeProfile}
+          >
             <X aria-hidden="true" />
           </button>
         </div>
@@ -2918,7 +2935,13 @@ export default function Call({
       >
         <div className="audio-dialog-heading">
           <h2 id="settings-dialog-title">Settings</h2>
-          <button type="button" className="voice-icon-button" aria-label="Close settings" onClick={closeSettings}>
+          <button
+            type="button"
+            className="voice-icon-button"
+            aria-label="Close settings"
+            title="Close"
+            onClick={closeSettings}
+          >
             <X aria-hidden="true" />
           </button>
         </div>
@@ -3016,6 +3039,7 @@ export default function Call({
             type="button"
             className="voice-icon-button"
             aria-label={`Close ${audioPanel === "mic" ? "audio test" : "connection details"}`}
+            title="Close"
             onClick={closeAudioPanel}
           >
             <X aria-hidden="true" />

@@ -148,6 +148,12 @@ private final class NativeButtonCell: NSButtonCell {
         size.width += leading + trailing
         return size
     }
+    /// A button with an icon-motion glyph draws its image in that layer
+    /// instead, at the frame the cell would have used.
+    override func drawImage(_ image: NSImage, withFrame frame: NSRect, in controlView: NSView) {
+        if let button = controlView as? NativeButton, button.drawGlyph(image, in: frame) { return }
+        super.drawImage(image, withFrame: frame, in: controlView)
+    }
 }
 
 final class NativeButton: NSButton, HoverSyncing {
@@ -191,7 +197,68 @@ final class NativeButton: NSButton, HoverSyncing {
     }
     private var tracking: NSTrackingArea?
     private var hovered = false
+    private var pressing = false
     private let hoverWash = CALayer()
+    /// Caper's tooltip (AppKitTooltip) in place of the system one.
+    private var tip: String?
+    override var toolTip: String? {
+        get { tip }
+        set { tip = newValue; if hovered { AppKitTooltip.update(self, text: newValue) } }
+    }
+    /// The glyph, in its own layer so only it moves (IconMotion).
+    private var glyph: CALayer?
+    private var glyphMotion: IconMotionPlayer?
+    private var glyphImage: NSImage?
+    private var glyphTint: NSColor?
+    /// Gives the icon its IconMotion: hover poses it, a press squashes it.
+    func setIconMotion(_ kind: IconMotion?) {
+        glyphMotion?.reset(); glyph?.removeFromSuperlayer(); glyph = nil; glyphMotion = nil; glyphImage = nil
+        if let kind, let layer {
+            let glyph = CALayer()
+            glyph.contentsGravity = .center
+            layer.addSublayer(glyph)
+            self.glyph = glyph
+            glyphMotion = IconMotionPlayer(kind, layer: glyph, flipped: isFlipped)
+        }
+        needsDisplay = true
+    }
+    /// The toggled glyph (mute, deafen) settles from a squash.
+    func squashGlyph() { glyphMotion?.squash() }
+    fileprivate func drawGlyph(_ image: NSImage, in frame: NSRect) -> Bool {
+        guard let glyph, let motion = glyphMotion else { return false }
+        let tint = contentTintColor ?? NativeStyle.text
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if glyphImage !== image || glyphTint != tint {
+            glyphImage = image; glyphTint = tint
+            glyph.contents = NSImage(size: frame.size, flipped: false) { rect in
+                image.draw(in: rect)
+                tint.set(); rect.fill(using: .sourceAtop)
+                return true
+            }
+        }
+        glyph.contentsScale = window?.backingScaleFactor ?? 2
+        // The bell swings from its top; everything else turns about its centre.
+        let top = min(0.5, 2 / max(1, frame.height))
+        glyph.anchorPoint = CGPoint(x: 0.5, y: motion.kind.pivotsFromTop ? (isFlipped ? top : 1 - top) : 0.5)
+        glyph.frame = frame
+        CATransaction.commit()
+        return true
+    }
+    /// One part of a joined device + options control (web's voice-action-group):
+    /// flush with `splitPartner`, `item` outer corners and a square shared
+    /// edge. The hovered part takes the hover fill and its partner a lighter
+    /// one; `splitAlert` (muted, deafened) keeps a red wash under both.
+    weak var splitPartner: NativeButton? { didSet { needsLayout = true } }
+    var splitLeading = true { didSet { needsLayout = true } }
+    var splitAlert = false { didSet { if splitAlert != oldValue { needsLayout = true } } }
+    private var splitFill: NSColor {
+        let base = splitAlert ? NativeStyle.voiceOff : NativeStyle.text
+        guard isEnabled else { return .clear }
+        if pressing { return base.withAlphaComponent(splitAlert ? 0.22 : 0.12) }
+        if hovered || window?.firstResponder === self { return base.withAlphaComponent(splitAlert ? 0.16 : 0.08) }
+        if let partner = splitPartner, partner.isEnabled, partner.hovered || partner.pressing { return base.withAlphaComponent(splitAlert ? 0.07 : 0.04) }
+        return .clear
+    }
     init(_ title: String, primary: Bool = false, action: @escaping () -> Void) {
         actionHandler = action
         isPrimary = primary
@@ -269,8 +336,10 @@ final class NativeButton: NSButton, HoverSyncing {
     /// With `verticalDrag`, the press is tracked here: a release without
     /// travel clicks, as NSButton would; a drag never does.
     override func mouseDown(with event: NSEvent) {
+        AppKitTooltip.hide()
         guard let verticalDrag, isEnabled, let window, !event.modifierFlags.contains(.control) else {
-            super.mouseDown(with: event); return
+            // NSButton tracks the press here until release.
+            setPressing(isEnabled); super.mouseDown(with: event); setPressing(false); return
         }
         let start = event.locationInWindow.y
         var dragging = false
@@ -287,6 +356,12 @@ final class NativeButton: NSButton, HoverSyncing {
             }
             verticalDrag(.moved, next)
         }
+    }
+
+    private func setPressing(_ on: Bool) {
+        guard pressing != on else { return }
+        pressing = on; needsLayout = true; splitPartner?.needsLayout = true
+        glyphMotion?.press(on)
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -312,7 +387,7 @@ final class NativeButton: NSButton, HoverSyncing {
             layer?.backgroundColor = (hovered && isEnabled ? NativeStyle.actionHover : NativeStyle.action).cgColor
             hoverWash.backgroundColor = NSColor.clear.cgColor
         } else {
-            hoverWash.backgroundColor = (hovered && showsDefaultHover ? NativeStyle.hoverWash : .clear).cgColor
+            if splitPartner == nil { hoverWash.backgroundColor = (hovered && showsDefaultHover ? NativeStyle.hoverWash : .clear).cgColor }
             if mutesAtRest {
                 contentTintColor = (hovered && isEnabled) ? NativeStyle.text : NativeStyle.muted
             }
@@ -320,7 +395,39 @@ final class NativeButton: NSButton, HoverSyncing {
         hoverWash.borderColor = (focused ? NativeStyle.accentBright : NativeStyle.border).cgColor
         hoverWash.borderWidth = focused ? 2 : (hovered && showsDefaultHover && !isPrimary && bounds.height >= 24 ? 0.5 : 0)
         hoverWash.isHidden = ((!hovered || !showsDefaultHover) && !focused) || !isEnabled
+        if splitPartner != nil { layoutSplit(focused: focused) }
         CATransaction.commit()
+    }
+
+    private func layoutSplit(focused: Bool) {
+        let corners: CACornerMask = splitLeading ? [.layerMinXMinYCorner, .layerMinXMaxYCorner] : [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        for part in [layer, hoverWash].compactMap({ $0 }) { part.cornerRadius = CaperTheme.Radius.item; part.maskedCorners = corners }
+        layer?.backgroundColor = (splitAlert ? NativeStyle.voiceOff.withAlphaComponent(0.14) : .clear).cgColor
+        contentTintColor = splitAlert ? NativeStyle.voiceOff : hovered && isEnabled ? NativeStyle.text : NativeStyle.muted
+        hoverWash.isHidden = !isEnabled
+        hoverWash.borderColor = NativeStyle.accentBright.cgColor
+        // Keyboard focus rings only the focused part.
+        hoverWash.borderWidth = focused ? 2 : 0
+        let fill = splitFill.cgColor
+        guard hoverWash.backgroundColor != fill else { return }
+        // The fills fade in over --motion-fast rather than jumping.
+        if !CaperAccessibility.reduceMotion, window != nil {
+            let fade = CABasicAnimation(keyPath: "backgroundColor")
+            fade.fromValue = hoverWash.presentation()?.backgroundColor ?? hoverWash.backgroundColor
+            fade.toValue = fill; fade.duration = IconMotion.fast
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+            hoverWash.add(fade, forKey: "split-fill")
+        }
+        hoverWash.backgroundColor = fill
+    }
+
+    /// Hover moved on or off: the wash, the partner's lighter fill, the
+    /// glyph's pose and the tooltip follow it.
+    private func hoverDidChange() {
+        needsLayout = true; hoverChanged?(hovered)
+        splitPartner?.needsLayout = true
+        glyphMotion?.hover(hovered && isEnabled)
+        AppKitTooltip.hover(self, text: tip, entered: hovered)
     }
 
     override func updateTrackingAreas() {
@@ -333,13 +440,13 @@ final class NativeButton: NSButton, HoverSyncing {
     func syncHover() {
         let next = window?.isKeyWindow == true && pointerIsOver
         guard hovered != next else { return }
-        hovered = next; needsLayout = true; hoverChanged?(next)
+        hovered = next; hoverDidChange()
     }
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsLayout = true; hoverChanged?(true) }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsLayout = true; hoverChanged?(false) }
+    override func mouseEntered(with event: NSEvent) { hovered = true; hoverDidChange() }
+    override func mouseExited(with event: NSEvent) { hovered = false; hoverDidChange() }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { hovered = false; hoverChanged?(false) }
+        if window == nil { hovered = false; hoverDidChange() }
     }
     /// A right-click shows the button's `menu` as a Caper menu, not NSMenu's,
     /// and stops there rather than reaching the row or message behind it.
@@ -362,6 +469,7 @@ final class NativeButton: NSButton, HoverSyncing {
         button.mutesAtRest = true
         button.contentTintColor = NativeStyle.muted
         button.toolTip = label
+        button.setIconMotion(IconMotion(icon: symbol))
         return button
     }
 }

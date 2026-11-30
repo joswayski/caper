@@ -111,7 +111,13 @@ function ForwardDialog({
           <section className="chat-forward-dialog" ref={refs.setFloating} aria-label={title} {...getFloatingProps()}>
             <header className="chat-reaction-picker-heading">
               <strong>{title}</strong>
-              <button type="button" aria-label={`Close ${title.toLowerCase()}`} disabled={busy} onClick={onClose}>
+              <button
+                type="button"
+                aria-label={`Close ${title.toLowerCase()}`}
+                title="Close"
+                disabled={busy}
+                onClick={onClose}
+              >
                 <X size={18} />
               </button>
             </header>

@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -15,6 +16,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -67,7 +73,8 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     if (error == null) return
     Row(modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
         Text(error, Modifier.weight(1f), color = ErrorText, fontSize = 11.sp)
-        IconButton(dismiss, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_x), "Dismiss", Modifier.size(14.dp), tint = TextMuted) }
+        val interactions = remember { MutableInteractionSource() }
+        IconButton(dismiss, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_x), "Dismiss", Modifier.size(14.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted) }
     }
 }
 
@@ -85,13 +92,25 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
 @Composable internal fun MenuItemIcon(icon: Int, tint: Color? = null) = Icon(painterResource(icon), null, Modifier.size(18.dp), tint = tint ?: LocalContentColor.current)
 
 /**
- * [label] above an icon-only button on long press (or mouse hover), Material's plain tooltip. The
- * button keeps its own content description; the tooltip never takes focus, so the keyboard stays up.
+ * [label] above an icon-only button on long press (or mouse hover), Material's plain tooltip dressed
+ * as web's: the raised surface in a hairline ring, 14sp semibold, and a 10×5 caret at the anchor's
+ * center (Material flips it below and clamps it to the window). The button keeps its own content
+ * description; the tooltip never takes focus, so the keyboard stays up.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun LabelTooltip(label: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) = TooltipBox(
-    TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-    tooltip = { PlainTooltip(shape = ItemShape) { Text(label) } },
+    TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above, 8.dp),
+    tooltip = {
+        PlainTooltip(
+            // The hairline sits just outside the body, under its fill, so the caret's fill covers it where they join.
+            Modifier.drawBehind {
+                val ring = 1.dp.toPx()
+                drawRoundRect(Border, Offset(-ring, -ring), Size(size.width + 2 * ring, size.height + 2 * ring), CornerRadius(RadiusItem.toPx() + ring))
+            },
+            caretShape = TooltipDefaults.caretShape(DpSize(10.dp, 5.dp)),
+            maxWidth = 280.dp, shape = ItemShape, contentColor = Text, containerColor = SurfaceRaised, shadowElevation = 8.dp,
+        ) { Text(label, Modifier.padding(horizontal = 2.dp, vertical = 2.dp), fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+    },
     state = rememberTooltipState(),
     modifier = modifier,
     focusable = false,
@@ -391,9 +410,10 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     var open by remember { mutableStateOf(false) }
     Box {
         LabelTooltip("Do Not Disturb") {
+            val interactions = remember { MutableInteractionSource() }
             IconButton({ open = true; viewModel.refreshNotificationSettings() },
-                Modifier.size(40.dp).semantics { stateDescription = label?.let { "On, $it" } ?: "Off" }) {
-                Icon(painterResource(R.drawable.lucide_moon), "Do Not Disturb", Modifier.size(18.dp), tint = if (label != null) Text else TextMuted)
+                Modifier.size(40.dp).semantics { stateDescription = label?.let { "On, $it" } ?: "Off" }, interactionSource = interactions) {
+                Icon(painterResource(R.drawable.lucide_moon), "Do Not Disturb", Modifier.size(18.dp).iconMotion(IconMotion.Moon, interactions), tint = if (label != null) Text else TextMuted)
             }
         }
         DropdownMenu(open, { open = false }, Modifier.widthIn(min = 220.dp), containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {

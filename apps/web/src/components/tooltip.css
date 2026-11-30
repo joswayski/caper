@@ -1,22 +1,54 @@
+/* A raised label with a small caret pointing at its control. The positioning
+   code sets `data-side` (which side of the control it sits on) and
+   `--tooltip-caret-x` (the control's centre, from the tooltip's left edge),
+   so the caret keeps pointing at the control when the label is clamped. */
 .top-layer-tooltip {
+  --tooltip-from: 4px;
   position: fixed;
   box-sizing: border-box;
-  overflow: auto;
+  overflow: visible;
   overflow-wrap: anywhere;
   inset: auto;
   width: max-content;
   max-width: min(280px, calc(100vw - 16px));
   margin: 0;
-  padding: 7px 9px;
+  padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-item);
   color: var(--text);
-  background: var(--blackout);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
-  font-size: 0.7rem;
-  font-weight: 700;
-  line-height: 1.35;
+  background: var(--surface-raised);
+  box-shadow: 0 8px 16px rgb(0 0 0 / 24%);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.3;
   text-wrap: pretty;
+  transform-origin: var(--tooltip-caret-x, 50%) 100%;
+}
+.top-layer-tooltip[data-side="bottom"] {
+  --tooltip-from: -4px;
+  transform-origin: var(--tooltip-caret-x, 50%) 0;
+}
+/* The caret: a square turned 45°, half inside the body so only its outer two
+   edges (and their border) show, about 11px wide and 5.5px tall. */
+.top-layer-tooltip::before {
+  content: "";
+  position: absolute;
+  top: calc(100% + 1px);
+  left: var(--tooltip-caret-x, 50%);
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border: solid var(--border);
+  border-width: 0 1px 1px 0;
+  border-bottom-right-radius: 2px;
+  background: var(--surface-raised);
+  translate: -50% -50%;
+  rotate: 45deg;
+  pointer-events: none;
+}
+.top-layer-tooltip[data-side="bottom"]::before {
+  top: -1px;
+  rotate: 225deg;
 }
 
 /* A quick handoff keeps the label fully visible instead of flashing each entrance. */

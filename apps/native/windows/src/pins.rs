@@ -302,7 +302,7 @@ impl Pins {
                 if self.focus == Some(Part::Close) {
                     stroke_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.terracotta);
                 }
-                icons::draw(
+                crate::icon_motion::draw(
                     dc,
                     Icon::Close,
                     rect(x + 5.0, y + 5.0, x + w - 5.0, y + h - 5.0),
@@ -312,6 +312,12 @@ impl Pins {
                         crate::theme::text_muted()
                     },
                     1.0,
+                    (
+                        crate::icon_motion::Surface::Pins,
+                        crate::icon_motion::Kind::Close,
+                        0,
+                    ),
+                    self.hover == Some(Part::Close),
                 );
             }
             dc.FillRectangle(&rect(cx, by - 1.0, cx + cw, by), &g.brushes.border);

@@ -293,7 +293,13 @@ export function PictureSourceSheet({
                 <div className="chat-drawer-handle" aria-hidden="true" />
                 <div className="chat-attach-heading">
                   <strong>{title}</strong>
-                  <button type="button" className="chat-attach-close" aria-label="Close" onClick={onClose}>
+                  <button
+                    type="button"
+                    className="chat-attach-close"
+                    aria-label="Close"
+                    title="Close"
+                    onClick={onClose}
+                  >
                     <X size={16} aria-hidden="true" />
                   </button>
                 </div>

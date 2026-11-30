@@ -1,5 +1,6 @@
 package chat.caper.android
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
@@ -225,8 +226,9 @@ import kotlinx.coroutines.launch
 }
 
 @Composable private fun ProfileIconButton(icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
-    IconButton(onClick, Modifier.size(48.dp).semantics { contentDescription = label }, enabled = enabled) {
-        Icon(painterResource(icon), null, Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
+    val interactions = remember { MutableInteractionSource() }
+    IconButton(onClick, Modifier.size(48.dp).semantics { contentDescription = label }, enabled = enabled, interactionSource = interactions) {
+        Icon(painterResource(icon), null, Modifier.size(20.dp).iconMotion(iconMotionOf(icon), interactions), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
     }
 }
 

@@ -55,10 +55,31 @@ pub fn arrive(widget: &impl IsA<gtk::Widget>) {
     widget.connect_unmap(|widget| widget.remove_css_class("arriving"));
 }
 
+/// A device button and its options chevron as one joined control, as
+/// Discord's: flush in a shared rounded shape (style.css's `.split`), and
+/// hovering either part lights the other a little (`sibling-hover`).
+fn split(device: &gtk::Button, chevron: &gtk::Button) -> gtk::Box {
+    let joined = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    joined.add_css_class("linked");
+    joined.add_css_class("split");
+    joined.append(device);
+    joined.append(chevron);
+    for (part, other) in [(device, chevron), (chevron, device)] {
+        let motion = gtk::EventControllerMotion::new();
+        let lit = other.clone();
+        motion.connect_enter(move |_, _, _| lit.add_css_class("sibling-hover"));
+        let lit = other.clone();
+        motion.connect_leave(move |_| lit.remove_css_class("sibling-hover"));
+        part.add_controller(motion);
+    }
+    joined
+}
+
 /// Keeps `anchor`'s tooltip away while `popover` is open. The pointer rests
 /// on the button that opened it, so the tip would otherwise draw over the
 /// menu or picker a moment later.
 pub fn quiet_tooltip(popover: &impl IsA<gtk::Popover>, anchor: &impl IsA<gtk::Widget>) {
+    crate::hover::quiet(popover, anchor);
     let anchor = anchor.as_ref();
     if !anchor.has_tooltip() {
         return;
@@ -1729,11 +1750,9 @@ impl Ui {
         let output_options = options("Output Options");
         dock.append(&account_profile);
         dock.append(&dnd);
-        let audio = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        audio.append(&mic);
-        audio.append(&input_options);
-        audio.append(&deafen);
-        audio.append(&output_options);
+        let audio = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        audio.append(&split(&mic, &input_options));
+        audio.append(&split(&deafen, &output_options));
         dock.append(&audio);
         dock.append(&settings);
         let call_card = gtk::Box::new(gtk::Orientation::Vertical, 6);

@@ -67,7 +67,7 @@ export function Dialog({
           </h2>
           {description && <p>{description}</p>}
         </div>
-        <button type="button" aria-label={`Close ${title}`} onClick={onClose} disabled={closeDisabled}>
+        <button type="button" aria-label={`Close ${title}`} title="Close" onClick={onClose} disabled={closeDisabled}>
           <X aria-hidden="true" />
         </button>
       </header>

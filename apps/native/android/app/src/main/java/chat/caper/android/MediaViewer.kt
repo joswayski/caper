@@ -1,5 +1,6 @@
 package chat.caper.android
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -261,8 +262,9 @@ private const val DOUBLE_TAP_ZOOM = 2f
                 }
                 var actionsOpen by remember(current?.id, url) { mutableStateOf(showActionsInitially) }
                 Box {
-                    IconButton({ actionsOpen = true }, Modifier.semantics { contentDescription = "More media actions" }, enabled = url != null) {
-                        Icon(painterResource(R.drawable.lucide_ellipsis), null, Modifier.size(20.dp), tint = if (url != null) Text else TextMuted.copy(alpha = 0.4f))
+                    val interactions = remember { MutableInteractionSource() }
+                    IconButton({ actionsOpen = true }, Modifier.semantics { contentDescription = "More media actions" }, enabled = url != null, interactionSource = interactions) {
+                        Icon(painterResource(R.drawable.lucide_ellipsis), null, Modifier.size(20.dp).iconMotion(IconMotion.More, interactions), tint = if (url != null) Text else TextMuted.copy(alpha = 0.4f))
                     }
                     DropdownMenu(actionsOpen, { actionsOpen = false }, containerColor = SurfaceRaised, shape = PopoverShape) {
                         if (profilePicture) DropdownMenuItem(
@@ -301,7 +303,8 @@ private const val DOUBLE_TAP_ZOOM = 2f
                         )
                     }
                 }
-                IconButton(close, Modifier.semantics { contentDescription = "Close viewer" }) { Icon(painterResource(R.drawable.lucide_x), null, tint = Text) }
+                val interactions = remember { MutableInteractionSource() }
+                IconButton(close, Modifier.semantics { contentDescription = "Close viewer" }, interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_x), null, Modifier.iconMotion(IconMotion.Close, interactions), tint = Text) }
             }
             // Separate row keeps the labelled action readable on narrow phones.
             if (attachments.firstOrNull { it.id == ids[page] }?.spoiler == true) {

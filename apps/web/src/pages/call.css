@@ -242,7 +242,7 @@
   width: 28px;
   height: 32px;
   border: 1px solid transparent;
-  border-radius: var(--radius) 0 0 var(--radius);
+  border-radius: var(--radius-item) 0 0 var(--radius-item);
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;
@@ -251,14 +251,6 @@
     border-color var(--motion-fast) var(--ease-out),
     box-shadow var(--motion-fast) var(--ease-out),
     color var(--motion-fast) var(--ease-out);
-}
-@media (hover: hover) {
-  .call-account .voice-icon-button:hover:not(:disabled) {
-    border-color: var(--hover-pill-border);
-    background: var(--hover-pill-bg);
-    box-shadow: var(--hover-pill-shadow);
-    color: var(--text);
-  }
 }
 .call-settings {
   flex: 0 0 auto;
@@ -326,7 +318,7 @@
 }
 .device-menu .call-settings-trigger {
   width: 16px;
-  border-radius: 0 var(--radius) var(--radius) 0;
+  border-radius: 0 var(--radius-item) var(--radius-item) 0;
 }
 .device-menu .call-settings-trigger svg {
   width: 12px;
@@ -1172,28 +1164,65 @@
   line-height: 1.45;
 }
 .voice-action-group {
+  /* One joined control: the device and its options chevron sit flush in a
+     shared shape. The hovered part takes the hover fill and its partner a
+     lighter one, so the pair reads as a single control. */
+  --split-hover: color-mix(in srgb, var(--text) 8%, transparent);
+  --split-partner: color-mix(in srgb, var(--text) 4%, transparent);
+  --split-press: color-mix(in srgb, var(--text) 12%, transparent);
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  border-radius: var(--radius);
+  border-radius: var(--radius-item);
 }
-.call-account .voice-icon-button.active {
-  color: var(--terracotta-bright);
+.voice-action-group.active {
+  --split-hover: color-mix(in srgb, var(--voice-off) 16%, transparent);
+  --split-partner: color-mix(in srgb, var(--voice-off) 7%, transparent);
+  --split-press: color-mix(in srgb, var(--voice-off) 22%, transparent);
 }
-/* The chevron half matches its icon half's hover. */
-.voice-action-group .call-settings-trigger:is(:focus-visible, [aria-expanded="true"]) {
-  background: var(--surface-composer);
-  color: #fff;
+.call-account .voice-action-group :is(.voice-icon-button, .call-settings-trigger) {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
 }
-@media (hover: hover) {
-  .voice-action-group .call-settings-trigger:hover {
-    background: var(--surface-composer);
-    color: #fff;
-  }
-}
-.call-account .voice-icon-button[aria-disabled="true"] {
+.call-account .voice-action-group .voice-icon-button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
+}
+/* Keyboard focus rings the focused part only, inside the shared shape. */
+.call-page .voice-action-group :is(.voice-icon-button, .call-settings-trigger):focus-visible {
+  outline-offset: -2px;
+}
+.voice-action-group
+  :is(.voice-icon-button:not([aria-disabled="true"]), .call-settings-trigger):is(
+    :focus-visible,
+    [aria-expanded="true"]
+  ) {
+  color: var(--text);
+  background: var(--split-hover);
+}
+@media (hover: hover) {
+  .voice-action-group :is(.voice-icon-button:not([aria-disabled="true"]), .call-settings-trigger):hover {
+    color: var(--text);
+    background: var(--split-hover);
+  }
+  .voice-action-group:has(.voice-icon-button:not([aria-disabled="true"]):hover) .call-settings-trigger:not(:hover),
+  .voice-action-group:has(.call-settings-trigger:hover) .voice-icon-button:not([aria-disabled="true"], :hover) {
+    background: var(--split-partner);
+  }
+}
+.voice-action-group :is(.voice-icon-button:not([aria-disabled="true"]), .call-settings-trigger):active {
+  background: var(--split-press);
+}
+/* Muted or deafened: the pair keeps its red wash; hover deepens it. */
+.call-account .voice-action-group.active {
+  background: rgb(212 67 85 / 0.14);
+}
+.call-account .voice-action-group.active :is(.voice-icon-button, .call-settings-trigger),
+.call-account
+  .voice-action-group.active
+  :is(.voice-icon-button, .call-settings-trigger):is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--voice-off);
 }
 .voice-icon-button {
   width: 40px;
@@ -1218,12 +1247,6 @@
   color: #fff;
   background: var(--accent-surface);
 }
-/* Mute and deafen stay dimmed while a mic test makes them unavailable. */
-.call-account .voice-icon-button:not([aria-disabled="true"]):focus-visible {
-  color: #fff;
-  background: var(--surface-composer);
-  opacity: 1;
-}
 /* A tap leaves :hover applied on touch screens, which made Mute/Deafen look
    pressed after toggling. Hover fills only apply with a real pointer. */
 @media (hover: hover) {
@@ -1231,33 +1254,6 @@
     border-color: var(--accent-border);
     color: #fff;
     background: var(--accent-surface);
-  }
-  .call-account .voice-icon-button:not([aria-disabled="true"]):hover {
-    color: #fff;
-    background: var(--surface-composer);
-    opacity: 1;
-  }
-}
-.call-account .voice-action-group.active {
-  background: rgb(212 67 85 / 0.14);
-}
-.call-account .voice-action-group.active :is(.voice-icon-button, .call-settings-trigger) {
-  color: var(--voice-off);
-  background: transparent;
-}
-.call-account
-  .voice-action-group.active
-  :is(.voice-icon-button:not([aria-disabled="true"]), .call-settings-trigger):focus-visible,
-.call-account .voice-action-group.active .call-settings-trigger[aria-expanded="true"] {
-  color: var(--voice-off);
-  background: var(--voice-off-wash);
-}
-@media (hover: hover) {
-  .call-account
-    .voice-action-group.active
-    :is(.voice-icon-button:not([aria-disabled="true"]), .call-settings-trigger):hover {
-    color: var(--voice-off);
-    background: var(--voice-off-wash);
   }
 }
 .audio-device-picker .audio-device-summary,

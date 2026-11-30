@@ -377,7 +377,14 @@ export function ScheduleDialog({
             Time zone: {zoneName(zone)}
           </p>
         </div>
-        <button type="button" className="chat-schedule-close" aria-label="Close" disabled={saving} onClick={onClose}>
+        <button
+          type="button"
+          className="chat-schedule-close"
+          aria-label="Close"
+          title="Close"
+          disabled={saving}
+          onClick={onClose}
+        >
           <X size={18} aria-hidden="true" />
         </button>
       </header>

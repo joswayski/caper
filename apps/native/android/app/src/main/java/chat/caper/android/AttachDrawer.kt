@@ -1,5 +1,6 @@
 package chat.caper.android
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -482,6 +483,7 @@ private fun formatDuration(ms: Long): String {
                 }
             }
             if (!single && docked == null && host.files.isNotEmpty()) {
+                val interactions = remember { MutableInteractionSource() }
                 FilledIconButton(
                     { host.send(); onDismiss() },
                     Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 76.dp).navigationBarsPadding().size(52.dp)
@@ -492,7 +494,8 @@ private fun formatDuration(ms: Long): String {
                         containerColor = Action, contentColor = OnAction,
                         disabledContainerColor = SurfaceRaised, disabledContentColor = TextMuted,
                     ),
-                ) { Icon(painterResource(R.drawable.lucide_send), null, Modifier.size(20.dp)) }
+                    interactionSource = interactions,
+                ) { Icon(painterResource(R.drawable.lucide_send), null, Modifier.size(20.dp).iconMotion(IconMotion.Send, interactions)) }
             }
         }
     }

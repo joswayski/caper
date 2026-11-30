@@ -872,7 +872,8 @@ impl App {
         let voice = self.voice.borrow();
         let audio = voice.state.audio;
         let toggles = (audio.muted, audio.deafened);
-        if self.rendered_toggles.replace(Some(toggles)) != Some(toggles) {
+        let previous = self.rendered_toggles.replace(Some(toggles));
+        if previous != Some(toggles) {
             // A muted microphone or deafened output turns its button and
             // chevron red over a red wash, as on web, macOS and Discord.
             let tint = |off: bool| if off { "#ff6e7f" } else { "#b9bcbe" };
@@ -892,21 +893,35 @@ impl App {
                 image.set_valign(gtk::Align::Center);
                 chevron.set_child(Some(&image));
             }
-            ui.mic.set_child(Some(&self.images.icon_image(
-                if audio.muted { Icon::MicOff } else { Icon::Mic },
-                tint(audio.muted),
-                18,
+            // The icon that changed squashes as it lands (style.css's
+            // `.squash`), as Discord's.
+            let landed = |image: gtk::Image, changed: bool| {
+                if changed {
+                    image.add_css_class("squash");
+                }
+                image
+            };
+            ui.mic.set_child(Some(&landed(
+                self.images.icon_image(
+                    if audio.muted { Icon::MicOff } else { Icon::Mic },
+                    tint(audio.muted),
+                    18,
+                ),
+                previous.is_some_and(|(muted, _)| muted != audio.muted),
             )));
             ui.mic
                 .set_tooltip_text(Some(if audio.muted { "Unmute" } else { "Mute" }));
-            ui.deafen.set_child(Some(&self.images.icon_image(
-                if audio.deafened {
-                    Icon::VolumeOff
-                } else {
-                    Icon::Headphones
-                },
-                tint(audio.deafened),
-                18,
+            ui.deafen.set_child(Some(&landed(
+                self.images.icon_image(
+                    if audio.deafened {
+                        Icon::VolumeOff
+                    } else {
+                        Icon::Headphones
+                    },
+                    tint(audio.deafened),
+                    18,
+                ),
+                previous.is_some_and(|(_, deafened)| deafened != audio.deafened),
             )));
             ui.deafen
                 .set_tooltip_text(Some(if audio.deafened { "Undeafen" } else { "Deafen" }));

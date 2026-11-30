@@ -131,7 +131,14 @@ pub fn slot_rect(k: usize) -> Rect {
     (3.0 + SLOT * k as f32, 3.0, SLOT, SLOT)
 }
 
-pub fn draw_bar(g: &Gfx, dc: &ID2D1DeviceContext, key: &BarKey, x: f32, y: f32) {
+/// The toolbar at (x, y) on `surface`, whose glyphs move there.
+pub fn draw_bar(
+    g: &Gfx,
+    dc: &ID2D1DeviceContext,
+    key: &BarKey,
+    (x, y): (f32, f32),
+    surface: crate::icon_motion::Surface,
+) {
     let body = rect(x, y, x + bar_width(key.tools.len()), y + BAR_H);
     fill_round(dc, body, RADIUS_POPOVER, &g.brushes.surface);
     stroke_round(dc, body, RADIUS_POPOVER, &g.brushes.border);
@@ -174,7 +181,21 @@ pub fn draw_bar(g: &Gfx, dc: &ID2D1DeviceContext, key: &BarKey, x: f32, y: f32) 
                     (crate::theme::text_muted(), 1.0)
                 };
                 let i = rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
-                icons::draw(dc, tool.icon(), i, color, alpha);
+                let kind = match tool {
+                    Tool::Thread => crate::icon_motion::Kind::Thread,
+                    Tool::Reply => crate::icon_motion::Kind::Reply,
+                    Tool::More => crate::icon_motion::Kind::More,
+                    Tool::Quick(_) | Tool::Emoji => crate::icon_motion::Kind::Emoji,
+                };
+                crate::icon_motion::draw(
+                    dc,
+                    tool.icon(),
+                    i,
+                    color,
+                    alpha,
+                    (surface, kind, 0),
+                    t.enabled && hovered,
+                );
             }
         }
     }
@@ -1480,7 +1501,7 @@ impl App {
         {
             self.toolbar.draw(s, |dc| {
                 unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
-                draw_bar(g, dc, key, 0.0, 0.0);
+                draw_bar(g, dc, key, (0.0, 0.0), crate::icon_motion::Surface::Toolbar);
                 Ok(())
             })?;
             self.bar_drawn = Some(key.clone());

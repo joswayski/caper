@@ -61,6 +61,7 @@ mod typing;
 mod formatting;
 mod gfx;
 mod history;
+mod icon_motion;
 mod icons;
 #[allow(dead_code)]
 #[path = "../../../../shared/messages/links.rs"]
@@ -393,6 +394,10 @@ pub struct App {
     /// drift timer is armed.
     glow: glow::Glow,
     glow_timer: bool,
+    /// Whether `icon_motion`'s step timer is armed.
+    icon_timer: bool,
+    /// The account bar's audio control under a held button.
+    audio_pressed: Option<settings::FootButton>,
     /// A press on a space's tile that may become a drag moving it.
     rail_drag: Option<rail_drag::Drag>,
     hover_channel: Option<usize>,
@@ -812,7 +817,7 @@ impl App {
             let card_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let profile_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let suggest_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
-            let tip_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
+            let tip_p = Panel::new(&g)?.entering(&g, motion::Kind::TipAbove);
             let zoom_p = Panel::new(&g)?;
             let autoscroll_p = Panel::new(&g)?;
             let settings_p = Panel::new(&g)?.entering(&g, motion::Kind::Fade);
@@ -946,6 +951,8 @@ impl App {
                 rail_drag: None,
                 glow: glow::Glow::default(),
                 glow_timer: false,
+                icon_timer: false,
+                audio_pressed: None,
                 hover_channel: None,
                 hover_channel_options: false,
                 voice_hover: None,
@@ -3417,6 +3424,7 @@ impl App {
                 drop_overlay::TIMER_DROP => self.need = true,
                 autoscroll::TIMER_AUTOSCROLL => self.autoscroll_tick(),
                 motion::TIMER_ARRIVAL => self.arrivals_tick(),
+                icon_motion::TIMER_ICON_MOTION => self.icon_motion_tick(),
                 jump::TIMER_JUMP => self.jump_tick(),
                 history::TIMER_FOCUS => self.focus_tick(),
                 video::TIMER_VIDEO => self.inline_video_tick(),
@@ -3539,6 +3547,7 @@ impl App {
                 } else if self.on_gear(x, y) {
                     self.open_settings();
                 } else if let Some(b) = self.foot_button_at(x, y) {
+                    self.audio_pressed = Some(b);
                     self.foot_button_activate(b);
                 } else if self.on_me(x, y) {
                     self.open_profile_editor();
@@ -3716,6 +3725,10 @@ impl App {
             WM_LBUTTONUP => {
                 unsafe {
                     let _ = ReleaseCapture();
+                }
+                if self.audio_pressed.take().is_some() {
+                    self.dirty.sidebar = true;
+                    self.need = true;
                 }
                 if self.empty_squishy_up() {
                     return None;
@@ -5769,7 +5782,15 @@ impl App {
                     } else {
                         theme::text_muted()
                     };
-                    icons::draw(dc, icons::Icon::Users, icon, color, 1.0);
+                    icon_motion::draw(
+                        dc,
+                        icons::Icon::Users,
+                        icon,
+                        color,
+                        1.0,
+                        (icon_motion::Surface::Header, icon_motion::Kind::Users, 0),
+                        active || hover,
+                    );
                 }
                 if let Some((r, lit)) = pins {
                     if lit {
@@ -5781,7 +5802,15 @@ impl App {
                     } else {
                         theme::text_muted()
                     };
-                    icons::draw(dc, icons::Icon::Pin, icon, color, 1.0);
+                    icon_motion::draw(
+                        dc,
+                        icons::Icon::Pin,
+                        icon,
+                        color,
+                        1.0,
+                        (icon_motion::Surface::Header, icon_motion::Kind::Pin, 0),
+                        lit,
+                    );
                 }
                 if let Some((r, lit)) = group {
                     if lit {
@@ -5793,7 +5822,15 @@ impl App {
                     } else {
                         theme::text_muted()
                     };
-                    icons::draw(dc, icons::Icon::Settings, icon, color, 1.0);
+                    icon_motion::draw(
+                        dc,
+                        icons::Icon::Settings,
+                        icon,
+                        color,
+                        1.0,
+                        (icon_motion::Surface::Header, icon_motion::Kind::Gear, 0),
+                        lit,
+                    );
                 }
                 if let Some((r, text, hover, enabled)) = &call {
                     match text {
@@ -5836,7 +5873,15 @@ impl App {
                             } else {
                                 theme::text_muted()
                             };
-                            icons::draw(dc, icons::Icon::Phone, icon, color, 1.0);
+                            icon_motion::draw(
+                                dc,
+                                icons::Icon::Phone,
+                                icon,
+                                color,
+                                1.0,
+                                (icon_motion::Surface::Header, icon_motion::Kind::Phone, 0),
+                                *hover && *enabled,
+                            );
                         }
                     }
                 }
@@ -6253,6 +6298,7 @@ impl App {
         self.draw_jump()?;
         self.draw_ring()?;
         unsafe { self.g.dcomp.Commit()? };
+        self.arm_icon_motion();
         self.place_web_player();
         let showing =
             self.chat_shown() && !self.narrow.menu && !(self.is_narrow() && self.members_w() > 0.0);

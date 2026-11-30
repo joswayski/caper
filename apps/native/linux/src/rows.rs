@@ -1547,17 +1547,13 @@ fn group(name: &str) -> gtk::Box {
     group
 }
 
-/// A row's fixed tooltip, filled in when it first shows. GTK 4.8's
-/// `set_tooltip_text` also sets an accessible description, and doing that
-/// for every row's controls cost more than building the rest of the row.
-/// These controls already carry the same text as their name.
+/// A row's fixed tooltip, Caper's tip (`hover::set`) without a GTK
+/// tooltip. GTK 4.8's `set_tooltip_text` also sets an accessible
+/// description, and doing that for every row's controls cost more than
+/// building the rest of the row. These controls already carry the same
+/// text as their name.
 fn tooltip(widget: &impl IsA<gtk::Widget>, text: &str) {
-    let text = text.to_owned();
-    widget.set_has_tooltip(true);
-    widget.connect_query_tooltip(move |_, _, _, _, tooltip| {
-        tooltip.set_text(Some(&text));
-        true
-    });
+    crate::hover::set(widget, text);
 }
 
 fn tool(images: &Images, icon: Icon, label: &str) -> gtk::Button {
@@ -2718,6 +2714,8 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         }
         button.set_sensitive(row.offers.act);
         button.set_tooltip_text(Some(&chip.summary));
+        // GTK's tooltip, for its custom card (`hover`'s tips are text).
+        button.add_css_class("rich-tip");
         // Discord-style: the emoji large, then who reacted. Hovering is
         // what loads the names.
         let (load, id, emoji, custom, pictures) = (

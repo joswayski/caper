@@ -912,7 +912,9 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
     if (!visible) return
     val shape = MaterialTheme.shapes.small
     val shown = Modifier.entrance(MOTION_FAST, scale = 0.85f).then(modifier)
-    LabelTooltip("Send") { FilledIconButton(
+    LabelTooltip("Send") {
+        val interactions = remember { MutableInteractionSource() }
+        FilledIconButton(
         onClick,
         if (enabled) shown.shadow(8.dp, shape, clip = false, ambientColor = Text, spotColor = Text).border(1.dp, Text.copy(alpha = 0.24f), shape) else shown,
         enabled = enabled, shape = shape,
@@ -920,8 +922,9 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
             containerColor = Text.copy(alpha = 0.09f), contentColor = Text,
             disabledContainerColor = SurfaceRaised, disabledContentColor = TextMuted,
         ),
+        interactionSource = interactions,
     // The paper plane's weight sits up and right of its box: nudge it to look centred.
-    ) { Icon(painterResource(R.drawable.lucide_send), null, Modifier.offset(x = (-1).dp, y = 1.dp).size(20.dp)) } }
+    ) { Icon(painterResource(R.drawable.lucide_send), null, Modifier.offset(x = (-1).dp, y = 1.dp).size(20.dp).iconMotion(IconMotion.Send, interactions)) } }
 }
 
 /** A space tile lifted in the rail: its place and every tile's centre when it lifted, and where it is now. */
@@ -1266,7 +1269,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 { joinVoice(channel) }) { viewModel.prepareVoiceJoin(channel) }
             if (owner || notifiable || (channel.joined && !demo)) Box {
                 LabelTooltip("Channel options") {
-                    IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp), tint = TextMuted) }
+                    val interactions = remember { MutableInteractionSource() }
+                    IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp).iconMotion(IconMotion.More, interactions), tint = TextMuted) }
                 }
                 DropdownMenu(channelMenuOpen, closeChannelMenu, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                     val settingsItem: @Composable () -> Unit = {
@@ -1408,7 +1412,9 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                         )
                     }
                 } else Text("Caper", Modifier.weight(1f), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (closeNavigation != null) LabelTooltip("Close") { IconButton(closeNavigation) { Icon(painterResource(R.drawable.lucide_x), "Close navigation", tint = TextMuted) } }
+                if (closeNavigation != null) LabelTooltip("Close") {
+                    val interactions = remember { MutableInteractionSource() }
+                    IconButton(closeNavigation, interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_x), "Close navigation", Modifier.iconMotion(IconMotion.Close, interactions), tint = TextMuted) } }
             }
             if (detail != null) NotificationSaveError(state.notificationErrors[spaceKey(detail.space.id)]) { viewModel.dismissNotificationError(spaceKey(detail.space.id)) }
             HorizontalDivider(color = Border)
@@ -1460,12 +1466,15 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 }
                 if (owner) {
                     LabelTooltip("Create channel") {
+                        val interactions = remember { MutableInteractionSource() }
                         IconButton({ show(Overlay.CreateChannel()) }, enabled = canCreateChannel, modifier = Modifier.semantics {
                             if (!canCreateChannel) stateDescription = "Channel limit reached (${state.limits?.channelsPerSpace ?: 100})"
-                        }) { Icon(painterResource(R.drawable.lucide_plus), "Create channel", tint = if (canCreateChannel) TextMuted else TextMuted.copy(alpha = 0.4f)) }
+                        }, interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_plus), "Create channel", Modifier.iconMotion(IconMotion.Plus, interactions), tint = if (canCreateChannel) TextMuted else TextMuted.copy(alpha = 0.4f)) }
                     }
                     Box {
-                        LabelTooltip("Channel options") { IconButton({ channelMenuOpen = true }) { Icon(painterResource(R.drawable.lucide_ellipsis), "Channel options", tint = TextMuted) } }
+                        LabelTooltip("Channel options") {
+                            val interactions = remember { MutableInteractionSource() }
+                            IconButton({ channelMenuOpen = true }, interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_ellipsis), "Channel options", Modifier.iconMotion(IconMotion.More, interactions), tint = TextMuted) } }
                         DropdownMenu(channelMenuOpen, { channelMenuOpen = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                             DropdownMenuItem(
                                 text = { Text("Create channel", fontSize = 13.sp) },
@@ -1606,7 +1615,9 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 // The heading starts on the avatars' left edge (row 16dp + inset 9dp + avatar margin 3dp).
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 28.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Direct messages", Modifier.weight(1f), color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    LabelTooltip("New message") { IconButton({ show(Overlay.StartDirect) }) { Icon(painterResource(R.drawable.lucide_plus), "New direct message", tint = TextMuted) } }
+                    LabelTooltip("New message") {
+                        val interactions = remember { MutableInteractionSource() }
+                        IconButton({ show(Overlay.StartDirect) }, interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_plus), "New direct message", Modifier.iconMotion(IconMotion.Plus, interactions), tint = TextMuted) } }
                 }
                 // Requests sit at the top of the section and never add to unread dots.
                 val requests = messageRequests(state.directConversations)
@@ -1669,7 +1680,9 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                             }
                             if (unread) DirectUnreadBadge(direct.unreadCount)
                             Box {
-                                LabelTooltip("Options") { IconButton(openOptions, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "$title options", Modifier.size(18.dp), tint = TextMuted) } }
+                                LabelTooltip("Options") {
+                                    val interactions = remember { MutableInteractionSource() }
+                                    IconButton(openOptions, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_ellipsis), "$title options", Modifier.size(18.dp).iconMotion(IconMotion.More, interactions), tint = TextMuted) } }
                                 DirectOptionsMenu(optionsOpen, { optionsOpen = false }, settings?.override(directKey(direct.id)), settings != null && directKey(direct.id) !in state.notificationSaving,
                                     leaveGroup = if (group != null) { { show(Overlay.LeaveGroup(direct.id)) } } else null) {
                                     viewModel.setDirectNotifications(direct.id, it)
@@ -1702,7 +1715,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), color = SurfaceRaised, border = BorderStroke(1.dp, Border), shape = MaterialTheme.shapes.small) {
         Row(Modifier.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(error, Modifier.weight(1f).padding(vertical = 8.dp), color = ErrorText, fontSize = 11.sp)
-            IconButton({ dismiss(); VoiceCallService.clearError() }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_x), "Dismiss voice error", Modifier.size(16.dp), tint = TextMuted) }
+            val interactions = remember { MutableInteractionSource() }
+            IconButton({ dismiss(); VoiceCallService.clearError() }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_x), "Dismiss voice error", Modifier.size(16.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted) }
         }
     }
 }
@@ -1737,10 +1751,12 @@ private const val COLLAPSED_CATEGORIES_KEY = "collapsedChannelCategories"
             Text(count.toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
         }
         if (owner) {
+            val interactions = remember { MutableInteractionSource() }
             IconButton(create, enabled = canCreateChannel, modifier = Modifier.semantics {
                 if (!canCreateChannel) stateDescription = "Channel limit reached ($channelLimit)"
-            }) { Icon(painterResource(R.drawable.lucide_plus), "Create channel in ${category.name}", tint = if (canCreateChannel) TextMuted else TextMuted.copy(alpha = 0.4f)) }
-            IconButton(edit) { Icon(painterResource(R.drawable.lucide_settings), "Edit category ${category.name}", Modifier.size(18.dp), tint = TextMuted) }
+            }, interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_plus), "Create channel in ${category.name}", Modifier.iconMotion(IconMotion.Plus, interactions), tint = if (canCreateChannel) TextMuted else TextMuted.copy(alpha = 0.4f)) }
+            val editInteractions = remember { MutableInteractionSource() }
+            IconButton(edit, interactionSource = editInteractions) { Icon(painterResource(R.drawable.lucide_settings), "Edit category ${category.name}", Modifier.size(18.dp).iconMotion(IconMotion.Gear, editInteractions), tint = TextMuted) }
         }
     }
 }
@@ -1837,10 +1853,12 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             if (!detail.space.demo) Text((detail.memberCount ?: members.size).toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
             Spacer(Modifier.weight(1f))
             if (!detail.space.demo && !searching) LabelTooltip("Search members") {
-                IconButton({ searching = true }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_search), "Search members", tint = TextMuted) }
+                val interactions = remember { MutableInteractionSource() }
+                IconButton({ searching = true }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_search), "Search members", Modifier.iconMotion(IconMotion.Search, interactions), tint = TextMuted) }
             }
             if (close != null) LabelTooltip("Close") {
-                IconButton({ close(); viewModel.returnFocusToComposer(null) }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_x), "Close member list", tint = TextMuted) }
+                val interactions = remember { MutableInteractionSource() }
+                IconButton({ close(); viewModel.returnFocusToComposer(null) }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_x), "Close member list", Modifier.iconMotion(IconMotion.Close, interactions), tint = TextMuted) }
             }
         }
         HorizontalDivider(color = Border)
@@ -1851,7 +1869,8 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
                     if (query.isEmpty()) Text("Name or username", color = TextMuted, fontSize = 12.sp)
                     inner()
                 })
-                IconButton({ query = ""; searching = false; viewModel.returnFocusToComposer(null) }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_x), "Clear and close member search", tint = TextMuted) }
+                val interactions = remember { MutableInteractionSource() }
+                IconButton({ query = ""; searching = false; viewModel.returnFocusToComposer(null) }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_x), "Clear and close member search", Modifier.iconMotion(IconMotion.Close, interactions), tint = TextMuted) }
         }
         if (detail.space.demo) Text("General is open to everyone. People in voice appear in the channel sidebar.", Modifier.padding(16.dp), color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
         else if (members.isEmpty()) Text("No members to show.", Modifier.padding(16.dp), color = TextMuted, fontSize = 11.sp)
@@ -2016,16 +2035,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             // Phones use the call card's controls and Settings → Voice & audio → Audio test for devices/volume.
             if (!narrow && BuildConfig.ENABLE_NATIVE_VOICE) {
                 // Web: mute and deafen wait while the Audio test holds the microphone.
-                val monitoring = Modifier.semantics { if (voice.monitoring) stateDescription = "Stop mic test to change mute" }
-                LabelTooltip(if (voice.muted) "Unmute" else "Mute") { IconButton({ Haptics.toggle(view, on = !voice.muted); VoiceCallService.toggleMute(context) }, Modifier.size(40.dp).then(monitoring).then(if (voice.muted) Modifier.background(VoiceOff.copy(alpha = 0.16f), ControlShape) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.muted) painterResource(R.drawable.lucide_mic_off) else painterResource(R.drawable.lucide_mic), if (voice.muted) "Unmute microphone" else "Mute microphone", Modifier.size(18.dp), tint = if (voice.muted) VoiceOff else TextMuted) } }
-                AudioOptionsMenu(input = true, voice = voice)
-                LabelTooltip(if (voice.deafened) "Undeafen" else "Deafen") { IconButton({ Haptics.toggle(view, on = !voice.deafened); VoiceCallService.toggleDeafen(context) }, Modifier.size(40.dp).semantics { if (voice.monitoring) stateDescription = "Stop mic test to change deafen" }.then(if (voice.deafened) Modifier.background(VoiceOff.copy(alpha = 0.16f), ControlShape) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.deafened) painterResource(R.drawable.lucide_volume_x) else painterResource(R.drawable.lucide_headphones), if (voice.deafened) "Undeafen audio" else "Deafen audio", Modifier.size(18.dp), tint = if (voice.deafened) VoiceOff else TextMuted) } }
-                AudioOptionsMenu(input = false, voice = voice)
+                AudioSplitControl(input = true, voice = voice)
+                AudioSplitControl(input = false, voice = voice)
             }
             if (state.account != null) DoNotDisturbButton(state, viewModel)
             LabelTooltip("User Settings") {
-                IconButton({ show(Overlay.Settings) }, Modifier.size(40.dp).then(LocalSettingsFocus.current?.let { Modifier.focusRequester(it) } ?: Modifier)) {
-                    Icon(painterResource(R.drawable.lucide_settings), "User Settings", Modifier.size(18.dp), tint = TextMuted)
+                val interactions = remember { MutableInteractionSource() }
+                IconButton({ show(Overlay.Settings) }, Modifier.size(40.dp).then(LocalSettingsFocus.current?.let { Modifier.focusRequester(it) } ?: Modifier), interactionSource = interactions) {
+                    Icon(painterResource(R.drawable.lucide_settings), "User Settings", Modifier.size(18.dp).iconMotion(IconMotion.Gear, interactions), tint = TextMuted)
                 }
             }
         }
@@ -2511,17 +2528,20 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     if (callable != null && channelVoice) DirectCallButton(channel.name, activeHere,
                         voiceJoinAction(state, voice, pendingVoiceJoin, channel), othersInCall = voicePeople.isNotEmpty() && !activeHere) { joinVoice(channel) }
                     if (!narrow) LabelTooltip("Pins") {
-                        IconButton({ showingPins = !showingPins }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_pin), "Pins", Modifier.size(20.dp), tint = TextMuted) }
+                        val interactions = remember { MutableInteractionSource() }
+                        IconButton({ showingPins = !showingPins }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_pin), "Pins", Modifier.size(20.dp).iconMotion(IconMotion.Pin, interactions), tint = TextMuted) }
                     }
                     // Web's wide header: Group settings right of Pins (Leave group is in the settings and the row's options).
                     if (!narrow && group != null) LabelTooltip("Group settings") {
-                        IconButton({ show(Overlay.GroupSettings(channel.id)) }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_users), "Group settings", Modifier.size(20.dp), tint = TextMuted) }
+                        val interactions = remember { MutableInteractionSource() }
+                        IconButton({ show(Overlay.GroupSettings(channel.id)) }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_users), "Group settings", Modifier.size(20.dp).iconMotion(IconMotion.Members, interactions), tint = TextMuted) }
                     }
                     // Right of Pins and the same size, as on web.
                     if (!narrow && !channel.direct && joined && visit == null) LabelTooltip(if (membersVisible) "Hide member list" else "Show member list") {
-                        IconButton(toggleMembers, Modifier.size(48.dp)) {
+                        val interactions = remember { MutableInteractionSource() }
+                        IconButton(toggleMembers, Modifier.size(48.dp), interactionSource = interactions) {
                             Icon(painterResource(R.drawable.lucide_users), if (membersVisible) "Hide member list" else "Show member list",
-                                Modifier.size(20.dp), tint = if (membersVisible) Text else TextMuted)
+                                Modifier.size(20.dp).iconMotion(IconMotion.Members, interactions), tint = if (membersVisible) Text else TextMuted)
                         }
                     }
                     if (!channel.direct && !joined) Button({ viewModel.joinChannel(channel) }, enabled = !state.busy, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { Text("Join channel") }
@@ -3930,8 +3950,9 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
             }
             if (message.reactions.isNotEmpty() && canReact) {
                 LabelTooltip("Add reaction") {
-                    IconButton({ openPicker(message) }, modifier = Modifier.size(48.dp)) {
-                        Icon(painterResource(R.drawable.lucide_smile_plus), "Add reaction", Modifier.size(18.dp), tint = TextMuted)
+                    val interactions = remember { MutableInteractionSource() }
+                    IconButton({ openPicker(message) }, modifier = Modifier.size(48.dp), interactionSource = interactions) {
+                        Icon(painterResource(R.drawable.lucide_smile_plus), "Add reaction", Modifier.size(18.dp).iconMotion(IconMotion.Emoji, interactions), tint = TextMuted)
                     }
                 }
             }
@@ -4055,8 +4076,9 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                         ) { EmojiImage(emoji, null, Modifier.size(24.dp)) }
                     }
                     LabelTooltip("Add reaction", Modifier.weight(1f)) {
-                        IconButton(openPicker, enabled = canReact, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Icon(painterResource(R.drawable.lucide_smile_plus), "Add reaction", Modifier.size(18.dp), tint = TextMuted)
+                        val interactions = remember { MutableInteractionSource() }
+                        IconButton(openPicker, enabled = canReact, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), interactionSource = interactions) {
+                            Icon(painterResource(R.drawable.lucide_smile_plus), "Add reaction", Modifier.size(18.dp).iconMotion(IconMotion.Emoji, interactions), tint = TextMuted)
                         }
                     }
                 }
@@ -4112,14 +4134,17 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
  * One item of the message actions list: neutral like its siblings, and pressed edge to edge (the
  * list's rounded corners clip it) rather than as a pill inside the row.
  */
-@Composable private fun SheetAction(label: String, color: Color = Text, enabled: Boolean = true, icon: Int, onClick: () -> Unit) = TextButton(
+@Composable private fun SheetAction(label: String, color: Color = Text, enabled: Boolean = true, icon: Int, onClick: () -> Unit) {
+  val interactions = remember { MutableInteractionSource() }
+  TextButton(
     onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled, shape = RectangleShape,
-    colors = ButtonDefaults.textButtonColors(contentColor = color),
-) {
+    colors = ButtonDefaults.textButtonColors(contentColor = color), interactionSource = interactions,
+  ) {
     // Muted like menu icons; a destructive action's icon takes its red. Every action has one, so labels line up.
-    Icon(painterResource(icon), contentDescription = null, Modifier.size(18.dp), tint = if (color == Text) TextMuted else LocalContentColor.current)
+    Icon(painterResource(icon), contentDescription = null, Modifier.size(18.dp).iconMotion(iconMotionOf(icon), interactions), tint = if (color == Text) TextMuted else LocalContentColor.current)
     Spacer(Modifier.width(12.dp))
     Text(label, Modifier.fillMaxWidth())
+  }
 }
 
 @Composable private fun PinnedMessages(state: AppUiState, viewModel: CaperViewModel, modifier: Modifier, close: () -> Unit) {
@@ -4162,7 +4187,9 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                     retryPin = viewModel::retryPin, dismissPinError = viewModel::dismissPinError,
                     onAttachmentFailed = viewModel::reportAttachmentFailure)
                 Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 18.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    LabelTooltip("More") { IconButton({ actionTarget = message }) { Icon(painterResource(R.drawable.lucide_ellipsis), "Message actions for ${message.author.name}", tint = TextMuted) } }
+                    LabelTooltip("More") {
+                        val interactions = remember { MutableInteractionSource() }
+                        IconButton({ actionTarget = message }, interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_ellipsis), "Message actions for ${message.author.name}", Modifier.iconMotion(IconMotion.More, interactions), tint = TextMuted) } }
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(goToMessage, Modifier.heightIn(min = 44.dp), enabled = !state.loadingMessageContext, shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors()) {
@@ -4495,8 +4522,9 @@ private fun Modifier.composerBackdrop(sink: Dp) = pointerInput(Unit) {}.drawBehi
                 Text(shown, color = TextMuted, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        IconButton(onCancel, Modifier.size(40.dp)) {
-            Icon(painterResource(R.drawable.lucide_x), "Cancel reply", Modifier.size(18.dp), tint = TextMuted)
+        val interactions = remember { MutableInteractionSource() }
+        IconButton(onCancel, Modifier.size(40.dp), interactionSource = interactions) {
+            Icon(painterResource(R.drawable.lucide_x), "Cancel reply", Modifier.size(18.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted)
         }
     }
 }
@@ -4744,8 +4772,9 @@ internal fun insertEmojiAtSelection(value: TextFieldValue, emoji: String): TextF
 ) {
     var open by remember { mutableStateOf(false) }
     LabelTooltip("Emoji") {
-        IconButton({ open = true; interaction(true) }, Modifier.size(48.dp).semantics { contentDescription = "Emojis, GIFs and stickers" }, enabled = enabled) {
-            Icon(painterResource(R.drawable.lucide_smile), null, Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
+        val interactions = remember { MutableInteractionSource() }
+        IconButton({ open = true; interaction(true) }, Modifier.size(48.dp).semantics { contentDescription = "Emojis, GIFs and stickers" }, enabled = enabled, interactionSource = interactions) {
+            Icon(painterResource(R.drawable.lucide_smile), null, Modifier.size(20.dp).iconMotion(IconMotion.Emoji, interactions), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
         }
     }
     if (open) ComposerMediaPicker(load, mediaAvailable, { open = false; interaction(false) }, { gif, kind, query -> enabled && sendMedia(gif, kind, query) }) { emoji ->
@@ -4824,7 +4853,8 @@ internal fun insertEmojiAtSelection(value: TextFieldValue, emoji: String): TextF
             contentDescription = if (docked) "Close attachments" else "Attach files"
             (disabledReason?.takeIf { it != limitReason } ?: AttachCapacity.hint(drawer.files.size))?.let { stateDescription = it }
         }, enabled = enabled, interactionSource = attachInteractions) {
-            Icon(painterResource(if (docked) R.drawable.lucide_x else R.drawable.lucide_plus), null, Modifier.size(20.dp),
+            Icon(painterResource(if (docked) R.drawable.lucide_x else R.drawable.lucide_plus), null,
+                Modifier.size(20.dp).iconMotion(if (docked) IconMotion.Close else IconMotion.Plus, attachInteractions),
                 tint = if (!enabled) TextMuted.copy(alpha = 0.4f) else if (open || docked) Text else TextMuted)
         } }
         val camera: (Boolean) -> Unit = { video ->
@@ -4851,11 +4881,12 @@ internal fun insertEmojiAtSelection(value: TextFieldValue, emoji: String): TextF
     }
     Box {
         LabelTooltip("Attach") {
+            val interactions = remember { MutableInteractionSource() }
             IconButton({ open = true; interaction(true) }, Modifier.size(48.dp).semantics {
                 contentDescription = "Attach files"
                 if (disabledReason != null) stateDescription = disabledReason
-            }, enabled = enabled) {
-                Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
+            }, enabled = enabled, interactionSource = interactions) {
+                Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(20.dp).iconMotion(IconMotion.Plus, interactions), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
             }
         }
         DropdownMenu(open, { open = false; interaction(picking) }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
@@ -5441,8 +5472,9 @@ internal fun counterTone(count: Int): Color {
                             Avatar(person.displayName, 20.dp, avatarId = person.avatarId, avatarAsset = person.avatarAsset, avatarUrl = person.avatarUrl)
                             Spacer(Modifier.width(6.dp))
                             Text(person.displayName, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton({ chosen = chosen.filter { it.id != person.id }; existing = null }, Modifier.size(36.dp), enabled = !busy) {
-                                Icon(painterResource(R.drawable.lucide_x), "Remove ${person.displayName}", Modifier.size(14.dp), tint = TextMuted)
+                            val interactions = remember { MutableInteractionSource() }
+                            IconButton({ chosen = chosen.filter { it.id != person.id }; existing = null }, Modifier.size(36.dp), enabled = !busy, interactionSource = interactions) {
+                                Icon(painterResource(R.drawable.lucide_x), "Remove ${person.displayName}", Modifier.size(14.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted)
                             }
                         }
                     }
@@ -5795,14 +5827,16 @@ internal fun categoryLabel(category: ChannelCategory): String = category.emoji?.
         OutlinedTextField(name, { name = it.codePointTake(50); error = null; if (submitted && state.error != null) viewModel.clearError() },
             label = { Text("Category name") }, placeholder = { Text("Projects") },
             leadingIcon = {
-                IconButton({ picking = true }, enabled = !state.busy) {
+                val interactions = remember { MutableInteractionSource() }
+                IconButton({ picking = true }, enabled = !state.busy, interactionSource = interactions) {
                     val shown = emoji
                     if (shown != null) EmojiImage(shown, "Change emoji", Modifier.size(20.dp))
-                    else Icon(painterResource(R.drawable.lucide_smile), "Add emoji", Modifier.size(18.dp), tint = TextMuted)
+                    else Icon(painterResource(R.drawable.lucide_smile), "Add emoji", Modifier.size(18.dp).iconMotion(IconMotion.Emoji, interactions), tint = TextMuted)
                 }
             },
             trailingIcon = emoji.let { shown -> if (shown != null) { {
-                IconButton({ emoji = null }, enabled = !state.busy) { Icon(painterResource(R.drawable.lucide_x), "Remove emoji $shown", Modifier.size(16.dp), tint = TextMuted) }
+                val interactions = remember { MutableInteractionSource() }
+                IconButton({ emoji = null }, enabled = !state.busy, interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_x), "Remove emoji $shown", Modifier.size(16.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted) }
             } } else null },
             modifier = Modifier.fillMaxWidth().focusRequester(field), singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
@@ -5940,7 +5974,8 @@ internal fun canEditRejectedMessage(draft: String, rejectedText: String): Boolea
                         }
                         if (showClose) {
                             Spacer(Modifier.width(8.dp))
-                            IconButton(close, Modifier.size(48.dp), enabled = !busy) { Icon(painterResource(R.drawable.lucide_x), "Close $title", tint = if (busy) TextMuted.copy(alpha = 0.4f) else TextMuted) }
+                            val interactions = remember { MutableInteractionSource() }
+                            IconButton(close, Modifier.size(48.dp), enabled = !busy, interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_x), "Close $title", Modifier.iconMotion(IconMotion.Close, interactions), tint = if (busy) TextMuted.copy(alpha = 0.4f) else TextMuted) }
                         }
                     }
                     HorizontalDivider(color = Border)

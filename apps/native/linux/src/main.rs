@@ -14,6 +14,7 @@ mod fonts;
 mod formatting;
 mod glow;
 mod host;
+mod hover;
 mod images;
 #[allow(dead_code)]
 #[path = "../../../../shared/messages/links.rs"]

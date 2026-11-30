@@ -260,7 +260,7 @@ impl Menu {
             if self.close_hover {
                 fill_round(dc, rect(cx, cy, cx + cw, cy + ch), RADIUS, &g.brushes.hover);
             }
-            icons::draw(
+            crate::icon_motion::draw(
                 dc,
                 Icon::Close,
                 rect(cx + 3.0, cy + 3.0, cx + cw - 3.0, cy + ch - 3.0),
@@ -270,6 +270,12 @@ impl Menu {
                     crate::theme::text_muted()
                 },
                 1.0,
+                (
+                    crate::icon_motion::Surface::Overlay,
+                    crate::icon_motion::Kind::Close,
+                    0,
+                ),
+                self.close_hover,
             );
             for (k, item) in self.items.iter().enumerate() {
                 let (ix, iy, iw, ih) = self.item_rect(k);

@@ -59,17 +59,85 @@ window.caper popover.background > contents {
   border-radius: 13px;
 }
 
-/* Tooltips as web's (`.top-layer-tooltip`): obsidian, hairline border,
-   small bold label, no shadow frame. */
+/* GTK's own tooltips, left only for rich cards (a reaction's reactors):
+   the raised surface of Caper's tips below. */
 tooltip.background {
-  padding: 6px 9px;
+  padding: 6px 10px;
   border: 1px solid @caper_border;
   border-radius: 8px;
-  background: @caper_blackout;
+  background: @caper_surface_raised;
   box-shadow: none;
   color: @caper_text;
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* Caper's tips (hover.rs), Discord-style: a raised body with a hairline,
+   8px corners and a soft shadow, a caret pointing at the control. The
+   popover's contents margin is transparent room for the shadow. They arrive with a
+   short fade and a 4px slide from the control (--motion-fast,
+   --ease-out); handing off to the next control and hiding are instant. */
+window.caper popover.caper-tip {
+  background: none;
+  box-shadow: none;
+}
+
+window.caper popover.caper-tip > contents {
+  margin: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+window.caper popover.caper-tip.opaque > contents {
+  margin: 0;
+}
+
+.caper-tip-body {
+  padding: 6px 10px;
+  border: 1px solid @caper_border;
+  border-radius: 8px;
+  background: @caper_surface_raised;
+  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.24);
+}
+
+popover.caper-tip.opaque .caper-tip-body {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+label.caper-tip-text {
+  color: @caper_text;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+popover.caper-tip.above > contents > .caper-tip-frame {
+  animation: caper-tip-up 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+popover.caper-tip.below > contents > .caper-tip-frame {
+  animation: caper-tip-down 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+popover.caper-tip.handoff > contents > .caper-tip-frame {
+  animation: none;
+}
+
+@keyframes caper-tip-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+}
+
+@keyframes caper-tip-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
 }
 
 window.caper label selection,
@@ -2378,6 +2446,49 @@ window.caper popover.menu check:checked {
   background: alpha(@caper_voice_off, 0.16);
 }
 
+/* A device and its options chevron, one joined control as Discord's
+   (ui::split): flush, 8px outer corners and a square seam. Hovering
+   either part lights it and, more lightly, the other (`sibling-hover`);
+   the fills fade over --motion-fast. */
+.dock .split > button.flat {
+  border-radius: 0;
+  box-shadow: none;
+  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dock .split > button.flat:first-child {
+  border-radius: 8px 0 0 8px;
+}
+
+.dock .split > button.flat:last-child {
+  border-radius: 0 8px 8px 0;
+}
+
+.dock .split > button.flat.sibling-hover {
+  background: alpha(#ffffff, 0.04);
+}
+
+.dock .split > button.flat:hover {
+  background: alpha(#ffffff, 0.08);
+  box-shadow: none;
+}
+
+.dock .split > button.flat:active {
+  background: alpha(#ffffff, 0.12);
+}
+
+.dock .split > button.flat.voice-off.sibling-hover {
+  background: alpha(@caper_voice_off, 0.2);
+}
+
+.dock .split > button.flat.voice-off:hover {
+  background: alpha(@caper_voice_off, 0.24);
+}
+
+.dock .split > button.flat.voice-off:active {
+  background: alpha(@caper_voice_off, 0.3);
+}
+
 .voice-roster .voice-timer {
   color: #4aa86b;
   font-feature-settings: "tnum";
@@ -3696,4 +3807,191 @@ image.custom-emoji {
 
 .space-emoji-row {
   padding: 4px 0;
+}
+
+/* Icons move a little while the pointer rests on their button, as
+   Discord's (images::icon_motion names each icon's kind): only the glyph,
+   150-400 ms and decelerating, back within 150 ms when the pointer leaves.
+   Only under `window.motion`, which hover.rs sets while animations are on
+   (reduced motion turns them off). */
+window.motion image.motion-gear,
+window.motion image.motion-lift,
+window.motion image.motion-nudge,
+window.motion image.motion-emoji,
+window.motion image.motion-plus,
+window.motion image.motion-gif,
+window.motion image.motion-back,
+window.motion image.motion-forward,
+window.motion image.motion-pin,
+window.motion image.motion-grow,
+window.motion image.motion-search,
+window.motion image.motion-moon,
+window.motion image.motion-send,
+window.motion image.motion-close,
+window.motion image.motion-more,
+window.motion image.motion-pencil {
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+window.motion button:hover image.motion-gear,
+window.motion button:hover image.motion-lift,
+window.motion button:hover image.motion-nudge,
+window.motion button:hover image.motion-emoji,
+window.motion button:hover image.motion-plus,
+window.motion button:hover image.motion-gif,
+window.motion button:hover image.motion-back,
+window.motion button:hover image.motion-forward,
+window.motion button:hover image.motion-pin,
+window.motion button:hover image.motion-grow,
+window.motion button:hover image.motion-search,
+window.motion button:hover image.motion-moon,
+window.motion button:hover image.motion-send,
+window.motion button:hover image.motion-close,
+window.motion button:hover image.motion-more,
+window.motion button:hover image.motion-pencil {
+  transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+window.motion button:hover image.motion-gear {
+  transform: rotate(60deg);
+}
+
+window.motion button:hover image.motion-lift {
+  transform: translateY(-1.5px);
+}
+
+window.motion button:hover image.motion-nudge {
+  transform: translateY(1.5px);
+}
+
+window.motion button:hover image.motion-emoji {
+  transform: scale(1.12) rotate(-8deg);
+}
+
+window.motion button:hover image.motion-plus,
+window.motion button:hover image.motion-close {
+  transform: rotate(90deg);
+}
+
+window.motion button:hover image.motion-gif {
+  transform: scale(1.08);
+}
+
+window.motion button:hover image.motion-back {
+  transform: translateX(-2px);
+}
+
+window.motion button:hover image.motion-forward {
+  transform: translateX(2px);
+}
+
+window.motion button:hover image.motion-pin {
+  transform: rotate(-15deg);
+}
+
+window.motion button:hover image.motion-grow {
+  transform: scale(1.06);
+}
+
+window.motion button:hover image.motion-search {
+  transform: rotate(-10deg) scale(1.06);
+}
+
+window.motion button:hover image.motion-moon {
+  transform: rotate(-20deg);
+}
+
+window.motion button:hover image.motion-send {
+  transform: translate(2px, -2px);
+}
+
+window.motion button:hover image.motion-more {
+  transform: scale(1.1);
+}
+
+window.motion button:hover image.motion-pencil {
+  transform: rotate(-12deg);
+}
+
+/* The bell (and a call's phone) wiggles twice from its top; headphones
+   rock once; the trash shakes once. */
+window.motion image.motion-bell {
+  transform-origin: 50% 0;
+}
+
+window.motion button:hover image.motion-bell {
+  animation: caper-wiggle 400ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+window.motion button:hover image.motion-rock {
+  animation: caper-rock 320ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+window.motion button:hover image.motion-shake {
+  animation: caper-shake 300ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+/* A mute or deafen toggled: its new icon squashes as it lands. */
+window.motion image.squash {
+  animation: caper-squash 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes caper-wiggle {
+  0% {
+    transform: rotate(0deg);
+  }
+  20% {
+    transform: rotate(12deg);
+  }
+  45% {
+    transform: rotate(-12deg);
+  }
+  70% {
+    transform: rotate(6deg);
+  }
+  85% {
+    transform: rotate(-4deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes caper-rock {
+  0% {
+    transform: rotate(0deg);
+  }
+  35% {
+    transform: rotate(8deg);
+  }
+  70% {
+    transform: rotate(-8deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes caper-shake {
+  0% {
+    transform: rotate(0deg);
+  }
+  30% {
+    transform: rotate(6deg);
+  }
+  65% {
+    transform: rotate(-6deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes caper-squash {
+  from {
+    transform: scale(0.88);
+  }
+  to {
+    transform: scale(1);
+  }
 }

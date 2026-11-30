@@ -15,6 +15,7 @@
 //! closes the inbox over its conversation; its check marks it read), and
 //! Load more. The shared `caper_client::activity::Inbox` keeps its state.
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
+use crate::icon_motion;
 use crate::icons::{self, Icon};
 use crate::overlay::{Rect, Tone};
 use crate::theme::*;
@@ -2970,12 +2971,12 @@ impl App {
         let audio = self.live.as_ref().map(|l| &l.voice.state.audio);
         match b {
             FootButton::DoNotDisturb => return self.pause_heading(),
-            FootButton::Mute if audio.is_some_and(|a| a.muted) => "Unmute microphone",
-            FootButton::Mute => "Mute microphone",
-            FootButton::Deafen if audio.is_some_and(|a| a.deafened) => "Undeafen audio",
-            FootButton::Deafen => "Deafen audio",
-            FootButton::InputOptions => "Input Options",
-            FootButton::OutputOptions => "Output Options",
+            FootButton::Mute if audio.is_some_and(|a| a.muted) => "Unmute",
+            FootButton::Mute => "Mute",
+            FootButton::Deafen if audio.is_some_and(|a| a.deafened) => "Undeafen",
+            FootButton::Deafen => "Deafen",
+            FootButton::InputOptions => "Input options",
+            FootButton::OutputOptions => "Output options",
         }
         .into()
     }
@@ -3500,8 +3501,12 @@ impl App {
         let buttons = self.visible_foot_buttons();
         if !buttons.is_empty() {
             let audio = &live.voice.state.audio;
-            // A muted microphone or deafened output turns its button and
-            // chevron red over one red wash, as on web, macOS and Discord.
+            // Each device button and its chevron are one joined control, as
+            // Discord's: flush, rounded only at the outer corners. The part
+            // under the pointer takes the hover fill and its sibling half of
+            // it, so both read as one; pressing deepens the pressed part.
+            // A muted microphone or deafened output turns the pair red over
+            // one wash, and hover deepens the red instead of greying it.
             let wash = unsafe {
                 dc.CreateSolidColorBrush(&gfx::color(crate::theme::voice_off(), 0.16), None)?
             };
@@ -3514,10 +3519,55 @@ impl App {
                         audio.deafened,
                     ),
                 ] {
+                    let (bx, by, _, bh) = self.foot_button_rect(button);
+                    let (cx, _, cw, _) = self.foot_button_rect(chevron);
+                    let pair = rect(bx - dx, by, cx - dx + cw, by + bh);
                     if off {
-                        let (bx, by, _, bh) = self.foot_button_rect(button);
-                        let (cx, _, cw, _) = self.foot_button_rect(chevron);
-                        fill_round(dc, rect(bx - dx, by, cx - dx + cw, by + bh), RADIUS, &wash);
+                        fill_round(dc, pair, RADIUS_ITEM, &wash);
+                    }
+                    let menu = if chevron == FootButton::InputOptions {
+                        MenuKind::Input
+                    } else {
+                        MenuKind::Output
+                    };
+                    let lit = |b: FootButton| {
+                        self.audio_hover == Some(b) || (b == chevron && open == Some(menu))
+                    };
+                    for (part, sibling) in [(button, chevron), (chevron, button)] {
+                        let target = if self.audio_pressed == Some(part) && lit(part) {
+                            1.5
+                        } else if lit(part) {
+                            1.0
+                        } else if lit(sibling) {
+                            0.5
+                        } else {
+                            0.0
+                        };
+                        let k = icon_motion::fade(
+                            icon_motion::Surface::Sidebar,
+                            part.index() as u32,
+                            target,
+                        );
+                        if k <= 0.0 {
+                            continue;
+                        }
+                        let (px, py, pw, ph) = self.foot_button_rect(part);
+                        let color = if off {
+                            crate::theme::voice_off()
+                        } else {
+                            crate::theme::text()
+                        };
+                        let fill = unsafe {
+                            dc.CreateSolidColorBrush(&gfx::color(color, 0.08 * k), None)?
+                        };
+                        unsafe {
+                            dc.PushAxisAlignedClip(
+                                &rect(px - dx, py, px - dx + pw, py + ph),
+                                D2D1_ANTIALIAS_MODE_ALIASED,
+                            );
+                            fill_round(dc, pair, RADIUS_ITEM, &fill);
+                            dc.PopAxisAlignedClip();
+                        }
                     }
                 }
             }
@@ -3536,22 +3586,28 @@ impl App {
                     FootButton::Mute | FootButton::InputOptions => audio.muted,
                     FootButton::Deafen | FootButton::OutputOptions => audio.deafened,
                 };
-                if lit {
-                    // Over the wash, hover deepens the red instead of greying it.
-                    fill_round(dc, r, RADIUS, if on { &wash } else { &g.brushes.hover });
+                // Do Not Disturb stands alone; the pairs drew their fills above.
+                if lit && b == FootButton::DoNotDisturb {
+                    fill_round(dc, r, RADIUS, &g.brushes.hover);
                 }
-                let (icon, inset) = match b {
-                    FootButton::DoNotDisturb if paused => (Icon::MoonFill, 5.0),
-                    FootButton::DoNotDisturb => (Icon::Moon, 5.0),
-                    FootButton::Mute if on => (Icon::MicOff, 5.0),
-                    FootButton::Mute => (Icon::Mic, 5.0),
-                    FootButton::Deafen if on => (Icon::VolumeX, 5.0),
-                    FootButton::Deafen => (Icon::Headphones, 5.0),
-                    _ => (Icon::ChevronDown, 2.0),
+                let (icon, inset, kind) = match b {
+                    FootButton::DoNotDisturb if paused => {
+                        (Icon::MoonFill, 5.0, icon_motion::Kind::Moon)
+                    }
+                    FootButton::DoNotDisturb => (Icon::Moon, 5.0, icon_motion::Kind::Moon),
+                    FootButton::Mute if on => (Icon::MicOff, 5.0, icon_motion::Kind::Mic),
+                    FootButton::Mute => (Icon::Mic, 5.0, icon_motion::Kind::Mic),
+                    FootButton::Deafen if on => (Icon::VolumeX, 5.0, icon_motion::Kind::Headphones),
+                    FootButton::Deafen => (Icon::Headphones, 5.0, icon_motion::Kind::Headphones),
+                    _ => (Icon::ChevronDown, 2.0, icon_motion::Kind::Chevron),
                 };
                 let side = (bw - 2.0 * inset).min(18.0);
                 let (ix, iy) = (r.left + (bw - side) / 2.0, r.top + (bh - side) / 2.0);
-                icons::draw(
+                // Mute and Deafen squash once as they toggle.
+                let toggles = matches!(b, FootButton::Mute | FootButton::Deafen);
+                let key = (icon_motion::Surface::Sidebar, kind, b.index() as u32);
+                let pose = icon_motion::pose(key, lit, toggles && on);
+                icons::draw_posed(
                     dc,
                     icon,
                     rect(ix, iy, ix + side, iy + side),
@@ -3563,6 +3619,8 @@ impl App {
                         crate::theme::text_muted()
                     },
                     1.0,
+                    pose,
+                    kind.pivot_y(),
                 );
             }
         }
@@ -3572,7 +3630,7 @@ impl App {
         if lit {
             fill_round(dc, rect(gx, gy, gx + gw, gy + gh), RADIUS, &g.brushes.hover);
         }
-        icons::draw(
+        icon_motion::draw(
             dc,
             Icon::Settings,
             rect(gx + 5.0, gy + 5.0, gx + gw - 5.0, gy + gh - 5.0),
@@ -3582,6 +3640,8 @@ impl App {
                 crate::theme::text_muted()
             },
             1.0,
+            (icon_motion::Surface::Sidebar, icon_motion::Kind::Gear, 0),
+            lit,
         );
         Ok(())
     }

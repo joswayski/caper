@@ -463,13 +463,14 @@ impl Pane {
         if lit {
             fill_round(dc, rect(cx, cy, cx + cw, cy + ch), RADIUS, &g.brushes.hover);
         }
-        icons::draw(
+        let (icon, kind) = if narrow {
+            (Icon::ChevronLeft, crate::icon_motion::Kind::Reply)
+        } else {
+            (Icon::Close, crate::icon_motion::Kind::Close)
+        };
+        crate::icon_motion::draw(
             dc,
-            if narrow {
-                Icon::ChevronLeft
-            } else {
-                Icon::Close
-            },
+            icon,
             rect(cx + 9.0, cy + 9.0, cx + cw - 9.0, cy + ch - 9.0),
             if lit {
                 crate::theme::text()
@@ -477,6 +478,8 @@ impl Pane {
                 crate::theme::text_muted()
             },
             1.0,
+            (crate::icon_motion::Surface::Thread, kind, 0),
+            lit,
         );
         // The history, clipped under the heading, runs on to the pane's
         // bottom under the composer.
@@ -495,7 +498,7 @@ impl Pane {
         if let Some((i, key)) = &self.bar
             && let Some((x, y, _, _)) = self.bar_rect(*i, key.tools.len())
         {
-            actions::draw_bar(g, dc, key, x, y);
+            actions::draw_bar(g, dc, key, (x, y), crate::icon_motion::Surface::Thread);
         }
         unsafe { dc.PopAxisAlignedClip() };
         // The composer's backdrop over the history's end, inside the leading
@@ -586,7 +589,7 @@ impl Pane {
         } else {
             (crate::theme::text_muted(), 0.5)
         };
-        icons::draw(
+        crate::icon_motion::draw(
             dc,
             Icon::Send,
             // The paper plane's weight sits up and right of its box: nudge it
@@ -594,6 +597,12 @@ impl Pane {
             rect(sx + 8.0, sy + 10.0, sx + sw - 10.0, sy + sh - 8.0),
             color,
             alpha * shown,
+            (
+                crate::icon_motion::Surface::Thread,
+                crate::icon_motion::Kind::Send,
+                0,
+            ),
+            enabled && self.hover == Some(Part::Send),
         );
         Ok(())
     }
@@ -2660,14 +2669,31 @@ impl App {
                     } else {
                         crate::theme::text_muted()
                     };
-                    crate::uploads::gif_button(dc, r, 16.0, color);
+                    crate::icon_motion::draw(
+                        dc,
+                        Icon::Gif,
+                        rect(
+                            (r.left + r.right) / 2.0 - 8.0,
+                            (r.top + r.bottom) / 2.0 - 8.0,
+                            (r.left + r.right) / 2.0 + 8.0,
+                            (r.top + r.bottom) / 2.0 + 8.0,
+                        ),
+                        color,
+                        1.0,
+                        (
+                            crate::icon_motion::Surface::ThreadBox,
+                            crate::icon_motion::Kind::Gif,
+                            0,
+                        ),
+                        t.hover == Some(Part::Gif),
+                    );
                 }
                 let (x, y, w, h) = emoji_local(t.width, t.has_content());
                 let y = y + t.composer.inset.1;
                 if t.hover == Some(Part::Emoji) {
                     fill_round(dc, rect(x, y, x + w, y + h), RADIUS_PILL, &g.brushes.hover);
                 }
-                icons::draw(
+                crate::icon_motion::draw(
                     dc,
                     Icon::Smile,
                     rect(x + 6.0, y + 6.0, x + w - 6.0, y + h - 6.0),
@@ -2677,6 +2703,12 @@ impl App {
                         crate::theme::text_muted()
                     },
                     1.0,
+                    (
+                        crate::icon_motion::Surface::ThreadBox,
+                        crate::icon_motion::Kind::Emoji,
+                        0,
+                    ),
+                    t.hover == Some(Part::Emoji),
                 );
                 if let Some(embed) = &card {
                     crate::preview::draw(

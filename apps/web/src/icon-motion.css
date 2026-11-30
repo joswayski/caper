@@ -1,0 +1,216 @@
+/* Small, playful icon motion on interaction, keyed by icon kind. Lucide names
+   each icon's svg (`lucide-settings`, `lucide-bell`…), so every control that
+   draws one gets its motion here. Only the glyph moves, never the button.
+   Hover and keyboard focus play it on pointer devices; a press squashes the
+   glyph everywhere, which is the feedback touch gets. Rules use the
+   individual `rotate`/`scale`/`translate` properties, which compose with the
+   `transform` some icons already use (open chevrons). Nothing idles, and
+   reduced motion turns all of it off. The `:root` prefix outranks the plain
+   `transform` transitions those icons declare, which this list keeps. */
+
+@keyframes icon-wiggle {
+  20% {
+    rotate: 12deg;
+  }
+  45% {
+    rotate: -12deg;
+  }
+  70% {
+    rotate: 8deg;
+  }
+  85% {
+    rotate: -4deg;
+  }
+}
+@keyframes icon-rock {
+  35% {
+    rotate: 8deg;
+  }
+  70% {
+    rotate: -8deg;
+  }
+}
+@keyframes icon-shake {
+  25% {
+    rotate: 6deg;
+  }
+  60% {
+    rotate: -6deg;
+  }
+}
+@keyframes icon-squash {
+  from {
+    scale: 0.88;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Leaving returns quickly; arriving (below) takes a little longer. */
+  :root
+    :is(button, summary, a, [role="button"])
+    svg:is(
+      .lucide-settings,
+      .lucide-bell,
+      .lucide-bell-ring,
+      .lucide-bell-off,
+      .lucide-bell-minus,
+      .lucide-phone,
+      .lucide-mic,
+      .lucide-mic-off,
+      .lucide-headphones,
+      .lucide-headphone-off,
+      .lucide-volume-x,
+      .lucide-chevron-down,
+      .lucide-smile,
+      .lucide-smile-plus,
+      .lucide-plus,
+      .lucide-gif,
+      .lucide-corner-up-left,
+      .lucide-forward,
+      .lucide-thread,
+      .lucide-pin,
+      .lucide-pin-off,
+      .lucide-users,
+      .lucide-user-plus,
+      .lucide-search,
+      .lucide-moon,
+      .lucide-send,
+      .lucide-x,
+      .lucide-trash2,
+      .lucide-ellipsis,
+      .lucide-copy,
+      .lucide-link,
+      .lucide-external-link
+    ) {
+    transition:
+      rotate var(--motion-fast) var(--ease-out),
+      scale var(--motion-fast) var(--ease-out),
+      translate var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
+  }
+
+  /* Toggling mute or deafen swaps the glyph; the new one settles from a squash. */
+  :root
+    button[aria-pressed]:focus:not(:focus-visible, :disabled, [aria-disabled="true"])
+    svg:is(.lucide-mic, .lucide-mic-off, .lucide-headphones, .lucide-headphone-off, .lucide-volume-x) {
+    animation: icon-squash var(--motion-base) var(--ease-spring);
+  }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg[class*="lucide-"] {
+    transition-duration: var(--motion-slow);
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-settings {
+    rotate: 60deg;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg:is(.lucide-bell, .lucide-bell-ring, .lucide-bell-off, .lucide-bell-minus) {
+    transform-origin: 50% 2px;
+    animation: icon-wiggle 400ms var(--ease-out);
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-phone {
+    animation: icon-wiggle 400ms var(--ease-out);
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg:is(.lucide-mic, .lucide-mic-off, .lucide-thread, .lucide-copy, .lucide-link, .lucide-external-link) {
+    translate: 0 -1.5px;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg:is(.lucide-headphones, .lucide-headphone-off, .lucide-volume-x) {
+    animation: icon-rock 320ms var(--ease-out);
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg:is(.lucide-smile, .lucide-smile-plus) {
+    rotate: -8deg;
+    scale: 1.12;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-plus,
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-x {
+    rotate: 90deg;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-gif {
+    scale: 1.08;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-corner-up-left {
+    translate: -2px 0;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-forward {
+    translate: 2px 0;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg:is(.lucide-pin, .lucide-pin-off) {
+    rotate: -15deg;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg:is(.lucide-users, .lucide-user-plus) {
+    scale: 1.06;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-search {
+    rotate: -10deg;
+    scale: 1.06;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-moon {
+    rotate: -20deg;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-send {
+    translate: 2px -2px;
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-trash2 {
+    animation: icon-shake 300ms var(--ease-out);
+  }
+  :root
+    :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
+    svg.lucide-ellipsis {
+    scale: 1.1;
+  }
+  /* The options chevron beside a device nudges down toward its menu. */
+  :root .device-menu .call-settings-trigger:is(:hover, :focus-visible) svg.lucide-chevron-down {
+    translate: 0 1.5px;
+  }
+  /* The send buttons' plane already sits 1px down-left to look centred. */
+  :root
+    :is(.chat-composer-send, .chat-thread-send-row button[type="submit"]):not(:disabled):is(:hover, :focus-visible)
+    svg.lucide-send {
+    translate: 1px -1px;
+  }
+}
+
+/* Last, so a press outranks the hover poses above. */
+@media (prefers-reduced-motion: no-preference) {
+  /* A press squashes the glyph, and it springs back on release. */
+  :root :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):active svg[class*="lucide-"] {
+    scale: 0.88;
+    transition-duration: 60ms;
+  }
+}

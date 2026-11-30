@@ -468,6 +468,32 @@ fn centered_icon(dc: &ID2D1DeviceContext, icon: Icon, cx: f32, cy: f32, size: f3
     icons::draw(dc, icon, rect(cx - h, cy - h, cx + h, cy + h), color, 1.0);
 }
 
+/// A composer button's icon centred in `r`, moving as `kind` while hovered.
+fn moving_icon(
+    dc: &ID2D1DeviceContext,
+    icon: Icon,
+    r: D2D_RECT_F,
+    size: f32,
+    color: u32,
+    kind: crate::icon_motion::Kind,
+    hovered: bool,
+) {
+    let (cx, cy, h) = (
+        (r.left + r.right) / 2.0,
+        (r.top + r.bottom) / 2.0,
+        size / 2.0,
+    );
+    crate::icon_motion::draw(
+        dc,
+        icon,
+        rect(cx - h, cy - h, cx + h, cy + h),
+        color,
+        1.0,
+        (crate::icon_motion::Surface::Composer, kind, 0),
+        hovered,
+    );
+}
+
 /// A staged recording: Play or Pause, its waveform, its length (or what
 /// remains while it plays), the upload's progress or Retry upload, and
 /// Remove (egui's `voice_chip`).
@@ -748,11 +774,10 @@ pub fn draw(
     if mic_hover {
         fill_round(dc, m, RADIUS_PILL, &g.brushes.hover);
     }
-    centered_icon(
+    moving_icon(
         dc,
         Icon::Mic,
-        (m.left + m.right) / 2.0,
-        (m.top + m.bottom) / 2.0,
+        m,
         16.0,
         if mic_hover {
             crate::theme::text()
@@ -761,23 +786,26 @@ pub fn draw(
         } else {
             crate::theme::border()
         },
+        crate::icon_motion::Kind::Mic,
+        mic_hover,
     );
     let e = emoji_rect(top, bw);
     let emoji_hover = hover == Some(Part::Emoji);
     if emoji_hover {
         fill_round(dc, e, RADIUS_PILL, &g.brushes.hover);
     }
-    centered_icon(
+    moving_icon(
         dc,
         Icon::Smile,
-        (e.left + e.right) / 2.0,
-        (e.top + e.bottom) / 2.0,
+        e,
         16.0,
         if emoji || emoji_hover {
             crate::theme::text()
         } else {
             crate::theme::text_muted()
         },
+        crate::icon_motion::Kind::Emoji,
+        emoji_hover,
     );
     if let Some((bw, open)) = gif {
         let r = gif_rect(top, bw);
@@ -785,8 +813,9 @@ pub fn draw(
         if gif_hover {
             fill_round(dc, r, RADIUS_PILL, &g.brushes.hover);
         }
-        gif_button(
+        moving_icon(
             dc,
+            Icon::Gif,
             r,
             16.0,
             if open || gif_hover {
@@ -794,6 +823,8 @@ pub fn draw(
             } else {
                 crate::theme::text_muted()
             },
+            crate::icon_motion::Kind::Gif,
+            gif_hover,
         );
     }
     for (k, (d, t)) in drafts.iter().zip(tiles).enumerate() {
@@ -821,7 +852,6 @@ pub fn draw(
     if attach_hover {
         fill_round(dc, a, RADIUS_PILL, &g.brushes.hover);
     }
-    let (cx, cy) = ((a.left + a.right) / 2.0, (a.top + a.bottom) / 2.0);
     let color = if attach_hover {
         crate::theme::text()
     } else if can_attach {
@@ -829,7 +859,15 @@ pub fn draw(
     } else {
         crate::theme::border()
     };
-    centered_icon(dc, Icon::Plus, cx, cy, 18.0, color);
+    moving_icon(
+        dc,
+        Icon::Plus,
+        a,
+        18.0,
+        color,
+        crate::icon_motion::Kind::Plus,
+        attach_hover,
+    );
     Ok(())
 }
 

@@ -42,7 +42,7 @@ import CaperCore
         return button
     }()
     private lazy var deafen = NativeButton.icon("Deafen audio", symbol: "headphones") { [weak self] in
-        guard let self else { return }; VoicePresentation.toggleDeafen(self.model.voice)
+        guard let self else { return }; VoicePresentation.toggleDeafen(self.model.voice); self.deafen.squashGlyph()
     }
     private lazy var leave = NativeButton.icon("Disconnect", symbol: "phone.down.fill") { [weak self] in
         guard let self else { return }; VoicePresentation.leave(self.model)

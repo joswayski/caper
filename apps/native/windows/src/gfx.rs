@@ -156,6 +156,8 @@ pub struct Formats {
     pub direct_name: IDWriteTextFormat,
     pub direct_unread: IDWriteTextFormat,
     pub direct_note: IDWriteTextFormat,
+    /// A tooltip's label (14, semibold).
+    pub tip: IDWriteTextFormat,
     pub direct_initials: IDWriteTextFormat,
     /// Live dictation's words so far (14, italic).
     pub dictation: IDWriteTextFormat,
@@ -362,6 +364,7 @@ impl Gfx {
                 direct_name: fmt(13.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
                 direct_unread: fmt(13.0, DWRITE_FONT_WEIGHT_BOLD)?,
                 direct_note: fmt(12.0, DWRITE_FONT_WEIGHT_MEDIUM)?,
+                tip: fmt(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
                 direct_initials: fmt(8.5, DWRITE_FONT_WEIGHT_BOLD)?,
                 dictation: dwrite.CreateTextFormat(
                     w!("Figtree"),

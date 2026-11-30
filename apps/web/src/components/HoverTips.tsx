@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { placeCaret } from "./Tooltip.tsx";
 import "./tooltip.css";
 
 // One shared tooltip for every titled control (reply, react, more, header and
@@ -36,17 +37,19 @@ export default function HoverTips() {
       const gap = 8;
       const edge = 8;
       const bounds = target.getBoundingClientRect();
-      const size = tooltip.getBoundingClientRect();
+      // offsetWidth/Height ignore the entrance animation's translate and scale.
+      const size = { width: tooltip.offsetWidth, height: tooltip.offsetHeight };
       const left = Math.max(
         edge,
         Math.min(bounds.left + (bounds.width - size.width) / 2, window.innerWidth - size.width - edge),
       );
-      const top =
-        bounds.top >= size.height + gap + edge
-          ? bounds.top - size.height - gap
-          : Math.min(bounds.bottom + gap, window.innerHeight - size.height - edge);
+      const below = bounds.top < size.height + gap + edge;
+      const top = below
+        ? Math.min(bounds.bottom + gap, window.innerHeight - size.height - edge)
+        : bounds.top - size.height - gap;
       tooltip.style.left = `${left}px`;
       tooltip.style.top = `${Math.max(edge, top)}px`;
+      placeCaret(tooltip, bounds, left, size.width, below);
     };
     const hide = () => {
       clearTimeout(timer);

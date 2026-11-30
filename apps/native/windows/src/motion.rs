@@ -19,6 +19,9 @@ pub enum Kind {
     Menu,
     Dialog,
     Thread,
+    /// A tooltip above its control rises 4 from it; one below drops 4.
+    TipAbove,
+    TipBelow,
 }
 
 impl Kind {
@@ -28,6 +31,8 @@ impl Kind {
             Self::Menu => (0.0, 4.0, FAST),
             Self::Dialog => (0.0, 8.0, BASE),
             Self::Thread => (12.0, 0.0, BASE),
+            Self::TipAbove => (0.0, 4.0, FAST),
+            Self::TipBelow => (0.0, -4.0, FAST),
         }
     }
 }
@@ -103,7 +108,7 @@ impl Placement {
 
 pub struct Entrance {
     device: IDCompositionDesktopDevice,
-    kind: Kind,
+    kind: Cell<Kind>,
     placement: Cell<Placement>,
 }
 
@@ -111,9 +116,14 @@ impl Entrance {
     pub fn new(device: &IDCompositionDesktopDevice, kind: Kind) -> Self {
         Self {
             device: device.clone(),
-            kind,
+            kind: Cell::new(kind),
             placement: Cell::default(),
         }
+    }
+
+    /// Which way the next entrance comes from (a tooltip's side).
+    pub fn set_kind(&self, kind: Kind) {
+        self.kind.set(kind);
     }
 
     pub fn place(&self, visual: &IDCompositionVisual2, x: f32, y: f32) -> Result<()> {
@@ -149,7 +159,7 @@ impl Entrance {
         if !crate::files::motion() {
             return self.pose(visual, x, y);
         }
-        let (dx, dy, seconds) = self.kind.pose();
+        let (dx, dy, seconds) = self.kind.get().pose();
         unsafe {
             visual
                 .cast::<IDCompositionVisual3>()?

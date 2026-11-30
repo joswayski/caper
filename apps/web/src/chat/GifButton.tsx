@@ -278,7 +278,7 @@ export function GifPicker({
           onChange={(event) => setQuery(event.target.value)}
         />
         {query && (
-          <button type="button" aria-label="Clear search" onClick={() => setQuery("")}>
+          <button type="button" aria-label="Clear search" title="Clear search" onClick={() => setQuery("")}>
             <X size={16} />
           </button>
         )}

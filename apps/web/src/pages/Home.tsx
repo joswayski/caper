@@ -264,7 +264,7 @@ function LinuxDownloadPicker() {
               <div className="download-picker-content">
                 <div className="download-picker-heading">
                   <strong>Download for Linux</strong>
-                  <button type="button" aria-label="Close downloads" onClick={() => setOpen(false)}>
+                  <button type="button" aria-label="Close downloads" title="Close" onClick={() => setOpen(false)}>
                     <X size={18} aria-hidden="true" />
                   </button>
                 </div>

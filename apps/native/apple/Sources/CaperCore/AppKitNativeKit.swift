@@ -287,6 +287,12 @@ private final class AppKitKitButtonCell: NSButtonCell {
     private var hovered = false
     private var pressed = false
     private var tracking: NSTrackingArea?
+    /// Caper's tooltip (AppKitTooltip) in place of the system one.
+    private var tip: String?
+    override var toolTip: String? {
+        get { tip }
+        set { tip = newValue; if hovered { AppKitTooltip.update(self, text: newValue) } }
+    }
     var minimumHeight: CGFloat = 0 { didSet { invalidateIntrinsicContentSize() } }
     var fillsWidth = false
     var showsSelection = false { didSet { if oldValue != showsSelection { refresh() } } }
@@ -471,8 +477,10 @@ private final class AppKitKitButtonCell: NSButtonCell {
     private func setHovered(_ value: Bool) {
         guard hovered != value else { return }
         hovered = value; refresh()
+        AppKitTooltip.hover(self, text: tip, entered: value)
     }
     override func mouseDown(with event: NSEvent) {
+        AppKitTooltip.hide()
         guard isEnabled else { return }
         pressed = true; refresh()
         super.mouseDown(with: event)

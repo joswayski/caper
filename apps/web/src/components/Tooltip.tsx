@@ -19,6 +19,14 @@ const WARM_MS = 300;
 let closeOpenTooltip: (() => void) | undefined;
 let lastHiddenAt = -Infinity;
 
+/** Points the caret at the anchor's centre, on the side facing it, even when the tooltip is clamped. */
+export function placeCaret(tooltip: HTMLElement, anchor: DOMRect, left: number, width: number, below: boolean) {
+  const inset = Math.min(12, width / 2);
+  const caret = Math.max(inset, Math.min(anchor.left + anchor.width / 2 - left, width - inset));
+  tooltip.style.setProperty("--tooltip-caret-x", `${caret}px`);
+  tooltip.dataset.side = below ? "bottom" : "top";
+}
+
 type TriggerProps = {
   "aria-describedby"?: string;
   onClick?: (event: MouseEvent<HTMLElement>) => void;
@@ -82,7 +90,8 @@ export default function Tooltip({
     tooltip.style.maxWidth = `${Math.min(280, width - edge * 2)}px`;
     tooltip.style.maxHeight = `${height - edge * 2}px`;
     const anchorBounds = anchor.getBoundingClientRect();
-    const tooltipBounds = tooltip.getBoundingClientRect();
+    // offsetWidth/Height ignore the entrance animation's translate and scale.
+    const tooltipBounds = { width: tooltip.offsetWidth, height: tooltip.offsetHeight };
     const left = Math.max(
       x + edge,
       Math.min(
@@ -91,12 +100,13 @@ export default function Tooltip({
       ),
     );
     const fitsAbove = anchorBounds.top - y >= tooltipBounds.height + gap + edge;
-    const top =
-      placement === "bottom" || !fitsAbove
-        ? Math.min(anchorBounds.bottom + gap, y + height - tooltipBounds.height - edge)
-        : anchorBounds.top - tooltipBounds.height - gap;
+    const below = placement === "bottom" || !fitsAbove;
+    const top = below
+      ? Math.min(anchorBounds.bottom + gap, y + height - tooltipBounds.height - edge)
+      : anchorBounds.top - tooltipBounds.height - gap;
     tooltip.style.left = `${left}px`;
     tooltip.style.top = `${Math.max(y + edge, top)}px`;
+    placeCaret(tooltip, anchorBounds, left, tooltipBounds.width, below);
   };
   const show = (anchor: HTMLElement) => {
     clearTimeout(hideTimer.current);

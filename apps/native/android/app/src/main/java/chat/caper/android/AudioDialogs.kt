@@ -7,7 +7,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
@@ -123,14 +133,81 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
     }
 }
 
-/** Web's Input Options / Output Options menus beside mute and deafen. */
-@Composable internal fun AudioOptionsMenu(input: Boolean, voice: VoiceState) {
+/**
+ * The account bar's mute (or deafen, when not [input]) and its options chevron as one joined control, web's split
+ * control: flush, the outer corners item-rounded and the seam square. The part under the pointer or finger takes the
+ * hover fill and its sibling a lighter one; muted or deafened, both keep the red wash and hover deepens it. Each part
+ * keeps its own tooltip, name and keyboard focus ring.
+ */
+@Composable internal fun AudioSplitControl(input: Boolean, voice: VoiceState) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val on = if (input) voice.muted else voice.deafened
+    val device = remember { MutableInteractionSource() }
+    val options = remember { MutableInteractionSource() }
+    Row {
+        LabelTooltip(when { input && on -> "Unmute"; input -> "Mute"; on -> "Undeafen"; else -> "Deafen" }) {
+            Box(
+                Modifier.size(40.dp).splitPart(device, options, on, start = true)
+                    .semantics { if (voice.monitoring) stateDescription = if (input) "Stop mic test to change mute" else "Stop mic test to change deafen" }
+                    .clickable(device, null, enabled = !voice.monitoring, role = Role.Button) {
+                        Haptics.toggle(view, on = !on)
+                        if (input) VoiceCallService.toggleMute(context) else VoiceCallService.toggleDeafen(context)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                val icon = when { input && on -> R.drawable.lucide_mic_off; input -> R.drawable.lucide_mic; on -> R.drawable.lucide_volume_x; else -> R.drawable.lucide_headphones }
+                val label = when { input && on -> "Unmute microphone"; input -> "Mute microphone"; on -> "Undeafen audio"; else -> "Deafen audio" }
+                val tint = (if (on) VoiceOff else TextMuted).copy(alpha = if (voice.monitoring) 0.38f else 1f)
+                Icon(painterResource(icon), label, Modifier.size(18.dp).iconMotion(if (input) IconMotion.Mic else IconMotion.Headphones, device, toggled = on), tint = tint)
+            }
+        }
+        AudioOptionsMenu(input, voice, options, device, on)
+    }
+}
+
+/**
+ * One part of a split control: [own]'s hover (8% white) or press (12%) fills it, [sibling]'s lights it at 4%,
+ * fading over the short motion token; [washed] (muted, deafened) keeps the red wash under it. A keyboard focus
+ * ring wraps this part only.
+ */
+@Composable private fun Modifier.splitPart(own: InteractionSource, sibling: InteractionSource, washed: Boolean, start: Boolean): Modifier {
+    val hovered by own.collectIsHoveredAsState()
+    val pressed by own.collectIsPressedAsState()
+    val focused by own.collectIsFocusedAsState()
+    val siblingHovered by sibling.collectIsHoveredAsState()
+    val siblingPressed by sibling.collectIsPressedAsState()
+    val lift = when { pressed -> 0.12f; hovered -> 0.08f; siblingPressed || siblingHovered -> 0.04f; else -> 0f }
+    val fill by animateColorAsState(
+        if (washed) VoiceOff.copy(alpha = 0.16f + lift) else Text.copy(alpha = lift),
+        tween(MOTION_FAST, easing = EaseOut), label = "split part",
+    )
+    val shape = if (start) RoundedCornerShape(topStart = RadiusItem, bottomStart = RadiusItem)
+        else RoundedCornerShape(topEnd = RadiusItem, bottomEnd = RadiusItem)
+    return clip(shape).background(fill).then(if (focused) Modifier.border(2.dp, TerracottaBright, shape) else Modifier)
+}
+
+/** Web's Input Options / Output Options menus beside mute and deafen: the chevron half of [AudioSplitControl]. */
+@Composable internal fun AudioOptionsMenu(
+    input: Boolean,
+    voice: VoiceState,
+    interactions: MutableInteractionSource = remember { MutableInteractionSource() },
+    sibling: InteractionSource = remember { MutableInteractionSource() },
+    washed: Boolean = false,
+) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("audio", android.content.Context.MODE_PRIVATE) }
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton({ open = true }, Modifier.size(width = 32.dp, height = 40.dp)) {
-            Icon(painterResource(R.drawable.lucide_chevron_down), if (input) "Input Options" else "Output Options", Modifier.size(12.dp), tint = TextMuted)
+        LabelTooltip(if (input) "Input options" else "Output options") {
+            Box(
+                Modifier.size(width = 32.dp, height = 40.dp).splitPart(interactions, sibling, washed, start = false)
+                    .clickable(interactions, null, role = Role.Button) { open = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.lucide_chevron_down), if (input) "Input Options" else "Output Options",
+                    Modifier.size(12.dp).iconMotion(IconMotion.Chevron, interactions), tint = TextMuted)
+            }
         }
         DropdownMenu(open, { open = false }, Modifier.width(280.dp), containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

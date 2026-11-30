@@ -1658,6 +1658,7 @@ function StartDirectDialog({
                 <button
                   type="button"
                   aria-label={`Remove ${person.displayName}`}
+                  title="Remove"
                   disabled={pending}
                   onClick={() => {
                     setChosen((current) => current.filter((item) => item.id !== person.id));

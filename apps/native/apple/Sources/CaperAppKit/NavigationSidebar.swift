@@ -140,15 +140,15 @@ import CaperCore
     private let accountName = NativeStyle.label("", size: 13)
     private lazy var account = NativeButton("") { [weak self] in self?.show?(.profile) }
     private lazy var mute = NativeButton.icon("Mute microphone", symbol: "mic") { [weak self] in
-        guard let self else { return }; VoicePresentation.toggleMute(self.model.voice)
+        guard let self else { return }; VoicePresentation.toggleMute(self.model.voice); self.mute.squashGlyph()
     }
     private lazy var deafen = NativeButton.icon("Deafen audio", symbol: "headphones") { [weak self] in
-        guard let self else { return }; VoicePresentation.toggleDeafen(self.model.voice)
+        guard let self else { return }; VoicePresentation.toggleDeafen(self.model.voice); self.deafen.squashGlyph()
     }
-    private lazy var inputOptions: NativeButton = NativeButton.icon("Microphone options", symbol: "chevron.down") { [weak self] in
+    private lazy var inputOptions: NativeButton = NativeButton.icon("Input options", symbol: "chevron.down") { [weak self] in
         guard let self else { return }; self.voicePanels.audio(input: true, from: self.inputOptions)
     }
-    private lazy var outputOptions: NativeButton = NativeButton.icon("Audio output options", symbol: "chevron.down") { [weak self] in
+    private lazy var outputOptions: NativeButton = NativeButton.icon("Output options", symbol: "chevron.down") { [weak self] in
         guard let self else { return }; self.voicePanels.audio(input: false, from: self.outputOptions)
     }
     /// The gear opens Settings, where every account preference lives.
@@ -252,6 +252,11 @@ import CaperCore
         deafen.setAccessibilityIdentifier("deafen-toggle")
         inputOptions.setAccessibilityIdentifier("microphone-options")
         outputOptions.setAccessibilityIdentifier("output-options")
+        // Each device and its options chevron are one joined control.
+        for (device, options) in [(mute, inputOptions), (deafen, outputOptions)] {
+            device.splitPartner = options; device.splitLeading = true
+            options.splitPartner = device; options.splitLeading = false
+        }
         settings.setAccessibilityIdentifier("account-settings-menu")
         error.textColor = NativeStyle.error
         observation.start { [weak self] in self?.render() }
@@ -714,13 +719,13 @@ import CaperCore
         mute.image = NSImage(systemSymbolName: model.voice.muted ? "mic.slash" : "mic", accessibilityDescription: nil)
         mute.setAccessibilityLabel(model.voice.muted ? "Unmute microphone" : "Mute microphone")
         mute.setAccessibilityValue(model.voice.muted ? "Muted" : "On")
-        mute.contentTintColor = model.voice.muted ? NativeStyle.voiceOff : NativeStyle.muted
-        inputOptions.contentTintColor = mute.contentTintColor
+        mute.toolTip = model.voice.muted ? "Unmute" : "Mute"
+        mute.splitAlert = model.voice.muted; inputOptions.splitAlert = model.voice.muted
         deafen.image = NSImage(systemSymbolName: model.voice.deafened ? "speaker.slash" : "headphones", accessibilityDescription: nil)
         deafen.setAccessibilityLabel(model.voice.deafened ? "Undeafen audio" : "Deafen audio")
         deafen.setAccessibilityValue(model.voice.deafened ? "Deafened" : "On")
-        deafen.contentTintColor = model.voice.deafened ? NativeStyle.voiceOff : NativeStyle.muted
-        outputOptions.contentTintColor = deafen.contentTintColor
+        deafen.toolTip = model.voice.deafened ? "Undeafen" : "Deafen"
+        deafen.splitAlert = model.voice.deafened; outputOptions.splitAlert = model.voice.deafened
         error.stringValue = model.voice.error ?? model.notificationError ?? model.error ?? ""
         if !error.stringValue.isEmpty { channels.append(error, height: 30) }
         channels.endUpdates(); directs.endUpdates()

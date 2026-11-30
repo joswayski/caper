@@ -513,8 +513,9 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
         }
         if (draft.error != null && retry != null) TextButton({ retry(draft.key) }, enabled = enabled, shape = MaterialTheme.shapes.small,
             contentPadding = PaddingValues(horizontal = 6.dp), colors = neutralTextButtonColors()) { Text("Retry", fontSize = 12.sp) }
-        IconButton({ VoicePlayback.stop(id); remove(draft.key) }, Modifier.size(44.dp), enabled = enabled) {
-            Icon(painterResource(R.drawable.lucide_x), "Remove voice message", Modifier.size(16.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
+        val interactions = remember { MutableInteractionSource() }
+        IconButton({ VoicePlayback.stop(id); remove(draft.key) }, Modifier.size(44.dp), enabled = enabled, interactionSource = interactions) {
+            Icon(painterResource(R.drawable.lucide_x), "Remove voice message", Modifier.size(16.dp).iconMotion(IconMotion.Close, interactions), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
         }
     }
 }
@@ -1041,8 +1042,9 @@ internal fun Modifier.voiceRecordingKeys(state: VoiceRecorderState): Modifier = 
             Modifier.fillMaxWidth().height(48.dp).padding(start = 2.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton({ state.discard(haptic = true) }, Modifier.size(44.dp).alpha(if (state.holding) 0f else 1f), enabled = !state.holding) {
-                Icon(painterResource(R.drawable.lucide_trash_2), if (state.dictating) "Discard dictation" else "Discard voice message", Modifier.size(18.dp), tint = TextMuted)
+            val interactions = remember { MutableInteractionSource() }
+            IconButton({ state.discard(haptic = true) }, Modifier.size(44.dp).alpha(if (state.holding) 0f else 1f), enabled = !state.holding, interactionSource = interactions) {
+                Icon(painterResource(R.drawable.lucide_trash_2), if (state.dictating) "Discard dictation" else "Discard voice message", Modifier.size(18.dp).iconMotion(IconMotion.Trash, interactions), tint = TextMuted)
             }
             // The live dot breathes while recording; steady without animations.
             val breath = if (still) 1f else rememberInfiniteTransition(label = "dot")
@@ -1232,8 +1234,9 @@ private fun mixRgb(from: Color, to: Color, t: Float, alpha: Float) = Color(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.noteBlocked == null) Pill(if (sendOnStop) "Send as voice note" else "Keep as voice note", R.drawable.lucide_audio_lines, primary = true) { state.keepDictationAsVoice() }
                 Pill("Retry", R.drawable.lucide_rotate_ccw) { state.transcribe(dictation.recording) }
-                IconButton({ state.dropDictation() }, Modifier.size(40.dp).border(1.dp, Border, CircleShape)) {
-                    Icon(painterResource(R.drawable.lucide_trash_2), "Discard", Modifier.size(16.dp), tint = TextMuted)
+                val interactions = remember { MutableInteractionSource() }
+                IconButton({ state.dropDictation() }, Modifier.size(40.dp).border(1.dp, Border, CircleShape), interactionSource = interactions) {
+                    Icon(painterResource(R.drawable.lucide_trash_2), "Discard", Modifier.size(16.dp).iconMotion(IconMotion.Trash, interactions), tint = TextMuted)
                 }
             }
         }

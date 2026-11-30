@@ -148,7 +148,7 @@ export default function AudioDevicePicker({
         <div ref={panel} id={id} popover="manual" className="audio-device-drawer">
           <header>
             <strong>{title}</strong>
-            <button type="button" aria-label="Close device picker" onClick={close}>
+            <button type="button" aria-label="Close device picker" title="Close" onClick={close}>
               <X aria-hidden="true" />
             </button>
           </header>

@@ -76,6 +76,15 @@
     translate: 4px 0;
   }
 }
+/* Tooltips slide 4px away from their control (`--tooltip-from`, set per side
+   in components/tooltip.css) and settle from a touch smaller. */
+@keyframes caper-tooltip-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--tooltip-from, 4px);
+    scale: 0.96;
+  }
+}
 @keyframes caper-chip-in {
   from {
     opacity: 0;
@@ -105,7 +114,6 @@
 .chat-reactors:not(.chat-reactors-drawer),
 .chat-reaction-tooltip,
 .chat-emoji-tooltip,
-.top-layer-tooltip:popover-open,
 .chat-attach-drawer:not(.chat-attach-drawer-sheet),
 :is(.space-menu, .channel-menu, .channel-section-menu)[open] > .space-actions,
 .chat-title-menu[open] > .chat-header-menu,
@@ -114,6 +122,9 @@
 .chat-jump-latest,
 .chat-typing-content {
   animation: caper-rise-in var(--motion-fast) var(--ease-out);
+}
+.top-layer-tooltip:popover-open {
+  animation: caper-tooltip-in var(--motion-fast) var(--ease-out);
 }
 .chat-attach-hint[data-nudge] {
   animation: caper-limit-nudge var(--motion-slow) var(--ease-out);

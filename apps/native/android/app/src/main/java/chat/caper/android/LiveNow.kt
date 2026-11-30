@@ -1,5 +1,7 @@
 package chat.caper.android
 
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -322,11 +324,12 @@ internal fun formatVoiceSessionDuration(startedAt: Long, now: Long): String {
 
 /** A quiet channel row's one-tap join: dim headphones in a 44dp target, always shown on touch. */
 @Composable internal fun RowVoiceJoin(channelName: String, action: VoiceJoinAction, join: () -> Unit, prepare: () -> Unit) {
+    val interactions = remember { MutableInteractionSource() }
     IconButton(join, Modifier.size(44.dp).prepareVoiceOnPress(action.enabled, prepare).semantics {
         contentDescription = action.label(channelName)
         if (action.joining) stateDescription = "Busy"
-    }, enabled = action.enabled) {
-        Icon(painterResource(R.drawable.lucide_headphones), null, Modifier.size(18.dp),
+    }, enabled = action.enabled, interactionSource = interactions) {
+        Icon(painterResource(R.drawable.lucide_headphones), null, Modifier.size(18.dp).iconMotion(IconMotion.Headphones, interactions),
             tint = when { action.joining -> VoiceSessionGreen; action.enabled -> QuietJoin; else -> QuietJoin.copy(alpha = 0.5f) })
     }
 }
@@ -605,6 +608,7 @@ private class VoiceListRequest(val openId: String?)
             ) {
                 val muteShape = ControlShape
                 val muteLabel = if (voice.muted) "Unmute microphone" else "Mute microphone"
+                val muteInteractions = remember { MutableInteractionSource() }
                 Row(
                     Modifier.weight(1f).keepsTaps().height(44.dp).clip(muteShape)
                         .background(if (voice.muted) LeaveRed.copy(alpha = 0.16f) else LiveCallControlFill, muteShape)
@@ -613,7 +617,7 @@ private class VoiceListRequest(val openId: String?)
                             contentDescription = muteLabel
                             if (voice.monitoring) stateDescription = "Stop mic test to change mute"
                         }
-                        .clickable(enabled = !voice.monitoring, role = Role.Button) {
+                        .clickable(muteInteractions, LocalIndication.current, enabled = !voice.monitoring, role = Role.Button) {
                             Haptics.toggle(view, on = !voice.muted)
                             VoiceCallService.toggleMute(context)
                         }
@@ -622,7 +626,7 @@ private class VoiceListRequest(val openId: String?)
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 ) {
                     val tint = (if (voice.muted) LeaveRed else Text).copy(alpha = if (voice.monitoring) 0.4f else 1f)
-                    Icon(painterResource(if (voice.muted) R.drawable.lucide_mic_off else R.drawable.lucide_mic), null, Modifier.size(16.dp), tint = tint)
+                    Icon(painterResource(if (voice.muted) R.drawable.lucide_mic_off else R.drawable.lucide_mic), null, Modifier.size(16.dp).iconMotion(IconMotion.Mic, muteInteractions, toggled = voice.muted), tint = tint)
                     Text(if (voice.muted) "Muted" else "Mute", color = tint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
                 CallToggle(
@@ -631,13 +635,15 @@ private class VoiceListRequest(val openId: String?)
                 ) { VoiceCallService.toggleDeafen(context) }
                 val leaveShape = ControlShape
                 LabelTooltip("Disconnect") {
+                    val interactions = remember { MutableInteractionSource() }
                     IconButton(
                         leave,
                         Modifier.size(44.dp)
                             .background(LeaveRed.copy(alpha = 0.14f), leaveShape)
                             .border(1.dp, LeaveRed.copy(alpha = 0.22f), leaveShape),
+                        interactionSource = interactions,
                     ) {
-                        Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(18.dp), tint = LeaveRed)
+                        Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(18.dp).iconMotion(IconMotion.Phone, interactions), tint = LeaveRed)
                     }
                 }
             }
@@ -779,6 +785,7 @@ private class VoiceListRequest(val openId: String?)
 @Composable internal fun CallToggle(pressed: Boolean, icon: Int, label: String, monitoring: Boolean, monitoringLabel: String, onToggle: () -> Unit) {
     val shape = ControlShape
     val view = LocalView.current
+    val interactions = remember { MutableInteractionSource() }
     LabelTooltip(label) { IconButton(
         { Haptics.toggle(view, on = !pressed); onToggle() },
         Modifier.keepsTaps().size(44.dp)
@@ -786,8 +793,9 @@ private class VoiceListRequest(val openId: String?)
             .border(1.dp, if (pressed) LeaveRed.copy(alpha = 0.26f) else LiveCallControlBorder, shape)
             .semantics { if (monitoring) stateDescription = monitoringLabel },
         enabled = !monitoring,
+        interactionSource = interactions,
     ) {
-        Icon(painterResource(icon), label, Modifier.size(18.dp), tint = (if (pressed) LeaveRed else Text).copy(alpha = if (monitoring) 0.4f else 1f))
+        Icon(painterResource(icon), label, Modifier.size(18.dp).iconMotion(iconMotionOf(icon), interactions, toggled = pressed), tint = (if (pressed) LeaveRed else Text).copy(alpha = if (monitoring) 0.4f else 1f))
     } }
 }
 
@@ -1011,6 +1019,7 @@ private val StripFaceSize = 22.dp
         else -> action.unavailableLabel ?: "Call $name"
     }
     LabelTooltip(label) {
+        val interactions = remember { MutableInteractionSource() }
         IconButton(
             call,
             Modifier.size(48.dp).semantics {
@@ -1018,8 +1027,9 @@ private val StripFaceSize = 22.dp
                 if (action.joining) stateDescription = "Busy"
             },
             enabled = !inCall && action.enabled,
+            interactionSource = interactions,
         ) {
-            Icon(painterResource(R.drawable.lucide_phone), null, Modifier.size(20.dp), tint = when {
+            Icon(painterResource(R.drawable.lucide_phone), null, Modifier.size(20.dp).iconMotion(IconMotion.Phone, interactions), tint = when {
                 inCall || action.joining -> VoiceSessionGreen
                 action.enabled -> TextMuted
                 else -> TextMuted.copy(alpha = 0.5f)
