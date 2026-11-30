@@ -2518,7 +2518,7 @@ final class APIClientTests: XCTestCase {
     @MainActor
     func testNavigationPrefetchIsReadOnlyAndBounded() async throws {
         let model = AppModel(api: client())
-        var paths: [String] = []
+        let paths = RequestedPaths()
         var channelSpaces: [String: String] = [:]
         let retainedPrefetchesCompleted = expectation(description: "all retained prefetches completed")
         retainedPrefetchesCompleted.expectedFulfillmentCount = 4
@@ -2542,8 +2542,8 @@ final class APIClientTests: XCTestCase {
         }
         await fulfillment(of: [retainedPrefetchesCompleted], timeout: 2)
         XCTAssertEqual(model.navigationCacheCounts.prefetches, 4)
-        XCTAssertFalse(paths.contains("/api/chat/session"), "speculation must not create capabilities")
-        XCTAssertTrue(paths.allSatisfy { $0.hasPrefix("/api/spaces/") || $0.contains("/messages") })
+        XCTAssertFalse(paths.all.contains("/api/chat/session"), "speculation must not create capabilities")
+        XCTAssertTrue(paths.all.allSatisfy { $0.hasPrefix("/api/spaces/") || $0.contains("/messages") })
     }
 
     @MainActor
@@ -2679,7 +2679,7 @@ final class APIClientTests: XCTestCase {
         model.detail = detail
         let historyStarted = expectation(description: "history pending")
         var heldHistory: MockURLProtocol?
-        var paths: [String] = []
+        let paths = RequestedPaths()
         MockURLProtocol.deferred = { request, urlRequest in
             guard urlRequest.url?.path == "/api/chat/channels/chan00000002/messages" else { return false }
             heldHistory = request; historyStarted.fulfill(); return true
@@ -2698,12 +2698,12 @@ final class APIClientTests: XCTestCase {
         }
         let opening = Task { await model.select(channel: second) }
         await fulfillment(of: [historyStarted], timeout: 2)
-        await waitUntil { paths.contains("/api/spaces/unread") }
+        await waitUntil { paths.all.contains("/api/spaces/unread") }
         heldHistory?.respond(status: 200, data: chatHistory(second.id, sequences: [1, 2, 3], cursor: 3, hasMore: false))
         await opening.value
         await waitUntil { model.channelNewMessagesDividerID() != nil }
         XCTAssertEqual(model.channelNewMessagesDividerID(), "m2", "the snapshot taken beside the history places the divider")
-        XCTAssertEqual(paths.filter { $0 == "/api/spaces/unread" }.count, 1, "the visit uses the snapshot navigation started")
+        XCTAssertEqual(paths.all.filter { $0 == "/api/spaces/unread" }.count, 1, "the visit uses the snapshot navigation started")
         await model.logout()
     }
 
@@ -2714,7 +2714,7 @@ final class APIClientTests: XCTestCase {
         let second = Channel(id: "chan00000002", spaceId: first.spaceId, name: "two", private: false)
         let space = Space(id: first.spaceId, name: "S", ownerId: "owner0000001", demo: nil)
         let detail = SpaceDetail(space: space, channels: [first, second], members: [])
-        var paths: [String] = []
+        let paths = RequestedPaths()
         MockURLProtocol.handler = { request in
             let path = request.url!.path
             paths.append(path)
@@ -2730,10 +2730,10 @@ final class APIClientTests: XCTestCase {
         model.detail = detail
         await model.select(channel: first)
         model.chat.draft = "Keep this draft"
-        let count = paths.count
+        let count = paths.all.count
         await model.select(channel: first)
         model.prefetch(space: space, channelID: first.id)
-        XCTAssertEqual(paths.count, count)
+        XCTAssertEqual(paths.all.count, count)
         XCTAssertEqual(model.navigationCacheCounts.prefetches, 0)
         XCTAssertEqual(model.chat.draft, "Keep this draft")
         XCTAssertEqual(model.chat.currentSnapshot()?.cursor, "41")
@@ -3075,7 +3075,7 @@ final class APIClientTests: XCTestCase {
     @MainActor
     func testReactionDrivenPreviewResyncReadsHistoryWithoutSessionOrWrite() async throws {
         let channel = "chan00000001"
-        var paths: [String] = []
+        let paths = RequestedPaths()
         let refreshed = expectation(description: "preview history refreshed")
         MockURLProtocol.handler = { request in
             paths.append(request.url!.path)
@@ -3097,8 +3097,8 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(chat.messages.first?.content.text, "Refreshed")
         XCTAssertEqual(chat.messages.first?.reactions?.first?.emoji, "🎉")
         await chat.setReaction(messageID: "Message00000001", emoji: "🎉", active: false)
-        XCTAssertFalse(paths.contains("/api/chat/session"))
-        XCTAssertFalse(paths.contains { $0.hasSuffix("/reactions") })
+        XCTAssertFalse(paths.all.contains("/api/chat/session"))
+        XCTAssertFalse(paths.all.contains { $0.hasSuffix("/reactions") })
         await chat.stop()
     }
 
