@@ -69,6 +69,7 @@ impl Api {
             .timeout(Duration::from_secs(15))
             .redirect(Policy::none())
             .user_agent(concat!("Caper-Desktop/", env!("CARGO_PKG_VERSION")))
+            .default_headers(client_label())
             .build()
             .map_err(|_| "Could not initialize secure networking")?;
         let media = media_client(MEDIA_STALL)
@@ -1934,6 +1935,21 @@ impl Api {
         }
         Ok(response)
     }
+}
+
+/// Which app and release sends API requests, as `x-caper-client` for the
+/// API's request logs: `windows/2026.11.19.3` (`CAPER_VERSION` from
+/// release.yml), or the crate version in local builds.
+fn client_label() -> reqwest::header::HeaderMap {
+    let version = option_env!("CAPER_VERSION")
+        .filter(|version| !version.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    let label = format!("{}/{version}", std::env::consts::OS);
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Ok(value) = reqwest::header::HeaderValue::from_str(&label) {
+        headers.insert("x-caper-client", value);
+    }
+    headers
 }
 
 /// Storage and CDN addresses must be HTTPS, or plain HTTP on loopback for

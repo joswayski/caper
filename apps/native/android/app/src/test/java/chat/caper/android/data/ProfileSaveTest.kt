@@ -21,6 +21,8 @@ class ProfileSaveTest {
         val names = server.takeRequest()
         assertEquals("/api/account/profile", names.path)
         assertEquals("POST", names.method)
+        // The API logs which app and release called it.
+        assertEquals("android/${chat.caper.android.BuildConfig.VERSION_NAME}", names.getHeader("x-caper-client"))
         assertEquals("""{"username":"jose","displayName":"Jose"}""", names.body.readUtf8())
         for (avatar in listOf(
             ProfileAvatar(799, null, null, null),

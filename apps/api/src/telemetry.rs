@@ -144,6 +144,7 @@ fn bridge(
             "http_method",
             "http_route",
             "request_id",
+            "client",
         ]))
         .build()
 }

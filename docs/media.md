@@ -3320,12 +3320,16 @@ and disable this exporter. Missing or invalid configuration leaves the API on
 local logging; errors never echo supplied values.
 
 Request logs contain `event_name=http_response`, status, numeric `duration_ms`
-(time to response headers), router-owned `http_route`, method, and a generated
-request ID. Successful `/health` and `/readyz` probes are not logged; a probe
+(time to response headers), router-owned `http_route`, method, a generated
+request ID and `client`: which app and release sent it, from the
+`x-caper-client` header every client sends to the API (`web/<source SHA>`,
+`android/2026.11.19.3`, `ios/…`, `macos/…`, `windows/…`, `linux/…`, the
+release's `CAPER_VERSION`). A missing header (builds from before it) or one
+that isn't a short lowercase platform and version logs `client=unknown`. Successful `/health` and `/readyz` probes are not logged; a probe
 that fails is. Resources identify `service.name=caper-api`, package version,
 environment and pod `HOSTNAME`. Only Caper events and Tower's HTTP failure events
-are exported; span attributes are limited to method, matched route and request
-ID. No headers, query strings, SDP, credentials, raw media, provider session
+are exported; span attributes are limited to method, matched route, request
+ID and client. No other headers, query strings, SDP, credentials, raw media, provider session
 IDs/MIDs, unmatched URLs or dependency debug output are exported. Future log
 statements must follow the same rules; there is no redaction engine.
 

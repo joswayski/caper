@@ -34,7 +34,16 @@ async fn http_logs_include_route_status_and_numeric_timing_but_not_request_secre
     let request = axum::http::Request::builder()
         .uri("/api/media/status?token=SECRET_QUERY")
         .header("authorization", "Bearer SECRET_HEADER")
+        .header("x-caper-client", "android/2026.11.19.3")
         .body(axum::body::Body::from("SECRET_BODY"))
+        .unwrap();
+    let response = test_app(state.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    // A client label that isn't platform/version never reaches the logs.
+    let request = axum::http::Request::builder()
+        .uri("/api/media/status")
+        .header("x-caper-client", "web/SECRET label")
+        .body(axum::body::Body::empty())
         .unwrap();
     let response = test_app(state.clone()).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -71,12 +80,18 @@ async fn http_logs_include_route_status_and_numeric_timing_but_not_request_secre
         .collect();
     assert_eq!(
         logged,
-        [("/api/media/status", &json!(200)), ("/readyz", &json!(503))]
+        [
+            ("/api/media/status", &json!(200)),
+            ("/api/media/status", &json!(200)),
+            ("/readyz", &json!(503))
+        ]
     );
+    assert_eq!(responses[1]["span"]["client"], "unknown");
     let event = &responses[0];
     assert_eq!(event["span"]["http_route"], "/api/media/status");
     assert_eq!(event["span"]["http_method"], "GET");
     assert!(event["span"]["request_id"].as_str().is_some());
+    assert_eq!(event["span"]["client"], "android/2026.11.19.3");
     assert_eq!(event["fields"]["status"], 200);
     assert!(event["fields"]["duration_ms"].is_number());
 }

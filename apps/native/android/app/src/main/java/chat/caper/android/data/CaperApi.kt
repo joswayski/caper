@@ -25,10 +25,13 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
+/** Which app and release sends API requests, as `x-caper-client`: `android/2026.11.19.3`. */
+internal const val CLIENT_LABEL = "android/" + BuildConfig.VERSION_NAME
+
 class ApiException(val status: Int, override val message: String, val code: String? = null, val attemptsRemaining: Int? = null) : IOException(message)
 
 class CaperApi(
-    val client: OkHttpClient = OkHttpClient.Builder()
+    client: OkHttpClient = OkHttpClient.Builder()
         .callTimeout(java.time.Duration.ofSeconds(30))
         .followRedirects(false)
         .followSslRedirects(false)
@@ -37,6 +40,17 @@ class CaperApi(
     @PublishedApi internal val json: Json = Json { ignoreUnknownKeys = true },
 ) {
     val baseUrl = canonicalApiOrigin(baseUrl)
+    val client: OkHttpClient = client.newBuilder().addInterceptor { chain ->
+        // Tell the API which app and release is calling, for its request logs;
+        // storage, CDN and other hosts get nothing.
+        val request = chain.request()
+        chain.proceed(
+            // this.baseUrl: the canonical origin, not the constructor's raw argument.
+            if (request.url.toString().startsWith("${this.baseUrl}/")) {
+                request.newBuilder().header("x-caper-client", CLIENT_LABEL).build()
+            } else request,
+        )
+    }.build()
     suspend fun requestCode(email: String): Challenge = post("/api/auth/email/request", buildJsonObject { put("email", email.trim()) })
     suspend fun verifyCode(challenge: String, code: String): VerifyResult = post(
         "/api/auth/email/verify",

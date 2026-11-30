@@ -4,7 +4,10 @@ import DailyIconProvider from "../components/DailyIconProvider";
 import StatusPage from "../components/StatusPage";
 import { sidebarWidthScript } from "../pages/ChannelSidebar";
 import { applyTheme, loadSavedTheme, themeInitScript } from "../theme/themes";
+import { labelApiRequests } from "../client-label";
 import "../index.css";
+
+if (typeof window !== "undefined") labelApiRequests();
 
 export const Route = createRootRoute({
   head: () => ({

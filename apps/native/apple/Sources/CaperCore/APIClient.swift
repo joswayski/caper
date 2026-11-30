@@ -156,6 +156,17 @@ public actor APIClient {
 
     public func authorizationToken() -> String? { token }
 
+    /// Which app and release sends API requests, as `x-caper-client` for the
+    /// API's request logs: `ios/2026.11.19.3` or `macos/2026.11.19.3`.
+    static let clientLabel: String = {
+        #if os(iOS)
+        let platform = "ios"
+        #else
+        let platform = "macos"
+        #endif
+        return "\(platform)/\(Bundle.main.caperVersion ?? "dev")"
+    }()
+
     /// Public immutable release snapshot. Never send account tokens or cookies.
     public func whatsNew(platform: String, revision: String) async throws -> WhatsNewSnapshot {
         guard ["ios", "macos"].contains(platform), WhatsNewSnapshot.validRevision(revision),
@@ -975,6 +986,7 @@ public actor APIClient {
         request.httpMethod = method
         request.httpBody = body
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "content-type") }
+        request.setValue(Self.clientLabel, forHTTPHeaderField: "x-caper-client")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
         extraHeaders.forEach { request.setValue($1, forHTTPHeaderField: $0) }
         let (data, response) = try await session.data(for: request)

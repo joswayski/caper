@@ -58,6 +58,28 @@ const BODY_LIMIT: usize = 256 * 1024;
 const PROBE_SPAN: &str = "http_probe";
 const RESERVATION: Duration = Duration::from_secs(30);
 
+/// Which app and release sent a request, from its `x-caper-client` header
+/// (`android/2026.11.19.3`, `web/<revision>`), for request logs. Anything
+/// that isn't a short platform/version label logs as `unknown`, so arbitrary
+/// header text never reaches the logs. Builds from before the header also
+/// log as `unknown`.
+fn client_label(headers: &axum::http::HeaderMap) -> &str {
+    headers
+        .get("x-caper-client")
+        .and_then(|value| value.to_str().ok())
+        .filter(|label| {
+            label.split_once('/').is_some_and(|(platform, version)| {
+                (1..=16).contains(&platform.len())
+                    && platform.bytes().all(|byte| byte.is_ascii_lowercase())
+                    && (1..=48).contains(&version.len())
+                    && version
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b".-_+".contains(&byte))
+            })
+        })
+        .unwrap_or("unknown")
+}
+
 pub mod accounts;
 mod ai;
 mod assets;
@@ -1222,7 +1244,8 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
                             http_route = route, request_id = %Uuid::new_v4());
                     }
                     tracing::info_span!("http_request", http_method = %request.method(),
-                        http_route = route, request_id = %Uuid::new_v4())
+                        http_route = route, request_id = %Uuid::new_v4(),
+                        client = client_label(request.headers()))
                 })
                 .on_response(
                     |response: &Response, latency: Duration, span: &tracing::Span| {
