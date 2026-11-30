@@ -122,6 +122,10 @@ import CaperCore
     private let typingBackdrop = AppKitTypingBackdrop()
     private let header = NativeStyle.label("", size: 16, bold: true)
     private let status = NativeStyle.label("", size: 12)
+    /// Web's bouncing dots, leading the status row while someone types.
+    private let typingDots = AppKitTypingDots()
+    /// The status row's frame from layout; the label steps right of the dots.
+    private var statusFrame = NSRect.zero
     private var announcedTyping = ""
     private let composer = ComposerTextView()
     private let composerScroll = NSScrollView()
@@ -225,7 +229,7 @@ import CaperCore
         if inThread { view.addSubview(stage) }
         else { [navigation, stage, members, threadDivider, membersResize, sidebarResize].forEach { view.addSubview($0) } }
         if inThread { view.setAccessibilityIdentifier("thread-pane") }
-        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
+        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
         emptyState.isHidden = true
         emptyState.setAccessibilityElement(false)
         emptyCaper.imageScaling = .scaleProportionallyUpOrDown
@@ -813,7 +817,8 @@ import CaperCore
         // Solid from the input's midline (or the direct-message bar's), easing out above it.
         let solidTop = max(top, (directBar.isHidden ? stackTop : statusY + statusHeight) + ComposerBackdrop.sink)
         backdrop.frame = NSRect(x: 0, y: solidTop - ComposerBackdrop.fade, width: center, height: max(0, height - solidTop + ComposerBackdrop.fade))
-        status.frame = NSRect(x: 20, y: statusY, width: center - (retry.isHidden ? 40 : 116), height: statusHeight)
+        statusFrame = NSRect(x: 20, y: statusY, width: center - (retry.isHidden ? 40 : 116), height: statusHeight)
+        placeStatus()
         // The status row's own band, the timeline's width, ending at the row's
         // bottom: 2 points short of the field (or whatever stacks on it).
         typingBackdrop.frame = NSRect(x: 0, y: statusY - ComposerBackdrop.typingFade, width: center,
@@ -1084,7 +1089,9 @@ import CaperCore
         status.textColor = error == nil ? NativeStyle.muted : NSColor(CaperTheme.error)
         status.stringValue = error
             ?? (inThread ? (chat.threadLoading ? "Loading replies…" : chat.threadMessages.isEmpty ? "No replies yet. Start the thread." : "")
-                : model.previewingChannel ? "Preview · Join #\(chat.channelName) to interact with people here" : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "") : "\(chat.typingNames.joined(separator: ", ")) typing…")
+                : model.previewingChannel ? "Preview · Join #\(chat.channelName) to interact with people here" : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
+                    : chat.typingNames.count > 2 ? "Several people are typing…"
+                    : "\(chat.typingNames.joined(separator: " and ")) \(chat.typingNames.count == 1 ? "is" : "are") typing…")
         // Who is typing is announced politely when it starts or changes, like
         // web's role="status", without moving VoiceOver's focus.
         let typingShown = !inThread && error == nil && !chat.typingNames.isEmpty && status.stringValue.hasSuffix(" typing…") ? status.stringValue : ""
@@ -1095,6 +1102,17 @@ import CaperCore
         }
         announcedTyping = typingShown
         typingBackdrop.show(!typingShown.isEmpty)
+        typingDots.show(!typingShown.isEmpty)
+        placeStatus()
+    }
+
+    /// The status label, stepped right of the typing dots while they show
+    /// (web's 18pt dots and 7pt gap), with the dots centred on its 16pt line.
+    private func placeStatus() {
+        let inset: CGFloat = typingDots.isHidden ? 0 : 25
+        status.frame = NSRect(x: statusFrame.minX + inset, y: statusFrame.minY,
+                              width: max(0, statusFrame.width - inset), height: statusFrame.height)
+        typingDots.frame = NSRect(x: statusFrame.minX, y: statusFrame.minY + 3, width: 18, height: 10)
     }
 
     private func showAttachMenu() {
@@ -1492,6 +1510,7 @@ import CaperCore
         composerField.applyTheme()
         backdrop.applyTheme()
         typingBackdrop.applyTheme()
+        typingDots.applyTheme()
         formatToolbar.applyTheme()
         composer.drawsBackground = false
         composer.backgroundColor = .clear
@@ -1692,6 +1711,72 @@ private final class AppKitTypingBackdrop: NSView {
         fade.fromValue = 0; fade.toValue = 1; fade.duration = 0.14
         fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
         layer?.add(fade, forKey: "typingFade")
+    }
+}
+
+/// Web's three bouncing typing dots (chat.css `typing-bounce`): each rises
+/// 3 points and brightens over the first 60% of a 1.2 s cycle, 0.15 s behind
+/// the last. Core Animation runs it; Reduce Motion keeps the dots still.
+private final class AppKitTypingDots: NSView {
+    override var isFlipped: Bool { true }
+    private let dots = (0..<3).map { _ in CALayer() }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        for (index, dot) in dots.enumerated() {
+            dot.frame = CGRect(x: CGFloat(index) * 7, y: 3, width: 4, height: 4)
+            dot.cornerRadius = 2
+            dot.opacity = 0.45
+            layer?.addSublayer(dot)
+        }
+        setAccessibilityElement(false)
+        isHidden = true
+        applyTheme()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dots.forEach { $0.backgroundColor = NativeStyle.muted.cgColor }
+        CATransaction.commit()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ shows: Bool) {
+        guard shows == isHidden else { return }
+        isHidden = !shows
+        shows ? animate() : dots.forEach { $0.removeAnimation(forKey: "bounce") }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, !isHidden { animate() }
+    }
+
+    private func animate() {
+        guard !CaperAccessibility.reduceMotion, dots.first?.animation(forKey: "bounce") == nil else { return }
+        let now = CACurrentMediaTime()
+        let ease = CAMediaTimingFunction(name: .easeInEaseOut)
+        for (index, dot) in dots.enumerated() {
+            let lift = CAKeyframeAnimation(keyPath: "transform.translation.y")
+            lift.values = [0, -3, 0, 0]
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0.45, 1, 0.45, 0.45]
+            for animation in [lift, fade] {
+                animation.keyTimes = [0, 0.3, 0.6, 1]
+                animation.timingFunctions = [ease, ease, ease]
+            }
+            let group = CAAnimationGroup()
+            group.animations = [lift, fade]
+            group.duration = 1.2
+            group.repeatCount = .infinity
+            group.beginTime = now + Double(index) * 0.15
+            group.fillMode = .backwards
+            dot.add(group, forKey: "bounce")
+        }
     }
 }
 
