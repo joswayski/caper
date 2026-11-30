@@ -1507,7 +1507,7 @@ impl App {
                     let row = self.c.messages.len();
                     let head = self.ids.join_head(&m, row);
                     if let Some(head) = head.filter(|&h| h < row) {
-                        live::join_add(&mut self.c.messages[head], &m);
+                        live::join_add(&mut self.c.messages[head], &m, author);
                         live::set_join(&mut new, model::Join::Hidden);
                         if self.rows.replace(&self.g, &self.c, head)? {
                             self.drawn = None;
@@ -1517,7 +1517,7 @@ impl App {
                     } else if caper_client::joins::is_join(&m) {
                         live::set_join(
                             &mut new,
-                            model::Join::Line(vec![(m.id.clone(), m.author.name.clone())]),
+                            model::Join::Line(vec![(m.id.clone(), m.author.name.clone(), author)]),
                         );
                     }
                     self.c.messages.push(new);
@@ -1761,9 +1761,12 @@ impl App {
 
     /// Client position of row `i`'s message text origin.
     pub fn row_text_origin(&self, i: usize) -> (f32, f32) {
-        let ty = self.rows.row(i).map_or(0.0, |r| r.text_y);
+        let (tx, ty) = self
+            .rows
+            .row(i)
+            .map_or((list::BODY_X, 0.0), |r| (r.text_x(), r.text_y));
         (
-            self.list_x() + list::BODY_X,
+            self.list_x() + tx,
             self.history_y()
                 + (self.rows.top[i] - self.scroll_top) as f32
                 + list::content_top(self.c.messages[i].grouped)

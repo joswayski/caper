@@ -535,11 +535,12 @@ pub fn set_join(row: &mut model::Message, join: model::Join) {
     row.join = Some(join);
 }
 
-/// Adds join announcement `m` to the run whose line is `line`.
-pub fn join_add(line: &mut model::Message, m: &core::Message) {
+/// Adds join announcement `m`, by member `author`, to the run whose line is
+/// `line`: its name and picture join the line.
+pub fn join_add(line: &mut model::Message, m: &core::Message, author: usize) {
     if let Some(model::Join::Line(people)) = &line.join {
         let mut people = people.clone();
-        people.push((m.id.clone(), m.author.name.clone()));
+        people.push((m.id.clone(), m.author.name.clone(), author));
         set_join(line, model::Join::Line(people));
     }
 }
@@ -8593,12 +8594,12 @@ pub fn conversation(
             // A run of joins shows as one line at its first.
             match ids.join_head(m, out.len()) {
                 Some(head) => {
-                    join_add(&mut out[head], m);
+                    join_add(&mut out[head], m, author);
                     set_join(&mut row, model::Join::Hidden);
                 }
                 None => set_join(
                     &mut row,
-                    model::Join::Line(vec![(m.id.clone(), m.author.name.clone())]),
+                    model::Join::Line(vec![(m.id.clone(), m.author.name.clone(), author)]),
                 ),
             }
         } else {

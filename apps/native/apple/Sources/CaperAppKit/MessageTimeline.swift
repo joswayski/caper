@@ -815,6 +815,8 @@ enum PendingAction { case retry, edit, dismiss }
     private var joinFolded = false
     private var joinTextHeight: CGFloat = 20
     private let joinIcon = NSImageView()
+    /// The run's first pictures (at most five, web's JOIN_FACES), each over the one before.
+    private let joinFaces = (0..<5).map { _ in NativeAvatar() }
     private var blockedRun: BlockedRun?
     private var revealedBlocked = false
     private var toggleBlocked: (() -> Void)?
@@ -933,6 +935,11 @@ enum PendingAction { case retry, edit, dismiss }
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         joinIcon.contentTintColor = NativeStyle.accentBright; joinIcon.imageScaling = .scaleNone
         joinIcon.setAccessibilityElement(false); joinIcon.isHidden = true
+        for face in joinFaces {
+            // Decorative: a ring in the conversation colour cuts each from the one behind.
+            face.isHidden = true; face.setAccessibilityElement(false)
+            face.layer?.borderWidth = 2; face.layer?.borderColor = NativeStyle.conversation.cgColor
+        }
         body.openJoinPerson = { [weak self] index in
             guard let self, let run = self.joinRun, run.people.indices.contains(index) else { return }
             self.openAuthor?(run.people[index].author, self.body)
@@ -940,6 +947,7 @@ enum PendingAction { case retry, edit, dismiss }
         [body, author, adminBadge, guestBadge, timestamp, avatar, day, unread, authorAction, avatarAction, blockedToggle, edited, controls, joinIcon,
             reactionFailure, retryReaction, dismissReaction, pinnedBy, pinFailure, retryPin, dismissPin,
             pendingFailure, retrySend, editPending, dismissPending, thread].forEach { addSubview($0) }
+        joinFaces.forEach { addSubview($0) }
         controls.action = { [weak self] action, anchor in
             guard let self, let message = self.message else { return }
             self.messageAction?(message, action, anchor)
@@ -1086,6 +1094,7 @@ enum PendingAction { case retry, edit, dismiss }
             layer?.backgroundColor = NSColor.clear.cgColor
         }
         joinIcon.contentTintColor = NativeStyle.accentBright
+        joinFaces.forEach { $0.layer?.borderColor = NativeStyle.conversation.cgColor }
         body.needsDisplay = true
     }
 
@@ -1519,6 +1528,13 @@ enum PendingAction { case retry, edit, dismiss }
         quote?.removeFromSuperview(); quote = nil; quoteHeight = 0
         thread.isHidden = true
         joinIcon.isHidden = folded; body.isHidden = folded
+        for (index, face) in joinFaces.enumerated() {
+            face.isHidden = folded || index >= run.people.count
+            if !face.isHidden {
+                let person = run.people[index].author
+                face.update(name: person.name, avatarId: person.avatarId, picture: person.avatarPicture)
+            }
+        }
         body.linkTextAttributes = Self.joinLinkAttributes
         body.textStorage?.setAttributedString(folded ? NSAttributedString() : joinText(run))
         body.configureMentions([])
@@ -1544,6 +1560,7 @@ enum PendingAction { case retry, edit, dismiss }
     private func leaveJoin() {
         guard joinRun != nil else { return }
         joinRun = nil; joinFolded = false; joinIcon.isHidden = true
+        for face in joinFaces { face.isHidden = true; face.update(name: "", avatarId: nil, picture: nil) }
         body.linkTextAttributes = [.foregroundColor: NativeStyle.link, .cursor: NSCursor.pointingHand]
         body.setAccessibilityCustomActions([])
     }
@@ -1553,7 +1570,12 @@ enum PendingAction { case retry, edit, dismiss }
     private static var joinLinkAttributes: [NSAttributedString.Key: Any] {
         [.foregroundColor: NativeStyle.text, .cursor: NSCursor.pointingHand]
     }
-    private var joinTextX: CGFloat { compact ? 24 : textInset }
+    /// The pictures start where message text does; the sentence 10 after them.
+    private var joinFacesX: CGFloat { compact ? 24 : textInset }
+    private var joinFaceCount: Int { joinFolded ? 0 : min(joinRun?.people.count ?? 0, joinFaces.count) }
+    /// 22-point pictures, each overlapping the one before by 6.
+    private var joinFacesWidth: CGFloat { joinFaceCount == 0 ? 0 : 22 + CGFloat(joinFaceCount - 1) * 16 }
+    private var joinTextX: CGFloat { joinFacesX + (joinFaceCount == 0 ? 0 : joinFacesWidth + 10) }
     private var joinTextWidth: CGFloat { max(40, layoutWidth - joinTextX - 20) }
 
     private func joinText(_ run: JoinRuns.Run) -> NSAttributedString {
@@ -1652,10 +1674,16 @@ enum PendingAction { case retry, edit, dismiss }
             return
         }
         if joinRun != nil {
-            // The icon under the avatar column, then the names and the time.
+            // The icon under the avatar column, the pictures, then the names
+            // and the time, all centred on the first line of text.
             let top = inset + max(6, (bounds.height - inset - joinTextHeight) / 2)
             body.frame = NSRect(x: joinTextX, y: top, width: joinTextWidth, height: joinTextHeight)
-            joinIcon.frame = NSRect(x: compact ? 2 : 29, y: top + 1, width: 18, height: 18)
+            let lineHeight = ceil(body.layoutManager?.defaultLineHeight(for: NativeStyle.font(13, bold: true)) ?? 20)
+            let center = top + lineHeight / 2
+            joinIcon.frame = NSRect(x: compact ? 2 : 29, y: center - 9, width: 18, height: 18)
+            for (index, face) in joinFaces.enumerated() {
+                face.frame = NSRect(x: joinFacesX + CGFloat(index) * 16, y: center - 11, width: 22, height: 22)
+            }
             return
         }
         let textWidth = max(40, bounds.width - textInset - 20)

@@ -3814,10 +3814,13 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically, content = content,
 )
 
+/** How many newcomers' faces a [JoinRunRow] stacks (web's JOIN_FACES). */
+private const val JOIN_FACES = 5
+
 /**
- * Web's `.chat-join`: one quiet line in the message gutter, a user-plus icon under the avatars, then the
- * names (each opens that person's profile card), "joined the space." and the time. No avatar, actions,
- * reactions or replies.
+ * Web's `.chat-join`: one quiet line in the message gutter, a user-plus icon under the avatars, the first
+ * [JOIN_FACES] newcomers' faces stacked where message text starts, then the names (each opens that person's
+ * profile card), "joined the space." and the time, all on one centre line. No actions, reactions or replies.
  */
 @Composable private fun JoinRunRow(run: JoinRun, modifier: Modifier = Modifier, openAuthor: (ChatAuthor) -> Unit) {
     val hour24 = rememberHour24()
@@ -3838,6 +3841,19 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     Row(modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.lucide_user_plus), null, Modifier.size(16.dp), tint = TerracottaBright)
+        }
+        Spacer(Modifier.width(10.dp))
+        // The newcomers' faces in run order, each over the one before; decorative, the names stay the links.
+        val faces = run.people.take(JOIN_FACES)
+        val step = 22.dp - 6.dp
+        Box(Modifier.size(width = step * (faces.size - 1) + 22.dp, height = 22.dp).clearAndSetSemantics {}) {
+            faces.forEachIndexed { index, person ->
+                key(person.id) {
+                    Avatar(person.author.name, 22.dp, Modifier.offset(x = step * index), avatarId = person.author.avatarId,
+                        avatarAsset = person.author.avatarAsset, avatarUrl = person.author.avatarUrl,
+                        outline = BorderStroke(2.dp, SurfaceConversation))
+                }
+            }
         }
         Spacer(Modifier.width(10.dp))
         Text(line, Modifier.weight(1f, fill = false), color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp)

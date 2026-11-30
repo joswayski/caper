@@ -96,20 +96,30 @@ pub struct Row {
 }
 
 /// A join run's line: each name's UTF-16 range in the text (in the run's
-/// order), and the time after the text (its width and position from the
-/// text's origin).
+/// order), the time after the text (its width and position from the
+/// text's origin), and the stacked pictures before the text: each face's
+/// member (`Conversation::members`) and initials.
 pub struct JoinRow {
     pub names: Vec<(u32, u32)>,
     pub time: IDWriteTextLayout,
     pub time_w: f32,
     pub time_x: f32,
     pub time_y: f32,
+    pub faces: Vec<(usize, IDWriteTextLayout)>,
+    /// The text's offset from `BODY_X`: the stack and the 10 DIPs after it.
+    pub lead: f32,
 }
 
 /// A join line's text size (web's 0.86rem) and the room above and below it.
 const JOIN_SIZE: f32 = 13.5;
 const JOIN_PAD: f32 = 5.0;
 const JOIN_ICON: f32 = 16.0;
+/// As web: at most five 22 DIP pictures, each 6 over the one before, in a
+/// 2 DIP ring of the conversation's colour, 10 before the text.
+const JOIN_FACES: usize = 5;
+const JOIN_FACE: f32 = 22.0;
+const JOIN_OVERLAP: f32 = 6.0;
+const JOIN_RING: f32 = 2.0;
 
 impl Row {
     /// The text screen readers read in the row's name: `plain`, with each
@@ -126,6 +136,12 @@ impl Row {
         }
         out.extend_from_slice(&self.plain16[at..]);
         String::from_utf16_lossy(&out)
+    }
+
+    /// Where the text starts, from the row's left: `BODY_X`, or after a
+    /// join line's stacked pictures.
+    pub fn text_x(&self) -> f32 {
+        BODY_X + self.join.as_ref().map_or(0.0, |j| j.lead)
     }
 }
 
@@ -926,7 +942,7 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
     // A join line is quiet: smaller muted text, its names (the bold runs)
     // in the text colour, then the time.
     let join = match &m.join {
-        Some(crate::model::Join::Line(_)) => {
+        Some(crate::model::Join::Line(people)) => {
             let names: Vec<(u32, u32)> = spans
                 .iter()
                 .filter(|(_, _, k)| matches!(k, SpanKind::Bold))
@@ -941,12 +957,28 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
                 }
             }
             let time = g.layout(&gfx::wide(&m.time), &g.formats.time, 10_000.0)?;
+            let mut faces = Vec::new();
+            for &(_, _, member) in people.iter().take(JOIN_FACES) {
+                let initials = c.members.get(member).map_or("", |p| p.initials.as_str());
+                let l = g.layout(&gfx::wide(initials), &g.formats.quote_initials, JOIN_FACE)?;
+                unsafe {
+                    l.SetFontSize(9.0, text_range(0, initials.encode_utf16().count()))?;
+                    l.SetMaxHeight(JOIN_FACE)?;
+                }
+                faces.push((member, l));
+            }
+            let lead = match faces.len() {
+                0 => 0.0,
+                n => JOIN_FACE + (n - 1) as f32 * (JOIN_FACE - JOIN_OVERLAP) + 10.0,
+            };
             Some(JoinRow {
                 names,
                 time_w: gfx::metrics(&time).widthIncludingTrailingWhitespace,
                 time,
                 time_x: 0.0,
                 time_y: 0.0,
+                faces,
+                lead,
             })
         }
         _ => None,
@@ -1190,6 +1222,12 @@ fn place(row: &mut Row, m: &crate::model::Message) {
             .widthIncludingTrailingWhitespace
             .min(room);
     }
+    // A join line's text wraps beside its stacked pictures.
+    if let Some(j) = &row.join {
+        unsafe {
+            let _ = row.text.SetMaxWidth((row.width - j.lead).max(1.0));
+        }
+    }
     // A message that is only files starts them right under the author, as on
     // web, rather than under an empty line (an edit marker still needs it).
     let mut text_h = if row.plain16.is_empty() && row.edited.is_none() {
@@ -1235,11 +1273,19 @@ fn place(row: &mut Row, m: &crate::model::Message) {
         let line = hit.height.max(JOIN_SIZE * 1.35);
         let time_h = gfx::metrics(&j.time).height;
         (j.time_x, j.time_y) = (px + 8.0, hit.top + (line - time_h) / 2.0);
-        if j.time_x + j.time_w > row.width {
+        if j.time_x + j.time_w > row.width - j.lead {
             (j.time_x, j.time_y) = (0.0, text_h + 2.0);
             text_h += time_h + 2.0;
         }
     }
+    // A join line's first line of text drops to the stack's centre when
+    // the pictures are taller, so the row fits them.
+    let join_drop = row.join.as_ref().map_or(0.0, |_| {
+        let line = gfx::range_rects(&row.text, 0, 1)
+            .first()
+            .map_or(JOIN_SIZE * 1.35, |r| r.height);
+        ((JOIN_FACE - line) / 2.0).max(0.0)
+    });
     // The quote panel sits 4 DIPs below the row's top and 8 above the
     // message's own header, as in the egui client; positions below are from
     // the content top (`content_top`), so the panel starts above it.
@@ -1281,10 +1327,10 @@ fn place(row: &mut Row, m: &crate::model::Message) {
         y += gfx::metrics(l).height + 2.0;
     }
     if row.join.is_some() {
-        y += JOIN_PAD;
+        y += JOIN_PAD + join_drop;
     }
     row.text_y = y;
-    y += text_h;
+    y += text_h + join_drop;
     row.picture_y = y + 6.0;
     if let Some(p) = &m.picture {
         y += 6.0 + p.height as f32;
@@ -1520,9 +1566,10 @@ impl Rows {
         let row = self.row(i)?;
         let inside = |l: f32, t: f32, w: f32, h: f32| x >= l && x < l + w && y >= t && y < t + h;
         let top = content_top(grouped);
-        // A join line's names open their cards, like an author's.
+        // A join line's names open their cards, like an author's; its
+        // pictures are only decoration.
         if let Some(j) = &row.join {
-            let (tx, ty) = (x - BODY_X, y - (top + row.text_y));
+            let (tx, ty) = (x - row.text_x(), y - (top + row.text_y));
             if !gfx::on_text(&row.text, tx, ty) {
                 return None;
             }
@@ -2031,14 +2078,15 @@ fn draw_content(
             crate::text::draw(dc, view, BODY_X + 6.0 + w + 8.0, ty, &g.brushes.muted);
         }
         let ty = top + row.text_y;
+        let tx = row.text_x();
         let fill = |s: u32, l: u32, brush: &ID2D1SolidColorBrush, pad: f32, radius: f32| {
             for h in gfx::range_rects(&row.text, s, l) {
                 fill_round(
                     dc,
                     rect(
-                        BODY_X + h.left - pad,
+                        tx + h.left - pad,
                         ty + h.top,
-                        BODY_X + h.left + h.width + pad,
+                        tx + h.left + h.width + pad,
                         ty + h.top + h.height,
                     ),
                     radius,
@@ -2091,7 +2139,7 @@ fn draw_content(
         {
             fill(s, e - s, &g.brushes.selection, 0.0, 0.0);
         }
-        crate::text::draw(dc, &row.text, BODY_X, ty, &g.brushes.text);
+        crate::text::draw(dc, &row.text, tx, ty, &g.brushes.text);
         if let (Some(p), Some(bmp)) = (&m.picture, bitmap) {
             let r = rect(
                 BODY_X,
@@ -2120,15 +2168,16 @@ fn draw_content(
         if let Some((l, _, ex, ey)) = &row.edited {
             crate::text::draw(dc, l, BODY_X + ex, ty + ey, &g.brushes.muted);
         }
-        // A join line: the user-plus under the avatars, and its time.
+        // A join line: the user-plus under the avatars, its people's
+        // pictures stacked where message text starts (each later one over
+        // the one before, in a ring of the conversation's colour), and its
+        // time, all centred on the text's first line.
         if let Some(j) = &row.join {
             let line = gfx::range_rects(&row.text, 0, 1)
                 .first()
                 .map_or(JOIN_SIZE * 1.35, |r| r.height);
-            let (ix, iy) = (
-                PAD_X + (AVATAR - JOIN_ICON) / 2.0,
-                ty + (line - JOIN_ICON) / 2.0,
-            );
+            let cy = ty + line / 2.0;
+            let (ix, iy) = (PAD_X + (AVATAR - JOIN_ICON) / 2.0, cy - JOIN_ICON / 2.0);
             crate::icons::draw(
                 dc,
                 crate::icons::Icon::UserPlus,
@@ -2136,13 +2185,43 @@ fn draw_content(
                 crate::theme::terracotta_bright(),
                 1.0,
             );
-            crate::text::draw(
-                dc,
-                &j.time,
-                BODY_X + j.time_x,
-                ty + j.time_y,
-                &g.brushes.muted,
-            );
+            let ring = g.solid(crate::theme::surface_conversation())?;
+            let radius = JOIN_FACE * 0.3;
+            for (k, (member, initials)) in j.faces.iter().enumerate() {
+                let fx = BODY_X + k as f32 * (JOIN_FACE - JOIN_OVERLAP);
+                let a = rect(
+                    fx,
+                    cy - JOIN_FACE / 2.0,
+                    fx + JOIN_FACE,
+                    cy + JOIN_FACE / 2.0,
+                );
+                fill_round(
+                    dc,
+                    rect(
+                        a.left - JOIN_RING,
+                        a.top - JOIN_RING,
+                        a.right + JOIN_RING,
+                        a.bottom + JOIN_RING,
+                    ),
+                    radius + JOIN_RING,
+                    &ring,
+                );
+                let Some(person) = c.members.get(*member) else {
+                    continue;
+                };
+                if !crate::avatars::draw(dc, &person.avatar, a, radius) {
+                    fill_round(dc, a, radius, &g.solid(person.color)?);
+                    crate::text::draw(dc, initials, a.left, a.top, &g.brushes.text);
+                }
+                if let Some(f) = files.as_deref_mut()
+                    && f.playing
+                    && let Some(next) = crate::avatars::next_frame(dc, &person.avatar)
+                {
+                    f.next = Some(f.next.map_or(next, |n| n.min(next)));
+                    f.animated.push(media_row);
+                }
+            }
+            crate::text::draw(dc, &j.time, tx + j.time_x, ty + j.time_y, &g.brushes.muted);
         }
         if !row.files.list.is_empty() {
             crate::files::draw(
@@ -2317,7 +2396,7 @@ impl crate::App {
         match self.c.messages.get(i).and_then(|m| m.join.as_ref()) {
             Some(crate::model::Join::Line(people)) => people
                 .get(k)
-                .map_or_else(String::new, |(_, name)| name.clone()),
+                .map_or_else(String::new, |(_, name, _)| name.clone()),
             _ => String::new(),
         }
     }
@@ -2335,7 +2414,7 @@ impl crate::App {
             + content_top(true)
             + row.text_y;
         Some((
-            self.list_x() + BODY_X + r.left,
+            self.list_x() + row.text_x() + r.left,
             y + r.top,
             r.width,
             r.height,

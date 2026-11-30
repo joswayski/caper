@@ -6141,20 +6141,37 @@ a.chat-draft-preview {
 .chat-blocked-hidden {
   height: 1px;
 }
-/* "Ana and Ben joined the space.": one quiet line in the message gutter, its
-   icon under the avatars, the names opening their profile cards. */
+/* "Ana and Ben joined the space.": one quiet line on the message grid, its
+   icon centered under the avatars, the newcomers' pictures stacked where
+   message text starts, the names opening their profile cards. */
 .chat-join {
-  display: flex;
+  display: grid;
+  grid-template-columns: 34px auto minmax(0, max-content) auto;
+  justify-content: start;
   align-items: center;
-  gap: 8px;
+  column-gap: 10px;
   min-height: 36px;
-  padding: 6px 18px 6px 27px;
+  padding: 6px 18px;
   color: var(--text-muted);
   font-size: 0.86rem;
 }
 .chat-join > svg {
-  flex: 0 0 auto;
+  justify-self: center;
   color: var(--accent-bright);
+}
+.chat-join-faces {
+  display: flex;
+  align-items: center;
+}
+.chat-join-faces > span {
+  width: 22px;
+  height: 22px;
+  overflow: hidden;
+  border-radius: var(--radius-avatar);
+  box-shadow: 0 0 0 2px var(--surface-conversation);
+}
+.chat-join-faces > span + span {
+  margin-left: -6px;
 }
 .chat-join > p {
   margin: 0;
@@ -6187,9 +6204,11 @@ a.chat-draft-preview {
 }
 /* The icon stays centered under the narrower rows' avatars. */
 @media (max-width: 760px) {
-  .chat-blocked-run,
-  .chat-join {
+  .chat-blocked-run {
     padding-inline: 23px 14px;
+  }
+  .chat-join {
+    padding-inline: 14px;
   }
 }
 .chat-message-actions .message-action-danger {

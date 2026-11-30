@@ -1359,15 +1359,21 @@ struct JoinRunState: Equatable {
     }
 }
 
-/// (Person-plus icon) "Ana, Ben and 3 others joined the space." and the
-/// time: one quiet line under the avatar column. Each name opens that
-/// person's profile card; there are no actions, reactions or replies.
+/// (Person-plus icon) (their stacked pictures) "Ana, Ben and 3 others joined
+/// the space." and the time: one quiet line under the avatar column. Each
+/// name opens that person's profile card; there are no actions, reactions or
+/// replies. The pictures are decorative.
 final class JoinRunCell: UICollectionViewCell, UITextViewDelegate {
     static let reuse = "join-run"
     private static let scheme = "caper-join"
+    /// At most this many pictures stack (web's JOIN_FACES).
+    private static let maxFaces = 5
     private let icon = UIImageView(image: UIImage(systemName: "person.badge.plus",
                                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+    private let faces = UIStackView()
     private let text = UITextView()
+    /// The first text line's centre, below the text's top; icon and pictures share it.
+    private var lineCenter: NSLayoutConstraint!
     private var people: [ChatMessage] = []
     private var open: ((String) -> Void)?
 
@@ -1377,19 +1383,31 @@ final class JoinRunCell: UICollectionViewCell, UITextViewDelegate {
         icon.contentMode = .center
         icon.isAccessibilityElement = false
         icon.translatesAutoresizingMaskIntoConstraints = false
+        // Each picture overlaps the one before by 6 points, drawn over it.
+        faces.axis = .horizontal; faces.alignment = .center; faces.spacing = -6
+        faces.isUserInteractionEnabled = false
+        faces.isAccessibilityElement = false; faces.accessibilityElementsHidden = true
+        faces.translatesAutoresizingMaskIntoConstraints = false
+        faces.setContentHuggingPriority(.required, for: .horizontal)
+        faces.setContentCompressionResistancePriority(.required, for: .horizontal)
         text.isEditable = false; text.isScrollEnabled = false; text.backgroundColor = .clear
         text.textContainerInset = .zero; text.textContainer.lineFragmentPadding = 0
         text.adjustsFontForContentSizeCategory = true
         text.linkTextAttributes = [.foregroundColor: UIKitStyle.text]
         text.delegate = self
         text.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(icon); contentView.addSubview(text)
+        contentView.addSubview(icon); contentView.addSubview(faces); contentView.addSubview(text)
+        lineCenter = icon.centerYAnchor.constraint(equalTo: text.topAnchor, constant: 10)
         NSLayoutConstraint.activate([
             // Centred under the 34-point avatar column (18 from the edge).
             icon.centerXAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 35),
             icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20),
-            icon.centerYAnchor.constraint(equalTo: text.topAnchor, constant: 10),
-            text.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 62),
+            lineCenter,
+            // The pictures start where message text does; the sentence 10 after them.
+            faces.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 62),
+            faces.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+            faces.heightAnchor.constraint(equalToConstant: 22),
+            text.leadingAnchor.constraint(equalTo: faces.trailingAnchor, constant: 10),
             text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
             text.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
             text.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8).withPriority(.init(999)),
@@ -1401,6 +1419,14 @@ final class JoinRunCell: UICollectionViewCell, UITextViewDelegate {
     func configure(_ state: JoinRunState, open: @escaping (_ messageID: String) -> Void) {
         self.open = open
         people = state.run.people
+        faces.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for person in state.run.people.prefix(Self.maxFaces) {
+            let face = AvatarView(side: 22)
+            face.layer.borderWidth = 2; face.layer.borderColor = UIKitStyle.conversation.resolvedColor(with: traitCollection).cgColor
+            face.show(name: person.author.name, avatarID: person.author.avatarId, picture: person.author.avatarPicture)
+            faces.addArrangedSubview(face)
+        }
+        lineCenter.constant = ceil(UIKitStyle.font(13, .bold).lineHeight) / 2
         let line = NSMutableAttributedString()
         var person = 0
         for part in JoinRuns.parts(state.run.people) {

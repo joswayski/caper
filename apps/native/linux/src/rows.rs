@@ -170,19 +170,29 @@ pub struct Row {
 
 /// "Ana, Ben and 3 others joined the space.": the people in the run, the
 /// line as Pango markup (each shown name a link to their profile card) and
-/// as plain text.
+/// as plain text, and the pictures it stacks before the text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinLine {
     pub people: Vec<Author>,
     pub markup: String,
     pub text: String,
+    /// The first `JOIN_FACES` people's avatars, in run order, and whether
+    /// each one's uploaded picture has loaded, so the row is filled again
+    /// when one arrives.
+    pub faces: Vec<(crate::images::Avatar, bool)>,
 }
+
+/// A join line stacks at most this many of its people's pictures, as web.
+const JOIN_FACES: usize = 5;
+
+/// The stacked pictures' edge, and the line's centre is theirs.
+const JOIN_FACE: i32 = 22;
 
 /// A join line's name links: the person's index in `JoinLine::people`.
 const JOIN_LINK: &str = "caper-join:";
 
 impl JoinLine {
-    pub fn new(people: Vec<Author>) -> Self {
+    pub fn new(people: Vec<Author>, images: &crate::images::Images) -> Self {
         use caper_client::joins::{Piece, pieces};
         let mut markup = String::new();
         for piece in pieces(people.len()) {
@@ -195,10 +205,20 @@ impl JoinLine {
             }
         }
         let names: Vec<&str> = people.iter().map(|person| person.name.as_str()).collect();
+        let faces = people
+            .iter()
+            .take(JOIN_FACES)
+            .map(|person| {
+                let avatar = author_avatar(person);
+                let ready = images.picture_ready(&avatar);
+                (avatar, ready)
+            })
+            .collect();
         Self {
             text: caper_client::joins::sentence(&names),
             markup,
             people,
+            faces,
         }
     }
 }
@@ -541,12 +561,17 @@ impl Row {
     }
 
     /// The line for a run of joins, at its first message (`first`).
-    fn join(first: &Message, people: Vec<Author>, time: String) -> Self {
+    fn join(
+        first: &Message,
+        people: Vec<Author>,
+        time: String,
+        images: &crate::images::Images,
+    ) -> Self {
         Self {
             id: first.id.clone(),
             time,
             blocked_run: None,
-            join: Some(JoinLine::new(people)),
+            join: Some(JoinLine::new(people, images)),
             ..Self::notice(String::new(), String::new(), false, &first.author)
         }
     }
@@ -1059,7 +1084,7 @@ pub fn build<'a>(
                     .map(|message| message.author.clone())
                     .collect();
                 let (time, this_day) = when(&message.created_at);
-                let row = Row::join(message, people, time);
+                let row = Row::join(message, people, time, viewer.images);
                 push(
                     &mut rows,
                     &message.id,
@@ -1523,9 +1548,11 @@ struct Widgets {
     blocked: gtk::Box,
     blocked_label: gtk::Label,
     blocked_toggle: gtk::Button,
-    /// A join run's line: its names (links) and time; `connect` adds the
-    /// icon before them.
+    /// A join run's line: its icon (in `join_icon`, added by `connect`),
+    /// its people's stacked pictures, its names (links) and time.
     join: gtk::Box,
+    join_icon: gtk::Box,
+    join_faces: Vec<AvatarView>,
     join_text: gtk::Label,
     join_time: gtk::Label,
     /// A call record's line, in place of `card`: its phone, sentence and
@@ -1873,18 +1900,44 @@ fn build_widgets() -> Widgets {
     blocked_toggle.add_css_class("inline");
     blocked.append(&blocked_label);
     blocked.append(&blocked_toggle);
-    let join = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    // As web: the icon centred in the avatars' 34px column, the stacked
+    // pictures where message text starts (10px on), the sentence 10px after
+    // them. Everything hangs from the top and `fill` drops each part so the
+    // icon, the pictures and the first line of text share one centre.
+    let join = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     join.add_css_class("join-line");
+    let join_icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    join_icon.set_size_request(34, JOIN_FACE);
+    join_icon.set_valign(gtk::Align::Start);
+    // Decorative: the names are the profile links.
+    let faces = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .valign(gtk::Align::Start)
+        .can_target(false)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["join-faces"])
+        .build();
+    let join_faces: Vec<AvatarView> = (0..JOIN_FACES)
+        .map(|_| {
+            let face = AvatarView::new(JOIN_FACE, false);
+            face.root.add_css_class("join-face");
+            faces.append(&face.root);
+            face
+        })
+        .collect();
     let join_text = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
         .wrap_mode(pango::WrapMode::WordChar)
+        .valign(gtk::Align::Start)
         .css_classes(["join-text"])
         .build();
     let join_time = gtk::Label::builder()
         .css_classes(["time"])
-        .valign(gtk::Align::Center)
+        .valign(gtk::Align::Start)
         .build();
+    join.append(&join_icon);
+    join.append(&faces);
     join.append(&join_text);
     join.append(&join_time);
     root.append(&beginning);
@@ -1962,6 +2015,8 @@ fn build_widgets() -> Widgets {
         blocked_label,
         blocked_toggle,
         join,
+        join_icon,
+        join_faces,
         join_text,
         join_time,
         call,
@@ -2357,8 +2412,9 @@ fn connect(widgets: &Rc<Widgets>, images: &Rc<Images>, handler: &Handler) {
     // A join line: its icon under the avatars, and each name opening that
     // person's profile card, as an author's name does.
     let icon = images.icon_image(Icon::UserPlus, "#77a659", 16);
-    icon.set_valign(gtk::Align::Center);
-    widgets.join.prepend(&icon);
+    // Its 34x22 cell centres the 16px glyph.
+    icon.set_size_request(34, JOIN_FACE);
+    widgets.join_icon.append(&icon);
     let (weak, profile) = (Rc::downgrade(widgets), handler.clone());
     widgets.join_text.connect_activate_link(move |label, uri| {
         let Some(k) = uri
@@ -2393,6 +2449,25 @@ fn connect(widgets: &Rc<Widgets>, images: &Rc<Images>, handler: &Handler) {
             toggle(Action::ToggleBlocked(key));
         }
     });
+}
+
+/// Drops the join line's parts so the icon, the stacked pictures, the
+/// first line of the sentence and the time share one centre: the
+/// pictures' unless the text's first line is taller.
+fn align_join(widgets: &Widgets) {
+    let line = |label: &gtk::Label| label.create_pango_layout(Some("Ag")).pixel_size().1;
+    let (text, time) = (line(&widgets.join_text), line(&widgets.join_time));
+    let centre = JOIN_FACE.max(text) / 2;
+    widgets.join_icon.set_margin_top(centre - JOIN_FACE / 2);
+    if let Some(faces) = widgets
+        .join_faces
+        .first()
+        .and_then(|face| face.root.parent())
+    {
+        faces.set_margin_top(centre - JOIN_FACE / 2);
+    }
+    widgets.join_text.set_margin_top(centre - text / 2);
+    widgets.join_time.set_margin_top((centre - time / 2).max(0));
 }
 
 /// The quote card, as desktop: a deleted original names its author and says
@@ -2583,6 +2658,14 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         // One quiet line: no avatar, actions, reactions or replies.
         widgets.join_text.set_markup(&join.markup);
         widgets.join_time.set_label(&row.time);
+        for (k, face) in widgets.join_faces.iter().enumerate() {
+            let avatar = join.faces.get(k).map(|(avatar, _)| avatar);
+            face.root.set_visible(avatar.is_some());
+            if let Some(avatar) = avatar {
+                face.set(images, avatar);
+            }
+        }
+        align_join(widgets);
         widgets.day_row.set_visible(row.day.is_some());
         widgets
             .day

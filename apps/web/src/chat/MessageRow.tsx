@@ -47,6 +47,8 @@ export type FreshUrls = Record<string, { url?: string; previewUrl?: string }>;
 
 const TOUCH_LAYOUT = "(max-width: 760px), (pointer: coarse)";
 const HOVER_POINTER = "(hover: hover) and (pointer: fine)";
+/** A join line stacks at most this many of its people's pictures. */
+const JOIN_FACES = 5;
 export const isTouchLayout = () => window.matchMedia(TOUCH_LAYOUT).matches;
 
 // chat.css hides a row's action buttons until hover or focus for a mouse, and
@@ -499,6 +501,13 @@ function MessageRowView({
           data-message-id={"id" in message ? message.id : undefined}
         >
           <UserPlus size={16} aria-hidden="true" />
+          <span className="chat-join-faces" aria-hidden="true">
+            {people.slice(0, JOIN_FACES).map((person) => (
+              <span key={person.clientMessageId}>
+                <Avatar person={person.author} name={person.author.name} />
+              </span>
+            ))}
+          </span>
           <p>
             {shown.map((person, index) => (
               <Fragment key={person.clientMessageId}>

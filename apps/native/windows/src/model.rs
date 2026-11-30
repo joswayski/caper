@@ -124,12 +124,13 @@ pub struct Message {
 }
 
 /// A join announcement's row: the line heading its run, naming each person
-/// (their announcement's id and name) in `spans`; or a later member of a
-/// run, kept as an empty row so `Ids::rows` and paging stay one row per
-/// message.
+/// (their announcement's id, their name and their index in
+/// `Conversation::members`, whose picture the line stacks) in `spans`; or a
+/// later member of a run, kept as an empty row so `Ids::rows` and paging
+/// stay one row per message.
 #[derive(Clone, PartialEq)]
 pub enum Join {
-    Line(Vec<(String, String)>),
+    Line(Vec<(String, String, usize)>),
     Hidden,
 }
 

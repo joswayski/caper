@@ -1923,14 +1923,25 @@ popover.pins > contents {
 }
 
 /* "Ana and Ben joined the space.": one quiet line, its icon under the
-   avatars and the names (profile links) in the text colour, as web. */
+   avatars, its people's pictures stacked where message text starts and the
+   names (profile links) in the text colour, as web. */
 .message.join.flush:not(.grouped) {
   padding-top: 0;
 }
 
 .join-line {
   min-height: 24px;
-  padding: 6px 0 6px 9px;
+  padding: 6px 0;
+}
+
+/* 22px pictures, each 6px over the one before in a 2px conversation-
+   coloured ring. */
+.join-faces > .join-face:not(:first-child) {
+  margin-left: -6px;
+}
+
+.join-face .avatar {
+  box-shadow: 0 0 0 2px @caper_surface_conversation;
 }
 
 .join-text {
