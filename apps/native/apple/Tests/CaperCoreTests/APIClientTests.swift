@@ -3513,7 +3513,8 @@ final class APIClientTests: XCTestCase {
             ("dm_blocked", "You blocked this person. Unblock them to message them."),
         ] {
             MockURLProtocol.handler = { request in
-                XCTAssertEqual(request.url?.path, "/api/dms")
+                // Voice status for the selected DM can arrive here too; only the create is under test.
+                guard request.url?.path == "/api/dms" else { return (200, Data(#"{"enabled":false}"#.utf8)) }
                 return (403, Data(#"{"error":"server wording","code":"\#(code)"}"#.utf8))
             }
             do {
