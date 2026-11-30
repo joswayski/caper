@@ -37,11 +37,30 @@ public struct CaperClickerGolden: Sendable {
     public var remainingSec: Double
 }
 
+/// How many generators one tap buys: 1×, 10×, or as many as the bank affords.
+public enum CaperClickerBuyMode: Sendable, CaseIterable, Hashable {
+    case one, ten, max
+
+    public var label: String {
+        switch self {
+        case .one: return "1×"
+        case .ten: return "10×"
+        case .max: return "Max"
+        }
+    }
+}
+
 @MainActor
 public final class CaperClickerEngine: ObservableObject {
     public static let storageKey = "caper.clicker.v1"
     public static let unlockedKey = "caper.clicker.unlocked"
     public static let costGrowth: Double = 1.15
+    /// Away time pays half of normal production, for at most 8 hours, and nothing under a minute.
+    public static let offlineRate: Double = 0.5
+    public static let offlineCapSec: Double = 28_800
+    public static let offlineMinSec: Double = 60
+    /// A banner stays this long after it was last set.
+    public static let bannerSec: Double = 4
 
     public static let generators: [CaperClickerGenerator] = [
         .init(id: "dropper", name: "Brine Dropper", tagline: "Drips artisanal salt water onto a single bud.", baseCost: 15, baseCps: 0.2),
@@ -89,25 +108,63 @@ public final class CaperClickerEngine: ObservableObject {
     @Published public var combo: Int = 0
     @Published public var frenzySec: Double = 0
     @Published public var golden: CaperClickerGolden?
-    @Published public var banner: String?
+    /// Any newly set banner (even the same text) restarts its 4 s countdown; `tick` clears it.
+    @Published public var banner: String? {
+        didSet { if banner != nil { bannerRemainingSec = Self.bannerSec } }
+    }
     @Published public var lastEarnedText: String?
+    /// The strength (0 to 1) of the squish behind `lastEarnedText`; harder squishes show it larger.
+    @Published public var lastEarnedPower: Double = 0
 
     private var comboTimerSec: Double = 0
     private var nextGoldenSec: Double = 45
     private var nextGoldenID: Int = 1
+    private var bannerRemainingSec: Double = 0
+    private let defaults: UserDefaults
 
     public static var isEasterEggUnlocked: Bool {
         get { UserDefaults.standard.bool(forKey: unlockedKey) }
         set { UserDefaults.standard.set(newValue, forKey: unlockedKey) }
     }
 
-    public init(loadSaved: Bool = true) {
+    public init(loadSaved: Bool = true, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         if loadSaved { load() }
     }
 
+    public static func unitCost(_ gen: CaperClickerGenerator, owned count: Int) -> Double {
+        ceil(gen.baseCost * pow(costGrowth, Double(count)))
+    }
+
+    /// The price of the next `quantity` units, each priced at its own step of the growth curve.
+    public static func bulkCost(_ gen: CaperClickerGenerator, owned count: Int, quantity: Int) -> Double {
+        guard quantity > 0 else { return 0 }
+        return (0..<quantity).reduce(0.0) { sum, i in sum + unitCost(gen, owned: count + i) }
+    }
+
+    /// The most units (at most 100) the bank covers, and what they cost together.
+    public static func maxAffordable(_ gen: CaperClickerGenerator, owned count: Int, bank: Double) -> (count: Int, cost: Double) {
+        var bought = 0
+        var total = 0.0
+        while bought < 100 {
+            let next = unitCost(gen, owned: count + bought)
+            if total + next > bank { break }
+            total += next
+            bought += 1
+        }
+        return (bought, total)
+    }
+
+    /// Capers pickled while the game was closed; nothing without a valid save time or under a minute away.
+    public static func offlineEarnings(cps: Double, savedAtMs: Double?, nowMs: Double) -> Double {
+        guard let savedAtMs, savedAtMs.isFinite, savedAtMs > 0, cps.isFinite, cps > 0 else { return 0 }
+        let elapsedSec = (nowMs - savedAtMs) / 1_000
+        guard elapsedSec.isFinite, elapsedSec >= offlineMinSec else { return 0 }
+        return cps * min(elapsedSec, offlineCapSec) * offlineRate
+    }
+
     public func cost(for gen: CaperClickerGenerator) -> Double {
-        let count = owned[gen.id, default: 0]
-        return ceil(gen.baseCost * pow(Self.costGrowth, Double(count)))
+        Self.unitCost(gen, owned: owned[gen.id, default: 0])
     }
 
     public func cpsEach(for gen: CaperClickerGenerator) -> Double {
@@ -180,26 +237,60 @@ public final class CaperClickerEngine: ObservableObject {
         Self.upgrades.filter { !purchasedUpgrades.contains($0.id) && isUpgradeUnlocked($0) }
     }
 
+    /// A tap pays 1×, a long hold or full stretch up to 4×, and a fling its multiplier × (1 + power).
+    public func strengthMultiplier(flung: Bool, power: Double) -> Double {
+        let p = power.isFinite ? min(1, max(0, power)) : 0
+        return flung ? flingMultiplier * (1 + p) : 1 + 3 * p
+    }
+
+    /// The hint under the mascot, with the current bonuses.
+    public var tip: String {
+        "Squish to harvest capers · Hold or stretch for up to 4× · Fling for up to \(Int(flingMultiplier * 2))×"
+    }
+
+    /// The floating reward text after a squish.
+    public static func popText(earned: Double, flung: Bool, power: Double) -> String {
+        if flung { return "+\(format(earned)) FLING!" }
+        return power >= 0.5 ? "+\(format(earned)) BIG SQUISH!" : "+\(format(earned))"
+    }
+
     @discardableResult
-    public func squish(flung: Bool) -> Double {
+    public func squish(flung: Bool, power: Double = 0) -> Double {
         totalClicks += 1
         if flung { totalFlings += 1 }
         combo = min(40, combo + 1)
         comboTimerSec = 2.2
-        let earned = (perClick * (flung ? flingMultiplier : 1)).rounded()
+        let earned = (perClick * strengthMultiplier(flung: flung, power: power)).rounded()
         capers += earned
         lifetimeCapers += earned
-        lastEarnedText = flung ? "+\(Self.format(earned)) FLING!" : "+\(Self.format(earned))"
+        lastEarnedText = Self.popText(earned: earned, flung: flung, power: power)
+        lastEarnedPower = power.isFinite ? min(1, max(0, power)) : 0
         checkAchievements()
         return earned
     }
 
+    /// The units one tap buys in `mode`, what they cost, and whether the bank covers them.
+    /// Max with nothing affordable shows the price of one unit, disabled.
+    public func purchase(_ gen: CaperClickerGenerator, mode: CaperClickerBuyMode) -> (count: Int, cost: Double, affordable: Bool) {
+        let count = owned[gen.id, default: 0]
+        switch mode {
+        case .max:
+            let info = Self.maxAffordable(gen, owned: count, bank: capers)
+            if info.count > 0 { return (info.count, info.cost, true) }
+            return (0, Self.unitCost(gen, owned: count), false)
+        case .one, .ten:
+            let quantity = mode == .one ? 1 : 10
+            let price = Self.bulkCost(gen, owned: count, quantity: quantity)
+            return (quantity, price, capers >= price)
+        }
+    }
+
     @discardableResult
-    public func buyGenerator(_ gen: CaperClickerGenerator) -> Bool {
-        let price = cost(for: gen)
-        guard capers >= price else { return false }
-        capers -= price
-        owned[gen.id, default: 0] += 1
+    public func buyGenerator(_ gen: CaperClickerGenerator, mode: CaperClickerBuyMode = .one) -> Bool {
+        let order = purchase(gen, mode: mode)
+        guard order.count > 0, order.affordable, capers >= order.cost else { return false }
+        capers -= order.cost
+        owned[gen.id, default: 0] += order.count
         checkAchievements()
         save()
         return true
@@ -242,6 +333,10 @@ public final class CaperClickerEngine: ObservableObject {
         comboTimerSec = max(0, comboTimerSec - dt)
         if comboTimerSec == 0 { combo = 0 }
         frenzySec = max(0, frenzySec - dt)
+        if banner != nil {
+            bannerRemainingSec -= dt
+            if bannerRemainingSec <= 0 { banner = nil }
+        }
         if var g = golden {
             g.remainingSec -= dt
             if g.remainingSec <= 0 {
@@ -277,6 +372,7 @@ public final class CaperClickerEngine: ObservableObject {
         nextGoldenSec = 45
         banner = "Jar rinsed clean. Fresh brine!"
         lastEarnedText = nil
+        lastEarnedPower = 0
         save()
     }
 
@@ -311,9 +407,11 @@ public final class CaperClickerEngine: ObservableObject {
         let owned: [String: Int]
         let upgrades: [String]
         let achievements: [String]
+        /// Wall-clock Unix epoch milliseconds; absent in saves from before offline earnings.
+        let savedAt: Double?
     }
 
-    public func save() {
+    public func save(now: Date = Date()) {
         let payload = Saved(
             capers: capers,
             lifetimeCapers: lifetimeCapers,
@@ -322,15 +420,18 @@ public final class CaperClickerEngine: ObservableObject {
             goldenCaught: goldenCaught,
             owned: owned,
             upgrades: Array(purchasedUpgrades),
-            achievements: Array(unlockedAchievements)
+            achievements: Array(unlockedAchievements),
+            savedAt: now.timeIntervalSince1970 * 1_000
         )
         if let data = try? JSONEncoder().encode(payload) {
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
+            defaults.set(data, forKey: Self.storageKey)
         }
     }
 
-    public func load() {
-        guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
+    /// Restores the save and pays offline earnings for the time since it was written.
+    /// Call only when the game opens, before anything saves again.
+    public func load(now: Date = Date()) {
+        guard let data = defaults.data(forKey: Self.storageKey),
               let saved = try? JSONDecoder().decode(Saved.self, from: data)
         else { return }
         capers = max(0, saved.capers)
@@ -341,6 +442,20 @@ public final class CaperClickerEngine: ObservableObject {
         owned = saved.owned.filter { $0.value > 0 }
         purchasedUpgrades = Set(saved.upgrades)
         unlockedAchievements = Set(saved.achievements)
+        // Frenzy is not saved, so this is plain production.
+        let earned = Self.offlineEarnings(cps: cps, savedAtMs: saved.savedAt, nowMs: now.timeIntervalSince1970 * 1_000)
+        guard earned > 0 else { return }
+        capers += earned
+        lifetimeCapers += earned
+        checkAchievements()
+        if earned >= 1 {
+            banner = "Welcome back! Your Brine Works pickled \(Self.format(earned)) capers while you were away."
+        }
+    }
+
+    /// `1.5`, `2`, `3`: a multiplier without a trailing `.0`.
+    public static func formatMultiplier(_ value: Double) -> String {
+        value == value.rounded() ? "\(Int(value))" : String(format: "%.1f", value)
     }
 
     public static func format(_ value: Double) -> String {
@@ -365,6 +480,7 @@ public struct CaperClickerView: View {
     private let model: AppModel
     @StateObject private var engine = CaperClickerEngine()
     @State private var confirmReset = false
+    @State private var buyMode: CaperClickerBuyMode = .one
     private let onClose: (() -> Void)?
 
     public init(model: AppModel, onClose: (() -> Void)? = nil) {
@@ -405,7 +521,7 @@ public struct CaperClickerView: View {
                                 .clipShape(Capsule())
                         }
                         if engine.comboMultiplier > 1 {
-                            Text("Combo \(String(format: "%.1f", engine.comboMultiplier))×")
+                            Text("Combo \(CaperClickerEngine.formatMultiplier(engine.comboMultiplier))×")
                                 .font(.system(size: 12, weight: .bold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
@@ -425,8 +541,8 @@ public struct CaperClickerView: View {
                         onReportSquishes: { [weak model] squishes, flings in
                             model?.reportSquishes(squishes: squishes, flings: flings)
                         },
-                        onSquish: { flung in
-                            engine.squish(flung: flung)
+                        onSquish: { flung, power in
+                            engine.squish(flung: flung, power: power)
                         }
                     )
                     .frame(width: 200, height: 200)
@@ -451,8 +567,14 @@ public struct CaperClickerView: View {
 
                 // Always laid out so the store below doesn't jump on the first squish.
                 Text(engine.lastEarnedText ?? " ")
-                    .font(.system(size: 13, weight: .bold).monospacedDigit())
+                    .font(.system(size: CGFloat(13 * (1 + 0.5 * engine.lastEarnedPower)), weight: .bold).monospacedDigit())
                     .foregroundStyle(CaperTheme.terracottaBright)
+
+                Text(engine.tip)
+                    .font(.system(size: 12))
+                    .foregroundStyle(CaperTheme.muted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 20)
             .padding(.top, 20)
@@ -499,15 +621,26 @@ public struct CaperClickerView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("BRINE WORKS")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(CaperTheme.muted)
+                        HStack {
+                            Text("BRINE WORKS")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(CaperTheme.muted)
+                            Spacer()
+                            Picker("Buy quantity", selection: $buyMode) {
+                                ForEach(CaperClickerBuyMode.allCases, id: \.self) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 156)
+                            .accessibilityIdentifier("caper-clicker-buy-mode")
+                        }
                         ForEach(CaperClickerEngine.generators) { gen in
-                            let price = engine.cost(for: gen)
+                            let order = engine.purchase(gen, mode: buyMode)
                             let owned = engine.owned[gen.id, default: 0]
-                            let canAfford = engine.capers >= price
                             Button(action: {
-                                if engine.buyGenerator(gen) {
+                                if engine.buyGenerator(gen, mode: buyMode) {
                                     SquishyCaperSounds.shared.play(.boing, pokeIndex: engine.owned[gen.id, default: 0])
                                 }
                             }) {
@@ -526,20 +659,44 @@ public struct CaperClickerView: View {
                                         Text("\(owned)")
                                             .font(.system(size: 16, weight: .heavy).monospacedDigit())
                                             .foregroundStyle(CaperTheme.text)
-                                        Text(CaperClickerEngine.format(price))
+                                        Text((buyMode == .max && order.count > 1 ? "×\(order.count) · " : "") + CaperClickerEngine.format(order.cost))
                                             .font(.system(size: 12, weight: .bold).monospacedDigit())
-                                            .foregroundStyle(canAfford ? CaperTheme.terracottaBright : CaperTheme.muted)
+                                            .foregroundStyle(order.affordable ? CaperTheme.terracottaBright : CaperTheme.muted)
                                     }
                                 }
-                                .storeRow(canAfford: canAfford)
+                                .storeRow(canAfford: order.affordable)
                             }
                             .buttonStyle(.plain)
-                            .disabled(!canAfford)
+                            .disabled(!order.affordable)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Badges (\(engine.unlockedAchievements.count)/\(CaperClickerEngine.achievements.count))")
+                            .font(.system(size: 11, weight: .bold))
+                            .textCase(.uppercase)
+                            .foregroundStyle(CaperTheme.muted)
+                        ForEach(CaperClickerEngine.achievements) { ach in
+                            let unlocked = engine.unlockedAchievements.contains(ach.id)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(unlocked ? ach.name : "???")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(CaperTheme.text)
+                                Text(ach.description)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(CaperTheme.muted)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(CaperTheme.raised)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .opacity(unlocked ? 1 : 0.5)
+                            .accessibilityElement(children: .combine)
                         }
                     }
 
                     HStack {
-                        Text("\(engine.totalClicks) squishes · \(engine.unlockedAchievements.count)/\(CaperClickerEngine.achievements.count) badges")
+                        Text("\(engine.totalClicks) squishes · \(engine.totalFlings) flings · \(engine.unlockedAchievements.count)/\(CaperClickerEngine.achievements.count) badges")
                             .font(.system(size: 12).monospacedDigit())
                             .foregroundStyle(CaperTheme.muted)
                         Spacer()
@@ -565,12 +722,21 @@ public struct CaperClickerView: View {
         .background(CaperTheme.surface)
         .task {
             CaperClickerEngine.isEasterEggUnlocked = true
-            var ticks = 0
+            // Real elapsed time, so throttled timers or a suspended app still produce.
+            var last = ContinuousClock.now
+            var sinceSave = 0.0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
-                engine.tick(dt: 0.1)
-                ticks += 1
-                if ticks % 20 == 0 { engine.save() }
+                let now = ContinuousClock.now
+                let elapsed = last.duration(to: now)
+                last = now
+                let dt = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                engine.tick(dt: dt)
+                sinceSave += dt
+                if sinceSave >= 2 {
+                    sinceSave = 0
+                    engine.save()
+                }
             }
         }
         .onDisappear { engine.save() }

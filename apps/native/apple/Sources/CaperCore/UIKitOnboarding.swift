@@ -1,6 +1,7 @@
 #if os(iOS)
 import UIKit
 import Observation
+import SwiftUI
 
 /// Account setup and first-space pages retain their fields across model
 /// updates. They use the same validation and account operations as desktop.
@@ -38,7 +39,20 @@ import Observation
         let mark = UIImageView(image: UIImage(named: "CaperWordmark")); mark.contentMode = .scaleAspectFit
         mark.heightAnchor.constraint(equalToConstant: 35).isActive = true; mark.widthAnchor.constraint(equalToConstant: 132).isActive = true
         mark.isAccessibilityElement = true; mark.accessibilityLabel = "Caper"
-        body.addArrangedSubview(UIStackView(arrangedSubviews: [mark, UIView()]))
+        let markRow = UIStackView(arrangedSubviews: [mark, UIView()])
+        body.addArrangedSubview(markRow)
+        if page == .firstSpace {
+            // The mascot dot opens the Caper Clicker, like web: a 30pt target centred on (122.9, 19.9) in the mark.
+            let clicker = UIButton(type: .custom); clicker.translatesAutoresizingMaskIntoConstraints = false
+            clicker.accessibilityLabel = "Caper Clicker"; clicker.accessibilityIdentifier = "wordmark-caper-clicker"; clicker.toolTip = "Caper Clicker"
+            clicker.addAction(UIAction { [weak self] _ in self?.openClicker() }, for: .touchUpInside)
+            markRow.addSubview(clicker)
+            NSLayoutConstraint.activate([
+                clicker.widthAnchor.constraint(equalToConstant: 30), clicker.heightAnchor.constraint(equalToConstant: 30),
+                clicker.centerXAnchor.constraint(equalTo: mark.leadingAnchor, constant: 122.9),
+                clicker.centerYAnchor.constraint(equalTo: mark.topAnchor, constant: 19.9),
+            ])
+        }
         switch page {
         case .profile:
             body.addArrangedSubview(UIKitMessageDialog.label("ONE LAST THING", bold: true))
@@ -100,6 +114,16 @@ import Observation
     private func observe(_ token: Int) {
         guard token == generation, parent != nil else { return }
         withObservationTracking { render() } onChange: { [weak self] in Task { @MainActor in self?.observe(token) } }
+    }
+    /// Presented like the Settings egg.
+    private func openClicker() {
+        guard presentedViewController == nil else { return }
+        CaperClickerEngine.isEasterEggUnlocked = true
+        let host = UIHostingController(rootView: CaperClickerView(model: model) { [weak self] in
+            self?.dismiss(animated: !CaperAccessibility.reduceMotion)
+        })
+        host.modalPresentationStyle = .pageSheet
+        present(host, animated: !CaperAccessibility.reduceMotion)
     }
     private func heading(_ text: String) {
         let label = UIKitMessageDialog.label(text, size: 28, bold: true); label.accessibilityTraits.insert(.header); body.addArrangedSubview(label)
