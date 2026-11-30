@@ -5612,10 +5612,7 @@ private struct MessageRow: View {
             .frame(width: 34, alignment: .trailing)
             .accessibilityLabel("\(message.author.name), \(timeLabel(message.createdAt))")
     }
-    private func timeLabel(_ value: String) -> String {
-        guard let date = ChatDateDivider.date(value) else { return "" }
-        return date.formatted(date: .omitted, time: .shortened)
-    }
+    private func timeLabel(_ value: String) -> String { NativePresentation.time(value) }
 }
 #endif
 

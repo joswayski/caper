@@ -1657,7 +1657,8 @@ pub fn draw_grouped_time(
     let Some(row) = rows.row(i).filter(|_| m.grouped) else {
         return Ok(());
     };
-    let short = m.time.split_whitespace().next().unwrap_or_default();
+    // "Yesterday at 9:42 AM" → "9:42": the clock ends the header time.
+    let short = m.time.split_whitespace().rev().nth(1).unwrap_or_default();
     if short.is_empty() {
         return Ok(());
     }

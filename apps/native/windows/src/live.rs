@@ -7354,16 +7354,6 @@ pub fn person(id: &str, name: &str, avatar: crate::avatars::Avatar) -> Person {
     }
 }
 
-fn time_label(created_at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(created_at)
-        .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%-I:%M %p")
-                .to_string()
-        })
-        .unwrap_or_default()
-}
-
 thread_local! {
     /// What each message link in loaded messages resolved to, for the rows'
     /// cards (`caper_client::link_cards`). The UI thread owns it.
@@ -7648,7 +7638,7 @@ pub fn message(
     // notice without reactions; an edit marks the time, or follows the text
     // of a grouped row.
     let edited = m.revision > 1 && !deleted;
-    let mut time = time_label(&m.created_at);
+    let mut time = caper_client::grouping::header_time(&m.created_at);
     if edited && !grouped {
         time.push_str(" (edited)");
     }

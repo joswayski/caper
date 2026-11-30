@@ -9,6 +9,23 @@ final class ChatDateDividerTests: XCTestCase {
         XCTAssertFalse(ChatDateDivider.sameLocalDay("2026-09-29T06:30:00Z", "2026-09-29T07:30:00Z", calendar: calendar))
     }
 
+    /// Headers add the day once a message is from before today's local midnight.
+    func testMessageHeaderTimeAddsTheDayAfterToday() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let locale = Locale(identifier: "en_US")
+        let now = try XCTUnwrap(ChatTimestamp.date("2026-11-30T05:21:00Z")) // 12:21 AM Nov 30
+        func time(_ value: String) -> String {
+            NativePresentation.time(value, now: now, calendar: calendar, locale: locale)
+                .replacingOccurrences(of: "\u{202F}", with: " ")
+        }
+        XCTAssertEqual(time("2026-11-30T05:16:00Z"), "12:16 AM")
+        // Under 24 hours old but before midnight: yesterday, not a bare time.
+        XCTAssertEqual(time("2026-11-30T04:43:00Z"), "Yesterday at 11:43 PM")
+        XCTAssertEqual(time("2026-11-29T04:59:00Z"), "11/28/26, 11:59 PM")
+        XCTAssertEqual(time("not a date"), "")
+    }
+
     /// Parsed dates are memoized: a repeat, or a parse from another thread,
     /// must return the same instant, and a bad value stays unparsed.
     func testRepeatedParsesReturnTheSameDate() {

@@ -235,6 +235,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
@@ -5746,8 +5747,24 @@ internal fun fullDateLabel(value: String, zoneId: ZoneId = ZoneId.systemDefault(
 private val clock12: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
 private val clock24: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 private val clock12Short: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm")
-private fun timeLabel(value: String, hour24: Boolean): String = runCatching {
-    (if (hour24) clock24 else clock12).withLocale(Locale.getDefault()).format(Instant.parse(value).atZone(ZoneId.systemDefault()))
+/**
+ * A header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then "11/28/26, 1:43 PM",
+ * so a row still says its day once its divider scrolls away. Calendar days, not elapsed hours.
+ */
+internal fun timeLabel(
+    value: String,
+    hour24: Boolean,
+    today: LocalDate = LocalDate.now(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+    locale: Locale = Locale.getDefault(),
+): String = runCatching {
+    val at = Instant.parse(value).atZone(zoneId)
+    val clock = (if (hour24) clock24 else clock12).withLocale(locale).format(at)
+    when (ChronoUnit.DAYS.between(at.toLocalDate(), today)) {
+        in Long.MIN_VALUE..0L -> clock
+        1L -> "Yesterday at $clock"
+        else -> "${DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT).withLocale(locale).format(at)}, $clock"
+    }
 }.getOrDefault("")
 /** A grouped row's hover time, without AM/PM ("8:28"; "20:28" in 24-hour time). */
 private fun shortTimeLabel(value: String, hour24: Boolean): String = runCatching {

@@ -46,9 +46,25 @@ public enum NativePresentation {
         MessageGrouping.isGrouped(pending, author: author, after: previous, inThread: inThread)
     }
 
-    public static func time(_ value: String, includingDate: Bool = false) -> String {
+    /// A header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then
+    /// "11/28/26, 1:43 PM", so a row still says its day once its divider
+    /// scrolls away. `includingDate` (pins) always says the date.
+    public static func time(_ value: String, includingDate: Bool = false, now: Date = Date(),
+                            calendar: Calendar = .current, locale: Locale = .current) -> String {
         guard let date = ChatTimestamp.date(value) else { return "" }
-        return date.formatted(date: includingDate ? .abbreviated : .omitted, time: .shortened)
+        func format(_ day: Date.FormatStyle.DateStyle) -> String {
+            date.formatted(Date.FormatStyle(date: day, time: .shortened, locale: locale, calendar: calendar,
+                                            timeZone: calendar.timeZone))
+        }
+        if includingDate { return format(.abbreviated) }
+        // Calendar days, not elapsed hours: 11 PM last night is yesterday at 9 AM.
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
+                                           to: calendar.startOfDay(for: now)).day ?? 0
+        if days <= 0 { return format(.omitted) }
+        if days == 1 { return "Yesterday at \(format(.omitted))" }
+        // Two-digit years, as Discord and the other clients: "3/21/26, 8:02 PM".
+        return date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+            .year(.twoDigits).month(.defaultDigits).day().hour().minute())
     }
 
     public static func dayLabel(_ value: String) -> String? { ChatDateDivider.fullDateLabel(value) }

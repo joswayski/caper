@@ -19,6 +19,18 @@ class ChatDateDividerTest {
         assertFalse(sameLocalDay("2026-09-29T06:30:00Z", "2026-09-29T07:30:00Z", losAngeles))
     }
 
+    @Test fun `message headers add the day once a message is older than today`() {
+        val newYork = ZoneId.of("America/New_York")
+        val today = java.time.LocalDate.of(2026, 11, 30) // now: 12:21 AM Nov 30
+        fun time(value: String) = timeLabel(value, hour24 = false, today = today, zoneId = newYork, locale = Locale.US)
+            .replace('\u202F', ' ')
+        assertEquals("12:16 AM", time("2026-11-30T05:16:00Z"))
+        // Under 24 hours old but before midnight: yesterday, not a bare time.
+        assertEquals("Yesterday at 11:43 PM", time("2026-11-30T04:43:00Z"))
+        assertEquals("11/28/26, 11:59 PM", time("2026-11-29T04:59:00Z"))
+        assertEquals("", time("not a date"))
+    }
+
     private val maya = ChatAuthor("maya0000000a", "Maya", false)
     private val blocked = ChatAuthor("block000000a", "Blocked", false)
     private fun message(id: String, createdAt: String, author: ChatAuthor = maya, root: String? = null) =

@@ -771,15 +771,14 @@ fn linked(message: &Message) -> Vec<(String, String)> {
     caper_client::link_cards::links_in(&message.content.text)
 }
 
-/// A time's row label ("3:04 PM") and its local day ("Monday, May 4, 2026").
+/// A time's row label ("3:04 PM", "Yesterday at 3:04 PM") and its local day
+/// ("Monday, May 4, 2026").
 fn when(created_at: &str) -> (String, Option<String>) {
     let local = DateTime::parse_from_rfc3339(created_at)
         .ok()
         .map(|date| date.with_timezone(&Local));
     (
-        local
-            .map(|date| date.format("%-I:%M %p").to_string())
-            .unwrap_or_default(),
+        caper_client::grouping::header_time(created_at),
         local.map(|date| date.format("%A, %B %-d, %Y").to_string()),
     )
 }
@@ -2317,8 +2316,9 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     widgets.avatar.root.set_visible(!row.grouped);
     widgets.gutter_time.set_visible(row.grouped);
     if row.grouped {
-        // "9:42 AM" → "9:42", as web's compact time.
-        let short = row.time.split(' ').next().unwrap_or_default();
+        // "Yesterday at 9:42 AM" → "9:42", as web's compact time: the clock
+        // ends the header time.
+        let short = row.time.split(' ').rev().nth(1).unwrap_or_default();
         widgets.gutter_time.set_label(short);
     }
     if !row.grouped {

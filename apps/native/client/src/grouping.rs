@@ -58,10 +58,53 @@ pub fn grouped_in<Tz: TimeZone>(previous: Option<&Row>, current: &Row, timezone:
         && before.with_timezone(timezone).date_naive() == after.with_timezone(timezone).date_naive()
 }
 
+/// A header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then
+/// "11/28/26, 1:43 PM", so a row still says its day once its divider scrolls
+/// away. Calendar days, not elapsed hours: 11 PM last night is yesterday at 9 AM.
+pub fn header_time(created_at: &str) -> String {
+    header_time_at(created_at, Local::now())
+}
+
+pub fn header_time_at<Tz: TimeZone>(created_at: &str, now: DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Ok(date) = DateTime::parse_from_rfc3339(created_at) else {
+        return String::new();
+    };
+    let date = date.with_timezone(&now.timezone());
+    let clock = date.format("%-I:%M %p");
+    match (now.date_naive() - date.date_naive()).num_days() {
+        ..=0 => clock.to_string(),
+        1 => format!("Yesterday at {clock}"),
+        _ => format!("{}, {clock}", date.format("%-m/%-d/%y")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::FixedOffset;
+
+    #[test]
+    fn header_time_adds_the_day_once_a_message_is_older_than_today() {
+        // New York in November: 12:21 AM on Nov 30.
+        let new_york = FixedOffset::west_opt(5 * 3_600).unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-11-30T05:21:00Z")
+            .unwrap()
+            .with_timezone(&new_york);
+        assert_eq!(header_time_at("2026-11-30T05:16:00Z", now), "12:16 AM");
+        // Under 24 hours old but before midnight: yesterday, not a bare time.
+        assert_eq!(
+            header_time_at("2026-11-30T04:43:00Z", now),
+            "Yesterday at 11:43 PM"
+        );
+        assert_eq!(
+            header_time_at("2026-11-29T04:59:00Z", now),
+            "11/28/26, 11:59 PM"
+        );
+        assert_eq!(header_time_at("not a date", now), "");
+    }
 
     fn row(author: &str, created_at: &str) -> Row {
         Row::new(author, created_at, false)

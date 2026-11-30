@@ -14,6 +14,7 @@ import MessageReactions, { type ReactionSave } from "./MessageReactions.tsx";
 import { preloadReactionPicker, useQuickReactions } from "./MessageActions.tsx";
 import { emojiAsset, emojiCode } from "./emoji.ts";
 import { ForwardCard } from "./Forwarding.tsx";
+import { messageTime } from "./dates.ts";
 import { ReplyContext } from "./Replies.tsx";
 import LinkedText from "./LinkedText.tsx";
 import FormattedText, { CodeBlockView, QuoteBlock, quoteBlocks } from "./FormattedText.tsx";
@@ -320,6 +321,8 @@ export interface MessageRowProps {
   readOnly: boolean;
   channelId?: string;
   timeFormatter: Intl.DateTimeFormat;
+  /** Dates headers older than yesterday. */
+  dateTimeFormatter: Intl.DateTimeFormat;
   /** Profile-card display names by account, most specific first. */
   mentionNames: ReadonlyMap<string, string>;
   /** Only rows with files receive these. */
@@ -359,6 +362,7 @@ function MessageRowView({
   readOnly,
   channelId,
   timeFormatter,
+  dateTimeFormatter,
   mentionNames,
   attachmentProgress,
   freshUrls,
@@ -561,7 +565,9 @@ function MessageRowView({
               )}
               {author?.admin && <AdminBadge />}
               {author?.isGuest && <span>Guest</span>}
-              <time dateTime={message.createdAt}>{hydrated ? timeLabel(message.createdAt, timeFormatter) : ""}</time>
+              <time dateTime={message.createdAt}>
+                {hydrated ? messageTime(message.createdAt, timeFormatter, dateTimeFormatter) : ""}
+              </time>
               {!grouped && edited}
             </header>
             {!inThread && message.threadRootId && (

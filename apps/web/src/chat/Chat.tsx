@@ -45,7 +45,7 @@ import { ForwardCard, ForwardConversation, ForwardPicker, type ForwardTarget } f
 import { Arrivals, useArrivalTap } from "./arrivals.ts";
 import { haptics } from "../haptics.ts";
 import { useTimelineMotion } from "./useTimelineMotion.ts";
-import { dateDivider, dayFormatter } from "./dates.ts";
+import { dateDivider, dayFormatter, messageDateTimeFormatter } from "./dates.ts";
 import { channelNewMessagesId, groupsWithPrevious } from "./grouping.ts";
 import { replyReference, ReplyContext, ReplyDraft } from "./Replies.tsx";
 import MessageRow, {
@@ -1857,6 +1857,7 @@ export default function Chat({
       }),
     [locale, timeZone],
   );
+  const dateTimeFormatter = useMemo(messageDateTimeFormatter, [locale, timeZone]);
   const dividerFormatter = useMemo(dayFormatter, [locale, timeZone]);
   const pinTimeFormatter = useMemo(
     () =>
@@ -1989,6 +1990,7 @@ export default function Chat({
           readOnly={readOnly}
           channelId={state.channelId}
           timeFormatter={timeFormatter}
+          dateTimeFormatter={dateTimeFormatter}
           mentionNames={mentionNames}
           attachmentProgress={processing ? state.attachmentProgress : undefined}
           freshUrls={files ? freshUrls : undefined}
