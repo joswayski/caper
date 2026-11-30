@@ -781,6 +781,10 @@ public final class AppModel {
     @ObservationIgnored private var membershipChanges = 0
     @ObservationIgnored private var membershipRevision = 0
     @ObservationIgnored private var membershipRefreshing = false
+    /// Web's orderRevision: bumped when the rail is rearranged here and again
+    /// when its save settles, so a space list fetched across either keeps the
+    /// local order instead of the server's older one.
+    @ObservationIgnored private var spaceOrderRevision = 0
 
     /// Where the last opened space/channel is kept across launches.
     @ObservationIgnored private let landingDefaults: UserDefaults
@@ -1275,9 +1279,47 @@ public final class AppModel {
 
     public func loadSpaces() async { await loadSpaces(prefetched: nil) }
 
+    /// Rearranges the rail to `ids` (every space, top to bottom) at once, then
+    /// saves the order for the account; a failed save keeps the local order
+    /// and says so.
+    public func reorderSpaces(_ ids: [String]) {
+        guard account != nil else { return }
+        let byID = Dictionary(spaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let next = ids.compactMap { byID[$0] }
+        guard next.count == spaces.count, Set(next.map(\.id)).count == next.count, next != spaces else { return }
+        spaceOrderRevision += 1
+        spaces = next
+        let attempt = generation
+        let saved = next.filter { $0.demo != true }.map(\.id)
+        Task { [weak self] in
+            guard let self else { return }
+            do { try await self.api.orderSpaces(saved) } catch {
+                if self.generation == attempt { self.error = "Couldn't save the new order of your spaces." }
+            }
+            if self.generation == attempt { self.spaceOrderRevision += 1 }
+        }
+    }
+
+    /// Moves a space one place up (-1) or down (+1), as Option+Arrow and the
+    /// accessibility actions do; false when it can't move that way.
+    @discardableResult
+    public func moveSpace(_ id: String, by step: Int) -> Bool {
+        guard account != nil, let index = spaces.firstIndex(where: { $0.id == id }), spaces[index].demo != true,
+              spaces.indices.contains(index + step), spaces[index + step].demo != true else { return false }
+        reorderSpaces(SpaceOrder.moving(spaces.map(\.id), from: index, to: index + step))
+        return true
+    }
+
+    /// A fetched space list, unless the rail was rearranged here since
+    /// `order` was read: then the fetched spaces in the local order.
+    private func fetchedSpaces(_ fetched: [Space], order: Int) -> [Space] {
+        order == spaceOrderRevision ? fetched : SpaceOrder.keeping(fetched, orderOf: spaces.map(\.id))
+    }
+
     private func loadSpaces(prefetched: Task<SpacesResponse, Error>?) async {
         guard account != nil else { prefetched?.cancel(); return }
         let attempt = generation
+        let order = spaceOrderRevision
         spacesError = nil
         await work(generation: attempt) {
             let response: SpacesResponse
@@ -1290,7 +1332,7 @@ public final class AppModel {
             }
             guard self.generation == attempt else { return }
             self.limits = response.limits
-            self.spaces = response.spaces
+            self.spaces = self.fetchedSpaces(response.spaces, order: order)
             self.invitations = response.invitations
             self.spacesLoaded = true
             // A tapped push opens its channel instead of the usual space.
@@ -2273,6 +2315,7 @@ public final class AppModel {
     private func reconcileMembership() async {
         let attempt = generation
         let revision = membershipRevision
+        let order = spaceOrderRevision
         let knownSpaces = spaces, knownInvitations = invitations
         guard let response = try? await api.spaces(), generation == attempt, account != nil,
               membershipChanges == 0, membershipRevision == revision,
@@ -2280,7 +2323,7 @@ public final class AppModel {
         let available = Set(response.spaces.map(\.id))
         for space in spaces where !available.contains(space.id) { invalidateNavigation(spaceID: space.id) }
         limits = response.limits
-        spaces = response.spaces
+        spaces = fetchedSpaces(response.spaces, order: order)
         invitations = response.invitations
         guard let current = detail, openingSpaceID == nil else { return }
         guard available.contains(current.space.id) else {
@@ -2821,12 +2864,13 @@ public final class AppModel {
         membershipChanges += 1; defer { membershipChanges -= 1; membershipRevision += 1 }
         clearNavigationCache()
         let attempt = generation
+        let order = spaceOrderRevision
         let result = try await api.joinInvite(code: code)
         guard generation == attempt, account != nil else { throw CancellationError() }
         // A failed refresh still opens the joined space; the periodic reconcile catches up.
         if let response = try? await api.spaces(), generation == attempt {
             limits = response.limits
-            spaces = response.spaces
+            spaces = fetchedSpaces(response.spaces, order: order)
             invitations = response.invitations
             spacesLoaded = true
         }
@@ -3409,10 +3453,11 @@ extension AppModel {
         case let .invitation(spaceID, channelID):
             let attempt = generation
             let navigation = navigationGeneration
+            let order = spaceOrderRevision
             do {
                 let response = try await api.spaces()
                 guard generation == attempt, notificationRouteRevision == routeRevision, navigationGeneration == navigation else { return }
-                spaces = response.spaces; invitations = response.invitations; limits = response.limits
+                spaces = fetchedSpaces(response.spaces, order: order); invitations = response.invitations; limits = response.limits
                 if let channelID {
                     guard let space = spaces.first(where: { $0.id == spaceID }) else {
                         error = "This invitation is no longer available."; return

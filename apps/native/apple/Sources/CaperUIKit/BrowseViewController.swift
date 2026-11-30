@@ -695,12 +695,95 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private var railKey: [String] = []
     private var listError: String?
 
+    /// A space tile held and dragged, as web's rail: where the finger started,
+    /// each space tile's top then, and the slot it is over.
+    private struct RailDrag { let tile: UIView; let index: Int; let start: CGFloat; let tops: [CGFloat]; var target: Int; var moved = false }
+    private var railDrag: RailDrag?
+    private static let lifted = CGAffineTransform(scaleX: 1.08, y: 1.08)
+
+    /// Press and hold lifts a space tile (the same hold opens its menu); moving
+    /// the finger then drags it, closing the menu, while the others step aside;
+    /// releasing drops it in the slot it is over.
+    @objc private func holdSpace(_ hold: UILongPressGestureRecognizer) {
+        guard let tile = hold.view else { return }
+        switch hold.state {
+        case .began:
+            let tiles = Array(rail.arrangedSubviews.prefix(glowSpaces.count))
+            guard live, railDrag == nil, let index = tiles.firstIndex(of: tile) else { return }
+            railDrag = RailDrag(tile: tile, index: index, start: hold.location(in: rail).y, tops: tiles.map(\.frame.minY), target: index)
+            // The finger moves the tile now, not the rail.
+            railScroll.panGestureRecognizer.isEnabled = false
+            tile.layer.zPosition = 1
+            CaperHaptics.hold()
+            animateRail { tile.transform = Self.lifted }
+        case .changed:
+            guard var drag = railDrag, drag.tile === tile else { return }
+            // Near an edge, a long rail scrolls toward the finger.
+            let visible = hold.location(in: railScroll).y - railScroll.contentOffset.y
+            let top = -railScroll.adjustedContentInset.top
+            let bottom = max(top, railScroll.contentSize.height + railScroll.adjustedContentInset.bottom - railScroll.bounds.height)
+            if visible < 32 { railScroll.contentOffset.y = max(top, railScroll.contentOffset.y - 8) }
+            else if visible > railScroll.bounds.height - 32 { railScroll.contentOffset.y = min(bottom, railScroll.contentOffset.y + 8) }
+            var delta = hold.location(in: rail).y - drag.start
+            if !drag.moved {
+                guard abs(delta) > 8 else { return }
+                drag.moved = true
+                (tile as? UIButton)?.contextMenuInteraction?.dismissMenu()
+            }
+            guard let first = drag.tops.first, let last = drag.tops.last else { return }
+            delta = min(max(delta, first - drag.tops[drag.index]), last - drag.tops[drag.index])
+            tile.transform = Self.lifted.concatenating(CGAffineTransform(translationX: 0, y: delta))
+            let target = SpaceOrder.target(tops: drag.tops, index: drag.index, delta: delta)
+            if target != drag.target {
+                drag.target = target
+                let tiles = Array(rail.arrangedSubviews.prefix(drag.tops.count)), shifted = drag
+                animateRail {
+                    for (slot, other) in tiles.enumerated() where other !== tile {
+                        other.transform = CGAffineTransform(translationX: 0,
+                            y: SpaceOrder.shift(tops: shifted.tops, index: shifted.index, target: shifted.target, slot: slot))
+                    }
+                }
+            }
+            railDrag = drag
+            // The glow follows the selected tile, held or stepping aside.
+            updateGlow()
+        case .ended, .cancelled, .failed:
+            finishSpaceDrag(commit: hold.state == .ended)
+        default: break
+        }
+    }
+
+    private func finishSpaceDrag(commit: Bool) {
+        railScroll.panGestureRecognizer.isEnabled = true
+        guard let drag = railDrag else { return }
+        railDrag = nil
+        drag.tile.layer.zPosition = 0
+        let ids = glowSpaces.map(\.id)
+        if commit, drag.moved, drag.target != drag.index, ids.count == drag.tops.count {
+            model.reorderSpaces(SpaceOrder.moving(ids, from: drag.index, to: drag.target))
+        }
+        // Rebuilds the rail in its new order (or catches up on changes held
+        // back during the drag); tiles still shown settle back into place.
+        render()
+        let tiles = rail.arrangedSubviews
+        animateRail { tiles.forEach { $0.transform = .identity } }
+        updateGlow()
+    }
+
+    /// Short and decelerating; immediate under Reduce Motion.
+    private func animateRail(_ changes: @escaping () -> Void) {
+        guard !UIKitStyle.reduceMotion else { return changes() }
+        UIView.animate(withDuration: UIKitStyle.motionFast, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
+                       animations: changes)
+    }
+
     private func renderRail(_ spaces: [Space], selected: String?, unreadSpaces: Set<String>) {
         // Live tiles follow selection, unread and voice independently.
         let key = spaces.map { live ? "\($0.id)|\($0.name)|\($0.iconAsset ?? "")"
             : "\($0.id)|\($0.name)|\($0.id == selected)|\(unreadSpaces.contains($0.id))|\($0.iconAsset ?? "")" }
             + [live ? "live" : "", "\(model.canCreateSpace)"] + (live ? model.invitations.map { "invite|\($0.id)|\($0.name)" } : [])
-        guard key != railKey else { return }
+        // A held tile stays put until it drops; the drop renders the rail again.
+        guard key != railKey, railDrag == nil else { return }
         railKey = key
         rail.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for space in spaces {
@@ -711,6 +794,21 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
                     tile.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
                         completion(self?.spaceMenuItems(for: space) ?? [])
                     }])
+                    // The same hold lifts the tile to drag it; VoiceOver moves it with actions.
+                    let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdSpace(_:)))
+                    hold.minimumPressDuration = 0.5
+                    hold.delegate = self
+                    tile.addGestureRecognizer(hold)
+                    let movable = spaces.filter { $0.demo != true }.map(\.id)
+                    let index = movable.firstIndex(of: space.id) ?? 0
+                    var actions: [UIAccessibilityCustomAction] = []
+                    if index > 0 {
+                        actions.append(UIAccessibilityCustomAction(name: "Move up") { [weak self] _ in self?.model.moveSpace(space.id, by: -1) ?? false })
+                    }
+                    if index < movable.count - 1 {
+                        actions.append(UIAccessibilityCustomAction(name: "Move down") { [weak self] _ in self?.model.moveSpace(space.id, by: 1) ?? false })
+                    }
+                    tile.accessibilityCustomActions = actions
                 }
                 NSLayoutConstraint.activate([tile.widthAnchor.constraint(equalToConstant: 44), tile.heightAnchor.constraint(equalToConstant: 44)])
                 rail.addArrangedSubview(tile)
@@ -1462,4 +1560,11 @@ final class BrowseResultCell: UICollectionViewListCell {
         name.accessibilityTraits = .button
         accessibilityIdentifier = "browse-channel-\(channel.name)"
     }
+}
+
+extension BrowseViewController: UIGestureRecognizerDelegate {
+    /// A space tile's hold runs alongside its menu's, so the hold that opens
+    /// the menu also lifts the tile.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 }

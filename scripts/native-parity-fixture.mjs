@@ -3484,6 +3484,12 @@ export async function startFixture({
         }
         return reject(response, 405, "method not allowed");
       }
+      if (path === "/api/spaces/order" && method === "PUT") {
+        if (!user) return reject(response, 401, "Sign in required.");
+        if (!Array.isArray(body.spaces)) return reject(response, 400, "invalid request body");
+        (state.spaceOrders ??= new Map()).set(user.id, body.spaces);
+        return json(response, 204);
+      }
       const spacePath =
         /^\/api\/spaces(?:\/([^/]+))?(?:\/channels\/([^/]+))?(?:\/(channels|members|invitations|invitation|membership)(?:\/([^/]+))?)?$/.exec(
           path,
@@ -3494,9 +3500,16 @@ export async function startFixture({
         if (!spaceId) {
           if (method === "GET")
             return json(response, 200, {
+              // The member's saved rail order first, then the rest as created.
               spaces: state.spaces
                 .filter((detail) => detail.members.some((member) => member.id === user.id))
-                .map((detail) => detail.space),
+                .map((detail) => detail.space)
+                .map((space, index) => {
+                  const saved = state.spaceOrders?.get(user.id)?.indexOf(space.id) ?? -1;
+                  return { space, rank: saved < 0 ? Infinity : saved, index };
+                })
+                .sort((a, b) => a.rank - b.rank || a.index - b.index)
+                .map(({ space }) => space),
               invitations: state.spaces
                 .filter((detail) => state.invitations.get(`${detail.space.id}:${user.id}`)?.status === "pending")
                 .map((detail) => {

@@ -101,6 +101,14 @@ impl Glow {
         true
     }
 
+    /// The selected space's tile is now at index `space` (the rail was
+    /// reordered): the plate travels to it without a new selection's sweep.
+    pub fn reindex(&mut self, space: Option<usize>) {
+        if self.space.is_some() && space.is_some() {
+            self.space = space;
+        }
+    }
+
     fn since_select(&self) -> f32 {
         self.selected_at
             .map_or(99.0, |at| at.elapsed().as_secs_f32())

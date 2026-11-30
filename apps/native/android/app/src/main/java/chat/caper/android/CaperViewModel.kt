@@ -4943,6 +4943,29 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
     private fun inviteError(error: Throwable): String =
         if (error is ApiException && error.status == 404) INVALID_INVITE_LINK else message(error)
+    /**
+     * Moves the spaces rail to [spaceIds] (top to bottom) at once, then saves it for this account. The revision
+     * bump keeps a membership refresh fetched before the move from restoring the old order; one runs again after.
+     */
+    fun orderSpaces(spaceIds: List<String>) {
+        val token = accountToken ?: return
+        val current = mutable.value.spaces
+        val byId = current.associateBy { it.id }
+        val ordered = spaceIds.distinct().mapNotNull(byId::get).let { moved -> moved + current.filter { it !in moved } }
+        if (ordered == current) return
+        val account = accountGeneration
+        membershipRevision++
+        mutable.value = mutable.value.copy(spaces = ordered)
+        viewModelScope.launch {
+            membershipChanges++
+            try { api.orderSpaces(token, ordered.map { it.id }) }
+            catch (error: CancellationException) { throw error }
+            catch (_: Throwable) {
+                if (account == accountGeneration) mutable.value = mutable.value.copy(error = "Couldn't save the new order of your spaces.")
+            }
+            finally { membershipChanges--; membershipRevision++ }
+        }
+    }
     fun acceptInvitation(invitation: Space, done: () -> Unit = {}) = launchAction { request ->
         val accepted = api.acceptSpaceInvitation(requireAccountToken(), invitation.id)
         if (request != accountGeneration || mutable.value.invitations.none { it.id == invitation.id }) return@launchAction

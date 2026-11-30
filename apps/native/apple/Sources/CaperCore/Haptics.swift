@@ -19,6 +19,13 @@ import UIKit
         #endif
     }
 
+    /// A press and hold lifting something to drag, as a space rail tile.
+    public static func hold() {
+        #if os(iOS)
+        light.impactOccurred(intensity: 1)
+        #endif
+    }
+
     /// Someone else's message arriving while the reader watches the
     /// conversation: fainter than a tap, and at most once every 1.5 seconds
     /// so a busy channel never buzzes continuously.

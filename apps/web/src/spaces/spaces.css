@@ -132,6 +132,40 @@
     transform: none !important;
   }
 }
+/* Dragging a space: the lifted tile follows the pointer above the rest, and the
+   tiles it passes step aside. Dropping settles everything in place at once. */
+.space-rail[data-dragging] {
+  cursor: grabbing;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.space-rail[data-dragging] > .space-glow {
+  opacity: 0;
+}
+.space-rail[data-dragging] > .space-rail-item:not([data-lifted]) {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+.space-rail-item[data-lifted] {
+  z-index: 2;
+}
+.space-rail-item[data-lifted] button {
+  transform: scale(1.06);
+  box-shadow:
+    0 0 0 1.5px var(--blackout),
+    0 0 0 3px var(--space-hover-ring),
+    0 10px 24px rgb(0 0 0 / 36%);
+}
+.space-rail-item[data-lifted] .space-unread {
+  opacity: 0;
+}
+.space-rail img {
+  -webkit-user-drag: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .space-rail[data-dragging] > .space-rail-item:not([data-lifted]) {
+    transition: none;
+  }
+}
 /* New messages: a small dot in the rail margin, beside the tile. */
 .space-rail .space-unread {
   position: absolute;

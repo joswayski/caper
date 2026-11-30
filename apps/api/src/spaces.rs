@@ -3,7 +3,7 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -304,6 +304,12 @@ struct NameInput {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct OrderInput {
+    spaces: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ChannelInput {
     name: String,
     private: bool,
@@ -318,6 +324,7 @@ struct MemberInput {
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/spaces", get(list_spaces).post(create_space))
+        .route("/api/spaces/order", put(order_spaces))
         .route("/api/spaces/unread", get(unread::list))
         .route("/api/spaces/voice-activity", get(voice_activity::list))
         .route(
@@ -424,7 +431,7 @@ async fn list_spaces(
          FROM public.space_members sm JOIN public.spaces s ON s.id = sm.space_id
          JOIN public.users owner ON owner.id = s.owner_id
          WHERE sm.user_id = $1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
-         ORDER BY lower(s.name), s.id",
+         ORDER BY sm.rail_position NULLS LAST, lower(s.name), s.id",
     )
     .bind(principal.user.id)
     .fetch_all(pool(&state)?)
@@ -467,6 +474,33 @@ async fn list_spaces(
     Ok(Json(
         json!({"spaces":spaces,"invitations":invitations,"limits":state.config.space_limits}),
     ))
+}
+
+/// Saves the signed-in member's spaces rail order. Spaces left out, such as one
+/// joined on another device meanwhile, sort after the listed ones.
+async fn order_spaces(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Json(input): Json<OrderInput>,
+) -> Result<StatusCode, ApiError> {
+    if input.spaces.len() > 1000 {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "too many spaces"));
+    }
+    sqlx::query(
+        "UPDATE public.space_members sm SET rail_position=o.position
+         FROM public.space_members m
+         JOIN public.spaces s ON s.id=m.space_id
+         LEFT JOIN (SELECT DISTINCT ON (id) id, position::int AS position
+                    FROM unnest($2::text[]) WITH ORDINALITY AS u(id, position)
+                    ORDER BY id, position) o ON o.id=s.external_id
+         WHERE sm.id=m.id AND m.user_id=$1 AND m.deleted_at IS NULL",
+    )
+    .bind(principal.user.id)
+    .bind(&input.spaces)
+    .execute(pool(&state)?)
+    .await
+    .map_err(database_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn create_space(
@@ -2128,6 +2162,59 @@ mod tests {
             one.err().or_else(|| two.err()).unwrap().message,
             "pending invitation limit reached"
         );
+
+        // Each member orders their own rail; unlisted spaces follow by name.
+        let rail = |principal: Principal| {
+            let state = state.clone();
+            async move {
+                list_spaces(State(state), Extension(principal))
+                    .await
+                    .unwrap()
+                    .0["spaces"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|space| space["id"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            }
+        };
+        let by_name = rail(owner.clone()).await;
+        assert!(by_name.len() >= 3);
+        let member_rail = rail(member.clone()).await;
+        let reversed: Vec<String> = by_name.iter().rev().cloned().collect();
+        let order = |principal: Principal, spaces: Vec<String>| {
+            order_spaces(
+                State(state.clone()),
+                Extension(principal),
+                Json(OrderInput { spaces }),
+            )
+        };
+        order(owner.clone(), reversed.clone()).await.unwrap();
+        assert_eq!(rail(owner.clone()).await, reversed);
+        assert_eq!(rail(member.clone()).await, member_rail);
+        let last = by_name.last().unwrap().clone();
+        order(
+            owner.clone(),
+            vec![
+                last.clone(),
+                "missing12345".into(),
+                consent.clone(),
+                last.clone(),
+            ],
+        )
+        .await
+        .unwrap();
+        let mut expected = vec![last.clone()];
+        if by_name.contains(&consent) {
+            expected.push(consent.clone());
+        }
+        let rest: Vec<String> = by_name
+            .iter()
+            .filter(|id| !expected.contains(id))
+            .cloned()
+            .collect();
+        expected.extend(rest);
+        assert_eq!(rail(owner.clone()).await, expected);
 
         pool.close().await;
         admin

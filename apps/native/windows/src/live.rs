@@ -257,6 +257,10 @@ pub enum Invitation {
 
 /// How often invitations and memberships are read again (web's 15 s).
 const MEMBERSHIP_EVERY: Duration = Duration::from_secs(15);
+/// Marks the rail order's admin request in its generation (the worker
+/// echoes it untouched), so its answer is not taken for a dialog's.
+const ORDER_SPACES: u64 = 1 << 63;
+const ORDER_FAILED: &str = "Couldn't save the new order of your spaces.";
 
 /// Server ids behind the displayed conversation.
 #[derive(Clone, Default)]
@@ -4679,6 +4683,36 @@ impl Live {
         }
     }
 
+    /// Whether listed space `id`'s rail tile can be moved: signed in, and
+    /// not the demo.
+    pub fn can_order_space(&self, id: &str) -> bool {
+        self.token.is_some()
+            && self
+                .spaces
+                .iter()
+                .flat_map(|s| &s.spaces)
+                .any(|s| s.id == id && !s.demo)
+    }
+
+    /// The rail's new order (space ids, top to bottom): the list takes it
+    /// at once, then every listed space's id is saved in that order. Its
+    /// answer is told apart by `ORDER_SPACES`; a failure says so.
+    pub fn order_spaces(&mut self, ids: &[String]) {
+        let (Some(token), Some(spaces)) = (self.token.clone(), &mut self.spaces) else {
+            return;
+        };
+        // Stable: a space the rail didn't show yet keeps its place after them.
+        spaces
+            .spaces
+            .sort_by_key(|s| ids.iter().position(|id| *id == s.id).unwrap_or(usize::MAX));
+        let spaces = spaces.spaces.iter().map(|s| s.id.clone()).collect();
+        self.worker.send(Command::Admin {
+            generation: self.account_epoch | ORDER_SPACES,
+            token,
+            operation: AdminOperation::OrderSpaces { spaces },
+        });
+    }
+
     /// Whether you own the open space (its owner manages it).
     /// Whether you own listed space `id`; None for the demo or an unlisted one.
     pub fn owns_listed_space(&self, id: &str) -> Option<bool> {
@@ -6818,6 +6852,14 @@ impl Live {
             }
             Event::Dictated { key, result } if key == self.dictations => {
                 out.push(Update::Dictated { key, result });
+            }
+            // The rail order was kept already; only a failure shows.
+            Event::Admin { generation, result }
+                if generation == self.account_epoch | ORDER_SPACES =>
+            {
+                if result.is_err() {
+                    out.push(Update::Warning(ORDER_FAILED.into()));
+                }
             }
             Event::Admin { generation, result } if generation == self.account_epoch => match result
             {

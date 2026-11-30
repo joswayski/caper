@@ -950,6 +950,18 @@ impl Api {
         )
     }
 
+    /// Saves this account's spaces rail order, shared by every client.
+    pub fn order_spaces(&self, token: &str, ids: &[String]) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::PUT,
+            "api/spaces/order",
+            Some(token),
+            None,
+            Some(json!({"spaces":ids})),
+        )?)
+        .map(|_| ())
+    }
+
     pub fn delete_space(&self, token: &str, id: &str) -> Result<(), ApiError> {
         checked(self.raw(
             Method::DELETE,

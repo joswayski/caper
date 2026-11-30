@@ -39,10 +39,12 @@ mod overlay;
 mod playback;
 mod preview;
 mod profile;
+mod rail_drag;
 mod reactors;
 mod recording;
 mod ring;
 mod settings;
+mod space_order;
 mod space_settings;
 mod suggest;
 mod tips;
@@ -121,6 +123,8 @@ pub(crate) const EV_SCREEN: u8 = 8;
 const EV_TYPING: u8 = 16;
 /// Settings' version now reads "Copied".
 pub(crate) const EV_VERSION_COPIED: u8 = 32;
+/// The rail's spaces changed order.
+pub(crate) const EV_RAIL: u8 = 64;
 const TIMER_BENCH: usize = 1;
 pub(crate) const TIMER_CARET: usize = 2;
 pub(crate) const TIMER_LIVE: usize = 3;
@@ -315,6 +319,8 @@ pub enum Side {
     Channel(usize),
     Direct(usize),
     Inbox(usize),
+    /// A space's rail tile.
+    Space(usize),
 }
 
 pub struct App {
@@ -380,6 +386,8 @@ pub struct App {
     /// drift timer is armed.
     glow: glow::Glow,
     glow_timer: bool,
+    /// A press on a space's tile that may become a drag moving it.
+    rail_drag: Option<rail_drag::Drag>,
     hover_channel: Option<usize>,
     /// Whether the pointer is on the hovered channel's options button, or
     /// the sidebar header's space options button.
@@ -864,6 +872,7 @@ impl App {
                 hover_row: None,
                 lit_row: None,
                 hover_space: None,
+                rail_drag: None,
                 glow: glow::Glow::default(),
                 glow_timer: false,
                 hover_channel: None,
@@ -1603,9 +1612,16 @@ impl App {
     fn glow_tick(&mut self) {
         let animate = files::motion()
             && unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() };
+        // Tiles stepping aside for a dragged one draw every frame; the
+        // plate follows its tile wherever the drag has it.
+        if self.space_drag_animating() {
+            self.dirty.rail = true;
+            self.need = true;
+        }
+        let offsets = self.space_offsets();
         let target = self.glow_space().map(|i| {
             let (_, y, _, h) = Self::space_rect(i);
-            (i, y + h / 2.0)
+            (i, y + h / 2.0 + offsets.get(i).copied().unwrap_or(0.0))
         });
         self.dirty.rail |= self.glow.follow(target, animate);
         let pace = self.glow.pace(animate);
@@ -2298,6 +2314,18 @@ impl App {
             || self.viewer.is_some()
             || self.attachment_editor.is_some();
         let other_dialog = self.dialog.as_ref().is_some_and(|d| !d.switcher());
+        // On a focused space tile, Alt+Up and Alt+Down move the space instead,
+        // as dragging it does.
+        if matches!(vk, VK_UP | VK_DOWN)
+            && alt
+            && !ctrl
+            && !shift
+            && !covered
+            && self.dialog.is_none()
+            && self.move_focused_space(vk == VK_DOWN)
+        {
+            return Some(LRESULT(0));
+        }
         match vk {
             VK_K if ctrl && !alt && !shift && !covered && !other_dialog => self.open_switcher(),
             VK_OEM_2 if ctrl && !alt && !covered && !other_dialog => self.open_shortcut_help(),
@@ -2386,6 +2414,8 @@ impl App {
         self.side_focus = Some(side);
         self.side_ring = false;
         self.dirty.sidebar = true;
+        // A space tile's ring is drawn in the rail.
+        self.dirty.rail = true;
         self.events |= EV_FOCUS;
         self.need = true;
     }
@@ -2416,6 +2446,7 @@ impl App {
     pub fn clear_side_focus(&mut self) {
         if self.side_focus.take().is_some() {
             self.dirty.sidebar = true;
+            self.dirty.rail = true;
             self.events |= EV_FOCUS;
             self.need = true;
         }
@@ -2442,11 +2473,13 @@ impl App {
             Side::Channel(i) => (i, self.c.channels.len()),
             Side::Direct(k) => (k, self.direct_rows().len()),
             Side::Inbox(k) => (k, self.inbox_rows().len()),
+            Side::Space(i) => (i, self.c.spaces.len()),
         };
         let to = |k: usize| match side {
             Side::Channel(_) => Side::Channel(k),
             Side::Direct(_) => Side::Direct(k),
             Side::Inbox(_) => Side::Inbox(k),
+            Side::Space(_) => Side::Space(k),
         };
         let directs = self.direct_rows().len();
         match vk {
@@ -2463,6 +2496,7 @@ impl App {
                 Side::Channel(i) => self.pick_channel(i),
                 Side::Direct(k) => self.pick_direct(k),
                 Side::Inbox(k) => self.pick_inbox(k),
+                Side::Space(i) => self.pick_space(i),
             },
             // Tab goes on to the splitters, then the conversation; Shift+Tab
             // wraps back to its end, the composer, as web's page order does.
@@ -2665,6 +2699,10 @@ impl App {
         let (mut channel_options, mut space_options) = (false, false);
         if let Some((x, y)) = self.pointer {
             space = (0..self.c.spaces.len()).find(|&i| inside(Self::space_rect(i), x, y));
+            // A lifted tile stays hovered wherever the pointer takes it.
+            if let Some(d) = self.rail_drag.as_ref().filter(|d| d.lifted) {
+                space = Some(d.index);
+            }
             channel = (0..self.c.channels.len()).find(|&i| inside(self.channel_rect(i), x, y));
             // A hidden member list leaves its column to the conversation.
             if self.members_w() > 0.0 {
@@ -2952,6 +2990,10 @@ impl App {
         if self.dialog.is_none()
             && let Some(r) = self.ring_input(msg, x, y)
         {
+            return Some(r);
+        }
+        // A pressed or lifted space tile keeps the pointer and Escape.
+        if let Some(r) = self.space_drag_input(msg, wp, x, y) {
             return Some(r);
         }
         // Ctrl +/−/0 zoom everywhere, as in egui; no field types these.
@@ -3362,7 +3404,7 @@ impl App {
                         self.direct_click(spot);
                     } else if let Some(i) = self.hover_space {
                         self.rail_action = None;
-                        self.select_space(i);
+                        self.press_space(i, y);
                     } else if let Some(i) = self.hover_member {
                         self.open_member_profile(i, x, y);
                     }
@@ -3988,7 +4030,7 @@ impl App {
         if let Some(side) = self.side_focus
             && matches!(
                 uia::focused(self),
-                Some(uia::Id::Channel(_) | uia::Id::Direct(_))
+                Some(uia::Id::Channel(_) | uia::Id::Direct(_) | uia::Id::Space(_))
             )
             && self.side_key(side, vk, shift)
         {
@@ -4830,13 +4872,29 @@ impl App {
             avatars::take_due();
             let hover = self.hover_space;
             let selected = self.glow_space();
+            // While a tile is dragged: each tile's offset from its place,
+            // and the lifted one drawn last, over the others.
+            let offsets = self.space_offsets();
+            let lifted = self
+                .rail_drag
+                .as_ref()
+                .filter(|d| d.lifted)
+                .map(|d| d.index);
+            let order: Vec<usize> = (0..c.spaces.len())
+                .filter(|&i| Some(i) != lifted)
+                .chain(lifted)
+                .collect();
+            let space_ring = match self.side_focus {
+                Some(Side::Space(i)) if self.side_ring && !self.is_narrow() => Some(i),
+                _ => None,
+            };
             // The selected space's glow, under its tile and melting into
             // the sidebar.
             let glow_paint = selected.and_then(|_| {
                 let tiles = (0..c.spaces.len())
                     .map(|i| {
                         let (_, y, _, h) = Self::space_rect(i);
-                        y + h / 2.0
+                        y + h / 2.0 + offsets.get(i).copied().unwrap_or(0.0)
                     })
                     .collect();
                 let colors: Vec<_> = c
@@ -4857,8 +4915,10 @@ impl App {
                 if let Some(p) = &glow_paint {
                     glow::draw(dc, p, RAIL_W, rail_h, RAIL_ITEM / 2.0, 13.0, s)?;
                 }
-                for (i, space) in c.spaces.iter().enumerate() {
+                for i in order {
+                    let space = &c.spaces[i];
                     let (x, y, w, h) = Self::space_rect(i);
+                    let y = y + offsets.get(i).copied().unwrap_or(0.0);
                     let r = rect(x, y, x + w, y + h);
                     fill_round(
                         dc,
@@ -4875,7 +4935,14 @@ impl App {
                     // A hovered space shows a quiet offset neutral ring; the
                     // selected one has its glow instead.
                     let lifted = hover == Some(i) && selected != Some(i);
-                    if lifted {
+                    if space_ring == Some(i) {
+                        stroke_round(
+                            dc,
+                            rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
+                            15.5,
+                            &g.brushes.terracotta,
+                        );
+                    } else if lifted {
                         stroke_round(
                             dc,
                             rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
@@ -6371,6 +6438,9 @@ fn main() -> Result<()> {
             }
             if events & EV_TYPING != 0 {
                 uia::raise_typing_changed();
+            }
+            if events & EV_RAIL != 0 {
+                uia::raise_rail_changed();
             }
             // After the frame laid out "Copied", with the app not borrowed.
             if events & EV_VERSION_COPIED != 0 {

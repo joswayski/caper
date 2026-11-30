@@ -35,6 +35,16 @@ import androidx.compose.foundation.focusable
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.animation.core.snap
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -876,6 +886,12 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
     ) { Icon(painterResource(R.drawable.lucide_send), null, Modifier.offset(x = (-1).dp, y = 1.dp).size(20.dp)) }
 }
 
+/** A space tile lifted in the rail: its place and every tile's centre when it lifted, and where it is now. */
+private class RailDrag(val id: String, val index: Int, val tops: List<Float>, val ids: List<String>) {
+    var delta by mutableFloatStateOf(0f)
+    var target by mutableIntStateOf(index)
+}
+
 @Composable private fun SpaceRail(state: AppUiState, voice: VoiceState, viewModel: CaperViewModel, show: (Overlay) -> Unit, browseChannels: () -> Unit, modifier: Modifier = Modifier) {
     val now = rememberMuteClock(state.notificationSettings)
     // Press and hold a tile: the space name's menu, beside the tile. Browse and
@@ -898,13 +914,113 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
     val glowScope = rememberCoroutineScope()
     // Each space tile's centre y in the rail's scrolled content: the selected space's glow flows between them.
     val tileCentres = remember { mutableStateMapOf<String, Float>() }
+    val scroll = rememberScrollState()
+    val haptics = LocalHapticFeedback.current
+    val still = reducedMotion()
+    // A dropped order shows at once, before the view model's list reaches this composition.
+    var localOrder by remember { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(state.spaces) { localOrder = null }
+    val spaces = remember(state.spaces, localOrder) {
+        localOrder?.let { order ->
+            val byId = state.spaces.associateBy { it.id }
+            order.mapNotNull(byId::get) + state.spaces.filter { it.id !in order }
+        } ?: state.spaces
+    }
+    val latestSpaces by rememberUpdatedState(spaces)
+    fun reorder(ids: List<String>) { localOrder = ids; viewModel.orderSpaces(ids) }
+    fun openMenu(spaceId: String) { menuSpaceId = spaceId; viewModel.refreshNotificationSettings() }
+    // Press and hold, then drag: the tile follows the finger and the others step aside (web's SpaceRail).
+    var drag by remember { mutableStateOf<RailDrag?>(null) }
+    // After a drop, the dragged tile glides from under the finger into its slot.
+    val settle = remember { Animatable(0f) }
+    var settleId by remember { mutableStateOf<String?>(null) }
+    val reorderable = state.account != null
     // Drawn after the sidebar beside it, so the glow's spill past the rail's edge shows over it.
-    Column(modifier.zIndex(1f).fillMaxHeight().background(Blackout).verticalScroll(rememberScrollState()).padding(vertical = 14.dp)
+    Column(modifier.zIndex(1f).fillMaxHeight().background(Blackout).verticalScroll(scroll).padding(vertical = 14.dp)
         // Tiles are 48dp with MaterialTheme.shapes.medium's 13dp corners.
-        .spaceGlow(state.spaces, currentSpaceId, tileCentres, tileHalf = 24f, tileRadius = 13f),
+        .spaceGlow(spaces, currentSpaceId, tileCentres, tileHalf = 24f, tileRadius = 13f)
+        .pointerInput(reorderable, still) {
+            if (!reorderable) return@pointerInput
+            val half = 24.dp.toPx()
+            awaitEachGesture {
+                // The Initial pass sees the press before the tile's click and the rail's scroll.
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val mouse = down.type == PointerType.Mouse
+                if (mouse && !currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
+                val shown = latestSpaces
+                val tops = shown.map { tileCentres[it.id] ?: return@awaitEachGesture }
+                val index = tops.indexOfFirst { abs(it - down.position.y) <= half }
+                if (index < 0 || shown[index].demo) return@awaitEachGesture
+                val slop = if (mouse) 5.dp.toPx() else viewConfiguration.touchSlop
+                fun lift() = RailDrag(shown[index].id, index, tops, shown.map { it.id }).also { closeMenu(); drag = it }
+                // Before the hold: a release is the tile's tap and movement is a scroll, but a mouse drags at once.
+                var dragging: RailDrag? = null
+                // null: held still until the long-press timeout; false: released or scrolled; true: a mouse drag.
+                val early: Boolean? = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    var outcome: Boolean? = null
+                    while (outcome == null) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+                        outcome = when {
+                            change == null || !change.pressed -> false
+                            mouse && abs(change.position.y - down.position.y) > slop -> { dragging = lift(); true }
+                            !mouse && (change.position - down.position).getDistance() > slop -> false
+                            else -> null
+                        }
+                    }
+                    outcome
+                }
+                if (early == false) return@awaitEachGesture
+                // Held still: the space's menu, as before; moving on from here drags instead.
+                if (dragging == null) { haptics.performHapticFeedback(HapticFeedbackType.LongPress); openMenu(shown[index].id) }
+                while (true) {
+                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    // The release ends the hold or drag; it must not also open the space.
+                    change.consume()
+                    if (!change.pressed) break
+                    if (dragging == null && abs(change.position.y - down.position.y) > slop) dragging = lift()
+                    val current = dragging ?: continue
+                    // Near an edge, a long rail scrolls toward the finger.
+                    val inView = change.position.y - scroll.value + 14.dp.toPx()
+                    if (inView < 32.dp.toPx()) scroll.dispatchRawDelta(-8.dp.toPx())
+                    else if (inView > scroll.viewportSize - 32.dp.toPx()) scroll.dispatchRawDelta(8.dp.toPx())
+                    val delta = (change.position.y - down.position.y).coerceIn(tops.first() - tops[index], tops.last() - tops[index])
+                    current.delta = delta
+                    val target = tops.indices.minBy { abs(tops[it] - tops[index] - delta) }
+                    if (target != current.target) current.target = target
+                }
+                val dropped = dragging ?: return@awaitEachGesture
+                settleId = dropped.id
+                val from = tops[index] + dropped.delta - tops[dropped.target]
+                glowScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    settle.snapTo(if (still) 0f else from)
+                    settle.animateTo(0f, tween(MOTION_BASE, easing = EaseOut))
+                }
+                drag = null
+                if (dropped.target != index) reorder(dropped.ids.toMutableList().apply { add(dropped.target, removeAt(index)) })
+            }
+        },
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        state.spaces.forEach { space ->
+        spaces.forEachIndexed { index, space -> key(space.id) {
             val selected = state.selectedSpace?.space?.id == space.id
+            val dragged = drag?.id == space.id
+            // While another tile is dragged: how far this one steps aside, into the dragged tile's old place.
+            val stepAside = drag?.let { current ->
+                val at = current.ids.indexOf(space.id)
+                when {
+                    at < 0 || dragged -> 0f
+                    at > current.index && at <= current.target -> current.tops[at - 1] - current.tops[at]
+                    at >= current.target && at < current.index -> current.tops[at + 1] - current.tops[at]
+                    else -> 0f
+                }
+            }
+            val shift = remember { Animatable(0f) }
+            LaunchedEffect(stepAside, still) {
+                if (stepAside == null || still) shift.snapTo(stepAside ?: 0f) else shift.animateTo(stepAside, tween(MOTION_BASE, easing = EaseOut))
+            }
+            val movable = reorderable && !space.demo
+            val above = spaces.getOrNull(index - 1)?.takeIf { movable && !it.demo }
+            val below = spaces.getOrNull(index + 1)?.takeIf { movable && !it.demo }
+            fun swap(other: Space) = reorder(spaces.map { when (it.id) { space.id -> other.id; other.id -> space.id; else -> it.id } })
             val muted = state.notificationSettings?.spaceMuted(space.id, now) == true
             val unread = state.unreadSpaces.any { it.id == space.id }
             // The dot means anything new; the count is only mentions and replies to you.
@@ -915,19 +1031,29 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
             val interaction = remember(space.id) { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
             // The tile sits centred across the rail, as the glow behind it expects.
-            Box(Modifier.fillMaxWidth().onPlaced { tile ->
+            // The offset comes before onPlaced, so the glow follows a dragged or stepping tile.
+            Box(Modifier.zIndex(if (dragged || settleId == space.id) 1f else 0f).offset {
+                val current = drag
+                IntOffset(0, when {
+                    current?.id == space.id -> current.delta
+                    current != null -> shift.value
+                    settleId == space.id -> settle.value
+                    else -> 0f
+                }.roundToInt())
+            }.fillMaxWidth().onPlaced { tile ->
                 val centre = tile.positionInParent().y + tile.size.height / 2f
                 if (tileCentres[space.id] != centre) tileCentres[space.id] = centre
             }, contentAlignment = Alignment.Center) {
                 // New messages: a small dot in the rail margin, beside the tile. The
                 // selected space's glow takes its place.
-                val lifted = hovered && !selected
+                val lifted = (hovered || dragged) && !selected
+                val scale by animateFloatAsState(if (dragged) 1.06f else 1f, if (still) snap() else tween(MOTION_FAST, easing = EaseOut), label = "space lift")
                 Box(Modifier.align(Alignment.CenterStart).width(6.dp), contentAlignment = Alignment.Center) {
                     if (!selected) androidx.compose.animation.AnimatedVisibility(unread, enter = fadeIn(tween(200)) + slideInHorizontally(tween(200)) { -it }, exit = ExitTransition.None) {
                         Box(Modifier.size(6.dp).background(Text, CircleShape))
                     }
                 }
-                Box {
+                Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
                     val shape = MaterialTheme.shapes.medium
                     Surface(
                         Modifier.size(48.dp)
@@ -936,12 +1062,18 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                                 if (lifted) drawRoundRect(Text.copy(alpha = 0.26f), topLeft = Offset(-0.5.dp.toPx(), -0.5.dp.toPx()), size = Size(size.width + 1.dp.toPx(), size.height + 1.dp.toPx()), cornerRadius = CornerRadius(12.5.dp.toPx()), style = Stroke(1.dp.toPx()))
                             }
                             .background(if (lifted) SurfaceRaised else Surface, shape)
-                            .alpha(if (muted) MUTED_ALPHA else 1f).clip(shape).hoverable(interaction).combinedClickable(interactionSource = interaction, indication = null, role = Role.Button,
-                                onLongClickLabel = if (space.demo || state.account == null) null else "Space actions",
-                                onLongClick = if (space.demo || state.account == null) null else {
-                                    { menuSpaceId = space.id; viewModel.refreshNotificationSettings() }
-                                }) { afterOpen = null; viewModel.selectSpace(space.id) }
-                            .semantics { contentDescription = space.name; if (selected) this.selected = true; stateDescription = listOfNotNull(if (unread) "Unread messages" else null, mentionLabel, if (muted) "Muted" else null, if (connected) "Connected to voice" else if (voiceActive) "Voice active" else null).joinToString(", ") },
+                            // The rail's gesture handles press and hold (the menu) and dragging; this is the tap.
+                            .alpha(if (muted) MUTED_ALPHA else 1f).clip(shape).hoverable(interaction).clickable(interactionSource = interaction, indication = null, role = Role.Button) { afterOpen = null; viewModel.selectSpace(space.id) }
+                            .semantics {
+                                contentDescription = space.name; if (selected) this.selected = true; stateDescription = listOfNotNull(if (unread) "Unread messages" else null, mentionLabel, if (muted) "Muted" else null, if (connected) "Connected to voice" else if (voiceActive) "Voice active" else null).joinToString(", ")
+                                if (movable) {
+                                    onLongClick("Space actions") { openMenu(space.id); true }
+                                    customActions = listOfNotNull(
+                                        above?.let { CustomAccessibilityAction("Move up") { swap(it); true } },
+                                        below?.let { CustomAccessibilityAction("Move down") { swap(it); true } },
+                                    )
+                                }
+                            },
                         color = if (lifted) SurfaceRaised else Surface, shape = MaterialTheme.shapes.medium,
                     ) {
                         SpaceTileFace(space.name, space.iconAsset, space.iconUrl, 48.dp, if (lifted) Text else TextMuted,
@@ -980,7 +1112,7 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                     }
                 }
             }
-        }
+        } }
         state.invitations.forEach { invitation ->
             Surface(
                 // The same 48dp tile (and touch target) as the spaces above it.

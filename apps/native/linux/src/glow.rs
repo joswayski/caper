@@ -126,6 +126,7 @@ struct State {
     tiles: Vec<gtk::Button>,
     colors: Vec<[Rgb; 2]>,
     selected: Option<usize>,
+    selected_id: Option<String>,
     sidebar: Rgb,
     motion: Motion,
     tick: Option<gtk::TickCallbackId>,
@@ -231,18 +232,31 @@ impl RailGlow {
         });
     }
 
-    /// The rail's space tiles, their glow colours and the selected tile.
+    /// The rail's space tiles, their glow colours and the selected tile
+    /// (its index and space ID).
     pub fn set(
         self: &Rc<Self>,
         tiles: Vec<gtk::Button>,
         colors: Vec<[Rgb; 2]>,
-        selected: Option<usize>,
+        selected: Option<(usize, &str)>,
     ) {
         {
             let mut state = self.state.borrow_mut();
-            if state.tiles == tiles && state.colors == colors && state.selected == selected {
+            let space = selected.map(|(_, id)| id);
+            let selected = selected.map(|(index, _)| index);
+            if state.tiles == tiles
+                && state.colors == colors
+                && state.selected == selected
+                && state.selected_id.as_deref() == space
+            {
                 return;
             }
+            // A rearranged rail moves the same space's tile: its plate
+            // glides there without the new selection's sweep.
+            if state.selected_id.as_deref() == space && state.motion.space.is_some() {
+                state.motion.space = selected;
+            }
+            state.selected_id = space.map(str::to_owned);
             state.tiles = tiles;
             state.colors = colors;
             state.selected = selected;

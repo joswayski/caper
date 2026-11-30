@@ -25,6 +25,11 @@ import CaperCore
     private let glow = SpaceGlowView()
     /// Rail tiles sit 10 points apart, as on web: 40-point faces on a 50-point pitch.
     private static let railPitch: CGFloat = 50
+    /// The rail's space tiles, top to bottom, as last rendered: they lead `railOrder`.
+    private var railSpaceIDs: [String] = []
+    /// A space tile being dragged: its button, and the pointer's offset from its top.
+    private struct RailDrag { weak var button: NativeButton?; let grab: CGFloat; var top: CGFloat }
+    private var railDrag: RailDrag?
     private lazy var createSpace = NativeRailFace.button("Create space", face: .symbol("plus", NSColor(CaperTheme.terracottaBright))) { [weak self] in
         self?.show?(.createSpace)
     }
@@ -264,13 +269,9 @@ import CaperCore
         // Each button spans the rail so its unread dot and badges stay inside it;
         // the 40-point face starts 14 points down, as web's rail padding.
         rail.frame.size = NSSize(width: Self.railWidth, height: max(bounds.height, CGFloat(railOrder.count) * Self.railPitch + 18))
-        for (index, child) in railOrder.enumerated() {
-            child.frame = NSRect(x: 0, y: 14 - NativeRailFace.inset + CGFloat(index) * Self.railPitch,
-                                 width: Self.railWidth, height: NativeRailFace.height)
-        }
         glow.spillView.frame = NSRect(x: Self.railWidth, y: 0, width: CGFloat(SpaceGlow.spill), height: bounds.height)
         glow.frame = rail.bounds
-        updateGlow()
+        layoutRail(animated: false)
         sidebar.frame = NSRect(x: Self.railWidth, y: 0, width: bounds.width - Self.railWidth, height: bounds.height)
         let width = sidebar.bounds.width
         close.isHidden = !narrow
@@ -341,14 +342,88 @@ import CaperCore
         accountStatus.isHidden = !paused || accountName.isHidden
     }
 
-    /// The plate sits on the selected space's tile, where layout() places it:
-    /// 40-point faces from 14 points down, on the rail's pitch.
-    private func updateGlow() {
-        let tiles = model.spaces.enumerated().map { index, space in
-            SpaceGlowTile(id: space.id, center: 14 + CGFloat(index) * Self.railPitch + NativeRailFace.side / 2, picture: space.iconPicture)
+    /// A rail button's top in slot `index`: 40-point faces from 14 points down, on the rail's pitch.
+    private static func railTop(_ index: Int) -> CGFloat { 14 - NativeRailFace.inset + CGFloat(index) * railPitch }
+
+    /// Each space tile's top: its slot, or while one is dragged, that one at
+    /// the pointer and those between its place and its target stepped aside.
+    private func railSpaceTops() -> [CGFloat] {
+        let tops = railSpaceIDs.indices.map(Self.railTop)
+        guard let drag = railDrag, let index = railOrder.prefix(tops.count).firstIndex(where: { $0 === drag.button }),
+              let first = tops.first, let last = tops.last else { return tops }
+        let top = min(max(drag.top, first), last)
+        let target = SpaceOrder.target(tops: tops, index: index, delta: top - tops[index])
+        return tops.indices.map { $0 == index ? top : tops[$0] + SpaceOrder.shift(tops: tops, index: index, target: target, slot: $0) }
+    }
+
+    /// Places the rail's buttons; `animated` glides tiles stepping aside (not
+    /// the dragged one, which follows the pointer), unless Reduce Motion is on.
+    private func layoutRail(animated: Bool) {
+        let tops = railSpaceTops()
+        let dragged = railDrag?.button
+        var moves: [(NSView, NSRect)] = []
+        for (index, child) in railOrder.enumerated() {
+            let frame = NSRect(x: 0, y: index < tops.count ? tops[index] : Self.railTop(index),
+                               width: Self.railWidth, height: NativeRailFace.height)
+            guard child.frame != frame else { continue }
+            if animated && child !== dragged && !CaperAccessibility.reduceMotion { moves.append((child, frame)) } else { child.frame = frame }
+        }
+        if !moves.isEmpty {
+            NSAnimationContext.runAnimationGroup { context in
+                // shared/design.css --motion-fast and --ease-out.
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+                context.allowsImplicitAnimation = true
+                for (child, frame) in moves { child.animator().frame = frame }
+            }
+        }
+        updateGlow(tops: tops)
+    }
+
+    /// The plate sits on the selected space's tile, where layoutRail() places it,
+    /// so it follows a dragged selected tile and lands with it.
+    private func updateGlow(tops: [CGFloat]? = nil) {
+        let tops = tops ?? railSpaceTops()
+        let tiles = zip(railSpaceIDs, tops).map { id, top in
+            SpaceGlowTile(id: id, center: top + NativeRailFace.inset + NativeRailFace.side / 2,
+                          picture: model.spaces.first { $0.id == id }?.iconPicture)
         }
         glow.update(railWidth: Self.railWidth, tileSide: NativeRailFace.side, tileRadius: NativeRailFace.corner, tiles: tiles,
                     selected: model.openingSpaceID ?? model.selectedSpaceID)
+    }
+
+    /// A space tile's drag, as web's rail: it lifts and follows the pointer,
+    /// the others step aside, and releasing drops it in the slot it is over.
+    private func dragSpace(_ button: NativeButton, phase: NativeButton.DragPhase, event: NSEvent) {
+        switch phase {
+        case .began:
+            guard model.account != nil, let index = railOrder.prefix(railSpaceIDs.count).firstIndex(where: { $0 === button }) else { return }
+            let top = Self.railTop(index)
+            railDrag = RailDrag(button: button, grab: rail.convert(event.locationInWindow, from: nil).y - top, top: top)
+            button.layer?.zPosition = 1
+        case .moved:
+            guard var drag = railDrag else { return }
+            // Past the rail's visible edge, a long rail scrolls toward the pointer.
+            _ = rail.autoscroll(with: event)
+            drag.top = rail.convert(event.locationInWindow, from: nil).y - drag.grab
+            railDrag = drag
+            layoutRail(animated: true)
+        case .ended:
+            guard railDrag != nil else { return }
+            let tops = railSpaceTops(), ids = railSpaceIDs
+            railDrag = nil
+            button.layer?.zPosition = 0
+            if let index = railOrder.prefix(ids.count).firstIndex(where: { $0 === button }) {
+                let slots = ids.indices.map(Self.railTop)
+                let target = SpaceOrder.target(tops: slots, index: index, delta: tops[index] - slots[index])
+                if target != index {
+                    model.reorderSpaces(SpaceOrder.moving(ids, from: index, to: target))
+                    render()
+                }
+            }
+            // The dropped tile glides from the pointer into its slot.
+            layoutRail(animated: true)
+        }
     }
 
     private func render() {
@@ -357,6 +432,7 @@ import CaperCore
         // button cancels AppKit mouse tracking and keyboard focus.
         var next: [String: NativeButton] = [:]
         railOrder = []
+        railSpaceIDs = model.spaces.map(\.id)
         // The clicked tile lights at once while its space opens, as web's busy tile.
         let current = model.openingSpaceID ?? model.selectedSpaceID
         let voiceConnected = model.account != nil && model.voice.phase == .connected ? model.voice.context?.spaceID : nil
@@ -374,6 +450,21 @@ import CaperCore
             button.contextMenu = item.demo == true || model.account == nil ? nil : { [weak self, weak button, id = item.id] in
                 guard let self, let button, let space = self.model.spaces.first(where: { $0.id == id }) else { return }
                 self.openSpaceMenu(for: space, from: button)
+            }
+            // Drag, Option+Up/Down or the accessibility actions move the space.
+            if item.demo != true && model.account != nil {
+                button.verticalDrag = { [weak self, weak button] phase, event in
+                    guard let self, let button else { return }
+                    self.dragSpace(button, phase: phase, event: event)
+                }
+                button.optionArrow = { [weak self, id = item.id] step in _ = self?.model.moveSpace(id, by: step) }
+                button.setAccessibilityCustomActions([
+                    NSAccessibilityCustomAction(name: "Move up") { [weak self, id = item.id] in self?.model.moveSpace(id, by: -1) ?? false },
+                    NSAccessibilityCustomAction(name: "Move down") { [weak self, id = item.id] in self?.model.moveSpace(id, by: 1) ?? false },
+                ])
+            } else {
+                button.verticalDrag = nil; button.optionArrow = nil
+                button.setAccessibilityCustomActions(nil)
             }
             let name = item.demo == true ? "Caper" : item.name
             let muted = item.demo != true && model.notificationsMuted(.space(item.id))

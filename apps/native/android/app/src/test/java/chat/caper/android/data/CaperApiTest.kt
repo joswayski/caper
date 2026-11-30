@@ -103,6 +103,19 @@ class CaperApiTest {
         assertTrue(runCatching { api.spaceVoiceActivity("account-secret") }.isFailure)
     }
 
+    @Test fun `space order is a PUT of every space id in rail order`() = runTest {
+        val api = CaperApi(baseUrl = server.url("/").toString())
+        server.enqueue(MockResponse().setResponseCode(204))
+        api.orderSpaces("account-secret", listOf("space0000002", "space0000001", "space0000003"))
+        val put = server.takeRequest()
+        assertEquals("PUT", put.method)
+        assertEquals("/api/spaces/order", put.path)
+        assertEquals("Bearer account-secret", put.headers["Authorization"])
+        assertEquals("""{"spaces":["space0000002","space0000001","space0000003"]}""", put.body.readUtf8())
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(runCatching { api.orderSpaces("account-secret", listOf("space0000001")) }.isFailure)
+    }
+
     @Test fun `thread unread uses account authentication and acknowledges an exact decimal sequence`() = runTest {
         val api = CaperApi(baseUrl = server.url("/").toString())
         server.enqueue(MockResponse().setBody("""{"threads":[{"rootId":"message00000001","seq":"9007199254740993"}]}"""))

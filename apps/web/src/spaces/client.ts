@@ -591,6 +591,11 @@ export function listSpaces() {
   return request<{ spaces: Space[]; invitations?: Space[]; limits: SpaceLimits }>("/api/spaces");
 }
 
+/** Saves this account's spaces rail order, shared by every client. */
+export function orderSpaces(spaceIds: string[]) {
+  return request<void>("/api/spaces/order", { method: "PUT", body: JSON.stringify({ spaces: spaceIds }) });
+}
+
 export function listSpaceVoiceActivity() {
   return request<{ spaceIds: string[] }>("/api/spaces/voice-activity", { signal: AbortSignal.timeout(10_000) });
 }

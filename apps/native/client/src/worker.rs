@@ -662,6 +662,10 @@ pub enum AdminOperation {
     DeleteSpace {
         space: String,
     },
+    /// Saves the spaces rail order (every space ID, top to bottom).
+    OrderSpaces {
+        spaces: Vec<String>,
+    },
     LeaveSpace {
         space: String,
         member: String,
@@ -730,6 +734,7 @@ pub enum AdminResult {
     SpaceCreated(Space),
     SpaceUpdated(Space),
     SpaceDeleted(String),
+    SpacesOrdered,
     SpaceLeft(String),
     ChannelCreated(Channel),
     ChannelUpdated(Channel),
@@ -3105,6 +3110,10 @@ fn execute_admin(
         AdminOperation::DeleteSpace { space } => {
             api.delete_space(token, &space)?;
             AdminResult::SpaceDeleted(space)
+        }
+        AdminOperation::OrderSpaces { spaces } => {
+            api.order_spaces(token, &spaces)?;
+            AdminResult::SpacesOrdered
         }
         AdminOperation::LeaveSpace { space, member } => {
             api.remove_member(token, &space, None, &member)?;

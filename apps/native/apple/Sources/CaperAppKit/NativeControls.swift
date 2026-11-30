@@ -108,6 +108,13 @@ final class NativeButton: NSButton {
     var hoverChanged: ((Bool) -> Void)?
     /// Shows its own menu on a right-click, built when it opens, instead of `menu`.
     var contextMenu: (() -> Void)?
+    enum DragPhase { case began, moved, ended }
+    /// Drags the button vertically (space rail tiles): a press that travels
+    /// more than 5 points calls `.began` with the press, `.moved` for each
+    /// pointer move and `.ended` on release. Such a press doesn't click.
+    var verticalDrag: ((DragPhase, NSEvent) -> Void)?
+    /// Option+Up (-1) and Option+Down (+1) while focused, as dragging does.
+    var optionArrow: ((Int) -> Void)?
     /// Set false only for buttons with a custom subview hover treatment (like space rail tiles).
     var showsDefaultHover = true {
         didSet { needsLayout = true }
@@ -193,8 +200,34 @@ final class NativeButton: NSButton {
     override var acceptsFirstResponder: Bool { isEnabled && KeyboardTabOrder.keyboardFocusAllowed }
     override var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor && window != nil }
     override func keyDown(with event: NSEvent) {
+        if let optionArrow, event.modifierFlags.contains(.option), event.keyCode == 126 || event.keyCode == 125 {
+            optionArrow(event.keyCode == 126 ? -1 : 1); return
+        }
         guard event.keyCode == 48 else { super.keyDown(with: event); return }
         KeyboardTabOrder.step(in: window, forward: !event.modifierFlags.contains(.shift), from: self)
+    }
+
+    /// With `verticalDrag`, the press is tracked here: a release without
+    /// travel clicks, as NSButton would; a drag never does.
+    override func mouseDown(with event: NSEvent) {
+        guard let verticalDrag, isEnabled, let window, !event.modifierFlags.contains(.control) else {
+            super.mouseDown(with: event); return
+        }
+        let start = event.locationInWindow.y
+        var dragging = false
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if next.type == .leftMouseUp {
+                if dragging { verticalDrag(.ended, next) }
+                else if bounds.contains(convert(next.locationInWindow, from: nil)) { _ = sendAction(action, to: target) }
+                return
+            }
+            if !dragging {
+                guard abs(next.locationInWindow.y - start) > 5 else { continue }
+                dragging = true
+                verticalDrag(.began, event)
+            }
+            verticalDrag(.moved, next)
+        }
     }
 
     override func becomeFirstResponder() -> Bool {

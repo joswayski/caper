@@ -75,6 +75,8 @@ mod panes;
 mod picture;
 #[path = "profile.rs"]
 mod profile;
+#[path = "rail_drag.rs"]
+mod rail_drag;
 #[path = "reactors.rs"]
 mod reactors;
 #[path = "recording.rs"]
@@ -725,6 +727,8 @@ pub struct App {
     rail_buttons: RefCell<Vec<(String, gtk::Button)>>,
     /// A rail menu's action ("space", "action") waiting for its space to open.
     rail_action: RefCell<Option<(String, String)>>,
+    /// A press on a space tile that may rearrange the rail (`rail_drag`).
+    rail_drag: RefCell<rail_drag::RailDrag>,
     /// The open file dialog: GTK drops a native dialog nothing holds.
     chooser: RefCell<Option<gtk::FileChooserNative>>,
     channel_ids: RefCell<Vec<String>>,
@@ -979,6 +983,7 @@ pub fn start(
         rail_key: RefCell::default(),
         rail_buttons: RefCell::default(),
         rail_action: RefCell::default(),
+        rail_drag: RefCell::default(),
         chooser: RefCell::default(),
         channel_ids: RefCell::default(),
         link_preview: RefCell::default(),
@@ -1079,6 +1084,7 @@ pub fn start(
     app.connect_recording();
     app.connect_panes();
     app.connect_narrow();
+    app.connect_rail_drag();
     app.connect_feedback();
     app.connect_inbox();
     app.start_updates();
@@ -7381,7 +7387,11 @@ impl App {
             None
         };
         let rail_changed = self.rail_key.borrow().as_ref() != Some(&next_rail_key);
-        if rail_changed {
+        // A lifted tile keeps its rail until it drops (`rail_drag`).
+        let rail_held = rail_changed && self.rail_drag_defers();
+        if rail_held {
+            self.sync_rail_selection(selected_space);
+        } else if rail_changed {
             *self.rail_key.borrow_mut() = Some(next_rail_key);
             clear(&ui.rail);
             let mut buttons = Vec::with_capacity(state.spaces.len());
@@ -7483,15 +7493,19 @@ impl App {
                     })
             })
             .collect();
-        ui.rail_glow.set(
-            self.rail_buttons
-                .borrow()
-                .iter()
-                .map(|(_, button)| button.clone())
-                .collect(),
-            glow_colors,
-            selected_space.and_then(|id| state.spaces.iter().position(|space| space.id == id)),
-        );
+        if !rail_held {
+            ui.rail_glow.set(
+                self.rail_buttons
+                    .borrow()
+                    .iter()
+                    .map(|(_, button)| button.clone())
+                    .collect(),
+                glow_colors,
+                selected_space.and_then(|id| {
+                    Some((state.spaces.iter().position(|space| space.id == id)?, id))
+                }),
+            );
+        }
         self.render_admin_sidebar(&state);
 
         let detail = state.detail.as_ref();

@@ -357,6 +357,23 @@ button.remove:hover {
   background: @caper_surface_raised;
 }
 
+/* A space tile lifted to rearrange the rail follows the pointer while the
+   others step aside (rail_drag.rs), decelerating (--motion-base, --ease-out). */
+.rail.dragging > .rail-item {
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.rail.dragging > .rail-item.lifted {
+  transition: none;
+}
+
+.rail-item.lifted > button {
+  box-shadow:
+    0 0 0 2px @caper_blackout,
+    0 0 0 3.5px alpha(@caper_text, 0.26),
+    0 8px 18px rgba(0, 0, 0, 0.45);
+}
+
 @keyframes space-bloom {
   0% {
     box-shadow:

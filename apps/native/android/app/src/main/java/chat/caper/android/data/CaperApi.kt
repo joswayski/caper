@@ -55,6 +55,10 @@ class CaperApi(
     )
     suspend fun logout(token: String) { request<Unit>("/api/auth/logout", "POST", token = token) }
     suspend fun spaces(token: String): SpaceList = get("/api/spaces", token)
+    /** Saves this account's spaces rail order (every space id, top to bottom), shared by every client. */
+    suspend fun orderSpaces(token: String, spaceIds: List<String>) {
+        request<Unit>("/api/spaces/order", "PUT", token, buildJsonObject { putJsonArray("spaces") { spaceIds.forEach { add(it) } } }.toString())
+    }
     internal suspend fun activityInbox(token: String, filter: ActivityFilter, unread: Boolean, cursor: String?, through: ActivityItem? = null): ActivityPage {
         val query = "filter=${filter.wire}&unread=$unread" + (cursor?.let { "&cursor=${java.net.URLEncoder.encode(it, "UTF-8")}" } ?: "")
         var page: ActivityPage = get("/api/notifications/inbox?$query", token)

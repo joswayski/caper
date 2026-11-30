@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 const COPIED_FOR: Duration = Duration::from_secs(2);
 /// Web's membership reconcile interval.
 const REFRESH: Duration = Duration::from_secs(15);
+/// The rail's new order didn't save (web's notice).
+const ORDER_FAILED: &str = "Couldn't save the new order of your spaces.";
 
 /// The form window.
 #[derive(Clone, PartialEq, Debug)]
@@ -151,6 +153,8 @@ pub(super) struct Admin {
     refreshing: bool,
     /// Advanced by each change made here: an older refresh is dropped.
     changes: u64,
+    /// The rail's new order is being saved.
+    ordering: bool,
     ticking: bool,
     /// The open space's icon change.
     pub(super) icon: super::picture::IconStatus,
@@ -1120,6 +1124,32 @@ impl App {
         self.render_admin();
     }
 
+    /// Rearranges the rail to `ids` (a dragged tile's drop, or Alt+Up and
+    /// Alt+Down) at once, then saves the order. Spaces `ids` doesn't name
+    /// (arrived meanwhile) keep their places after the rest.
+    pub(super) fn order_spaces(self: &Rc<Self>, ids: &[String]) {
+        {
+            let Ok(mut state) = self.state.try_borrow_mut() else {
+                return;
+            };
+            let mut rest = std::mem::take(&mut state.spaces);
+            let mut ordered = Vec::with_capacity(rest.len());
+            for id in ids {
+                if let Some(at) = rest.iter().position(|space| &space.id == id) {
+                    ordered.push(rest.remove(at));
+                }
+            }
+            ordered.append(&mut rest);
+            let spaces: Vec<String> = ordered.iter().map(|space| space.id.clone()).collect();
+            state.spaces = ordered;
+            state.layout += 1;
+            state.admin.ordering = state.token.is_some();
+            // Also drops a membership refresh that left before the drop.
+            self.admin(&mut state, AdminOperation::OrderSpaces { spaces });
+        }
+        self.render();
+    }
+
     /// Sends a change; its window shows it is in progress until it answers.
     fn admin(&self, state: &mut State, operation: AdminOperation) {
         let Some(token) = state.token.clone() else {
@@ -1147,6 +1177,10 @@ impl App {
         state.layout += 1;
         let result = match result {
             Ok(result) => result,
+            Err(_) if std::mem::take(&mut state.admin.ordering) => {
+                state.error = Some(ORDER_FAILED.into());
+                return;
+            }
             Err(error) => {
                 let error = admin_error(error);
                 if dialog_open && busy {
@@ -1177,6 +1211,7 @@ impl App {
             AdminResult::SpaceDeleted(id) | AdminResult::SpaceLeft(id) => {
                 self.forget_space(state, &id);
             }
+            AdminResult::SpacesOrdered => admin.ordering = false,
             AdminResult::ChannelCreated(channel) => {
                 if let Some(detail) = &mut state.detail {
                     detail.channels.push(channel.clone());

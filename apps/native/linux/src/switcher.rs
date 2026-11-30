@@ -302,6 +302,11 @@ impl App {
             gdk::Key::Up | gdk::Key::Down | gdk::Key::KP_Up | gdk::Key::KP_Down
                 if alt && !control =>
             {
+                // On a focused space tile they move it instead (`rail_drag`).
+                let forward = matches!(key, gdk::Key::Down | gdk::Key::KP_Down);
+                if !shift && self.rail_step(forward) {
+                    return true;
+                }
                 self.step_conversation(matches!(key, gdk::Key::Down | gdk::Key::KP_Down), shift);
                 true
             }

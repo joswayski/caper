@@ -876,13 +876,19 @@ join dialog and loads its preview, after sign-in and the profile step if needed.
 
 ### Invitation consent and abuse limits
 
-`GET /api/spaces` returns active `spaces`, metadata-only pending `invitations`
+`GET /api/spaces` returns active `spaces` in the member's rail order, metadata-only pending `invitations`
 (space ID, name, owner ID and `inviter: {username, displayName}` from the owner's
 current profile), and `limits`. Pending invitations live in `space_invitations`,
 not `space_members`: they grant no space-detail, membership, channel, history,
 presence, WebSocket or media access. Acceptance alone inserts membership and
 checks the total-membership quota under database locks. No private-channel
 grants are implicit.
+
+Each member orders their own spaces rail by dragging tiles (press and hold first
+on touch) or with Alt+Up/Down (Option on macOS) on every client.
+`PUT /api/spaces/order` with `{spaces: [id, ...]}` saves the order in
+`space_members.rail_position` (204; unknown IDs are ignored). Spaces left out,
+such as one joined meanwhile, sort after the ordered ones by name.
 
 | Operation | Route | Result |
 | --- | --- | --- |

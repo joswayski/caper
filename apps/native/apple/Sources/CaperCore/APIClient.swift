@@ -63,6 +63,7 @@ private struct ReactionInput: Encodable { let emoji: String; let active: Bool }
 private struct PinInput: Encodable { let active: Bool }
 private struct EditInput: Encodable { let text: String; let expectedRevision: Int }
 private struct SpaceInput: Encodable { let name: String }
+private struct SpaceOrderInput: Encodable { let spaces: [String] }
 private struct ChannelInput: Encodable {
     let name: String
     let privateChannel: Bool
@@ -402,6 +403,11 @@ public actor APIClient {
 
     public func deleteSpace(id: String) async throws {
         let _: Empty = try await request("api/spaces/\(try pathID(id))", method: "DELETE")
+    }
+
+    /// Saves the rail's order for this account: every space ID, top to bottom.
+    public func orderSpaces(_ ids: [String]) async throws {
+        let _: Empty = try await request("api/spaces/order", method: "PUT", body: SpaceOrderInput(spaces: try ids.map { try pathID($0) }))
     }
 
     public func createChannel(spaceID: String, name: String, privateChannel: Bool) async throws -> Channel {

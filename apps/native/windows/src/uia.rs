@@ -357,6 +357,7 @@ pub fn focused(a: &App) -> Option<Id> {
         crate::Side::Channel(i) => Id::Channel(i),
         crate::Side::Direct(k) => Id::Direct(k),
         crate::Side::Inbox(k) => Id::Inbox(k),
+        crate::Side::Space(i) => Id::Space(i),
     });
     side.filter(|&id| exists(a, id))
         .or_else(|| (a.c.has_conversation() && exists(a, Id::History)).then_some(Id::History))
@@ -2083,6 +2084,10 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 // A chip's who-reacted summary, as its card shows it.
                 UIA_HelpTextPropertyId => match id {
                     Id::Resize(_) => VARIANT::from(BSTR::from(crate::panes::HELP)),
+                    // A space that can be moved says how, as dragging it does.
+                    Id::Space(i) if a.space_orderable(i) => {
+                        VARIANT::from(BSTR::from(crate::space_order::HELP))
+                    }
                     Id::Control(i, Action::Chip(k)) => {
                         let m = &a.c.messages[i];
                         a.live
@@ -2383,6 +2388,10 @@ impl IRawElementProviderFragment_Impl for Node_Impl {
                 }
                 Id::Inbox(k) => {
                     a.focus_side(crate::Side::Inbox(k));
+                    a.side_ring = true;
+                }
+                Id::Space(i) => {
+                    a.focus_side(crate::Side::Space(i));
                     a.side_ring = true;
                 }
                 Id::Resize(p) => a.focus_pane(p),
@@ -3406,6 +3415,21 @@ pub fn raise_rows_changed() {
             let mut id = runtime_id(Id::History);
             let _ = UiaRaiseStructureChangedEvent(
                 &node(Id::History),
+                StructureChangeType_ChildrenInvalidated,
+                id.as_mut_ptr(),
+                3,
+            );
+        }
+    }
+}
+
+/// The rail's spaces changed order: its tiles are read again.
+pub fn raise_rail_changed() {
+    unsafe {
+        if UiaClientsAreListening().as_bool() {
+            let mut id = runtime_id(Id::Rail);
+            let _ = UiaRaiseStructureChangedEvent(
+                &node(Id::Rail),
                 StructureChangeType_ChildrenInvalidated,
                 id.as_mut_ptr(),
                 3,

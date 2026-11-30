@@ -58,6 +58,7 @@ import {
   type SpaceUpdate,
 } from "../account/profiles";
 import { ChatHistoryError, loadChatHistory } from "../chat/client";
+import { haptics } from "../haptics";
 import { forwardedConversation } from "../chat/Forwarding";
 import { MessageLinkContext, resolveMessageLink } from "../chat/MessageLinkCards";
 import { messageLink, type MessageLink } from "../chat/message-links";
@@ -151,6 +152,7 @@ import {
   listSpaceInvitations,
   listSpaces,
   normalizeChannelName,
+  orderSpaces,
   removeChannelMember,
   removeSpaceMember,
   spaceNameError,
@@ -2139,6 +2141,7 @@ const SpaceRailItem = memo(function SpaceRailItem({
   mentionCount,
   connected,
   voiceActive,
+  shift,
   onChoose,
   onPrefetch,
   onMenu,
@@ -2151,6 +2154,8 @@ const SpaceRailItem = memo(function SpaceRailItem({
   mentionCount: number;
   connected: boolean;
   voiceActive: boolean;
+  /** While dragging: how far this tile is moved from its place, or "lifted" for the dragged one. */
+  shift?: number | { lifted: number };
   onChoose: (spaceId: string) => void;
   onPrefetch: (spaceId: string) => void;
   onMenu?: (space: Space, tile: DOMRect) => void;
@@ -2180,6 +2185,12 @@ const SpaceRailItem = memo(function SpaceRailItem({
       data-icon={pictureSource(space.iconAsset, space.iconUrl)}
       data-muted={muted ? "" : undefined}
       data-voice={voiceActive ? "" : undefined}
+      data-lifted={typeof shift === "object" ? "" : undefined}
+      style={
+        shift === undefined
+          ? undefined
+          : { transform: `translateY(${typeof shift === "object" ? shift.lifted : shift}px)` }
+      }
     >
       {unread && <i className="space-unread" aria-hidden="true" />}
       <button
@@ -2191,7 +2202,9 @@ const SpaceRailItem = memo(function SpaceRailItem({
         aria-haspopup={onMenu ? "menu" : undefined}
         onMouseEnter={() => onPrefetch(space.id)}
         onFocus={() => onPrefetch(space.id)}
-        onClick={() => {
+        onClick={(event) => {
+          // A drag ended on this tile: it moved the space rather than opening it.
+          if (event.currentTarget.closest(".space-rail")?.hasAttribute("data-dropped")) return;
           if (hold.current.opened) hold.current.opened = false;
           else onChoose(space.id);
         }}
@@ -2249,6 +2262,8 @@ const SpaceRail = memo(function SpaceRail({
   onOpenInvitation,
   onCreateSpace,
   onSpaceMenu,
+  onReorder,
+  onDragStart,
 }: {
   spaces: Space[];
   invitations: Space[];
@@ -2266,11 +2281,169 @@ const SpaceRail = memo(function SpaceRail({
   onOpenInvitation: (space: Space) => void;
   onCreateSpace: () => void;
   onSpaceMenu?: (space: Space, tile: DOMRect) => void;
+  /** Moves spaces by dragging their tiles, or Alt+Arrow keys; absent when signed out. */
+  onReorder?: (spaceIds: string[]) => void;
+  /** A drag began, so a menu opened by the same press should close. */
+  onDragStart?: () => void;
 }) {
+  const nav = useRef<HTMLElement>(null);
+  const [drag, showDrag] = useState<{ index: number; target: number; delta: number }>();
+  const dragging = useRef(drag);
+  const setDrag = (next: typeof drag) => {
+    dragging.current = next;
+    showDrag(next);
+  };
+  // The press that may become a drag: where it started and each tile's place then.
+  const press = useRef<{
+    id: number;
+    index: number;
+    y: number;
+    scroll: number;
+    tops: number[];
+    armed: boolean;
+    dragging: boolean;
+    timer?: number;
+  }>(undefined);
+  const latest = useRef({ spaces, onReorder, onDragStart });
+  latest.current = { spaces, onReorder, onDragStart };
+
+  useEffect(() => {
+    const rail = nav.current;
+    if (!rail) return;
+    // Once a touch drag holds, the finger moves the tile instead of scrolling the rail.
+    const hold = (event: TouchEvent) => {
+      if (press.current?.armed) event.preventDefault();
+    };
+    rail.addEventListener("touchmove", hold, { passive: false });
+    return () => rail.removeEventListener("touchmove", hold);
+  }, []);
+
+  const tiles = () => [...(nav.current?.querySelectorAll<HTMLElement>(":scope > .space-rail-item") ?? [])];
+  const end = (commit: boolean) => {
+    const current = press.current;
+    press.current = undefined;
+    if (!current) return;
+    window.clearTimeout(current.timer);
+    if (!current.dragging) return;
+    const state = dragging.current;
+    setDrag(undefined);
+    if (commit && state && state.target !== state.index) {
+      const ids = latest.current.spaces.map((space) => space.id);
+      const [moved] = ids.splice(state.index, 1);
+      ids.splice(state.target, 0, moved);
+      latest.current.onReorder?.(ids);
+    }
+    // The click that ends a mouse drag must not also open the space.
+    nav.current?.setAttribute("data-dropped", "");
+    window.setTimeout(() => nav.current?.removeAttribute("data-dropped"));
+  };
+  const move = (clientY: number) => {
+    const current = press.current;
+    const rail = nav.current;
+    if (!current?.dragging || !rail) return;
+    // Near an edge, a long rail scrolls toward the pointer.
+    const bounds = rail.getBoundingClientRect();
+    if (clientY < bounds.top + 32) rail.scrollTop -= 8;
+    else if (clientY > bounds.bottom - 32) rail.scrollTop += 8;
+    const { tops, index } = current;
+    const delta = Math.min(
+      Math.max(clientY - current.y + rail.scrollTop - current.scroll, tops[0] - tops[index]),
+      tops[tops.length - 1] - tops[index],
+    );
+    let target = 0;
+    for (let i = 1; i < tops.length; i++)
+      if (Math.abs(tops[i] - tops[index] - delta) < Math.abs(tops[target] - tops[index] - delta)) target = i;
+    setDrag({ index, target, delta });
+  };
+  const startDrag = (pointerId: number) => {
+    const current = press.current;
+    if (!current || current.dragging) return;
+    current.dragging = current.armed = true;
+    nav.current?.setPointerCapture(pointerId);
+    latest.current.onDragStart?.();
+    setDrag({ index: current.index, target: current.index, delta: 0 });
+  };
+  const shiftOf = (index: number) => {
+    if (!drag) return undefined;
+    if (index === drag.index) return { lifted: drag.delta };
+    const tops = press.current?.tops;
+    if (!tops) return undefined;
+    // Tiles between the dragged one's place and its target step into the gap.
+    if (drag.index < index && index <= drag.target) return tops[index - 1] - tops[index];
+    if (drag.target <= index && index < drag.index) return tops[index + 1] - tops[index];
+    return 0;
+  };
+
   return (
-    <nav className="space-rail" aria-label="Spaces">
+    <nav
+      ref={nav}
+      className="space-rail"
+      aria-label="Spaces"
+      data-dragging={drag ? "" : undefined}
+      onDragStart={(event) => event.preventDefault()}
+      onPointerDown={(event) => {
+        if (!onReorder || press.current || (event.pointerType === "mouse" && event.button !== 0)) return;
+        const items = tiles();
+        const index = items.findIndex((item) => item.contains(event.target as Node));
+        if (index < 0 || spaces[index]?.demo) return;
+        press.current = {
+          id: event.pointerId,
+          index,
+          y: event.clientY,
+          scroll: event.currentTarget.scrollTop,
+          tops: items.map((item) => item.offsetTop),
+          armed: event.pointerType === "mouse",
+          dragging: false,
+        };
+        // Touch: press and hold lifts the tile (the same hold that opens its menu).
+        if (event.pointerType !== "mouse") {
+          const pointerId = event.pointerId;
+          press.current.timer = window.setTimeout(() => {
+            if (press.current?.id !== pointerId) return;
+            press.current.armed = true;
+            haptics.hold();
+          }, 500);
+        }
+      }}
+      onPointerMove={(event) => {
+        const current = press.current;
+        if (current?.id !== event.pointerId) return;
+        const distance = Math.abs(event.clientY - current.y);
+        if (!current.dragging) {
+          if (!current.armed) {
+            // Moving before the hold is a scroll, not a drag.
+            if (distance > 8) end(false);
+            return;
+          }
+          if (distance < (event.pointerType === "mouse" ? 5 : 8)) return;
+          startDrag(event.pointerId);
+        }
+        move(event.clientY);
+      }}
+      onPointerUp={(event) => {
+        if (press.current?.id === event.pointerId) end(true);
+      }}
+      onPointerCancel={(event) => {
+        if (press.current?.id === event.pointerId) end(false);
+      }}
+      onLostPointerCapture={(event) => {
+        // Only the rail's own capture: a touched tile's implicit capture moves to the rail.
+        if (event.target === event.currentTarget && press.current?.id === event.pointerId) end(true);
+      }}
+      onKeyDown={(event) => {
+        // Alt+Up and Alt+Down move the focused space, as dragging does.
+        if (!onReorder || !event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+        const index = tiles().findIndex((item) => item.contains(event.target as Node));
+        const target = index + (event.key === "ArrowUp" ? -1 : 1);
+        if (index < 0 || target < 0 || target >= spaces.length || spaces[index].demo) return;
+        event.preventDefault();
+        const ids = spaces.map((space) => space.id);
+        [ids[index], ids[target]] = [ids[target], ids[index]];
+        onReorder(ids);
+      }}
+    >
       <SpaceGlow spaces={spaces} activeSpaceId={activeSpaceId} />
-      {spaces.map((space) => {
+      {spaces.map((space, index) => {
         const muted = isMuted(overrideFor(notifications, { spaceId: space.id })?.mutedUntil);
         const unread = unreadSpaces.find((item) => item.id === space.id);
         // The dot means anything new; the count is only mentions and replies to you.
@@ -2288,6 +2461,7 @@ const SpaceRail = memo(function SpaceRail({
             mentionCount={mentionCount}
             connected={connected}
             voiceActive={voiceActive}
+            shift={shiftOf(index)}
             onChoose={onChoose}
             onPrefetch={onPrefetch}
             onMenu={space.demo ? undefined : onSpaceMenu}
@@ -2883,6 +3057,14 @@ export default function Spaces({
   // Effects that outlive a render (requests, polls) read the latest rail and selection.
   const latestSpaces = useRef(spaces);
   latestSpaces.current = spaces;
+  const orderRevision = useRef(0);
+  const reorderSpaces = useCallback((ids: string[]) => {
+    orderRevision.current++;
+    const byId = new Map(latestSpaces.current.map((space) => [space.id, space]));
+    setSpaces(ids.flatMap((id) => byId.get(id) ?? []));
+    orderSpaces(ids).catch(() => setNotice("Couldn't save the new order of your spaces."));
+  }, []);
+  const closeRailMenu = useCallback(() => setRailMenu(undefined), []);
   const latestSelected = useRef(selected);
   latestSelected.current = selected;
   const membershipRevision = useRef(0);
@@ -3672,11 +3854,13 @@ export default function Spaces({
       refreshing = true;
       try {
         const revision = membershipRevision.current;
+        const ordered = orderRevision.current;
         const result = await listSpaces();
         if (!current) return;
         const available = new Set(result.spaces.map((space) => space.id));
         for (const space of latestSpaces.current) if (!available.has(space.id)) navigation.current.forget(space.id);
-        setSpaces(unlessSame(result.spaces));
+        // A list fetched before a drag still has the old order; the next poll has the new one.
+        if (ordered === orderRevision.current) setSpaces(unlessSame(result.spaces));
         setInvitations(unlessSame(result.invitations ?? []));
         const currentDetailId = shownDetail.current?.space.id;
         const currentSelection = latestSelected.current;
@@ -4574,6 +4758,8 @@ export default function Spaces({
       onOpenInvitation={onOpenInvitation}
       onCreateSpace={onCreateSpace}
       onSpaceMenu={onSpaceMenu}
+      onReorder={account ? reorderSpaces : undefined}
+      onDragStart={closeRailMenu}
     />
   );
   // Outside the rail: phones hide the rail, and its tile styles must not apply.
