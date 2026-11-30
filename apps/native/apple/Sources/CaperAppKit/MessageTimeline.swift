@@ -683,7 +683,8 @@ enum PendingAction { case retry, edit, dismiss }
 
     override func layout() {
         super.layout()
-        label.frame = NSRect(x: 0, y: 1, width: bounds.width, height: max(0, bounds.height - 2))
+        // The label draws its caps high (room for descenders); 2 points down centres them in the box.
+        label.frame = NSRect(x: 0, y: 2, width: bounds.width, height: max(0, bounds.height - 2))
     }
 }
 
@@ -1648,16 +1649,17 @@ enum PendingAction { case retry, edit, dismiss }
         // A label's cell draws its text 2 points in; the body has no inset.
         // Start the name 2 points early so it lines up with the message.
         author.frame = NSRect(x: 66, y: messageTop + 4, width: authorWidth, height: 20)
+        // Badges, time and the name's hover wash share the name's cap midline.
         var headerX = author.frame.maxX
         if !adminBadge.isHidden {
-            adminBadge.frame = NSRect(x: headerX + 6, y: messageTop + 6, width: adminBadge.preferredWidth, height: 15)
+            adminBadge.frame = NSRect(x: headerX + 6, y: messageTop + 4, width: adminBadge.preferredWidth, height: 15)
             headerX = adminBadge.frame.maxX
         }
         if !guestBadge.isHidden {
-            guestBadge.frame = NSRect(x: headerX + 6, y: messageTop + 6, width: guestBadge.preferredWidth, height: 15)
+            guestBadge.frame = NSRect(x: headerX + 6, y: messageTop + 4, width: guestBadge.preferredWidth, height: 15)
             headerX = guestBadge.frame.maxX
         }
-        timestamp.frame = NSRect(x: headerX + 7, y: messageTop + 7, width: timeWidth, height: 17)
+        timestamp.frame = NSRect(x: headerX + 7, y: messageTop + 6, width: timeWidth, height: 17)
         // The hover wash and focus ring get room around the name, which
         // otherwise touches their left edge. The label draws its text high in
         // its frame (room for descenders), so the wash rises 2 points to pad
