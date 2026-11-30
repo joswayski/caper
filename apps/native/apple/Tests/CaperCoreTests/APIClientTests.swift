@@ -2580,6 +2580,24 @@ final class APIClientTests: XCTestCase {
     }
 
     @MainActor
+    func testChoosingShownSpaceAgainKeepsIt() async {
+        let model = AppModel(api: client())
+        let space = Space(id: "space0000001", name: "S", ownerId: "owner0000001", demo: nil)
+        var detailRequests = 0
+        MockURLProtocol.handler = { request in
+            if request.url!.path == "/api/spaces/space0000001" { detailRequests += 1 }
+            return (200, Data(#"{"space":{"id":"space0000001","name":"S","ownerId":"owner0000001"},"channels":[],"members":[]}"#.utf8))
+        }
+        await model.select(space: space)
+        XCTAssertEqual(model.selectedSpaceID, "space0000001")
+        XCTAssertEqual(detailRequests, 1)
+
+        await model.select(space: space)
+        XCTAssertEqual(detailRequests, 1, "re-choosing the shown space must not reload and redraw it")
+        XCTAssertEqual(model.detail?.space.id, "space0000001")
+    }
+
+    @MainActor
     func testInvalidationFencesBlockedNavigationCompletion() async {
         let model = AppModel(api: client())
         let space = Space(id: "space0000001", name: "S", ownerId: "owner0000001", demo: nil)

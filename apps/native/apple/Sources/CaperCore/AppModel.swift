@@ -1367,7 +1367,7 @@ public final class AppModel {
                     // Only a still-joined channel is reopened; navigate checks that.
                     self.lastChannelBySpace[id] = channelID
                 }
-                await self.select(space: selected)
+                await self.navigate(space: selected, channelID: nil)
             }
             if case let .direct(conversationID)? = route, self.generation == attempt {
                 await self.openDirectMessage(id: conversationID)
@@ -1382,6 +1382,20 @@ public final class AppModel {
     }
 
     public func select(space: Space) async {
+        // Choosing the space already shown keeps it, as Android and web do:
+        // reopening it would refetch and redraw the whole workspace.
+        if selectedSpaceID == space.id, detail?.space.id == space.id, selectedDirectMessageID == nil,
+           visit == nil, !chat.isPreview, !chat.loadFailed {
+            if navigationTarget != nil || openingDirectID != nil {
+                navigationGeneration += 1
+                navigationTarget = nil
+                directHistoryTask?.cancel(); directHistoryTask = nil; openingDirectID = nil
+                openingSpaceID = nil; openingChannelID = nil
+                navigationError = nil
+            }
+            if !narrowLayout { navigationOpen = false }
+            return
+        }
         await navigate(space: space, channelID: nil)
     }
 
@@ -2781,7 +2795,7 @@ public final class AppModel {
         guard generation == attempt else { throw CancellationError() }
         invitations.removeAll { $0.id == invitation.id }
         spaces.removeAll { $0.id == accepted.id }; spaces.append(accepted)
-        await select(space: accepted)
+        await navigate(space: accepted, channelID: nil)
     }
 
     // MARK: Invite links
@@ -3624,7 +3638,7 @@ extension AppModel {
                     guard let invite = detail.channelInvitations.first(where: { $0.channel.id == channelID }) else {
                         error = "This invitation is no longer available."; return
                     }
-                    await select(space: space)
+                    await navigate(space: space, channelID: nil)
                     guard generation == attempt, notificationRouteRevision == routeRevision,
                           navigationGeneration == navigation + 1, selectedSpaceID == spaceID else { return }
                     notificationChannelInvitation = invite

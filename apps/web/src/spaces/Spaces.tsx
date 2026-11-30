@@ -4397,7 +4397,12 @@ export default function Spaces({
     leaveGroup: (conversation: DirectConversation) => setLeavingGroup(conversation),
   });
   sidebarActions.current = {
-    chooseSpace: (spaceId: string) => choose(spaceId),
+    // Choosing the space already shown keeps it, with its channel, instead of
+    // reopening the space, which would remount the conversation.
+    chooseSpace: (spaceId: string) => {
+      if (spaceId === selected.spaceId && !selected.dmId && !selected.visit) setBrowseOpen(false);
+      else choose(spaceId);
+    },
     prefetchSpace: (spaceId: string) => prefetch(spaceId),
     openInvitation: (space: Space) => (detail ? setRailInvitation(space) : choose(space.id)),
     createSpace: () => (account ? setDialog("space") : window.location.assign("/login")),

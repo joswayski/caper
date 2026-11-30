@@ -396,3 +396,48 @@ test("uncached space switch avoids aria-busy flash on fast loads and shows busy 
   expect(railButton("Beta").getAttribute("aria-busy")).toBe("false");
   expect(container.querySelector(".chat-title-text")?.textContent).toContain("design");
 });
+
+test("choosing the space already shown keeps its channel instead of reopening it", async () => {
+  installFetch();
+  await act(async () => {
+    root.render(
+      <Spaces
+        initialAccount={account}
+        initialSpaceList={{
+          spaces,
+          invitations: [],
+          limits: { ownedSpaces: 20, totalSpaces: 100, channelsPerSpace: 100 },
+        }}
+        initialDirects={directs}
+        initialSelection={{ spaceId: "space0000001", channelId: "chan00000001" }}
+        initialView={{
+          detail: details.space0000001,
+          channelId: "chan00000001",
+          history: histories.chan00000001,
+        }}
+      />,
+    );
+  });
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const alpha = Array.from(container.querySelectorAll<HTMLButtonElement>(".space-rail-item button")).find((button) =>
+    button.getAttribute("aria-label")?.startsWith("Alpha"),
+  )!;
+  const requests = () =>
+    vi.mocked(globalThis.fetch).mock.calls.filter(([input]) => String(input).includes("space0000001")).length;
+  const before = requests();
+  const alexBefore = fixture.avatarRenders.get("Alex") ?? 0;
+
+  for (let click = 0; click < 3; click++) {
+    await act(async () => {
+      alpha.click();
+    });
+  }
+
+  expect(window.location.search).toBe("?space=space0000001&channel=chan00000001");
+  expect(container.querySelector(".chat-title-text")?.textContent).toContain("general");
+  expect(requests()).toBe(before);
+  expect(fixture.avatarRenders.get("Alex") ?? 0).toBe(alexBefore);
+});
