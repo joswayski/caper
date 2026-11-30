@@ -303,8 +303,73 @@ import AppKit
     }
 }
 
-/// Schedule message on the Mac (see `UIKitScheduleDialog`): a calendar for
-/// the date and a time field, in the picked zone.
+/// A labelled input as web's `.chat-schedule-fields`: a caption over a
+/// bordered field holding a text-style date picker, in place of AppKit's
+/// bezeled calendar and stepper.
+@MainActor private final class AppKitScheduleField: NSStackView {
+    private let picker: NSDatePicker
+    private let box = NSView()
+    private var themeObserver: NSObjectProtocol?
+
+    init(_ caption: String, picker: NSDatePicker, elements: NSDatePicker.ElementFlags, accessory: NSView? = nil) {
+        self.picker = picker
+        super.init(frame: .zero)
+        orientation = .vertical; alignment = .leading; spacing = 6
+        translatesAutoresizingMaskIntoConstraints = false
+        picker.datePickerStyle = .textField
+        picker.datePickerElements = elements
+        picker.isBezeled = false; picker.isBordered = false; picker.drawsBackground = false
+        picker.focusRingType = .none
+        picker.font = AppKitKit.font(14, weight: .medium)
+        picker.setAccessibilityLabel(caption)
+        picker.translatesAutoresizingMaskIntoConstraints = false
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 8; box.layer?.borderWidth = 1
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(picker)
+        var constraints = [
+            box.heightAnchor.constraint(equalToConstant: 42),
+            picker.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
+            picker.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+        ]
+        if let accessory {
+            accessory.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(accessory)
+            constraints += [
+                accessory.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+                accessory.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+                picker.trailingAnchor.constraint(lessThanOrEqualTo: accessory.leadingAnchor, constant: -6),
+            ]
+        } else {
+            constraints.append(picker.trailingAnchor.constraint(lessThanOrEqualTo: box.trailingAnchor, constant: -10))
+        }
+        NSLayoutConstraint.activate(constraints)
+        let label = AppKitKit.label(caption, size: 12, color: AppKitKit.muted)
+        label.setAccessibilityElement(false)
+        addArrangedSubview(label); addArrangedSubview(box)
+        AppKitKit.fillWidth(box, of: self)
+        applyTheme()
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: CaperThemeStore.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyTheme() }
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+
+    private func applyTheme() {
+        picker.textColor = AppKitKit.text
+        box.layer?.backgroundColor = AppKitKit.composer.cgColor
+        box.layer?.borderColor = AppKitKit.border.cgColor
+    }
+}
+
+/// Schedule message on the Mac (see `UIKitScheduleDialog`): Date and Time
+/// fields side by side as on web, in the picked zone, with a month calendar
+/// in a popover from the date field.
 @MainActor final class AppKitScheduleDialog: NSView, AppKitDialogContent {
     private let chat: ChatModel
     private let message: ScheduledMessage?
@@ -313,6 +378,8 @@ import AppKit
     private var recipientTime: Bool
     private let day = NSDatePicker()
     private let clock = NSDatePicker()
+    private let calendar = NSDatePicker()
+    private var calendarPopover: NSPopover?
     private let heading = AppKitKit.label("", size: 13, weight: .bold)
     private let notice = AppKitKit.label("", size: 12, color: AppKitKit.muted)
     private let other = AppKitKit.label("", size: 12, color: AppKitKit.muted)
@@ -340,23 +407,34 @@ import AppKit
             control.setAccessibilityIdentifier("schedule-zone-switch")
             rows.append(control)
         }
-        rows.append(notice)
         let now = Date()
         let start = message?.sendDate.flatMap { $0 > now ? $0 : nil }
             ?? ScheduleTime.time(hour: 9, daysAfter: 1, from: now, in: current.zone) ?? now.addingTimeInterval(3600)
-        day.datePickerStyle = .clockAndCalendar
-        day.datePickerElements = .yearMonthDay
-        day.setAccessibilityLabel("Date")
-        clock.datePickerStyle = .textFieldAndStepper
-        clock.datePickerElements = .hourMinute
-        clock.setAccessibilityLabel("Time")
+        let pick = NSButton(image: NSImage(systemSymbolName: "calendar", accessibilityDescription: "Choose a date") ?? NSImage(),
+                            target: self, action: #selector(showCalendar(_:)))
+        pick.isBordered = false
+        pick.contentTintColor = AppKitKit.muted
+        pick.setAccessibilityIdentifier("schedule-calendar")
+        let dateField = AppKitScheduleField("Date", picker: day, elements: .yearMonthDay, accessory: pick)
+        let timeField = AppKitScheduleField("Time", picker: clock, elements: .hourMinute)
+        day.setAccessibilityIdentifier("schedule-date")
         clock.setAccessibilityIdentifier("schedule-time")
+        calendar.datePickerStyle = .clockAndCalendar
+        calendar.datePickerElements = .yearMonthDay
+        calendar.isBezeled = false; calendar.isBordered = false; calendar.drawsBackground = false
+        calendar.setAccessibilityLabel("Date")
+        calendar.target = self; calendar.action = #selector(calendarPicked(_:))
         for picker in [day, clock] {
             picker.dateValue = start
             picker.target = self; picker.action = #selector(pickerChanged(_:))
         }
+        // Date takes three fifths of the row and Time two, as web's grid.
+        let fields = NSStackView(views: [dateField, timeField])
+        fields.orientation = .horizontal; fields.alignment = .top; fields.spacing = 10
+        fields.translatesAutoresizingMaskIntoConstraints = false
+        dateField.widthAnchor.constraint(equalTo: timeField.widthAnchor, multiplier: 1.5).isActive = true
         error.isHidden = true
-        rows += [day, clock, other, error]
+        rows += [fields, other, notice, error]
         cancel = AppKitKitButton("Cancel") { [weak self] in if self?.dismissDisabled == false { close() } }
         cancel.keyEquivalent = "\u{1b}"
         submit = AppKitKitButton(actionTitle, kind: .primary) { [weak self] in self?.run() }
@@ -365,7 +443,7 @@ import AppKit
         let buttons = NSStackView(views: [spacer, cancel, submit]); buttons.orientation = .horizontal; buttons.spacing = 8
         rows.append(buttons)
         let body = AppKitKit.stack(rows, spacing: 12)
-        for row in [heading, notice, other, error, buttons] { AppKitKit.fillWidth(row, of: body) }
+        for row in [heading, fields, other, notice, error, buttons] { AppKitKit.fillWidth(row, of: body) }
         addSubview(header); addSubview(body)
         NSLayoutConstraint.activate([
             header.leadingAnchor.constraint(equalTo: leadingAnchor), header.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -403,11 +481,42 @@ import AppKit
         render()
     }
 
+    /// The month calendar, in a popover under the date field's button.
+    @objc private func showCalendar(_ sender: NSButton) {
+        if calendarPopover?.isShown == true { calendarPopover?.close(); return }
+        calendar.dateValue = day.dateValue
+        calendar.removeFromSuperview()
+        calendar.translatesAutoresizingMaskIntoConstraints = false
+        let holder = NSView()
+        holder.addSubview(calendar)
+        NSLayoutConstraint.activate([
+            calendar.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 10),
+            calendar.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -10),
+            calendar.topAnchor.constraint(equalTo: holder.topAnchor, constant: 10),
+            calendar.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -10),
+        ])
+        let controller = NSViewController()
+        controller.view = holder
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = controller
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+        calendarPopover = popover
+    }
+
+    /// A day picked (or the month stepped) in the calendar fills the date field.
+    @objc private func calendarPicked(_ sender: NSDatePicker) {
+        day.dateValue = sender.dateValue
+        pickerChanged(day)
+    }
+
     private func zoneChanged() {
         let current = menu(), now = Date()
-        for picker in [day, clock] { picker.timeZone = current.zone }
-        day.minDate = ScheduleTime.calendar(current.zone).startOfDay(for: now)
-        day.maxDate = ScheduleTime.latest(from: now)
+        for picker in [day, clock, calendar] { picker.timeZone = current.zone }
+        for picker in [day, calendar] {
+            picker.minDate = ScheduleTime.calendar(current.zone).startOfDay(for: now)
+            picker.maxDate = ScheduleTime.latest(from: now)
+        }
         header.detailLabel?.stringValue = ScheduleTime.zoneSubtitle(current.zone, at: picked)
         heading.stringValue = current.heading ?? ""; heading.isHidden = current.heading == nil
         notice.stringValue = current.notice ?? ""; notice.isHidden = current.notice == nil
