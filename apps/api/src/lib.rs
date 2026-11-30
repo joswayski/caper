@@ -1252,7 +1252,11 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
                     .is_some_and(|path| {
                         matches!(
                             path.as_str(),
-                            "/api/updates/native" | "/api/whats-new" | "/api/stats"
+                            "/api/updates/native"
+                                | "/api/updates/ios"
+                                | "/api/updates/android"
+                                | "/api/whats-new"
+                                | "/api/stats"
                         )
                     });
                 let mut response = if request

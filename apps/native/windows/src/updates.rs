@@ -17,11 +17,11 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, Kil
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
-/// The shine's timer, and its rhythm: one sweep of `--motion-slow` × 6
-/// every eight seconds.
+/// The shine's timer, and its rhythm: one sweep of `--motion-slow` × 3
+/// every six seconds.
 pub const TIMER_SHINE: usize = 40;
-const SHINE_EVERY: f32 = 8.0;
-const SHINE_SWEEP: f32 = 0.26 * 6.0;
+const SHINE_EVERY: f32 = 6.0;
+const SHINE_SWEEP: f32 = 0.26 * 3.0;
 /// The prismatic edge, left to right (UpdateButtonShine's colours).
 const SHINE_COLORS: [u32; 5] = [0xA780F2, 0x68AFEC, 0x63D2C1, 0xD7CD82, 0xE58BB7];
 /// Repaints the review's version link while its hover fades.
@@ -518,7 +518,6 @@ impl App {
             fill_round(dc, r, RADIUS, &g.brushes.hover);
         }
         stroke_round(dc, r, RADIUS, &g.brushes.border);
-        self.draw_update_shine(dc, r)?;
         let l = crate::overlay::layout(g, "Update available", &g.formats.button, 1e6)?;
         let m = crate::gfx::metrics(&l);
         text::draw(
@@ -528,6 +527,8 @@ impl App {
             y + (h - m.height) / 2.0,
             &g.brushes.text,
         );
+        // Over the label, so the glint crosses its letters.
+        self.draw_update_shine(dc, r)?;
         Ok(())
     }
 
@@ -555,7 +556,7 @@ impl App {
 
     /// egui's and macOS's UpdateButtonShine: a still prismatic edge (a soft
     /// 4-DIP glow under a 1-DIP line, drawn inside the button) and one
-    /// short light sweep every eight seconds, clipped to the corners. The
+    /// quick light glint every six seconds, clipped to the corners. The
     /// label and hit target never move.
     fn draw_update_shine(&self, dc: &ID2D1DeviceContext, r: D2D_RECT_F) -> Result<()> {
         unsafe {
@@ -617,7 +618,7 @@ impl App {
                 },
                 None,
             );
-            // A 56-DIP band of white (16% at its middle), tilted 18°,
+            // A 56-DIP band of white (45% at its middle), tilted 18°,
             // crossing from 80 DIPs before the button to 80 after it.
             let h = r.bottom - r.top;
             let x = r.left - 80.0 + (r.right - r.left + 160.0) * progress;
@@ -628,7 +629,7 @@ impl App {
                 },
                 D2D1_GRADIENT_STOP {
                     position: 0.5,
-                    color: crate::gfx::color(0xFFFFFF, 0.16),
+                    color: crate::gfx::color(0xFFFFFF, 0.45),
                 },
                 D2D1_GRADIENT_STOP {
                     position: 1.0,

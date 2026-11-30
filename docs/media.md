@@ -3960,6 +3960,7 @@ native-specific backend.
 | --- | --- | --- |
 | GET | `/health`, `/api/health` | Unauthenticated health checks |
 | GET | `/api/updates/native` | Unauthenticated cached, signed desktop update metadata |
+| GET | `/api/updates/ios`, `/api/updates/android` | Unauthenticated cached newest store build for testers (`{build, version}`) |
 | POST | `/api/auth/email/request` | Request a 6-character, 10-minute email code; returns a challenge ID |
 | POST | `/api/auth/email/verify` | Consume a challenge and create a session (30 days, renewed by use) |
 | POST | `/api/auth/logout` | Revoke the current session |
@@ -4024,6 +4025,22 @@ app (`.app.update-error` for a Windows Setup install), which clients read as
 it. Windows/Linux show collapsed, expandable release notes; macOS keeps its AppKit
 alert. If an installed updater cannot update itself, run the newer Windows Setup
 over the existing installation (do not uninstall). Never reuse a build number.
+
+### Phone update notice
+
+Once TestFlight or Google Play has a release's phone build for testers,
+`release.yml` writes `latest-ios.json` or `latest-android.json`
+(`{"build":2026111903,"version":"2026.11.19.3"}`) to `native-latest` with
+`scripts/phone-latest.sh`, which never moves backwards. `/api/updates/ios` and
+`/api/updates/android` serve them with the same 60-second per-process cache and
+`502` back-off as the desktop metadata (1 KiB limit, positive `build`, non-empty
+`version`). Release builds of the iPhone app and Play-installed Android app check
+when they come to the front and show **Update available** above the account bar
+while that build is newer than their own (iPhone: CFBundleVersion's build before
+the upload attempt; Android: versionCode). It opens TestFlight or Google Play.
+External TestFlight testers and Play's closed track can see it before their
+review finishes; internal testers already have the build. Nothing is signed: the
+file only decides whether a store link shows.
 
 ### Desktop patch updates
 

@@ -119,6 +119,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         return button
     }()
     private let observer = ModelObserver()
+    private lazy var updateButton = UpdateAvailableButton(api: model.api)
 
     private func openSettings() {
         guard live, model.account != nil, presentedViewController == nil else { return }
@@ -509,14 +510,19 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     /// the account menu.
     private func buildAccountBar() {
         let box = UIStackView()
+        // "Update available" sits above the account bar, as on desktop.
+        let column = UIStackView(arrangedSubviews: [updateButton, box])
+        column.axis = .vertical
+        column.spacing = 8
+        column.translatesAutoresizingMaskIntoConstraints = false
         // Phones: full width beneath the rail and card. Wide: inside the sidebar.
         phoneConstraints += [
-            box.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            box.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            column.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            column.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
         ]
         wideConstraints += [
-            box.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            box.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            column.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            column.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
         ]
         box.axis = .vertical
         box.backgroundColor = UIKitStyle.raised
@@ -524,8 +530,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         box.layer.borderWidth = 1
         box.layer.borderColor = UIKitStyle.border.cgColor
         box.clipsToBounds = true
-        box.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(box)
+        view.addSubview(column)
 
         voiceErrorText.numberOfLines = 0
         let dismiss = IconButton(icon: "x", label: "Dismiss voice error", size: 14, side: 44) { [weak self] in self?.model.voice.error = nil }
@@ -584,8 +589,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         accountRows.isHidden = true; accountRule.isHidden = true; feedbackRow.isHidden = true
         [voiceError, accountRows, accountRule, row].forEach(box.addArrangedSubview)
         NSLayoutConstraint.activate([
-            box.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 12),
-            box.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            column.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 12),
+            column.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             // 52pt, taller when a large text size wraps the name's line.
             accountRule.heightAnchor.constraint(equalToConstant: 1),
             row.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),

@@ -1,5 +1,7 @@
-//! Public desktop update metadata. Cache the exact manifest bytes and detached
+//! Public update metadata. Desktop: the exact manifest bytes and detached
 //! signature in one response; clients still verify with their compiled-in key.
+//! Phones: the newest build TestFlight or Google Play hands to testers, which
+//! only decides whether the app shows "Update available".
 use crate::{ApiError, AppState};
 use axum::{
     Json, Router,
@@ -9,8 +11,9 @@ use axum::{
     routing::get,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::future::Future;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
@@ -19,17 +22,38 @@ const MANIFEST_URL: &str =
 const CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_SIGNATURE_BYTES: usize = 1024;
+const MAX_PHONE_BYTES: usize = 1024;
 
 pub(super) struct Updates {
     client: reqwest::Client,
     upstream: String,
-    cache: Mutex<Cache>,
+    cache: Mutex<Cache<Envelope>>,
+    ios: Mutex<Cache<PhoneRelease>>,
+    android: Mutex<Cache<PhoneRelease>>,
 }
 
-struct Cache {
-    value: Option<Envelope>,
+struct Cache<T> {
+    value: Option<T>,
     fetched: Instant,
     refresh_after: Instant,
+}
+
+impl<T> Cache<T> {
+    fn new() -> Mutex<Self> {
+        Mutex::new(Self {
+            value: None,
+            fetched: Instant::now(),
+            refresh_after: Instant::now(),
+        })
+    }
+}
+
+/// release.yml writes `latest-<platform>.json` beside `latest.json` once the
+/// store has the build (`build` as in the desktop manifest).
+#[derive(Clone, Serialize, Deserialize)]
+struct PhoneRelease {
+    build: u64,
+    version: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -49,36 +73,38 @@ impl Updates {
                 .build()
                 .expect("valid updater HTTP client"),
             upstream: MANIFEST_URL.into(),
-            cache: Mutex::new(Cache {
-                value: None,
-                fetched: Instant::now(),
-                refresh_after: Instant::now(),
-            }),
+            cache: Cache::new(),
+            ios: Cache::new(),
+            android: Cache::new(),
         }
     }
 
     async fn response(&self) -> Result<Response, ApiError> {
-        // Hold the lock across the bounded refresh: concurrent misses share one
-        // GitHub fetch per process, including during a release or upstream outage.
-        let mut cache = self.cache.lock().await;
-        if Instant::now() >= cache.refresh_after {
-            cache.value = self.fetch().await.ok();
-            cache.fetched = Instant::now();
-            // Back off failed refreshes too. Do not serve indefinitely stale
-            // releases: a 502 lets the desktop try GitHub directly instead.
-            cache.refresh_after = cache.fetched + CACHE_TTL;
+        serve(&self.cache, || self.fetch()).await
+    }
+
+    async fn phone(&self, platform: &str) -> Result<Response, ApiError> {
+        let cache = if platform == "ios" {
+            &self.ios
+        } else {
+            &self.android
+        };
+        serve(cache, || self.fetch_phone(platform)).await
+    }
+
+    async fn fetch_phone(&self, platform: &str) -> Result<PhoneRelease, ApiError> {
+        let folder = self
+            .upstream
+            .rsplit_once('/')
+            .map_or("", |(folder, _)| folder);
+        let bytes = self
+            .fetch_limited(&format!("{folder}/latest-{platform}.json"), MAX_PHONE_BYTES)
+            .await?;
+        let release: PhoneRelease = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        if release.build == 0 || release.version.trim().is_empty() {
+            return Err(unavailable());
         }
-        let value = cache.value.as_ref().ok_or_else(unavailable)?;
-        let mut response = Json(value.clone()).into_response();
-        response.headers_mut().insert(
-            "cache-control",
-            HeaderValue::from_static("public, max-age=60"),
-        );
-        response.headers_mut().insert(
-            "age",
-            HeaderValue::from_str(&cache.fetched.elapsed().as_secs().to_string()).unwrap(),
-        );
-        Ok(response)
+        Ok(release)
     }
 
     async fn fetch(&self) -> Result<Envelope, ApiError> {
@@ -129,12 +155,50 @@ impl Updates {
     }
 }
 
+/// Hold the lock across the bounded refresh: concurrent misses share one
+/// GitHub fetch per process, including during a release or upstream outage.
+async fn serve<T: Clone + Serialize, F: Future<Output = Result<T, ApiError>>>(
+    cache: &Mutex<Cache<T>>,
+    fetch: impl FnOnce() -> F,
+) -> Result<Response, ApiError> {
+    let mut cache = cache.lock().await;
+    if Instant::now() >= cache.refresh_after {
+        cache.value = fetch().await.ok();
+        cache.fetched = Instant::now();
+        // Back off failed refreshes too. Do not serve indefinitely stale
+        // releases: a 502 lets the desktop try GitHub directly instead.
+        cache.refresh_after = cache.fetched + CACHE_TTL;
+    }
+    let value = cache.value.as_ref().ok_or_else(unavailable)?;
+    let mut response = Json(value.clone()).into_response();
+    response.headers_mut().insert(
+        "cache-control",
+        HeaderValue::from_static("public, max-age=60"),
+    );
+    response.headers_mut().insert(
+        "age",
+        HeaderValue::from_str(&cache.fetched.elapsed().as_secs().to_string()).unwrap(),
+    );
+    Ok(response)
+}
+
 fn unavailable() -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, "update metadata unavailable")
 }
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/api/updates/native", get(metadata))
+    Router::new()
+        .route("/api/updates/native", get(metadata))
+        .route(
+            "/api/updates/ios",
+            get(|State(state): State<AppState>| async move { state.updates.phone("ios").await }),
+        )
+        .route(
+            "/api/updates/android",
+            get(
+                |State(state): State<AppState>| async move { state.updates.phone("android").await },
+            ),
+        )
 }
 
 async fn metadata(State(state): State<AppState>) -> Result<Response, ApiError> {
@@ -160,6 +224,7 @@ mod tests {
         signature_status: AtomicUsize,
         manifest_override: Mutex<Option<String>>,
         signature_override: Mutex<Option<String>>,
+        ios: Mutex<String>,
     }
 
     fn manifest(build: u64) -> String {
@@ -175,39 +240,49 @@ mod tests {
             signature_status: AtomicUsize::new(200),
             manifest_override: Mutex::new(None),
             signature_override: Mutex::new(None),
+            ios: Mutex::new(r#"{"build":2026111903,"version":"2026.11.19.3"}"#.into()),
         });
-        let router = Router::new()
-            .route(
-                "/latest.json",
-                get(|State(state): State<Arc<Upstream>>| async move {
-                    state.calls.fetch_add(1, Ordering::SeqCst);
-                    state
-                        .manifest_override
-                        .lock()
-                        .await
-                        .clone()
-                        .unwrap_or_else(|| manifest(state.build.load(Ordering::SeqCst)))
-                }),
-            )
-            .route(
-                "/latest.json.sig",
-                get(|State(state): State<Arc<Upstream>>| async move {
-                    state.calls.fetch_add(1, Ordering::SeqCst);
-                    (
-                        StatusCode::from_u16(state.signature_status.load(Ordering::SeqCst) as u16)
-                            .unwrap(),
+        let router =
+            Router::new()
+                .route(
+                    "/latest.json",
+                    get(|State(state): State<Arc<Upstream>>| async move {
+                        state.calls.fetch_add(1, Ordering::SeqCst);
                         state
-                            .signature_override
+                            .manifest_override
                             .lock()
                             .await
                             .clone()
-                            .unwrap_or_else(|| {
-                                STANDARD.encode([state.build.load(Ordering::SeqCst) as u8; 64])
-                            }),
-                    )
-                }),
-            )
-            .with_state(upstream.clone());
+                            .unwrap_or_else(|| manifest(state.build.load(Ordering::SeqCst)))
+                    }),
+                )
+                .route(
+                    "/latest.json.sig",
+                    get(|State(state): State<Arc<Upstream>>| async move {
+                        state.calls.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::from_u16(
+                                state.signature_status.load(Ordering::SeqCst) as u16
+                            )
+                            .unwrap(),
+                            state
+                                .signature_override
+                                .lock()
+                                .await
+                                .clone()
+                                .unwrap_or_else(|| {
+                                    STANDARD.encode([state.build.load(Ordering::SeqCst) as u8; 64])
+                                }),
+                        )
+                    }),
+                )
+                .route(
+                    "/latest-ios.json",
+                    get(|State(state): State<Arc<Upstream>>| async move {
+                        state.ios.lock().await.clone()
+                    }),
+                )
+                .with_state(upstream.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -381,6 +456,50 @@ mod tests {
                 StatusCode::BAD_GATEWAY
             );
             assert!(updates.cache.lock().await.value.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn phone_routes_serve_only_a_valid_store_build_for_their_platform() {
+        let (updates, upstream) = fixture().await;
+        let mut state = AppState::new(
+            crate::Config::from_env(&crate::RuntimeEnvironment::default()).unwrap(),
+            Arc::new(crate::Cloudflare::new()),
+        );
+        state.updates = updates.clone();
+        let router = crate::app(state);
+        let get = |path: &'static str| {
+            let router = router.clone();
+            async move {
+                router
+                    .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+            }
+        };
+        let ios = get("/api/updates/ios").await;
+        assert_eq!(ios.status(), StatusCode::OK);
+        assert_eq!(ios.headers()["cache-control"], "public, max-age=60");
+        assert_eq!(
+            body(ios).await,
+            serde_json::json!({"build": 2026111903u64, "version": "2026.11.19.3"})
+        );
+        // No Android file upstream yet: unavailable, never the iPhone's build.
+        assert_eq!(
+            get("/api/updates/android").await.status(),
+            StatusCode::BAD_GATEWAY
+        );
+        for invalid in [
+            r#"{"build":0,"version":"2026.11.19.3"}"#,
+            r#"{"build":2026111903,"version":" "}"#,
+            r#"{"build":"2026111903","version":"2026.11.19.3"}"#,
+        ] {
+            *upstream.ios.lock().await = invalid.into();
+            updates.ios.lock().await.refresh_after = Instant::now();
+            assert_eq!(
+                get("/api/updates/ios").await.status(),
+                StatusCode::BAD_GATEWAY
+            );
         }
     }
 }

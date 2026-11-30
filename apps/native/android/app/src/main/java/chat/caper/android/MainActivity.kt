@@ -411,6 +411,8 @@ internal data class VoiceJoinIntent(
     val view = LocalView.current
     val workspaceReady = state.account != null && state.limits != null && !state.restoring &&
         (state.screen == SessionScreen.Home || state.screen is SessionScreen.Spaces)
+    // "Update available": whenever the app comes to the front.
+    LaunchedEffect(lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.phoneUpdate.check() } }
     LaunchedEffect(workspaceReady, lifecycle) {
         if (!workspaceReady) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -1872,8 +1874,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val view = LocalView.current
     // Do Not Disturb's end label while it is on (it turns off by itself at the end).
     val dndLabel = state.account?.let { rememberDndLabel(state.notificationSettings?.pausedUntil) }
+    // "Update available" above the account bar, as on desktop.
+    val updateAvailable by viewModel.phoneUpdate.available.collectAsStateWithLifecycle()
+    if (updateAvailable) UpdateAvailableButton(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp))
     // Match the one-line Material composer and its bottom inset, retaining touch targets.
-    Surface(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp), color = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+    Surface(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (updateAvailable) 8.dp else 12.dp, bottom = 16.dp), color = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
       Column {
         // Signed in, the panel grows upward: Notifications and (feedback team only) Feedback sit above the account row.
         if (state.account != null) {

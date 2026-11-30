@@ -265,6 +265,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     internal val whatsNew = WhatsNewClient(application, api)
+    internal val phoneUpdate = PhoneUpdateClient(application, api)
     internal fun refreshWhatsNew() { viewModelScope.launch { whatsNew.refresh() } }
     private val tokens = TokenStore(application)
     private val mutable = MutableStateFlow(AppUiState())

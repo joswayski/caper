@@ -6,8 +6,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-/// "Update available" with the shine Windows and macOS (UpdateButtonShine)
-/// draw: a still five-colour edge and a short light sweep every eight seconds,
+/// "Update available" with the shine every client draws: a still five-colour
+/// edge and a quick light glint across the label every six seconds,
 /// drawn over the button by a layer that takes no input, so the label and hit
 /// target never move. No edge while the
 /// button shows keyboard focus (its focus ring stays), nothing while it is
@@ -87,9 +87,9 @@ pub fn shine(button: &gtk::Button) -> gtk::Overlay {
     overlay
 }
 
-/// One sweep's length (`motion::SLOW` × 6) and how often one starts.
-const SHINE_SWEEP: f64 = 0.26 * 6.0;
-const SHINE_PERIOD: f64 = 8.0;
+/// One sweep's length (`motion::SLOW` × 3) and how often one starts.
+const SHINE_SWEEP: f64 = 0.26 * 3.0;
+const SHINE_PERIOD: f64 = 6.0;
 
 /// Sweeps play with animations on and the window in front.
 fn sweeping(layer: &gtk::DrawingArea) -> bool {
@@ -198,7 +198,7 @@ fn draw_shine(cr: &gtk::cairo::Context, width: f64, height: f64, edge: bool, swe
     let slant = 18f64.to_radians().tan();
     let light = gtk::cairo::LinearGradient::new(center - band, 0.0, center + band, 0.0);
     light.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.0);
-    light.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 41.0 / 255.0);
+    light.add_color_stop_rgba(0.5, 1.0, 1.0, 1.0, 0.45);
     light.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
     // Pattern space measures across the slant: x + (y - height / 2) tan 18°.
     light.set_matrix(gtk::cairo::Matrix::new(

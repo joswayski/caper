@@ -180,6 +180,24 @@ public actor APIClient {
         return try decoder.decode(WhatsNewSnapshot.self, from: data).validated(platform: platform, revision: revision)
     }
 
+    /// The newest phone build its store hands to testers (`/api/updates/ios`),
+    /// for "Update available". Public; never sends account tokens or cookies.
+    public func newestPhoneBuild(platform: String) async throws -> Int64 {
+        guard ["ios", "android"].contains(platform),
+              var url = URLComponents(url: baseURL, resolvingAgainstBaseURL: true) else { throw URLError(.badURL) }
+        url.path = "/api/updates/\(platform)"
+        url.query = nil; url.fragment = nil
+        guard let endpoint = url.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        request.httpShouldHandleCookies = false
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 1024 else { throw URLError(.badServerResponse) }
+        struct Release: Decodable { let build: Int64 }
+        let build = try JSONDecoder().decode(Release.self, from: data).build
+        guard build > 0 else { throw URLError(.cannotParseResponse) }
+        return build
+    }
+
     public func account() async throws -> Account? {
         do { return try await request("api/account/me") }
         catch let error as APIError where error.status == 401 { return nil }

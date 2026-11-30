@@ -44,6 +44,7 @@ on:
       - scripts/native_release_version.py
       - scripts/native_update_patches.py
       - scripts/native-update-retain.sh
+      - scripts/phone-latest.sh
       - scripts/play-upload.py
       - scripts/release_notes.py
       - scripts/store_builds.py
@@ -316,7 +317,8 @@ jobs:
       BUILD_NUMBER: ${{ needs.resolve.outputs.build }}.${{ github.run_attempt }}
     permissions:
       actions: read
-      contents: read
+      # Write: latest-ios.json on native-latest.
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@v4
@@ -393,6 +395,15 @@ jobs:
           export WHAT_TO_TEST="$(python3 scripts/release_notes.py "$RELEASE_SHA" ios \
             --answer "$RUNNER_TEMP/whats-new-answer/answer.json")"
           uv run --project "$RUNNER_TEMP/python-tooling" --locked --only-group publish python scripts/testflight-distribute.py
+      - name: Tell installed iPhone apps about this build
+        # Testers already have it; a failure here only delays the app's
+        # "Update available" until the next release.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CAPER_BUILD_NUMBER: ${{ needs.resolve.outputs.build }}
+        run: bash scripts/phone-latest.sh ios
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/asc.p8" "$RUNNER_TEMP/apple.json"
@@ -408,7 +419,8 @@ jobs:
       CAPER_VERSION: ${{ needs.resolve.outputs.version }}
     permissions:
       actions: read
-      contents: read
+      # Write: latest-android.json on native-latest.
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@v4
@@ -594,6 +606,13 @@ jobs:
             echo "::warning::Google Play upload attempt $attempt failed with a transient error; retrying."
             sleep $((attempt * 60))
           done
+      - name: Tell installed Android apps about this build
+        if: env.GOOGLE_PLAY_SERVICE_ACCOUNT != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/phone-latest.sh android
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/caper-release.jks" "$RUNNER_TEMP/android.json" "$RUNNER_TEMP/play.json"

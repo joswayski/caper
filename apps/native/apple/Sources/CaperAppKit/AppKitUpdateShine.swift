@@ -1,9 +1,9 @@
 import AppKit
 import CaperCore
 
-/// The "Update available" decoration, as SwiftUI's UpdateButtonShine draws it:
-/// a still prismatic edge in five colours and a short light sweep every eight
-/// seconds. Only sublayers move; the button's label, frame and hit target
+/// The "Update available" decoration, as every client draws it: a still
+/// prismatic edge in five colours and a quick light glint across the button and
+/// its label every six seconds. Only sublayers move; the button's label, frame and hit target
 /// never animate. While the button has keyboard focus the decoration steps
 /// aside for the normal focus ring. Reduce Motion, an inactive window or a
 /// disabled button keeps the edge still (or hides it, when disabled).
@@ -19,8 +19,9 @@ import CaperCore
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var focused = false
-    /// CaperMotion.slow (0.26 s, --motion-slow) × 6, as in SwiftUI.
-    private static let duration = 0.26 * 6
+    /// CaperMotion.slow (0.26 s, --motion-slow) × 3, every six seconds.
+    private static let duration = 0.26 * 3
+    private static let period: TimeInterval = 6
     private static let colors: [NSColor] = [
         NSColor(srgbRed: 167/255, green: 128/255, blue: 242/255, alpha: 1),
         NSColor(srgbRed: 104/255, green: 175/255, blue: 236/255, alpha: 1),
@@ -40,7 +41,7 @@ import CaperCore
             layer.mask = mask
             decoration.addSublayer(layer)
         }
-        sweep.colors = [NSColor.clear.cgColor, NSColor.white.withAlphaComponent(0.16).cgColor, NSColor.clear.cgColor]
+        sweep.colors = [NSColor.clear.cgColor, NSColor.white.withAlphaComponent(0.45).cgColor, NSColor.clear.cgColor]
         sweep.startPoint = CGPoint(x: 0, y: 0.5); sweep.endPoint = CGPoint(x: 1, y: 0.5)
         sweep.anchorPoint = .zero
         sweep.setAffineTransform(CGAffineTransform(rotationAngle: 18 * .pi / 180))
@@ -100,7 +101,7 @@ import CaperCore
         if running {
             guard timer == nil else { return }
             shine()
-            timer = Timer.scheduledTimer(withTimeInterval: 8, repeats: true) { [weak self] _ in
+            timer = Timer.scheduledTimer(withTimeInterval: Self.period, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.shine() }
             }
         } else {

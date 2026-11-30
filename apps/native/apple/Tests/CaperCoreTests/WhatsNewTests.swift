@@ -106,4 +106,15 @@ final class WhatsNewTests: XCTestCase {
         }
         XCTAssertThrowsError(try value(Array(repeating: highlight, count: 6)).validated(platform: "ios", revision: revision(1)))
     }
+
+    func testPhoneUpdateReadsTheReleaseBuildBeforeTheUploadAttempt() {
+        let revision = String(repeating: "abcdef0123", count: 4)
+        XCTAssertEqual(PhoneUpdate.installedBuild(version: "2026111903.2", revision: revision), 2026111903)
+        XCTAssertEqual(PhoneUpdate.installedBuild(version: "2026111903", revision: revision), 2026111903)
+        // Development builds (no release revision, or Xcode's default build) never check.
+        XCTAssertNil(PhoneUpdate.installedBuild(version: "2026111903.1", revision: nil))
+        XCTAssertNil(PhoneUpdate.installedBuild(version: "2026111903.1", revision: "HEAD"))
+        XCTAssertNil(PhoneUpdate.installedBuild(version: ".1", revision: revision))
+        XCTAssertNil(PhoneUpdate.installedBuild(version: "0", revision: revision))
+    }
 }

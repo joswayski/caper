@@ -237,6 +237,9 @@ links live in `apps/web/src/downloads.ts` and stay hidden until set.
   are `<build>.<attempt>` (`2026111903.1`), unique across re-runs. `scripts/testflight-distribute.py` adds each
   build to every tester group and submits it for Beta App Review when an
   external group needs it.
+- Once a store has the build, the run records it for **Update available** in
+  the phone apps (see
+  [phone update notice](../../docs/media.md#phone-update-notice)).
 - Store reviewers sign in with the API's review account (`AUTH_REVIEW_EMAIL`,
   `AUTH_REVIEW_CODE`; see `docs/media.md`).
 
