@@ -3873,6 +3873,12 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO public.caper_squish_moods(mood,total) VALUES ('love',7),('starry',3),('happy',0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let (mut state, _) = state();
     state.database = Some(pool.clone());
@@ -3908,6 +3914,10 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             "longestVoiceCallMinutes": 60,
             "caperSquishes": 20,
             "caperFlings": 4,
+            "caperMoods": [
+                { "mood": "love", "count": 7 },
+                { "mood": "starry", "count": 3 },
+            ],
             "topReactions": [
                 { "emoji": "🎉", "count": 6 },
                 { "emoji": "😂", "count": 5 },
