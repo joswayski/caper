@@ -880,12 +880,16 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
 }
 
 /** Web's Send icon button: a soft chalk glow once there is something to send,
- *  not a solid fill; disabled, it steps back to neutral chrome. */
-@Composable internal fun ComposerSendButton(onClick: () -> Unit, modifier: Modifier, enabled: Boolean) {
+ *  not a solid fill; disabled, it steps back to neutral chrome. While the composer has nothing to
+ *  send ([visible] false) it is gone, not disabled: no space, focus or announcement, so the field
+ *  widens. It fades and scales up into place each time it returns; hiding is instant. */
+@Composable internal fun ComposerSendButton(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, visible: Boolean) {
+    if (!visible) return
     val shape = MaterialTheme.shapes.small
+    val shown = Modifier.entrance(MOTION_FAST, scale = 0.85f).then(modifier)
     FilledIconButton(
         onClick,
-        if (enabled) modifier.shadow(8.dp, shape, clip = false, ambientColor = Text, spotColor = Text).border(1.dp, Text.copy(alpha = 0.24f), shape) else modifier,
+        if (enabled) shown.shadow(8.dp, shape, clip = false, ambientColor = Text, spotColor = Text).border(1.dp, Text.copy(alpha = 0.24f), shape) else shown,
         enabled = enabled, shape = shape,
         colors = IconButtonDefaults.filledIconButtonColors(
             containerColor = Text.copy(alpha = 0.09f), contentColor = Text,
@@ -2271,6 +2275,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                     ComposerSendButton(
                                         sendReply, Modifier.padding(bottom = 8.dp).size(48.dp).semantics { contentDescription = "Send reply" },
                                         enabled = !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true && (draft.text.isNotBlank() || files.isNotEmpty()),
+                                        // Text, files (a staged voice reply is one) or this thread's failed reply.
+                                        visible = draft.text.isNotBlank() || files.isNotEmpty() || pending?.error != null,
                                     )
                                 }
                             }
@@ -2658,6 +2664,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                         { sendDraft() },
                                         // Centred on a one-line field (56dp in the 4dp trough), and near the bottom as the field grows.
                                         Modifier.padding(bottom = 8.dp).size(48.dp).semantics { contentDescription = "Send" }, enabled = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null,
+                                        // Text, files (a staged voice message is one) or this conversation's failed send.
+                                        visible = hasContent || state.pendingMessage?.takeIf { it.threadRootId == null }?.error != null,
                                     )
                                 }
                             }

@@ -579,6 +579,8 @@ export default function ProfileComposer({
     error: item.error,
     spoiler: item.spoiler,
   }));
+  /** Send shows only with something to send: text, files, a voice message or a send to retry. */
+  const sendable = !!draft.command || !!draft.text.trim() || !!draft.files.length;
   const canSend = !sending && (!!draft.text.trim() || !!draft.files.length);
 
   return (
@@ -643,8 +645,11 @@ export default function ProfileComposer({
       <form
         data-attach
         data-voice
+        data-send={sendable || undefined}
         onSubmit={(event) => {
           event.preventDefault();
+          // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
+          if (document.activeElement instanceof HTMLButtonElement) input.current?.focus();
           void submit();
         }}
       >
@@ -706,15 +711,19 @@ export default function ProfileComposer({
             returnFocus={input}
           />
           {recorder.button}
-          <button
-            type="submit"
-            className="chat-composer-send"
-            aria-label={draft.command ? "Retry send" : replyTarget ? "Send reply" : `Send to @${username}`}
-            title="Send"
-            disabled={!canSend}
-          >
-            <Send size={16} aria-hidden="true" />
-          </button>
+          {sendable && (
+            <button
+              type="submit"
+              className="chat-composer-send"
+              aria-label={draft.command ? "Retry send" : replyTarget ? "Send reply" : `Send to @${username}`}
+              title="Send"
+              disabled={!canSend}
+              // Keep the keyboard open: tapping send must not blur the draft.
+              onMouseDown={(event) => event.preventDefault()}
+            >
+              <Send size={16} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </form>
       {status && (

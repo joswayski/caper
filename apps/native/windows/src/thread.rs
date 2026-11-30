@@ -148,6 +148,8 @@ pub struct Pane {
     has_files: bool,
     pub attach_error: Option<String>,
     send_waiting: Option<(Vec<u16>, Vec<u64>)>,
+    /// Send's fade-in as it appears (`has_content`).
+    pub send: crate::motion::Appear,
     /// The quote belongs to this thread, never the channel composer.
     pub reply: Option<ReplyBar>,
     selecting: bool,
@@ -215,6 +217,7 @@ impl Pane {
             has_files: false,
             attach_error: None,
             send_waiting: None,
+            send: Default::default(),
             reply: None,
             selecting: false,
             selection: None,
@@ -409,6 +412,17 @@ impl Pane {
                     .is_empty())
     }
 
+    /// Whether the box holds anything to send (text, files or a send
+    /// waiting for them): Send shows only then, and the box takes its
+    /// place otherwise.
+    fn has_content(&self) -> bool {
+        has_content(
+            &self.composer.text,
+            self.has_files,
+            self.send_waiting.is_some(),
+        )
+    }
+
     fn reply_h(&self) -> f32 {
         self.reply.as_ref().map_or(0.0, |r| r.height + REPLY_GAP)
     }
@@ -536,8 +550,13 @@ impl Pane {
             check_y + (CHECK_H - lh) / 2.0,
             &g.brushes.muted,
         );
-        // Send beside the box: as web, a chalk wash and ring rather than a
-        // solid fill while there is something to send.
+        // Send beside the box only while it holds something to send, fading
+        // in as it appears: as web, a chalk wash and ring rather than a
+        // solid fill while it can send.
+        if !self.has_content() {
+            return Ok(());
+        }
+        let shown = self.send.opacity();
         let (sx, sy, sw, sh) = send_local(w, h, self.box_h);
         let r = rect(sx, sy, sx + sw, sy + sh);
         let enabled = self.can_send();
@@ -549,8 +568,14 @@ impl Pane {
             };
             let (fill, ring) = unsafe {
                 (
-                    dc.CreateSolidColorBrush(&gfx::color(crate::theme::text(), wash), None)?,
-                    dc.CreateSolidColorBrush(&gfx::color(crate::theme::text(), 0.24), None)?,
+                    dc.CreateSolidColorBrush(
+                        &gfx::color(crate::theme::text(), wash * shown),
+                        None,
+                    )?,
+                    dc.CreateSolidColorBrush(
+                        &gfx::color(crate::theme::text(), 0.24 * shown),
+                        None,
+                    )?,
                 )
             };
             fill_round(dc, r, 8.0, &fill);
@@ -568,7 +593,7 @@ impl Pane {
             // to look centred.
             rect(sx + 8.0, sy + 10.0, sx + sw - 10.0, sy + sh - 8.0),
             color,
-            alpha,
+            alpha * shown,
         );
         Ok(())
     }
@@ -675,38 +700,45 @@ fn close_local(width: f32, narrow: bool) -> Rect {
     }
 }
 
-/// The reply box's width.
-fn box_w(width: f32) -> f32 {
-    width - 2.0 * PAD - SEND - 8.0
+/// Whether a reply box with `text`, staged files or a send waiting for
+/// them has anything to send (whitespace alone is nothing).
+fn has_content(text: &[u16], files: bool, waiting: bool) -> bool {
+    files || waiting || !String::from_utf16_lossy(text).trim().is_empty()
+}
+
+/// The reply box's width, beside Send while it shows (`send`).
+fn box_w(width: f32, send: bool) -> f32 {
+    let send_w = if send { SEND + 8.0 } else { 0.0 };
+    width - 2.0 * PAD - send_w
 }
 
 /// Send, relative to the pane, at the bottom of a box `box_h` tall.
 fn send_local(width: f32, h: f32, box_h: f32) -> Rect {
     let by = h - 16.0 - box_h;
     (
-        PAD + box_w(width) + 8.0,
+        PAD + box_w(width, true) + 8.0,
         by + (box_h - 42.0).max(0.0),
         SEND,
         SEND,
     )
 }
 
-/// The reply box's text width, beside Insert emoji and Send a GIF (when
-/// it is shown).
-fn text_w(width: f32, gif: bool) -> f32 {
+/// The reply box's text width, beside Insert emoji, Send a GIF (when it is
+/// shown) and Send (`send`).
+fn text_w(width: f32, gif: bool, send: bool) -> f32 {
     let gif_w = if gif { crate::uploads::GIF_W } else { 0.0 };
-    box_w(width) - 2.0 * composer::PAD - crate::uploads::EMOJI_W - gif_w
+    box_w(width, send) - 2.0 * composer::PAD - crate::uploads::EMOJI_W - gif_w
 }
 
 /// Insert emoji, relative to the box, at the end of its first line.
-fn emoji_local(width: f32) -> Rect {
+fn emoji_local(width: f32, send: bool) -> Rect {
     let cy = composer::PAD + composer::LINE / 2.0;
-    (box_w(width) - 36.0, cy - 14.0, 28.0, 28.0)
+    (box_w(width, send) - 36.0, cy - 14.0, 28.0, 28.0)
 }
 
 /// Send a GIF, before Insert emoji (where egui's thread field keeps it).
-fn gif_local(width: f32) -> Rect {
-    let (x, y, w, h) = emoji_local(width);
+fn gif_local(width: f32, send: bool) -> Rect {
+    let (x, y, w, h) = emoji_local(width, send);
     (x - crate::uploads::EMOJI_W, y, w, h)
 }
 
@@ -1003,7 +1035,7 @@ impl App {
         Some((
             self.thread_x() + PAD,
             self.h - 16.0 - t.box_h,
-            box_w(t.width),
+            box_w(t.width, t.has_content()),
             t.box_h,
         ))
     }
@@ -1106,12 +1138,12 @@ impl App {
                     return None;
                 }
                 let (bx, by, _, _) = self.thread_box_rect()?;
-                let (x, y, w, h) = gif_local(t.width);
+                let (x, y, w, h) = gif_local(t.width, t.has_content());
                 Some((bx + x, by + y + t.composer.inset.1, w, h))
             }
             Part::Emoji => {
                 let (bx, by, _, _) = self.thread_box_rect()?;
-                let (x, y, w, h) = emoji_local(t.width);
+                let (x, y, w, h) = emoji_local(t.width, t.has_content());
                 Some((bx + x, by + y + t.composer.inset.1, w, h))
             }
             Part::RemovePreview => {
@@ -1121,6 +1153,9 @@ impl App {
                 Some((bx + r.left, by + r.top, r.right - r.left, r.bottom - r.top))
             }
             Part::Send => {
+                if !t.has_content() {
+                    return None;
+                }
                 let (x, y, w, h) = send_local(t.width, self.h, t.box_h);
                 Some((x0 + x, y, w, h))
             }
@@ -1204,7 +1239,10 @@ impl App {
         if self.thread_preview_card().is_some() {
             out.push(Part::RemovePreview);
         }
-        out.push(Part::Send);
+        // Send exists only while there is something to send.
+        if t.has_content() {
+            out.push(Part::Send);
+        }
         out
     }
 
@@ -1518,7 +1556,7 @@ impl App {
             pane.gif = self.gif_shown();
             pane.box_h = pane
                 .composer
-                .relayout(&self.g, text_w(pane.width, pane.gif))?
+                .relayout(&self.g, text_w(pane.width, pane.gif, pane.has_content()))?
                 .max(BOX_MIN);
             self.thread = Some(pane);
             if first {
@@ -1796,8 +1834,11 @@ impl App {
                     .as_ref()
                     .map(|_| crate::uploads::UPLOAD_WAIT.into())
             });
-        let (mut tiles, mut top) =
-            crate::uploads::strip(&vec![false; drafts.len()], box_w(t.width), false);
+        let (mut tiles, mut top) = crate::uploads::strip(
+            &vec![false; drafts.len()],
+            box_w(t.width, t.has_content()),
+            false,
+        );
         let bar = t.composer.format_height();
         for tile in &mut tiles {
             tile.top += bar;
@@ -1811,7 +1852,7 @@ impl App {
                     .layout(
                         &gfx::wide(notice),
                         &self.g.formats.file_detail,
-                        box_w(t.width) - 2.0 * composer::PAD,
+                        box_w(t.width, t.has_content()) - 2.0 * composer::PAD,
                     )
                     .map_or(18.0, |l| gfx::metrics(&l).height);
         }
@@ -1874,8 +1915,23 @@ impl App {
     /// Lays the reply box out again: its text, format buttons and link card.
     pub fn thread_box_changed(&mut self) {
         let gif = self.gif_shown();
-        let (files, _, top, _) = self.thread_uploads();
-        let has_files = !files.is_empty();
+        // Files decide whether Send shows, and so the box's width that lays
+        // them out.
+        if let Some(t) = &mut self.thread {
+            t.has_files = self
+                .live
+                .as_ref()
+                .is_some_and(|l| !l.composer_drafts(Some(&t.root)).is_empty());
+            if t.send.set(
+                t.has_content(),
+                crate::files::motion(),
+                std::time::Instant::now(),
+            ) {
+                // Send entered or left the UIA tree.
+                self.events |= EV_SCREEN;
+            }
+        }
+        let (_, _, top, _) = self.thread_uploads();
         let card = if self.thread_preview_card().is_some() {
             crate::preview::PREVIEW_H
         } else {
@@ -1887,10 +1943,12 @@ impl App {
         };
         t.composer.caret_on = true;
         t.gif = gif;
-        t.has_files = has_files;
         t.composer.inset.1 = top;
         t.composer.inset_bottom = card;
-        if let Ok(h) = t.composer.relayout(g, text_w(t.width, gif)) {
+        if let Ok(h) = t
+            .composer
+            .relayout(g, text_w(t.width, gif, t.has_content()))
+        {
             let h = h.max(BOX_MIN) + t.composer.inset.1 + card;
             if (h - t.box_h).abs() > 0.01 {
                 t.box_h = h;
@@ -1899,11 +1957,13 @@ impl App {
                 self.events |= EV_SCREEN;
             }
         }
-        // Send's look follows whether there is anything to send.
+        // Send's look (and whether it shows) follows whether there is
+        // anything to send; one that just appeared steps its fade.
         self.dirty.thread = true;
         self.dirty.thread_box = true;
         self.events |= EV_TEXT;
         self.need = true;
+        self.arm_arrivals();
         self.ime_position();
     }
 
@@ -2226,6 +2286,11 @@ impl App {
                     // Neither moves the keyboard out of the box.
                     Some(part @ (Part::Format(_) | Part::RemovePreview | Part::CancelReply)) => {
                         self.thread_activate(part)
+                    }
+                    // Send hides once the box is empty: keep typing in the box.
+                    Some(Part::Send) => {
+                        self.send_thread_reply();
+                        self.set_thread_focus(true);
                     }
                     Some(Part::Forward(i, part)) => {
                         self.set_thread_focus(false);
@@ -2583,7 +2648,7 @@ impl App {
                     );
                 }
                 if t.gif {
-                    let (x, y, w, h) = gif_local(t.width);
+                    let (x, y, w, h) = gif_local(t.width, t.has_content());
                     let y = y + t.composer.inset.1;
                     let r = rect(x, y, x + w, y + h);
                     if t.hover == Some(Part::Gif) {
@@ -2596,7 +2661,7 @@ impl App {
                     };
                     crate::uploads::gif_button(dc, r, 16.0, color);
                 }
-                let (x, y, w, h) = emoji_local(t.width);
+                let (x, y, w, h) = emoji_local(t.width, t.has_content());
                 let y = y + t.composer.inset.1;
                 if t.hover == Some(Part::Emoji) {
                     fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
@@ -2656,5 +2721,24 @@ mod tests {
             gfx::wide("ega")
         );
         assert!(copy_selection(None, row).is_empty());
+    }
+
+    #[test]
+    fn send_shows_only_with_something_to_send_and_the_box_takes_its_place() {
+        let text = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        assert!(!has_content(&text(""), false, false));
+        assert!(!has_content(&text(" \n "), false, false));
+        assert!(has_content(&text("hi"), false, false));
+        assert!(has_content(&text(""), true, false));
+        assert!(has_content(&text(""), false, true));
+        let width = 400.0;
+        assert_eq!(box_w(width, false) - box_w(width, true), SEND + 8.0);
+        assert_eq!(
+            text_w(width, true, false) - text_w(width, true, true),
+            SEND + 8.0
+        );
+        let (x, ..) = send_local(width, 600.0, BOX_MIN);
+        assert_eq!(x, PAD + box_w(width, true) + 8.0);
+        assert_eq!(x + SEND, width - PAD, "Send ends at the pane's padding");
     }
 }

@@ -224,6 +224,46 @@ impl Arrivals {
     }
 }
 
+/// A control that appears inside an already drawn panel (a composer's Send)
+/// fades in over `FAST`; hiding is instant. It steps on the arrival timer.
+#[derive(Default)]
+pub struct Appear {
+    shown: bool,
+    at: Option<Instant>,
+}
+
+impl Appear {
+    /// Records whether the control shows, and whether that changed: only
+    /// hidden to shown starts the fade, and only while animations are on.
+    pub fn set(&mut self, shown: bool, motion: bool, now: Instant) -> bool {
+        if !shown || !motion {
+            self.at = None;
+        } else if !self.shown {
+            self.at = Some(now);
+        }
+        std::mem::replace(&mut self.shown, shown) != shown
+    }
+
+    pub fn opacity(&self) -> f32 {
+        self.at
+            .map_or(1.0, |at| ease(at.elapsed().as_secs_f64() / FAST) as f32)
+    }
+
+    pub fn active(&self) -> bool {
+        self.at.is_some()
+    }
+
+    /// Whether to redraw (including the final frame), then forgets a
+    /// finished or cancelled fade.
+    pub fn tick(&mut self, enabled: bool) -> bool {
+        let active = self.at.is_some();
+        if !enabled || self.at.is_some_and(|at| at.elapsed().as_secs_f64() >= FAST) {
+            self.at = None;
+        }
+        active
+    }
+}
+
 /// The row is clipped to its final bounds, so a short rise never paints into
 /// its neighbor. Only the arriving rows need redrawing in the virtual surface.
 pub fn row(
@@ -326,10 +366,10 @@ impl App {
     fn arriving(&self) -> bool {
         self.rows.arrivals.active()
             || self.composer.format_arriving()
-            || self
-                .thread
-                .as_ref()
-                .is_some_and(|t| t.rows.arrivals.active() || t.composer.format_arriving())
+            || self.thread.as_ref().is_some_and(|t| {
+                t.rows.arrivals.active() || t.composer.format_arriving() || t.send.active()
+            })
+            || self.profile.as_ref().is_some_and(|c| c.send.active())
     }
 
     pub fn arm_arrivals(&self) {
@@ -360,6 +400,10 @@ impl App {
                 .is_empty();
             // A shown toolbar redraws, so its last frame lands at rest.
             self.dirty.thread_box |= t.composer.format_height() > 0.0;
+            self.dirty.thread |= t.send.tick(crate::files::motion());
+        }
+        if let Some(c) = &mut self.profile {
+            self.dirty.profile |= c.send.tick(crate::files::motion());
         }
         self.dirty.composer |= self.composer.format_height() > 0.0;
         if !self.arriving() {
@@ -452,5 +496,24 @@ mod tests {
         assert_eq!(a.progress("c"), 1.0);
         a.received("first", true, now);
         assert!(a.active());
+    }
+
+    #[test]
+    fn only_appearing_fades_and_reduced_motion_shows_at_once() {
+        let mut a = Appear::default();
+        let now = Instant::now();
+        assert!(a.set(true, true, now));
+        assert!(a.active() && a.opacity() < 1.0);
+        assert!(!a.set(true, true, now + std::time::Duration::from_secs(1)));
+        assert!(a.active(), "staying shown must not restart the fade");
+        assert!(a.set(false, true, now));
+        assert!(!a.active(), "hiding is instant");
+        a.set(true, false, now);
+        assert!(!a.active());
+        assert_eq!(a.opacity(), 1.0);
+        a.set(false, true, now);
+        a.set(true, true, now - std::time::Duration::from_secs(1));
+        assert!(a.tick(true), "the final frame still redraws");
+        assert!(!a.active() && !a.tick(true));
     }
 }

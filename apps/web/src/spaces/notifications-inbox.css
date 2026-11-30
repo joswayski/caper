@@ -416,4 +416,10 @@
   .inbox-inline-reply .chat-profile-composer form[data-voice]:has(.chat-gif-tool) .chat-rich-input {
     padding-right: 192px;
   }
+  .inbox-inline-reply .chat-profile-composer form[data-voice]:not([data-send]) .chat-rich-input {
+    padding-right: 96px;
+  }
+  .inbox-inline-reply .chat-profile-composer form[data-voice]:not([data-send]):has(.chat-gif-tool) .chat-rich-input {
+    padding-right: 146px;
+  }
 }

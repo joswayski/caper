@@ -30,6 +30,53 @@ public enum CaperAccessibility {
     }
 }
 
+/// A composer's Send arrives when there is something to send rather than
+/// popping in: a fade and a scale up from 85% about its centre, 150 ms with
+/// --ease-out (shared/design.css). Hiding stays instant; Reduce Motion and an
+/// off-screen view show it still. Call after unhiding it.
+@MainActor public enum SendArrival {
+    public static let duration: Double = 0.15
+    public static let scale: CGFloat = 0.85
+    #if os(macOS)
+    public static func play(_ view: NSView) {
+        view.layer?.removeAnimation(forKey: "send-arrival")
+        guard view.window != nil, !CaperAccessibility.reduceMotion else { return }
+        // Lay out first so a view that was never shown has its size.
+        view.superview?.layoutSubtreeIfNeeded()
+        guard let layer = view.layer else { return }
+        let half = CGPoint(x: view.bounds.width / 2, y: view.bounds.height / 2)
+        // An AppKit layer's anchor is its corner: scale about the centre instead.
+        let shrunk = CATransform3DTranslate(CATransform3DScale(CATransform3DMakeTranslation(half.x, half.y, 0), scale, scale, 1), -half.x, -half.y, 0)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0; fade.toValue = layer.opacity
+        let grow = CABasicAnimation(keyPath: "transform")
+        grow.fromValue = NSValue(caTransform3D: CATransform3DConcat(shrunk, layer.transform))
+        grow.toValue = NSValue(caTransform3D: layer.transform)
+        let entrance = CAAnimationGroup()
+        entrance.animations = [fade, grow]; entrance.duration = duration
+        entrance.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+        layer.add(entrance, forKey: "send-arrival")
+    }
+    #else
+    public static func play(_ view: UIView) {
+        view.layer.removeAllAnimations()
+        view.transform = .identity
+        guard view.window != nil, !CaperAccessibility.reduceMotion else { return }
+        view.superview?.layoutIfNeeded()
+        let alpha = view.alpha
+        view.alpha = 0
+        view.transform = CGAffineTransform(scaleX: scale, y: scale)
+        let animator = UIViewPropertyAnimator(duration: duration, timingParameters: UICubicTimingParameters(
+            controlPoint1: CGPoint(x: 0.16, y: 1), controlPoint2: CGPoint(x: 0.3, y: 1)))
+        animator.addAnimations {
+            view.alpha = alpha
+            view.transform = .identity
+        }
+        animator.startAnimation()
+    }
+    #endif
+}
+
 /// View original's highlight on the message it jumped to: full strength for a
 /// second, then a four-second quadratic ease-out back to the row's own look
 /// (web's cubic-bezier(0.33, 0.67, 0.67, 1)). Reduce Motion holds it for the

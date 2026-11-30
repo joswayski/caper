@@ -521,6 +521,8 @@ export default function ThreadPanel({
   if (!state.thread) return null;
   const count = Array.from(draft.text).length;
   const blocked = !!state.pendingSend && !pending;
+  /** Send shows only with something to send: text, files, a voice message or a reply to retry. */
+  const sendable = !!pending || !!draft.text.trim() || !!attachments?.drafts.length;
   const submit = async () => {
     if (
       !client ||
@@ -871,8 +873,11 @@ export default function ThreadPanel({
               className="chat-thread-send-row"
               data-attach={!!attachments || undefined}
               data-voice={!!attachments?.voice || undefined}
+              data-send={sendable || undefined}
               onSubmit={(event) => {
                 event.preventDefault();
+                // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
+                if (document.activeElement instanceof HTMLButtonElement) composer.current?.focus();
                 void submit();
               }}
             >
@@ -965,21 +970,24 @@ export default function ThreadPanel({
                 />
                 {voice.button}
               </div>
-              <button
-                type="submit"
-                disabled={
-                  sending ||
-                  blocked ||
-                  state.sendRejected ||
-                  state.phase !== "ready" ||
-                  state.thread.loading ||
-                  attachments?.sendWaiting ||
-                  (!pending && !draft.text.trim() && !attachments?.drafts.length)
-                }
-                aria-label="Send reply"
-              >
-                <Send size={18} />
-              </button>
+              {sendable && (
+                <button
+                  type="submit"
+                  disabled={
+                    sending ||
+                    blocked ||
+                    state.sendRejected ||
+                    state.phase !== "ready" ||
+                    state.thread.loading ||
+                    attachments?.sendWaiting
+                  }
+                  aria-label="Send reply"
+                  // Keep the keyboard open: tapping send must not blur the draft.
+                  onMouseDown={(event) => event.preventDefault()}
+                >
+                  <Send size={18} />
+                </button>
+              )}
               {count >= COUNTER_START && (
                 <small className="chat-counter" style={{ color: counterColor(count) }}>
                   {count.toLocaleString()} / 4,000

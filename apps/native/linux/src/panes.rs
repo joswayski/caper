@@ -335,6 +335,8 @@ impl App {
         }
         let gif = if composer.gif.is_visible() { 36 } else { 0 };
         // The panel's margins, Send, the attach button and the field's tools.
+        // Send's room counts even while it's hidden, so the microphone
+        // doesn't move as a draft starts or clears.
         let in_field = width - 36 - 44 - 22 - 108 - gif >= 120;
         let target = if in_field { &composer.line } else { slot };
         let mic = &composer.mic;

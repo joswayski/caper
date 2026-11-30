@@ -2136,10 +2136,16 @@ final class AttachmentTests: XCTestCase {
 
         await chat.openThread("Root00000001")
         XCTAssertFalse(chat.canSubmit(inThread: true), "another composer's files cannot enable Send reply")
+        XCTAssertFalse(chat.composerHasContent(inThread: true), "another composer's files do not show Send reply")
+        XCTAssertTrue(chat.composerHasContent(inThread: false), "the channel keeps its own draft and files")
+        chat.threadDraft = " \n "
+        XCTAssertFalse(chat.composerHasContent(inThread: true), "whitespace alone is nothing to send")
+        chat.threadDraft = ""
         let file = try AttachmentStaging.stage(data: Data("reply".utf8), filename: "reply.txt")
         chat.addAttachments([file], inThread: true)
         XCTAssertFalse(chat.canSubmit(inThread: true), "preparation/upload must finish first")
         XCTAssertTrue(chat.canPressSend(inThread: true), "Send can be pressed while files upload; it waits for them")
+        XCTAssertTrue(chat.composerHasContent(inThread: true), "a staged file shows Send reply")
         await waitUntil("thread upload") { chat.threadAttachmentDrafts.first?.attachment != nil }
         let assetID = try XCTUnwrap(chat.threadAttachmentDrafts.first?.attachment?.id)
         XCTAssertTrue(chat.canSubmit(inThread: true), "ready files need no text")
@@ -2148,6 +2154,7 @@ final class AttachmentTests: XCTestCase {
         XCTAssertNil(chat.error)
         XCTAssertNil(chat.pendingMessage)
         XCTAssertTrue(chat.threadAttachmentDrafts.isEmpty)
+        XCTAssertFalse(chat.composerHasContent(inThread: true), "Send reply leaves once the reply is confirmed")
         XCTAssertFalse(chat.threadBroadcast)
         let send = try XCTUnwrap(AttachmentURLProtocol.requests.last { $0.method == "POST" && $0.url.path.hasSuffix("/messages") })
         let body = try XCTUnwrap(json(send.body))

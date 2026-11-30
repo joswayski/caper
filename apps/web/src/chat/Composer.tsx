@@ -324,6 +324,8 @@ export default function Composer({
     }
   };
   const characterCount = Array.from(draft).length;
+  /** Send shows only with something to send: text, files, a voice message or a send to retry. */
+  const sendable = !!draft.trim() || !!attachments?.drafts.length || !!(pendingSend && !pendingSend.threadRootId);
   const error = validationError ?? attachments?.error;
   const canAttach = !!attachments?.enabled;
   const voice = useVoiceRecorder({
@@ -356,8 +358,11 @@ export default function Composer({
       <form
         data-attach={!!attachments || undefined}
         data-voice={!!attachments?.voice || undefined}
+        data-send={sendable || undefined}
         onSubmit={(event) => {
           event.preventDefault();
+          // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
+          if (document.activeElement instanceof HTMLButtonElement) composerRef.current?.focus();
           void submit();
         }}
       >
@@ -438,26 +443,21 @@ export default function Composer({
             }
           />
           {voice.button}
-          {/* Touch layouts get a visible send button, as in the native apps; a
-              keyboard's Enter still sends everywhere. */}
-          <button
-            type="submit"
-            className="chat-composer-send chat-composer-send-touch"
-            aria-label="Send message"
-            title="Send"
-            disabled={
-              disabled ||
-              !identityReady ||
-              sending ||
-              sendRejected ||
-              attachments?.sendWaiting ||
-              (!draft.trim() && !attachments?.drafts.length && !(pendingSend && !pendingSend.threadRootId))
-            }
-            // Keep the keyboard open: tapping send must not blur the textarea.
-            onMouseDown={(event) => event.preventDefault()}
-          >
-            <Send size={16} aria-hidden="true" />
-          </button>
+          {/* Touch layouts get a send button once there is something to send, as
+              in the native apps; a keyboard's Enter still sends everywhere. */}
+          {sendable && (
+            <button
+              type="submit"
+              className="chat-composer-send chat-composer-send-touch"
+              aria-label="Send message"
+              title="Send"
+              disabled={disabled || !identityReady || sending || sendRejected || attachments?.sendWaiting}
+              // Keep the keyboard open: tapping send must not blur the textarea.
+              onMouseDown={(event) => event.preventDefault()}
+            >
+              <Send size={16} aria-hidden="true" />
+            </button>
+          )}
         </div>
         {/* Inside the input's frame, under the draft, so it reads as part of the message. */}
         {preview.embed && (

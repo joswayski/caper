@@ -40,6 +40,12 @@ import Observation
     private var recording: Bool { VoiceMessageRecorder.shared.isRecording(VoiceComposerID(profilePersonID: activity?.draftKey ?? person.id)) }
     var editable: Bool { allowed && draft.editable && !recording }
     var canSend: Bool { allowed && !incoming && draft.canSend && !draft.presentingDialog && !recording }
+    /// Something to send: non-whitespace text, staged files (a staged voice
+    /// message is one) or a pending send awaiting Retry send. Without it Send
+    /// is hidden, not disabled; with it `canSend` decides whether it is enabled.
+    var hasContent: Bool {
+        draft.pending != nil || !draft.files.isEmpty || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     var highlight: MentionSource {
         MentionSource(members: person.username.map { [.member(id: person.id, username: $0, displayName: person.title)] } ?? [], specials: false)
     }
@@ -212,6 +218,10 @@ import AppKit
         attach.isEnabled = state.canAttach && !recording
         emoji.isEnabled = state.editable && !recording; send.isEnabled = state.canSend && !recording
         send.title = state.draft.pending == nil ? "Send" : "Retry send"
+        if send.isHidden == state.hasContent {
+            send.isHidden = !state.hasContent
+            if state.hasContent { SendArrival.play(send) }
+        }
         status.stringValue = state.draft.error ?? (state.draft.pending != nil && !state.draft.sending ? "Delivery isn’t confirmed. Send retries the same message." : state.draft.progress ?? "")
         status.isHidden = status.stringValue.isEmpty
         files.isHidden = state.draft.files.isEmpty; files.render()
@@ -362,6 +372,10 @@ import UIKit
         attach.isEnabled = state.canAttach && !recording
         emoji.isEnabled = state.editable; send.isEnabled = state.canSend && !recording
         send.configuration?.title = state.draft.pending == nil ? "Send" : "Retry send"
+        if send.isHidden == state.hasContent {
+            send.isHidden = !state.hasContent
+            if state.hasContent { SendArrival.play(send) }
+        }
         status.text = state.draft.error ?? (state.draft.pending != nil && !state.draft.sending ? "Delivery isn’t confirmed. Send retries the same message." : state.draft.progress)
         status.isHidden = status.text == nil; files.isHidden = state.draft.files.isEmpty; files.render()
         gif.isHidden = state.model.chat.klipy == nil; gif.isEnabled = state.editable && !state.incoming

@@ -678,6 +678,14 @@ impl App {
             send.add_css_class("flat");
             send.add_css_class("send");
             send.set_sensitive(writable && !sending);
+            // Hidden while there is nothing to send; typing shows it
+            // (`inbox_composer`), and a click leaves the caret in the field.
+            send.set_visible(
+                crate::ui::has_text(&view.buffer())
+                    || reply
+                        .is_some_and(|reply| !reply.files.is_empty() || reply.retry_id.is_some()),
+            );
+            send.set_focus_on_click(false);
             let (app, target) = (Rc::downgrade(self), item.clone());
             send.connect_clicked(move |_| {
                 if let Some(app) = app.upgrade() {
@@ -766,9 +774,10 @@ impl App {
         view.buffer().set_text(text);
         placeholder.set_visible(text.is_empty());
         let empty = placeholder.clone();
-        let (weak, draft) = (Rc::downgrade(self), item.draft_key());
+        let (weak, draft, field) = (Rc::downgrade(self), item.draft_key(), overlay.downgrade());
         view.buffer().connect_changed(move |buffer| {
             empty.set_visible(buffer.char_count() == 0);
+            let mut staged = false;
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = app.state.try_borrow_mut()
             {
@@ -778,6 +787,20 @@ impl App {
                         .text(&buffer.start_iter(), &buffer.end_iter(), false)
                         .to_string();
                 }
+                staged = !reply.files.is_empty() || reply.retry_id.is_some();
+            }
+            // The row's Send, beside the field: shown once there is
+            // something to send, fading in.
+            if let Some(send) = field
+                .upgrade()
+                .and_then(|field| field.next_sibling())
+                .and_downcast::<gtk::Button>()
+            {
+                let show = crate::ui::has_text(buffer) || staged;
+                if show && !send.is_visible() {
+                    crate::ui::arrive(&send);
+                }
+                send.set_visible(show);
             }
         });
         let (weak, target) = (Rc::downgrade(self), item.clone());

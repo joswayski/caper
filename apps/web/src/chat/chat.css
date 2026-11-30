@@ -7129,6 +7129,59 @@ a.chat-draft-preview {
     padding-right: 184px;
   }
 }
+/* Send shows only once there is something to send; until then its room goes
+   to the draft. These undo the Send width reserved above; `:where` keeps
+   their specificity, so the profile card's own padding below still wins. */
+@media (max-width: 760px), (pointer: coarse) {
+  .chat-composer form:where(:not([data-send])) .chat-rich-input {
+    padding-right: 48px;
+  }
+  .chat-composer form[data-voice]:where(:not([data-send])) .chat-rich-input,
+  .chat-composer form:where(:not([data-send])):has(.chat-gif-tool) .chat-rich-input {
+    padding-right: 88px;
+  }
+  .chat-composer form[data-voice]:where(:not([data-send])):has(.chat-gif-tool) .chat-rich-input {
+    padding-right: 126px;
+  }
+}
+.chat-profile-composer form[data-voice]:where(:not([data-send])) .chat-rich-input {
+  padding-right: 88px;
+}
+.chat-profile-composer form[data-voice]:where(:not([data-send])):has(.chat-gif-tool) .chat-rich-input {
+  padding-right: 126px;
+}
+@media (pointer: coarse) {
+  .chat-composer form:where(:not([data-send])) .chat-rich-input {
+    padding-right: 52px;
+  }
+  :is(.chat-composer, .chat-profile-composer) form[data-voice]:where(:not([data-send])) .chat-rich-input,
+  .chat-composer form:where(:not([data-send])):has(.chat-gif-tool) .chat-rich-input {
+    padding-right: 96px;
+  }
+  :is(.chat-composer, .chat-profile-composer)
+    form[data-voice]:where(:not([data-send])):has(.chat-gif-tool)
+    .chat-rich-input {
+    padding-right: 140px;
+  }
+}
+.chat-thread-composer form:not([data-send]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* `scale`, not `transform`, which the press feedback uses. */
+:is(.chat-composer-send, .chat-thread-send-row button[type="submit"]) {
+  animation: chat-send-arrive var(--motion-fast) var(--ease-out);
+}
+@keyframes chat-send-arrive {
+  from {
+    opacity: 0;
+    scale: 0.85;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.chat-composer-send, .chat-thread-send-row button[type="submit"]) {
+    animation: none;
+  }
+}
 /* The profile card is too narrow for four tools inside its field, so, as on
    the Windows and macOS cards, the field spans the card and its tools sit
    on a row beneath: attach, GIF, emoji and microphone, then Send. */

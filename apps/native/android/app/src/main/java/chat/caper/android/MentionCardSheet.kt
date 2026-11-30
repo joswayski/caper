@@ -350,6 +350,7 @@ import kotlinx.coroutines.launch
                 send,
                 Modifier.padding(bottom = 8.dp).size(48.dp).semantics { contentDescription = if (draft.uncertain) "Retry send" else sendLabel },
                 enabled = writable && draft.canSend,
+                visible = draft.hasSomethingToSend,
             )
         }
     }

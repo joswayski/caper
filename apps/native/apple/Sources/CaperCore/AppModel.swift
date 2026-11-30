@@ -4199,6 +4199,17 @@ public final class ChatModel {
         guard !(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty) else { return false }
         return MessageValidation.error(for: text, attachmentCount: files.count) == nil
     }
+    /// Whether this composer holds anything to send: non-whitespace text,
+    /// staged files or a staged voice message, or its own pending or failed
+    /// send. Send is hidden, not disabled, without it; with it Send shows and
+    /// `canPressSend` decides whether it is enabled.
+    public func composerHasContent(inThread: Bool) -> Bool {
+        let root = inThread ? threadRootID : nil
+        if inThread && root == nil { return false }
+        if let pending = delivery.pending, pending.threadRootId == root { return true }
+        let text = inThread ? threadDraft : draft
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachmentFiles(inThread: inThread).isEmpty
+    }
     public var pinErrors: [String: String] = [:]
     public var pendingPins: Set<String> = []
     public var threadRootID: String? {

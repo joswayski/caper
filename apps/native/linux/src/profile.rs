@@ -215,7 +215,24 @@ impl App {
             send.set_valign(gtk::Align::End);
             send.add_css_class("flat");
             send.add_css_class("send");
+            // Hidden while there is nothing to send (render_profile); it
+            // fades in, and a click leaves the caret in the field.
+            send.set_visible(false);
+            send.set_focus_on_click(false);
+            crate::ui::arrive(&send);
             line.append(&send);
+            let (shown, app) = (send.clone(), Rc::downgrade(self));
+            view.buffer().connect_changed(move |buffer| {
+                let retry = app.upgrade().is_some_and(|app| {
+                    app.state.try_borrow().is_ok_and(|state| {
+                        state
+                            .card
+                            .as_ref()
+                            .is_some_and(|card| card.retry_id.is_some())
+                    })
+                });
+                shown.set_visible(crate::ui::has_text(buffer) || retry);
+            });
             root.append(&shell);
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -399,6 +416,7 @@ impl App {
         if let Some((view, send)) = &card.composer {
             view.set_editable(!open.sending);
             send.set_sensitive(!busy);
+            send.set_visible(crate::ui::has_text(&view.buffer()) || open.retry_id.is_some());
             if let Some(line) = send.parent() {
                 line.set_visible(can_message);
             }

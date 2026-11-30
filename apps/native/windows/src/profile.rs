@@ -123,6 +123,8 @@ pub struct ProfileCard {
     file_dialog: Option<std::sync::mpsc::Receiver<Vec<std::path::PathBuf>>>,
     recording: Option<compose::Recording>,
     file_start: usize,
+    /// Send's fade-in as it appears (`profile_has_content`).
+    pub send: crate::motion::Appear,
 }
 
 /// What the card shows now, from the account's loaded state.
@@ -192,6 +194,13 @@ pub struct Geometry {
 
 fn contains((x, y, w, h): Rect, px: f32, py: f32) -> bool {
     px >= x && px < x + w && py >= y && py < y + h
+}
+
+/// Whether a composer with `text`, staged files (voice messages included)
+/// or a failed send to retry has anything to send (whitespace alone is
+/// nothing).
+fn has_content(text: &[u16], files: bool, retry: bool) -> bool {
+    files || retry || !String::from_utf16_lossy(text).trim().is_empty()
 }
 
 fn field_h(field: &Composer) -> f32 {
@@ -309,14 +318,22 @@ impl App {
             PPart::Send => {
                 !v.busy
                     && self.profile.as_ref().is_some_and(|c| c.recording.is_none())
-                    && (self
-                        .profile_draft()
-                        .is_some_and(|d| !d.files.is_empty() || d.retry.is_some())
-                        || self.profile.as_ref().is_some_and(|c| {
-                            !String::from_utf16_lossy(&c.field.text).trim().is_empty()
-                        }))
+                    && self.profile_has_content()
             }
         }
+    }
+
+    /// Whether the composer holds anything to send (text, files, a voice
+    /// message or a failed send to retry): Send shows only then.
+    fn profile_has_content(&self) -> bool {
+        self.profile.as_ref().is_some_and(|c| {
+            let draft = self.profile_draft();
+            has_content(
+                &c.field.text,
+                draft.is_some_and(|d| !d.files.is_empty()),
+                draft.is_some_and(|d| d.retry.is_some()),
+            )
+        })
     }
 
     pub fn profile_part_enabled(&self, part: PPart) -> bool {
@@ -404,8 +421,12 @@ impl App {
                     geo.parts
                         .push((part, (PAD + k as f32 * 36.0, y, SEND, SEND)));
                 }
-                geo.parts
-                    .push((PPart::Send, (PAD + inner - SEND, y, SEND, SEND)));
+                // Send only while there is something to send; the tools
+                // keep their places either way.
+                if self.profile_has_content() {
+                    geo.parts
+                        .push((PPart::Send, (PAD + inner - SEND, y, SEND, SEND)));
+                }
                 y += SEND + GAP;
             }
         }
@@ -543,6 +564,7 @@ impl App {
             file_dialog: None,
             recording: None,
             file_start: 0,
+            send: Default::default(),
         });
         let Some(v) = self.profile_view() else {
             self.profile = None;
@@ -685,9 +707,21 @@ impl App {
                 .field
                 .relayout_with(g, &g.formats.composer, 15.0, width);
         }
+        let content = self.profile_has_content();
+        if let Some(card) = &mut self.profile {
+            card.send
+                .set(content, crate::files::motion(), std::time::Instant::now());
+            // Send hides once there is nothing to send: keyboard focus on it
+            // goes back to the field rather than to a control that is gone.
+            if !content && card.key_focus == Some(PPart::Send) {
+                card.key_focus = None;
+                self.set_profile_focus(true);
+            }
+        }
         self.dirty.profile = true;
         self.events |= EV_SCREEN;
         self.need = true;
+        self.arm_arrivals();
     }
 
     /// The person a point in the history names (an author's avatar or
@@ -1332,9 +1366,11 @@ impl App {
                         dc.PopAxisAlignedClip();
                     }
                     PPart::Send => {
-                        // As web: a chalk wash and ring rather than a solid fill.
+                        // As web: a chalk wash and ring rather than a solid
+                        // fill, fading in as it appears.
+                        let shown = card.send.opacity();
                         if on {
-                            let wash = if hover { 0.15 } else { 0.09 };
+                            let wash = shown * if hover { 0.15 } else { 0.09 };
                             fill_round(
                                 dc,
                                 r,
@@ -1349,7 +1385,7 @@ impl App {
                                 r,
                                 7.0,
                                 &dc.CreateSolidColorBrush(
-                                    &crate::gfx::color(crate::theme::text(), 0.24),
+                                    &crate::gfx::color(crate::theme::text(), 0.24 * shown),
                                     None,
                                 )?,
                             );
@@ -1372,7 +1408,7 @@ impl App {
                             } else {
                                 crate::theme::text_muted()
                             },
-                            if on { 1.0 } else { 0.6 },
+                            shown * if on { 1.0 } else { 0.6 },
                         );
                     }
                     _ => self.draw_profile_compose(g, dc, part, (x, y, pw, ph), on, hover)?,
@@ -1398,5 +1434,20 @@ impl App {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_shows_only_with_text_files_or_a_retry() {
+        let text = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        assert!(!has_content(&text(""), false, false));
+        assert!(!has_content(&text(" \n\t"), false, false));
+        assert!(has_content(&text(" hi "), false, false));
+        assert!(has_content(&text(""), true, false));
+        assert!(has_content(&text(""), false, true));
     }
 }

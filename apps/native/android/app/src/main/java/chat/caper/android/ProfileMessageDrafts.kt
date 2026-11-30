@@ -27,6 +27,8 @@ internal data class ProfileMessageDraft(
     val editable: Boolean get() = !sending && !uncertain
     val canSend: Boolean get() = !sending && (pendingGif != null || ((text.isNotBlank() || files.isNotEmpty()) &&
         files.all { it.localUrl != null }))
+    /** Shows Send: text, files (a staged recording is one), or a send waiting to be retried. */
+    val hasSomethingToSend: Boolean get() = text.isNotBlank() || files.isNotEmpty() || pendingGif != null || uncertain || voice != null
 }
 
 /** [uncertain]: a send may have reached the server, so Retry resends the same message. */

@@ -6,7 +6,8 @@ import UIKit
 
 /// The conversation composer, as SwiftUI's phone layout draws it: one box
 /// holding Attach (+), the native text view, Emojis/GIFs/Stickers and the
-/// microphone, with Send beside it and staged files and voice notices above.
+/// microphone, with Send beside it while there is something to send and
+/// staged files and voice notices above.
 /// The text view is the shipping composer's own TextKit 1 UITextView: Markdown
 /// delimiters keep their source offsets but draw nothing, so formatting,
 /// mention and link highlights, caret moves, deletion and copy match SwiftUI,
@@ -59,6 +60,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var fieldToBottom: NSLayoutConstraint!
     private var fieldToCounter: [NSLayoutConstraint] = []
     private var height: NSLayoutConstraint!
+    /// Send beside the box while there is something to send; otherwise the box takes its place.
+    private var sendShown: [NSLayoutConstraint] = []
+    private var fieldToEdge: NSLayoutConstraint!
     /// The shared draft rendering sets Inrond 14 itself, as SwiftUI does.
     private let font = UIKitStyle.font(14, scaled: false)
     /// Text edits; the owner writes them to the model's draft.
@@ -222,7 +226,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             recordingBar.leadingAnchor.constraint(equalTo: field.leadingAnchor),
             recordingBar.trailingAnchor.constraint(equalTo: field.trailingAnchor),
             field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            send.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 8),
             send.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
             send.bottomAnchor.constraint(equalTo: field.bottomAnchor),
             fieldRow.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 4),
@@ -250,6 +253,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         recordingBarHeight = recordingBar.heightAnchor.constraint(equalToConstant: 42)
         fieldToBottom = field.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
         fieldToBottom.isActive = true
+        sendShown = [send.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 8)]
+        fieldToEdge = field.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18)
+        // Hidden until there is something to send.
+        send.isHidden = true
+        fieldToEdge.isActive = true
         fieldToCounter = [
             counter.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 4),
             counter.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -259,7 +267,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(prompt: String, enabled: Bool, canSend: Bool, sending: Bool, canAttach: Bool, attachReason: String?, canPickExpressions: Bool) {
+    /// `hasContent`: the composer holds something to send (`AppModel.composerHasContent`).
+    /// Without it Send is hidden, not disabled, and the box takes its space.
+    func configure(prompt: String, enabled: Bool, hasContent: Bool, canSend: Bool, sending: Bool, canAttach: Bool, attachReason: String?, canPickExpressions: Bool) {
         placeholder.text = prompt
         textView.accessibilityLabel = prompt
         textView.isEditable = enabled
@@ -279,6 +289,25 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         attach.isEnabled = enabled && canAttach
         attach.accessibilityValue = attachReason
         emoji.isEnabled = enabled && canPickExpressions
+        showSend(hasContent)
+    }
+
+    /// Send shows only with something to send: it arrives (`SendArrival`)
+    /// and leaves at once, giving its space back to the box. Hidden, it is
+    /// neither focusable nor read by VoiceOver; the text view keeps the keyboard.
+    private func showSend(_ shown: Bool) {
+        guard shown == send.isHidden else { return }
+        if shown {
+            fieldToEdge.isActive = false
+            NSLayoutConstraint.activate(sendShown)
+        } else {
+            send.layer.removeAllAnimations()
+            send.transform = .identity
+            NSLayoutConstraint.deactivate(sendShown)
+            fieldToEdge.isActive = true
+        }
+        send.isHidden = !shown
+        if shown { SendArrival.play(send) }
     }
 
     /// The channel or thread draft's link card.

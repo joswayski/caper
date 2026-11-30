@@ -51,6 +51,15 @@ class ProfileMessageDraftsTest {
             "createdAt":"2026-10-11T12:00:00Z","clientMessageId":${body.getValue("clientMessageId")}}""")
     }
 
+    @Test fun `send shows only with something to send or retry`() {
+        assertFalse(ProfileMessageDraft().hasSomethingToSend)
+        assertFalse(ProfileMessageDraft(text = "  \n", error = "Couldn’t send.").hasSomethingToSend)
+        assertTrue(ProfileMessageDraft(text = "hi", sending = true).hasSomethingToSend)
+        assertTrue(ProfileMessageDraft(files = listOf(DraftAttachmentUi("v", "voice.m4a", "audio", voice = true))).hasSomethingToSend)
+        assertTrue(ProfileMessageDraft(uncertain = true).hasSomethingToSend)
+        assertTrue(ProfileMessageDraft(voice = ProfileVoiceStatus(uncertain = false)).hasSomethingToSend)
+    }
+
     @Test fun `inbox sends quote or existing thread with exact retry and keeps other drafts`() = runTest {
         for (thread in listOf(null, "Thread000000001")) {
             val item = ActivityItem("opaque:inbox", "mention", peer, "maya", body = "Original", createdAt = "2026-11-04T12:00:00Z",

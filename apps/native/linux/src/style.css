@@ -3274,6 +3274,12 @@ window.viewer.arriving > :not(decoration) {
   animation: caper-chip-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* Send, hidden while there is nothing to send, fades in once there is. */
+button.send-reply.arriving,
+button.send.arriving {
+  animation: caper-rise-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 /* "You’re viewing older messages": a toast centered just above the
    composer while away from the newest message (or in a jump's window short
    of the live end), with a primary "Jump to latest"; its border turns

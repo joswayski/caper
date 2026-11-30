@@ -433,8 +433,15 @@ pub struct Composer {
     /// A thread reply's "Also send to #channel" (hidden in the channel's
     /// composer).
     pub broadcast: gtk::CheckButton,
-    /// A thread's Send reply, beside the field.
+    /// A thread's Send reply, beside the field. Hidden while there is
+    /// nothing to send: no text but whitespace, no staged files or voice
+    /// note, no voice message sending or failed, and no reply waiting to be
+    /// retried (`Composer::set_unconfirmed`).
     pub send: Option<gtk::Button>,
+    /// A reply whose send failed with an unknown outcome waits to be retried.
+    unconfirmed: Rc<Cell<bool>>,
+    /// Shows or hides Send for the draft's current state.
+    recheck: Option<Rc<dyn Fn()>>,
     /// Where a narrow thread's microphone goes: beside "Also send to"
     /// (`app::panes`).
     pub mic_slot: Option<gtk::Box>,
@@ -673,7 +680,8 @@ impl Composer {
         // "Also send to" and the destination in bold (`app` names it).
         broadcast.set_child(Some(&gtk::Label::new(None)));
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let (mut send, mut mic_slot) = (None, None);
+        let (mut send, mut mic_slot, mut recheck) = (None, None, None);
+        let unconfirmed = Rc::new(Cell::new(false));
         if thread {
             outer.add_css_class("thread-composer");
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -695,11 +703,29 @@ impl Composer {
             button.set_tooltip_text(Some("Send reply"));
             button.add_css_class("send-reply");
             button.set_valign(gtk::Align::End);
+            // A click leaves the caret in the field, which keeps it as the
+            // sent reply clears and the button hides.
+            button.set_focus_on_click(false);
+            // Hidden while there is nothing to send; it fades in when there is.
+            button.set_visible(false);
+            arrive(&button);
             input.append(&button);
             outer.append(&input);
             let ready = {
-                let (button, field, shown) = (button.clone(), view.clone(), chips.clone());
+                let (button, field, shown, voice, retry) = (
+                    button.clone(),
+                    view.clone(),
+                    chips.clone(),
+                    sends.clone(),
+                    unconfirmed.clone(),
+                );
                 move || {
+                    button.set_visible(
+                        has_text(&field.buffer())
+                            || shown.is_visible()
+                            || voice.is_visible()
+                            || retry.get(),
+                    );
                     let some = field.buffer().char_count() > 0 || shown.is_visible();
                     if some == button.has_css_class("ready") {
                         return;
@@ -713,7 +739,11 @@ impl Composer {
             };
             let changed = ready.clone();
             view.buffer().connect_changed(move |_| changed());
-            chips.connect_visible_notify(move |_| ready());
+            let staged = ready.clone();
+            chips.connect_visible_notify(move |_| staged());
+            let voice = ready.clone();
+            sends.connect_visible_notify(move |_| voice());
+            recheck = Some(Rc::new(ready) as Rc<dyn Fn()>);
             send = Some(button);
             mic_slot = Some(slot);
         } else {
@@ -722,6 +752,8 @@ impl Composer {
         Self {
             outer,
             send,
+            unconfirmed,
+            recheck,
             mic_slot,
             root,
             chips,
@@ -750,6 +782,25 @@ impl Composer {
             .text(&buffer.start_iter(), &buffer.end_iter(), true)
             .to_string()
     }
+
+    /// Whether this composer's last send failed with an unknown outcome and
+    /// waits to be retried, which keeps Send shown with an empty draft.
+    pub fn set_unconfirmed(&self, waiting: bool) {
+        if self.unconfirmed.replace(waiting) != waiting
+            && let Some(recheck) = &self.recheck
+        {
+            recheck();
+        }
+    }
+}
+
+/// Whether a draft has text to send: anything but whitespace, its hidden
+/// delimiters included, as its send reads it.
+pub fn has_text(buffer: &gtk::TextBuffer) -> bool {
+    !buffer
+        .text(&buffer.start_iter(), &buffer.end_iter(), true)
+        .trim()
+        .is_empty()
 }
 
 /// A message list: the store, the virtualized view and its scroller.

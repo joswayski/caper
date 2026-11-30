@@ -740,9 +740,10 @@ import CaperCore
         let fieldX: CGFloat = 20, fieldWidth = max(0, center - 40), fieldRight = fieldX + fieldWidth
         let toolRows: CGFloat = stackedActions ? 74 : 0
         var editorX = fieldX + 43, editorRight = fieldRight - 1
-        // Only a thread has Send reply; the channel's microphone takes its place.
+        // Only a thread has Send reply, and only with something to send; otherwise
+        // the microphone takes its place and the editor its space.
         let rightEdge = fieldRight - 6 - toolSide
-        let voiceX = inThread ? rightEdge - toolStep : rightEdge
+        let voiceX = send.isHidden ? rightEdge : rightEdge - toolStep
         if stackedActions {
             attach.frame.origin.x = fieldX + 6
             gif.frame.origin.x = fieldX + 6 + toolStep
@@ -985,8 +986,14 @@ import CaperCore
         voiceComposer.button.isHidden = hidden
         voiceComposer.bar.isHidden = !recording
         // Return sends in the channel's composer, as on web, Windows and Linux,
-        // so it has no Send button; a thread keeps Send reply.
-        send.isHidden = composerScroll.isHidden || !inThread
+        // so it has no Send button; a thread keeps Send reply, shown only while
+        // there is something to send (hidden, not disabled, otherwise).
+        let hideSend = composerScroll.isHidden || !inThread || !chat.composerHasContent(inThread: inThread)
+        if send.isHidden != hideSend {
+            send.isHidden = hideSend
+            view.needsLayout = true
+            if !hideSend { SendArrival.play(send) }
+        }
         attach.isHidden = composerScroll.isHidden
         attach.isEnabled = chat.canAttach && composer.isEditable
         attach.toolTip = chat.canAttach ? "Attach files" : chat.attachUnavailableReason

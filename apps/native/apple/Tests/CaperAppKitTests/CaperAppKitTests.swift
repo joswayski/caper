@@ -1718,13 +1718,15 @@ import XCTest
             }
             let microphone = inThread ? threadMicrophone : channelMicrophone
             let submit = inThread ? send : app.buttons["send-message"]
-            controls += [microphone, submit]
+            controls.append(microphone)
+            // Send shows only with something to send.
+            if submit.exists { controls.append(submit) }
             if inThread {
                 controls.append(broadcast); broadcast.hover()
                 let cancelReply = pane.buttons["Cancel reply"]
                 if cancelReply.exists { controls.append(cancelReply); cancelReply.hover() }
             }
-            microphone.hover(); submit.hover()
+            microphone.hover(); if submit.exists { submit.hover() }
             for (index, control) in controls.enumerated() {
                 XCTAssertTrue(control.exists)
                 XCTAssertGreaterThan(control.frame.width, 0); XCTAssertGreaterThan(control.frame.height, 0)
@@ -1768,9 +1770,9 @@ import XCTest
         // Inspect the native entrypoints without requesting microphone access
         // or recording the Mac's surroundings during fixture UI flows.
         try channelAccessory("composer-emoji").hover(); channelMicrophone.hover()
-        app.buttons["send-message"].hover(); threadMicrophone.hover(); send.hover()
+        app.buttons["send-message"].hover(); threadMicrophone.hover()
         XCTAssertLessThanOrEqual(channelMicrophone.frame.maxX, app.buttons["send-message"].frame.minX)
-        XCTAssertLessThanOrEqual(threadMicrophone.frame.maxX, send.frame.minX)
+        XCTAssertFalse(send.exists, "Send reply is hidden, not disabled, with nothing to send")
         XCTAssertEqual(composer.value as? String, channelDraft)
         capture("dictation entrypoints and independent composers wide", app: app)
         XCTAssertLessThanOrEqual(channel.frame.maxX, timeline.frame.minX, "Wide windows show both timelines without overlap")
@@ -1798,8 +1800,13 @@ import XCTest
         XCTAssertLessThanOrEqual(channel.frame.maxX, timeline.frame.minX)
         XCTAssertEqual(editor.value as? String, "")
         XCTAssertFalse(pane.buttons["Cancel reply"].exists, "Reply in thread opens the root without quoting it")
-        XCTAssertFalse(send.isEnabled); XCTAssertEqual(switchValue(broadcast), "0")
+        XCTAssertFalse(send.exists, "Send reply is hidden, not disabled, with nothing to send"); XCTAssertEqual(switchValue(broadcast), "0")
+        let restingMicrophone = threadMicrophone.frame
         editor.click(); editor.typeText(threadDraft)
+        XCTAssertTrue(send.waitForExistence(timeout: 2)); XCTAssertTrue(send.isEnabled)
+        XCTAssertLessThanOrEqual(threadMicrophone.frame.maxX, send.frame.minX)
+        XCTAssertEqual(threadMicrophone.frame.maxX, restingMicrophone.maxX - send.frame.width - 6, accuracy: 1,
+                       "The microphone steps aside for Send reply")
         seedBody.rightClick()
         let quoteAction = messageMenuItem("Reply", app: app, body: seedBody)
         XCTAssertTrue(quoteAction.waitForExistence(timeout: 5)); quoteAction.click()

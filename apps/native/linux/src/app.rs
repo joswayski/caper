@@ -1404,7 +1404,12 @@ impl App {
             composer.view.add_controller(keys);
             if let Some(send) = &composer.send {
                 let app = self.clone();
-                send.connect_clicked(move |_| app.send_message(thread));
+                let field = composer.view.clone();
+                send.connect_clicked(move |_| {
+                    app.send_message(thread);
+                    // Send hides once the reply clears; the caret stays.
+                    field.grab_focus();
+                });
             }
             let app = self.clone();
             composer
@@ -6889,6 +6894,12 @@ impl App {
         if let Some(send) = &ui.thread_composer.send {
             send.set_sensitive(can_send && joined);
         }
+        ui.thread_composer
+            .set_unconfirmed(state.pending.as_ref().is_some_and(|pending| {
+                pending.unconfirmed
+                    && pending.thread.is_some()
+                    && pending.thread.as_ref() == state.thread.as_ref().map(|thread| &thread.root)
+            }));
         ui.thread_composer.placeholder.set_label("Reply to thread…");
         match state
             .thread

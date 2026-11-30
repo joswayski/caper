@@ -438,7 +438,8 @@ test.each([false, true])("Reply in thread focuses before history arrives (menu: 
   });
   expect(document.activeElement?.id).toBe("chat-thread-reply");
   expect(container.querySelector(".chat-thread-messages")?.getAttribute("aria-busy")).toBe("true");
-  expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send reply"]')!.disabled).toBe(true);
+  // Nothing to send yet, so there is no Send button.
+  expect(container.querySelector('button[aria-label="Send reply"]')).toBeNull();
 });
 
 test("a mouse row keeps every action button but draws their icons only for hover, focus or an open menu", async () => {

@@ -170,15 +170,21 @@ final class CaperUIKitTests: XCTestCase {
 
         let composer = app.textViews["message-composer"]
         XCTAssertEqual(composer.label, "Message #general")
-        XCTAssertFalse(app.buttons["send-message"].isEnabled)
+        let send = app.buttons["send-message"]
+        XCTAssertFalse(send.exists, "Send is hidden, not disabled, with nothing to send")
         composer.tap()
+        composer.typeText("   ")
+        XCTAssertFalse(send.exists, "Whitespace alone is nothing to send")
         composer.typeText("TEST FIXTURE — sent from UIKit")
-        XCTAssertTrue(app.buttons["send-message"].isEnabled)
-        app.buttons["send-message"].tap()
+        XCTAssertTrue(send.waitForExistence(timeout: 2))
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
         let sent = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "sent from UIKit")).firstMatch
         XCTAssertTrue(sent.waitForExistence(timeout: 10))
         XCTAssertTrue(sent.isHittable, "The timeline follows your own message")
         XCTAssertEqual((composer.value as? String) ?? "", "")
+        XCTAssertTrue(send.waitForNonExistence(timeout: 10), "Send leaves once the message is confirmed and the composer is empty")
+        XCTAssertTrue(NSPredicate(format: "hasKeyboardFocus == true").evaluate(with: composer), "The keyboard stays in the composer")
     }
 
     /// Formatted text typed through the keyboard stays exactly as
@@ -1573,6 +1579,10 @@ final class CaperUIKitTests: XCTestCase {
         let headers = latest.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@", ".+, [0-9]{1,2}:[0-9]{2}.*"))
         XCTAssertGreaterThan(headers.count + (text.label.isEmpty ? 0 : 1), 0)
         XCTAssertEqual(app.buttons["back-to-browse"].label, "Back to Browse")
+        XCTAssertFalse(app.buttons["send-message"].exists, "A hidden Send is not exposed to VoiceOver")
+        app.textViews["message-composer"].tap()
+        app.textViews["message-composer"].typeText("TEST FIXTURE label check")
+        XCTAssertTrue(app.buttons["send-message"].waitForExistence(timeout: 2))
         XCTAssertEqual(app.buttons["send-message"].label, "Send message")
         XCTAssertEqual(app.textViews["message-composer"].label, "Message #general")
         let hierarchy = XCTAttachment(string: app.debugDescription)
