@@ -1,9 +1,25 @@
+.stats-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+}
+.stats-cta-slot {
+  display: flex;
+  align-items: center;
+  min-height: 46px;
+  flex-shrink: 0;
+}
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 32px 28px;
 }
 @media (max-width: 640px) {
+  .stats-heading {
+    flex-direction: column;
+    align-items: flex-start;
+  }
   .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 24px 20px;
@@ -37,7 +53,6 @@
   display: inline-flex;
   align-items: center;
   min-height: 46px;
-  margin-top: 56px;
   padding: 10px 22px;
   border: 1px solid var(--btn-primary-border);
   border-radius: var(--radius-pill);
@@ -46,6 +61,7 @@
   box-shadow: var(--btn-primary-shadow);
   font-size: 0.875rem;
   font-weight: 700;
+  white-space: nowrap;
   text-decoration: none;
   transition:
     background-color var(--motion-fast) var(--ease-out),
@@ -80,26 +96,46 @@
   }
 }
 
-/* Top reactions: each emoji (Twemoji, as everywhere in Caper) at the size of a total, its count beneath. */
+/* Top reactions: five fixed columns so counts stay on a single row at every width. */
 .stats-emoji {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px 6px;
 }
 /* Phones give the five emoji the full width, so they stay on one row. */
 @media (max-width: 640px) {
   .stats-top {
     grid-column: 1 / -1;
   }
+  .stats-emoji {
+    gap: 8px 12px;
+  }
 }
 .stats-emoji li {
   display: grid;
   justify-items: center;
+  min-width: 0;
 }
 .stats-emoji img {
-  width: 2.25rem;
-  height: 2.25rem;
+  width: clamp(1.6rem, 3vw, 2.25rem);
+  height: clamp(1.6rem, 3vw, 2.25rem);
   margin: 2px 0 6px;
+}
+@media (max-width: 640px) {
+  .stats-emoji img {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+}
+.stats-emoji-count {
+  font-size: clamp(0.75rem, 1.5vw, 0.875rem);
+  line-height: 1.25rem;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .stats-emoji-count {
+    font-size: 0.875rem;
+  }
 }
 
 /* Odometer: every digit is a 0–9 strip translated to its value. */

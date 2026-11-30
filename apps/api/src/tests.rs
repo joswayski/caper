@@ -3800,20 +3800,23 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
         .await
         .unwrap();
     }
-    // (name, voice message, on message, asset removed). Voice messages are
-    // audio assets too, but count apart from other attachments.
-    for (external, voice, message, removed) in [
-        ("stats-voice", true, Some(recent), false),
-        ("stats-audio", false, Some(recent), false),
-        ("stats-photo", false, Some(recent), false),
-        ("stats-removed", false, Some(recent), true),
-        ("stats-on-deleted", false, Some(deleted), false),
-        ("stats-on-demo", true, Some(demo_message), false),
-        ("stats-draft", true, None, false),
+    // (name, voice message, on message, asset removed, asset retired). Voice
+    // messages are audio assets too, but count apart from other attachments;
+    // retired originals replaced by an edit stay attached to their message for
+    // quota but are not shown or counted.
+    for (external, voice, message, removed, retired) in [
+        ("stats-voice", true, Some(recent), false, false),
+        ("stats-audio", false, Some(recent), false, false),
+        ("stats-photo", false, Some(recent), false, false),
+        ("stats-removed", false, Some(recent), true, false),
+        ("stats-retired", false, Some(recent), false, true),
+        ("stats-on-deleted", false, Some(deleted), false, false),
+        ("stats-on-demo", true, Some(demo_message), false, false),
+        ("stats-draft", true, None, false, false),
     ] {
-        sqlx::query("INSERT INTO public.assets(external_id,owner_id,purpose,channel_id,message_id,kind,content_type,filename,byte_size,uploaded_at,voice,deleted_at)
-                     VALUES ($1,$2,'attachment',$3,$4,'audio','audio/mp4','a.m4a',10,now(),$5,CASE WHEN $6 THEN now() END)")
-            .bind(external).bind(owner).bind(channel).bind(message).bind(voice).bind(removed).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO public.assets(external_id,owner_id,purpose,channel_id,message_id,kind,content_type,filename,byte_size,uploaded_at,voice,deleted_at,retired_at)
+                     VALUES ($1,$2,'attachment',$3,$4,'audio','audio/mp4','a.m4a',10,now(),$5,CASE WHEN $6 THEN now() END,CASE WHEN $7 THEN now() END)")
+            .bind(external).bind(owner).bind(channel).bind(message).bind(voice).bind(removed).bind(retired).execute(&pool).await.unwrap();
     }
     // (channel, person, joined ago, left ago): 60 + 45 + 10 + 11 + 10 minutes
     // closed, and an open stay of 10 min 15 s (both edges move by the same

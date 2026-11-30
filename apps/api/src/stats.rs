@@ -105,7 +105,7 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              SELECT count(*) FILTER (WHERE a.voice) AS voice_messages,
                     count(*) FILTER (WHERE NOT a.voice) AS attachments
              FROM public.assets a JOIN live ON live.id=a.message_id
-             WHERE a.deleted_at IS NULL
+             WHERE a.deleted_at IS NULL AND a.retired_at IS NULL
          ), stays AS (
              -- A stay that starts after every earlier stay in its channel
              -- ended starts a new call.

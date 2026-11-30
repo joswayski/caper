@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+import { formatUpdatedAt, plural } from "./Stats";
+
+describe("stats formatting", () => {
+  it("pluralizes singular and plural counts", () => {
+    expect(plural(0, "reaction")).toBe("reactions");
+    expect(plural(1, "reaction")).toBe("reaction");
+    expect(plural(2, "reaction")).toBe("reactions");
+    expect(plural(1, "voice message")).toBe("voice message");
+    expect(plural(3, "voice message")).toBe("voice messages");
+    expect(plural(1, "attachment")).toBe("attachment");
+    expect(plural(1, "time")).toBe("time");
+    expect(plural(4, "time")).toBe("times");
+  });
+
+  it("formats relative updatedAt timestamps cleanly", () => {
+    const base = Date.parse("2026-11-30T05:00:00.000Z");
+    expect(formatUpdatedAt("not-a-date", base)).toBeNull();
+    // Future timestamps (clock skew) clamp to just now instead of "in X seconds".
+    expect(formatUpdatedAt("2026-11-30T05:00:15.000Z", base)).toBe("just now");
+    expect(formatUpdatedAt("2026-11-30T04:59:15.000Z", base)).toBe("just now");
+    expect(formatUpdatedAt("2026-11-30T04:59:00.000Z", base)).toBe("1 minute ago");
+    expect(formatUpdatedAt("2026-11-30T04:18:00.000Z", base)).toBe("42 minutes ago");
+    // Rounds 59m 40s up to 1 hour ago instead of "60 minutes ago".
+    expect(formatUpdatedAt("2026-11-30T04:00:20.000Z", base)).toBe("1 hour ago");
+    expect(formatUpdatedAt("2026-11-29T05:00:00.000Z", base)).toBe("1 day ago");
+  });
+});

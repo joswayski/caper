@@ -26,11 +26,37 @@ export type Stats = {
 /** Nothing to count yet (new kinds of activity start at 0): leave the line out. */
 const shown = (value: number | undefined) => value === undefined || value > 0;
 
+const relativeTimeFormatter = new Intl.RelativeTimeFormat("en", { numeric: "always" });
+
+export function plural(value: number, singular: string, many = `${singular}s`) {
+  return value === 1 ? singular : many;
+}
+
+export function formatUpdatedAt(updatedAt: string, now: number): string | null {
+  const timestamp = Date.parse(updatedAt);
+  if (Number.isNaN(timestamp)) return null;
+  const seconds = Math.max(0, Math.round((now - timestamp) / 1_000));
+  if (seconds < 60) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return relativeTimeFormatter.format(-minutes, "minute");
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return relativeTimeFormatter.format(-hours, "hour");
+  const days = Math.round(hours / 24);
+  return relativeTimeFormatter.format(-days, "day");
+}
+
 export default function StatsPage({ initial }: Readonly<{ initial: Stats | null }>) {
   const [stats, setStats] = useState(initial);
   const [failed, setFailed] = useState(false);
+  // Filled in after hydration so the publicly cached HTML stays identical across visitors.
+  const [now, setNow] = useState<number | null>(null);
   // Asked from the browser, never during the render: the page is cached publicly.
   const [account, setAccount] = useState<Account | null>();
+  useEffect(() => {
+    setNow(Date.now());
+    const interval = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
   useEffect(() => {
     let current = true;
     getAccount().then(
@@ -56,6 +82,8 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
     return () => controller.abort();
   }, [initial]);
 
+  const updatedLabel = stats && now !== null ? formatUpdatedAt(stats.updatedAt, now) : null;
+
   return (
     <main className="grid min-h-dvh justify-items-center px-6 pt-[clamp(48px,10vh,96px)] pb-16 max-[480px]:px-5 max-[480px]:pt-8">
       <article className="w-full max-w-[880px] text-content-muted">
@@ -63,12 +91,25 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
           <Wordmark />
           {account !== undefined && <AccountNav account={account} />}
         </header>
-        <h1 className="mt-14 mb-2 text-[clamp(2.2rem,7vw,3.1rem)] leading-[1.08] font-bold tracking-[-.025em] text-content max-[480px]:mt-[42px]">
-          By the numbers
-        </h1>
-        <p role={failed ? "alert" : undefined}>
-          {failed ? "Stats are unavailable right now. Try again in a few minutes." : "Updated hourly."}
-        </p>
+        <div className="stats-heading mt-14 max-[480px]:mt-[42px]">
+          <div className="min-w-0">
+            <h1 className="mb-2 text-[clamp(2.2rem,7vw,3.1rem)] leading-[1.08] font-bold tracking-[-.025em] text-content">
+              By the numbers
+            </h1>
+            <p role={failed ? "alert" : undefined}>
+              {failed ? (
+                "Stats are unavailable right now. Try again in a few minutes."
+              ) : updatedLabel && stats ? (
+                <>
+                  Updated <time dateTime={stats.updatedAt}>{updatedLabel}</time> · refreshes hourly
+                </>
+              ) : (
+                "Updated hourly"
+              )}
+            </p>
+          </div>
+          <div className="stats-cta-slot">{account !== undefined && <JoinLink account={account} />}</div>
+        </div>
 
         <dl className="stats-grid mt-10">
           <Stat name="Accounts" value={stats?.accounts} />
@@ -78,9 +119,9 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
             {stats && (
               <Parts
                 parts={[
-                  [stats.reactions, "reactions"],
-                  [stats.voiceMessages, "voice messages"],
-                  [stats.attachments, "attachments"],
+                  [stats.reactions, plural(stats.reactions, "reaction")],
+                  [stats.voiceMessages, plural(stats.voiceMessages, "voice message")],
+                  [stats.attachments, plural(stats.attachments, "attachment")],
                 ]}
               />
             )}
@@ -93,9 +134,9 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
                   {stats.topReactions.map(({ emoji, count }) => (
                     <li key={emoji}>
                       <img src={emojiAsset(emojiCode(emoji))} alt={emoji} />
-                      <span className="text-sm">
+                      <span className="stats-emoji-count">
                         <span className="text-content tabular-nums">{count.toLocaleString("en-US")}</span>
-                        <span className="sr-only"> times</span>
+                        <span className="sr-only"> {plural(count, "time")}</span>
                       </span>
                     </li>
                   ))}
@@ -109,7 +150,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
             <Stat name="Voice calls" value={stats.voiceCalls}>
               <Parts
                 parts={[
-                  [stats.voiceMinutes, stats.voiceMinutes === 1 ? "minute" : "minutes"],
+                  [stats.voiceMinutes, plural(stats.voiceMinutes, "minute")],
                   ...(stats.voiceCallMinutes === undefined || !stats.voiceCalls
                     ? []
                     : [
@@ -123,8 +164,6 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
             </Stat>
           )}
         </dl>
-
-        {account !== undefined && <JoinLink account={account} />}
       </article>
     </main>
   );

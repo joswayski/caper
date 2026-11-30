@@ -5439,7 +5439,8 @@ keeps the last totals and retries after a minute) and responds with
 `Cache-Control: public, max-age=300`. Totals exclude deleted rows, the Caper
 team account and the retired demo space; channels count space channels only,
 while messages include direct messages. Reactions, voice messages and
-attachments count only live ones on counted messages; attachments exclude voice
+attachments count only live ones on counted messages (excluding deleted and
+retired/replaced attachments); attachments exclude voice
 messages, so the two parts never overlap. Minutes in voice sum every
 `voice_sessions` stay, with open stays counted up to now. A call is one
 channel's voice from its first join until everyone has left: a stay that
@@ -5451,6 +5452,7 @@ the server from the same totals, so link previews show the numbers (accounts
 and messages in the title, everything in the description). When the API is
 unavailable they fall back to static text.
 
-The account links in the header and the join button below the totals (Join
-Caper, Finish setup or Open your spaces) are filled in by the browser, so the
-publicly cached page is the same for every visitor.
+The account links in the header, the relative `updatedAt` timestamp and the
+join button beside the heading (Join Caper, Finish setup or Open your spaces)
+are filled in by the browser, so the publicly cached page is the same for every
+visitor.
