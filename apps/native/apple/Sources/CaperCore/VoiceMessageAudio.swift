@@ -104,7 +104,13 @@ final class VoiceMessageRecorder {
     private(set) var liveWords = ""
     /// A finished dictation being transcribed, or one that failed (its audio
     /// kept for Retry or "Keep as voice note").
-    var dictation: VoiceDictation?
+    var dictation: VoiceDictation? {
+        didSet { if dictation?.error != nil || dictation == nil { finishing = nil } }
+    }
+    /// Done while live words showed: the bar stays, still and showing them,
+    /// until they land in the draft (or fail), so the bar and the draft swap
+    /// once instead of the bar leaving before the words arrive.
+    var finishing: (owner: VoiceComposerID, words: String, elapsedMs: Int)?
 
     /// The processed recording; nil while the plain recorder is the fallback.
     @ObservationIgnored private var capture: ProcessedVoiceCapture?
@@ -132,6 +138,13 @@ final class VoiceMessageRecorder {
 
     func isActive(_ owner: VoiceComposerID) -> Bool { phase != .idle && self.owner == owner }
     func isRecording(_ owner: VoiceComposerID) -> Bool { phase == .recording && self.owner == owner }
+    /// The recording bar shows: recording, or holding Done's words until they land.
+    func showsBar(_ owner: VoiceComposerID) -> Bool { isRecording(owner) || finishing?.owner == owner }
+    /// Done's words for `owner`, while they are on their way into the draft.
+    func settling(for owner: VoiceComposerID) -> (words: String, elapsedMs: Int)? {
+        guard let finishing, finishing.owner == owner else { return nil }
+        return (words: finishing.words, elapsedMs: finishing.elapsedMs)
+    }
     func notice(for owner: VoiceComposerID) -> String? { notice?.owner == owner ? notice?.text : nil }
 
     /// Shows `text` under the composer for a few seconds.
@@ -159,6 +172,7 @@ final class VoiceMessageRecorder {
                liveDictation: (@Sendable () async -> (any GatewaySocket)?)? = nil,
                onLimit: @escaping () -> Void) async -> Bool {
         cancel()
+        finishing = nil
         generation += 1
         let attempt = generation
         self.owner = owner
@@ -350,7 +364,7 @@ final class VoiceMessageRecorder {
     /// last words and returned with the recording; otherwise it is closed.
     func finish(keepingLive: Bool = false) async -> (recording: VoiceRecording, live: LiveDictation?)? {
         guard phase == .recording, capture != nil || recorder != nil, let url = fileURL else { cancel(); return nil }
-        let elapsed = elapsedMs
+        let elapsed = elapsedMs, shown = liveWords, owner = self.owner
         // Taken first, so `reset` (which ends dictating) doesn't close it.
         let live = self.live
         self.live = nil
@@ -359,6 +373,8 @@ final class VoiceMessageRecorder {
         capture?.finish()
         let fallback = readings
         fileURL = nil
+        // Set before `reset`, so the bar never blinks out before the words land.
+        if keepingLive, live != nil, let owner, !shown.isEmpty { finishing = (owner, shown, elapsed) }
         reset()
         // After the tail: Done asks for the last words straight away.
         let kept = keepingLive ? live : nil
@@ -366,6 +382,7 @@ final class VoiceMessageRecorder {
         let measured = await AttachmentPreparer.durationMs(AVURLAsset(url: url))
         let duration = VoiceMessage.uploadDuration(measuredMs: measured, elapsedMs: elapsed)
         guard VoiceMessage.keeps(durationMs: duration) else {
+            finishing = nil
             kept?.close()
             AttachmentStaging.remove(url)
             return nil

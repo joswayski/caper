@@ -136,7 +136,7 @@ import AppKit
         record.imagePosition = .imageOnly; record.minimumHeight = 32
         record.widthAnchor.constraint(equalToConstant: 32).isActive = true
         record.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        discard = AppKitKitButton("Discard", kind: .plain) { VoiceMessageRecorder.shared.cancel() }
+        discard = AppKitKitButton("Discard", kind: .plain) { VoiceTarget.discardBar() }
         discard.keyEquivalent = "\u{1b}"
         note = AppKitKitButton(VoiceMessage.asVoiceNoteLabel) { [session] in session.finish(asVoice: true) }
         stopButton = AppKitKitButton("Done", kind: .primary) { [session] in session.finish() }; stopButton.keyEquivalent = "\r"
@@ -187,7 +187,7 @@ import AppKit
     override var acceptsFirstResponder: Bool { kind == .bar }
     override func keyDown(with event: NSEvent) {
         if kind == .bar, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
-            if event.keyCode == 53 { VoiceMessageRecorder.shared.cancel(); return }
+            if event.keyCode == 53 { VoiceTarget.discardBar(); return }
             if event.keyCode == 36 || event.keyCode == 76 { session.finish(); return }
         }
         super.keyDown(with: event)
@@ -228,16 +228,19 @@ import AppKit
         let label = target.dictates ? VoiceMessage.dictateLabel : VoiceMessage.recordLabel
         record.isEnabled = session.enabled; record.setAccessibilityLabel(label); record.toolTip = target.enabled ? label : target.unavailableReason
         record.setAccessibilityIdentifier("\(target.identifier)-record")
-        let busy = recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false
+        let busy = (recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false) || recorder.settling(for: target.owner) != nil
         record.isHidden = busy; spinner.isHidden = !busy
         if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        timer.stringValue = VoiceDuration.format(ms: recorder.elapsedMs)
+        let settling = recorder.settling(for: target.owner)
+        timer.stringValue = VoiceDuration.format(ms: settling?.elapsedMs ?? recorder.elapsedMs)
         timer.setAccessibilityLabel(timer.stringValue)
         waveform.update(); note.isHidden = !recorder.dictating
+        // Done's words wait in the bar until they reach the draft.
+        stopButton.isEnabled = settling == nil
         if kind == .bar {
             // The words so far, only while dictating (not a held voice message).
             words.setAccessibilityIdentifier("\(target.identifier)-words")
-            if words.show(recorder.dictating && recorder.isRecording(target.owner) ? recorder.liveWords : "") {
+            if words.show(settling?.words ?? (recorder.dictating && recorder.isRecording(target.owner) ? recorder.liveWords : "")) {
                 fitWords(); needsLayout = true; heightChanged?()
             }
         }
@@ -326,8 +329,9 @@ import AppKit
     override func draw(_ dirtyRect: NSRect) {
         let recorder = VoiceMessageRecorder.shared
         let scroll = CaperAccessibility.reduceMotion ? 0 : VoiceWaveform.scrollFraction(sinceLastBar: Date().timeIntervalSince(recorder.lastBarAt))
+        let inks = VoiceLiveMeter.themeInks
         for bar in VoiceLiveMeter.layout(recorder.levels, pending: recorder.pendingLevel, width: bounds.width, height: bounds.height, scroll: scroll) {
-            let color = VoiceLiveMeter.color(brightness: bar.brightness)
+            let color = VoiceLiveMeter.color(brightness: bar.brightness, quiet: inks.quiet, loud: inks.loud)
             NSColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: bar.alpha).setFill()
             NSBezierPath(roundedRect: NSRect(x: bar.x, y: bar.y, width: bar.width, height: bar.height), xRadius: 1.5, yRadius: 1.5).fill()
         }
@@ -367,7 +371,7 @@ import UIKit
         spacing = kind == .notice ? 8 : 10
         record = UIKitVoiceButton(session: session)
         record.widthAnchor.constraint(equalToConstant: 36).isActive = true; record.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        discard = Self.iconButton("trash-2", size: 18, tint: UIColor(CaperTheme.muted)) { VoiceMessageRecorder.shared.cancel() }
+        discard = Self.iconButton("trash-2", size: 18, tint: UIColor(CaperTheme.muted)) { VoiceTarget.discardBar() }
         if kind == .microphone { addArrangedSubview(record) }
         if kind == .bar {
             dot.backgroundColor = UIColor(CaperTheme.terracottaBright); dot.layer.cornerRadius = 4
@@ -419,7 +423,9 @@ import UIKit
         let target = session.current, recorder = VoiceMessageRecorder.shared
         if kind == .notice { renderNotice(target: target, recorder: recorder); return }
         record.render()
-        timer.text = VoiceDuration.format(ms: recorder.elapsedMs); waveform.update()
+        // After Done, the bar holds still with the words until they reach the draft.
+        let settling = recorder.settling(for: target.owner)
+        timer.text = VoiceDuration.format(ms: settling?.elapsedMs ?? recorder.elapsedMs); waveform.update()
         timer.accessibilityLabel = "Recording, \(timer.text ?? "")"
         // Breathes while the microphone is live; steady under Reduce Motion.
         let live = recorder.phase == .recording && !CaperAccessibility.reduceMotion
@@ -440,7 +446,7 @@ import UIKit
         if kind == .bar {
             // The words so far, only while dictating (not a held voice message).
             words.accessibilityIdentifier = "\(target.identifier)-words"
-            if words.show(recorder.dictating && recorder.isRecording(target.owner) ? recorder.liveWords : "") {
+            if words.show(settling?.words ?? (recorder.dictating && recorder.isRecording(target.owner) ? recorder.liveWords : "")) {
                 fitWords(); setNeedsLayout(); heightChanged?()
             }
         }
@@ -661,7 +667,7 @@ import UIKit
     func render() {
         let recorder = VoiceMessageRecorder.shared, target = session.current
         let recording = recorder.isActive(target.owner), stopping = recording && recorder.handsFree
-        let busy = recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false
+        let busy = (recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false) || recorder.settling(for: target.owner) != nil
         isEnabled = recording || session.enabled
         alpha = isEnabled || busy ? 1 : 0.45
         let ink = UIColor(stopping ? CaperTheme.onAction : recording ? CaperTheme.text : CaperTheme.muted)
@@ -792,8 +798,9 @@ import UIKit
     override func draw(_ rect: CGRect) {
         let recorder = VoiceMessageRecorder.shared
         let scroll = CaperAccessibility.reduceMotion ? 0 : VoiceWaveform.scrollFraction(sinceLastBar: Date().timeIntervalSince(recorder.lastBarAt))
+        let inks = VoiceLiveMeter.themeInks
         for bar in VoiceLiveMeter.layout(recorder.levels, pending: recorder.pendingLevel, width: bounds.width, height: bounds.height, scroll: scroll) {
-            let color = VoiceLiveMeter.color(brightness: bar.brightness)
+            let color = VoiceLiveMeter.color(brightness: bar.brightness, quiet: inks.quiet, loud: inks.loud)
             UIColor(red: color.red, green: color.green, blue: color.blue, alpha: bar.alpha).setFill()
             let rect = CGRect(x: bar.x, y: bar.y, width: bar.width, height: bar.height)
             UIBezierPath(roundedRect: rect, cornerRadius: min(rect.width, rect.height) / 2).fill()

@@ -330,6 +330,9 @@ private final class WeakController {
 
     /// While recording, the bar sits above the field, which stays editable.
     public var isRecording: Bool { VoiceMessageRecorder.shared.isRecording(target.owner) }
+    /// The bar shows: recording, or holding Done's words until they land in
+    /// the draft, so the bar and the draft swap once.
+    public var showsBar: Bool { VoiceMessageRecorder.shared.showsBar(target.owner) }
 
     /// Tap to dictate, hold for a voice message, slide up to lock.
     public var button: UIView { microphone }

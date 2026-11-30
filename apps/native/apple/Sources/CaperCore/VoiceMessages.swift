@@ -485,12 +485,15 @@ public struct VoiceLiveMeter: Equatable, Sendable {
         return pills
     }
 
-    /// A bar's colour channels (0...1): rgb(150, 156, 158) mixed toward
-    /// eggshell rgb(241, 237, 228) by `brightness`.
-    public static func color(brightness: Double) -> (red: Double, green: Double, blue: Double) {
+    public typealias Ink = (red: Double, green: Double, blue: Double)
+
+    /// A bar's colour channels (0...1): `quiet` (the theme's muted text)
+    /// mixed toward `loud` (its text) by `brightness`, so the bars read on
+    /// light and dark themes.
+    public static func color(brightness: Double, quiet: Ink, loud: Ink) -> Ink {
         let t = brightness.isFinite ? min(1, max(0, brightness)) : 0
-        func mix(_ quiet: Double, _ loud: Double) -> Double { (quiet + (loud - quiet) * t) / 255 }
-        return (mix(150, 241), mix(156, 237), mix(158, 228))
+        func mix(_ quiet: Double, _ loud: Double) -> Double { quiet + (loud - quiet) * t }
+        return (mix(quiet.red, loud.red), mix(quiet.green, loud.green), mix(quiet.blue, loud.blue))
     }
 }
 

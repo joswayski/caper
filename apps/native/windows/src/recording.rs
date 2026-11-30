@@ -115,8 +115,8 @@ impl Rec {
 
 /// The meter's bars: the forming one at the right edge, finished ones
 /// scrolling left, pinching and fading over the left 40 px; quiet bars are
-/// small grey dots and loud ones brighten toward eggshell (egui's
-/// `paint_live_levels`).
+/// small dots in the theme's muted text and loud ones brighten toward its
+/// text, so they read on light and dark themes (egui's `paint_live_levels`).
 pub(crate) fn live_levels(
     dc: &ID2D1DeviceContext,
     r: D2D_RECT_F,
@@ -127,8 +127,12 @@ pub(crate) fn live_levels(
     const BAR: f32 = 3.0;
     const STEP: f32 = 6.0;
     const MIN: f32 = 3.0;
-    let quiet = [150.0, 156.0, 158.0];
-    let loud = [241.0, 237.0, 228.0];
+    let (quiet, loud) = (
+        gfx::color(crate::theme::text_muted(), 1.0),
+        gfx::color(crate::theme::text(), 1.0),
+    );
+    let quiet = [quiet.r, quiet.g, quiet.b];
+    let loud = [loud.r, loud.g, loud.b];
     let width = r.right - r.left;
     let height = r.bottom - r.top;
     if width <= 0.0 {
@@ -160,7 +164,7 @@ pub(crate) fn live_levels(
         let h = (MIN * scale.max(0.6)).max(level * scale * height * 0.94);
         let w = BAR * (scale + 0.4).clamp(0.6, 1.0);
         let tint = (0.25 + 0.9 * level).min(1.0);
-        let mix = |k: usize| (quiet[k] + (loud[k] - quiet[k]) * tint) / 255.0;
+        let mix = |k: usize| quiet[k] + (loud[k] - quiet[k]) * tint;
         unsafe {
             brush.SetColor(&D2D1_COLOR_F {
                 r: mix(0),

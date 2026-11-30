@@ -686,6 +686,13 @@ private class VoiceNoteRecorder(private val context: Context) {
     /** The words so far while dictating, from live dictation. */
     var words by mutableStateOf("")
         private set
+    /** Done while live words showed: the bar stays, still and showing them, until they land in the
+     * draft (or fail), so the bar and the draft swap once. */
+    data class Settling(val words: String, val elapsedMs: Long)
+    var settling by mutableStateOf<Settling?>(null)
+        private set
+    /** The recording bar shows: recording, or holding Done's words until they land. */
+    val showsBar get() = recording || settling != null
     /** This recording's live dictation; the capture's worker sends it audio. */
     @Volatile private var listening: LiveDictation? = null
     private var transcription: Job? = null
@@ -773,6 +780,8 @@ private class VoiceNoteRecorder(private val context: Context) {
         val finished = recorder.finish()
         val spoken = listening
         listening = null
+        // Set before reset, so the bar never blinks out before the words land.
+        if (dictated && spoken != null && finished != null && words.isNotBlank()) settling = Settling(words, elapsedMs)
         reset()
         when {
             finished == null -> { spoken?.close(); hint(VoiceMessages.TOO_SHORT) }
@@ -787,7 +796,7 @@ private class VoiceNoteRecorder(private val context: Context) {
      */
     fun transcribe(recording: VoiceRecording, spoken: LiveDictation? = null) {
         val post = transcribe
-        if (post == null) { spoken?.close(); return }
+        if (post == null) { spoken?.close(); settling = null; return }
         transcription?.cancel()
         dictation = Dictation(recording)
         transcription = scope.launch {
@@ -801,6 +810,7 @@ private class VoiceNoteRecorder(private val context: Context) {
             } catch (error: kotlinx.coroutines.CancellationException) { throw error }
             catch (error: Exception) { error.message ?: VoiceMessages.dictationError(null) }
             if (dictation?.recording != recording) return@launch
+            settling = null
             if (failure == null) { recording.file.delete(); dictation = null }
             else dictation = Dictation(recording, failure)
         }.also { job -> if (spoken != null) job.invokeOnCompletion { spoken.close() } }
@@ -808,6 +818,7 @@ private class VoiceNoteRecorder(private val context: Context) {
 
     /** Cancel (while transcribing) or Discard (after a failure): the audio goes. */
     fun dropDictation() {
+        settling = null
         val current = dictation ?: return
         transcription?.cancel()
         dictation = null
@@ -1033,25 +1044,29 @@ internal fun Modifier.voiceRecordingKeys(state: VoiceRecorderState): Modifier = 
     val still = reducedMotion()
     val lockDistance = with(LocalDensity.current) { VoiceMessages.LOCK_DP.dp.toPx() }
     Column(modifier.background(SurfaceComposer, ComposerShape).border(1.dp, Border, ComposerShape)) {
+        // After Done the bar holds still with the words until they reach the draft.
+        val settling = state.settling
+        val words = settling?.words ?: state.words.takeIf { state.dictating }.orEmpty()
         AnimatedVisibility(
-            state.dictating && state.words.isNotEmpty(),
+            words.isNotEmpty(),
             enter = if (still) EnterTransition.None else fadeIn(tween(MOTION_FAST, easing = EaseOut)),
             exit = ExitTransition.None,
-        ) { LiveWords(state.words) }
+        ) { LiveWords(words) }
         Row(
             Modifier.fillMaxWidth().height(48.dp).padding(start = 2.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val interactions = remember { MutableInteractionSource() }
-            IconButton({ state.discard(haptic = true) }, Modifier.size(44.dp).alpha(if (state.holding) 0f else 1f), enabled = !state.holding, interactionSource = interactions) {
-                Icon(painterResource(R.drawable.lucide_trash_2), if (state.dictating) "Discard dictation" else "Discard voice message", Modifier.size(18.dp).iconMotion(IconMotion.Trash, interactions), tint = TextMuted)
+            IconButton({ if (settling != null) state.dropDictation() else state.discard(haptic = true) }, Modifier.size(44.dp).alpha(if (state.holding) 0f else 1f), enabled = !state.holding, interactionSource = interactions) {
+                Icon(painterResource(R.drawable.lucide_trash_2), if (state.dictating || settling != null) "Discard dictation" else "Discard voice message", Modifier.size(18.dp).iconMotion(IconMotion.Trash, interactions), tint = TextMuted)
             }
             // The live dot breathes while recording; steady without animations.
-            val breath = if (still) 1f else rememberInfiniteTransition(label = "dot")
+            val breath = if (still || settling != null) 1f else rememberInfiniteTransition(label = "dot")
                 .animateFloat(1f, 0.35f, infiniteRepeatable(tween(900, easing = EaseInOut), RepeatMode.Reverse), label = "breathe").value
             Box(Modifier.size(8.dp).alpha(breath).background(TerracottaBright, CircleShape))
+            val elapsed = settling?.elapsedMs ?: state.elapsedMs
             Text(
-                VoiceMessages.clock(state.elapsedMs), Modifier.semantics { contentDescription = "Recording, ${VoiceMessages.clock(state.elapsedMs)}" },
+                VoiceMessages.clock(elapsed), Modifier.semantics { contentDescription = "Recording, ${VoiceMessages.clock(elapsed)}" },
                 color = Text, fontSize = 14.sp, fontWeight = FontWeight.Medium, style = TabularNumbers,
             )
             LiveBars(state, still, Modifier.weight(1f).height(28.dp))
@@ -1062,6 +1077,8 @@ internal fun Modifier.voiceRecordingKeys(state: VoiceRecorderState): Modifier = 
                 LockHint((-state.lift / lockDistance).coerceIn(0f, 1f), Modifier.align(Alignment.BottomCenter)
                     // Taller than the bar: drawn above it, over the conversation.
                     .wrapContentHeight(Alignment.Bottom, unbounded = true).offset(y = (-56).dp))
+            } else if (settling != null) Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = TextMuted, strokeWidth = 2.dp)
             } else LiveStopButton(still, done = state.dictating) { state.stop() }
         }
     }
@@ -1131,7 +1148,7 @@ private val LiveWordsSize = 15.sp
  * The live meter ("pinch bars"): a pill per bar, newest at the right, scrolling left at a
  * constant rate (shifted per display frame between new bars; without animations they step).
  * The bar still forming sits at the right edge at full size from the first sample, so speech
- * shows at once. Bars brighten toward eggshell as they get louder, and shrink and fade over the
+ * shows at once. Bars brighten from the bar's muted text toward its text as they get louder, and shrink and fade over the
  * last [LivePinchReach] on the left. Silence shows small dots.
  */
 @Composable private fun LiveBars(state: VoiceRecorderState, still: Boolean, modifier: Modifier) {
@@ -1165,7 +1182,7 @@ private val LiveWordsSize = 15.sp
                 val height = maxOf(minHeight * maxOf(0.6f, scale), level * scale * h * 0.94f)
                 val width = bar * (scale + 0.4f).coerceIn(0.6f, 1f)
                 drawRoundRect(
-                    mixRgb(LiveQuiet, Action, minOf(1f, 0.25f + 0.9f * level), alpha),
+                    mixRgb(TextMuted, Text, minOf(1f, 0.25f + 0.9f * level), alpha),
                     Offset(x + (bar - width) / 2, (h - height) / 2), Size(width, height),
                     CornerRadius(minOf(width, height) / 2),
                 )
@@ -1181,8 +1198,6 @@ private val LiveBarMinHeight = 3.dp
 /** How small bars get at the left edge (70% smaller), over this distance (at most 80% of the meter). */
 private const val LivePinch = 0.7f
 private val LivePinchReach = 40.dp
-/** Quiet bars' colour; loud ones brighten toward eggshell ([Action]). */
-private val LiveQuiet = Color(0xFF969C9E)
 
 private fun smoothstep(from: Float, to: Float, t: Float): Float {
     val u = ((t - from) / (to - from)).coerceIn(0f, 1f)
@@ -1252,7 +1267,7 @@ private fun mixRgb(from: Color, to: Color, t: Float, alpha: Float) = Color(
     )
     val still = reducedMotion()
     AnimatedVisibility(
-        state.recording,
+        state.showsBar,
         enter = if (still) EnterTransition.None else fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 4 },
         exit = ExitTransition.None,
     ) {

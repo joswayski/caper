@@ -807,6 +807,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             fieldBottomShadeMask.path = nil
         }
         CATransaction.commit()
+        // Measure the draft at the width it has now: Send arriving (as dictated
+        // words land) narrows the box, and a height taken at the old width
+        // clipped the last line.
+        field.layoutIfNeeded()
         refresh()
     }
 

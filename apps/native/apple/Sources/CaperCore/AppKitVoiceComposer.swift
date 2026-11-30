@@ -47,6 +47,8 @@ import Observation
         set { recordingBar.heightChanged = newValue }
     }
     public var isRecording: Bool { VoiceMessageRecorder.shared.isRecording(VoiceComposerID(chat: chat, inThread: inThread)) }
+    /// The bar shows: recording, or holding Done's words until they land in the draft.
+    public var showsBar: Bool { VoiceMessageRecorder.shared.showsBar(VoiceComposerID(chat: chat, inThread: inThread)) }
     public var hasNotice: Bool {
         let current = VoiceComposerID(chat: chat, inThread: inThread)
         return VoiceMessageRecorder.shared.notice(for: current) != nil || VoiceMessageRecorder.shared.dictation?.target.owner == current

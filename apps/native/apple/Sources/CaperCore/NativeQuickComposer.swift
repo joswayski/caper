@@ -212,7 +212,9 @@ import AppKit
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: measuredHeight) }
     func render() {
         let recording = VoiceMessageRecorder.shared.isRecording(state.voiceTarget.owner)
-        session.synchronize(); recordingBar.isHidden = !recording; editor.isHidden = recording
+        // Done's words stay in the bar until they land in the (hidden) draft.
+        let barShown = VoiceMessageRecorder.shared.showsBar(state.voiceTarget.owner)
+        session.synchronize(); recordingBar.isHidden = !barShown; editor.isHidden = barShown
         incoming.isHidden = !state.incoming
         editor.update(editable: state.editable && !recording)
         attach.isEnabled = state.canAttach && !recording
@@ -368,7 +370,7 @@ import UIKit
         guard isViewLoaded else { return }
         let recording = VoiceMessageRecorder.shared.isRecording(state.voiceTarget.owner)
         // The bar shows under the draft, which stays editable (the keyboard stays up).
-        session.synchronize(); recordingBar.isHidden = !recording; incoming.isHidden = !state.incoming
+        session.synchronize(); recordingBar.isHidden = !VoiceMessageRecorder.shared.showsBar(state.voiceTarget.owner); incoming.isHidden = !state.incoming
         editor.update(editable: state.editable)
         attach.isEnabled = state.canAttach && !recording
         emoji.isEnabled = state.editable; send.isEnabled = state.canSend && !recording

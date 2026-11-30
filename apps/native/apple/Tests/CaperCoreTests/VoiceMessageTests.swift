@@ -175,12 +175,15 @@ final class VoiceMessageTests: XCTestCase {
                        "only bars on screen are drawn")
         let dot = VoiceLiveMeter.layout(Array(repeating: 0, count: 20), pending: 0, width: 200, height: 22, scroll: 0)[10]
         XCTAssertEqual(dot, .init(x: 137, y: 9.5, width: 3, height: 3, brightness: 0.25, alpha: 1), "silence is a small dot")
-        let quiet = VoiceLiveMeter.color(brightness: 0)
-        XCTAssertEqual(quiet.red * 255, 150, accuracy: 0.001)
-        XCTAssertEqual(quiet.blue * 255, 158, accuracy: 0.001)
-        let loud = VoiceLiveMeter.color(brightness: 1)
-        XCTAssertEqual(loud.red * 255, 241, accuracy: 0.001)
-        XCTAssertEqual(loud.green * 255, 237, accuracy: 0.001)
+        // Paper's muted text toward its near-black text: louder bars darken on a light theme.
+        let muted: VoiceLiveMeter.Ink = (0x65 / 255.0, 0x68 / 255.0, 0x76 / 255.0), ink: VoiceLiveMeter.Ink = (0x11 / 255.0, 0x12 / 255.0, 0x17 / 255.0)
+        let quiet = VoiceLiveMeter.color(brightness: 0, quiet: muted, loud: ink)
+        XCTAssertEqual(quiet.red * 255, 0x65, accuracy: 0.001)
+        XCTAssertEqual(quiet.blue * 255, 0x76, accuracy: 0.001)
+        let half = VoiceLiveMeter.color(brightness: 0.5, quiet: muted, loud: ink)
+        XCTAssertEqual(half.green * 255, (0x68 + 0x12) / 2.0, accuracy: 0.001)
+        let loud = VoiceLiveMeter.color(brightness: 2, quiet: muted, loud: ink)
+        XCTAssertEqual(loud.red * 255, 0x11, accuracy: 0.001, "brightness is clamped")
     }
 
     // MARK: Durations and recording rules

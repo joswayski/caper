@@ -340,7 +340,9 @@ struct VoiceTarget {
     /// recording's (`POST /api/dictation`, as Retry always does); a failure
     /// keeps the audio for Retry or "Keep as voice note".
     @MainActor static func transcribe(_ recording: VoiceRecording, for target: VoiceTarget, live: LiveDictation? = nil) {
-        guard let transcribe = target.transcribe, let insert = target.insert else { live?.close(); return }
+        guard let transcribe = target.transcribe, let insert = target.insert else {
+            live?.close(); VoiceMessageRecorder.shared.finishing = nil; return
+        }
         let recorder = VoiceMessageRecorder.shared
         recorder.dictation?.task?.cancel()
         let fail = { (reason: String) in
@@ -373,6 +375,13 @@ struct VoiceTarget {
             }
         }
         recorder.dictation = dictation
+    }
+
+    /// The recording bar's Discard (or Escape): the recording, or Done's
+    /// words still on their way into the draft.
+    @MainActor static func discardBar() {
+        let recorder = VoiceMessageRecorder.shared
+        if recorder.finishing != nil { dropDictation(); recorder.finishing = nil } else { recorder.cancel() }
     }
 
     /// Cancel (while transcribing) or Discard (after a failure): the audio goes.
@@ -838,6 +847,26 @@ struct VoiceRecordingTimer: View {
     }
 }
 
+extension VoiceLiveMeter {
+    /// The active theme's muted text (quiet bars) and text (loud ones).
+    static var themeInks: (quiet: Ink, loud: Ink) {
+        #if os(iOS)
+        func ink(_ color: UIColor) -> Ink {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            return (Double(red), Double(green), Double(blue))
+        }
+        return (ink(CaperTheme.UI.muted), ink(CaperTheme.UI.text))
+        #else
+        func ink(_ color: NSColor) -> Ink {
+            let color = color.usingColorSpace(.sRGB) ?? color
+            return (Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent))
+        }
+        return (ink(CaperThemeStore.mutedColor), ink(CaperThemeStore.textColor))
+        #endif
+    }
+}
+
 /// The live input meter (`VoiceLiveMeter`'s pinch bars), redrawn every
 /// frame so it scrolls right to left at a constant rate with the forming bar
 /// at the right edge (new bars step in without the slide under Reduce Motion).
@@ -850,10 +879,11 @@ struct VoiceLiveBars: View {
         TimelineView(.animation(paused: reduceMotion)) { context in
             let scroll = reduceMotion ? 0 : VoiceWaveform.scrollFraction(sinceLastBar: context.date.timeIntervalSince(recorder.lastBarAt))
             let pending = recorder.pendingLevel
+            let inks = VoiceLiveMeter.themeInks
             Canvas { graphics, size in
                 for bar in VoiceLiveMeter.layout(levels, pending: pending, width: Double(size.width), height: Double(size.height), scroll: scroll) {
                     let rect = CGRect(x: bar.x, y: bar.y, width: bar.width, height: bar.height)
-                    let color = VoiceLiveMeter.color(brightness: bar.brightness)
+                    let color = VoiceLiveMeter.color(brightness: bar.brightness, quiet: inks.quiet, loud: inks.loud)
                     graphics.fill(Path(roundedRect: rect, cornerRadius: min(rect.width, rect.height) / 2),
                                   with: .color(Color(red: color.red, green: color.green, blue: color.blue, opacity: bar.alpha)))
                 }

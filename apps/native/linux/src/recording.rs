@@ -156,7 +156,7 @@ impl App {
                 }
             });
             let app = Rc::downgrade(self);
-            bar.meter.set_draw_func(move |_, cr, width, height| {
+            bar.meter.set_draw_func(move |area, cr, width, height| {
                 if let Some(app) = app.upgrade()
                     && let Ok(recording) = app.recording.try_borrow()
                     && let Some(recording) = recording.as_ref()
@@ -169,6 +169,19 @@ impl App {
                         0.0
                     };
                     let levels: Vec<f32> = recording.meter.bars.iter().copied().collect();
+                    // The theme's muted text and text, so the bars read on light and dark themes.
+                    #[allow(deprecated)]
+                    let style = area.style_context();
+                    #[allow(deprecated)]
+                    let ink = |name: &str, fallback: [f32; 3]| {
+                        let color = style.lookup_color(name).unwrap_or(gdk::RGBA::new(
+                            fallback[0],
+                            fallback[1],
+                            fallback[2],
+                            1.0,
+                        ));
+                        [color.red(), color.green(), color.blue()].map(f64::from)
+                    };
                     draw_levels(
                         cr,
                         width,
@@ -176,6 +189,8 @@ impl App {
                         &levels,
                         recording.meter.pending(),
                         scroll,
+                        ink("caper_text_muted", [0.561, 0.569, 0.612]),
+                        ink("caper_text", [0.957, 0.957, 0.965]),
                     );
                 }
             });
@@ -833,8 +848,9 @@ impl App {
 /// The recording bar's live input meter ("pinch bars"), as on the desktop:
 /// the forming bar at the right edge, finished ones to its left, one 3 px
 /// pill every 6 px scrolling left as levels arrive, pinching and fading over
-/// the left 40 px. Quiet bars are small grey dots and loud ones brighten
-/// toward eggshell.
+/// the left 40 px. Quiet bars are small dots in `quiet` (the theme's muted
+/// text) and loud ones brighten toward `loud` (its text), as sRGB 0...1.
+#[allow(clippy::too_many_arguments)]
 fn draw_levels(
     cr: &cairo::Context,
     width: i32,
@@ -842,12 +858,12 @@ fn draw_levels(
     levels: &[f32],
     pending: f32,
     scroll: f32,
+    quiet: [f64; 3],
+    loud: [f64; 3],
 ) {
     const BAR: f64 = 3.0;
     const STEP: f64 = 6.0;
     const MIN: f64 = 3.0;
-    const QUIET: [f64; 3] = [150.0, 156.0, 158.0];
-    const LOUD: [f64; 3] = [241.0, 237.0, 228.0];
     let (width, height) = (f64::from(width), f64::from(height));
     if width <= 0.0 {
         return;
@@ -874,8 +890,7 @@ fn draw_levels(
         let bar_height = (MIN * scale.max(0.6)).max(level * scale * height * 0.94);
         let bar_width = BAR * (scale + 0.4).clamp(0.6, 1.0);
         let tint = (0.25 + 0.9 * level).min(1.0);
-        let mix =
-            |channel: usize| (QUIET[channel] + (LOUD[channel] - QUIET[channel]) * tint) / 255.0;
+        let mix = |channel: usize| quiet[channel] + (loud[channel] - quiet[channel]) * tint;
         cr.set_source_rgba(mix(0), mix(1), mix(2), alpha);
         let (left, top) = (center - bar_width / 2.0, height / 2.0 - bar_height / 2.0);
         let radius = bar_width.min(bar_height) / 2.0;

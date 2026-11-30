@@ -507,7 +507,7 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         composer.showLinkPreview(ready ? composerPreview : nil)
         composer.showAccessories(ready && UIKitComposerAccessories.shows(chat: chat, inThread: true)
                                  ? composerAccessories : nil)
-        composer.showVoice(button: ready ? voice.button : nil, bar: voice.bar, recording: ready && voice.isRecording)
+        composer.showVoice(button: ready ? voice.button : nil, bar: voice.bar, recording: ready && voice.showsBar)
 
         let on = chat.threadBroadcast
         let target = direct ? chat.channelName : "#\(chat.channelName)"

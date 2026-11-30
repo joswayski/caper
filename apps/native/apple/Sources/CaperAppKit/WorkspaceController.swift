@@ -1051,10 +1051,13 @@ import CaperCore
         let hidden = model.previewingChannel || !directBar.isHidden || !chat.canSendMessages
         voiceComposer.synchronize(visible: ready && !hidden && chat.canInteract && view.window != nil && !stage.isHiddenOrHasHiddenAncestor)
         let recording = voiceComposer.isRecording
-        let restoreFocus = wasRecording && !recording && sameComposer
+        // Done's words stay in the bar until they reach the draft, which stays
+        // editable (hidden) meanwhile: the bar and the draft swap once.
+        let barShown = voiceComposer.showsBar
+        let restoreFocus = wasRecording && !barShown && sameComposer
             && (view.window?.firstResponder as? NSView).map { $0 === voiceComposer.bar || $0.isDescendant(of: voiceComposer.bar) } == true
         let startedRecording = recording && !wasRecording
-        wasRecording = recording
+        wasRecording = barShown
         pinsButton.isEnabled = pins.isAvailable
         // Typing goes on while a message is in flight; Return queues the next one behind it.
         composer.isEditable = !recording && ready && directBar.isHidden && chat.canInteract && chat.canSendMessages && !chat.sendRejected
@@ -1071,13 +1074,13 @@ import CaperCore
         send.layer?.shadowColor = glow.cgColor; send.layer?.shadowOffset = .zero; send.layer?.shadowRadius = 6
         send.layer?.shadowOpacity = send.isEnabled ? 0.3 : 0
         send.contentTintColor = send.isEnabled ? NativeStyle.text : NativeStyle.muted
-        composerScroll.isHidden = hidden || recording
+        composerScroll.isHidden = hidden || barShown
         if composerField.isHidden != composerScroll.isHidden {
             composerField.isHidden = composerScroll.isHidden
             view.needsLayout = true
         }
         voiceComposer.button.isHidden = hidden
-        voiceComposer.bar.isHidden = !recording
+        voiceComposer.bar.isHidden = !barShown
         // Return sends in the channel's composer, as on web, Windows and Linux,
         // so it has no Send button; a thread keeps Send reply, shown only while
         // there is something to send (hidden, not disabled, otherwise).

@@ -1393,7 +1393,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         composer.showCount(ready ? chat.draft.unicodeScalars.count : 0)
         composer.showAccessories(ready && UIKitComposerAccessories.shows(chat: chat)
                                  ? composerAccessories : nil)
-        composer.showVoice(button: ready ? voice.button : nil, bar: voice.bar, recording: ready && voice.isRecording)
+        composer.showVoice(button: ready ? voice.button : nil, bar: voice.bar, recording: ready && voice.showsBar)
         composer.showSchedule(ready && chat.showsSchedule, enabled: chat.canSchedule)
     }
 
