@@ -838,6 +838,7 @@ enum PendingAction { case retry, edit, dismiss }
         blockedBar.backgroundColor = NativeStyle.border.cgColor
         blockedBar.isHidden = true
         blockedToggle.alignment = .left; blockedToggle.font = NativeStyle.font(12, bold: true)
+        blockedToggle.contentInset(10)
         blockedToggle.contentTintColor = NativeStyle.accent
         blockedToggle.layer?.backgroundColor = NSColor.clear.cgColor
         blockedToggle.setAccessibilityIdentifier("blocked-run-toggle")
@@ -864,7 +865,7 @@ enum PendingAction { case retry, edit, dismiss }
         edited.isHidden = true
         reactionFailure.textColor = NativeStyle.error
         reactionFailure.maximumNumberOfLines = 2; reactionFailure.lineBreakMode = .byWordWrapping
-        pinnedBy.isHidden = true; pinnedBy.alignment = .left
+        pinnedBy.isHidden = true; pinnedBy.alignment = .left; pinnedBy.contentInset(6)
         pinnedBy.font = NativeStyle.font(10); pinnedBy.contentTintColor = NativeStyle.muted
         pinnedBy.layer?.backgroundColor = NSColor.clear.cgColor
         pinnedBy.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
@@ -878,7 +879,7 @@ enum PendingAction { case retry, edit, dismiss }
         pendingFailure.textColor = NativeStyle.error
         pendingFailure.maximumNumberOfLines = 2; pendingFailure.lineBreakMode = .byWordWrapping
         for item in [pendingFailure, retrySend, editPending, dismissPending] { item.isHidden = true }
-        thread.isHidden = true; thread.alignment = .left
+        thread.isHidden = true; thread.alignment = .left; thread.contentInset(6)
         thread.font = NativeStyle.font(11, bold: true); thread.contentTintColor = NativeStyle.accent
         thread.layer?.backgroundColor = NSColor.clear.cgColor
         [body, author, adminBadge, guestBadge, timestamp, avatar, day, unread, authorAction, avatarAction, blockedToggle, edited, controls,
@@ -1419,11 +1420,14 @@ enum PendingAction { case retry, edit, dismiss }
         adminBadge.isHidden = grouped || !showsAdmin
         guestBadge.isHidden = grouped || !showsGuest
         if blockedRun != nil {
-            blockedToggle.frame = NSRect(x: 18, y: inset + 4, width: bounds.width - 36, height: 36)
+            // The label stays 18 points in, padded 10 inside its hover wash.
+            blockedToggle.frame = NSRect(x: 8, y: inset + 4, width: bounds.width - 26, height: 36)
             return
         }
         let textWidth = max(40, bounds.width - textInset - 20)
-        pinnedBy.frame = NSRect(x: textInset, y: contentInset, width: textWidth, height: pinHeight)
+        // "Pinned by" and the reply count keep their text on the message's
+        // edge; their hover washes fit the text and pad it 6 points each side.
+        pinnedBy.frame = NSRect(x: textInset - 6, y: contentInset, width: min(textWidth + 6, ceil(pinnedBy.cell?.cellSize.width ?? 0)), height: pinHeight)
         quote?.frame = NSRect(x: 20, y: contentInset + pinHeight, width: max(40, bounds.width - 40), height: quoteHeight)
         let messageTop = contentInset + pinHeight + quoteHeight
         avatar.frame = NSRect(x: 20, y: messageTop + 4, width: 36, height: 36)
@@ -1451,8 +1455,10 @@ enum PendingAction { case retry, edit, dismiss }
         }
         timestamp.frame = NSRect(x: headerX + 7, y: messageTop + 7, width: timeWidth, height: 17)
         // The hover wash and focus ring get room around the name, which
-        // otherwise touches their left edge.
-        authorAction.frame = author.frame.insetBy(dx: -4, dy: -1)
+        // otherwise touches their left edge. The label draws its text high in
+        // its frame (room for descenders), so the wash rises 2 points to pad
+        // the name evenly above and below.
+        authorAction.frame = author.frame.insetBy(dx: -4, dy: -1).offsetBy(dx: 0, dy: -2)
         avatarAction.frame = avatar.frame
         let controlsWidth = min(controls.preferredWidth, max(30, bounds.width - 30))
         controls.frame = NSRect(x: max(0, bounds.width - controlsWidth - 15), y: messageTop + (grouped ? -2 : 2),
@@ -1465,7 +1471,8 @@ enum PendingAction { case retry, edit, dismiss }
         for (reaction, frame) in zip(reactions, reactionFrames) {
             reaction.frame = frame.offsetBy(dx: textInset, dy: bounds.height - failureHeight - threadHeight - reactionHeight - bottomPadding + 4)
         }
-        thread.frame = NSRect(x: textInset, y: bounds.height - threadHeight - bottomPadding + 4, width: textWidth, height: 28)
+        thread.frame = NSRect(x: textInset - 6, y: bounds.height - threadHeight - bottomPadding + 4,
+                              width: min(textWidth + 6, ceil(thread.cell?.cellSize.width ?? 0)), height: 28)
         reactionFailure.frame = NSRect(x: textInset, y: bounds.height - failureHeight - threadHeight - bottomPadding + 4, width: textWidth, height: 30)
         retryReaction.frame = NSRect(x: textInset, y: reactionFailure.frame.maxY + 4, width: 58, height: 24)
         dismissReaction.frame = NSRect(x: stackedRecovery ? textInset : textInset + 64, y: retryReaction.frame.minY + (stackedRecovery ? 28 : 0), width: 68, height: 24)

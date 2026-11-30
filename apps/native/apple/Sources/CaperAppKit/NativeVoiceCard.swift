@@ -272,9 +272,15 @@ import CaperCore
         dotLayer.frame = NSRect(x: 12, y: 15, width: 7, height: 7)
         CATransaction.commit()
 
-        if live {
-            heading.frame = NSRect(x: row == nil ? 24 : 6, y: 4, width: max(0, bounds.width - (row == nil ? (showTimer ? 80 : 36) : 12)), height: 30)
+        if live, row == nil {
+            // Another conversation's call: the title's hover wash starts 6
+            // points in, as a row's, and pads the live dot with the title.
+            (heading as? NativeButton)?.contentInset(own ? 24 - 6 : 6, trailing: 6)
+            heading.frame = NSRect(x: 6, y: 4, width: max(0, bounds.width - (showTimer ? 56 : 12) - 6), height: 30)
+        } else if live {
+            heading.frame = NSRect(x: 6, y: 4, width: max(0, bounds.width - 12), height: 30)
         } else {
+            (heading as? NativeButton)?.contentInset(6)
             heading.frame = NSRect(x: 0, y: 0, width: max(0, bounds.width - (row == nil ? 32 : 0)), height: 32)
         }
 
