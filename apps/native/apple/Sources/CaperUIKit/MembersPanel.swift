@@ -83,23 +83,25 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         accessibilityViewIsModal = true
         panel.accessibilityIdentifier = "members-panel"
         addSubview(panel)
-        // A swipe right on the panel follows the finger out; it leaves the
-        // list's vertical scrolling alone.
+        // A swipe right on the panel follows the finger out, from wherever a
+        // slide had it; it leaves the list's vertical scrolling alone.
         let swipe = DirectionalSwipe(direction: 1)
         swipe.allowed = { [weak self] in self?.isOpen ?? false }
         swipe.moved = { [weak self] distance in
             guard let self else { return }
-            self.panel.transform = CGAffineTransform(translationX: min(self.travel, max(0, distance)), y: 0)
+            self.pose(shown: self.travel - min(self.travel, max(0, self.grab() + distance)))
         }
         swipe.ended = { [weak self] lift in
+            self?.grabbed = nil
             guard let self, self.isOpen else { return }
-            // As SwiftUI's MembersSwipe: halfway, or a fling, closes it.
+            // As SwiftUI's MembersSwipe: halfway, or a fling, closes it, and
+            // the panel carries on out at the finger's speed.
             let release = lift.map {
                 DrawerRelease(open: true, position: 1 - self.panel.transform.tx / self.travel, velocity: -$0.velocity,
                               distance: -$0.reach, travel: self.travel, shadow: Self.shadowRoom)
             }
-            if release?.commit == true { self.panel.transform = .identity; self.close(); return }
-            self.settle(release) { self.panel.transform = .identity }
+            if let release, release.commit { self.close(sliding: release); return }
+            self.settle(release) { self.pose(shown: self.travel) }
         }
         panel.addGestureRecognizer(swipe)
         panelSwipe = swipe
@@ -247,19 +249,22 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
 
     func open() {
         guard !isOpen else { return }
+        let arriving = isHidden
+        halt()
         isOpen = true
         isHidden = false
+        isUserInteractionEnabled = true
         observer.start { [weak self] in self?.render() }
         layoutIfNeeded()
         if UIKitStyle.reduceMotion {
-            dimming.alpha = 1
-            panel.transform = .identity
+            pose(shown: travel)
         } else {
-            // Arrives from past the trailing edge, so its shadow travels with it.
-            dimming.alpha = 0
-            panel.transform = CGAffineTransform(translationX: travel, y: 0)
+            // Arrives from past the trailing edge, so its shadow travels with
+            // it, or carries on from where a slide out had it.
+            if arriving { pose(shown: 0) }
             let animator = UIViewPropertyAnimator(duration: 0.24, timingParameters: UIKitStyle.easeOut)
-            animator.addAnimations { self.dimming.alpha = 1; self.panel.transform = .identity }
+            animator.addAnimations { self.pose(shown: self.travel) }
+            slide = animator
             animator.startAnimation()
         }
         UIAccessibility.post(notification: .screenChanged, argument: panel)
@@ -268,37 +273,65 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
     /// The panel's shadow travels with it, past the trailing edge.
     private static let shadowRoom: CGFloat = 24
     private var travel: CGFloat { max(1, panel.bounds.width + Self.shadowRoom) }
+    /// The running slide in or out, which a finger stops where it is.
+    private var slide: UIViewPropertyAnimator?
+    /// While a finger moves the panel: how far it was past its open place
+    /// when the finger took it.
+    private var grabbed: CGFloat?
+
+    /// Places the panel with this much of its travel in view, the backdrop
+    /// dimming with it.
+    private func pose(shown: CGFloat) {
+        panel.transform = CGAffineTransform(translationX: travel - shown, y: 0)
+        dimming.alpha = shown / travel
+    }
+
+    /// Stops a running slide where it is drawn.
+    private func halt() {
+        if slide?.state == .active { slide?.stopAnimation(true) }
+        slide = nil
+    }
+
+    /// Where the panel was when the finger took it, stopping any slide there,
+    /// so it moves on from under the finger rather than jumping.
+    private func grab() -> CGFloat {
+        if let grabbed { return grabbed }
+        halt()
+        let start = panel.transform.tx
+        grabbed = start
+        return start
+    }
 
     /// A swipe left on the timeline: the panel follows the finger in, and
-    /// back out when the finger goes back.
+    /// back out when the finger goes back. It catches a panel sliding out.
     func follow(_ distance: CGFloat) {
         guard !isOpen else { return }
         if isHidden {
             isHidden = false
             observer.start { [weak self] in self?.render() }
             layoutIfNeeded()
+            pose(shown: 0)
         }
-        let shown = min(travel, max(0, distance))
-        panel.transform = CGAffineTransform(translationX: travel - shown, y: 0)
-        dimming.alpha = shown / travel
+        isUserInteractionEnabled = true
+        pose(shown: min(travel, max(0, travel - grab() + distance)))
     }
 
     /// The swipe lifted (or, nil, the system took it). As SwiftUI's
     /// MembersSwipe, halfway or a fling opens it, and it reports that;
-    /// otherwise (closing being instant) it hides.
+    /// otherwise it slides back out.
     func release(_ lift: DirectionalSwipe.Lift?) -> Bool {
+        grabbed = nil
         guard !isOpen, !isHidden else { return false }
         let release = lift.map {
             DrawerRelease(open: false, position: 1 - panel.transform.tx / travel, velocity: $0.velocity,
                           distance: $0.reach, travel: travel, shadow: Self.shadowRoom)
         }
         guard let release, release.commit else {
-            isHidden = true
-            observer.stop()
+            slideOut(release)
             return false
         }
         isOpen = true
-        settle(release) { self.dimming.alpha = 1; self.panel.transform = .identity }
+        settle(release) { self.pose(shown: self.travel) }
         UIAccessibility.post(notification: .screenChanged, argument: panel)
         return true
     }
@@ -307,17 +340,41 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         guard !UIKitStyle.reduceMotion else { return changes() }
         let animator = UIViewPropertyAnimator.drawer(release)
         animator.addAnimations(changes)
+        slide = animator
         animator.startAnimation()
     }
 
-    /// Closing is instant, as everywhere in Caper. `report: false` is the
-    /// conversation's own change (a toggle or a layout), not the reader closing it here.
-    func close(report: Bool = true) {
+    /// Finishes a swipe out at the finger's speed (nil: a short or taken
+    /// swipe going back), then hides. Touches pass through to the
+    /// conversation meanwhile, where a swipe left catches it again.
+    private func slideOut(_ release: DrawerRelease?) {
+        guard !UIKitStyle.reduceMotion else { return hide() }
+        isUserInteractionEnabled = false
+        let animator = UIViewPropertyAnimator.drawer(release)
+        animator.addAnimations { self.pose(shown: 0) }
+        // A stopped slide calls nothing: whatever stopped it owns the panel.
+        animator.addCompletion { [weak self] position in if position == .end { self?.hide() } }
+        slide = animator
+        animator.startAnimation()
+    }
+
+    private func hide() {
+        halt()
+        grabbed = nil
+        isHidden = true
+        isUserInteractionEnabled = true
+        observer.stop()
+    }
+
+    /// Closing is instant, as everywhere in Caper, except that a released
+    /// swipe (`sliding`) carries the panel on out at the finger's speed.
+    /// `report: false` is the conversation's own change (a toggle or a
+    /// layout), not the reader closing it here.
+    func close(report: Bool = true, sliding release: DrawerRelease? = nil) {
         guard isOpen || !isHidden else { return }
         isOpen = false
-        isHidden = true
-        observer.stop()
         endSearch()
+        if let release { slideOut(release) } else { hide() }
         if report { closed?() }
     }
 
