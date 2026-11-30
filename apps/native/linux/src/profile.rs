@@ -8,7 +8,7 @@ use super::{App, popup};
 use crate::images::{Avatar, AvatarView, Icon};
 use crate::ui::label;
 use caper_client::mentions::{self, Profile};
-use caper_client::model::{Author, BlockedAccount, Space};
+use caper_client::model::{Author, BlockedAccount, DirectConversation, Space};
 use caper_client::worker::{AccountOperation, Command};
 use gtk::{gdk, glib, prelude::*};
 use std::collections::HashMap;
@@ -742,7 +742,7 @@ impl super::State {
                 self.directs
                     .iter()
                     .filter(|direct| direct.blocked)
-                    .map(|direct| direct.peer.id.clone()),
+                    .filter_map(|direct| direct.peer_id().map(str::to_owned)),
             )
             .collect()
     }
@@ -754,7 +754,7 @@ impl super::State {
             || self
                 .directs
                 .iter()
-                .any(|direct| direct.peer.id == id && direct.blocked)
+                .any(|direct| direct.is_with(id) && direct.blocked)
     }
 
     /// Caper team accounts can't be blocked.
@@ -780,8 +780,9 @@ impl super::State {
             .or_else(|| {
                 self.directs
                     .iter()
-                    .find(|direct| direct.peer.id == author.id)
-                    .map(|direct| direct.peer.username.clone())
+                    .flat_map(DirectConversation::people)
+                    .find(|peer| peer.id == author.id)
+                    .map(|peer| peer.username.clone())
             })
             .unwrap_or_default();
         Some(BlockedAccount {
@@ -797,7 +798,8 @@ impl super::State {
     pub(super) fn protected(&self, id: &str) -> bool {
         self.directs
             .iter()
-            .any(|direct| direct.peer.id == id && (direct.peer.admin || direct.peer.team))
+            .flat_map(DirectConversation::people)
+            .any(|peer| peer.id == id && (peer.admin || peer.team))
             || self
                 .people
                 .as_deref()

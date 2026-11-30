@@ -34,6 +34,9 @@ pub enum Part {
     CloseMembers,
     Call,
     VoiceAction,
+    /// A group DM's name menu: Group settings and Leave group, as web's.
+    GroupSettings,
+    LeaveGroup,
 }
 
 pub fn contains((x, y, w, h): Rect, px: f32, py: f32) -> bool {
@@ -154,6 +157,9 @@ impl App {
                     if self.c.direct.is_none() && !self.c.members.is_empty() {
                         parts.push(Members);
                     }
+                    if self.live.as_ref().and_then(|l| l.open_group()).is_some() {
+                        parts.extend([GroupSettings, LeaveGroup]);
+                    }
                 }
             }
         }
@@ -173,7 +179,8 @@ impl App {
             CloseBrowse => (self.w - 52.0, 5.0, 44.0, 44.0),
             Heading => (60.0, 5.0, (self.w - 68.0).max(0.0), 44.0),
             Pins => (8.0, HEADER_H + 8.0, self.w - 16.0, 44.0),
-            Members => (8.0, HEADER_H + 52.0, self.w - 16.0, 44.0),
+            Members | GroupSettings => (8.0, HEADER_H + 52.0, self.w - 16.0, 44.0),
+            LeaveGroup => (8.0, HEADER_H + 96.0, self.w - 16.0, 44.0),
             CloseMembers => (
                 self.members_x() + self.member_width() - 40.0,
                 self.members_y() + 5.0,
@@ -204,6 +211,8 @@ impl App {
                 _ => "Browse voice channels".into(),
             },
             VoiceAction => self.voice_name(self.strip_action()),
+            GroupSettings => "Group settings".into(),
+            LeaveGroup => "Leave group".into(),
         }
     }
 
@@ -278,6 +287,17 @@ impl App {
                 });
             }
             VoiceAction => self.voice_activate(self.strip_action()),
+            GroupSettings | LeaveGroup => {
+                self.narrow.menu = false;
+                let id = self
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.open_group())
+                    .map(|d| d.id.clone());
+                if let Some(id) = id {
+                    self.open_group_settings(&id, p == LeaveGroup);
+                }
+            }
         }
         self.dirty.narrow = true;
         self.events |= EV_SCREEN;
@@ -322,7 +342,15 @@ impl App {
             .rev()
             .filter(|p| {
                 !self.narrow.menu
-                    || matches!(p, Part::Browse | Part::Heading | Part::Pins | Part::Members)
+                    || matches!(
+                        p,
+                        Part::Browse
+                            | Part::Heading
+                            | Part::Pins
+                            | Part::Members
+                            | Part::GroupSettings
+                            | Part::LeaveGroup
+                    )
             })
             .find(|p| self.narrow_rect(*p).is_some_and(|r| contains(r, x, y)));
         if msg == WM_MOUSEMOVE {
@@ -382,7 +410,16 @@ impl App {
                     let parts: Vec<_> = self
                         .narrow_parts()
                         .into_iter()
-                        .filter(|p| !self.narrow.menu || matches!(p, Part::Pins | Part::Members))
+                        .filter(|p| {
+                            !self.narrow.menu
+                                || matches!(
+                                    p,
+                                    Part::Pins
+                                        | Part::Members
+                                        | Part::GroupSettings
+                                        | Part::LeaveGroup
+                                )
+                        })
                         .collect();
                     let pos = self
                         .narrow
@@ -775,11 +812,18 @@ impl App {
             }
             self.narrow_button(dc, Part::CloseMembers, Icon::Close, None)?;
             if self.narrow.menu {
-                let h = if self.narrow_parts().contains(&Part::Members) {
-                    104.0
-                } else {
-                    60.0
-                };
+                // 44 DIPs a row in an 8-DIP frame.
+                let rows = self
+                    .narrow_parts()
+                    .iter()
+                    .filter(|p| {
+                        matches!(
+                            p,
+                            Part::Pins | Part::Members | Part::GroupSettings | Part::LeaveGroup
+                        )
+                    })
+                    .count();
+                let h = 16.0 + 44.0 * rows as f32;
                 fill_round(
                     dc,
                     rect(4.0, HEADER_H + 4.0, self.w - 4.0, HEADER_H + h),
@@ -799,6 +843,13 @@ impl App {
                     Icon::Users,
                     Some(&self.narrow_name(Part::Members)),
                 )?;
+                self.narrow_button(
+                    dc,
+                    Part::GroupSettings,
+                    Icon::Settings,
+                    Some("Group settings"),
+                )?;
+                self.narrow_button(dc, Part::LeaveGroup, Icon::ArrowRight, Some("Leave group"))?;
             }
             Ok(())
         })

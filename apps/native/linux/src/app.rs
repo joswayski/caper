@@ -6,7 +6,7 @@
 //! keep their items and widgets.
 
 use crate::host::{Signal, Wakes};
-use crate::images::{Avatar, AvatarView, Icon, Images};
+use crate::images::{Avatar, AvatarView, GroupAvatarView, Icon, Images};
 use crate::rows::{self, Action, Row};
 use crate::ui::{Ui, label};
 use crate::uploads::{ChipAction, DraftFile};
@@ -53,6 +53,8 @@ mod feedback;
 mod forward;
 #[path = "gifs.rs"]
 mod gifs;
+#[path = "group.rs"]
+mod group;
 #[path = "history.rs"]
 mod history;
 #[path = "inbox.rs"]
@@ -328,6 +330,12 @@ struct State {
     direct_opening: bool,
     direct_recipient: Option<caper_client::model::Person>,
     direct_error: Option<String>,
+    /// People added to New message so far; the field may name one more.
+    direct_chosen: Vec<caper_client::model::Person>,
+    /// The group with exactly the chosen people, offered before another.
+    direct_existing: Option<String>,
+    /// Group settings and Leave group (`group.rs`).
+    group: group::GroupState,
     /// A DM created from the dialog, opened once events are handled.
     open_created: Option<String>,
     /// "Go to message" from Pins: earlier pages load until it is in view.
@@ -449,7 +457,7 @@ impl State {
         if let Some(direct) = &self.direct
             && let Some(entry) = self.directs.iter().find(|entry| &entry.id == direct)
         {
-            self.channel_name = entry.peer.display_name.clone();
+            self.channel_name = entry.title().to_owned();
         }
         self.layout += 1;
     }
@@ -589,11 +597,12 @@ impl State {
         }
         if let Some(id) = &self.direct {
             let known = self.people.as_deref().unwrap_or_default();
-            let peer = self
+            // A DM's peer, or (as web) a group's members.
+            let peers: Vec<caper_client::model::Person> = self
                 .directs
                 .iter()
-                .find(|direct| &direct.id == id)
-                .map(|direct| &direct.peer)
+                .filter(|direct| &direct.id == id)
+                .flat_map(DirectConversation::people)
                 .filter(|peer| !known.iter().any(|person| person.id == peer.id))
                 .map(|peer| caper_client::model::Person {
                     admin: peer.admin,
@@ -603,10 +612,20 @@ impl State {
                     avatar_id: peer.avatar_id,
                     avatar_asset: peer.avatar_asset.clone(),
                     avatar_url: peer.avatar_url.clone(),
-                });
+                })
+                .collect();
+            let group = self
+                .directs
+                .iter()
+                .find(|direct| &direct.id == id)
+                .and_then(|direct| direct.group.as_ref());
             let people = known
                 .iter()
-                .chain(peer.as_ref())
+                .chain(&peers)
+                // In a group, only its members.
+                .filter(|person| {
+                    group.is_none_or(|group| group.members.iter().any(|m| m.id == person.id))
+                })
                 .filter(|person| Some(person.id.as_str()) != me)
                 .map(mentions::Person::from)
                 .collect();
@@ -726,6 +745,7 @@ pub struct App {
     /// The channel and thread composers' `:`/`@` suggestions.
     suggestions: RefCell<Vec<Rc<crate::suggest::Popup>>>,
     direct_dialog: RefCell<Option<DirectDialog>>,
+    group_dialog: RefCell<group::Dialogs>,
     /// The open Pins view: its list and the rows it shows.
     pins: RefCell<Option<PinsView>>,
     /// The open profile card's widgets.
@@ -813,12 +833,20 @@ struct PinsView {
     cards: Vec<rows::Standalone>,
 }
 
-/// The new DM dialog's widgets.
+/// The New message dialog's widgets.
 struct DirectDialog {
     window: gtk::Window,
     field: Rc<crate::people::PeopleField>,
+    /// The people added so far, each with a remove button.
+    chosen: gtk::Box,
     recipient: gtk::Label,
+    /// `recipient` and its "Add someone else".
+    recipient_line: gtk::Box,
     error: gtk::Label,
+    /// "You already have a group with these people." and its choices.
+    existing: gtk::Box,
+    open_existing: gtk::Button,
+    start_new: gtk::Button,
     open: gtk::Button,
 }
 
@@ -995,6 +1023,7 @@ pub fn start(
         countdown: Cell::new(false),
         suggestions: RefCell::default(),
         direct_dialog: RefCell::default(),
+        group_dialog: RefCell::default(),
         pins: RefCell::default(),
         profile: RefCell::default(),
         forwarding: RefCell::default(),
@@ -1045,6 +1074,7 @@ pub fn start(
     app.connect_voice();
     app.connect_drop();
     app.connect_requests();
+    app.connect_groups();
     app.connect_gifs();
     app.connect_recording();
     app.connect_panes();
@@ -1942,7 +1972,7 @@ impl App {
             .directs
             .iter()
             .find(|direct| direct.id == id)
-            .map(|direct| direct.peer.display_name.clone())
+            .map(|direct| direct.title().to_owned())
             .unwrap_or_default();
         state.channel = Some(id.clone());
         state.direct = Some(id.clone());
@@ -2183,9 +2213,11 @@ impl App {
     // ---------------------------------------------------------------------
     // Unread state and DMs.
 
-    /// The desktop's New direct message dialog: an exact username, with
+    /// The desktop's New message dialog, as web's: an exact username with
     /// known people suggested below it. "Find person" looks the name up;
-    /// once someone is known, "Open conversation" creates or reopens the DM.
+    /// "Add someone else" keeps them as a chip for a group of up to 10. One
+    /// person opens (or reopens) a DM, more start a group, and a group with
+    /// exactly these people offers to open it or start another.
     fn open_start_direct(self: &Rc<Self>) {
         self.close_start_direct();
         {
@@ -2198,12 +2230,14 @@ impl App {
             state.direct_opening = false;
             state.direct_recipient = None;
             state.direct_error = None;
+            state.direct_chosen.clear();
+            state.direct_existing = None;
             self.load_people(&state);
         }
         let window = gtk::Window::builder()
             .transient_for(&self.ui.window)
             .modal(true)
-            .title("New direct message")
+            .title("New message")
             .default_width(420)
             .resizable(false)
             .build();
@@ -2212,17 +2246,45 @@ impl App {
         window.add_css_class("dialog");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
         root.add_css_class("dialog-body");
-        root.append(&label("New direct message", &["dialog-title"]));
-        root.append(&label("Enter an exact username.", &["muted"]));
+        root.append(&label("New message", &["dialog-title"]));
+        let note = label(caper_client::model::NEW_MESSAGE_NOTE, &["muted"]);
+        note.set_wrap(true);
+        root.append(&note);
+        let chosen: gtk::Box = named("GtkBox", "People in this conversation");
+        chosen.set_orientation(gtk::Orientation::Vertical);
+        chosen.set_spacing(4);
+        chosen.set_visible(false);
+        root.append(&chosen);
         let field = crate::people::PeopleField::new(self.images.clone(), "Username");
         root.append(&field.root);
+        let recipient_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let recipient = label("", &[]);
-        recipient.set_visible(false);
-        root.append(&recipient);
+        recipient.set_hexpand(true);
+        recipient.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        recipient_line.append(&recipient);
+        let add: gtk::Button = named("GtkButton", "Add someone else");
+        let add_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        add_line.append(&self.images.icon_image(Icon::Plus, "#b9bcbe", 14));
+        add_line.append(&label("Add someone else", &[]));
+        add.set_child(Some(&add_line));
+        add.add_css_class("flat");
+        recipient_line.append(&add);
+        recipient_line.set_visible(false);
+        root.append(&recipient_line);
         let error = label("", &["error"]);
         error.set_wrap(true);
         error.set_visible(false);
         root.append(&error);
+        let existing = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        existing.append(&label(caper_client::model::EXISTING_GROUP_NOTE, &[]));
+        let choices = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let open_existing = gtk::Button::with_label("Open");
+        let start_new = gtk::Button::with_label("Start a new group");
+        choices.append(&open_existing);
+        choices.append(&start_new);
+        existing.append(&choices);
+        existing.set_visible(false);
+        root.append(&existing);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         buttons.set_halign(gtk::Align::End);
         let cancel = gtk::Button::with_label("Cancel");
@@ -2241,6 +2303,7 @@ impl App {
                 state.direct_finding = false;
                 state.direct_recipient = None;
                 state.direct_error = None;
+                state.direct_existing = None;
             }
             app.render_start_direct();
         });
@@ -2250,6 +2313,18 @@ impl App {
             .connect_activate(move |_| app.submit_start_direct());
         let app = self.clone();
         open.connect_clicked(move |_| app.submit_start_direct());
+        let app = self.clone();
+        add.connect_clicked(move |_| app.add_direct_recipient());
+        let app = self.clone();
+        open_existing.connect_clicked(move |_| {
+            let id = app.state.borrow().direct_existing.clone();
+            if let Some(id) = id {
+                app.close_start_direct();
+                app.open_direct(id);
+            }
+        });
+        let app = self.clone();
+        start_new.connect_clicked(move |_| app.start_direct(true));
         let app = self.clone();
         cancel.connect_clicked(move |_| app.close_start_direct());
         let app = Rc::downgrade(self);
@@ -2262,8 +2337,13 @@ impl App {
         *self.direct_dialog.borrow_mut() = Some(DirectDialog {
             window: window.clone(),
             field: field.clone(),
+            chosen,
             recipient,
+            recipient_line,
             error,
+            existing,
+            open_existing,
+            start_new,
             open,
         });
         self.render_start_direct();
@@ -2276,6 +2356,62 @@ impl App {
         if let Some(dialog) = dialog {
             dialog.window.destroy();
         }
+    }
+
+    /// The person the field names: looked up, or among known people.
+    fn direct_recipient(state: &State, text: &str) -> Option<caper_client::model::Person> {
+        state.direct_recipient.clone().or_else(|| {
+            state
+                .people
+                .iter()
+                .flatten()
+                .find(|person| !text.is_empty() && person.username == text)
+                .cloned()
+        })
+    }
+
+    /// Everyone chosen so far plus the person the field names.
+    fn direct_everyone(state: &State, text: &str) -> Vec<caper_client::model::Person> {
+        let mut everyone = state.direct_chosen.clone();
+        if let Some(person) = Self::direct_recipient(state, text)
+            && !everyone.iter().any(|item| item.id == person.id)
+        {
+            everyone.push(person);
+        }
+        everyone
+    }
+
+    /// Keeps the named person as a chip and empties the field for another.
+    fn add_direct_recipient(self: &Rc<Self>) {
+        let Some(field) = self
+            .direct_dialog
+            .borrow()
+            .as_ref()
+            .map(|dialog| dialog.field.clone())
+        else {
+            return;
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            let me = state.account.as_ref().map(|account| account.id.clone());
+            let full = state.direct_chosen.len() + 1 >= caper_client::model::GROUP_MEMBER_LIMIT;
+            let pending = state.direct_finding || state.direct_opening;
+            let everyone = Self::direct_everyone(&state, &field.text());
+            if full
+                || pending
+                || everyone
+                    .iter()
+                    .any(|person| Some(&person.id) == me.as_ref())
+            {
+                return;
+            }
+            state.direct_chosen = everyone;
+            state.direct_existing = None;
+        }
+        // Resets the lookup through the field's change handler.
+        field.entry.set_text("");
+        self.render_start_direct();
+        field.entry.grab_focus();
     }
 
     fn submit_start_direct(self: &Rc<Self>) {
@@ -2292,27 +2428,14 @@ impl App {
             let Some(token) = state.token.clone() else {
                 return;
             };
-            if state.direct_finding || state.direct_opening || username.len() < 3 {
+            if state.direct_finding || state.direct_opening {
                 return;
             }
             state.direct_error = None;
-            let known = state.direct_recipient.clone().or_else(|| {
-                state
-                    .people
-                    .iter()
-                    .flatten()
-                    .find(|person| person.username == username)
-                    .cloned()
-            });
-            if let Some(person) = known {
-                state.direct_opening = true;
-                self.worker.send(Command::CreateDirect {
-                    generation: state.epoch,
-                    navigation: state.navigation,
-                    token,
-                    username: person.username,
-                });
-            } else {
+            if !username.is_empty() && Self::direct_recipient(&state, &username).is_none() {
+                if username.len() < 3 {
+                    return;
+                }
                 state.direct_lookup += 1;
                 state.direct_finding = true;
                 self.worker.send(Command::LookupDirect {
@@ -2322,12 +2445,75 @@ impl App {
                     token,
                     username,
                 });
+                drop(state);
+                self.render_start_direct();
+                return;
             }
+            let everyone = Self::direct_everyone(&state, &username);
+            if everyone.is_empty() {
+                return;
+            }
+            if everyone.len() > 1
+                && let Some(me) = state.account.as_ref().map(|account| account.id.clone())
+            {
+                let ids: Vec<&str> = std::iter::once(me.as_str())
+                    .chain(everyone.iter().map(|person| person.id.as_str()))
+                    .collect();
+                if let Some(existing) = caper_client::model::group_with(&state.directs, &ids) {
+                    state.direct_existing = Some(existing.id.clone());
+                    drop(state);
+                    self.render_start_direct();
+                    return;
+                }
+            }
+        }
+        self.start_direct(false);
+    }
+
+    /// One person opens a DM; several start a group (`separate` even when
+    /// one with exactly them exists).
+    fn start_direct(self: &Rc<Self>, separate: bool) {
+        let text = self
+            .direct_dialog
+            .borrow()
+            .as_ref()
+            .map(|dialog| dialog.field.text())
+            .unwrap_or_default();
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(token) = state.token.clone() else {
+                return;
+            };
+            if state.direct_opening {
+                return;
+            }
+            let everyone = Self::direct_everyone(&state, &text);
+            let mut usernames: Vec<String> =
+                everyone.into_iter().map(|person| person.username).collect();
+            let command = match usernames.len() {
+                0 => return,
+                1 => Command::CreateDirect {
+                    generation: state.epoch,
+                    navigation: state.navigation,
+                    token,
+                    username: usernames.remove(0),
+                },
+                _ => Command::CreateGroup {
+                    generation: state.epoch,
+                    navigation: state.navigation,
+                    token,
+                    usernames,
+                    separate,
+                },
+            };
+            state.direct_error = None;
+            state.direct_opening = true;
+            self.worker.send(command);
         }
         self.render_start_direct();
     }
 
-    fn render_start_direct(&self) {
+    fn render_start_direct(self: &Rc<Self>) {
         let dialog = self.direct_dialog.borrow();
         let Some(dialog) = dialog.as_ref() else {
             return;
@@ -2335,42 +2521,125 @@ impl App {
         let state = self.state.borrow();
         let text = dialog.field.text();
         let pending = state.direct_finding || state.direct_opening;
+        let me = state.account.as_ref().map(|account| account.id.as_str());
+        let full = state.direct_chosen.len() + 1 >= caper_client::model::GROUP_MEMBER_LIMIT;
         let people: Vec<mentions::Person> = state
             .people
             .iter()
             .flatten()
             .filter(|_| !pending)
-            .filter(|person| Some(&person.id) != state.account.as_ref().map(|account| &account.id))
+            .filter(|person| Some(person.id.as_str()) != me)
+            .filter(|person| !state.direct_chosen.iter().any(|item| item.id == person.id))
             .map(mentions::Person::from)
             .collect();
         dialog.field.set_people(people);
-        dialog.field.entry.set_editable(!pending);
-        let recipient = state.direct_recipient.as_ref().or_else(|| {
-            state
-                .people
-                .iter()
-                .flatten()
-                .find(|person| person.username == text)
-        });
-        match recipient {
+        dialog.field.entry.set_editable(!pending && !full);
+        dialog.field.entry.set_placeholder_text(Some(if full {
+            caper_client::model::GROUP_FULL_PLACEHOLDER
+        } else if state.direct_chosen.is_empty() {
+            "Username"
+        } else {
+            "Add someone else"
+        }));
+        // The chips: each chosen person with a remove button.
+        while let Some(child) = dialog.chosen.first_child() {
+            dialog.chosen.remove(&child);
+        }
+        dialog.chosen.set_visible(!state.direct_chosen.is_empty());
+        for person in &state.direct_chosen {
+            let chip = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let avatar = AvatarView::new(22, false);
+            avatar.set(
+                &self.images,
+                &Avatar::new(
+                    &person.display_name,
+                    person.avatar_id,
+                    &person.avatar_asset,
+                    &person.avatar_url,
+                ),
+            );
+            chip.append(&avatar.root);
+            let name = label(&person.display_name, &[]);
+            name.set_hexpand(true);
+            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            chip.append(&name);
+            let remove: gtk::Button =
+                named("GtkButton", &format!("Remove {}", person.display_name));
+            remove.set_child(Some(&self.images.icon_image(Icon::Close, "#b9bcbe", 14)));
+            remove.add_css_class("flat");
+            remove.set_sensitive(!pending);
+            let (weak, id) = (Rc::downgrade(self), person.id.clone());
+            remove.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    {
+                        let mut state = app.state.borrow_mut();
+                        state.direct_chosen.retain(|item| item.id != id);
+                        state.direct_existing = None;
+                    }
+                    let app = app.clone();
+                    // Not while this chip's own click is being handled.
+                    glib::idle_add_local_once(move || app.render_start_direct());
+                }
+            });
+            chip.append(&remove);
+            dialog.chosen.append(&chip);
+        }
+        let recipient = Self::direct_recipient(&state, &text);
+        match &recipient {
             Some(person) => {
                 dialog
                     .recipient
                     .set_label(&format!("{} · @{}", person.display_name, person.username));
-                dialog.recipient.set_visible(true);
+                dialog.recipient_line.set_visible(true);
             }
-            None => dialog.recipient.set_visible(false),
+            None => dialog.recipient_line.set_visible(false),
         }
+        if let Some(add) = dialog
+            .recipient_line
+            .last_child()
+            .and_downcast::<gtk::Button>()
+        {
+            add.set_visible(
+                !full
+                    && recipient
+                        .as_ref()
+                        .is_some_and(|person| Some(person.id.as_str()) != me),
+            );
+            add.set_sensitive(!pending);
+        }
+        let everyone = Self::direct_everyone(&state, &text);
+        let existing = state
+            .direct_existing
+            .as_ref()
+            .and_then(|id| state.directs.iter().find(|direct| &direct.id == id));
+        dialog.existing.set_visible(existing.is_some());
+        if let Some(existing) = existing {
+            dialog
+                .open_existing
+                .set_label(&format!("Open {}", existing.title()));
+        }
+        dialog.open_existing.set_sensitive(!pending);
+        dialog.start_new.set_sensitive(!pending);
+        let finding = !text.is_empty() && recipient.is_none();
         dialog.open.set_label(if state.direct_opening {
             "Opening…"
         } else if state.direct_finding {
             "Finding…"
-        } else if recipient.is_some() {
-            "Open conversation"
-        } else {
+        } else if finding {
             "Find person"
+        } else if everyone.len() > 1 {
+            "Start group"
+        } else {
+            "Open conversation"
         });
-        dialog.open.set_sensitive(!pending && text.len() >= 3);
+        dialog.open.set_sensitive(
+            !pending
+                && if finding {
+                    text.len() >= 3
+                } else {
+                    !everyone.is_empty()
+                },
+        );
         let error = state.direct_error.as_deref().unwrap_or_default();
         dialog.error.set_label(error);
         dialog.error.set_visible(!error.is_empty());
@@ -2675,6 +2944,7 @@ impl App {
             result @ (AccountResult::Accepted { .. } | AccountResult::Declined { .. }) => {
                 self.request_result(state, result)
             }
+            result @ AccountResult::Group { .. } => self.group_result(state, result),
             AccountResult::Block {
                 account,
                 blocked,
@@ -2685,7 +2955,7 @@ impl App {
                 state.layout += 1;
                 let open = state
                     .open_peer_direct()
-                    .is_some_and(|direct| direct.peer.id == account.id);
+                    .is_some_and(|direct| direct.is_with(&account.id));
                 let card = state.card.as_mut().filter(|card| card.person == account.id);
                 if let Err(error) = result {
                     match card {
@@ -2708,7 +2978,7 @@ impl App {
                     blocks.insert(0, account.clone());
                 }
                 for direct in &mut state.directs {
-                    if direct.peer.id == account.id {
+                    if direct.is_with(&account.id) {
                         direct.blocked = blocked;
                     }
                 }
@@ -2716,7 +2986,7 @@ impl App {
                     // Blocking also declines their pending request.
                     let requests: Vec<String> = state
                         .incoming_requests()
-                        .filter(|direct| direct.peer.id == account.id)
+                        .filter(|direct| direct.is_with(&account.id))
                         .map(|direct| direct.id.clone())
                         .chain(request)
                         .collect();
@@ -4808,6 +5078,7 @@ impl App {
         self.poll_web_player();
         self.render_settings();
         self.render_start_direct();
+        self.render_group();
         self.start_membership_refresh();
         self.render_admin();
         self.receive_voice();
@@ -6007,24 +6278,12 @@ impl App {
                 .and_then(|id| state.directs.iter().find(|direct| &direct.id == id));
             let me = state.account.as_ref().map(|account| account.id.as_str());
             match direct {
-                Some(direct) if Some(direct.peer.id.as_str()) == me => (
+                Some(direct) if me.is_some_and(|me| direct.is_with(me)) => (
                     String::new(),
                     "You can message yourself here to keep notes, reminders, and ideas.".to_owned(),
                     false,
                 ),
-                Some(direct) if direct.peer.team => (
-                    "No messages yet.".to_owned(),
-                    "Messages here go to the Caper team.".to_owned(),
-                    false,
-                ),
-                Some(direct) => (
-                    "No messages yet.".to_owned(),
-                    format!(
-                        "Only you and {} can read this conversation.",
-                        direct.peer.display_name
-                    ),
-                    false,
-                ),
+                Some(direct) => ("No messages yet.".to_owned(), direct.empty_note(), false),
                 None if state.direct.is_some() => (
                     "No messages yet.".to_owned(),
                     "Only you and this person can read this conversation.".to_owned(),
@@ -6473,10 +6732,18 @@ impl App {
             .as_ref()
             .filter(|_| visit.is_none())
             .and_then(|id| state.directs.iter().find(|item| &item.id == id));
-        if let Some(person) = person {
-            ui.channel_avatar.set(&self.images, &peer_avatar(person));
+        let me = state.account.as_ref().map(|account| account.id.as_str());
+        let group = person.and_then(|direct| direct.group.as_ref());
+        match (person, group) {
+            (_, Some(group)) => ui.channel_group.set(&self.images, group, me),
+            (Some(person), None) => ui.channel_avatar.set(&self.images, &peer_avatar(person)),
+            _ => {}
         }
-        ui.channel_avatar.root.set_visible(person.is_some());
+        ui.channel_avatar
+            .root
+            .set_visible(person.is_some() && group.is_none());
+        ui.channel_group.root.set_visible(group.is_some());
+        ui.group_settings.set_visible(group.is_some());
         ui.channel_title.set_label(&if let Some(visit) = visit {
             visit.title.clone()
         } else if state.channel_name.is_empty() {
@@ -7359,7 +7626,7 @@ impl App {
             let own = state
                 .directs
                 .iter()
-                .find(|direct| Some(direct.peer.id.as_str()) == me);
+                .find(|direct| me.is_some_and(|me| direct.is_with(me)));
             let display = account
                 .display_name
                 .clone()
@@ -7410,16 +7677,24 @@ impl App {
         }
         // Requests live under "Message requests".
         for direct in state.directs.iter().filter(|direct| {
-            direct.status != DirectStatus::Incoming && Some(direct.peer.id.as_str()) != me
+            direct.status != DirectStatus::Incoming && !me.is_some_and(|me| direct.is_with(me))
         }) {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let avatar = AvatarView::new(22, false);
-            avatar.set(&self.images, &peer_avatar(direct));
-            line.append(&avatar.root);
-            let name = label(&direct.peer.display_name, &[]);
+            // As web: a group shows two of its other members overlapping.
+            if let Some(group) = &direct.group {
+                let faces = GroupAvatarView::new(22);
+                faces.set(&self.images, group, me);
+                line.append(&faces.root);
+            } else {
+                let avatar = AvatarView::new(22, false);
+                avatar.set(&self.images, &peer_avatar(direct));
+                line.append(&avatar.root);
+            }
+            let title = direct.title();
+            let name = label(title, &[]);
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             name.set_hexpand(true);
-            let blocked = direct.blocked || state.blocked(&direct.peer.id);
+            let blocked = direct.blocked || direct.peer_id().is_some_and(|id| state.blocked(id));
             let count = direct.unread_count.unwrap_or(0) * u64::from(!blocked);
             if count > 0 {
                 name.add_css_class("unread");
@@ -7436,7 +7711,7 @@ impl App {
             if let Some(suffix) = suffix {
                 line.append(&label(suffix, &["muted", "direct-suffix"]));
             }
-            let mut spoken = vec![direct.peer.display_name.clone()];
+            let mut spoken = vec![title.to_owned()];
             spoken.extend(suffix.map(str::to_owned));
             let scope = Scope::Direct(direct.id.clone());
             if let Some(muted) = state.muted_label(&scope) {
@@ -7449,10 +7724,7 @@ impl App {
                 spoken.push(format!("{count} unread"));
             }
             // As egui and web: "Conversation options for Maya".
-            line.append(&self.options_button(
-                &format!("Conversation options for {}", direct.peer.display_name),
-                &scope,
-            ));
+            line.append(&self.options_button(&format!("Conversation options for {title}"), &scope));
             self.scope_menu_on(&line, scope);
             let row: gtk::ListBoxRow = named("GtkListBoxRow", &spoken.join(", "));
             row.set_child(Some(&line));
@@ -7549,13 +7821,17 @@ fn self_send_delete(app: &App, state: &State, chat_token: String, channel: Strin
     });
 }
 
+/// A DM's other person (a group's first member, where no group view fits).
 fn peer_avatar(direct: &DirectConversation) -> Avatar {
-    Avatar::new(
-        &direct.peer.display_name,
-        direct.peer.avatar_id,
-        &direct.peer.avatar_asset,
-        &direct.peer.avatar_url,
-    )
+    match direct.people().next() {
+        Some(peer) => Avatar::new(
+            &peer.display_name,
+            peer.avatar_id,
+            &peer.avatar_asset,
+            &peer.avatar_url,
+        ),
+        None => Avatar::new(direct.title(), None, &None, &None),
+    }
 }
 
 /// An unread count; terracotta when it mentions you (or in a DM).

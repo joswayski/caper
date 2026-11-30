@@ -39,7 +39,7 @@ import Observation
         guard model.account != nil, !draft.discarded else { return }
         if let failure = model.directMessagesError { error = failure; return }
         do {
-            if let conversation = model.directMessages.first(where: { $0.peer.id == person.id }) {
+            if let conversation = model.directMessages.first(where: { $0.peer?.id == person.id }) {
                 await model.select(directMessage: conversation)
                 close()
             } else if try await model.createDirectMessage(username: username) { close() }

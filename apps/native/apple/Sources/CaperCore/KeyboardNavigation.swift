@@ -119,7 +119,7 @@ public struct SwitcherItem: Identifiable, Sendable {
     }
 
     private func directListedUnread(_ direct: DirectMessageConversation) -> Bool {
-        direct.unread && !blockedIDs.contains(direct.peer.id) && !notificationsMuted(.direct(direct.id))
+        direct.unread && !(direct.peer.map { blockedIDs.contains($0.id) } ?? false) && !notificationsMuted(.direct(direct.id))
     }
 
     /// Every quick switcher destination: the open space's joined channels,
@@ -137,16 +137,22 @@ public struct SwitcherItem: Identifiable, Sendable {
             }
         }
         for direct in directMessages {
-            let own = direct.peer.id == account?.id
-            items.append(SwitcherItem(id: "dm:\(direct.id)", name: own ? "\(direct.peer.displayName) (you)" : direct.peer.displayName,
-                alternates: [direct.peer.username], detail: "@\(direct.peer.username)",
-                unread: direct.status == .incoming || directListedUnread(direct), target: .direct(direct.id)))
+            let unread = direct.status == .incoming || directListedUnread(direct)
+            if let group = direct.group {
+                items.append(SwitcherItem(id: "dm:\(direct.id)", name: group.title, alternates: group.members.map(\.username),
+                    detail: "Group", unread: unread, target: .direct(direct.id)))
+                continue
+            }
+            guard let peer = direct.peer else { continue }
+            let own = peer.id == account?.id
+            items.append(SwitcherItem(id: "dm:\(direct.id)", name: own ? "\(peer.displayName) (you)" : peer.displayName,
+                alternates: [peer.username], detail: "@\(peer.username)", unread: unread, target: .direct(direct.id)))
         }
         for space in spaces where space.demo != true {
             items.append(SwitcherItem(id: "space:\(space.id)", name: space.name, alternates: [], detail: "Space",
                 unread: unreadSpaces.contains { $0.id == space.id }, target: .space(space.id)))
         }
-        let peers = Set(directMessages.map(\.peer.id))
+        let peers = Set(directMessages.compactMap(\.peer?.id))
         for person in people ?? [] where person.id != account?.id && !peers.contains(person.id) && !blockedIDs.contains(person.id) {
             items.append(SwitcherItem(id: "person:\(person.id)", name: person.displayName, alternates: [person.username],
                 detail: "@\(person.username)", unread: false, target: .person(username: person.username)))
@@ -205,8 +211,8 @@ public struct SwitcherItem: Identifiable, Sendable {
                     target: .channel(spaceID: detail.space.id, channelID: channel.id)), unread))
             }
         }
-        let own = directMessages.filter { $0.peer.id == account?.id }
-        let others = visibleDirectMessages.filter { $0.peer.id != account?.id }
+        let own = directMessages.filter { $0.isSelf(accountID: account?.id) }
+        let others = visibleDirectMessages.filter { !$0.isSelf(accountID: account?.id) }
         for direct in own + others where direct.status != .incoming {
             let unread = directListedUnread(direct)
             order.append((SwitcherItem(id: direct.id, name: "", alternates: [], detail: "", unread: unread, target: .direct(direct.id)), unread))

@@ -35,7 +35,7 @@ import Observation
         if let activity { return !model.activityStale && model.canReplyToActivity(activity) }
         return !model.blockedIDs.contains(person.id)
     }
-    var incoming: Bool { activity == nil && model.directMessages.contains { $0.peer.id == person.id && $0.status == .incoming } }
+    var incoming: Bool { activity == nil && model.directMessages.contains { $0.peer?.id == person.id && $0.status == .incoming } }
     var placeholder: String { activity?.replyLabel ?? "Message @\(person.username ?? person.title)" }
     private var recording: Bool { VoiceMessageRecorder.shared.isRecording(VoiceComposerID(profilePersonID: activity?.draftKey ?? person.id)) }
     var editable: Bool { allowed && draft.editable && !recording }

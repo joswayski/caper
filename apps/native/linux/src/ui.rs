@@ -1,6 +1,6 @@
 //! The window's widgets, built once. `app` fills and updates them.
 
-use crate::images::{AvatarView, Icon, Images};
+use crate::images::{AvatarView, GroupAvatarView, Icon, Images};
 use crate::rows;
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -953,6 +953,10 @@ pub struct Ui {
     pub feedback_page: gtk::Box,
     /// A DM's person, before its name (as desktop).
     pub channel_avatar: AvatarView,
+    /// A group DM's two faces in place of `channel_avatar`.
+    pub channel_group: GroupAvatarView,
+    /// A group DM's Group settings, in the header at every width.
+    pub group_settings: gtk::Button,
     pub channel_title: gtk::Label,
     pub status: gtk::Label,
     pub pins_button: gtk::Button,
@@ -1485,6 +1489,10 @@ impl Ui {
         channel_avatar.root.set_valign(gtk::Align::Center);
         channel_avatar.root.set_visible(false);
         header.append(&channel_avatar.root);
+        let channel_group = GroupAvatarView::new(28);
+        channel_group.root.set_valign(gtk::Align::Center);
+        channel_group.root.set_visible(false);
+        header.append(&channel_group.root);
         let channel_title = label("", &["channel-title"]);
         header.append(&channel_title);
         let status = label("", &["muted", "status"]);
@@ -1508,6 +1516,13 @@ impl Ui {
         pins_button.set_valign(gtk::Align::Center);
         pins_button.add_css_class("flat");
         header.append(&pins_button);
+        let group_settings: gtk::Button = crate::app::named("GtkButton", "Group settings");
+        group_settings.set_child(Some(&images.icon_image(Icon::Settings, "#f3f4f5", 18)));
+        group_settings.set_tooltip_text(Some("Group settings"));
+        group_settings.set_valign(gtk::Align::Center);
+        group_settings.add_css_class("flat");
+        group_settings.set_visible(false);
+        header.append(&group_settings);
         let members_toggle: gtk::ToggleButton = crate::app::named("GtkToggleButton", "Members");
         members_toggle.set_child(Some(&images.icon_image(Icon::Users, "#f3f4f5", 18)));
         members_toggle.set_tooltip_text(Some("Members"));
@@ -1891,6 +1906,8 @@ impl Ui {
             feedback_waiting,
             feedback_page,
             channel_avatar,
+            channel_group,
+            group_settings,
             channel_title,
             status,
             pins_button,

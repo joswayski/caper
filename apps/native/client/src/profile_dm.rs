@@ -238,7 +238,7 @@ impl Send {
             .map_err(lookup_failure)?
             .conversations
             .into_iter()
-            .find(|direct| direct.peer.id == self.person);
+            .find(|direct| direct.is_with(&self.person));
         cancelled()?;
         let direct = match self.direct.clone() {
             Some(direct) => direct,
@@ -246,7 +246,7 @@ impl Send {
                 .create_direct(token, &self.username)
                 .map_err(lookup_failure)?,
         };
-        if direct.peer.id != self.person {
+        if !direct.is_with(&self.person) {
             return Err(Failure {
                 message: "This person's username changed. Reopen their profile before sending."
                     .into(),
@@ -613,7 +613,7 @@ mod tests {
         );
         let seen = requests.join().unwrap();
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].line, "GET /api/dms HTTP/1.1");
+        assert_eq!(seen[0].line, "GET /api/dms?groups=1 HTTP/1.1");
     }
 
     #[test]
@@ -778,7 +778,10 @@ mod tests {
                 assert_eq!(operation.text, "Receipt 🎉");
                 assert_eq!(operation.files.len(), 1);
                 assert!(operation.files[0].attachment.is_none());
-                assert_eq!(requests.join().unwrap()[0].line, "GET /api/dms HTTP/1.1");
+                assert_eq!(
+                    requests.join().unwrap()[0].line,
+                    "GET /api/dms?groups=1 HTTP/1.1"
+                );
             }
         }
     }

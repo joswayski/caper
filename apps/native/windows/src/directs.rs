@@ -92,6 +92,9 @@ pub enum MenuItem {
     /// The owner's "Space settings" and "Channel settings".
     SpaceSettings,
     ChannelSettings,
+    /// A group DM's "Group settings" and "Leave group" (in red).
+    GroupSettings,
+    LeaveGroup,
 }
 
 impl MenuItem {
@@ -119,6 +122,8 @@ impl MenuItem {
             Self::CopyIconLink => "Copy space icon link".into(),
             Self::SpaceSettings => "Space settings".into(),
             Self::ChannelSettings => "Channel settings".into(),
+            Self::GroupSettings => "Group settings".into(),
+            Self::LeaveGroup => "Leave group".into(),
         }
     }
 
@@ -137,6 +142,8 @@ impl MenuItem {
                 | Self::CopyIconLink
                 | Self::SpaceSettings
                 | Self::ChannelSettings
+                | Self::GroupSettings
+                | Self::LeaveGroup
         )
     }
 
@@ -153,6 +160,8 @@ impl MenuItem {
                         | Self::CopyIconLink
                         | Self::SpaceSettings
                         | Self::ChannelSettings
+                        | Self::GroupSettings
+                        | Self::LeaveGroup
                 ))
     }
 
@@ -216,6 +225,9 @@ pub struct Row {
     pub color: u32,
     pub initials: String,
     pub avatar: crate::avatars::Avatar,
+    /// A group's second face (avatar, colour, initials), drawn behind
+    /// `avatar` as on web; None for everyone else.
+    pub back: Option<(crate::avatars::Avatar, u32, String)>,
     pub active: bool,
     /// The bell-slash label while muted, and why the last notification
     /// change failed.
@@ -294,6 +306,7 @@ impl Live {
                 color: p.color,
                 initials: p.initials,
                 avatar: p.avatar,
+                back: None,
                 active: d.is_some_and(|d| open == Some(d.id.as_str())),
                 muted: None,
                 error: None,
@@ -319,22 +332,26 @@ impl Live {
                 color: 0,
                 initials: String::new(),
                 avatar: crate::avatars::Avatar::default(),
+                back: None,
                 active: false,
                 muted: None,
                 error: None,
             });
             if shown {
                 // Requests never show unread, as in egui.
-                out.extend(requests.iter().map(|d| Row {
-                    kind: RowKind::Request,
-                    note: Some(format!("@{}", d.peer.username)),
-                    unread: false,
-                    count: None,
-                    ..row(Some(d), &d.peer.display_name, &d.peer.id, d.peer.avatar())
+                out.extend(requests.iter().filter_map(|d| {
+                    let peer = d.peer.as_ref()?;
+                    Some(Row {
+                        kind: RowKind::Request,
+                        note: Some(format!("@{}", peer.username)),
+                        unread: false,
+                        count: None,
+                        ..row(Some(d), &peer.display_name, &peer.id, peer.avatar())
+                    })
                 }));
             }
         }
-        let own = self.directs.iter().find(|d| &d.peer.id == me);
+        let own = self.directs.iter().find(|d| d.is_with(me));
         out.push(Row {
             note: Some("you".into()),
             own: true,
@@ -345,19 +362,43 @@ impl Live {
         out.extend(
             self.directs
                 .iter()
-                .filter(|d| &d.peer.id != me && d.status != DirectStatus::Incoming)
+                .filter(|d| !d.is_with(me) && d.status != DirectStatus::Incoming)
                 .map(|d| {
                     // A muted or blocked DM shows no unread, as in egui.
                     let muted = self.direct_muted(&d.id);
-                    let blocked = self.is_blocked(&d.peer.id);
+                    let blocked = d.peer_id().is_some_and(|id| self.is_blocked(id));
                     let unread = muted.is_none() && !d.blocked && !blocked && d.has_unread();
+                    // A group shows two of its other members, as on web.
+                    let faces: Vec<_> = d
+                        .group
+                        .as_ref()
+                        .map(|g| g.faces(Some(me.as_str())))
+                        .or_else(|| d.peer.as_ref().map(|p| vec![p]))
+                        .unwrap_or_default();
+                    let (id, avatar) = faces
+                        .first()
+                        .map_or((d.id.as_str(), Default::default()), |p| {
+                            (p.id.as_str(), p.avatar())
+                        });
+                    let back = faces.get(1).map(|p| {
+                        let face = crate::live::person(&p.id, &p.display_name, p.avatar());
+                        (face.avatar, face.color, face.initials)
+                    });
+                    let mut row = row(Some(d), d.title(), id, avatar);
+                    if let Some(front) = faces.first().filter(|_| d.is_group()) {
+                        // Initials for the face, not the group's title.
+                        let face =
+                            crate::live::person(&front.id, &front.display_name, front.avatar());
+                        row.initials = face.initials;
+                    }
                     Row {
                         note: d.row_suffix(blocked).map(str::to_owned),
                         unread,
                         count: d.unread_count.filter(|n| unread && *n > 0),
                         muted,
                         error: self.direct_notify_error(&d.id),
-                        ..row(Some(d), &d.peer.display_name, &d.peer.id, d.peer.avatar())
+                        back,
+                        ..row
                     }
                 }),
         );
@@ -382,6 +423,7 @@ impl Live {
             color: 0,
             initials: String::new(),
             avatar: crate::avatars::Avatar::default(),
+            back: None,
             active: self.activity.shown,
             muted: None,
             error: None,
@@ -449,7 +491,39 @@ pub fn draw(
             draw_requests(g, dc, row, r, open, lit)?;
             continue;
         }
-        crate::avatars::circle(g, dc, &row.avatar, (cx, cy, 10.0), row.color, &row.initials)?;
+        match &row.back {
+            // As web's GroupAvatar: the second face up left, the first in
+            // front down right, ringed in the sidebar's colour.
+            Some((avatar, color, initials)) => {
+                crate::avatars::circle(g, dc, avatar, (cx - 3.0, cy - 3.0, 7.0), *color, initials)?;
+                let ring = D2D1_ELLIPSE {
+                    point: windows_numerics::Vector2 {
+                        X: cx + 3.0,
+                        Y: cy + 3.0,
+                    },
+                    radiusX: 8.5,
+                    radiusY: 8.5,
+                };
+                let edge = g.solid(crate::theme::surface_sidebar())?;
+                unsafe { dc.FillEllipse(&ring, &edge) };
+                crate::avatars::circle(
+                    g,
+                    dc,
+                    &row.avatar,
+                    (cx + 3.0, cy + 3.0, 7.0),
+                    row.color,
+                    &row.initials,
+                )?;
+            }
+            None => crate::avatars::circle(
+                g,
+                dc,
+                &row.avatar,
+                (cx, cy, 10.0),
+                row.color,
+                &row.initials,
+            )?,
+        }
         // From the right: the options button while revealed, the unread
         // count or dot, the bell-slash, then the name.
         let mut right = r.right - 8.0;
@@ -1143,6 +1217,11 @@ impl App {
             }
             Scope::Space(_) if live.can_leave_space() => items.push(MenuItem::Leave(true)),
             Scope::Space(_) if manage => items.push(MenuItem::SpaceSettings),
+            // A group's, after its notification items, as on web.
+            Scope::Direct(id) if live.is_group(id) => {
+                items.push(MenuItem::GroupSettings);
+                items.push(MenuItem::LeaveGroup);
+            }
             _ => {}
         }
         (enabled, items)
@@ -1424,6 +1503,13 @@ impl App {
             }
             return;
         }
+        if let (MenuItem::GroupSettings | MenuItem::LeaveGroup, Scope::Direct(id)) = (item, &scope)
+        {
+            let leave = *item == MenuItem::LeaveGroup;
+            self.dm_menu = None;
+            self.dm_menu_changed();
+            return self.open_group_settings(id, leave);
+        }
         if let MenuItem::Leave(_) = item {
             self.dm_menu = None;
             self.dm_menu_changed();
@@ -1560,7 +1646,9 @@ impl App {
                 )?;
                 let lm = gfx::metrics(&l);
                 let brush = match item {
-                    MenuItem::Note(_, true) | MenuItem::Leave(true) => &g.brushes.error,
+                    MenuItem::Note(_, true) | MenuItem::Leave(true) | MenuItem::LeaveGroup => {
+                        &g.brushes.error
+                    }
                     _ if !live => &g.brushes.muted,
                     _ => &g.brushes.text,
                 };
@@ -1710,6 +1798,7 @@ mod tests {
             color: 0,
             initials: "M".into(),
             avatar: crate::avatars::Avatar::default(),
+            back: None,
             active: false,
             muted: None,
             error: None,

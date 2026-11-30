@@ -54,9 +54,39 @@ final class MessageRequestsTests: XCTestCase {
         let conversations = try JSONDecoder().decode(DirectMessagesResponse.self, from: Data(json.utf8)).conversations
         XCTAssertEqual(conversations.map(\.status), [.accepted, .incoming, .outgoing, .accepted], "missing or unknown status means accepted")
         XCTAssertEqual(conversations.map(\.blocked), [false, false, true, false])
-        XCTAssertEqual(conversations.map(\.peer.avatarId), [nil, 412, nil, nil])
+        XCTAssertEqual(conversations.map(\.peer?.avatarId), [nil, 412, nil, nil])
         let roundTrip = try JSONDecoder().decode(DirectMessageConversation.self, from: JSONEncoder().encode(conversations[2]))
         XCTAssertEqual(roundTrip, conversations[2])
+    }
+
+    func testGroupRowsDecodeWithoutPeer() throws {
+        let json = #"""
+        {"conversations":[
+          {"id":"dm0000000009","group":{"name":null,"title":"Maya, Alex","ownerId":"Self00000001","members":[
+            {"id":"Self00000001","username":"me","displayName":"Me","avatarId":3,"avatarAsset":null,"admin":false},
+            {"id":"member000001","username":"maya","displayName":"Maya","avatarId":31,"avatarAsset":null,"admin":false},
+            {"id":"member000002","username":"alex","displayName":"Alex","avatarId":null,"avatarAsset":null,"admin":false}]},
+           "lastSeq":"4","readSeq":"2","unreadCount":1,"status":"accepted","blocked":false},
+          {"id":"dm0000000001","peer":{"id":"a","username":"alex","displayName":"Alex"},"lastSeq":"3","readSeq":"1"}
+        ]}
+        """#
+        let conversations = try JSONDecoder().decode(DirectMessagesResponse.self, from: Data(json.utf8)).conversations
+        let group = conversations[0]
+        XCTAssertNil(group.peer)
+        XCTAssertEqual(group.group?.members.map(\.username), ["me", "maya", "alex"], "members keep join order, you included")
+        XCTAssertEqual(group.title, "Maya, Alex")
+        XCTAssertTrue(group.unread)
+        XCTAssertFalse(group.isSelf(accountID: me))
+        XCTAssertEqual(group.pictured(accountID: me).map(\.id), ["member000001", "member000002"], "the picture shows other members")
+        XCTAssertEqual(MentionSource.group(try XCTUnwrap(group.group), accountID: me).members.map(\.username), ["maya", "alex"])
+        XCTAssertNil(NativePresentation.directMessageNotice(group), "groups have no request or block notices")
+        XCTAssertEqual(FeedbackInbox.emptyDirectNote(group, name: group.title), "Only the people in this group can read it.")
+        XCTAssertEqual(conversations[1].peer?.username, "alex")
+        let roundTrip = try JSONDecoder().decode(DirectMessageConversation.self, from: JSONEncoder().encode(group))
+        XCTAssertEqual(roundTrip, group)
+        // A row with neither `peer` nor `group` stays invalid.
+        XCTAssertThrowsError(try JSONDecoder().decode(DirectMessageConversation.self,
+            from: Data(#"{"id":"dm0000000002","lastSeq":"0","readSeq":"0"}"#.utf8)))
     }
 
     func testBlocksAndPrivacyPayloads() throws {

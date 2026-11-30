@@ -462,7 +462,8 @@ import CaperCore
                         guard let self, let request = self.model.messageRequests.first(where: { $0.id == id }) else { return }
                         Task { await self.model.select(directMessage: request) }
                     }
-                    button.title = "\(request.peer.displayName) · @\(request.peer.username)"
+                    // Requests are always two-person DMs; groups have none.
+                    button.title = "\(request.title) · @\(request.peer?.username ?? "")"
                     button.setAccessibilityLabel(button.title)
                     button.alignment = .left
                     button.setAccessibilityIdentifier("message-request-\(request.id)")
@@ -474,7 +475,7 @@ import CaperCore
             }
         }
         if let account = model.account {
-            let conversation = model.directMessages.first { $0.peer.id == account.id }
+            let conversation = model.directMessages.first { $0.isSelf(accountID: account.id) }
             selfNotes.update(name: account.displayName ?? account.username ?? "You", avatarID: account.avatarId, picture: account.avatarPicture,
                 selected: conversation.map { model.selectedDirectMessageID == $0.id } == true, unread: conversation?.unread == true,
                 count: conversation?.unreadCount, muted: false, isSelf: true, busy: model.busy)
@@ -482,34 +483,42 @@ import CaperCore
             directs.append(selfNotes, height: NativeDirectRow.height)
         }
         var nextDirects: [String: NativeDirectRow] = [:]
-        for conversation in model.visibleDirectMessages where conversation.peer.id != model.account?.id {
+        for conversation in model.visibleDirectMessages where !conversation.isSelf(accountID: model.account?.id) {
             let row = directRows[conversation.id] ?? NativeDirectRow { [weak self, id = conversation.id] in
                 guard let self, let current = self.model.directMessages.first(where: { $0.id == id }) else { return }
                 Task { await self.model.select(directMessage: current) }
             }
             let muted = model.notificationsMuted(.direct(conversation.id))
-            row.update(name: conversation.peer.displayName, avatarID: conversation.peer.avatarId, picture: conversation.peer.avatarPicture,
+            let peer = conversation.peer
+            // A group shows two of its other members, overlapping.
+            row.update(name: conversation.title, avatarID: peer?.avatarId, picture: peer?.avatarPicture,
+                faces: conversation.group == nil ? nil : conversation.pictured(accountID: model.account?.id),
                 selected: model.selectedDirectMessageID == conversation.id,
-                unread: conversation.unread && !muted && !model.chat.blockedAuthorIDs.contains(conversation.peer.id),
+                unread: conversation.unread && !muted && !(peer.map { model.chat.blockedAuthorIDs.contains($0.id) } ?? false),
                 count: conversation.unreadCount, muted: muted, isSelf: false, busy: false)
             row.open.setAccessibilityIdentifier("dm-\(conversation.id)")
             row.options.setAccessibilityIdentifier("dm-options-\(conversation.id)")
-            row.options.setAccessibilityLabel("Options for \(conversation.peer.displayName)")
+            row.options.setAccessibilityLabel("Options for \(conversation.title)")
             row.openMenu = { [weak self, weak row] in
                 guard let self, let row else { return }
                 self.model.refreshNotificationSettingsIfStale()
                 var items = NavigationMenus.direct(self.model, id: conversation.id)
-                if conversation.blocked {
-                    items += [.separator(), NavigationMenuItem("Unblock @\(conversation.peer.username)") { [weak self] in
+                if conversation.group != nil {
+                    // Groups have no Block; their row leaves them instead.
+                    items += [.separator(), NavigationMenuItem("Leave group", role: .destructive) { [weak self] in
+                        self?.show?(.leaveGroup(conversation.id))
+                    }]
+                } else if let peer = conversation.peer, conversation.blocked {
+                    items += [.separator(), NavigationMenuItem("Unblock @\(peer.username)") { [weak self] in
                         guard let self else { return }
                         Task {
-                            do { try await self.model.unblock(accountID: conversation.peer.id) }
+                            do { try await self.model.unblock(accountID: peer.id) }
                             catch { self.model.chat.error = NativePresentation.errorMessage(error) }
                         }
                     }]
-                } else if conversation.peer.canBlock {
-                    items += [.separator(), NavigationMenuItem("Block @\(conversation.peer.username)…", role: .destructive) { [weak self] in
-                        self?.block?(BlockTarget(peer: conversation.peer))
+                } else if let peer = conversation.peer, peer.canBlock {
+                    items += [.separator(), NavigationMenuItem("Block @\(peer.username)…", role: .destructive) { [weak self] in
+                        self?.block?(BlockTarget(peer: peer))
                     }]
                 }
                 self.popup(items, at: row.options)
@@ -962,6 +971,7 @@ private final class NativeDirectRow: NativeView {
     let options = NativeButton.icon("Options", symbol: "ellipsis") {}
     var openMenu: (() -> Void)?
     private let avatar = NativeAvatar()
+    private let groupAvatar = AppKitGroupAvatar()
     private let name = NativeStyle.label("", size: 13)
     private let you = NativeStyle.label("you", size: 10, bold: true)
     private let badge = NativeStyle.label("", size: 10, bold: true)
@@ -977,7 +987,8 @@ private final class NativeDirectRow: NativeView {
         layer?.cornerRadius = 6
         open.layer?.backgroundColor = NSColor.clear.cgColor
         open.showsDefaultHover = false
-        [open, avatar, name, you, badge, bell, options].forEach { addSubview($0) }
+        [open, avatar, groupAvatar, name, you, badge, bell, options].forEach { addSubview($0) }
+        groupAvatar.isHidden = true
         [name, you, badge, bell].forEach { $0.setAccessibilityElement(false) }
         you.textColor = NativeStyle.muted
         badge.alignment = .center; badge.wantsLayer = true
@@ -993,13 +1004,16 @@ private final class NativeDirectRow: NativeView {
         updateHover()
     }
     @objc private func showMenu() { openMenu?() }
-    func update(name: String, avatarID: Int?, picture: CaperPicture?, selected: Bool, unread: Bool,
+    /// `faces`: a group DM's members for its overlapping picture, instead of one avatar.
+    func update(name: String, avatarID: Int?, picture: CaperPicture?, faces: [DirectMessagePeer]? = nil, selected: Bool, unread: Bool,
                 count: Int?, muted: Bool, isSelf: Bool, busy: Bool) {
         self.selected = selected
         open.showsHandCursor = !selected
         self.name.stringValue = name; self.name.font = NativeStyle.font(13, bold: unread)
         self.name.textColor = selected || unread ? NativeStyle.text : NativeStyle.muted
         avatar.update(name: name, avatarId: avatarID, picture: picture)
+        avatar.isHidden = faces != nil; groupAvatar.isHidden = faces == nil
+        if let faces { groupAvatar.show(faces, ring: NativeStyle.sidebar) }
         you.isHidden = !isSelf; options.isHidden = isSelf; bell.isHidden = !muted
         badge.isHidden = !unread
         let unreadCount = count ?? 0
@@ -1020,6 +1034,7 @@ private final class NativeDirectRow: NativeView {
         let end = bounds.width - (options.isHidden ? 6 : 32)
         open.frame = NSRect(x: 0, y: 0, width: max(0, end), height: bounds.height)
         avatar.frame = NSRect(x: Self.avatarX, y: ((bounds.height - Self.avatarSide) / 2).rounded(), width: Self.avatarSide, height: Self.avatarSide)
+        groupAvatar.frame = avatar.frame
         let badgeWidth: CGFloat = badge.isHidden ? 0 : badge.stringValue.isEmpty ? 8 : (badge.cell?.cellSize.width ?? 0) + 12
         badge.frame = NSRect(x: end - badgeWidth, y: (bounds.height - (badge.stringValue.isEmpty ? 8 : 18)) / 2,
             width: badgeWidth, height: badge.stringValue.isEmpty ? 8 : 18)

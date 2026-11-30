@@ -385,7 +385,7 @@ pub(super) struct ConfirmWindow {
     error: gtk::Label,
 }
 
-fn button(text: &str, class: &str) -> gtk::Button {
+pub(super) fn button(text: &str, class: &str) -> gtk::Button {
     let button = gtk::Button::with_label(text);
     if !class.is_empty() {
         button.add_css_class(class);
@@ -413,7 +413,7 @@ fn icon_button(
     button
 }
 
-fn actions(left: &gtk::Button, right: &gtk::Button) -> gtk::Box {
+pub(super) fn actions(left: &gtk::Button, right: &gtk::Button) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.set_halign(gtk::Align::End);
     row.set_margin_top(8);
@@ -422,11 +422,11 @@ fn actions(left: &gtk::Button, right: &gtk::Button) -> gtk::Box {
     row
 }
 
-fn heading(text: &str) -> gtk::Label {
+pub(super) fn heading(text: &str) -> gtk::Label {
     label(text, &["admin-heading"])
 }
 
-fn hint(text: &str) -> gtk::Label {
+pub(super) fn hint(text: &str) -> gtk::Label {
     let hint = label(text, &["muted", "small"]);
     hint.set_wrap(true);
     hint
@@ -1775,7 +1775,7 @@ impl App {
         self.update_confirm();
     }
 
-    fn admin_shell(
+    pub(super) fn admin_shell(
         self: &Rc<Self>,
         title: &str,
         width: i32,

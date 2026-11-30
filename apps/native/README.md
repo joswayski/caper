@@ -38,7 +38,7 @@ against the parity fixture (`scripts/native-parity-fixture.mjs`).
   New accounts finish their profile, then name their first space; saved sessions
   restore; logout returns to sign-in.
 - Text conversations, owner space/channel/member management, private grants,
-  invite links, direct messages, presence, typing, and the responsive
+  invite links, direct messages and group DMs, presence, typing, and the responsive
   rail/sidebar/conversation layout, following the website.
 - Searchable emoji reactions with counted chips and own-reaction highlighting.
   Channel previews show reactions but cannot change them or pins until joined.

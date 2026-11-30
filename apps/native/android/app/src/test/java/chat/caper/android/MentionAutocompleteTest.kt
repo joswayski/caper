@@ -189,7 +189,7 @@ class MentionAutocompleteTest {
         val notes = DirectConversation("direct000002", DirectPeer("me000000000a", "me", "Me"), "0", "0")
         fun direct(conversation: DirectConversation, people: List<Person>? = null) = mentionSource(AppUiState(
             account = me, selectedSpace = detail, directConversations = listOf(dm, notes), selectedDirectId = conversation.id,
-            selectedChannel = Channel(conversation.id, "", conversation.peer.displayName, private = true, direct = true), people = people,
+            selectedChannel = Channel(conversation.id, "", conversation.peer!!.displayName, private = true, direct = true), people = people,
         ))
         // Before `/api/people` loads (or when it fails): the DM peer, nobody in self-notes.
         assertEquals(MentionSource(listOf(MentionCandidate("bob", "Bob B")), false, feedback = true), direct(dm))

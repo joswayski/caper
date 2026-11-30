@@ -82,6 +82,8 @@ pub enum Id {
     /// The header's Pins button, and the Pins dialog's parts, which replace
     /// the tree while shown.
     PinsButton,
+    /// The header's Group settings, in a group DM.
+    GroupButton,
     Pins(crate::pins::Part),
     /// "Update available" above the footer (`updates`).
     UpdateDock,
@@ -445,6 +447,9 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             } else if a.c.has_conversation() {
                 out.push(Id::Composer);
             }
+            if a.group_button_rect().is_some() {
+                out.push(Id::GroupButton);
+            }
             if a.pins_button_rect().is_some() {
                 out.push(Id::PinsButton);
             }
@@ -664,6 +669,7 @@ fn surface_shown(a: &App, id: Id) -> bool {
         | Id::Bar(_)
         | Id::Rec(_)
         | Id::MembersToggle
+        | Id::GroupButton
         | Id::PinsButton => {
             a.chat_shown() && !a.narrow.menu && !(a.is_narrow() && a.members_w() > 0.0)
         }
@@ -723,6 +729,7 @@ fn exists(a: &App, id: Id) -> bool {
         Id::Inbox(k) => k < a.inbox_rows().len(),
         Id::MembersToggle => a.members_toggle_rect().is_some() && a.dialog.is_none(),
         Id::PinsButton => a.pins_button_rect().is_some() && a.dialog.is_none(),
+        Id::GroupButton => a.group_button_rect().is_some() && a.dialog.is_none(),
         Id::Pins(_) => false,
         Id::UpdateDock => a.update_dock_rect().is_some(),
         Id::AccountMenu => a.account_menu.is_some(),
@@ -875,6 +882,7 @@ fn name(a: &App, id: Id) -> String {
         Id::Audio(b) => a.foot_button_name(b),
         Id::AccountMenu => a.account_menu_name(),
         Id::PinsButton => "Pins".into(),
+        Id::GroupButton => "Group settings".into(),
         Id::Pins(PinPart::Card(k)) => a.pins.as_ref().map_or_else(String::new, |p| {
             row_name(&p.c, k, p.rows.row(k).map(crate::list::Row::spoken))
         }),
@@ -1049,25 +1057,34 @@ fn name(a: &App, id: Id) -> String {
                 DPart::Release => d.update_version(),
                 DPart::Changes => caper_client::updates::CHANGES_LABEL.into(),
                 DPart::Heading(k) => d.invite_heading(k),
+                DPart::Line(_) if d.kind == Kind::StartDirect => {
+                    caper_client::model::EXISTING_GROUP_NOTE.into()
+                }
                 DPart::Line(k) => d.invite_line(k),
                 DPart::Link => d.invite_link_name(),
                 DPart::Copy => d.copy_label().into(),
                 DPart::More => "More invite options".into(),
+                DPart::LinkAction(k) if d.kind == Kind::StartDirect => d.start_action_label(k),
                 DPart::LinkAction(k) => crate::overlay::Dialog::link_action_label(k).into(),
                 DPart::Invitee(k) => d.invitee_name(k),
                 DPart::CancelInvite(_) => "Cancel invite".into(),
                 DPart::Loading if d.kind == Kind::InvitePeople => d.loading_text().into(),
                 DPart::Retry if d.kind == Kind::InvitePeople => d.retry_label().into(),
                 DPart::Label if d.kind == Kind::InvitePeople => d.manage_label().into(),
-                DPart::Hint if d.kind == Kind::InvitePeople => d.privacy_note(),
+                DPart::Hint if d.kind == Kind::InvitePeople => d.manage_hint(),
                 DPart::SaveName => "Save name".into(),
                 DPart::Vanity(k) => d.vanity_label(k).into(),
                 DPart::VanityText(k) => d.vanity_text(k),
+                DPart::Member(k) if d.kind == Kind::StartDirect => d.chosen_name(k),
                 DPart::Member(k) => d.member_name(k),
                 DPart::Unsaved => crate::space_settings::UNSAVED.into(),
                 DPart::Reset => "Reset".into(),
                 DPart::SaveChanges => d.save_changes_label().into(),
                 DPart::ManageRow(k) => d.browse_manage_name(k),
+                DPart::RemoveMember(k) if d.kind == Kind::StartDirect => d
+                    .chosen
+                    .get(k)
+                    .map_or_else(|| "Remove".into(), |p| format!("Remove {}", p.display_name)),
                 DPart::RemoveMember(_) => "Remove".into(),
                 DPart::DeleteOpen => d.delete_label().into(),
                 DPart::Field | DPart::Label
@@ -1256,7 +1273,9 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         | Id::Inbox(_)
         | Id::UpdateDock
         | Id::MembersToggle => UIA_ButtonControlTypeId,
-        Id::PinsButton | Id::Pins(PinPart::Close | PinPart::Go(_)) => UIA_ButtonControlTypeId,
+        Id::PinsButton | Id::GroupButton | Id::Pins(PinPart::Close | PinPart::Go(_)) => {
+            UIA_ButtonControlTypeId
+        }
         Id::Pins(PinPart::Card(_)) => UIA_ListItemControlTypeId,
         Id::Pins(PinPart::Empty) | Id::ReactionError(_) => UIA_TextControlTypeId,
         Id::AccountMenu | Id::DmMenu => UIA_MenuControlTypeId,
@@ -1353,6 +1372,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
         Id::UpdateDock => (39, 1),
         Id::MembersToggle => (39, 2),
         Id::PinsButton => (39, 3),
+        Id::GroupButton => (38, 0),
         Id::Inbox(k) => (39, 4 + k),
         // Groups 70–77 and 80–87 belong to forwarded cards (`ForwardPart`).
         Id::Pins(PinPart::Close) => (54, 0),
@@ -1569,6 +1589,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         Id::Inbox(k) => a.inbox_rect(k),
         Id::MembersToggle => a.members_toggle_rect().unwrap_or_default(),
         Id::PinsButton => a.pins_button_rect().unwrap_or_default(),
+        Id::GroupButton => a.group_button_rect().unwrap_or_default(),
         Id::Pins(q) => a
             .pins
             .as_ref()
@@ -1732,6 +1753,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         | Id::Bar(_)
         | Id::Rec(_)
         | Id::MembersToggle
+        | Id::GroupButton
         | Id::PinsButton => (a.list_x(), a.list_x() + a.chat_width()),
         _ => return r,
     };
@@ -1856,6 +1878,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             | Id::Inbox(_)
             | Id::MembersToggle
             | Id::PinsButton
+            | Id::GroupButton
             | Id::Pins(_)
             | Id::UpdateDock
             | Id::AccountItem(_)
@@ -2133,6 +2156,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                         | Id::Audio(_)
                         | Id::MembersToggle
                         | Id::PinsButton
+                        | Id::GroupButton
                         | Id::Pins(PinPart::Close | PinPart::Go(_))
                         | Id::UpdateDock
                         | Id::Menu
@@ -2491,6 +2515,7 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::Inbox(k) => a.pick_inbox(k),
                 Id::MembersToggle => a.toggle_members(),
                 Id::PinsButton => a.open_pins(),
+                Id::GroupButton => a.open_open_group_settings(),
                 Id::MemberSearch(p) => a.member_search_activate(p),
                 Id::Pins(q) => a.pins_activate(q),
                 Id::UpdateDock => a.open_update_review(),
@@ -3525,6 +3550,7 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
         | Id::Gear
         | Id::MembersToggle
         | Id::PinsButton
+        | Id::GroupButton
         | Id::Pins(PinPart::Close)
         | Id::Narrow(_)
         | Id::MemberSearch(SPartM::Open | SPartM::Close)

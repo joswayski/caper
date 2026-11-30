@@ -201,7 +201,7 @@ class ProfileMessageDraftsTest {
         assertEquals(1, server.requestCount)
         val lookup = request()
         assertEquals("GET", lookup.method)
-        assertEquals("/api/dms", lookup.path)
+        assertEquals("/api/dms?groups=1", lookup.path)
         assertEquals("Keep the uncached request draft", composer[peer].text)
         assertEquals("note.txt", composer[peer].files.single().name)
 
@@ -232,7 +232,7 @@ class ProfileMessageDraftsTest {
         val release = CountDownLatch(1)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                "/api/dms" -> if (request.method == "GET") MockResponse().setBody("""{"conversations":[]}""")
+                "/api/dms", "/api/dms?groups=1" -> if (request.method == "GET") MockResponse().setBody("""{"conversations":[]}""")
                     else MockResponse().setBody("""{"id":"${direct.id}","peer":{"id":"$peer","username":"maya","displayName":"Maya"},"lastSeq":"0","readSeq":"0","status":"outgoing"}""")
                 "/api/assets" -> MockResponse().setBody("""{"id":"$asset","kind":"file","upload":{"method":"PUT","url":"${server.url("/storage")}","headers":{"content-type":"text/plain"}},"storage":{"used":0,"limit":1000}}""")
                 "/storage" -> {

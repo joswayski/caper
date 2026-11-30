@@ -80,7 +80,7 @@ fun AppUiState.staleProfiles(fetched: List<ProfilePerson>, cached: Collection<Ch
     fun message(value: ChatMessage) = value.authors().forEach { compare(it.id, null, it.name, it.avatarId, it.avatarAsset) }
     selectedSpace?.members?.forEach(::member)
     (channelGrants + pendingChannelInvitations + pendingSpaceInvitations).forEach(::member)
-    directConversations.forEach { val peer = it.peer; compare(peer.id, peer.username, peer.displayName, peer.avatarId, peer.avatarAsset) }
+    directConversations.forEach { conversation -> conversation.people.forEach { compare(it.id, it.username, it.displayName, it.avatarId, it.avatarAsset) } }
     people?.forEach { compare(it.id, it.username, it.displayName, it.avatarId, it.avatarAsset) }
     blocks.forEach { compare(it.id, it.username, it.displayName, it.avatarId, it.avatarAsset) }
     messages.forEach(::message)
@@ -105,18 +105,27 @@ fun AppUiState.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false
         value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
             avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url, admin = person.admin ?: value.admin).retaining(value)
     }
+    fun peer(value: DirectPeer) = if (value.id != id) value else {
+        val (asset, url) = picture(value.avatarAsset, value.avatarUrl)
+        value.copy(username = person.username ?: value.username, displayName = person.displayName ?: value.displayName,
+            avatarId = person.avatarId ?: value.avatarId, avatarAsset = asset, avatarUrl = url, admin = person.admin ?: value.admin).retaining(value)
+    }
     val directs = directConversations.mapRetaining { conversation ->
-        val peer = conversation.peer
-        if (peer.id != id) conversation else {
-            val (asset, url) = picture(peer.avatarAsset, peer.avatarUrl)
-            conversation.copy(peer = peer.copy(username = person.username ?: peer.username, displayName = person.displayName ?: peer.displayName,
-                avatarId = person.avatarId ?: peer.avatarId, avatarAsset = asset, avatarUrl = url, admin = person.admin ?: peer.admin)).retaining(conversation)
+        val group = conversation.group
+        when {
+            group != null -> {
+                val members = group.members.mapRetaining(::peer)
+                // An unnamed group is titled with the other members' names, in the order they joined.
+                if (members === group.members) conversation else conversation.copy(group = group.withMembers(members, account?.id))
+            }
+            conversation.peer?.id == id -> conversation.copy(peer = peer(conversation.peer)).retaining(conversation)
+            else -> conversation
         }
     }
-    // A DM is titled with its peer's display name.
+    // A DM is titled with its peer's display name, a group with its title.
     val open = selectedChannel
-    val name = person.displayName
-    val channel = if (open != null && open.direct && name != null && selectedDirect?.peer?.id == id) open.copy(name = name).retaining(open) else open
+    val openDirect = directs.firstOrNull { it.id == selectedDirectId }
+    val channel = if (open != null && open.direct && openDirect != null && openDirect.people.any { it.id == id }) open.copy(name = openDirect.title).retaining(open) else open
     return copy(
         account = account?.let { own ->
             if (own.id != id) own else {

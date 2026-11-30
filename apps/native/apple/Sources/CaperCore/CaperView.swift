@@ -830,6 +830,8 @@ public enum WorkspaceSheet: Identifiable {
     case invitePeople(spaceID: String, channelID: String?)
     /// `joinInvite` carries a link opened from another app, or nil.
     case login, profile, createSpace, joinInvite(OpenedInviteLink?), createChannel, newDirectMessage, manageSpace, manageChannel(Channel), invitation(Space), channelInvitation(ChannelInvitation), leaveSpace, audio, connection, diagnostics, privacy, notifications
+    /// A group DM's name and members, and its Leave confirmation, by conversation ID.
+    case groupSettings(String), leaveGroup(String)
     public var id: String {
         switch self {
         case .invitePeople(let spaceID, let channelID): "invite-people-\(spaceID)-\(channelID ?? "default")"
@@ -849,6 +851,8 @@ public enum WorkspaceSheet: Identifiable {
         case .diagnostics: "diagnostics"
         case .privacy: "privacy"
         case .notifications: "notifications"
+        case .groupSettings(let id): "group-settings-\(id)"
+        case .leaveGroup(let id): "leave-group-\(id)"
         }
     }
 }
@@ -1662,7 +1666,7 @@ private struct ChannelSidebar: View {
                         }
                     }
                     if let account = model.account {
-                        let selfConversation = model.directMessages.first { $0.peer.id == account.id }
+                        let selfConversation = model.directMessages.first { $0.isSelf(accountID: account.id) }
                         Button { if !SwipeTapGuard.swiping { Task { await model.openSelfDirectMessage() } } } label: {
                             HStack(spacing: 9) {
                                 Avatar(name: account.displayName ?? account.username ?? "You", size: 20, avatarID: account.avatarId, picture: account.avatarPicture).frame(width: 24, height: 20)
@@ -1685,7 +1689,7 @@ private struct ChannelSidebar: View {
                             })
                             .accessibilityIdentifier("dm-self")
                     }
-                    ForEach(model.visibleDirectMessages.filter { $0.peer.id != model.account?.id }) { conversation in
+                    ForEach(model.visibleDirectMessages.filter { !$0.isSelf(accountID: model.account?.id) }) { conversation in
                         DirectMessageSidebarRow(model: model, conversation: conversation, rowHeight: directRowHeight)
                     }
                 }.padding(.horizontal, 16).padding(.top, 2)
@@ -1810,7 +1814,7 @@ private struct DirectMessageSidebarRow: View {
     private var selected: Bool { model.selectedDirectMessageID == conversation.id }
     private var muted: Bool { model.notificationsMuted(.direct(conversation.id)) }
     /// A muted DM shows no unread dot.
-    private var showsUnread: Bool { conversation.unread && !muted && !model.chat.blockedAuthorIDs.contains(conversation.peer.id) }
+    private var showsUnread: Bool { conversation.unread && !muted && !(conversation.peer.map { model.chat.blockedAuthorIDs.contains($0.id) } ?? false) }
     private var rowState: String {
         let base: String = selected ? "Selected" : showsUnread ? "Unread" : ""
         guard muted else { return base }
@@ -1840,8 +1844,9 @@ private struct DirectMessageSidebarRow: View {
 
     private var rowLabel: some View {
         HStack(spacing: 9) {
-            Avatar(name: conversation.peer.displayName, size: 20, avatarID: conversation.peer.avatarId, picture: conversation.peer.avatarPicture).frame(width: 24, height: 20)
-            Text(conversation.peer.displayName).lineLimit(1)
+            let face = conversation.pictured(accountID: model.account?.id).first
+            Avatar(name: face?.displayName ?? conversation.title, size: 20, avatarID: face?.avatarId, picture: face?.avatarPicture).frame(width: 24, height: 20)
+            Text(conversation.title).lineLimit(1)
                 .font(CaperTheme.font(13, weight: showsUnread ? .bold : .medium))
                 .foregroundStyle(selected || showsUnread ? CaperTheme.text : CaperTheme.muted)
             if muted { MutedBell() }
@@ -3812,7 +3817,7 @@ private struct ChatView: View {
     }
     /// The open 1:1 DM, not personal notes.
     private var peerConversation: DirectMessageConversation? {
-        model.selectedDirectMessage.flatMap { $0.peer.id == model.account?.id ? nil : $0 }
+        model.selectedDirectMessage.flatMap { $0.peer == nil || $0.peer?.id == model.account?.id ? nil : $0 }
     }
     private var headerTitle: String {
         // A visit reads "#plans · Studio" or "Alice & Bob", from the visited history.
@@ -3908,12 +3913,14 @@ private struct ChatView: View {
         .modifier(Entrance.message(arrivals.claim(message.clientMessageId)))
     }
     @ViewBuilder private func blockMenuItem(_ conversation: DirectMessageConversation) -> some View {
-        if conversation.blocked || model.blockedIDs.contains(conversation.peer.id) {
-            Button("Unblock @\(conversation.peer.username)") { unblock(conversation.peer.id) }
-                .accessibilityIdentifier("dm-unblock")
-        } else if conversation.peer.canBlock {
-            Button("Block @\(conversation.peer.username)…", role: .destructive) { blockTarget = BlockTarget(peer: conversation.peer) }
-                .accessibilityIdentifier("dm-block")
+        if let peer = conversation.peer {
+            if conversation.blocked || model.blockedIDs.contains(peer.id) {
+                Button("Unblock @\(peer.username)") { unblock(peer.id) }
+                    .accessibilityIdentifier("dm-unblock")
+            } else if peer.canBlock {
+                Button("Block @\(peer.username)…", role: .destructive) { blockTarget = BlockTarget(peer: peer) }
+                    .accessibilityIdentifier("dm-block")
+            }
         }
     }
     private func unblock(_ accountID: String) {
@@ -4115,7 +4122,8 @@ private struct ChatView: View {
                         .buttonStyle(.plain).foregroundStyle(CaperTheme.muted).modifier(ControlHover()).accessibilityLabel("Back to Browse")
                 }
                 if model.visit == nil, let conversation = model.selectedDirectMessage {
-                    Avatar(name: conversation.peer.displayName, size: 28, avatarID: conversation.peer.avatarId, picture: conversation.peer.avatarPicture)
+                    let face = conversation.pictured(accountID: model.account?.id).first
+                    Avatar(name: face?.displayName ?? conversation.title, size: 28, avatarID: face?.avatarId, picture: face?.avatarPicture)
                         .accessibilityHidden(true)
                 }
                 if narrow {
@@ -4273,12 +4281,12 @@ private struct ChatView: View {
                                     .frame(width: 88, height: 88)
                                     .padding(.bottom, 6)
                                     .accessibilityHidden(true)
-                                if let conversation = model.selectedDirectMessage, conversation.peer.id == model.account?.id {
+                                if let conversation = model.selectedDirectMessage, conversation.isSelf(accountID: model.account?.id) {
                                     Text("You can message yourself here to keep notes, reminders, and ideas.")
                                         .font(CaperTheme.font(14, weight: .medium)).foregroundStyle(CaperTheme.muted).multilineTextAlignment(.center)
                                 } else {
                                     Text("No messages yet.").font(CaperTheme.font(14, weight: .medium))
-                                    Text(model.selectedDirectMessageID == nil ? "Start the conversation in #\(chat.channelName.lowercased())." : FeedbackInbox.emptyDirectNote(peer: model.selectedDirectMessage?.peer, name: chat.channelName))
+                                    Text(model.selectedDirectMessageID == nil ? "Start the conversation in #\(chat.channelName.lowercased())." : FeedbackInbox.emptyDirectNote(model.selectedDirectMessage, name: chat.channelName))
                                         .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted).multilineTextAlignment(.center).padding(.horizontal, 24)
                                 }
                             }.padding(.top, 80)
@@ -4398,11 +4406,11 @@ private struct ChatView: View {
                 }
                 if let joinError { Text(joinError).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error) }
                 }.padding(12)
-            } else if let request = model.selectedDirectMessage, request.status == .incoming {
+            } else if let request = model.selectedDirectMessage, let peer = request.peer, request.status == .incoming {
                 // Requests are read-only: Accept, Decline or Block replace the composer.
-                MessageRequestBar(model: model, conversation: request) { blockTarget = BlockTarget(peer: request.peer) }
-            } else if let conversation = peerConversation, conversation.blocked {
-                BlockedConversationBar(conversation: conversation) { unblock(conversation.peer.id) }
+                MessageRequestBar(model: model, conversation: request, peer: peer) { blockTarget = BlockTarget(peer: peer) }
+            } else if let conversation = peerConversation, let peer = conversation.peer, conversation.blocked {
+                BlockedConversationBar(peer: peer) { unblock(peer.id) }
             } else { VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 if !chat.typingNames.isEmpty {
@@ -4421,8 +4429,8 @@ private struct ChatView: View {
             AttachmentDraftsView(chat: chat)
             HStack(alignment: .bottom, spacing: 8) {
                 VStack(spacing: 6) {
-                    if let conversation = peerConversation, conversation.status == .outgoing {
-                        Text(MessageRequests.waitingNotice(for: conversation.peer))
+                    if let conversation = peerConversation, let peer = conversation.peer, conversation.status == .outgoing {
+                        Text(MessageRequests.waitingNotice(for: peer))
                             .font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("message-request-waiting")
@@ -5748,14 +5756,14 @@ private extension AppModel {
     /// The mention card's data, from what this client has already loaded.
     func mentionPerson(_ pill: MentionPill, viewerID: String?) -> MentionCardPerson {
         MentionCard.resolve(pill, members: detail?.members ?? [], people: people,
-                            peers: directMessages.map(\.peer), account: account, viewerID: viewerID)
+                            peers: directMessages.flatMap(\.people), account: account, viewerID: viewerID)
     }
 
     func mentionPerson(_ target: MentionCardTarget, viewerID: String?) -> MentionCardPerson {
         switch target.reference {
         case .mention(let pill): mentionPerson(pill, viewerID: viewerID)
         case .author(let author): MentionCard.resolve(author, members: detail?.members ?? [], people: people,
-            peers: directMessages.map(\.peer), account: account, viewerID: viewerID)
+            peers: directMessages.flatMap(\.people), account: account, viewerID: viewerID)
         }
     }
 }
@@ -6209,7 +6217,7 @@ struct MentionCardView: View {
     /// box, with staged files (image thumbnails included) above it.
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if activity == nil && model.directMessages.contains(where: { $0.peer.id == person.id && $0.status == .incoming }) {
+            if activity == nil && model.directMessages.contains(where: { $0.peer?.id == person.id && $0.status == .incoming }) {
                 Text("Open the conversation and accept this message request before replying.")
                     .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
             }
@@ -6348,7 +6356,7 @@ struct MentionCardView: View {
     /// its own, and success closes the card into the DM as Send does.
     private var voiceTarget: VoiceTarget {
         let model = model, person = person, close = close, draft = draft
-        let incoming = activity == nil && model.directMessages.contains { $0.peer.id == person.id && $0.status == .incoming }
+        let incoming = activity == nil && model.directMessages.contains { $0.peer?.id == person.id && $0.status == .incoming }
         let sendsOnStop = VoiceMessageSettings.shared.sendOnStop
         let ready = sendsOnStop ? draft.canRecordVoice : draft.canStageVoice
         let reason: String
@@ -6480,7 +6488,7 @@ struct MentionCardView: View {
         guard model.account != nil, !draft.discarded else { return }
         if let failure = model.directMessagesError { error = failure; return }
         do {
-            if let conversation = model.directMessages.first(where: { $0.peer.id == person.id }) {
+            if let conversation = model.directMessages.first(where: { $0.peer?.id == person.id }) {
                 await model.select(directMessage: conversation)
                 close()
             } else if try await model.createDirectMessage(username: username) { close() }
@@ -7816,6 +7824,11 @@ struct WorkspaceSheetView: View {
             case .connection: ScrollView { ConnectionDetailsView(voice: model.voice, close: close) }
             case .privacy: PrivacySheet(model: model, close: close)
             case .notifications: NotificationsSheet(model: model, close: close)
+            // The SwiftUI comparison app opens no group dialogs (fixture benchmark only).
+            case .groupSettings: EmptyView()
+            case .leaveGroup(let id):
+                ConfirmationSheet(title: GroupDirect.leaveTitle(model.directMessages.first { $0.id == id }), detail: GroupDirect.leaveDetail,
+                                  action: "Leave group", pendingLabel: "Leaving…", close: close) { try await model.leaveGroup(id: id) }
             case .diagnostics:
                 VStack(alignment: .leading, spacing: 18) {
                     SheetHeader(title: "Audio diagnostics", detail: "Local processing counters", close: close)
@@ -8117,14 +8130,15 @@ struct MessageRequestsList: View {
             if model.messageRequests.isEmpty {
                 Text("No message requests.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted).padding(.vertical, 8)
             }
-            ForEach(model.messageRequests) { request in
+            ForEach(model.messageRequests.filter { $0.peer != nil }) { request in
                 let selected = model.selectedDirectMessageID == request.id
+                let peer = request.peer
                 Button { Task { await model.select(directMessage: request) } } label: {
                     HStack(spacing: 9) {
-                        Avatar(name: request.peer.displayName, size: pushed ? 32 : 22, avatarID: request.peer.avatarId, picture: request.peer.avatarPicture)
+                        Avatar(name: request.title, size: pushed ? 32 : 22, avatarID: peer?.avatarId, picture: peer?.avatarPicture)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(request.peer.displayName).font(CaperTheme.font(13, weight: .medium)).lineLimit(1)
-                            Text("@\(request.peer.username)").font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted).lineLimit(1)
+                            Text(request.title).font(CaperTheme.font(13, weight: .medium)).lineLimit(1)
+                            Text("@\(peer?.username ?? "")").font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted).lineLimit(1)
                         }
                         Spacer(minLength: 0)
                     }.foregroundStyle(selected ? CaperTheme.text : CaperTheme.muted)
@@ -8135,7 +8149,7 @@ struct MessageRequestsList: View {
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .modifier(NavigationPrefetchModifier { model.prefetch(directMessage: request) })
-                    .accessibilityLabel("\(request.peer.displayName), @\(request.peer.username)")
+                    .accessibilityLabel("\(request.title), @\(peer?.username ?? "")")
                     .accessibilityValue(selected ? "Selected" : "")
                     .accessibilityIdentifier("message-request-\(request.id)")
             }
@@ -8153,11 +8167,13 @@ struct MessageRequestsList: View {
 struct MessageRequestBar: View {
     @Bindable var model: AppModel
     let conversation: DirectMessageConversation
+    /// The request's sender: requests are always two-person DMs.
+    let peer: DirectMessagePeer
     let block: () -> Void
     @State private var pending: String?
     @State private var error: String?
     var body: some View {
-        let prompt = MessageRequests.prompt(for: conversation.peer)
+        let prompt = MessageRequests.prompt(for: peer)
         VStack(alignment: .leading, spacing: 10) {
             (Text(prompt.name).font(CaperTheme.font(13, weight: .bold)) + Text(prompt.detail).font(CaperTheme.font(13)))
                 .foregroundStyle(CaperTheme.text).fixedSize(horizontal: false, vertical: true)
@@ -8169,7 +8185,7 @@ struct MessageRequestBar: View {
                 Button(pending == "decline" ? "Declining…" : "Decline") { run("decline") { try await model.declineRequest(conversation) } }
                     .buttonStyle(CaperSecondaryButton(minHeight: 42))
                     .accessibilityIdentifier("message-request-decline")
-                if conversation.peer.canBlock {
+                if peer.canBlock {
                     Button("Block", role: .destructive, action: block).buttonStyle(CaperSecondaryButton(minHeight: 42))
                         .accessibilityIdentifier("message-request-block")
                 }
@@ -8196,11 +8212,11 @@ struct MessageRequestBar: View {
 
 /// Replaces the composer in a DM whose peer you blocked.
 struct BlockedConversationBar: View {
-    let conversation: DirectMessageConversation
+    let peer: DirectMessagePeer
     let unblock: () -> Void
     var body: some View {
         HStack(spacing: 10) {
-            Text(MessageRequests.blockedNotice(for: conversation.peer)).font(CaperTheme.font(13)).foregroundStyle(CaperTheme.muted)
+            Text(MessageRequests.blockedNotice(for: peer)).font(CaperTheme.font(13)).foregroundStyle(CaperTheme.muted)
             Spacer(minLength: 0)
             Button("Unblock", action: unblock).buttonStyle(CaperSecondaryButton())
                 .accessibilityIdentifier("dm-blocked-unblock")

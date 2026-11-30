@@ -843,7 +843,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun publishShareShortcuts(destinations: List<ForwardDestination>) {
         val epoch = accountGeneration
-        val avatars = mutable.value.directConversations.associate { it.id to it.peer.avatarId }
+        val self = mutable.value.account?.id
+        // A group's shortcut shows one of its other members, like the front of its row's picture.
+        val avatars = mutable.value.directConversations.associate { it.id to (it.peer ?: it.group?.others(self)?.firstOrNull())?.avatarId }
         viewModelScope.launch {
             try { if (epoch == accountGeneration) ShareShortcuts.publish(getApplication(), destinations, avatars) }
             catch (cancelled: CancellationException) { throw cancelled } catch (_: Throwable) {}
@@ -1075,7 +1077,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 conversationHistoryJob = null
                 val committed = ++generation
                 closeChannel(clearPending = true)
-                val channel = Channel(conversation.id, "", conversation.peer.displayName, private = true, direct = true)
+                val channel = Channel(conversation.id, "", (mutable.value.directConversations.firstOrNull { it.id == conversation.id } ?: conversation).title, private = true, direct = true)
                 mutable.value = mutable.value.copy(selectedChannel = channel, selectedDirectId = conversation.id)
                 renewDraftUploads(channel.id)
                 installHistoryPins(history)
@@ -1152,7 +1154,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         // Profile navigation previews even an uncached incoming request. Creating
         // an existing request would accept it before the user sees its controls.
         val existing = if (fromProfile) api.directConversations(token).conversations.firstOrNull {
-            it.peer.username.equals(username, ignoreCase = true)
+            it.peer?.username.equals(username, ignoreCase = true)
         } else null
         if (request != accountGeneration) return
         val conversation = existing ?: api.startDirectConversation(token, username)
@@ -1166,7 +1168,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
      * same create-by-username flow, reporting failures to the card instead of the app.
      */
     fun messageMentioned(id: String?, username: String, done: () -> Unit, failed: (String) -> Unit) {
-        val existing = mutable.value.directConversations.firstOrNull { if (id != null) it.peer.id == id else it.peer.username.equals(username, ignoreCase = true) }
+        val existing = mutable.value.directConversations.firstOrNull { val peer = it.peer ?: return@firstOrNull false; if (id != null) peer.id == id else peer.username.equals(username, ignoreCase = true) }
         if (existing != null) {
             done()
             if (mutable.value.selectedDirectId != existing.id) selectDirect(existing)
@@ -1295,8 +1297,85 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     /** Opens the signed-in account's notes, creating the real DM on first use. */
     fun openSelfDirect() {
         val account = mutable.value.account ?: return
-        mutable.value.directConversations.firstOrNull { it.peer.id == account.id }?.let(::selectDirect)
+        mutable.value.directConversations.firstOrNull { it.isSelf(account.id) }?.let(::selectDirect)
             ?: account.username?.let { startDirect(it) }
+    }
+
+    // --- Group DMs (docs/media.md "Group DMs") -------------------------------------------------------
+
+    /**
+     * `POST /api/dms/groups` with two or more others: reopens the group with exactly these people unless
+     * [separate] (Start a new group), then opens it unless you navigated meanwhile.
+     */
+    fun startGroup(usernames: List<String>, separate: Boolean, done: () -> Unit, failed: (String) -> Unit) = launchAction { request ->
+        try {
+            val navigation = generation
+            val directNavigation = conversationOpeningRevision
+            val conversation = api.startGroupConversation(requireAccountToken(), usernames, separate)
+            if (request != accountGeneration) return@launchAction
+            mutable.value = mutable.value.copy(directConversations = mergeDirects(mutable.value.directConversations, listOf(conversation)))
+            if (navigation == generation && directNavigation == conversationOpeningRevision) { done(); selectDirect(conversation) }
+        } catch (error: CancellationException) { throw error }
+        catch (error: Throwable) { if (request == accountGeneration) failed(message(error)) }
+    }
+
+    /** A group's new name or members: its row, and the open conversation's title. */
+    private fun replaceGroup(conversation: DirectConversation) {
+        val state = mutable.value
+        if (state.directConversations.none { it.id == conversation.id }) return
+        // An older poll in flight must not bring back what this change replaced.
+        directRequests.next()
+        val open = state.selectedChannel?.takeIf { it.direct && it.id == conversation.id }
+        mutable.value = state.copy(
+            directConversations = state.directConversations.map { if (it.id == conversation.id) conversation else it },
+            selectedChannel = open?.copy(name = conversation.title) ?: state.selectedChannel,
+        )
+    }
+
+    /** Any member renames; an empty [name] shows the members' names again. */
+    fun renameGroup(conversation: DirectConversation, name: String, done: () -> Unit, failed: (String) -> Unit) = accountRequest(failed) { token, request ->
+        val updated = api.renameGroup(token, conversation.id, name)
+        if (request != accountGeneration) return@accountRequest
+        require(updated.id == conversation.id && updated.group != null) { "Caper returned another conversation." }
+        replaceGroup(updated); done()
+    }
+
+    /** Any member adds people they share a space or a DM with, up to [GROUP_MEMBER_LIMIT]. */
+    fun addGroupMember(conversation: DirectConversation, username: String, done: () -> Unit, failed: (String) -> Unit) = accountRequest(failed) { token, request ->
+        val updated = api.addGroupMembers(token, conversation.id, listOf(username))
+        if (request != accountGeneration) return@accountRequest
+        require(updated.id == conversation.id && updated.group != null) { "Caper returned another conversation." }
+        replaceGroup(updated); done()
+    }
+
+    /** The owner removes someone else; the group stays open with them gone. */
+    fun removeGroupMember(conversation: DirectConversation, member: DirectPeer, done: () -> Unit, failed: (String) -> Unit) = accountRequest(failed) { token, request ->
+        api.removeGroupMember(token, conversation.id, member.id)
+        if (request != accountGeneration) return@accountRequest
+        val current = mutable.value.directConversations.firstOrNull { it.id == conversation.id } ?: conversation
+        val group = current.group ?: return@accountRequest
+        replaceGroup(current.copy(group = group.withMembers(group.members.filter { it.id != member.id }, mutable.value.account?.id)))
+        done()
+        refreshDirectConversations()
+    }
+
+    /**
+     * Leaves a group: it leaves the list (and the screen, when open, toward the space's first channel).
+     * Messages stay; anyone still in it can add you back.
+     */
+    fun leaveGroup(conversation: DirectConversation, done: () -> Unit, failed: (String) -> Unit) = accountRequest(failed) { token, request ->
+        val account = requireNotNull(mutable.value.account) { "Sign in required." }
+        api.removeGroupMember(token, conversation.id, account.id)
+        if (request != accountGeneration) return@accountRequest
+        val id = conversation.id
+        conversationHistories.remove(id)
+        if (openingConversationId == id) cancelConversationOpening()
+        directRequests.next()
+        mutable.value = mutable.value.copy(directConversations = mutable.value.directConversations.filter { it.id != id })
+        done()
+        if (mutable.value.selectedDirectId != id) return@accountRequest
+        val channel = mutable.value.selectedSpace?.channels?.firstOrNull { it.joined }
+        if (channel != null) selectChannel(channel) else invalidate()
     }
 
     // --- Feedback (team members) -----------------------------------------------------------------
@@ -1527,7 +1606,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     result.conversations.filter { it.readSeq == it.lastSeq }.forEach {
                         CaperNotifications.reconcileReadDirect(getApplication(), it.id, snapshotStartedAt)
                     }
-                    repairProfiles(result.conversations.map { it.peer.profile() }, since)
+                    repairProfiles(result.conversations.flatMap { conversation -> conversation.people.map { it.profile() } }, since)
                     pendingDirectIntent?.let { id -> result.conversations.firstOrNull { it.id == id } }?.let {
                         pendingDirectIntent = null
                         selectDirect(it)
@@ -1596,10 +1675,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         api.block(token, account.id)
         if (request != accountGeneration) return@accountRequest
         val current = mutable.value
-        val declined = current.directConversations.filter { it.peer.id == account.id && it.incoming }.map { it.id }
+        val declined = current.directConversations.filter { it.peer?.id == account.id && it.incoming }.map { it.id }
         mutable.value = current.copy(
             blocks = listOf(account) + current.blocks.filter { it.id != account.id },
-            directConversations = current.directConversations.map { if (it.peer.id == account.id) it.copy(blocked = true) else it },
+            directConversations = current.directConversations.map { if (it.peer?.id == account.id) it.copy(blocked = true) else it },
             typingAuthors = current.typingAuthors.filter { it.id != account.id },
         )
         declined.forEach(::removeRequest)
@@ -1612,7 +1691,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (request != accountGeneration) return@accountRequest
         mutable.value = mutable.value.copy(
             blocks = mutable.value.blocks.filter { it.id != accountId },
-            directConversations = mutable.value.directConversations.map { if (it.peer.id == accountId) it.copy(blocked = false) else it },
+            directConversations = mutable.value.directConversations.map { if (it.peer?.id == accountId) it.copy(blocked = false) else it },
         )
         refreshBlocks()
     }
@@ -1874,7 +1953,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Listed in the sidebar with an unread dot: not muted, not blocked. */
     private fun listedUnread(direct: DirectConversation, state: AppUiState, now: Instant) =
-        directUnread(direct) && direct.peer.id !in state.blockedIds && state.notificationSettings?.directMuted(direct.id, now) != true
+        directUnread(direct) && direct.peer?.id !in state.blockedIds && state.notificationSettings?.directMuted(direct.id, now) != true
 
     /** Every quick switcher destination: the open space's joined channels, DMs (requests count as unread), spaces, then people without a DM. */
     internal fun switcherItems(): List<SwitcherItem> {
@@ -1891,14 +1970,21 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         state.directConversations.forEach { direct ->
-            val own = direct.peer.id == state.account?.id
-            items += SwitcherItem("dm:${direct.id}", if (own) "${direct.peer.displayName} (you)" else direct.peer.displayName, listOf(direct.peer.username),
-                "@${direct.peer.username}", direct.incoming || listedUnread(direct, state, now), SwitcherItem.Target.Direct(direct.id))
+            val group = direct.group
+            val peer = direct.peer
+            // Groups by title, found by any member's username too.
+            if (group != null) items += SwitcherItem("dm:${direct.id}", group.title, group.members.map { it.username },
+                "Group", listedUnread(direct, state, now), SwitcherItem.Target.Direct(direct.id))
+            else if (peer != null) {
+                val own = peer.id == state.account?.id
+                items += SwitcherItem("dm:${direct.id}", if (own) "${peer.displayName} (you)" else peer.displayName, listOf(peer.username),
+                    "@${peer.username}", direct.incoming || listedUnread(direct, state, now), SwitcherItem.Target.Direct(direct.id))
+            }
         }
         state.spaces.filter { !it.demo }.forEach { space ->
             items += SwitcherItem("space:${space.id}", space.name, emptyList(), "Space", state.unreadSpaces.any { it.id == space.id }, SwitcherItem.Target.OpenSpace(space.id))
         }
-        val peers = state.directConversations.mapTo(HashSet()) { it.peer.id }
+        val peers = state.directConversations.mapNotNullTo(HashSet()) { it.peer?.id }
         val blocked = state.blockedIds
         state.people.orEmpty().filter { it.id != state.account?.id && it.id !in peers && it.id !in blocked }.forEach { person ->
             items += SwitcherItem("person:${person.id}", person.displayName, listOf(person.username), "@${person.username}", false, SwitcherItem.Target.Person(person.username))
@@ -1930,7 +2016,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val now = Instant.now()
         val unreadChannels = state.unreadSpaces.flatMapTo(HashSet()) { space -> space.channels.map { it.id } }
         val channels = state.selectedSpace?.takeIf { it.space.id.isNotEmpty() }?.channels?.filter { it.joined }.orEmpty()
-        val directs = mainDirects(state.directConversations).sortedBy { it.peer.id != state.account?.id }
+        val directs = mainDirects(state.directConversations).sortedBy { !it.isSelf(state.account?.id) }
         val unread = channels.map { it.id in unreadChannels } + directs.map { listedUnread(it, state, now) }
         val current = state.selectedDirectId?.let { id -> directs.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.plus(channels.size) }
             ?: state.selectedChannel?.id?.takeIf { state.selectedDirectId == null }?.let { id -> channels.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
@@ -2283,7 +2369,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             val detail = source.spaceId?.let { api.space(token, it) }
             val direct = if (detail == null) api.directConversations(token).conversations.first { it.id == target.channelId } else null
             val channel = detail?.channels?.first { it.id == target.channelId }
-                ?: Channel(target.channelId, "", requireNotNull(direct).peer.displayName, private = true, direct = true)
+                ?: Channel(target.channelId, "", requireNotNull(direct).title, private = true, direct = true)
             val history = api.history(token, target.channelId)
             require(history.channel?.id == target.channelId && history.space?.id == (source.spaceId ?: "")) { "Conversation is unavailable." }
             if (request != generation || accountRequest != accountGeneration || navigation != conversationOpeningRevision) return

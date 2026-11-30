@@ -76,7 +76,8 @@ import kotlinx.coroutines.launch
     val canInvite = !card.self && !blocked && card.username != null && ownedSpaces.isNotEmpty() && viewModel != null
     val scope = rememberCoroutineScope()
     val direct = state?.directConversations?.firstOrNull {
-        if (card.id != null) it.peer.id == card.id else it.peer.username.equals(card.username, ignoreCase = true)
+        val peer = it.peer ?: return@firstOrNull false
+        if (card.id != null) peer.id == card.id else peer.username.equals(card.username, ignoreCase = true)
     }
     val canMessage = !card.self && !blocked && card.username != null
     // Name, username and picture follow live profile changes while the card is open.

@@ -155,6 +155,10 @@ impl App {
                 menu.append_section(None, &admin);
             }
             Self::notification_sections(&state, scope, &menu);
+            // A group's Group settings and Leave group, as on web.
+            if let Some(group) = Self::group_menu(&state, scope) {
+                menu.append_section(None, &group);
+            }
             menu
         };
         popup(&gtk::PopoverMenu::from_model(Some(&menu)), anchor);

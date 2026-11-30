@@ -90,7 +90,7 @@ fn channel_unread(state: &State, space: &str, channel: &str) -> bool {
 fn direct_unread(state: &State, direct: &caper_client::model::DirectConversation) -> bool {
     direct.status != DirectStatus::Incoming
         && !direct.blocked
-        && !state.blocked(&direct.peer.id)
+        && !direct.peer_id().is_some_and(|id| state.blocked(id))
         && direct.has_unread()
 }
 
@@ -111,11 +111,11 @@ fn sidebar(state: &State) -> Vec<(Target, bool)> {
     let own = state
         .directs
         .iter()
-        .filter(|direct| Some(direct.peer.id.as_str()) == me);
+        .filter(|direct| me.is_some_and(|me| direct.is_with(me)));
     let others = state
         .directs
         .iter()
-        .filter(|direct| Some(direct.peer.id.as_str()) != me);
+        .filter(|direct| !me.is_some_and(|me| direct.is_with(me)));
     for direct in own
         .chain(others)
         .filter(|direct| direct.status != DirectStatus::Incoming)
@@ -164,8 +164,32 @@ fn items(state: &State, others: &[SpaceDetail]) -> Vec<Item> {
         }
     }
     for direct in &state.directs {
-        let own = Some(direct.peer.id.as_str()) == me;
-        let peer = &direct.peer;
+        // As web: a group by its title, found by its members' usernames.
+        if let Some(group) = &direct.group {
+            items.push(Item {
+                name: group.title.clone(),
+                alternates: group
+                    .members
+                    .iter()
+                    .map(|member| member.username.clone())
+                    .collect(),
+                detail: "Group".into(),
+                unread: direct_unread(state, direct),
+                icon: None,
+                avatar: group.faces(me).first().map(|peer| {
+                    Avatar::new(
+                        &peer.display_name,
+                        peer.avatar_id,
+                        &peer.avatar_asset,
+                        &peer.avatar_url,
+                    )
+                }),
+                target: Target::Direct(direct.id.clone()),
+            });
+            continue;
+        }
+        let Some(peer) = &direct.peer else { continue };
+        let own = Some(peer.id.as_str()) == me;
         items.push(Item {
             name: if own {
                 format!("{} (you)", peer.display_name)
@@ -208,7 +232,7 @@ fn items(state: &State, others: &[SpaceDetail]) -> Vec<Item> {
             || state
                 .directs
                 .iter()
-                .any(|direct| direct.peer.id == person.id)
+                .any(|direct| direct.is_with(&person.id))
         {
             continue;
         }

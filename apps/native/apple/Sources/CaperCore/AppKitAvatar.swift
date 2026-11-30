@@ -138,4 +138,43 @@ import AppKit
         CATransaction.commit()
     }
 }
+
+/// A group DM's picture: two of its other members overlapping, the front one
+/// ringed in the surface colour so it cuts the back one (web's GroupAvatar).
+/// A single face fills the whole frame.
+@MainActor public final class AppKitGroupAvatar: NSView {
+    private let single = AppKitAvatar(), back = AppKitAvatar(), front = AppKitAvatar()
+
+    public override var isFlipped: Bool { true }
+
+    public init() {
+        super.init(frame: .zero)
+        [single, back, front].forEach { addSubview($0) }
+        front.layer?.borderWidth = 1.5
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// `faces`: front first, as `DirectMessageConversation.pictured(accountID:)` orders them.
+    public func show(_ faces: [DirectMessagePeer], ring: NSColor) {
+        let pair = faces.count > 1
+        single.isHidden = pair; back.isHidden = !pair; front.isHidden = !pair
+        front.layer?.borderColor = ring.cgColor
+        if pair {
+            front.update(name: faces[0].displayName, avatarId: faces[0].avatarId, picture: faces[0].avatarPicture)
+            back.update(name: faces[1].displayName, avatarId: faces[1].avatarId, picture: faces[1].avatarPicture)
+        } else if let face = faces.first {
+            single.update(name: face.displayName, avatarId: face.avatarId, picture: face.avatarPicture)
+        }
+        needsLayout = true
+    }
+
+    public override func layout() {
+        super.layout()
+        let small = (bounds.width * 0.72).rounded()
+        single.frame = bounds
+        back.frame = NSRect(x: 0, y: 0, width: small, height: small)
+        front.frame = NSRect(x: bounds.width - small, y: bounds.height - small, width: small, height: small)
+    }
+}
 #endif

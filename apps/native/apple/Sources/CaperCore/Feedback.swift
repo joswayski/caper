@@ -208,6 +208,11 @@ public enum FeedbackInbox {
     public static func emptyDirectNote(peer: DirectMessagePeer?, name: String) -> String {
         peer?.isTeam == true ? teamDirectNote : "Only you and \(name) can read this conversation."
     }
+    public static let groupDirectNote = "Only the people in this group can read it."
+    /// The note for an open DM or group.
+    public static func emptyDirectNote(_ conversation: DirectMessageConversation?, name: String) -> String {
+        conversation?.group != nil ? groupDirectNote : emptyDirectNote(peer: conversation?.peer, name: name)
+    }
 
     /// "#general · Studio" or "DM · Alice & Bob".
     public static func location(_ report: FeedbackReport) -> String {

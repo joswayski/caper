@@ -439,14 +439,15 @@ pub fn profile(
             .or_else(|| {
                 directs
                     .iter()
-                    .find(|direct| direct.peer.id == id)
-                    .map(|direct| {
+                    .flat_map(DirectConversation::people)
+                    .find(|peer| peer.id == id)
+                    .map(|peer| {
                         (
-                            &direct.peer.username,
-                            &direct.peer.display_name,
-                            direct.peer.avatar_id,
-                            &direct.peer.avatar_asset,
-                            &direct.peer.avatar_url,
+                            &peer.username,
+                            &peer.display_name,
+                            peer.avatar_id,
+                            &peer.avatar_asset,
+                            &peer.avatar_url,
                         )
                     })
             })
@@ -1115,7 +1116,7 @@ mod composer_tests {
         };
         let direct = |id: &str, username: &str, display_name: &str| DirectConversation {
             id: format!("dm-{id}"),
-            peer: crate::model::DirectPeer {
+            peer: Some(crate::model::DirectPeer {
                 admin: false,
                 id: id.into(),
                 username: username.into(),
@@ -1124,7 +1125,8 @@ mod composer_tests {
                 avatar_asset: None,
                 avatar_url: None,
                 team: false,
-            },
+            }),
+            group: None,
             last_seq: "0".into(),
             read_seq: "0".into(),
             unread_count: None,
@@ -1201,7 +1203,7 @@ mod composer_tests {
         };
         let direct = DirectConversation {
             id: "dm".into(),
-            peer: crate::model::DirectPeer {
+            peer: Some(crate::model::DirectPeer {
                 admin: false,
                 id: "u2".into(),
                 username: "sam".into(),
@@ -1210,7 +1212,8 @@ mod composer_tests {
                 avatar_asset: Some("peer-picture".into()),
                 avatar_url: None,
                 team: false,
-            },
+            }),
+            group: None,
             last_seq: "0".into(),
             read_seq: "0".into(),
             unread_count: None,

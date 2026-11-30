@@ -327,6 +327,9 @@ private sealed interface Overlay {
     data class InvitePeople(val initialChannelId: String? = null) : Overlay
     data object CreateChannel : Overlay
     data object StartDirect : Overlay
+    /** A group DM's name and members, by conversation ID so it follows the listed copy. */
+    data class GroupSettings(val id: String) : Overlay
+    data class LeaveGroup(val id: String) : Overlay
     data class ManageChannel(val channel: Channel) : Overlay
     data class LeaveChannel(val channel: Channel) : Overlay
     data object LeaveSpace : Overlay
@@ -535,9 +538,18 @@ internal data class VoiceJoinIntent(
             // Web opens a new private channel's settings so people can be added.
             viewModel.createChannel(name, private) { created -> overlay = if (created.private) Overlay.ManageChannel(created) else null }
         } }
-        Overlay.StartDirect -> StartDirectDialog(state.busy, directCandidates(state.people, state.account?.id ?: state.chatAuthorId), viewModel::refreshPeople, { overlay = null }, viewModel::lookupDirectPerson) { username, failed ->
+        Overlay.StartDirect -> StartDirectDialog(state, state.busy, directCandidates(state.people, state.account?.id ?: state.chatAuthorId), viewModel::refreshPeople, { overlay = null }, viewModel::lookupDirectPerson,
+            { existing -> overlay = null; viewModel.selectDirect(existing) },
+            { usernames, separate, failed -> viewModel.startGroup(usernames, separate, done = { overlay = null }, failed = failed) }) { username, failed ->
             viewModel.startDirect(username, done = { overlay = null }, failed = failed)
         }
+        // Closes by itself once the group leaves the list (you left it, or lost access).
+        is Overlay.GroupSettings -> state.directConversations.firstOrNull { it.id == shown.id && it.group != null }?.let { conversation ->
+            key(conversation.id) { GroupSettingsDialog(state, conversation, viewModel, { overlay = null }) { overlay = Overlay.LeaveGroup(conversation.id) } }
+        } ?: LaunchedEffect(Unit) { overlay = null }
+        is Overlay.LeaveGroup -> state.directConversations.firstOrNull { it.id == shown.id && it.group != null }?.let { conversation ->
+            key(conversation.id) { LeaveGroupDialog(conversation, viewModel) { overlay = null } }
+        } ?: LaunchedEffect(Unit) { overlay = null }
         is Overlay.ManageChannel -> ManageChannelDialog(state, state.selectedSpace?.channels?.find { it.id == shown.channel.id } ?: shown.channel, viewModel) { overlay = null }
         is Overlay.LeaveChannel -> {
             val owner = state.selectedSpace?.space?.ownerId == state.account?.id
@@ -1337,7 +1349,7 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                 val requestsShown = state.requestsOpen ?: requests.any { it.id == state.selectedDirectId }
                 MessageRequestsSection(requests, state.selectedDirectId, requestsShown,
                     { viewModel.setRequestsOpen(!requestsShown) }) { request -> viewModel.selectDirect(request); closeNavigation?.invoke() }
-                val selfDirect = state.directConversations.firstOrNull { it.peer.id == state.account.id }
+                val selfDirect = state.directConversations.firstOrNull { it.isSelf(state.account.id) }
                 val selfSelected = selfDirect != null && selfDirect.id == state.selectedDirectId
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 44.dp).clip(MaterialTheme.shapes.small)
                     .background(if (selfSelected) TerracottaWash else Color.Transparent)
@@ -1355,40 +1367,46 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                         DirectUnreadBadge(selfDirect.unreadCount)
                 }
                 val blockedIds = state.blockedIds
-                mainDirects(state.directConversations).filter { it.peer.id != state.account.id }.forEach { direct ->
+                mainDirects(state.directConversations).filter { !it.isSelf(state.account.id) }.forEach { direct ->
                     key(direct.id) {
                         val selected = state.selectedDirectId == direct.id
                         val muted = settings?.directMuted(direct.id, now) == true
+                        val group = direct.group
+                        val title = direct.title
                         // A muted DM shows no unread dot.
-                        val unread = directUnread(direct) && !muted && direct.peer.id !in blockedIds
+                        val unread = directUnread(direct) && !muted && direct.peer?.id !in blockedIds
                         var optionsOpen by remember(direct.id) { mutableStateOf(false) }
                         val openOptions = { optionsOpen = true; viewModel.refreshNotificationSettings() }
                         // Options: the ⋯ button, or a long press like message actions.
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 44.dp).clip(MaterialTheme.shapes.small)
                             .background(if (selected) TerracottaWash else Color.Transparent)
-                            .combinedClickable(role = Role.Button, onLongClick = openOptions, onLongClickLabel = "Options for ${direct.peer.displayName}") {
+                            .combinedClickable(role = Role.Button, onLongClick = openOptions, onLongClickLabel = "Options for $title") {
                                 viewModel.selectDirect(direct); closeNavigation?.invoke()
                             }.semantics { if (selected) this.selected = true }.padding(start = 9.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).alpha(if (muted) MUTED_ALPHA else 1f).semantics { if (muted) stateDescription = "Muted" }, verticalAlignment = Alignment.CenterVertically) {
-                                Avatar(direct.peer.displayName, 20.dp, modifier = Modifier.padding(horizontal = 3.dp), avatarId = direct.peer.avatarId,
-                                    avatarAsset = direct.peer.avatarAsset, avatarUrl = direct.peer.avatarUrl)
+                                val peer = direct.peer
+                                if (group != null) GroupAvatar(group, state.account.id, 20.dp, Modifier.padding(horizontal = 3.dp))
+                                else Avatar(title, 20.dp, modifier = Modifier.padding(horizontal = 3.dp), avatarId = peer?.avatarId,
+                                    avatarAsset = peer?.avatarAsset, avatarUrl = peer?.avatarUrl)
                                 Spacer(Modifier.width(9.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(direct.peer.displayName, color = if (selected || unread) Text else TextMuted, fontSize = 13.sp, fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    // Web: a blocked person or an unanswered request says so in place of the username.
+                                    Text(title, color = if (selected || unread) Text else TextMuted, fontSize = 13.sp, fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    // Web: a blocked person or an unanswered request says so in place of the username; a group lists its members.
                                     Text(when {
-                                        direct.blocked || direct.peer.id in blockedIds -> "Blocked"
+                                        group != null -> group.others(state.account.id).joinToString(", ") { "@${it.username}" }
+                                        direct.blocked || peer?.id in blockedIds -> "Blocked"
                                         direct.outgoing -> "Request sent"
-                                        else -> "@${direct.peer.username}"
+                                        else -> "@${peer?.username}"
                                     }, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 if (muted) MutedBell(Modifier.padding(start = 6.dp))
                             }
                             if (unread) DirectUnreadBadge(direct.unreadCount)
                             Box {
-                                IconButton(openOptions, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "${direct.peer.displayName} options", Modifier.size(18.dp), tint = TextMuted) }
-                                DirectOptionsMenu(optionsOpen, { optionsOpen = false }, settings?.override(directKey(direct.id)), settings != null && directKey(direct.id) !in state.notificationSaving) {
+                                IconButton(openOptions, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "$title options", Modifier.size(18.dp), tint = TextMuted) }
+                                DirectOptionsMenu(optionsOpen, { optionsOpen = false }, settings?.override(directKey(direct.id)), settings != null && directKey(direct.id) !in state.notificationSaving,
+                                    leaveGroup = if (group != null) { { show(Overlay.LeaveGroup(direct.id)) } } else null) {
                                     viewModel.setDirectNotifications(direct.id, it)
                                 }
                             }
@@ -2071,10 +2089,13 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val timelineFollow = rememberSaveable(channel.id, saver = TimelineFollow.Saver) { TimelineFollow() }
     val joined = channel.joined
     // A 1:1 DM (not your notes) offers Block / Unblock; a request does so in its own bar.
-    val direct = state.selectedDirect?.takeIf { channel.direct && it.peer.id != state.account?.id && !it.incoming }
+    val direct = state.selectedDirect?.takeIf { channel.direct && it.peer != null && !it.isSelf(state.account?.id) && !it.incoming }
+    val directPeer = direct?.peer
+    // A group DM offers Group settings and Leave group where a 1:1 DM offers Block.
+    val group = state.selectedDirect?.takeIf { channel.direct && visit == null }?.group
     var confirmBlock by remember(channel.id) { mutableStateOf(false) }
-    if (confirmBlock && direct != null) BlockConfirmDialog(BlockedAccount(direct.peer.id, direct.peer.username, direct.peer.displayName, direct.peer.avatarId, direct.peer.avatarAsset, direct.peer.avatarUrl, direct.peer.admin, direct.peer.team), viewModel, { confirmBlock = false })
-    fun toggleBlock() { if (direct == null) return; if (direct.blocked) viewModel.unblock(direct.peer.id) else confirmBlock = true }
+    if (confirmBlock && directPeer != null) BlockConfirmDialog(BlockedAccount(directPeer.id, directPeer.username, directPeer.displayName, directPeer.avatarId, directPeer.avatarAsset, directPeer.avatarUrl, directPeer.admin, directPeer.team), viewModel, { confirmBlock = false })
+    fun toggleBlock() { if (direct == null || directPeer == null) return; if (direct.blocked) viewModel.unblock(directPeer.id) else confirmBlock = true }
     // Files dragged in from another app (split screen, freeform windows, desktop mode, ChromeOS).
     val canAttach = joined && state.uploadsEnabled && state.chatAuthorId != null && !state.messagesLoading && state.messagesError == null && state.sessionError == null
     val target = AttachmentDraftTarget(channel.id)
@@ -2121,7 +2142,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     } else if (narrow) IconButton(openNavigation, Modifier.size(48.dp)) {
                         Icon(painterResource(R.drawable.lucide_arrow_right), "Back to Browse", Modifier.size(20.dp).graphicsLayer { rotationZ = 180f }, tint = TextMuted)
                     }
-                    if (visit == null && channel.direct) state.selectedDirect?.peer?.let { peer ->
+                    if (group != null) GroupAvatar(group, state.account?.id, 28.dp, ring = SurfaceConversation)
+                    else if (visit == null && channel.direct) state.selectedDirect?.peer?.let { peer ->
                         Avatar(peer.displayName, 28.dp, avatarId = peer.avatarId, avatarAsset = peer.avatarAsset, avatarUrl = peer.avatarUrl)
                     }
                     // Phones: the name opens the conversation's menu, as in Slack; Pins, Members and Block move there.
@@ -2138,6 +2160,10 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     } else Text(title, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!narrow) IconButton({ showingPins = !showingPins }, Modifier.size(48.dp)) {
                         Icon(painterResource(R.drawable.lucide_pin), "Pins", Modifier.size(20.dp), tint = TextMuted)
+                    }
+                    // Web's wide header: Group settings right of Pins (Leave group is in the settings and the row's options).
+                    if (!narrow && group != null) IconButton({ show(Overlay.GroupSettings(channel.id)) }, Modifier.size(48.dp)) {
+                        Icon(painterResource(R.drawable.lucide_users), "Group settings", Modifier.size(20.dp), tint = TextMuted)
                     }
                     // Right of Pins and the same size, as on web.
                     if (!narrow && !channel.direct && joined && visit == null) IconButton(toggleMembers, Modifier.size(48.dp)) {
@@ -2162,7 +2188,19 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         onClick = { channelMenuOpen = false; toggleMembers() },
                     )
                     // A 1:1 DM keeps Block / Unblock here on phones.
-                    if (direct != null && (direct.blocked || direct.peer.canBlock)) DropdownMenuItem(
+                    if (group != null) {
+                        DropdownMenuItem(
+                            text = { Text("Group settings", fontSize = 14.sp) },
+                            leadingIcon = { Icon(painterResource(R.drawable.lucide_users), null, Modifier.size(18.dp), tint = TextMuted) },
+                            onClick = { channelMenuOpen = false; show(Overlay.GroupSettings(channel.id)) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Leave group", fontSize = 14.sp) },
+                            leadingIcon = { Icon(painterResource(R.drawable.lucide_log_out), null, Modifier.size(18.dp), tint = TextMuted) },
+                            onClick = { channelMenuOpen = false; show(Overlay.LeaveGroup(channel.id)) },
+                        )
+                    }
+                    if (direct != null && directPeer != null && (direct.blocked || directPeer.canBlock)) DropdownMenuItem(
                         text = { Text(if (direct.blocked) "Unblock" else "Block", fontSize = 14.sp, color = if (direct.blocked) Text else ErrorText) },
                         leadingIcon = { Spacer(Modifier.size(18.dp)) },
                         onClick = { channelMenuOpen = false; toggleBlock() },
@@ -2873,12 +2911,13 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val ownId = state.account?.id ?: state.chatAuthorId
     val unreadThreads = state.unreadThreads
     val rowPendingStatus by rememberUpdatedState(pendingStatus)
-    val emptyNotes = empty && state.selectedDirect?.let { it.peer.id == state.account?.id } == true
+    val emptyNotes = empty && state.selectedDirect?.isSelf(state.account?.id) == true
     val emptyDetail = if (!empty || emptyNotes || state.visit != null) null else state.selectedChannel?.name.orEmpty().let { name ->
         when {
             state.selectedChannel?.direct != true -> "Start the conversation in #$name."
             // The Caper DM: each top-level message becomes a report the team answers in its thread.
             state.selectedDirect?.peer?.team == true -> CAPER_DM_EMPTY_NOTE
+            state.selectedDirect?.group != null -> "Only the people in this group can read it."
             else -> "Only you and $name can read this conversation."
         }
     }
@@ -4551,6 +4590,26 @@ internal fun counterTone(count: Int): Color {
     }
 }
 
+/**
+ * A group DM's picture (web's GroupAvatar): two of its other members, overlapping, the front one cut from the one behind by
+ * a [ring] of the surface it sits on; one member fills it. Decorative, like [Avatar].
+ */
+@Composable internal fun GroupAvatar(group: DirectGroup, accountId: String?, size: Dp, modifier: Modifier = Modifier, ring: Color = SurfaceSidebar) {
+    val others = group.others(accountId).ifEmpty { group.members }
+    val front = others.firstOrNull()
+    val back = others.getOrNull(1)
+    Box(modifier.size(size).clearAndSetSemantics {}) {
+        if (front == null) Avatar(group.title, size)
+        else if (back == null) Avatar(front.displayName, size, avatarId = front.avatarId, avatarAsset = front.avatarAsset, avatarUrl = front.avatarUrl)
+        else {
+            val small = size * .72f
+            Avatar(back.displayName, small, Modifier.align(Alignment.TopStart), avatarId = back.avatarId, avatarAsset = back.avatarAsset, avatarUrl = back.avatarUrl)
+            Avatar(front.displayName, small, Modifier.align(Alignment.BottomEnd), avatarId = front.avatarId, avatarAsset = front.avatarAsset, avatarUrl = front.avatarUrl,
+                outline = BorderStroke(1.5.dp, ring))
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun AuthFrame(content: @Composable ColumnScope.() -> Unit) {
     // The keyboard shrinks this frame (the root pads for it), and sign-in keeps the field focused
@@ -4804,43 +4863,196 @@ internal fun counterTone(count: Int): Color {
     }
 }
 
-/** [people] suggests usernames (`/api/people`, refreshed by [loadPeople] on open); the lookup stays exact. */
+/**
+ * New message (web's StartDirectDialog): one person opens a DM; adding more ([GROUP_MEMBER_LIMIT] with you) starts a group.
+ * [people] suggests usernames (`/api/people`, refreshed by [loadPeople] on open); the lookup stays exact. A group with
+ * exactly the chosen people offers [open] it or Start a new group.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun StartDirectDialog(
-    busy: Boolean, people: List<MentionCandidate>, loadPeople: () -> Unit, close: () -> Unit,
-    lookup: (String, (Person) -> Unit, (String) -> Unit) -> Unit, start: (String, (String) -> Unit) -> Unit,
+    state: AppUiState, busy: Boolean, people: List<MentionCandidate>, loadPeople: () -> Unit, close: () -> Unit,
+    lookup: (String, (Person) -> Unit, (String) -> Unit) -> Unit,
+    open: (DirectConversation) -> Unit,
+    startGroup: (List<String>, Boolean, (String) -> Unit) -> Unit,
+    start: (String, (String) -> Unit) -> Unit,
 ) {
     var username by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var resolved by remember { mutableStateOf<Person?>(null) }
-    val recipientName = resolved?.displayName ?: people.firstOrNull { it.username == username }?.label
+    // People added so far; the field may hold one more.
+    var chosen by remember { mutableStateOf(emptyList<Person>()) }
+    // An existing group has exactly these people: open it, or start another.
+    var existing by remember { mutableStateOf<DirectConversation?>(null) }
+    val self = state.account?.id
+    val recipient = resolved ?: state.people?.firstOrNull { it.username == username }
+    val everyone = if (recipient != null && chosen.none { it.id == recipient.id }) chosen + recipient else chosen
+    val group = everyone.size > 1
+    val full = chosen.size >= GROUP_MEMBER_LIMIT - 1
+    fun edited() { error = null; resolved = null; existing = null }
+    fun addRecipient() {
+        if (recipient == null || full) return
+        chosen = everyone; username = ""; edited()
+    }
+    fun submit() {
+        if (busy) return
+        if (username.isNotEmpty() && recipient == null) {
+            if (!usernameValid(username)) { error = "Enter an exact valid username."; return }
+            error = null
+            lookup(username, { resolved = it }, { error = it })
+            return
+        }
+        if (everyone.isEmpty()) return
+        error = null
+        if (!group) { start(everyone.single().username) { error = it }; return }
+        val match = self?.let { groupWith(state.directConversations, everyone.map { it.id } + it) }
+        if (match != null) existing = match else startGroup(everyone.map { it.username }, false) { error = it }
+    }
     LaunchedEffect(Unit) { loadPeople() }
-    CaperDialog("New direct message", close, busy = busy) {
+    CaperDialog("New message", close, busy = busy, description = "Message one person, or add more to start a group of up to 10.") {
         val field = remember { FocusRequester() }
         LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
-        Text("Enter an account’s exact username.", color = TextMuted, fontSize = 12.sp)
-        // The field is read-only while the conversation opens, so suggestions wait too.
-        UsernameSuggestions(username, { username = it; error = null; resolved = null }, if (busy) emptyList() else people) { suggestions, imeAction ->
-            OutlinedTextField(username, { username = normalizeUsername(it); error = null; resolved = null }, label = { Text("Username") }, placeholder = { Text("username") }, readOnly = busy,
-                modifier = Modifier.fillMaxWidth().focusRequester(field).then(suggestions), singleLine = true,
-                keyboardActions = KeyboardActions(onDone = { imeAction { defaultKeyboardAction(ImeAction.Done) } }))
-        }
-        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            if (error != null) Text(error!!, color = ErrorText, fontSize = 12.sp)
-            else recipientName?.let { Text("$it (@${resolved?.username ?: username})", color = TextMuted, fontSize = 12.sp) }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(close, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }; Spacer(Modifier.width(8.dp))
-            Button({
-                if (!Regex("^[a-z0-9_]{3,32}$").matches(username)) error = "Enter an exact valid username."
-                else {
-                    error = null
-                    if (recipientName != null) start(resolved?.username ?: username) { error = it }
-                    else lookup(username, { resolved = it }, { error = it })
+        if (chosen.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().semantics { contentDescription = "People in this conversation" },
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            chosen.forEach { person ->
+                key(person.id) {
+                    Surface(color = SurfaceRaised, shape = CircleShape, border = BorderStroke(1.dp, Border)) {
+                        Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(person.displayName, 20.dp, avatarId = person.avatarId, avatarAsset = person.avatarAsset, avatarUrl = person.avatarUrl)
+                            Spacer(Modifier.width(6.dp))
+                            Text(person.displayName, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            IconButton({ chosen = chosen.filter { it.id != person.id }; existing = null }, Modifier.size(36.dp), enabled = !busy) {
+                                Icon(painterResource(R.drawable.lucide_x), "Remove ${person.displayName}", Modifier.size(14.dp), tint = TextMuted)
+                            }
+                        }
+                    }
                 }
-            }, enabled = !busy && Regex("^[a-z0-9_]{3,32}$").matches(username), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
-                PendingLabel(if (recipientName != null) "Open conversation" else "Find person", if (recipientName != null) "Opening…" else "Finding…", busy)
             }
         }
+        // The field is read-only while the conversation opens, so suggestions wait too.
+        val suggestions = if (busy || full) emptyList() else people.filter { candidate -> chosen.none { it.username == candidate.username } }
+        UsernameSuggestions(username, { username = it; edited() }, suggestions) { suggestionKeys, imeAction ->
+            OutlinedTextField(username, { username = normalizeUsername(it); edited() }, label = { Text(if (chosen.isEmpty()) "Username" else "Add someone else") },
+                placeholder = { Text(if (full) "Groups hold up to 10 people" else "username") }, readOnly = busy || full,
+                modifier = Modifier.fillMaxWidth().focusRequester(field).then(suggestionKeys), singleLine = true,
+                keyboardActions = KeyboardActions(onDone = { imeAction { submit() } }))
+        }
+        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+            val shownExisting = existing
+            when {
+                error != null -> Text(error!!, color = ErrorText, fontSize = 12.sp)
+                shownExisting != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("You already have a group with these people.", color = TextMuted, fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton({ open(shownExisting) }, enabled = !busy, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors()) {
+                            Text("Open ${shownExisting.title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton({ startGroup(everyone.map { it.username }, true) { error = it } }, enabled = !busy, shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors()) { Text("Start a new group") }
+                    }
+                }
+                recipient != null -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("${recipient.displayName} (@${recipient.username})", color = TextMuted, fontSize = 12.sp)
+                    if (!full && recipient.id != self) TextButton(::addRecipient, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) {
+                        Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Add someone else")
+                    }
+                }
+            }
+        }
+        val finding = username.isNotEmpty() && recipient == null
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(close, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }; Spacer(Modifier.width(8.dp))
+            Button(::submit, enabled = !busy && (if (username.isNotEmpty()) usernameValid(username) else everyone.isNotEmpty()), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+                PendingLabel(if (finding) "Find person" else if (group) "Start group" else "Open conversation", if (finding) "Finding…" else "Opening…", busy)
+            }
+        }
+    }
+}
+
+/** A group DM's name and members (web's GroupSettingsDialog). Any member renames and adds; only the owner removes. */
+@Composable private fun GroupSettingsDialog(state: AppUiState, conversation: DirectConversation, viewModel: CaperViewModel, close: () -> Unit, leave: () -> Unit) {
+    val group = conversation.group ?: return
+    val self = state.account?.id
+    val owner = group.ownerId == self
+    var name by remember { mutableStateOf(group.name.orEmpty()) }
+    var username by remember { mutableStateOf("") }
+    // What is saving: "name", "add", or the member being removed.
+    var pending by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val full = group.members.size >= GROUP_MEMBER_LIMIT
+    LaunchedEffect(Unit) { viewModel.refreshPeople() }
+    val suggestions = remember(state.people, group.members, self) {
+        directCandidates(state.people?.filter { person -> group.members.none { it.id == person.id } }, self)
+    }
+    fun run(key: String, task: (done: () -> Unit, failed: (String) -> Unit) -> Unit) {
+        if (pending != null) return
+        pending = key; error = null
+        task({ pending = null; if (key == "add") username = "" }, { pending = null; error = it })
+    }
+    val unchanged = name.trim() == group.name.orEmpty()
+    fun rename() { if (!unchanged) run("name") { done, failed -> viewModel.renameGroup(conversation, name, done, failed) } }
+    fun add() {
+        if (!usernameValid(username)) { error = "Use 3–32 lowercase letters, numbers, or underscores."; return }
+        run("add") { done, failed -> viewModel.addGroupMember(conversation, username, done, failed) }
+    }
+    CaperDialog("Group settings", close, wide = true, busy = pending != null) {
+        OutlinedTextField(name, { name = it.codePointTake(80) }, label = { Text("Group name") },
+            placeholder = { if (group.name == null) Text(group.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            enabled = pending == null, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { rename() }))
+        Text("Leave it empty to show members’ names. Everyone in the group sees it.", color = TextMuted, fontSize = 11.sp)
+        Button(::rename, enabled = pending == null && !unchanged, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+            PendingLabel("Save name", "Saving…", pending == "name")
+        }
+        HorizontalDivider(color = Border)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Members", Modifier.weight(1f).semantics { heading() }, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("${group.members.size} of $GROUP_MEMBER_LIMIT", color = TextMuted, fontSize = 12.sp, style = TabularNumbers)
+        }
+        UsernameSuggestions(username, { username = it; error = null }, if (pending != null || full) emptyList() else suggestions) { suggestionKeys, imeAction ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(username, { username = normalizeUsername(it); error = null },
+                    label = { Text(if (full) "Groups hold up to 10 people" else "Add by username") }, enabled = pending == null && !full,
+                    modifier = Modifier.weight(1f).then(suggestionKeys), singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { imeAction { add() } }))
+                Spacer(Modifier.width(8.dp))
+                Button(::add, enabled = pending == null && !full && username.isNotEmpty(), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+                    PendingLabel("Add", "Adding…", pending == "add")
+                }
+            }
+        }
+        Text("You can add people you share a space or a DM with.", color = TextMuted, fontSize = 11.sp)
+        error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) }
+        group.members.forEach { member ->
+            key(member.id) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(member.displayName, 30.dp, avatarId = member.avatarId, avatarAsset = member.avatarAsset, avatarUrl = member.avatarUrl); Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(member.displayName, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("@${member.username}${if (member.id == group.ownerId) " · Owner" else ""}${if (member.id == self) " · You" else ""}", color = TextMuted, fontSize = 10.sp)
+                    }
+                    if (owner && member.id != self) TextButton({ run(member.id) { done, failed -> viewModel.removeGroupMember(conversation, member, done, failed) } },
+                        Modifier.semantics { contentDescription = "Remove ${member.displayName} from the group" }, enabled = pending == null, shape = MaterialTheme.shapes.small) {
+                        PendingLabel("Remove", "Removing…", pending == member.id)
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = Border)
+        OutlinedButton(leave, enabled = pending == null, shape = MaterialTheme.shapes.small, colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorText), border = BorderStroke(1.dp, Danger)) {
+            Icon(painterResource(R.drawable.lucide_log_out), null, Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)); Text("Leave group")
+        }
+    }
+}
+
+/** Confirms leaving a group. Your messages stay; someone in it can add you back. */
+@Composable private fun LeaveGroupDialog(conversation: DirectConversation, viewModel: CaperViewModel, close: () -> Unit) {
+    var pending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    ConfirmDialog("Leave ${conversation.title}?", "You’ll stop getting its messages and it leaves your list. Your messages stay, and anyone in the group can add you back.",
+        "Leave group", pending, close, pendingLabel = "Leaving…", error = error, focusCancel = true) {
+        pending = true; error = null
+        viewModel.leaveGroup(conversation, { pending = false; close() }) { pending = false; error = it }
     }
 }
 

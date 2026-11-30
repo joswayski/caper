@@ -428,6 +428,8 @@ pub struct App {
     member_search_hover: bool,
     pins_p: Panel,
     pins_hover: bool,
+    /// The header's Group settings is under the pointer.
+    group_hover: bool,
     /// Self-updates, the version "Update available" offers, and whether
     /// it is hovered (`updates`).
     pub updates: caper_client::updates::Updates,
@@ -877,6 +879,7 @@ impl App {
                 member_search_hover: false,
                 pins_p,
                 pins_hover: false,
+                group_hover: false,
                 updates: caper_client::updates::Updates::start(|| {}, false),
                 update_dock: None,
                 update_dock_hover: false,
@@ -2715,6 +2718,14 @@ impl App {
             self.dirty.header = true;
             self.need = true;
         }
+        let group = self
+            .pointer
+            .is_some_and(|(x, y)| self.on_group_button(x, y));
+        if group != self.group_hover {
+            self.group_hover = group;
+            self.dirty.header = true;
+            self.need = true;
+        }
         let gear = self.pointer.is_some_and(|(x, y)| self.on_gear(x, y));
         if gear != self.gear_hover {
             self.gear_hover = gear;
@@ -3218,6 +3229,8 @@ impl App {
                     self.toggle_members();
                 } else if self.on_pins_button(x, y) {
                     self.open_pins();
+                } else if self.on_group_button(x, y) {
+                    self.open_open_group_settings();
                 } else if self.on_update_dock(x, y) {
                     self.open_update_review();
                 } else if let Some(part) = self.bar_at(x, y) {
@@ -3446,6 +3459,7 @@ impl App {
                             || self.inbox_at(x, y).is_some()
                             || self.on_members_toggle(x, y)
                             || self.on_pins_button(x, y)
+                            || self.on_group_button(x, y)
                             || self.on_update_dock(x, y)
                             || self.thread_link_at(x, y).is_some()
                             || self.foot_at(x, y)
@@ -5195,10 +5209,15 @@ impl App {
                     self.pins.is_some() || self.pins_hover,
                 )
             });
+            // Group settings left of Pins, in a group DM.
+            let group = self
+                .group_button_rect()
+                .map(|(x, y, w, h)| (rect(x - lx, y, x - lx + w, y + h), self.group_hover));
             let status_w = (lw
                 - 200.0
                 - if toggle.is_some() { 46.0 } else { 0.0 }
-                - if pins.is_some() { 34.0 } else { 0.0 })
+                - if pins.is_some() { 34.0 } else { 0.0 }
+                - if group.is_some() { 34.0 } else { 0.0 })
             .max(40.0);
             self.header.draw(s, |dc| unsafe {
                 dc.Clear(Some(&gfx::color(theme::surface_conversation(), 1.0)));
@@ -5252,6 +5271,18 @@ impl App {
                         theme::text_muted()
                     };
                     icons::draw(dc, icons::Icon::Pin, icon, color, 1.0);
+                }
+                if let Some((r, lit)) = group {
+                    if lit {
+                        fill_round(dc, r, 6.0, &g.brushes.hover);
+                    }
+                    let icon = rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
+                    let color = if lit {
+                        theme::text()
+                    } else {
+                        theme::text_muted()
+                    };
+                    icons::draw(dc, icons::Icon::Settings, icon, color, 1.0);
                 }
                 dc.FillRectangle(&rect(0.0, HEADER_H - 1.0, lw, HEADER_H), &g.brushes.border);
                 Ok(())

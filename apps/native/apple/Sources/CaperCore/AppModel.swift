@@ -105,7 +105,7 @@ public final class AppModel {
     func canReplyToActivity(_ item: ActivityItem) -> Bool {
         guard item.canReply else { return false }
         if let id = item.conversationId, let direct = directMessages.first(where: { $0.id == id }) {
-            return direct.status != .incoming && !direct.blocked && !blockedIDs.contains(direct.peer.id)
+            return direct.status != .incoming && !direct.blocked && !(direct.peer.map { blockedIDs.contains($0.id) } ?? false)
         }
         return true // The server checks membership again before every upload/write.
     }
@@ -117,7 +117,7 @@ public final class AppModel {
             let directs = try await api.directMessages()
             guard generation == attempt else { throw CancellationError() }
             guard let direct = directs.first(where: { $0.id == id }), direct.status != .incoming,
-                  !direct.blocked, !blockedIDs.contains(direct.peer.id) else {
+                  !direct.blocked, !(direct.peer.map { blockedIDs.contains($0.id) } ?? false) else {
                 throw UserFacingError(message: "This conversation is not available for replies. Open it to review access or requests.")
             }
         }
@@ -503,12 +503,21 @@ public final class AppModel {
         get {
             directMessageSnapshots.map { snapshot in
                 let conversation = profileUpdates.apply(snapshot)
-                guard let account, conversation.peer.id == account.id, let username = account.username, let name = account.displayName else { return conversation }
-                let picture = account.ownPicture(asset: conversation.peer.avatarAsset, url: conversation.peer.avatarUrl)
-                return DirectMessageConversation(id: conversation.id,
-                    peer: DirectMessagePeer(admin: conversation.peer.admin, id: conversation.peer.id, username: username, displayName: name, avatarId: conversation.peer.avatarId, team: conversation.peer.team,
-                                            avatarAsset: picture.asset, avatarUrl: picture.url),
-                    lastSeq: conversation.lastSeq, readSeq: conversation.readSeq, status: conversation.status, blocked: conversation.blocked, unreadCount: conversation.unreadCount)
+                guard let account, let username = account.username, let name = account.displayName else { return conversation }
+                if let group = conversation.group {
+                    // Your own row in a group's member list follows your account too.
+                    guard let index = group.members.firstIndex(where: { $0.id == account.id }) else { return conversation }
+                    let own = group.members[index]
+                    let picture = account.ownPicture(asset: own.avatarAsset, url: own.avatarUrl)
+                    var members = group.members
+                    members[index] = Person(admin: own.admin, id: own.id, username: username, displayName: name, avatarId: account.avatarId ?? own.avatarId,
+                                            avatarAsset: picture.asset, avatarUrl: picture.url)
+                    return conversation.with(peer: nil, group: group.with(members: members))
+                }
+                guard let peer = conversation.peer, peer.id == account.id else { return conversation }
+                let picture = account.ownPicture(asset: peer.avatarAsset, url: peer.avatarUrl)
+                return conversation.with(peer: DirectMessagePeer(admin: peer.admin, id: peer.id, username: username, displayName: name, avatarId: peer.avatarId, team: peer.team,
+                                                                 avatarAsset: picture.asset, avatarUrl: picture.url), group: nil)
             }
         }
         set { directMessageSnapshots = newValue }
@@ -941,7 +950,7 @@ public final class AppModel {
     /// without reopening chat or touching drafts.
     private func refreshOwnIdentity(_ account: Account) {
         chat.updateAuthor(account: account)
-        if selectedDirectMessage?.peer.id == account.id {
+        if selectedDirectMessage?.peer?.id == account.id {
             chat.channelName = account.displayName ?? chat.channelName
         }
     }
@@ -980,10 +989,11 @@ public final class AppModel {
 
     /// An open DM is titled with the other person's name: a repaired profile
     /// (a missed `profile.updated`) renames its header too, not only its row.
+    /// A group keeps the title the server gave it (its name or members' names).
     private func refreshDirectTitle() {
         guard let conversation = selectedDirectMessage, chat.channelID == conversation.id,
-              chat.channelName != conversation.peer.displayName else { return }
-        chat.channelName = conversation.peer.displayName
+              chat.channelName != conversation.title, !conversation.title.isEmpty else { return }
+        chat.channelName = conversation.title
     }
 
     /// Opens (or reopens after sign-in) the live `profiles` feed. An older
@@ -1094,7 +1104,7 @@ public final class AppModel {
         }
         profileUpdates.record(person)
         // An open DM is titled with the other person's name.
-        if selectedDirectMessage?.peer.id == person.id { chat.channelName = person.displayName }
+        if selectedDirectMessage?.peer?.id == person.id { chat.channelName = person.displayName }
     }
 
     /// `space.updated`: the space's name and icon in the rail, invitations,
@@ -1328,7 +1338,7 @@ public final class AppModel {
             let conversations = try await fetchingProfiles(since: prefetched?.mark, { () async throws -> [DirectMessageConversation] in
                 if let prefetched { return try await prefetched.directMessages.value }
                 return try await api.directMessages()
-            }, people: { $0.map(\.peer.profile) })
+            }, people: { $0.flatMap(\.profiles) })
             guard generation == attempt, account != nil else { return }
             let wasRequest = selectedDirectMessage?.status == .incoming
             directMessages = conversations
@@ -1392,6 +1402,94 @@ public final class AppModel {
         }
     }
 
+    // MARK: Group DMs (docs/media.md, "Group DMs")
+
+    /// The group you're in whose members are exactly you and `accountIDs`, so
+    /// New message can offer it before starting another.
+    public func existingGroup(with accountIDs: [String]) -> DirectMessageConversation? {
+        guard let account else { return nil }
+        let wanted = Set(accountIDs + [account.id])
+        return directMessages.first { conversation in
+            conversation.group.map { Set($0.members.map(\.id)) == wanted } ?? false
+        }
+    }
+
+    /// Starts a group with two or more other people and opens it, or reopens
+    /// one with exactly them unless `separate`.
+    public func createGroupDirectMessage(usernames: [String], separate: Bool = false) async throws -> Bool {
+        guard usernames.count >= 2, account != nil, !busy else { return false }
+        let attempt = generation
+        navigationGeneration += 1
+        let navigation = navigationGeneration
+        busy = true
+        defer { if generation == attempt { busy = false } }
+        do {
+            let conversation = try await fetchingProfiles({ try await api.createGroupDirectMessage(usernames: usernames, separate: separate) },
+                                                          people: { $0.profiles })
+            guard generation == attempt else { return false }
+            replaceDirectMessage(conversation)
+            if navigationGeneration == navigation { await select(directMessage: conversation) }
+            return generation == attempt
+        } catch {
+            guard generation == attempt else { return false }
+            throw error
+        }
+    }
+
+    /// Any member renames a group; an empty name shows the members' names again.
+    public func renameGroup(id: String, name: String) async throws {
+        let attempt = generation
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updated = try await api.renameGroup(id: id, name: trimmed.isEmpty ? nil : trimmed)
+        guard generation == attempt else { throw CancellationError() }
+        replaceGroup(updated)
+    }
+
+    /// Any member adds people they share a space or an accepted DM with.
+    public func addGroupMembers(id: String, usernames: [String]) async throws {
+        let attempt = generation
+        let updated = try await fetchingProfiles({ try await api.addGroupMembers(id: id, usernames: usernames) }, people: { $0.profiles })
+        guard generation == attempt else { throw CancellationError() }
+        replaceGroup(updated)
+    }
+
+    /// The owner removes someone else (the server refuses anyone else's request).
+    public func removeGroupMember(id: String, accountID: String) async throws {
+        guard let account, accountID != account.id else { return }
+        let attempt = generation
+        try await api.removeGroupMember(id: id, accountID: accountID)
+        guard generation == attempt else { throw CancellationError() }
+        guard let current = directMessages.first(where: { $0.id == id }), let group = current.group else { return }
+        replaceGroup(current.with(peer: nil, group: group.with(members: group.members.filter { $0.id != accountID })))
+    }
+
+    /// Leaves a group: it leaves the list and, when open, the view. Your
+    /// messages stay, and anyone in it can add you back.
+    public func leaveGroup(id: String) async throws {
+        guard let account else { return }
+        let attempt = generation
+        try await api.removeGroupMember(id: id, accountID: account.id)
+        guard generation == attempt else { throw CancellationError() }
+        invalidateNavigation(channelID: id)
+        directMessages.removeAll { $0.id == id }
+        guard selectedDirectMessageID == id else { return }
+        selectedDirectMessageID = nil
+        if let space = detail?.space, detail?.channels.contains(where: \.joined) == true {
+            await navigate(space: space, channelID: nil)
+        } else {
+            await chat.stop()
+        }
+        navigationOpen = true
+    }
+
+    /// A group's new name or members; the open group's header follows.
+    private func replaceGroup(_ conversation: DirectMessageConversation) {
+        replaceDirectMessage(conversation)
+        if selectedDirectMessageID == conversation.id, chat.channelID == conversation.id, !conversation.title.isEmpty {
+            chat.channelName = conversation.title
+        }
+    }
+
     func profileMessageDraft(personID: String) -> ProfileMessageDraft {
         if let draft = profileMessageDrafts[personID] { return draft }
         let draft = ProfileMessageDraft()
@@ -1414,18 +1512,18 @@ public final class AppModel {
         guard account != nil, !person.isSelf, let username = person.username else { throw CancellationError() }
         guard !blockedIDs.contains(person.id) else { throw APIError(status: 403, message: "This person is blocked.", code: "dm_blocked") }
         let conversation: DirectMessageConversation
-        if let known = directMessages.first(where: { $0.peer.id == person.id }) ?? draft.conversation { conversation = known }
+        if let known = directMessages.first(where: { $0.peer?.id == person.id }) ?? draft.conversation { conversation = known }
         else {
-            let conversations = try await fetchingProfiles({ try await api.directMessages() }, people: { $0.map(\.peer.profile) })
+            let conversations = try await fetchingProfiles({ try await api.directMessages() }, people: { $0.flatMap(\.profiles) })
             try draft.checkActive()
             guard generation == attempt, !blockedIDs.contains(person.id) else { throw CancellationError() }
             directMessages = conversations
-            if let known = conversations.first(where: { $0.peer.id == person.id }) { conversation = known }
+            if let known = conversations.first(where: { $0.peer?.id == person.id }) { conversation = known }
             else { conversation = try await api.createDirectMessage(username: username) }
         }
         try draft.checkActive()
         guard generation == attempt, !blockedIDs.contains(person.id) else { throw CancellationError() }
-        guard conversation.peer.id == person.id else {
+        guard conversation.peer?.id == person.id else {
             throw UserFacingError(message: "This username no longer belongs to this person. Reopen their profile and try again.")
         }
         if conversation.blocked { throw APIError(status: 403, message: "This person is blocked.", code: "dm_blocked") }
@@ -1640,9 +1738,9 @@ public final class AppModel {
         guard let account, let username = account.username else { return "Sign in to send this to the Caper team." }
         do {
             let conversation: DirectMessageConversation
-            if let known = directMessages.first(where: { $0.peer.id == account.id }) { conversation = known }
+            if let known = directMessages.first(where: { $0.peer?.id == account.id }) { conversation = known }
             else { conversation = try await api.createDirectMessage(username: username) }
-            guard conversation.peer.id == account.id else { return "Couldn’t open your notes. Try again." }
+            guard conversation.peer?.id == account.id else { return "Couldn’t open your notes. Try again." }
             replaceDirectMessage(conversation)
             let session = try await api.chatSession(name: account.displayName ?? "")
             let text = "@feedback My Caper update didn’t finish.\n\n\(report)\n\n\(installed) → Caper \(target) on macOS"
@@ -1659,7 +1757,7 @@ public final class AppModel {
     /// endpoint only when the server has not returned one yet.
     public func openSelfDirectMessage() async {
         guard let account, let username = account.username else { return }
-        if let conversation = directMessages.first(where: { $0.peer.id == account.id }) {
+        if let conversation = directMessages.first(where: { $0.peer?.id == account.id }) {
             await select(directMessage: conversation)
         } else {
             error = nil
@@ -1719,7 +1817,8 @@ public final class AppModel {
             // An incoming request opens read-only: no chat session, no composer,
             // no read cursor and no chimes. Opening it never accepts it.
             let current = directMessages.first { $0.id == conversation.id } ?? conversation
-            chat.directPeerID = current.peer.id == account?.id ? nil : current.peer.id
+            // A group has no single peer whose block makes it read-only.
+            chat.directPeerID = current.peer?.id == account?.id ? nil : current.peer?.id
             if current.status == .incoming { await chat.preview(history: history) }
             else { await chat.open(history: history, displayName: account?.displayName ?? "") }
             guard generation == attempt, navigationGeneration == navigation else { return }
@@ -1769,7 +1868,7 @@ public final class AppModel {
                 }
                 await navigate(space: space, channelID: source.message.channelId)
             } else {
-                let conversations = try await fetchingProfiles({ try await api.directMessages() }, people: { $0.map(\.peer.profile) })
+                let conversations = try await fetchingProfiles({ try await api.directMessages() }, people: { $0.flatMap(\.profiles) })
                 guard generation == attempt, navigationGeneration == navigation else { return false }
                 guard let direct = conversations.first(where: { $0.id == source.message.channelId }) else {
                     throw APIError(status: 404, message: "Conversation is unavailable.")
@@ -1832,8 +1931,8 @@ public final class AppModel {
         let attempt = generation
         try await api.block(accountID: target.id)
         guard generation == attempt else { return }
-        let leavingRequest = selectedDirectMessage.map { $0.peer.id == target.id && $0.status == .incoming } ?? false
-        for request in directMessages where request.peer.id == target.id && request.status == .incoming {
+        let leavingRequest = selectedDirectMessage.map { $0.peer?.id == target.id && $0.status == .incoming } ?? false
+        for request in directMessages where request.peer?.id == target.id && request.status == .incoming {
             invalidateNavigation(channelID: request.id)
         }
         if !blockedIDs.contains(target.id) {

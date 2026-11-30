@@ -231,12 +231,48 @@ class CaperApiTest {
         api.startDirectConversation("account-secret", " mira ")
         api.markDirectConversationRead("account-secret", "direct000001", "9007199254740993")
 
-        assertEquals("/api/dms", server.takeRequest().path)
+        assertEquals("/api/dms?groups=1", server.takeRequest().path)
         assertEquals("{\"username\":\"mira\"}", server.takeRequest().body.readUtf8())
         val read = server.takeRequest()
         assertEquals("/api/dms/direct000001/read", read.path)
         assertEquals("{\"seq\":\"9007199254740993\"}", read.body.readUtf8())
         assertEquals("Bearer account-secret", read.headers["Authorization"])
+    }
+
+    @Test fun `group DMs decode without a peer and use the group routes`() = runTest {
+        val group = """"group":{"name":null,"title":"Maya, Alex","ownerId":"maya00000001","members":[{"id":"maya00000001","username":"maya","displayName":"Maya","avatarId":3,"admin":false},{"id":"self00000001","username":"me","displayName":"Me","admin":false},{"id":"alex00000001","username":"alex","displayName":"Alex","avatarAsset":"pic00000000000000001","avatarUrl":"https://cdn.example/a","admin":false}]}"""
+        server.enqueue(MockResponse().setBody("""{"conversations":[{"id":"group0000001",$group,"lastSeq":"5","readSeq":"4","unreadCount":1,"status":"accepted","blocked":false},{"id":"direct000001","peer":{"id":"maya00000001","username":"maya","displayName":"Maya"},"lastSeq":"2","readSeq":"2"}]}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"group0000002",$group,"lastSeq":"0","readSeq":"0","status":"accepted","blocked":false,"reused":false}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"group0000002",${group.replace("\"name\":null,\"title\":\"Maya, Alex\"", "\"name\":\"Trip\",\"title\":\"Trip\"")},"lastSeq":"0","readSeq":"0"}"""))
+        server.enqueue(MockResponse().setResponseCode(204))
+        val api = CaperApi(baseUrl = server.url("/").toString())
+
+        val (listed, pair) = api.directConversations("account-secret").conversations
+        assertNull(listed.peer)
+        assertEquals("Maya, Alex", listed.title)
+        assertEquals(listOf("maya", "me", "alex"), listed.group?.members?.map { it.username })
+        assertEquals(listOf("maya", "alex"), listed.group?.others("self00000001")?.map { it.username })
+        assertEquals("pic00000000000000001", listed.group?.members?.last()?.avatarAsset)
+        assertEquals("Maya", pair.title)
+        assertNull(pair.group)
+        assertSame(listed, chat.caper.android.model.groupWith(listOf(pair, listed), listOf("alex00000001", "self00000001", "maya00000001")))
+        assertNull(chat.caper.android.model.groupWith(listOf(pair, listed), listOf("alex00000001", "self00000001")))
+        assertEquals("/api/dms?groups=1", server.takeRequest().path)
+
+        assertEquals("group0000002", api.startGroupConversation("account-secret", listOf("maya", " alex "), separate = true).id)
+        val start = server.takeRequest()
+        assertEquals("POST" to "/api/dms/groups", start.method to start.path)
+        assertEquals("""{"usernames":["maya","alex"],"new":true}""", start.body.readUtf8())
+
+        assertEquals("Trip", api.renameGroup("account-secret", "group0000002", "  ").title)
+        val rename = server.takeRequest()
+        assertEquals("PATCH" to "/api/dms/group0000002/group", rename.method to rename.path)
+        assertEquals("""{"name":null}""", rename.body.readUtf8())
+
+        api.removeGroupMember("account-secret", "group0000002", "self00000001")
+        val leave = server.takeRequest()
+        assertEquals("DELETE" to "/api/dms/group0000002/members/self00000001", leave.method to leave.path)
+        assertEquals("Bearer account-secret", leave.headers["Authorization"])
     }
 
     @Test fun `feedback inbox pages are authenticated GETs with a decimal cursor`() = runTest {

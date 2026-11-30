@@ -68,6 +68,8 @@ import kotlinx.coroutines.launch
         }
     }
     if (open) requests.forEach { request ->
+        // Requests are always two-person DMs; groups have none.
+        val peer = request.peer ?: return@forEach
         val selected = request.id == selectedId
         Row(
             Modifier.fillMaxWidth().padding(start = 28.dp, end = 16.dp).heightIn(min = 44.dp).clip(MaterialTheme.shapes.small)
@@ -75,12 +77,12 @@ import kotlinx.coroutines.launch
                 .clickable(role = Role.Button) { select(request) }.semantics { if (selected) this.selected = true }.padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(request.peer.displayName, 20.dp, modifier = Modifier.padding(horizontal = 3.dp), avatarId = request.peer.avatarId,
-                avatarAsset = request.peer.avatarAsset, avatarUrl = request.peer.avatarUrl)
+            Avatar(peer.displayName, 20.dp, modifier = Modifier.padding(horizontal = 3.dp), avatarId = peer.avatarId,
+                avatarAsset = peer.avatarAsset, avatarUrl = peer.avatarUrl)
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
-                Text(request.peer.displayName, color = if (selected) Text else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("@${request.peer.username}", color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(peer.displayName, color = if (selected) Text else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("@${peer.username}", color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -92,7 +94,7 @@ import kotlinx.coroutines.launch
     var error by remember(request.id) { mutableStateOf<String?>(null) }
     var confirmBlock by remember(request.id) { mutableStateOf(false) }
     val failed: (String) -> Unit = { working = false; error = it }
-    val peer = request.peer
+    val peer = request.peer ?: return
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(buildAnnotatedString {
             withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Text)) { append(peer.displayName) }
@@ -111,12 +113,13 @@ import kotlinx.coroutines.launch
 
 /** Replaces the composer in a DM whose peer you blocked. */
 @Composable internal fun BlockedDirectNotice(conversation: DirectConversation, viewModel: CaperViewModel) {
+    val peer = conversation.peer ?: return
     var working by remember(conversation.id) { mutableStateOf(false) }
     var error by remember(conversation.id) { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("You blocked @${conversation.peer.username}.", Modifier.weight(1f), color = TextMuted, fontSize = 13.sp)
-            OutlinedButton({ working = true; error = null; viewModel.unblock(conversation.peer.id) { working = false; error = it } },
+            Text("You blocked @${peer.username}.", Modifier.weight(1f), color = TextMuted, fontSize = 13.sp)
+            OutlinedButton({ working = true; error = null; viewModel.unblock(peer.id) { working = false; error = it } },
                 Modifier.heightIn(min = 48.dp), enabled = !working, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) { Text("Unblock", color = Text) }
         }
         error?.let { Text(it, color = ErrorText, fontSize = 12.sp) }
@@ -125,7 +128,7 @@ import kotlinx.coroutines.launch
 
 /** The quiet notice above the composer while your request waits. */
 @Composable internal fun OutgoingRequestNotice(conversation: DirectConversation) = Text(
-    "Waiting for @${conversation.peer.username} to accept. They'll see your messages when they do.",
+    "Waiting for @${conversation.peer?.username} to accept. They'll see your messages when they do.",
     Modifier.fillMaxWidth().padding(bottom = 8.dp), color = TextMuted, fontSize = 12.sp,
 )
 

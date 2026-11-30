@@ -92,6 +92,11 @@ import CaperCore
         self.membersHiddenByThread = false
         self.view.needsLayout = true
     }
+    /// A group DM's settings (name, members, Leave group), where a channel's member toggle sits.
+    private lazy var groupSettings = NativeButton.icon(GroupDirect.settingsTitle, symbol: "person.3") { [weak self] in
+        guard let self, let conversation = self.model.selectedDirectMessage, conversation.group != nil else { return }
+        self.dialogs.show(.groupSettings(conversation.id), in: self)
+    }
     /// A feedback visit's Close: back to the conversation shown before it.
     private lazy var closeVisit = NativeButton.icon("Close conversation", symbol: "xmark") { [weak self] in
         guard let self else { return }; Task { await self.model.closeVisit() }
@@ -212,7 +217,7 @@ import CaperCore
         if inThread { view.addSubview(stage) }
         else { [navigation, stage, members, threadDivider, membersResize, sidebarResize].forEach { view.addSubview($0) } }
         if inThread { view.setAccessibilityIdentifier("thread-pane") }
-        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, browse, pinsButton, membersToggle, closeVisit, back, broadcast, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
+        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, browse, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
         emptyState.isHidden = true
         emptyState.setAccessibilityElement(false)
         emptyCaper.imageScaling = .scaleProportionallyUpOrDown
@@ -309,6 +314,7 @@ import CaperCore
         membersToggle.setAccessibilityIdentifier("toggle-members")
         membersToggle.mutesAtRest = false
         closeVisit.setAccessibilityIdentifier("feedback-visit-close"); closeVisit.isHidden = true
+        groupSettings.setAccessibilityIdentifier("group-settings"); groupSettings.isHidden = true
         status.textColor = NativeStyle.muted
         composer.textContainer?.replaceLayoutManager(DraftLinkLayoutManager())
         composer.layoutManager?.delegate = composer.composerGlyphs
@@ -421,7 +427,7 @@ import CaperCore
             // A visit reads as "#plans · Studio" or "Alice & Bob", as on iPhone and web.
             self.header.stringValue = self.inThread ? "Thread"
                 : self.model.visit.map { FeedbackInbox.title(channelName: chat.channelName, spaceName: chat.spaceName, direct: $0.direct) }
-                ?? self.model.selectedDirectMessage?.peer.displayName ?? "# \(chat.channelName)"
+                ?? self.model.selectedDirectMessage?.title ?? "# \(chat.channelName)"
             self.header.setAccessibilityLabel(self.model.visit != nil && !self.inThread ? "Visiting \(self.header.stringValue)" : self.header.stringValue)
             self.back.title = self.model.selectedDirectMessageID == nil ? "Back to channel" : "Back to conversation"
             self.back.setAccessibilityLabel(self.back.title)
@@ -694,9 +700,12 @@ import CaperCore
         // A visit has no member list; its Close takes that place.
         closeVisit.isHidden = inThread || model.visit == nil
         closeVisit.frame = membersToggle.frame
-        pinsButton.frame = NSRect(x: center - (membersToggle.isHidden && closeVisit.isHidden ? 48 : 88), y: 8, width: 32, height: 32)
+        groupSettings.isHidden = inThread || model.visit != nil || model.selectedDirectMessage?.group == nil
+        groupSettings.frame = membersToggle.frame
+        let trailingAction = !membersToggle.isHidden || !closeVisit.isHidden || !groupSettings.isHidden
+        pinsButton.frame = NSRect(x: center - (trailingAction ? 88 : 48), y: 8, width: 32, height: 32)
         let headerLeft: CGFloat = browse.isHidden ? 20 : 52
-        let headerRight: CGFloat = inThread ? (compactBack ? 56 : 175) : membersToggle.isHidden && closeVisit.isHidden ? 60 : 100
+        let headerRight: CGFloat = inThread ? (compactBack ? 56 : 175) : trailingAction ? 100 : 60
         header.frame = NSRect(x: headerLeft, y: 14, width: max(0, center - headerLeft - headerRight), height: 26)
         membersToggle.setAccessibilityLabel(visible ? "Hide members" : "Show members")
         membersToggle.toolTip = visible ? "Hide members" : "Show members"
@@ -820,7 +829,7 @@ import CaperCore
             emptyCaper.image = CaperDailyIcon.brandingImage(for: caperIndex)
         }
         emptyCaper.isHidden = emptyCaper.image == nil
-        if let conversation = model.selectedDirectMessage, conversation.peer.id == model.account?.id {
+        if let conversation = model.selectedDirectMessage, conversation.isSelf(accountID: model.account?.id) {
             emptyTitle.stringValue = ""
             emptyTitle.isHidden = true
             emptyNote.stringValue = "You can message yourself here to keep notes, reminders, and ideas."
@@ -831,7 +840,7 @@ import CaperCore
             emptyTitle.isHidden = false
             emptyNote.stringValue = model.selectedDirectMessageID == nil
                 ? "Start the conversation in #\(chat.channelName.lowercased())."
-                : FeedbackInbox.emptyDirectNote(peer: model.selectedDirectMessage?.peer, name: chat.channelName)
+                : FeedbackInbox.emptyDirectNote(model.selectedDirectMessage, name: chat.channelName)
             emptyNote.textColor = NativeStyle.muted
             emptyNote.isHidden = false
         }
@@ -893,7 +902,7 @@ import CaperCore
         }
         composer.placeholder = inThread ? "Reply to thread…"
             : model.visit?.direct == true ? "Message \(chat.channelName)"
-            : "Message \(model.selectedDirectMessage?.peer.displayName ?? "#\(chat.channelName)")"
+            : "Message \(model.selectedDirectMessage?.title ?? "#\(chat.channelName)")"
         // VoiceOver reads the drawn placeholder too, naming where a message goes.
         composer.setAccessibilityPlaceholderValue(composer.placeholder)
         let ready = !inThread || (root != nil && !chat.threadLoading)
@@ -950,7 +959,7 @@ import CaperCore
         join.isEnabled = joiningChannelID == nil
         join.title = joiningChannelID == model.selectedChannelID ? "Joining…" : "Join channel"
         broadcast.isHidden = !inThread || hidden
-        let broadcastTitle = "Also send to \(model.selectedDirectMessage?.peer.displayName ?? "#\(chat.channelName)")"
+        let broadcastTitle = "Also send to \(model.selectedDirectMessage?.title ?? "#\(chat.channelName)")"
         if broadcast.title != broadcastTitle { broadcast.title = broadcastTitle; view.needsLayout = true }
         broadcast.setAccessibilityLabel(broadcast.title)
         broadcast.state = chat.threadBroadcast ? .on : .off

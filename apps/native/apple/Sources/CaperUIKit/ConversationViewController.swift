@@ -32,6 +32,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     private let channelTitle = UIKitStyle.label(size: 14, weight: .bold)
     /// A DM's peer, beside the name, as SwiftUI's header.
     private let peerAvatar = AvatarView(side: 28)
+    /// A group DM's two faces, drawn over `peerAvatar`'s place.
+    private let groupAvatar = UIKitGroupAvatar(side: 28, ring: UIKitStyle.conversation)
     private var titleAfterBack: NSLayoutConstraint!
     private var titleAfterAvatar: NSLayoutConstraint!
     private let subtitle = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
@@ -299,9 +301,12 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         }
         headerActions.isHidden = true
         headerActions.arrangedSubviews.forEach { $0.isHidden = true }
-        [back, peerAvatar, titleMenu, connection, headerActions, rule].forEach(header.addSubview)
+        [back, peerAvatar, groupAvatar, titleMenu, connection, headerActions, rule].forEach(header.addSubview)
         peerAvatar.isHidden = true
         peerAvatar.accessibilityElementsHidden = true
+        groupAvatar.isHidden = true
+        NSLayoutConstraint.activate([groupAvatar.centerXAnchor.constraint(equalTo: peerAvatar.centerXAnchor),
+                                     groupAvatar.centerYAnchor.constraint(equalTo: peerAvatar.centerYAnchor)])
         avatarNarrow = peerAvatar.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 5)
         titleAfterBack = titleMenu.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 5)
         titleAfterAvatar = titleMenu.leadingAnchor.constraint(equalTo: peerAvatar.trailingAnchor, constant: 1)
@@ -371,11 +376,20 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         return items + peerMenuItems()
     }
 
-    /// A 1:1 DM: block or unblock the other person.
+    /// A 1:1 DM: block or unblock the other person. A group: its settings, and Leave.
     private func peerMenuItems() -> [UIMenuElement] {
         var items: [UIMenuElement] = []
-        if let conversation = peerConversation {
-            let peer = conversation.peer
+        if let conversation = groupConversation {
+            let settings = UIAction(title: GroupDirect.settingsTitle, image: UIKitStyle.icon("users")) { [weak self] _ in
+                self?.showWorkspaceDialog(.groupSettings(conversation.id))
+            }
+            settings.accessibilityIdentifier = "group-settings"
+            let leave = UIAction(title: "Leave group", attributes: .destructive) { [weak self] _ in
+                self?.showWorkspaceDialog(.leaveGroup(conversation.id))
+            }
+            leave.accessibilityIdentifier = "group-leave"
+            items.append(UIMenu(options: .displayInline, children: [settings, leave]))
+        } else if let conversation = peerConversation, let peer = conversation.peer {
             if conversation.blocked || model.blockedIDs.contains(peer.id) {
                 let unblock = UIAction(title: "Unblock @\(peer.username)") { [weak self] _ in
                     guard let model = self?.model else { return }
@@ -495,7 +509,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         // Hidden items too, so the hidden stack takes no width from the phone title.
         headerPins.isHidden = hidden
         headerMembers.isHidden = hidden || !membersAvailable
-        headerOptions.isHidden = hidden || peerConversation == nil
+        headerOptions.isHidden = hidden || (peerConversation == nil && groupConversation == nil)
         headerClose.isHidden = hidden || model.visit == nil
     }
 
@@ -757,7 +771,17 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     private var direct: Bool { model.selectedDirectMessageID != nil }
     /// The open DM's peer, other than yourself.
     private var peerConversation: DirectMessageConversation? {
-        model.selectedDirectMessage.flatMap { $0.peer.id == model.account?.id ? nil : $0 }
+        model.selectedDirectMessage.flatMap { $0.peer == nil || $0.peer?.id == model.account?.id ? nil : $0 }
+    }
+    /// The open group DM.
+    private var groupConversation: DirectMessageConversation? {
+        model.selectedDirectMessage.flatMap { $0.group == nil ? nil : $0 }
+    }
+
+    /// Group settings or Leave group, over the conversation.
+    private func showWorkspaceDialog(_ item: WorkspaceSheet) {
+        guard presentedViewController == nil else { return }
+        present(UIKitHosting.workspaceDialog(model: model, item), animated: false)
     }
 
     /// Live once the model has opened this conversation; until then, the cache.
@@ -797,10 +821,17 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         let title = visit.map { FeedbackInbox.title(channelName: chat.channelName, spaceName: chat.spaceName, direct: $0.direct) }
             ?? (channelName.isEmpty ? "" : direct ? channelName : "# \(channelName.lowercased())")
         channelTitle.text = title
-        let peer = visit == nil && direct ? model.selectedDirectMessage?.peer : nil
+        let conversation = visit == nil && direct ? model.selectedDirectMessage : nil
+        let peer = conversation?.peer
         if let peer { peerAvatar.show(name: peer.displayName, avatarID: peer.avatarId, picture: peer.avatarPicture) }
-        if peerAvatar.isHidden != (peer == nil) {
-            peerAvatar.isHidden = peer == nil
+        let group = conversation?.group != nil
+        if let conversation, group { groupAvatar.show(conversation.pictured(accountID: model.account?.id)) }
+        // The group's faces take the avatar's place, which keeps the title's spacing.
+        groupAvatar.isHidden = !group
+        peerAvatar.alpha = group ? 0 : 1
+        let pictured = peer != nil || group
+        if peerAvatar.isHidden != !pictured {
+            peerAvatar.isHidden = !pictured
             layoutHeader()
         }
         renderHeaderActions()
@@ -853,13 +884,13 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         else if live, chat.loading && messages.isEmpty {}
         else if live, messages.isEmpty, pending == nil {
             emptyCaperIndex = channelID.map(CaperDailyIcon.conversationIndex(for:)) ?? CaperDailyIcon.current()
-            if let conversation = model.selectedDirectMessage, conversation.peer.id == model.account?.id {
+            if let conversation = model.selectedDirectMessage, conversation.isSelf(accountID: model.account?.id) {
                 emptyTitle = "You can message yourself here to keep notes, reminders, and ideas."
                 titleColor = UIKitStyle.muted
             } else {
                 emptyTitle = "No messages yet."
                 note = model.selectedDirectMessageID == nil ? "Start the conversation in #\(chat.channelName.lowercased())."
-                    : FeedbackInbox.emptyDirectNote(peer: model.selectedDirectMessage?.peer, name: chat.channelName)
+                    : FeedbackInbox.emptyDirectNote(model.selectedDirectMessage, name: chat.channelName)
             }
         }
         if let emptyCaperIndex {
@@ -1175,7 +1206,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         guard shows else { return }
         statusMembers.isHidden = !membersAvailable
         statusMembers.accessibilityLabel = members.isOpen ? "Hide member list" : "Show member list"
-        statusColumn.arrangedSubviews.last?.isHidden = peerConversation == nil
+        statusColumn.arrangedSubviews.last?.isHidden = peerConversation == nil && groupConversation == nil
         let size = statusColumn.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let side = min(width, max(size.width, 52))
         let bottom = composer.convert(composer.bounds, to: view).maxY - 8

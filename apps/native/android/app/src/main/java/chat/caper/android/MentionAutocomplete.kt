@@ -102,9 +102,16 @@ internal fun mentionSource(state: AppUiState): MentionSource {
     val feedback = state.account != null
     state.visit?.let { return MentionSource(visitMentionPeople(state, self), false, feedback) }
     if (channel.direct) {
+        val direct = state.directConversations.firstOrNull { it.id == (state.selectedDirectId ?: channel.id) }
+        // A group suggests its members, never you.
+        direct?.group?.let { group ->
+            return MentionSource(group.others(self).map {
+                MentionCandidate(it.username, it.displayName, avatarId = it.avatarId, avatarAsset = it.avatarAsset, avatarUrl = it.avatarUrl)
+            }, false, feedback)
+        }
         val people = state.people?.filter { it.id != self }?.map {
             MentionCandidate(it.username, it.displayName, avatarId = it.avatarId, avatarAsset = it.avatarAsset, avatarUrl = it.avatarUrl)
-        } ?: listOfNotNull(state.directConversations.firstOrNull { it.id == (state.selectedDirectId ?: channel.id) }?.peer
+        } ?: listOfNotNull(direct?.peer
                 ?.takeIf { it.id != self }?.let { MentionCandidate(it.username, it.displayName, avatarId = it.avatarId, avatarAsset = it.avatarAsset, avatarUrl = it.avatarUrl) })
         return MentionSource(people, false, feedback)
     }
@@ -122,7 +129,7 @@ internal fun mentionSource(state: AppUiState): MentionSource {
 internal fun visitMentionPeople(state: AppUiState, self: String?): List<MentionCandidate> {
     val authors = state.messages.map { it.author }.filter { !it.isGuest }.associateBy { it.id }
     val known = state.people.orEmpty().associateBy { it.id }
-    val peers = state.directConversations.associate { it.peer.id to it.peer }
+    val peers = state.directConversations.flatMap { it.people }.associateBy { it.id }
     val people = linkedMapOf<String, MentionCandidate>()
     fun add(id: String?, username: String?, name: String?, avatarId: Int?, avatarAsset: String? = null, avatarUrl: String? = null) {
         if (username.isNullOrEmpty() || id == self || username.lowercase(Locale.ROOT) in FEEDBACK_NAMES) return
@@ -348,7 +355,7 @@ internal fun mentionCard(id: String?, username: String?, state: AppUiState): Men
     val selfId = state.account?.id ?: state.chatAuthorId
     val self = if (id != null) id == selfId else username != null && state.account?.username?.equals(username, ignoreCase = true) == true
     if (id != null) {
-        val peer = state.directConversations.firstOrNull { it.peer.id == id }?.peer
+        val peer = state.directConversations.firstNotNullOfOrNull { conversation -> conversation.people.firstOrNull { it.id == id } }
         val admin = peer?.admin == true || state.people.orEmpty().any { it.id == id && it.admin } || state.selectedSpace?.members.orEmpty().any { it.id == id && it.admin }
         val team = peer?.team == true
         state.selectedSpace?.members?.firstOrNull { it.id == id }?.let { return MentionCard(id, it.username, it.displayName, it.avatarId, self, it.avatarAsset, it.avatarUrl, admin, team) }

@@ -615,6 +615,11 @@ label.body {
   border-radius: 9999px;
 }
 
+/* A group's front face, ringed in the sidebar so the two read apart. */
+.group-avatar-front .avatar {
+  box-shadow: 0 0 0 1.5px @caper_surface_sidebar;
+}
+
 .avatar .initial {
   background: @caper_surface_raised;
   color: @caper_text;

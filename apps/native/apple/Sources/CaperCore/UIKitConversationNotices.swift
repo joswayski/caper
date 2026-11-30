@@ -61,8 +61,8 @@ import Observation
                 let notice = row([label(error, error: true), dismiss]); notice.accessibilityIdentifier = "voice-error-inline"
                 rows.append(notice)
             }
-            if let conversation = model.selectedDirectMessage, conversation.peer.id != model.account?.id, conversation.status == .outgoing {
-                rows.append(label(MessageRequests.waitingNotice(for: conversation.peer), id: "message-request-waiting"))
+            if let peer = model.selectedDirectMessage?.peer, peer.id != model.account?.id, model.selectedDirectMessage?.status == .outgoing {
+                rows.append(label(MessageRequests.waitingNotice(for: peer), id: "message-request-waiting"))
             }
             if let root = chat.pendingMessage?.threadRootId, !chat.sending,
                chat.error != nil || chat.sendRejected, chat.threadRootID != root {
@@ -110,8 +110,8 @@ import Observation
         // observed change drops a tap that lands mid-rebuild.
         let request = model.selectedDirectMessage
         let shown = [next, "\(model.previewingChannel)", model.chat.channelName, "\(request?.status == .incoming)", "\(request?.blocked == true)",
-                     request.map { MessageRequests.prompt(for: $0.peer).name + MessageRequests.prompt(for: $0.peer).detail } ?? "",
-                     "\(request?.peer.canBlock == true)", pending ?? "", error ?? ""].joined(separator: "|")
+                     (request?.peer).map { MessageRequests.prompt(for: $0).name + MessageRequests.prompt(for: $0).detail } ?? "",
+                     "\(request?.peer?.canBlock == true)", pending ?? "", error ?? ""].joined(separator: "|")
         guard shown != lastShown else { return }
         lastShown = shown
         arrangedSubviews.forEach { removeArrangedSubview($0); $0.removeFromSuperview() }
@@ -122,9 +122,9 @@ import Observation
             addArrangedSubview(action(pending == "join" ? "Joining…" : "Join channel", id: "join-channel", primary: true) { [weak self, model] in
                 self?.run("join") { try await model.joinChannel(channel) }
             })
-        } else if let request = model.selectedDirectMessage, request.status == .incoming {
+        } else if let request = model.selectedDirectMessage, let peer = request.peer, request.status == .incoming {
             accessibilityIdentifier = "message-request-bar"
-            let prompt = MessageRequests.prompt(for: request.peer)
+            let prompt = MessageRequests.prompt(for: peer)
             let label = UIKitMessageDialog.label(prompt.name + prompt.detail, size: 13); label.accessibilityIdentifier = "message-request-prompt"
             addArrangedSubview(label)
             let actions = UIStackView(); actions.spacing = 8
@@ -134,14 +134,14 @@ import Observation
             actions.addArrangedSubview(action(pending == "decline" ? "Declining…" : "Decline", id: "message-request-decline") { [weak self, model] in
                 self?.run("decline") { try await model.declineRequest(request) }
             })
-            if request.peer.canBlock {
-                actions.addArrangedSubview(action("Block", id: "message-request-block") { [block] in block(BlockTarget(peer: request.peer)) })
+            if peer.canBlock {
+                actions.addArrangedSubview(action("Block", id: "message-request-block") { [block] in block(BlockTarget(peer: peer)) })
             }
             addArrangedSubview(actions)
-        } else if let conversation = model.selectedDirectMessage, conversation.peer.id != model.account?.id, conversation.blocked {
+        } else if let conversation = model.selectedDirectMessage, let peer = conversation.peer, peer.id != model.account?.id, conversation.blocked {
             accessibilityIdentifier = "dm-blocked-bar"
-            addArrangedSubview(UIKitMessageDialog.label(MessageRequests.blockedNotice(for: conversation.peer), size: 13))
-            addArrangedSubview(action("Unblock", id: "dm-blocked-unblock") { [model] in UIKitDirectBar.unblock(model: model, accountID: conversation.peer.id) })
+            addArrangedSubview(UIKitMessageDialog.label(MessageRequests.blockedNotice(for: peer), size: 13))
+            addArrangedSubview(action("Unblock", id: "dm-blocked-unblock") { [model] in UIKitDirectBar.unblock(model: model, accountID: peer.id) })
         }
         if let error {
             let label = UIKitMessageDialog.label(error, error: true); label.accessibilityIdentifier = "message-request-error"; addArrangedSubview(label)

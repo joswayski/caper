@@ -2450,7 +2450,7 @@ final class AttachmentTests: XCTestCase {
         model.account = Account(id: "self", username: "owner", displayName: "Me")
         model.selectedChannelID = channelID
         let destination = DirectMessageConversation(id: "dm0000000002", peer: DirectMessagePeer(id: "peer00000001", username: "jordan", displayName: "Jordan"), lastSeq: "0", readSeq: "0")
-        let person = MentionCardPerson(id: destination.peer.id, username: "jordan", displayName: "Jordan", avatarId: nil, isSelf: false)
+        let person = MentionCardPerson(id: try XCTUnwrap(destination.peer).id, username: "jordan", displayName: "Jordan", avatarId: nil, isSelf: false)
         let ordinary = composerHandler()
         var sends: [[String: Any]] = []
         var sent: ChatMessage?
@@ -2526,7 +2526,7 @@ final class AttachmentTests: XCTestCase {
         model.account = Account(id: "self", username: "owner", displayName: "Me")
         model.selectedChannelID = channelID
         let destination = DirectMessageConversation(id: "dm0000000002", peer: DirectMessagePeer(id: "peer00000001", username: "jordan", displayName: "Jordan"), lastSeq: "0", readSeq: "0")
-        let person = MentionCardPerson(id: destination.peer.id, username: "jordan", displayName: "Jordan", avatarId: nil, isSelf: false)
+        let person = MentionCardPerson(id: try XCTUnwrap(destination.peer).id, username: "jordan", displayName: "Jordan", avatarId: nil, isSelf: false)
         let ordinary = composerHandler()
         var sends: [[String: Any]] = []
         var reservations: [[String: Any]] = []

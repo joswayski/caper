@@ -125,11 +125,13 @@ import Observation
         } else {
             if model.messageRequests.isEmpty { content.append(UIKitMessageDialog.label("No message requests.")) }
             for request in model.messageRequests {
+                // Requests are always two-person DMs; groups have none.
+                guard let peer = request.peer else { continue }
                 let row = rows[request.id] ?? BrowseInboxButton()
                 row.open = { [model] in Task { await model.select(directMessage: request) } }
-                row.update(name: request.peer.displayName, avatarID: request.peer.avatarId, picture: request.peer.avatarPicture,
-                    subtitle: "@\(request.peer.username)", selected: model.selectedDirectMessageID == request.id)
-                row.accessibilityLabel = "\(request.peer.displayName), @\(request.peer.username)"
+                row.update(name: peer.displayName, avatarID: peer.avatarId, picture: peer.avatarPicture,
+                    subtitle: "@\(peer.username)", selected: model.selectedDirectMessageID == request.id)
+                row.accessibilityLabel = "\(peer.displayName), @\(peer.username)"
                 row.accessibilityIdentifier = "message-request-\(request.id)"
                 next[request.id] = row; content.append(row)
             }

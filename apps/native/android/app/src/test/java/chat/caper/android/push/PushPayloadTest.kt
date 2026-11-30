@@ -42,6 +42,14 @@ class PushPayloadTest {
         assertNull(payload.channelId)
     }
 
+    @Test fun `a group DM opens by conversation and lists senders under the group's title`() {
+        val payload = requireNotNull(PushPayload.parse(direct + ("title" to "Maya · Maya, Alex")))
+        assertEquals("direct000001", payload.tag)
+        assertEquals(DIRECT_MESSAGES_CHANNEL, payload.channel)
+        assertTrue(payload.groupConversation)
+        assertEquals("Maya, Alex", payload.conversationTitle)
+    }
+
     @Test fun `a channel message is a group conversation titled with the channel`() {
         val payload = requireNotNull(PushPayload.parse(channel))
         assertFalse(payload.direct)

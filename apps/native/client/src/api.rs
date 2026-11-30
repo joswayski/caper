@@ -251,8 +251,10 @@ impl Api {
         self.request(Method::GET, "api/spaces", Some(token), None, None)
     }
 
+    /// Pair DMs and groups together (`groups=1`; without it the server
+    /// leaves groups out for builds that require a peer on every row).
     pub fn direct_conversations(&self, token: &str) -> Result<DirectConversations, ApiError> {
-        self.request(Method::GET, "api/dms", Some(token), None, None)
+        self.request(Method::GET, "api/dms?groups=1", Some(token), None, None)
     }
 
     /// The account's synced drafts, newest first (cleared ones too).
@@ -442,6 +444,73 @@ impl Api {
             None,
             Some(json!({"username": username})),
         )
+    }
+
+    /// Starts a group with two or more other people, or reopens the one with
+    /// exactly them unless `separate`.
+    pub fn create_group(
+        &self,
+        token: &str,
+        usernames: &[String],
+        separate: bool,
+    ) -> Result<DirectConversation, ApiError> {
+        self.request(
+            Method::POST,
+            "api/dms/groups",
+            Some(token),
+            None,
+            Some(json!({"usernames": usernames, "new": separate})),
+        )
+    }
+
+    /// An empty or `None` name shows the members' names again.
+    pub fn rename_group(
+        &self,
+        token: &str,
+        id: &str,
+        name: Option<&str>,
+    ) -> Result<DirectConversation, ApiError> {
+        let name = name.map(str::trim).filter(|name| !name.is_empty());
+        self.request(
+            Method::PATCH,
+            &format!("api/dms/{id}/group"),
+            Some(token),
+            None,
+            Some(json!({"name": name})),
+        )
+    }
+
+    /// Any member adds people; those already in it are ignored.
+    pub fn add_group_members(
+        &self,
+        token: &str,
+        id: &str,
+        usernames: &[String],
+    ) -> Result<DirectConversation, ApiError> {
+        self.request(
+            Method::POST,
+            &format!("api/dms/{id}/members"),
+            Some(token),
+            None,
+            Some(json!({"usernames": usernames})),
+        )
+    }
+
+    /// Your own account ID leaves the group; the owner removes anyone else.
+    pub fn remove_group_member(
+        &self,
+        token: &str,
+        id: &str,
+        account: &str,
+    ) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::DELETE,
+            &format!("api/dms/{id}/members/{account}"),
+            Some(token),
+            None,
+            None,
+        )?)
+        .map(|_| ())
     }
 
     /// Accepts an incoming message request; idempotent.
@@ -2745,6 +2814,31 @@ mod tests {
                 "404 Not Found",
                 r#"{"error":"Person not found"}"#,
             ),
+            (
+                "POST /api/dms/groups",
+                "200 OK",
+                r#"{"id":"grp0000000001","group":{"name":null,"title":"Maya, Alex","ownerId":"me","members":[{"id":"me","username":"you","displayName":"You","admin":false},{"id":"maya","username":"maya","displayName":"Maya","admin":false},{"id":"alex","username":"alex","displayName":"Alex","admin":false}]},"lastSeq":"0","readSeq":"0","unreadCount":0,"status":"accepted","blocked":false,"reused":false}"#,
+            ),
+            (
+                "POST /api/dms/groups",
+                "403 Forbidden",
+                r#"{"error":"you can add people you share a space or a DM with","code":"group_not_allowed"}"#,
+            ),
+            (
+                "PATCH /api/dms/grp0000000001/group",
+                "200 OK",
+                r#"{"id":"grp0000000001","group":{"name":null,"title":"Maya, Alex","ownerId":"me","members":[{"id":"me","username":"you","displayName":"You","admin":false},{"id":"maya","username":"maya","displayName":"Maya","admin":false},{"id":"alex","username":"alex","displayName":"Alex","admin":false}]},"lastSeq":"0","readSeq":"0","unreadCount":0,"status":"accepted","blocked":false,"reused":false}"#,
+            ),
+            (
+                "POST /api/dms/grp0000000001/members",
+                "200 OK",
+                r#"{"id":"grp0000000001","group":{"name":null,"title":"Maya, Alex","ownerId":"me","members":[{"id":"me","username":"you","displayName":"You","admin":false},{"id":"maya","username":"maya","displayName":"Maya","admin":false},{"id":"alex","username":"alex","displayName":"Alex","admin":false}]},"lastSeq":"0","readSeq":"0","unreadCount":0,"status":"accepted","blocked":false,"reused":false}"#,
+            ),
+            (
+                "DELETE /api/dms/grp0000000001/members/me",
+                "204 No Content",
+                "",
+            ),
         ];
         let worker = std::thread::spawn(move || {
             let mut bodies = Vec::new();
@@ -2806,7 +2900,27 @@ mod tests {
         assert_eq!(person.display_name, "Jordan");
         assert_eq!(person.avatar_id, Some(412));
         assert!(api.lookup_direct("account", "unknown").is_err());
+        let both = ["maya".to_owned(), "alex".to_owned()];
+        let group = api.create_group("account", &both, false).unwrap();
+        assert_eq!(group.title(), "Maya, Alex");
+        assert!(group.peer.is_none());
+        let refused = api.create_group("account", &both, true).unwrap_err();
+        assert_eq!(refused.code.as_deref(), Some("group_not_allowed"));
+        assert_eq!(
+            refused.message,
+            "You can add people you share a space or a DM with."
+        );
+        api.rename_group("account", "grp0000000001", Some("  "))
+            .unwrap();
+        api.add_group_members("account", "grp0000000001", &both[..1])
+            .unwrap();
+        api.remove_group_member("account", "grp0000000001", "me")
+            .unwrap();
         let bodies = worker.join().unwrap();
+        assert_eq!(bodies[11], r#"{"new":false,"usernames":["maya","alex"]}"#);
+        assert_eq!(bodies[12], r#"{"new":true,"usernames":["maya","alex"]}"#);
+        assert_eq!(bodies[13], r#"{"name":null}"#, "a blank name clears it");
+        assert_eq!(bodies[14], r#"{"usernames":["maya"]}"#);
         assert_eq!(bodies[9], r#"{"username":"jordan"}"#);
         assert_eq!(bodies[10], r#"{"username":"unknown"}"#);
         assert_eq!(bodies[0], r#"{"username":"jordan"}"#);

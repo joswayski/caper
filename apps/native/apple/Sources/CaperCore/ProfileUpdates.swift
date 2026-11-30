@@ -137,9 +137,12 @@ public struct ProfileDirectory: Equatable, Sendable {
     public func apply(_ message: ChatMessage) -> ChatMessage { message.applying(self) }
 
     public func apply(_ conversation: DirectMessageConversation) -> DirectMessageConversation {
-        guard let person = people[conversation.peer.id] else { return conversation }
-        return DirectMessageConversation(id: conversation.id, peer: conversation.peer.applying(person), lastSeq: conversation.lastSeq,
-                                         readSeq: conversation.readSeq, status: conversation.status, blocked: conversation.blocked, unreadCount: conversation.unreadCount)
+        if let group = conversation.group {
+            guard group.members.contains(where: { people[$0.id] != nil }) else { return conversation }
+            return conversation.with(peer: nil, group: group.with(members: group.members.map { apply($0) }))
+        }
+        guard let peer = conversation.peer, let person = people[peer.id] else { return conversation }
+        return conversation.with(peer: peer.applying(person), group: nil)
     }
 
     public func apply(_ detail: SpaceDetail) -> SpaceDetail {
@@ -169,6 +172,11 @@ extension DirectMessagePeer {
     var profile: Person {
         Person(admin: admin, id: id, username: username, displayName: displayName, avatarId: avatarId, avatarAsset: avatarAsset, avatarUrl: avatarUrl)
     }
+}
+
+extension DirectMessageConversation {
+    /// The peer's, or every group member's, current profile as `GET /api/dms` returned it.
+    var profiles: [Person] { group?.members ?? peer.map { [$0.profile] } ?? [] }
 }
 
 extension BlockedAccount {

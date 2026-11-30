@@ -43,7 +43,7 @@ import kotlinx.coroutines.CancellationException
         try { destinations = viewModel.shareDestinations() }
         catch (reason: Throwable) { if (reason is CancellationException) throw reason; error = friendlyError(reason, "Conversations are unavailable.") }
     }
-    val avatars = remember(state.directConversations) { state.directConversations.associate { it.id to it.peer } }
+    val directs = remember(state.directConversations) { state.directConversations.associateBy { it.id } }
     ModalBottomSheet(onDismissRequest = { viewModel.cancelShare(share) }, containerColor = SurfaceRaised) {
         Column(Modifier.fillMaxWidth().heightIn(max = 660.dp).padding(horizontal = 18.dp).padding(bottom = 18.dp).imePadding().semantics { paneTitle = "Share to Caper" },
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -62,8 +62,12 @@ import kotlinx.coroutines.CancellationException
                         Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
                             .clickable(enabled = target != null, role = Role.Button) { target?.let { viewModel.placeShare(share, it) } }
                             .padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            val peer = avatars[destination.id].takeIf { destination.direct }
-                            if (peer != null) Avatar(peer.displayName, 32.dp, avatarId = peer.avatarId, avatarAsset = peer.avatarAsset, avatarUrl = peer.avatarUrl)
+                            val direct = directs[destination.id].takeIf { destination.direct }
+                            val peer = direct?.peer
+                            val group = direct?.group
+                            // Groups by title (the destination's name), with their members' picture.
+                            if (group != null) GroupAvatar(group, state.account?.id, 32.dp, ring = SurfaceRaised)
+                            else if (peer != null) Avatar(peer.displayName, 32.dp, avatarId = peer.avatarId, avatarAsset = peer.avatarAsset, avatarUrl = peer.avatarUrl)
                             else Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { Text(if (destination.direct) destination.name.take(1).uppercase() else "#", color = TextMuted, fontWeight = FontWeight.Bold) }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(destination.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)

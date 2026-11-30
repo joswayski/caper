@@ -946,7 +946,7 @@ final class ProfilePictureTests: XCTestCase {
         ]])
         XCTAssertEqual(model.detail?.members.first?.displayName, "Maya R")
         XCTAssertEqual(model.detail?.members.first?.avatarPicture?.asset, pictureID)
-        XCTAssertEqual(model.directMessages.first?.peer.username, "maya_r")
+        XCTAssertEqual(model.directMessages.first?.peer?.username, "maya_r")
         XCTAssertEqual(model.directMessages.first?.unread, true, "read cursors are untouched")
         XCTAssertEqual(model.chat.messages.first?.author.name, "Maya R")
         XCTAssertEqual(model.chat.messages.first?.content.text, "hi")

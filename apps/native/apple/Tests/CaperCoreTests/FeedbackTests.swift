@@ -209,7 +209,7 @@ final class FeedbackTests: XCTestCase {
           {"id":"dm0000000002","peer":{"id":"Pat000000001","username":"pat","displayName":"Pat"},"lastSeq":"0","readSeq":"0"}
         ]}
         """#.utf8))
-        let caper = response.conversations[0].peer, pat = response.conversations[1].peer
+        let caper = try XCTUnwrap(response.conversations[0].peer), pat = try XCTUnwrap(response.conversations[1].peer)
         XCTAssertTrue(caper.isTeam)
         XCTAssertFalse(pat.isTeam, "missing means false")
         XCTAssertEqual(FeedbackInbox.emptyDirectNote(peer: caper, name: "Caper"),

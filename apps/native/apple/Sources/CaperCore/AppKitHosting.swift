@@ -300,6 +300,17 @@ import SwiftUI
             return AppKitChannelEditor(model: model, channel: channel, close: close)
         case .workspace(.newDirectMessage):
             return AppKitNewDirectMessageDialog(model: model, close: close)
+        case .workspace(.groupSettings(let id)):
+            guard model.directMessages.contains(where: { $0.id == id && $0.group != nil }) else { return nil }
+            return AppKitGroupSettings(model: model, id: id, close: close) { [weak self] in
+                guard let self, let parent = self.host?.parent else { return }
+                self.replace(with: .leaveGroup(id), in: parent)
+            }
+        case .workspace(.leaveGroup(let id)):
+            return AppKitConfirmationDialog(title: GroupDirect.leaveTitle(model.directMessages.first { $0.id == id }),
+                detail: GroupDirect.leaveDetail, action: "Leave group", pendingLabel: "Leaving…", close: close) { [model] in
+                try await model.leaveGroup(id: id)
+            }
         case .workspace(.leaveSpace):
             return AppKitConfirmationDialog(title: "Leave \(model.detail?.space.name ?? "space")?",
                 detail: "You will lose access to its channels and conversations. An owner can add you again later.",
@@ -507,7 +518,7 @@ private enum AppKitWorkspaceDialogItem {
     public func show(author: ChatAuthor, relativeTo rect: NSRect, of view: NSView) {
         guard !author.isGuest else { return }
         show(MentionCard.resolve(author, members: model.detail?.members ?? [], people: model.people,
-            peers: model.directMessages.map(\.peer), account: model.account, viewerID: model.chat.viewerID), rect: rect, view: view)
+            peers: model.directMessages.flatMap(\.people), account: model.account, viewerID: model.chat.viewerID), rect: rect, view: view)
     }
 
     public func show(member: Member, relativeTo rect: NSRect, of view: NSView) {
@@ -517,7 +528,7 @@ private enum AppKitWorkspaceDialogItem {
     public func show(mention: MessageMention, relativeTo rect: NSRect, of view: NSView) {
         guard case let .user(id, username) = mention else { return }
         show(MentionCard.resolve(MentionPill(id: id, username: username), members: model.detail?.members ?? [],
-            people: model.people, peers: model.directMessages.map(\.peer), account: model.account,
+            people: model.people, peers: model.directMessages.flatMap(\.people), account: model.account,
             viewerID: model.chat.viewerID), rect: rect, view: view)
     }
 

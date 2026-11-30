@@ -62,4 +62,42 @@ import UIKit
                                      duration: frames.durations.reduce(0, +))
     }
 }
+
+/// A group DM's picture: two of its other members overlapping, the front one
+/// ringed in the surface colour so it cuts the back one (web's GroupAvatar).
+/// A single face fills the whole side.
+@MainActor public final class UIKitGroupAvatar: UIView {
+    private let single: UIKitAvatar
+    private let back: UIKitAvatar
+    private let front: UIKitAvatar
+
+    public init(side: CGFloat, ring: UIColor) {
+        let small = (side * 0.72).rounded()
+        single = UIKitAvatar(side: side); back = UIKitAvatar(side: small); front = UIKitAvatar(side: small)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        isUserInteractionEnabled = false; isAccessibilityElement = false
+        front.layer.borderWidth = 1.5; front.layer.borderColor = ring.cgColor
+        [single, back, front].forEach(addSubview)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side),
+            single.leadingAnchor.constraint(equalTo: leadingAnchor), single.topAnchor.constraint(equalTo: topAnchor),
+            back.leadingAnchor.constraint(equalTo: leadingAnchor), back.topAnchor.constraint(equalTo: topAnchor),
+            front.trailingAnchor.constraint(equalTo: trailingAnchor), front.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// `faces`: front first, as `DirectMessageConversation.pictured(accountID:)` orders them.
+    public func show(_ faces: [DirectMessagePeer]) {
+        let pair = faces.count > 1
+        single.isHidden = pair; back.isHidden = !pair; front.isHidden = !pair
+        if pair {
+            front.show(name: faces[0].displayName, avatarID: faces[0].avatarId, picture: faces[0].avatarPicture)
+            back.show(name: faces[1].displayName, avatarID: faces[1].avatarId, picture: faces[1].avatarPicture)
+        } else if let face = faces.first {
+            single.show(name: face.displayName, avatarID: face.avatarId, picture: face.avatarPicture)
+        }
+    }
+}
 #endif

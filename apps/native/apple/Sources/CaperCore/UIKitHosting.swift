@@ -137,7 +137,7 @@ import UniformTypeIdentifiers
     }
 
     private static func resolve(_ model: AppModel, _ body: ([Member], [Person]?, [DirectMessagePeer], Account?, String?) -> MentionCardPerson) -> MentionCardPerson {
-        body(model.detail?.members ?? [], model.people, model.directMessages.map(\.peer), model.account,
+        body(model.detail?.members ?? [], model.people, model.directMessages.flatMap(\.people), model.account,
              model.chat.currentAuthor?.id ?? model.account?.id)
     }
 
@@ -191,6 +191,11 @@ import UniformTypeIdentifiers
             native = model.account?.debugEnabled == true ? UIKitAudioDiagnostics(voice: model.voice, kind: .processing, close: close)
                 : UIKitMessageDialog(title: "Audio diagnostics", close: close)
         case .newDirectMessage: native = UIKitNewDirectMessage(model: model, close: close)
+        case .groupSettings(let id):
+            native = UIKitGroupSettings(model: model, id: id, close: close) {
+                (holder.value as? UIKitWorkspaceFrame)?.replace(with: UIKitHosting.leaveGroup(model: model, id: id, close: close))
+            }
+        case .leaveGroup(let id): native = leaveGroup(model: model, id: id, close: close)
         case .leaveSpace:
             native = UIKitConfirmationDialog(title: "Leave \(model.detail?.space.name ?? "space")?",
                 detail: "You will lose access to its channels and conversations. An owner can add you again later.",
@@ -227,6 +232,12 @@ import UniformTypeIdentifiers
         // What's new opens over Settings, and never presents itself meanwhile.
         model.whatsNew.settingsOpen = true
         return navigation
+    }
+
+    /// "Leave <group>?": leaving removes it from the list and, when open, the view.
+    private static func leaveGroup(model: AppModel, id: String, close: @escaping () -> Void) -> UIViewController {
+        UIKitConfirmationDialog(title: GroupDirect.leaveTitle(model.directMessages.first { $0.id == id }), detail: GroupDirect.leaveDetail,
+            action: "Leave group", pendingLabel: "Leaving…", close: close) { try await model.leaveGroup(id: id) }
     }
 
     /// "Leave #name?", as the channel options menu confirms on SwiftUI.
@@ -361,7 +372,7 @@ private final class WeakController {
 @MainActor public enum UIKitDirectBar {
     /// The open DM's peer, other than yourself.
     static func peer(_ model: AppModel) -> DirectMessageConversation? {
-        model.selectedDirectMessage.flatMap { $0.peer.id == model.account?.id ? nil : $0 }
+        model.selectedDirectMessage.flatMap { $0.peer == nil || $0.peer?.id == model.account?.id ? nil : $0 }
     }
 
     /// Unblock, reporting a failure in the conversation.

@@ -182,9 +182,38 @@ public struct DirectMessagePeer: Codable, Equatable, Sendable {
 
 extension DirectMessagePeer: AvatarPictureCarrying {}
 
+/// A group DM's name and people, listed with `GET /api/dms?groups=1`.
+public struct DirectMessageGroup: Codable, Equatable, Sendable {
+    /// Groups hold up to ten people, you included.
+    public static let memberLimit = 10
+    /// Nil shows `title`, the other members' names.
+    public let name: String?
+    /// The name, or the other members' display names joined with ", ".
+    public let title: String
+    /// Who started it (or the longest-standing member after they left): only they remove people.
+    public let ownerId: String
+    /// In the order they joined, you included.
+    public let members: [Person]
+
+    public init(name: String?, title: String, ownerId: String, members: [Person]) {
+        self.name = name; self.title = title; self.ownerId = ownerId; self.members = members
+    }
+
+    /// Everyone but you, in join order: who the group's picture and `@` suggestions show.
+    public func others(accountID: String?) -> [Person] { members.filter { $0.id != accountID } }
+
+    func with(members: [Person]) -> DirectMessageGroup {
+        DirectMessageGroup(name: name, title: title, ownerId: ownerId, members: members)
+    }
+}
+
+/// A two-person DM (or your notes) has `peer`; a group DM has `group` instead.
 public struct DirectMessageConversation: Codable, Equatable, Identifiable, Sendable {
     public let id: String
-    public let peer: DirectMessagePeer
+    /// The other person, or you in your notes; nil for a group.
+    public let peer: DirectMessagePeer?
+    /// Nil for a two-person DM.
+    public let group: DirectMessageGroup?
     public let lastSeq: String
     public let readSeq: String
     /// Missing on older servers: `accepted`.
@@ -200,16 +229,39 @@ public struct DirectMessageConversation: Codable, Equatable, Identifiable, Senda
             && (try? Sequence.compare(lastSeq, readSeq)) == .orderedDescending
     }
 
-    private enum CodingKeys: String, CodingKey { case id, peer, lastSeq, readSeq, status, blocked, unreadCount }
-    public init(id: String, peer: DirectMessagePeer, lastSeq: String, readSeq: String,
+    /// What it is called: the peer's name, or the group's title.
+    public var title: String { group?.title ?? peer?.displayName ?? "" }
+    /// Your notes: the pair whose other side is you.
+    public func isSelf(accountID: String?) -> Bool { accountID != nil && peer?.id == accountID }
+    /// Everyone in it whose profile the list returned: the peer, or the group's members.
+    public var people: [DirectMessagePeer] {
+        if let peer { return [peer] }
+        return (group?.members ?? []).map {
+            DirectMessagePeer(admin: $0.admin, id: $0.id, username: $0.username, displayName: $0.displayName, avatarId: $0.avatarId,
+                              avatarAsset: $0.avatarAsset, avatarUrl: $0.avatarUrl)
+        }
+    }
+    /// Whose faces its picture shows: the peer, or two of a group's other
+    /// members, front first (web's GroupAvatar).
+    public func pictured(accountID: String?) -> [DirectMessagePeer] {
+        guard group != nil else { return people }
+        let others = people.filter { $0.id != accountID }
+        return Array((others.isEmpty ? people : others).prefix(2))
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, peer, group, lastSeq, readSeq, status, blocked, unreadCount }
+    public init(id: String, peer: DirectMessagePeer?, group: DirectMessageGroup? = nil, lastSeq: String, readSeq: String,
                 status: DirectMessageStatus = .accepted, blocked: Bool = false, unreadCount: Int? = nil) {
-        self.id = id; self.peer = peer; self.lastSeq = lastSeq; self.readSeq = readSeq
+        self.id = id; self.peer = peer; self.group = group; self.lastSeq = lastSeq; self.readSeq = readSeq
         self.status = status; self.blocked = blocked; self.unreadCount = unreadCount
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
-        peer = try values.decode(DirectMessagePeer.self, forKey: .peer)
+        // A group row has no `peer`; every other row still requires one.
+        let group = try values.decodeIfPresent(DirectMessageGroup.self, forKey: .group)
+        self.group = group
+        if group == nil { peer = try values.decode(DirectMessagePeer.self, forKey: .peer) } else { peer = nil }
         lastSeq = try values.decode(String.self, forKey: .lastSeq)
         readSeq = try values.decode(String.self, forKey: .readSeq)
         // An unknown future status is treated like an older server's omission.
@@ -219,10 +271,13 @@ public struct DirectMessageConversation: Codable, Equatable, Identifiable, Senda
     }
 
     func with(readSeq: String) -> DirectMessageConversation {
-        DirectMessageConversation(id: id, peer: peer, lastSeq: lastSeq, readSeq: readSeq, status: status, blocked: blocked, unreadCount: unreadCount)
+        DirectMessageConversation(id: id, peer: peer, group: group, lastSeq: lastSeq, readSeq: readSeq, status: status, blocked: blocked, unreadCount: unreadCount)
     }
     func with(blocked: Bool) -> DirectMessageConversation {
-        DirectMessageConversation(id: id, peer: peer, lastSeq: lastSeq, readSeq: readSeq, status: status, blocked: blocked, unreadCount: unreadCount)
+        DirectMessageConversation(id: id, peer: peer, group: group, lastSeq: lastSeq, readSeq: readSeq, status: status, blocked: blocked, unreadCount: unreadCount)
+    }
+    func with(peer: DirectMessagePeer?, group: DirectMessageGroup?) -> DirectMessageConversation {
+        DirectMessageConversation(id: id, peer: peer, group: group, lastSeq: lastSeq, readSeq: readSeq, status: status, blocked: blocked, unreadCount: unreadCount)
     }
 }
 

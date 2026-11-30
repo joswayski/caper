@@ -140,7 +140,7 @@ enum MessageRequests {
     /// block drops their pending request (the server declines it).
     static func applying(blocked: Bool, peerID: String, to conversations: [DirectMessageConversation]) -> [DirectMessageConversation] {
         conversations.compactMap { conversation in
-            guard conversation.peer.id == peerID else { return conversation }
+            guard conversation.peer?.id == peerID else { return conversation }
             if blocked && conversation.status == .incoming { return nil }
             return conversation.with(blocked: blocked)
         }

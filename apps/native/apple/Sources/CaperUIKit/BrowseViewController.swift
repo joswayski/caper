@@ -789,7 +789,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private func appendDirect(to snapshot: inout NSDiffableDataSourceSnapshot<Int, Item>, live: Bool) {
         guard live, let account = model.account else { directRows = [:]; return }
         let previous = directRows
-        let others = model.visibleDirectMessages.filter { $0.peer.id != account.id }
+        let others = model.visibleDirectMessages.filter { !$0.isSelf(accountID: account.id) }
         directRows = Dictionary(model.directMessages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // The heading, then requests; Notifications and Feedback live in the account bar.
         var items: [Item] = [.directHeading]
@@ -845,7 +845,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             cell.accessibilityIdentifier = "message-requests"
         case .selfDirect:
             guard let account = model.account else { return }
-            let conversation = model.directMessages.first { $0.peer.id == account.id }
+            let conversation = model.directMessages.first { $0.isSelf(accountID: account.id) }
             let name = account.displayName ?? account.username ?? "You"
             let selected = conversation.map { model.selectedDirectMessageID == $0.id } == true
             let unread = conversation?.unread == true
@@ -857,14 +857,17 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         case let .direct(id):
             guard let conversation = directRows[id] else { return }
             let peer = conversation.peer
+            let title = conversation.title
             let selected = model.selectedDirectMessageID == id
             let muted = model.notificationsMuted(.direct(id))
-            let unread = conversation.unread && !muted && !model.chat.blockedAuthorIDs.contains(peer.id)
-            cell.show(avatar: (peer.displayName, peer.avatarId, peer.avatarPicture), text: peer.displayName,
+            let unread = conversation.unread && !muted && !(peer.map { model.chat.blockedAuthorIDs.contains($0.id) } ?? false)
+            // A group shows two of its other members, overlapping.
+            let faces = conversation.group == nil ? nil : conversation.pictured(accountID: model.account?.id)
+            cell.show(avatar: (peer?.displayName ?? title, peer?.avatarId, peer?.avatarPicture), faces: faces, text: title,
                       bold: unread, highlighted: unread, selected: selected, muted: muted,
                       unread: unread ? conversation.unreadCount ?? 0 : nil)
             let state = selected ? "Selected" : unread ? "Unread" : ""
-            cell.accessibilityLabel = peer.displayName
+            cell.accessibilityLabel = conversation.group == nil ? title : "\(title), group"
             cell.accessibilityValue = muted ? (state.isEmpty ? "Muted" : state + ", Muted") : state
             cell.accessibilityIdentifier = "dm-\(id)"
         case .newMessage:
@@ -894,7 +897,14 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         switch source(for: collectionView).itemIdentifier(for: path) {
         case let .direct(id):
             model.refreshNotificationSettingsIfStale()
-            return UIContextMenuConfiguration(actionProvider: { _ in UIMenu(children: NotificationMenus.direct(model, conversationID: id)) })
+            var items = NotificationMenus.direct(model, conversationID: id)
+            // A group's row also leaves it; groups have no Block.
+            if model.directMessages.first(where: { $0.id == id })?.group != nil {
+                let leave = UIAction(title: "Leave group", attributes: .destructive) { [weak self] _ in self?.dialog(.leaveGroup(id)) }
+                leave.accessibilityIdentifier = "dm-leave-group-\(id)"
+                items.append(UIMenu(options: .displayInline, children: [leave]))
+            }
+            return UIContextMenuConfiguration(actionProvider: { _ in UIMenu(children: items) })
         default:
             return nil
         }
@@ -992,6 +1002,7 @@ final class DirectRowCell: UICollectionViewListCell {
     private let icon = UIImageView()
     /// SwiftUI's 20pt avatar in a 24pt column, aligned with the icons.
     private let avatar = AvatarView(side: 20)
+    private let groupAvatar = UIKitGroupAvatar(side: 20, ring: UIKitStyle.sidebar)
     private let avatarBox = UIView()
     private let name = UIKitStyle.label(size: 13, weight: .medium)
     private let youTag = UIKitStyle.label(size: 10, weight: .bold, color: UIKitStyle.muted)
@@ -1020,6 +1031,7 @@ final class DirectRowCell: UICollectionViewListCell {
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         avatar.translatesAutoresizingMaskIntoConstraints = false
         avatarBox.addSubview(avatar)
+        avatarBox.addSubview(groupAvatar)
         [icon, avatarBox, name, youTag, bell, spacer, count, dot].forEach(stack.addArrangedSubview)
         stack.spacing = 9
         stack.setCustomSpacing(6, after: name)
@@ -1035,6 +1047,8 @@ final class DirectRowCell: UICollectionViewListCell {
             avatarBox.widthAnchor.constraint(equalToConstant: 24), avatarBox.heightAnchor.constraint(equalToConstant: 20),
             avatar.leadingAnchor.constraint(equalTo: avatarBox.leadingAnchor),
             avatar.centerYAnchor.constraint(equalTo: avatarBox.centerYAnchor),
+            groupAvatar.leadingAnchor.constraint(equalTo: avatarBox.leadingAnchor),
+            groupAvatar.centerYAnchor.constraint(equalTo: avatarBox.centerYAnchor),
             leading, trailing,
             count.heightAnchor.constraint(greaterThanOrEqualToConstant: 18), count.widthAnchor.constraint(greaterThanOrEqualToConstant: 20),
             dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8),
@@ -1090,7 +1104,8 @@ final class DirectRowCell: UICollectionViewListCell {
         accessibilityElements = [name, add as Any]
     }
 
-    func show(icon name: String? = nil, avatar: (String, Int?, CaperPicture?)? = nil, text: String, bold: Bool = false,
+    /// `faces`: a group DM's members for its overlapping picture, instead of `avatar`'s one face.
+    func show(icon name: String? = nil, avatar: (String, Int?, CaperPicture?)? = nil, faces: [DirectMessagePeer]? = nil, text: String, bold: Bool = false,
               highlighted: Bool = false, selected: Bool = false, tag: String? = nil, muted: Bool = false,
               unread: Int? = nil, count text2: String? = nil, countStyle: CountStyle = .unread) {
         reset()
@@ -1103,6 +1118,9 @@ final class DirectRowCell: UICollectionViewListCell {
             self.avatar.show(name: avatar.0, avatarID: avatar.1, picture: avatar.2)
             avatarBox.isHidden = false
         }
+        self.avatar.isHidden = faces != nil
+        groupAvatar.isHidden = faces == nil
+        if let faces { groupAvatar.show(faces) }
         self.name.text = text
         self.name.font = UIKitStyle.font(13, bold ? .bold : .medium)
         self.name.textColor = selected || highlighted ? UIKitStyle.text : UIKitStyle.muted

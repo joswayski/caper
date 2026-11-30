@@ -152,12 +152,16 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     }
 }
 
-/** A DM row's options: notifications on or off, and mute. [override] is null when none is set; [loaded] is false while settings load. */
+/**
+ * A DM row's options: notifications on or off, and mute; a group's adds [leaveGroup]. [override] is null when none is set;
+ * [loaded] is false while settings load.
+ */
 @Composable internal fun DirectOptionsMenu(
     expanded: Boolean,
     dismiss: () -> Unit,
     override: NotificationOverride?,
     loaded: Boolean,
+    leaveGroup: (() -> Unit)? = null,
     change: (OverrideChange) -> Unit,
 ) {
     var page by remember { mutableStateOf(NotificationMenuPage.Main) }
@@ -180,6 +184,10 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
             ) else DropdownMenuItem(
                 text = { Text("Mute conversation", fontSize = 13.sp) }, onClick = { page = NotificationMenuPage.Mute }, enabled = loaded,
                 leadingIcon = { MenuIcon(R.drawable.lucide_bell_off) }, trailingIcon = { MenuIcon(R.drawable.lucide_chevron_right) },
+            )
+            if (leaveGroup != null) DropdownMenuItem(
+                text = { Text("Leave group", fontSize = 13.sp) }, onClick = { close(); leaveGroup() },
+                leadingIcon = { MenuIcon(R.drawable.lucide_log_out) },
             )
         }
     }

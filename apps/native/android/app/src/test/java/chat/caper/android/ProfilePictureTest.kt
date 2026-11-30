@@ -51,7 +51,7 @@ class ProfilePictureTest {
             .reactions[0].authors[0].avatarAsset)
         assertEquals(asset, json.decodeFromString<PeopleList>("""{"people":[{"id":"ann000000001","username":"ann","displayName":"Ann","avatarAsset":"$asset","avatarUrl":"$url"}]}""").people[0].avatarAsset)
         assertEquals(asset, json.decodeFromString<DirectConversationList>("""{"conversations":[{"id":"direct000001","peer":{"id":"ann000000001","username":"ann","displayName":"Ann","avatarAsset":"$asset","avatarUrl":"$url"},"lastSeq":"0","readSeq":"0"}]}""")
-            .conversations[0].peer.avatarAsset)
+            .conversations[0].peer!!.avatarAsset)
         assertEquals(asset, json.decodeFromString<FeedbackReporter>("""{"id":"ann000000001","avatarAsset":"$asset","avatarUrl":"$url"}""").avatarAsset)
         assertEquals(asset, json.decodeFromString<PictureCompletion>("""{"id":"$asset","kind":"image","account":{"id":"account00001","avatarAsset":"$asset","avatarUrl":"$url"}}""").account!!.avatarAsset)
     }
@@ -106,7 +106,7 @@ class ProfilePictureTest {
         assertEquals(url, shown.messages[0].replyTo!!.author.avatarUrl)
         assertEquals(asset, shown.messages[1].author.avatarAsset)
         assertEquals(asset, shown.pinnedMessages[0].author.avatarAsset)
-        assertEquals(asset, shown.directConversations[0].peer.avatarAsset)
+        assertEquals(asset, shown.directConversations[0].peer!!.avatarAsset)
         assertEquals(url, shown.pendingMessage!!.author!!.avatarUrl)
         // History, cursors and text are untouched.
         assertEquals(state.messages.map { it.content }, shown.messages.map { it.content })

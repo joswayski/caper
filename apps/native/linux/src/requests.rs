@@ -41,13 +41,18 @@ fn account_of(peer: &DirectPeer) -> BlockedAccount {
 }
 
 impl State {
-    /// The open DM, unless it is your own notes.
+    /// The open two-person DM, unless it is your own notes (or a group).
     pub(super) fn open_peer_direct(&self) -> Option<&DirectConversation> {
         let me = self.account.as_ref().map(|account| account.id.as_str());
         let id = self.direct.as_deref()?;
         self.directs
             .iter()
-            .find(|direct| direct.id == id && Some(direct.peer.id.as_str()) != me)
+            .find(|direct| direct.id == id && direct.peer_id().is_some_and(|peer| Some(peer) != me))
+    }
+
+    /// The open DM's other person, as `open_peer_direct`.
+    pub(super) fn open_peer(&self) -> Option<&DirectPeer> {
+        self.open_peer_direct()?.peer.as_ref()
     }
 
     /// The open conversation when it is an incoming message request.
@@ -58,8 +63,9 @@ impl State {
 
     /// The open DM is with someone you blocked.
     pub(super) fn open_blocked(&self) -> bool {
-        self.open_peer_direct()
-            .is_some_and(|direct| direct.blocked || self.blocked(&direct.peer.id))
+        self.open_peer_direct().is_some_and(|direct| {
+            direct.blocked || direct.peer_id().is_some_and(|id| self.blocked(id))
+        })
     }
 
     pub(super) fn incoming_requests(&self) -> impl Iterator<Item = &DirectConversation> {
@@ -101,22 +107,17 @@ impl App {
             .connect_clicked(move |_| app.answer_request(Answer::Declining));
         let app = self.clone();
         ui.request.block.connect_clicked(move |_| {
-            let target = app
-                .state
-                .borrow()
-                .open_request()
-                .map(|direct| (account_of(&direct.peer), direct.id.clone()));
+            let target =
+                app.state.borrow().open_request().and_then(|direct| {
+                    Some((account_of(direct.peer.as_ref()?), direct.id.clone()))
+                });
             if let Some((account, id)) = target {
                 app.confirm_block(account, Some(id));
             }
         });
         let app = self.clone();
         ui.request.unblock.connect_clicked(move |_| {
-            let account = app
-                .state
-                .borrow()
-                .open_peer_direct()
-                .map(|direct| account_of(&direct.peer));
+            let account = app.state.borrow().open_peer().map(account_of);
             if let Some(account) = account {
                 app.state.borrow_mut().requests.error = None;
                 app.set_block(account, false, None);
@@ -250,15 +251,16 @@ impl App {
             return;
         }
         for request in requests {
+            let Some(peer) = &request.peer else { continue };
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             line.add_css_class("request-row");
             let avatar = AvatarView::new(22, false);
             avatar.set(&self.images, &peer_avatar(request));
             line.append(&avatar.root);
-            let name = label(&request.peer.display_name, &[]);
+            let name = label(&peer.display_name, &[]);
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             line.append(&name);
-            let user = label(&format!("@{}", request.peer.username), &["muted"]);
+            let user = label(&format!("@{}", peer.username), &["muted"]);
             user.set_ellipsize(gtk::pango::EllipsizeMode::End);
             user.set_hexpand(true);
             user.set_xalign(0.0);
@@ -267,7 +269,7 @@ impl App {
                 "GtkListBoxRow",
                 &format!(
                     "Message request from {} @{}",
-                    request.peer.display_name, request.peer.username
+                    peer.display_name, peer.username
                 ),
             );
             row.set_child(Some(&line));
@@ -297,7 +299,10 @@ impl App {
         if let Some(direct) = waiting {
             bar.waiting.set_label(&format!(
                 "Waiting for @{} to accept. They'll see your messages when they do.",
-                direct.peer.username
+                direct
+                    .peer
+                    .as_ref()
+                    .map_or("", |peer| peer.username.as_str())
             ));
         }
         let error = state.requests.error.as_deref().unwrap_or_default();
@@ -306,14 +311,17 @@ impl App {
         let busy = state.requests.busy;
         bar.accept.set_visible(request.is_some());
         bar.decline.set_visible(request.is_some());
-        bar.block
-            .set_visible(request.is_some_and(|direct| !state.protected(&direct.peer.id)));
+        bar.block.set_visible(
+            request
+                .and_then(DirectConversation::peer_id)
+                .is_some_and(|id| !state.protected(id)),
+        );
         bar.unblock.set_visible(blocked);
-        if let Some(direct) = request {
+        if let Some(peer) = request.and_then(|direct| direct.peer.as_ref()) {
             bar.text.set_markup(&format!(
                 "<b>{}</b> (@{}) wants to message you. You don't share a space.",
-                glib::markup_escape_text(&direct.peer.display_name),
-                glib::markup_escape_text(&direct.peer.username),
+                glib::markup_escape_text(&peer.display_name),
+                glib::markup_escape_text(&peer.username),
             ));
             bar.accept.set_label(if busy == Some(Answer::Accepting) {
                 "Accepting…"
@@ -328,9 +336,12 @@ impl App {
             for button in [&bar.accept, &bar.decline, &bar.block] {
                 button.set_sensitive(busy.is_none() && !state.block_busy);
             }
-        } else if let Some(direct) = direct.filter(|_| blocked) {
+        } else if let Some(peer) = direct
+            .and_then(|direct| direct.peer.as_ref())
+            .filter(|_| blocked)
+        {
             bar.text
-                .set_label(&format!("You blocked @{}.", direct.peer.username));
+                .set_label(&format!("You blocked @{}.", peer.username));
             bar.unblock.set_label(if state.block_busy {
                 "Unblocking…"
             } else {

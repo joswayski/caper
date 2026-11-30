@@ -178,6 +178,15 @@ pub enum Command {
         token: String,
         username: String,
     },
+    /// `POST /api/dms/groups`; answers with `DirectCreated` like a DM.
+    /// `separate` starts another group even when one has exactly these people.
+    CreateGroup {
+        generation: u64,
+        navigation: u64,
+        token: String,
+        usernames: Vec<String>,
+        separate: bool,
+    },
     ReadDirect {
         token: String,
         id: String,
@@ -544,6 +553,21 @@ pub enum AccountOperation {
         request: u64,
         code: String,
     },
+    /// Renames a group, adds people or removes someone (yourself leaves).
+    Group {
+        id: String,
+        change: GroupChange,
+    },
+}
+
+/// A change to a group DM from Group settings or Leave group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupChange {
+    /// `None` (or blank) shows the members' names again.
+    Rename(Option<String>),
+    Add(Vec<String>),
+    /// An account ID: your own leaves the group.
+    Remove(String),
 }
 
 #[derive(Debug)]
@@ -616,6 +640,13 @@ pub enum AccountResult {
     InviteJoined {
         request: u64,
         result: Result<JoinedInvite, String>,
+    },
+    /// The updated row after a rename or add; `None` after a removal,
+    /// which answers without one.
+    Group {
+        id: String,
+        change: GroupChange,
+        result: Result<Option<DirectConversation>, String>,
     },
 }
 
@@ -913,7 +944,7 @@ pub enum Event {
         result: Result<(String, Account, Spaces), String>,
         attempts_remaining: Option<u64>,
     },
-    /// `GET /api/dms`, fetched beside the account and spaces by Restore and
+    /// `GET /api/dms?groups=1`, fetched beside the account and spaces by Restore and
     /// VerifyCode and sent right after their `Restored` or `Verified`, so
     /// the list needs no `LoadDirects` at launch. Fenced by the session.
     SignedInDirects {
@@ -2277,6 +2308,19 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
                 .create_direct(&token, &username)
                 .map_err(|error| error.to_string()),
         },
+        Command::CreateGroup {
+            generation,
+            navigation,
+            token,
+            usernames,
+            separate,
+        } => Event::DirectCreated {
+            generation,
+            navigation,
+            result: api
+                .create_group(&token, &usernames, separate)
+                .map_err(|error| error.to_string()),
+        },
         Command::ReadDirect { token, id, seq } => {
             let _ = api.read_direct(&token, &id, &seq);
             return;
@@ -3004,6 +3048,22 @@ fn execute_account(api: &Api, token: &str, operation: AccountOperation) -> Accou
         AccountOperation::JoinInvite { request, code } => AccountResult::InviteJoined {
             request,
             result: api.join_invite(token, &code).map_err(text),
+        },
+        AccountOperation::Group { id, change } => AccountResult::Group {
+            result: match &change {
+                GroupChange::Rename(name) => {
+                    api.rename_group(token, &id, name.as_deref()).map(Some)
+                }
+                GroupChange::Add(usernames) => {
+                    api.add_group_members(token, &id, usernames).map(Some)
+                }
+                GroupChange::Remove(account) => {
+                    api.remove_group_member(token, &id, account).map(|()| None)
+                }
+            }
+            .map_err(text),
+            id,
+            change,
         },
     }
 }

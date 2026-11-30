@@ -9,7 +9,7 @@ import java.math.BigInteger
 internal fun mainDirects(conversations: List<DirectConversation>): List<DirectConversation> = conversations.filter { !it.incoming }
 
 /** Incoming message requests, in server order. */
-internal fun messageRequests(conversations: List<DirectConversation>): List<DirectConversation> = conversations.filter { it.incoming }
+internal fun messageRequests(conversations: List<DirectConversation>): List<DirectConversation> = conversations.filter { it.incoming && it.peer != null }
 
 /** Counts come from messages, not event sequence gaps; the cursor also gates local reads. */
 internal fun directUnread(conversation: DirectConversation): Boolean = !conversation.incoming && !conversation.blocked &&

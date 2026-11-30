@@ -65,21 +65,53 @@ val DEFAULT_QUICK_REACTIONS = listOf("👍", "❤️", "😂")
     val admin: Boolean = false,
 ) { val canBlock: Boolean get() = !admin && !team }
 /**
- * A DM. [status] is `accepted`, `outgoing` (you asked, they haven't accepted) or
+ * A group DM (docs/media.md "Group DMs"): up to [GROUP_MEMBER_LIMIT] people, you included, in the order they
+ * joined. [name] is null when unset; [title] is the name or the other members' display names.
+ * Only the [ownerId] removes others.
+ */
+@Serializable data class DirectGroup(
+    val name: String? = null,
+    val title: String,
+    val ownerId: String = "",
+    val members: List<DirectPeer> = emptyList(),
+) {
+    /** The members other than [accountId], in join order. */
+    fun others(accountId: String?): List<DirectPeer> = members.filter { it.id != accountId }
+    /** With [members] instead; an unnamed group's title follows the other members' names, as the server writes it. */
+    fun withMembers(members: List<DirectPeer>, accountId: String?): DirectGroup = copy(members = members,
+        title = if (name == null) members.filter { it.id != accountId }.joinToString(", ") { it.displayName }.ifEmpty { title } else title)
+}
+/** Groups hold up to ten people, the caller included. */
+const val GROUP_MEMBER_LIMIT = 10
+/**
+ * A DM: a two-person conversation (or your notes) has [peer]; a group DM has [group] instead (listed only with
+ * `GET /api/dms?groups=1`). [status] is `accepted`, `outgoing` (you asked, they haven't accepted) or
  * `incoming` (a message request to you); old servers omit it, which means
- * accepted. [blocked] is true when you blocked the peer.
+ * accepted. Groups are always accepted. [blocked] is true when you blocked the peer.
  */
 @Serializable data class DirectConversation(
     val id: String,
-    val peer: DirectPeer,
+    val peer: DirectPeer? = null,
     val lastSeq: String,
     val readSeq: String,
     val status: String? = null,
     val blocked: Boolean = false,
     val unreadCount: Long? = null,
+    val group: DirectGroup? = null,
 ) {
     val incoming: Boolean get() = status == "incoming"
     val outgoing: Boolean get() = status == "outgoing"
+    /** What the conversation is called: the peer's name, or the group's title. */
+    val title: String get() = group?.title ?: peer?.displayName.orEmpty()
+    /** The two-person DM's other side when it is [accountId]: your notes. */
+    fun isSelf(accountId: String?): Boolean = accountId != null && peer?.id == accountId
+    /** Everyone shown for it: the peer, or the group's members. */
+    val people: List<DirectPeer> get() = group?.members ?: listOfNotNull(peer)
+}
+/** The existing group whose members are exactly [accountIds] (yours included), or null. */
+fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<String>): DirectConversation? {
+    val wanted = accountIds.toSet()
+    return conversations.firstOrNull { conversation -> conversation.group?.members?.mapTo(HashSet()) { it.id } == wanted }
 }
 @Serializable data class BlockedAccount(
     val id: String, val username: String, val displayName: String, val avatarId: Int? = null,
@@ -806,7 +838,7 @@ data class AppUiState(
     /** You can write, react, pin and edit here: a joined channel, not a message request still waiting
      * for your answer, and not a DM with someone you blocked (the server refuses those too). */
     val canParticipate: Boolean get() = selectedChannel?.joined == true && selectedDirect?.let {
-        it.incoming || it.blocked || it.peer.id in blockedIds
+        it.incoming || it.blocked || it.peer?.id in blockedIds
     } != true
 
     /** The open DM, when one is selected. */

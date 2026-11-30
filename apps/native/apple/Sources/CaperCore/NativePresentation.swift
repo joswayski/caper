@@ -22,12 +22,14 @@ public enum NativePresentation {
     public static func errorMessage(_ error: Error) -> String { FriendlyError.message(for: error) }
 
     public static func directMessageNotice(_ conversation: DirectMessageConversation) -> String? {
+        // Groups have no requests or blocks of their own.
+        guard let peer = conversation.peer else { return nil }
         if conversation.status == .incoming {
-            let prompt = MessageRequests.prompt(for: conversation.peer)
+            let prompt = MessageRequests.prompt(for: peer)
             return prompt.name + prompt.detail
         }
-        if conversation.blocked { return MessageRequests.blockedNotice(for: conversation.peer) }
-        if conversation.status == .outgoing { return MessageRequests.waitingNotice(for: conversation.peer) }
+        if conversation.blocked { return MessageRequests.blockedNotice(for: peer) }
+        if conversation.status == .outgoing { return MessageRequests.waitingNotice(for: peer) }
         return nil
     }
 
@@ -335,8 +337,9 @@ extension AppModel {
             return .visit(reporter: visit.reporter, messages: chat.messages, people: people, accountID: viewerID)
         }
         if let selectedDirectMessageID {
-            return .direct(peer: directMessages.first { $0.id == selectedDirectMessageID }?.peer,
-                people: people, accountID: viewerID)
+            let conversation = directMessages.first { $0.id == selectedDirectMessageID }
+            if let group = conversation?.group { return .group(group, accountID: viewerID) }
+            return .direct(peer: conversation?.peer, people: people, accountID: viewerID)
         }
         return .space(members: detail?.members ?? [], excluding: viewerID)
     }

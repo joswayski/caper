@@ -52,7 +52,7 @@ class ProfileUpdatesTest {
             assertEquals(Triple("maya_new", "Maya New", newAsset), it.single().picture())
             assertEquals(newUrl, it.single().avatarUrl)
         }
-        val peer = after.directConversations.single().peer
+        val peer = after.directConversations.single().peer!!
         assertEquals(listOf("maya_new", "Maya New", newAsset, newUrl), listOf(peer.username, peer.displayName, peer.avatarAsset, peer.avatarUrl))
         assertEquals("the open DM is titled with the new name", "Maya New", after.selectedChannel!!.name)
         assertEquals(before.selectedChannel!!.id, after.selectedChannel!!.id)
@@ -85,7 +85,7 @@ class ProfileUpdatesTest {
         val removed = state().withPerson(ProfilePerson(maya, "maya", "Maya", 312))
         assertNull(removed.selectedSpace!!.members[1].avatarAsset)
         assertNull(removed.messages.single().pin!!.author.avatarUrl)
-        assertNull(removed.directConversations.single().peer.avatarAsset)
+        assertNull(removed.directConversations.single().peer!!.avatarAsset)
         assertEquals(312, removed.messages.single().replyTo!!.author.avatarId)
     }
 

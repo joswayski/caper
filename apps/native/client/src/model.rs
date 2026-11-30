@@ -421,11 +421,122 @@ fn direct_status<'de, D: serde::Deserializer<'de>>(
     )
 }
 
+/// A group DM's name and members (`GET /api/dms?groups=1`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectGroup {
+    /// `None` shows `title`, the other members' names.
+    #[serde(default)]
+    pub name: Option<String>,
+    pub title: String,
+    /// Who started it (or took over); only they remove others.
+    pub owner_id: String,
+    /// In join order, you included. They carry a DM peer's fields.
+    pub members: Vec<DirectPeer>,
+}
+
+/// Groups hold up to ten people, you included.
+pub const GROUP_MEMBER_LIMIT: usize = 10;
+/// Under "No messages yet." in a group.
+pub const GROUP_EMPTY_NOTE: &str = "Only the people in this group can read it.";
+/// Under the Group settings name field.
+pub const GROUP_NAME_NOTE: &str =
+    "Leave it empty to show members’ names. Everyone in the group sees it.";
+/// Under the Group settings username field.
+pub const GROUP_ADD_NOTE: &str = "You can add people you share a space or a DM with.";
+/// The Group settings username field once the group is full.
+pub const GROUP_FULL_PLACEHOLDER: &str = "Groups hold up to 10 people";
+/// In the "Leave <title>?" confirmation.
+pub const LEAVE_GROUP_NOTE: &str = "You’ll stop getting its messages and it leaves your list. Your messages stay, and anyone in the group can add you back.";
+/// When New message's people already make up one of your groups.
+pub const EXISTING_GROUP_NOTE: &str = "You already have a group with these people.";
+/// Under the New message title.
+pub const NEW_MESSAGE_NOTE: &str = "Message one person, or add more to start a group of up to 10.";
+
+impl DirectGroup {
+    /// The group's picture as on web: two of its other members, the front
+    /// one first (just one when you are alone with them, yourself when
+    /// everyone else left).
+    pub fn faces(&self, me: Option<&str>) -> Vec<&DirectPeer> {
+        let others: Vec<&DirectPeer> = self
+            .members
+            .iter()
+            .filter(|member| Some(member.id.as_str()) != me)
+            .collect();
+        let pool = if others.is_empty() {
+            self.members.iter().collect()
+        } else {
+            others
+        };
+        pool.into_iter().take(2).collect()
+    }
+
+    pub fn is_owner(&self, me: Option<&str>) -> bool {
+        me == Some(self.owner_id.as_str())
+    }
+
+    pub fn full(&self) -> bool {
+        self.members.len() >= GROUP_MEMBER_LIMIT
+    }
+
+    /// "Members N of 10" in Group settings.
+    pub fn count_label(&self) -> String {
+        format!("{} of {GROUP_MEMBER_LIMIT}", self.members.len())
+    }
+
+    /// A Group settings member's second line: "@maya · Owner · You".
+    pub fn member_detail(&self, member: &DirectPeer, me: Option<&str>) -> String {
+        let mut detail = format!("@{}", member.username);
+        if member.id == self.owner_id {
+            detail.push_str(" · Owner");
+        }
+        if Some(member.id.as_str()) == me {
+            detail.push_str(" · You");
+        }
+        detail
+    }
+
+    /// The owner removes anyone but themselves (who leave instead).
+    pub fn can_remove(&self, member: &str, me: Option<&str>) -> bool {
+        self.is_owner(me) && Some(member) != me
+    }
+
+    /// `@`-mention candidates: everyone in it but you.
+    pub fn others(&self, me: Option<&str>) -> impl Iterator<Item = &DirectPeer> {
+        self.members
+            .iter()
+            .filter(move |member| Some(member.id.as_str()) != me)
+    }
+}
+
+/// The group whose current members are exactly these accounts (you
+/// included), which New message offers to open instead of starting another.
+pub fn group_with<'a>(
+    conversations: &'a [DirectConversation],
+    accounts: &[&str],
+) -> Option<&'a DirectConversation> {
+    let wanted: BTreeSet<&str> = accounts.iter().copied().collect();
+    conversations.iter().find(|direct| {
+        direct.group.as_ref().is_some_and(|group| {
+            group.members.len() == wanted.len()
+                && group
+                    .members
+                    .iter()
+                    .all(|member| wanted.contains(member.id.as_str()))
+        })
+    })
+}
+
+/// A two-person DM (or your notes) has `peer`; a group DM has `group`
+/// instead. Rows with neither are dropped when the list decodes.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectConversation {
     pub id: String,
-    pub peer: DirectPeer,
+    #[serde(default)]
+    pub peer: Option<DirectPeer>,
+    #[serde(default)]
+    pub group: Option<DirectGroup>,
     pub last_seq: String,
     pub read_seq: String,
     /// Authoritative incoming timeline message count; old servers omit it.
@@ -484,13 +595,65 @@ impl DirectConversation {
 
     /// Under "No messages yet." in this DM (your own DM has its own line).
     pub fn empty_note(&self) -> String {
-        if self.peer.team {
-            TEAM_DM_NOTE.to_owned()
-        } else {
-            format!(
+        match &self.peer {
+            Some(peer) if peer.team => TEAM_DM_NOTE.to_owned(),
+            Some(peer) => format!(
                 "Only you and {} can read this conversation.",
-                self.peer.display_name
-            )
+                peer.display_name
+            ),
+            None => GROUP_EMPTY_NOTE.to_owned(),
+        }
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.group.is_some()
+    }
+
+    /// What it is called: the peer's name, or the group's title.
+    pub fn title(&self) -> &str {
+        match (&self.group, &self.peer) {
+            (Some(group), _) => &group.title,
+            (None, Some(peer)) => &peer.display_name,
+            (None, None) => "",
+        }
+    }
+
+    /// The other person's account ID in a two-person DM; `None` in a group.
+    pub fn peer_id(&self) -> Option<&str> {
+        self.peer.as_ref().map(|peer| peer.id.as_str())
+    }
+
+    /// A two-person DM (or your notes, when `id` is yours) with this account.
+    pub fn is_with(&self, id: &str) -> bool {
+        self.peer_id() == Some(id)
+    }
+
+    /// Everyone named in the row: the peer, or the group's members.
+    pub fn people(&self) -> impl Iterator<Item = &DirectPeer> {
+        self.peer
+            .iter()
+            .chain(self.group.iter().flat_map(|group| &group.members))
+    }
+
+    /// Someone's saved name and picture on every copy this row holds.
+    pub fn apply_person(&mut self, update: &PersonUpdate) -> bool {
+        let mut changed = false;
+        if let Some(peer) = &mut self.peer {
+            changed |= peer.apply_person(update);
+        }
+        if let Some(group) = &mut self.group {
+            for member in &mut group.members {
+                changed |= member.apply_person(update);
+            }
+        }
+        changed
+    }
+
+    /// The owner removed someone (`DELETE` answers without the row): the
+    /// copy here drops them until the list reloads.
+    pub fn without_member(&mut self, member: &str) {
+        if let Some(group) = &mut self.group {
+            group.members.retain(|item| item.id != member);
         }
     }
 }
@@ -608,7 +771,17 @@ fn voice_started_default() -> bool {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct DirectConversations {
+    #[serde(deserialize_with = "named_conversations")]
     pub conversations: Vec<DirectConversation>,
+}
+
+/// Drops a row with neither a peer nor a group, which nothing could name.
+fn named_conversations<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<DirectConversation>, D::Error> {
+    let mut conversations = Vec::<DirectConversation>::deserialize(deserializer)?;
+    conversations.retain(|direct| direct.peer.is_some() || direct.group.is_some());
+    Ok(conversations)
 }
 
 /// Spectators receive identity and status, never media track capabilities.
@@ -3060,8 +3233,83 @@ mod tests {
             direct.empty_note(),
             "Only you and Maya can read this conversation."
         );
-        direct.peer.team = true;
+        direct.peer.as_mut().unwrap().team = true;
         assert_eq!(direct.empty_note(), TEAM_DM_NOTE);
+    }
+
+    #[test]
+    fn group_rows_decode_without_a_peer_and_match_their_members() {
+        let parsed: DirectConversations = serde_json::from_value(serde_json::json!({
+            "conversations": [
+                {"id": "grp1", "lastSeq": "4", "readSeq": "2", "unreadCount": 2,
+                 "status": "accepted", "blocked": false,
+                 "group": {"name": null, "title": "Maya, Alex", "ownerId": "me",
+                    "members": [
+                        {"id": "me", "username": "you", "displayName": "You", "avatarId": 1, "admin": false},
+                        {"id": "maya", "username": "maya", "displayName": "Maya", "avatarId": 2,
+                         "avatarAsset": "pic", "avatarUrl": "https://cdn.caper.chat/assets/pic", "admin": false},
+                        {"id": "alex", "username": "alex", "displayName": "Alex", "avatarId": null, "admin": true}
+                    ]}},
+                {"id": "dm1", "lastSeq": "0", "readSeq": "0",
+                 "peer": {"id": "maya", "username": "maya", "displayName": "Maya"}},
+                {"id": "broken", "lastSeq": "0", "readSeq": "0"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(parsed.conversations.len(), 2, "a row naming no one drops");
+        let group = &parsed.conversations[0];
+        assert!(group.is_group() && group.peer.is_none());
+        assert_eq!(group.title(), "Maya, Alex");
+        assert!(group.has_unread());
+        assert_eq!(group.empty_note(), GROUP_EMPTY_NOTE);
+        assert!(!group.is_with("maya"), "a group is no DM with one person");
+        assert!(parsed.conversations[1].is_with("maya"));
+        let details = group.group.as_ref().unwrap();
+        let faces: Vec<_> = details
+            .faces(Some("me"))
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(faces, ["maya", "alex"]);
+        assert!(details.faces(Some("me"))[0].picture().is_some());
+        assert_eq!(
+            details.member_detail(&details.members[0], Some("me")),
+            "@you · Owner · You"
+        );
+        assert!(details.can_remove("maya", Some("me")));
+        assert!(!details.can_remove("me", Some("me")), "you leave instead");
+        assert!(
+            !details.can_remove("me", Some("maya")),
+            "only the owner removes"
+        );
+        assert_eq!(details.count_label(), "3 of 10");
+        let others: Vec<_> = details.others(Some("me")).map(|p| p.id.as_str()).collect();
+        assert_eq!(others, ["maya", "alex"]);
+
+        let all = &parsed.conversations;
+        assert_eq!(
+            group_with(all, &["alex", "me", "maya"]).map(|d| d.id.as_str()),
+            Some("grp1")
+        );
+        assert_eq!(group_with(all, &["me", "maya"]), None, "a pair is no group");
+        assert_eq!(group_with(all, &["me", "maya", "alex", "sam"]), None);
+
+        let mut renamed = group.clone();
+        assert!(renamed.apply_person(&PersonUpdate {
+            admin: None,
+            id: "alex".into(),
+            username: None,
+            display_name: Some("Alex R".into()),
+            avatar_id: None,
+            avatar_asset: None,
+            avatar_url: None,
+        }));
+        assert_eq!(
+            renamed.group.as_ref().unwrap().members[2].display_name,
+            "Alex R"
+        );
+        renamed.without_member("alex");
+        assert_eq!(renamed.people().count(), 2);
     }
 
     #[test]
@@ -3173,7 +3421,16 @@ mod tests {
                 "lastSeq": "1", "readSeq": "1"}]
         }))
         .unwrap();
-        assert_eq!(peer.conversations[0].peer.picture().unwrap().url, Some(url));
+        assert_eq!(
+            peer.conversations[0]
+                .peer
+                .as_ref()
+                .unwrap()
+                .picture()
+                .unwrap()
+                .url,
+            Some(url)
+        );
         let roster: Vec<VoiceOccupant> = serde_json::from_value(serde_json::json!([
             {"id": "u1", "name": "Ana", "muted": false, "deafened": false, "avatarAsset": "pic1"}
         ]))
@@ -4854,7 +5111,10 @@ mod tests {
         let parsed: DirectConversations = serde_json::from_str(payload).unwrap();
         let direct = &parsed.conversations[0];
         assert_eq!(direct.id, "dm0000000001");
-        assert_eq!(direct.peer.display_name, "TEST FIXTURE Alex");
+        assert_eq!(
+            direct.peer.as_ref().unwrap().display_name,
+            "TEST FIXTURE Alex"
+        );
         assert_eq!(sequence(&direct.last_seq), Ok(12));
         assert_eq!(sequence(&direct.read_seq), Ok(9));
         assert_eq!(direct.unread_count, None, "old servers omit the count");
@@ -4870,17 +5130,20 @@ mod tests {
             "old servers omit status"
         );
         assert!(!direct.blocked, "old servers omit blocked");
-        assert!(!direct.peer.team, "old servers omit team");
-        assert!(!direct.peer.admin, "old servers omit admin");
+        assert!(!direct.peer.as_ref().unwrap().team, "old servers omit team");
+        assert!(
+            !direct.peer.as_ref().unwrap().admin,
+            "old servers omit admin"
+        );
         let caper: DirectConversations = serde_json::from_value(serde_json::json!({
             "conversations": [{"id": "dm0000000009", "lastSeq": "0", "readSeq": "0",
                 "status": "accepted",
                 "peer": {"id": "team", "username": "caper", "displayName": "Caper", "team": true, "admin": true}}]
         }))
         .unwrap();
-        assert!(caper.conversations[0].peer.team);
-        assert!(caper.conversations[0].peer.admin);
-        assert_eq!(direct.peer.avatar_id, None);
+        assert!(caper.conversations[0].peer.as_ref().unwrap().team);
+        assert!(caper.conversations[0].peer.as_ref().unwrap().admin);
+        assert_eq!(direct.peer.as_ref().unwrap().avatar_id, None);
     }
 
     #[test]
@@ -4912,7 +5175,10 @@ mod tests {
                 (DirectStatus::Accepted, false),
             ]
         );
-        assert_eq!(parsed.conversations[0].peer.avatar_id, Some(412));
+        assert_eq!(
+            parsed.conversations[0].peer.as_ref().unwrap().avatar_id,
+            Some(412)
+        );
         let blocks: Blocks = serde_json::from_value(serde_json::json!({"blocks": [
             {"id": "member000001", "username": "maya", "displayName": "Maya", "avatarId": null}
         ]}))

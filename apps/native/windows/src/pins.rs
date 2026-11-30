@@ -439,6 +439,32 @@ impl App {
         })
     }
 
+    /// The header's Group settings (client DIPs) in a group DM, left of
+    /// Pins.
+    pub fn group_button_rect(&self) -> Option<Rect> {
+        let (px, ..) = self.pins_button_rect()?;
+        self.live
+            .as_ref()
+            .and_then(|l| l.open_group())
+            .map(|_| (px - 34.0, (HEADER_H - 28.0) / 2.0, 28.0, 28.0))
+    }
+
+    pub fn on_group_button(&self, x: f32, y: f32) -> bool {
+        self.group_button_rect().is_some_and(|r| contains(r, x, y))
+    }
+
+    /// Group settings for the open group DM.
+    pub fn open_open_group_settings(&mut self) {
+        let id = self
+            .live
+            .as_ref()
+            .and_then(|l| l.open_group())
+            .map(|d| d.id.clone());
+        if let Some(id) = id {
+            self.open_group_settings(&id, false);
+        }
+    }
+
     pub fn on_pins_button(&self, x: f32, y: f32) -> bool {
         self.pins_button_rect().is_some_and(|r| contains(r, x, y))
     }

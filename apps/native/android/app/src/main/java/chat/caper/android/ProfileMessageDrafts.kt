@@ -144,17 +144,18 @@ internal class ProfileMessageDrafts(private val api: CaperApi) {
         }
         writable()
         if (keys.isNotEmpty() && keys.none { findFile(person, it) != null }) throw CancellationException("Draft removed.")
-        val conversation = directs().firstOrNull {
-            if (id != null) it.peer.id == id else it.peer.username.equals(username, ignoreCase = true)
-        } ?: conversations[person] ?: run {
-            val existing = api.directConversations(token).conversations.firstOrNull {
-                if (id != null) it.peer.id == id else it.peer.username.equals(username, ignoreCase = true)
-            }
+        // A profile's message goes to the two-person DM, never a group the person is in.
+        fun recipient(conversation: DirectConversation): Boolean {
+            val peer = conversation.peer ?: return false
+            return if (id != null) peer.id == id else peer.username.equals(username, ignoreCase = true)
+        }
+        val conversation = directs().firstOrNull(::recipient) ?: conversations[person] ?: run {
+            val existing = api.directConversations(token).conversations.firstOrNull(::recipient)
             writable(existing)
             existing ?: api.startDirectConversation(token, username)
         }
         writable(conversation)
-        require(if (id != null) conversation.peer.id == id else conversation.peer.username.equals(username, ignoreCase = true)) { "Direct message recipient mismatch." }
+        require(recipient(conversation)) { "Direct message recipient mismatch." }
         conversations[person] = conversation
         uploadFiles(person, conversation.id, token, keys, request) { writable(conversation) }
         conversation
@@ -167,7 +168,7 @@ internal class ProfileMessageDrafts(private val api: CaperApi) {
         item.conversationId?.let { id ->
             val direct = api.directConversations(token).conversations.firstOrNull { it.id == id }
             if (request != epoch) throw CancellationException("Signed out.")
-            check(direct != null && !direct.incoming && !direct.blocked && direct.peer.id !in blocked()) {
+            check(direct != null && !direct.incoming && !direct.blocked && direct.peer?.id !in blocked()) {
                 "This conversation is not available for replies. Open it to review access or requests."
             }
         }

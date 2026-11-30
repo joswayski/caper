@@ -399,6 +399,36 @@ final class APIClientTests: XCTestCase {
         XCTAssertFalse(chat.threadUnread(rootID))
     }
 
+    func testGroupDirectMessageRequests() async throws {
+        let group = #"{"id":"dm0000000009","group":{"name":null,"title":"Maya, Alex","ownerId":"me","members":[{"id":"me","username":"me","displayName":"Me"},{"id":"member000001","username":"maya","displayName":"Maya"},{"id":"member000002","username":"alex","displayName":"Alex"}]},"lastSeq":"0","readSeq":"0","status":"accepted","blocked":false}"#
+        var seen: [(String, String, [String: Any]?)] = []
+        MockURLProtocol.handler = { request in
+            let body = try requestBodyData(request).flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            seen.append((request.httpMethod ?? "", request.url?.path ?? "", body))
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/api/dms"):
+                // Without groups=1 the server leaves groups out for older builds.
+                XCTAssertEqual(URLComponents(url: request.url!, resolvingAgainstBaseURL: true)?.queryItems, [URLQueryItem(name: "groups", value: "1")])
+                return (200, Data(#"{"conversations":[\#(group)]}"#.utf8))
+            case ("DELETE", _): return (204, Data())
+            default: return (200, Data(group.utf8))
+            }
+        }
+        let api = client()
+        let listed = try await api.directMessages()
+        XCTAssertEqual(listed.first?.group?.title, "Maya, Alex")
+        _ = try await api.createGroupDirectMessage(usernames: ["maya", "alex"], separate: true)
+        _ = try await api.renameGroup(id: "dm0000000009", name: nil)
+        _ = try await api.addGroupMembers(id: "dm0000000009", usernames: ["sam"])
+        try await api.removeGroupMember(id: "dm0000000009", accountID: "member000002")
+        XCTAssertEqual(seen.map { "\($0.0) \($0.1)" }, ["GET /api/dms", "POST /api/dms/groups", "PATCH /api/dms/dm0000000009/group",
+                                                       "POST /api/dms/dm0000000009/members", "DELETE /api/dms/dm0000000009/members/member000002"])
+        XCTAssertEqual(seen[1].2?["usernames"] as? [String], ["maya", "alex"])
+        XCTAssertEqual(seen[1].2?["new"] as? Bool, true)
+        XCTAssertTrue(seen[2].2?["name"] is NSNull, "clearing a name sends null, not an omitted field")
+        XCTAssertEqual(seen[3].2?["usernames"] as? [String], ["sam"])
+    }
+
     func testReleaseNotesArePublicBoundedAndPinnedToSourceRevision() async throws {
         let revision = String(repeating: "a", count: 40)
         func body(_ sha: String) -> Data {
@@ -3003,7 +3033,7 @@ final class APIClientTests: XCTestCase {
         let listed = try await api.directMessages()
         XCTAssertTrue(listed[0].unread)
         let created = try await api.createDirectMessage(username: "exact_name")
-        XCTAssertEqual(created.peer.displayName, "Exact Name")
+        XCTAssertEqual(created.peer?.displayName, "Exact Name")
         try await api.markDirectMessageRead(id: created.id, seq: "12")
         XCTAssertEqual(requests.map { "\($0.0) \($0.1)" }, ["GET /api/dms", "POST /api/dms", "POST /api/dms/dm0000000001/read"])
         XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(requests[1].2)) as? [String: String], ["username": "exact_name"])
@@ -3169,7 +3199,7 @@ final class APIClientTests: XCTestCase {
         }
         let accepted = try await api.acceptDirectMessage(id: "dm0000000003")
         XCTAssertEqual(accepted.status, .accepted)
-        XCTAssertEqual(accepted.peer.avatarId, 412)
+        XCTAssertEqual(accepted.peer?.avatarId, 412)
         try await api.declineDirectMessage(id: "dm0000000003")
         try await api.block(accountID: "member000001")
         let blocked = try await api.blocks()
@@ -3279,7 +3309,7 @@ final class APIClientTests: XCTestCase {
         model.account = Account(id: "owner0000001", username: "owner", displayName: "Owner")
         let source = DirectMessageConversation(id: "dm0000000001", peer: DirectMessagePeer(id: "source", username: "source", displayName: "Source"), lastSeq: "0", readSeq: "0")
         let destination = DirectMessageConversation(id: "dm0000000002", peer: DirectMessagePeer(id: "peer00000001", username: "jordan", displayName: "Jordan"), lastSeq: "0", readSeq: "0", status: .outgoing)
-        let person = MentionCardPerson(id: destination.peer.id, username: "jordan", displayName: "Jordan", avatarId: nil, isSelf: false)
+        let person = MentionCardPerson(id: try XCTUnwrap(destination.peer).id, username: "jordan", displayName: "Jordan", avatarId: nil, isSelf: false)
         model.directMessages = [source]
         var creates = 0
         var bodies: [[String: String]] = []
@@ -3400,7 +3430,7 @@ final class APIClientTests: XCTestCase {
         model.account = Account(id: "owner0000001", username: "owner", displayName: "Owner")
         model.selectedChannelID = "chan00000001"
         let incoming = DirectMessageConversation(id: "dm0000000002", peer: DirectMessagePeer(id: "peer00000001", username: "jordan", displayName: "Jordan"), lastSeq: "1", readSeq: "0", status: .incoming)
-        let person = MentionCardPerson(id: incoming.peer.id, username: "jordan", displayName: "Jordan", avatarId: nil, isSelf: false)
+        let person = MentionCardPerson(id: try XCTUnwrap(incoming.peer).id, username: "jordan", displayName: "Jordan", avatarId: nil, isSelf: false)
         let draft = model.profileMessageDraft(personID: person.id)
         draft.text = "Keep this request reply"
         let file = try AttachmentStaging.stage(data: Data([4, 5]), filename: "reply.txt")
@@ -3685,7 +3715,7 @@ final class APIClientTests: XCTestCase {
         // A rename whose live event was missed: the next list refresh repairs the header too.
         peerName = "Peer Renamed"
         await model.refreshDirectMessages()
-        XCTAssertEqual(model.directMessages.first?.peer.displayName, "Peer Renamed")
+        XCTAssertEqual(model.directMessages.first?.peer?.displayName, "Peer Renamed")
         XCTAssertEqual(model.chat.channelName, "Peer Renamed")
         await model.logout()
     }

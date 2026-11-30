@@ -24,7 +24,7 @@ class RequestsTest {
             .conversations.single()
         assertNull(old.status)
         assertFalse(old.incoming || old.outgoing || old.blocked)
-        assertNull(old.peer.avatarId)
+        assertNull(old.peer!!.avatarId)
         assertEquals(listOf(old), mainDirects(listOf(old)))
         assertTrue(directUnread(old))
     }
@@ -36,7 +36,7 @@ class RequestsTest {
             {"id":"direct000003","peer":{"id":"jordan000001","username":"jordan","displayName":"Jordan","avatarId":412},"lastSeq":"2","readSeq":"0","status":"incoming","blocked":false}]}""").conversations
         assertEquals(listOf("accepted", "outgoing", "incoming"), list.map { it.status })
         assertEquals(listOf(true, false, false), list.map { it.blocked })
-        assertEquals(listOf(7, null, 412), list.map { it.peer.avatarId })
+        assertEquals(listOf(7, null, 412), list.map { it.peer!!.avatarId })
         assertTrue(list[1].outgoing)
         assertTrue(list[2].incoming)
         assertEquals("tom000000001", json.decodeFromString<BlockList>("""{"blocks":[{"id":"tom000000001","username":"tom","displayName":"Tom","avatarId":null}]}""").blocks.single().id)

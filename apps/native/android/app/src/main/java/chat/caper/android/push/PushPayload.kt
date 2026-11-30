@@ -44,7 +44,7 @@ internal data class PushPayload(
     val sender: String,
     val senderId: String?,
     val senderAvatarId: Int?,
-    /** `#channel (Space)` for a channel; null for a DM. */
+    /** `#channel (Space)` for a channel, the group's title for a group DM; null for a two-person DM. */
     val conversationTitle: String?,
     val attachment: PushAttachment? = null,
     val notificationId: String? = null,
@@ -62,8 +62,8 @@ internal data class PushPayload(
 
     val channel: String get() = notificationChannelFor(kind, direct)
 
-    /** Channel notifications list each sender under the channel's title; a DM is one person. */
-    val groupConversation: Boolean get() = !direct
+    /** Channel and group DM notifications list each sender under the conversation's title; a DM is one person. */
+    val groupConversation: Boolean get() = !direct || conversationTitle != null
 
     companion object {
         private val externalId = Regex("^[A-Za-z0-9]{12}$")
@@ -93,10 +93,12 @@ internal data class PushPayload(
                 if (!externalId.matches(conversationId) || spaceId != null || channelId != null) return null
             } else if (request || spaceId == null || channelId == null || !externalId.matches(spaceId) || !externalId.matches(channelId)) return null
             val direct = conversationId != null
-            val conversationTitle = if (direct) null else value("conversationTitle")?.limit(MAX_NAME)
             val sender = value("sender")?.limit(MAX_NAME)
             val title = value("title")?.limit(MAX_TITLE)
-                ?: if (direct) sender else listOfNotNull(sender, conversationTitle).joinToString(" · ").ifEmpty { null }
+                ?: if (direct) sender else listOfNotNull(sender, value("conversationTitle")?.limit(MAX_NAME)).joinToString(" · ").ifEmpty { null }
+            // A group DM's message is titled `Sender · Group`; a two-person DM's, the sender alone.
+            val conversationTitle = if (!direct) value("conversationTitle")?.limit(MAX_NAME)
+                else if (kind == "direct.message" && sender != null) title?.removePrefix("$sender · ")?.takeIf { it != title && it.isNotEmpty() } else null
             return PushPayload(
                 kind = kind,
                 messageId = messageId,

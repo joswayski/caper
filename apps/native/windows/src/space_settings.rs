@@ -11,7 +11,7 @@ use crate::invite_people::{Answer, InvitePeople, NAME_ERROR};
 use crate::overlay::{Dialog, Part, Rect, Tone, height, layout, width};
 use crate::text;
 use caper_client::model::Member;
-use caper_client::worker::{AccountOperation, AdminOperation};
+use caper_client::worker::{AccountOperation, AdminOperation, GroupChange};
 use caper_client::{invites, names};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::Result;
@@ -42,7 +42,25 @@ pub const UNSAVED: &str = "You have unsaved changes.";
 pub enum Manage {
     Space,
     Channel(ChannelSettings),
+    /// A group DM's Group settings: `space` is the group's ID and
+    /// `space_name` its title.
+    Group(GroupSettings),
 }
+
+/// You in a group DM: your account, whether you own it (only the owner
+/// removes others), and whether only Leave group was asked for (from a
+/// row's menu: Cancel closes instead of showing the settings).
+pub struct GroupSettings {
+    pub me: String,
+    pub owner: bool,
+    pub leave_only: bool,
+}
+
+/// Under the members' Remove confirmation in a group.
+const GROUP_REMOVAL: &str =
+    "They\u{2019}ll stop getting its messages. Anyone in the group can add them back.";
+/// Above Leave group in Group settings.
+const GROUP_DANGER: &str = "Your messages stay, and anyone in the group can add you back.";
 
 /// A channel's settings: the channel, its saved privacy (the dialog's
 /// `private` holds the draft), whether who has access to it has loaded,
@@ -98,6 +116,42 @@ impl InvitePeople {
             _ => None,
         }
     }
+
+    /// Group settings with the group's saved `name` (empty without one);
+    /// `leave_only` opens straight to Leave group's confirmation.
+    pub fn group_settings(mut self, group: GroupSettings, name: &str) -> Self {
+        self.deleting = group.leave_only;
+        self.manage = Some(Manage::Group(group));
+        self.rename(name);
+        self
+    }
+
+    pub fn group(&self) -> Option<&GroupSettings> {
+        match &self.manage {
+            Some(Manage::Group(g)) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// Whether member `m` has Remove: anyone but the owner in a space or
+    /// channel; in a group, anyone but you, for its owner.
+    pub(crate) fn removable(&self, m: &Member) -> bool {
+        match self.group() {
+            Some(g) => g.owner && m.id != g.me,
+            None => !m.owner,
+        }
+    }
+
+    /// A member's second line: "@maya · Owner", and " · You" in a group.
+    pub(crate) fn member_detail(&self, m: &Member) -> String {
+        let owner = if m.owner { " \u{b7} Owner" } else { "" };
+        let you = if self.group().is_some_and(|g| g.me == m.id) {
+            " \u{b7} You"
+        } else {
+            ""
+        };
+        format!("@{}{owner}{you}", m.username)
+    }
 }
 
 impl Dialog {
@@ -121,6 +175,10 @@ impl Dialog {
         self.inviting.as_ref()?.channel()
     }
 
+    pub(crate) fn settings_group(&self) -> Option<&GroupSettings> {
+        self.inviting.as_ref()?.group()
+    }
+
     pub fn name_text(&self) -> String {
         self.inviting.as_ref().map_or_else(String::new, |ip| {
             String::from_utf16_lossy(&ip.numbers[NAME as usize].text)
@@ -136,6 +194,7 @@ impl Dialog {
         let name = self.name_text();
         match &ip.manage {
             Some(Manage::Space) => name != ip.saved,
+            Some(Manage::Group(_)) => name.trim() != ip.saved,
             Some(Manage::Channel(c)) => name != ip.saved || self.private != c.private,
             None => false,
         }
@@ -158,7 +217,9 @@ impl Dialog {
     }
 
     pub fn manage_label(&self) -> &'static str {
-        if self.settings_channel().is_some() {
+        if self.settings_group().is_some() {
+            "Group name"
+        } else if self.settings_channel().is_some() {
             "Channel name"
         } else {
             "Space name"
@@ -194,6 +255,12 @@ impl Dialog {
     /// means.
     pub fn removal(&self) -> Option<(String, String)> {
         let ip = self.inviting.as_deref()?;
+        if ip.deleting && ip.group().is_some() {
+            return Some((
+                format!("Leave {}?", ip.space_name),
+                caper_client::model::LEAVE_GROUP_NOTE.into(),
+            ));
+        }
         if ip.deleting {
             return Some((
                 self.delete_label().into(),
@@ -206,6 +273,12 @@ impl Dialog {
             .iter()
             .find(|m| m.id == *id)
             .map_or("", |m| m.display_name.as_str());
+        if ip.group().is_some() {
+            return Some((
+                format!("Remove {name} from the group?"),
+                GROUP_REMOVAL.into(),
+            ));
+        }
         Some(match ip.channel() {
             Some(_) => (
                 format!("Remove {name} from #{}?", ip.saved),
@@ -224,7 +297,9 @@ impl Dialog {
 
     /// The danger zone's button, and its confirmation's title.
     pub fn delete_label(&self) -> &'static str {
-        if self.settings_channel().is_some() {
+        if self.settings_group().is_some() {
+            "Leave group"
+        } else if self.settings_channel().is_some() {
             "Delete channel"
         } else {
             "Delete space"
@@ -237,6 +312,13 @@ impl Dialog {
             return String::new();
         };
         let channel = ip.channel().is_some();
+        if ip.group().is_some() {
+            return if k == crate::invite_people::DELETION {
+                caper_client::model::LEAVE_GROUP_NOTE.into()
+            } else {
+                GROUP_DANGER.into()
+            };
+        }
         match (k == crate::invite_people::DELETION, channel) {
             (false, true) => "Delete this channel for everyone in the space.".into(),
             (false, false) => "Delete this space and all its channels for every member.".into(),
@@ -257,8 +339,12 @@ impl Dialog {
             .as_deref()
             .and_then(|ip| ip.members.get(k))
             .map_or_else(String::new, |m| {
-                let owner = if m.owner { " \u{b7} Owner" } else { "" };
-                format!("{} @{}{owner}", m.display_name, m.username)
+                let detail = self
+                    .inviting
+                    .as_deref()
+                    .map(|ip| ip.member_detail(m))
+                    .unwrap_or_default();
+                format!("{} {detail}", m.display_name)
             })
     }
 
@@ -282,6 +368,16 @@ impl Dialog {
         if f.text != ip.seen[NAME as usize] {
             ip.seen[NAME as usize] = f.text.clone();
             ip.name_error = None;
+        }
+    }
+
+    /// What the hint under the name says: a channel's privacy, or that a
+    /// group's name is everyone's.
+    pub(crate) fn manage_hint(&self) -> String {
+        if self.settings_group().is_some() {
+            caper_client::model::GROUP_NAME_NOTE.into()
+        } else {
+            self.privacy_note()
         }
     }
 
@@ -312,6 +408,12 @@ impl Dialog {
             parts.push((Part::Number(NAME), (0.0, y, inner - sw - 8.0, CONTROL_H)));
             parts.push((Part::SaveName, (inner - sw, y, sw, CONTROL_H)));
             y += CONTROL_H;
+            if self.settings_group().is_some() {
+                y += 6.0;
+                let h = text_h(&self.manage_hint(), &g.formats.direct_note)?;
+                parts.push((Part::Hint, (0.0, y, inner, h)));
+                y += h;
+            }
         }
         if let Some(e) = self.inviting.as_ref().and_then(|ip| ip.name_error.as_ref()) {
             y += 8.0;
@@ -345,11 +447,12 @@ impl Dialog {
         if ip.manage.is_none() || self.members_loading() || ip.members.is_empty() {
             return Ok(y);
         }
-        // Everyone but the owner has Remove, as on web.
+        // Everyone but the owner has Remove, as on web (in a group, the
+        // owner removes anyone else).
         let rw = width(&layout(g, "Remove", &g.formats.button, 1e6)?) + 24.0;
         y += 12.0;
         for (k, m) in ip.members.iter().enumerate() {
-            if m.owner {
+            if !ip.removable(m) {
                 parts.push((Part::Member(k), (0.0, y, inner, ROW_H)));
             } else {
                 parts.push((Part::Member(k), (0.0, y, inner - rw - 12.0, ROW_H)));
@@ -404,7 +507,7 @@ impl Dialog {
                 y,
             )?,
             Part::Hint => draw(
-                &self.privacy_note(),
+                &self.manage_hint(),
                 &g.formats.direct_note,
                 &g.brushes.muted,
                 y,
@@ -417,8 +520,11 @@ impl Dialog {
                 let Some(m) = self.inviting.as_deref().and_then(|ip| ip.members.get(k)) else {
                     return Ok(());
                 };
-                let owner = if m.owner { " \u{b7} Owner" } else { "" };
-                let sub = format!("@{}{owner}", m.username);
+                let sub = self
+                    .inviting
+                    .as_deref()
+                    .map(|ip| ip.member_detail(m))
+                    .unwrap_or_default();
                 draw_person(g, dc, m, &sub, (x, y, w, h))?;
             }
             Part::Unsaved => {
@@ -439,7 +545,8 @@ impl Dialog {
                 g,
                 dc,
                 part,
-                Some(Icon::Trash),
+                // Leaving a group deletes nothing.
+                self.settings_group().is_none().then_some(Icon::Trash),
                 self.delete_label(),
                 (x, y, w, h),
                 Tone::DangerOutline,
@@ -477,6 +584,53 @@ impl Dialog {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Group settings' own parts: Save name, Add, and Remove's and Leave
+    /// group's confirmations, sent as group changes. `Some(true)` closes the
+    /// dialog (Cancel on Leave group alone); None when it isn't a group's
+    /// part to handle here.
+    pub(crate) fn group_activate(&mut self, part: Part, live: &crate::live::Live) -> Option<bool> {
+        let name = self.name_text().trim().to_owned();
+        let ip = self.inviting.as_deref_mut()?;
+        let (me, leave_only) = {
+            let group = ip.group()?;
+            (group.me.clone(), group.leave_only)
+        };
+        let id = ip.space.clone();
+        let change = match part {
+            Part::Cancel if leave_only && ip.deleting => return Some(true),
+            Part::SaveName => {
+                if self.busy || name == ip.saved {
+                    return Some(false);
+                }
+                ip.saving = true;
+                ip.name_error = None;
+                ip.focus = None;
+                GroupChange::Rename((!name.is_empty()).then_some(name))
+            }
+            Part::Primary if ip.deleting => GroupChange::Remove(me),
+            Part::Primary if ip.removing.is_some() => GroupChange::Remove(ip.removing.clone()?),
+            Part::Primary if ip.confirm.is_none() && ip.vanity_confirm.is_none() => {
+                if self.busy {
+                    return Some(false);
+                }
+                let Some(username) = self.invite_submit() else {
+                    return Some(false);
+                };
+                self.hidden = true;
+                self.suggestions.clear();
+                GroupChange::Add(vec![username])
+            }
+            _ => return None,
+        };
+        if self.busy {
+            return Some(false);
+        }
+        self.busy = true;
+        self.error = None;
+        live.group_change(&id, change);
+        Some(false)
     }
 
     /// Save name, Reset and Save changes, checked first as web's forms
@@ -877,6 +1031,21 @@ impl crate::App {
                 space: ip.space.clone(),
                 request: d.request,
             });
+        }
+        self.open_dialog(d);
+    }
+
+    /// Group DM `id`'s Group settings (`leave`: only its Leave group
+    /// confirmation), with the people the add field suggests.
+    pub fn open_group_settings(&mut self, id: &str, leave: bool) {
+        let Some(live) = &self.live else { return };
+        let Some(ip) = live.group_settings(id, leave) else {
+            return;
+        };
+        live.load_people();
+        let mut d = Dialog::manage(ip);
+        if leave {
+            d.button = Some(Part::Cancel);
         }
         self.open_dialog(d);
     }

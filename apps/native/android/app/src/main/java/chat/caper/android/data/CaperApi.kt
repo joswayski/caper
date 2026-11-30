@@ -106,7 +106,24 @@ class CaperApi(
         } catch (error: ApiException) { if (error.status == 404) null else throw error }
     }
     suspend fun space(token: String, id: String): SpaceDetail = get("/api/spaces/${id.pathId()}", token)
-    suspend fun directConversations(token: String): DirectConversationList = get("/api/dms", token)
+    /** DMs and group DMs (`groups=1`), by latest activity; rows with neither a peer nor a group are dropped. */
+    suspend fun directConversations(token: String): DirectConversationList = get<DirectConversationList>("/api/dms?groups=1", token)
+        .let { list -> list.copy(conversations = list.conversations.filter { it.peer != null || it.group != null }) }
+    /** Starts a group with [usernames] (two or more others), or reopens one with exactly these people unless [separate]. */
+    suspend fun startGroupConversation(token: String, usernames: List<String>, separate: Boolean = false): DirectConversation = post<DirectConversation>(
+        "/api/dms/groups", buildJsonObject { putJsonArray("usernames") { usernames.forEach { add(it.trim()) } }; put("new", separate) }, token,
+    ).also { require(it.group != null) { "Caper returned another conversation." } }
+    /** An empty [name] shows the members' names again. */
+    suspend fun renameGroup(token: String, id: String, name: String): DirectConversation = request(
+        "/api/dms/${id.pathId()}/group", "PATCH", token, buildJsonObject { put("name", name.trim().ifEmpty { null }) }.toString(),
+    )
+    suspend fun addGroupMembers(token: String, id: String, usernames: List<String>): DirectConversation = post(
+        "/api/dms/${id.pathId()}/members", buildJsonObject { putJsonArray("usernames") { usernames.forEach { add(it.trim()) } } }, token,
+    )
+    /** Your own [account] leaves the group; the owner may remove anyone else. */
+    suspend fun removeGroupMember(token: String, id: String, account: String) {
+        request<Unit>("/api/dms/${id.pathId()}/members/${account.pathId()}", "DELETE", token)
+    }
     suspend fun people(token: String): PeopleList = get("/api/people", token)
     suspend fun lookupDirectPerson(token: String, username: String): Person = post(
         "/api/dms/lookup", buildJsonObject { put("username", username.trim()) }, token,

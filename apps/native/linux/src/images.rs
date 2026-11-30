@@ -11,6 +11,7 @@
 use crate::host::Signal;
 use caper_client::Rgba;
 use caper_client::api::Api;
+use caper_client::model::DirectGroup;
 use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -670,6 +671,72 @@ fn glow(image: &Rgba) -> Option<[caper_client::space_glow::Rgb; 2]> {
 
 fn texture(image: &Rgba) -> Option<gdk::Texture> {
     crate::media::texture(image)
+}
+
+/// A group DM's picture, as web's GroupAvatar: two of its other members
+/// overlapping in a `size` square (the front one lower right), or one at
+/// full size when only one is left.
+#[derive(Clone)]
+pub struct GroupAvatarView {
+    pub root: gtk::Overlay,
+    single: AvatarView,
+    back: AvatarView,
+    front: AvatarView,
+}
+
+impl GroupAvatarView {
+    pub fn new(size: i32) -> Self {
+        let face = size * 2 / 3;
+        let single = AvatarView::new(size, false);
+        let back = AvatarView::new(face, false);
+        let front = AvatarView::new(face, false);
+        front.root.add_css_class("group-avatar-front");
+        front.root.set_halign(gtk::Align::End);
+        front.root.set_valign(gtk::Align::End);
+        let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        frame.set_size_request(size, size);
+        let root = gtk::Overlay::new();
+        root.set_child(Some(&frame));
+        root.add_overlay(&single.root);
+        root.add_overlay(&back.root);
+        root.add_overlay(&front.root);
+        root.set_valign(gtk::Align::Start);
+        root.set_halign(gtk::Align::Start);
+        root.set_can_target(false);
+        Self {
+            root,
+            single,
+            back,
+            front,
+        }
+    }
+
+    pub fn set(&self, images: &Images, group: &DirectGroup, me: Option<&str>) {
+        let faces: Vec<Avatar> = group
+            .faces(me)
+            .into_iter()
+            .map(|peer| {
+                Avatar::new(
+                    &peer.display_name,
+                    peer.avatar_id,
+                    &peer.avatar_asset,
+                    &peer.avatar_url,
+                )
+            })
+            .collect();
+        let pair = faces.len() > 1;
+        self.single.root.set_visible(!pair);
+        self.back.root.set_visible(pair);
+        self.front.root.set_visible(pair);
+        match faces.as_slice() {
+            [front, back, ..] => {
+                self.front.set(images, front);
+                self.back.set(images, back);
+            }
+            [only] => self.single.set(images, only),
+            [] => {}
+        }
+    }
 }
 
 /// An avatar widget: the picture or mascot, else the initial on a raised

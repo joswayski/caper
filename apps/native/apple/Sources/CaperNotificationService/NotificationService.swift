@@ -74,14 +74,19 @@ final class NotificationService: UNNotificationServiceExtension {
         let avatar = INImage(imageData: png)
         let sender = INPerson(personHandle: INPersonHandle(value: senderID, type: .unknown),
             nameComponents: nil, displayName: name, image: avatar, contactIdentifier: nil, customIdentifier: senderID)
-        let group = direct == nil ? data["conversationTitle"] as? String : nil
+        // A group DM's message is titled "Sender · Group"; channels send `conversationTitle`.
+        let prefix = "\(name) · "
+        let groupMessage = direct != nil && data["kind"] as? String == "direct.message" && content.title.hasPrefix(prefix)
+        let directGroup: String? = groupMessage ? String(content.title.dropFirst(prefix.count)) : nil
+        let group = direct == nil ? data["conversationTitle"] as? String : directGroup
         let intent = INSendMessageIntent(recipients: nil, outgoingMessageType: .outgoingMessageText,
             content: content.body, speakableGroupName: group.map { INSpeakableString(spokenPhrase: $0) },
             conversationIdentifier: conversation, serviceName: nil, sender: sender, attachments: nil)
         let metadata = INSendMessageIntentDonationMetadata()
         metadata.recipientCount = 1
         if let group, !group.isEmpty {
-            guard let count = data["recipientCount"] as? Int, count > 0 else { return nil }
+            // A group DM always has at least two other people; channels say how many.
+            guard let count = (data["recipientCount"] as? Int) ?? (directGroup != nil ? 2 : nil), count > 0 else { return nil }
             metadata.recipientCount = count
             // Caper has no separate group artwork: show the actual sender.
             intent.setImage(avatar, forParameterNamed: \.speakableGroupName)

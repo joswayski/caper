@@ -15,7 +15,7 @@ use crate::theme::*;
 use crate::{App, text};
 use caper_client::invites::{self, INVITATION_SENT, InviteLink};
 use caper_client::model::Member;
-use caper_client::worker::{AccountOperation, AdminOperation};
+use caper_client::worker::{AccountOperation, AdminOperation, GroupChange};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::{DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteTextFormat};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -247,6 +247,13 @@ pub enum Answer {
         channel: String,
         member: String,
     },
+    /// A group's rename, add or removal finished (`live` already holds the
+    /// updated group).
+    Group {
+        id: String,
+        change: GroupChange,
+        result: std::result::Result<(), String>,
+    },
 }
 
 impl Dialog {
@@ -299,6 +306,10 @@ impl Dialog {
                 manage: Some(Manage::Channel(_)),
                 ..
             }) => "Channel settings".into(),
+            Some(InvitePeople {
+                manage: Some(Manage::Group(_)),
+                ..
+            }) => "Group settings".into(),
             Some(ip) => format!("Invite people to {}", ip.space_name),
             None => String::new(),
         }
@@ -308,12 +319,19 @@ impl Dialog {
         match self.managing() {
             _ if self.confirming() => String::new(),
             Some(Manage::Space) => crate::space_settings::OWNER_NOTE.into(),
-            Some(Manage::Channel(_)) => String::new(),
+            Some(Manage::Channel(_) | Manage::Group(_)) => String::new(),
             None => "Share a link or invite someone by username.".into(),
         }
     }
 
     pub(crate) fn invite_people_primary(&self) -> &'static str {
+        if self.inviting.as_ref().is_some_and(|ip| ip.deleting) && self.settings_group().is_some() {
+            return if self.busy {
+                "Leaving\u{2026}"
+            } else {
+                "Leave group"
+            };
+        }
         if self.inviting.as_ref().is_some_and(|ip| ip.deleting) {
             return match (self.busy, self.settings_channel().is_some()) {
                 (true, _) => "Deleting\u{2026}",
@@ -338,6 +356,7 @@ impl Dialog {
         match self.inviting.as_ref().and_then(|ip| ip.confirm.as_ref()) {
             Some((_, true)) => "Regenerate link",
             Some(_) => "Deactivate link",
+            None if self.settings_group().is_some() => "Add",
             None => "Invite",
         }
     }
@@ -371,6 +390,11 @@ impl Dialog {
             PENDING => "Pending invitations".into(),
             CUSTOM_HEAD => "Create a separate link".into(),
             DANGER => self.delete_label().into(),
+            _ if self.settings_group().is_some() => format!(
+                "Members \u{b7} {} of {}",
+                self.inviting.as_deref().map_or(0, |ip| ip.members.len()),
+                caper_client::model::GROUP_MEMBER_LIMIT
+            ),
             _ if self.managing().is_some() => "Members".into(),
             _ => "Or invite by username".into(),
         }
@@ -389,6 +413,7 @@ impl Dialog {
             MISSING if ip.link_error.is_some() => "Couldn\u{2019}t prepare the invite link.".into(),
             MISSING => "No active invite link.".into(),
             LINK_ERROR => ip.link_error.clone().unwrap_or_default(),
+            HELP if ip.group().is_some() => caper_client::model::GROUP_ADD_NOTE.into(),
             HELP => "3\u{2013}32 lowercase letters, numbers, or underscores. Invitations expire after 7 days.".into(),
             STATUS => ip.status.unwrap_or_default().into(),
             STOPS => "This shared URL will stop accepting new joins.".into(),
@@ -512,6 +537,14 @@ impl Dialog {
         ip.status = None;
         self.error = if name.len() < 3 {
             Some(USERNAME_RULE.into())
+        } else if ip.group().is_some() {
+            if ip.members.len() >= caper_client::model::GROUP_MEMBER_LIMIT {
+                Some(caper_client::model::GROUP_FULL_PLACEHOLDER.into())
+            } else if ip.members.iter().any(|m| m.username == name) {
+                Some("This person is already in the group.".into())
+            } else {
+                None
+            }
         } else {
             invites::invite_error(&name, &ip.members, &ip.invitations, ip.channel().is_some())
                 .map(Into::into)
@@ -855,8 +888,8 @@ impl Dialog {
                 y,
             )?;
         }
-        // Channel settings make no links.
-        if !channel {
+        // Channel and group settings make no links.
+        if !channel && ip.group().is_none() {
             y = self.relayout_custom(g, inner, y, &mut parts, &mut menu)?;
             y += 22.0;
         }
@@ -1290,6 +1323,9 @@ impl App {
     }
 
     pub fn invite_people_answer(&mut self, answer: Answer) {
+        if let Answer::Group { id, change, result } = answer {
+            return self.group_answer(id, change, result);
+        }
         self.settings_saved(&answer);
         if matches!(answer, Answer::Deleted) {
             if self
@@ -1343,7 +1379,12 @@ impl App {
         let (Some(d), Some(live)) = (self.dialog.as_mut(), self.live.as_ref()) else {
             return;
         };
-        if matches!(part, Part::SaveName | Part::Reset | Part::SaveChanges) {
+        if let Some(close) = d.group_activate(part, live) {
+            if close {
+                self.close_dialog();
+                return;
+            }
+        } else if matches!(part, Part::SaveName | Part::Reset | Part::SaveChanges) {
             if let Some(operation) = d.manage_activate(part) {
                 live.admin(operation);
             }
@@ -1402,7 +1443,8 @@ impl App {
                     }
                 }
                 Part::RemoveMember(k) => {
-                    if let Some(m) = ip.members.get(k).filter(|m| !m.owner) {
+                    let removable = ip.members.get(k).filter(|m| ip.removable(m)).cloned();
+                    if let Some(m) = removable {
                         ip.removing = Some(m.id.clone());
                         ip.focus = None;
                         d.error = None;
@@ -1491,6 +1533,70 @@ impl App {
         if let Err(e) = self.drain_live() {
             eprintln!("invite action failed: {e:?}");
         }
+    }
+
+    /// A group change finished: the dialog shows the group as `live` now
+    /// holds it, or why the change failed; it closes once you left.
+    fn group_answer(
+        &mut self,
+        id: String,
+        change: GroupChange,
+        result: std::result::Result<(), String>,
+    ) {
+        let fresh = self
+            .live
+            .as_ref()
+            .and_then(|l| l.group_settings(&id, false));
+        let Some(d) = self.dialog.as_mut().filter(|d| {
+            d.kind == Kind::InvitePeople
+                && d.inviting
+                    .as_deref()
+                    .is_some_and(|ip| ip.group().is_some() && ip.space == id)
+        }) else {
+            return;
+        };
+        // You left, or are no longer in it: nothing is left to show.
+        let Some(fresh) = fresh else {
+            if result.is_ok() {
+                self.close_dialog();
+            } else if let Err(e) = result {
+                d.busy = false;
+                d.error = Some(e);
+                self.dialog_changed();
+            }
+            return;
+        };
+        let Some(ip) = d.inviting.as_deref_mut() else {
+            return;
+        };
+        d.busy = false;
+        match result {
+            Ok(()) => {
+                ip.members = fresh.members;
+                ip.space_name.clone_from(&fresh.space_name);
+                d.space_name = fresh.space_name;
+                d.error = None;
+                match change {
+                    GroupChange::Rename(_) => {
+                        ip.saving = false;
+                        ip.rename(&fresh.saved);
+                    }
+                    GroupChange::Add(_) => {
+                        d.field.text.clear();
+                        d.field.caret = 0;
+                        d.field.anchor = 0;
+                        d.resolved.clear();
+                    }
+                    GroupChange::Remove(_) => ip.removing = None,
+                }
+            }
+            Err(e) if ip.saving => {
+                ip.saving = false;
+                ip.name_error = Some(e);
+            }
+            Err(e) => d.error = Some(e),
+        }
+        self.dialog_changed();
     }
 
     pub fn copied_tick(&mut self) {

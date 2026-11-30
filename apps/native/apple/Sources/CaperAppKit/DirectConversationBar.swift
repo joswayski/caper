@@ -18,11 +18,14 @@ import CaperCore
         self?.run("decline") { model, conversation in try await model.declineRequest(conversation) }
     }
     private lazy var blockButton = NativeButton("Block") { [weak self] in
-        guard let self, let conversation = self.model.selectedDirectMessage, conversation.peer.canBlock else { return }
-        self.block?(BlockTarget(peer: conversation.peer))
+        guard let self, let peer = self.model.selectedDirectMessage?.peer, peer.canBlock else { return }
+        self.block?(BlockTarget(peer: peer))
     }
     private lazy var unblock = NativeButton("Unblock") { [weak self] in
-        self?.run("unblock") { model, conversation in try await model.unblock(accountID: conversation.peer.id) }
+        self?.run("unblock") { model, conversation in
+            guard let peer = conversation.peer else { return }
+            try await model.unblock(accountID: peer.id)
+        }
     }
 
     init(model: AppModel) {
@@ -43,8 +46,9 @@ import CaperCore
     func update() {
         let geometry = (isHidden, notice.stringValue, errorLabel.stringValue)
         let conversation = model.selectedDirectMessage
-        let incoming = conversation?.status == .incoming
-        let blocked = conversation?.blocked == true && conversation?.peer.id != model.account?.id
+        // Groups have no requests or blocks: the bar stays hidden for them.
+        let incoming = conversation?.status == .incoming && conversation?.peer != nil
+        let blocked = conversation?.blocked == true && conversation?.peer != nil && conversation?.peer?.id != model.account?.id
         isHidden = !incoming && !blocked
         setAccessibilityIdentifier(incoming ? "message-request-bar" : "dm-blocked-bar")
         notice.stringValue = conversation.flatMap(NativePresentation.directMessageNotice) ?? ""
@@ -52,7 +56,7 @@ import CaperCore
         errorLabel.stringValue = failure?.id == conversation?.id ? failure?.message ?? "" : ""
         errorLabel.isHidden = errorLabel.stringValue.isEmpty
         accept.isHidden = !incoming; decline.isHidden = !incoming
-        blockButton.isHidden = !incoming || conversation?.peer.canBlock != true
+        blockButton.isHidden = !incoming || conversation?.peer?.canBlock != true
         unblock.isHidden = incoming || !blocked
         let busy = pending != nil && pending?.id == conversation?.id
         [accept, decline, blockButton, unblock].forEach { $0.isEnabled = !busy }

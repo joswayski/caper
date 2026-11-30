@@ -106,51 +106,145 @@ import UIKit
     @objc private func moveChoice(_ command: UIKeyCommand) { if let input = command.input { handleKey?(input) } }
 }
 
+/// New message: one person opens a DM; Add someone else collects more for a
+/// group of up to ten, and an existing group with exactly those people is
+/// offered before another starts.
 @MainActor final class UIKitNewDirectMessage: UIKitMessageDialog {
-    private let model: AppModel
+    private let state: NativeNewMessage
     private let people = UIKitPeopleField(identifier: "dm-username", listIdentifier: "dm-username-suggestions", normalize: ProfileValidation.normalizeUsername)
+    private let chosen = UIStackView()
     private let status = UIKitMessageDialog.label("")
-    private var button: UIButton!
-    private var pending = false
-    private var error: String?
-    private var resolved: Person?
-    override var dismissDisabled: Bool { pending }
-    private var candidates: [MentionCandidate] { PeopleSuggestions.directMessage(people: model.people, accountID: model.account?.id) }
-    private var recipientName: String? { resolved?.displayName ?? candidates.first { $0.username == people.text }?.displayName }
-    private var valid: Bool { people.text.range(of: "^[a-z0-9_]{3,32}$", options: .regularExpression) != nil }
-    init(model: AppModel, close: @escaping () -> Void) { self.model = model; super.init(title: "New direct message", close: close) }
+    private let existingBox = UIStackView()
+    private var button: UIButton!, addAnother: UIButton!, openExisting: UIButton!, startNew: UIButton!
+    private var shownChosen: [String]?
+    override var dismissDisabled: Bool { state.pending }
+    init(model: AppModel, close: @escaping () -> Void) { state = NativeNewMessage(model: model); super.init(title: GroupDirect.newMessageTitle, close: close) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidLoad() {
-        super.viewDidLoad(); body.addArrangedSubview(Self.label("Enter an account’s exact username."))
-        body.addArrangedSubview(people); status.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true; body.addArrangedSubview(status)
-        button = Self.button("Find person", primary: true) { [weak self] in self?.start() }; button.accessibilityIdentifier = "dm-create-submit"; body.addArrangedSubview(button)
-        people.changed = { [weak self] _ in self?.error = nil; self?.resolved = nil; self?.render() }
+        super.viewDidLoad(); body.addArrangedSubview(Self.label(GroupDirect.newMessageDetail))
+        chosen.axis = .vertical; chosen.spacing = 6; chosen.accessibilityIdentifier = "dm-chosen-people"
+        body.addArrangedSubview(chosen); body.addArrangedSubview(people)
+        status.heightAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true; body.addArrangedSubview(status)
+        addAnother = Self.button(GroupDirect.addSomeoneElse, icon: "plus") { [weak self] in self?.state.addRecipient() }
+        addAnother.accessibilityIdentifier = "dm-add-someone"; body.addArrangedSubview(addAnother)
+        openExisting = Self.button("Open") { [weak self] in guard let self else { return }; self.state.openExisting(close: self.close) }
+        openExisting.accessibilityIdentifier = "dm-open-existing-group"
+        startNew = Self.button(GroupDirect.startNew) { [weak self] in guard let self else { return }; self.state.startSeparate(close: self.close) }
+        startNew.accessibilityIdentifier = "dm-start-new-group"
+        existingBox.axis = .vertical; existingBox.spacing = 8; existingBox.accessibilityIdentifier = "dm-existing-group"
+        [Self.label(GroupDirect.existing), openExisting!, startNew!].forEach(existingBox.addArrangedSubview)
+        body.addArrangedSubview(existingBox)
+        button = Self.button("Find person", primary: true) { [weak self] in self?.submit() }; button.accessibilityIdentifier = "dm-create-submit"; body.addArrangedSubview(button)
+        people.changed = { [weak self] in self?.state.username = $0 }
+        people.submit = { [weak self] in self?.submit() }
         people.heightChanged = { [weak self] in self?.parent?.view.setNeedsLayout() }
-        observe(); Task { [model] in await model.refreshPeople() }
+        observe(); Task { [model = state.model] in await model.refreshPeople() }
     }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); people.field.becomeFirstResponder() }
+    private func submit() { state.submit(close: close) }
     override func render() {
-        people.candidates = candidates; people.editable = !pending
-        let found = recipientName != nil
-        let label = pending ? (found ? "Opening…" : "Finding…") : (found ? "Open conversation" : "Find person")
-        button.configuration?.title = label; button.accessibilityLabel = label; button.isEnabled = !pending && valid
-        status.text = error ?? recipientName.map { "\($0) (@\(resolved?.username ?? people.text))" }
-        status.textColor = UIColor(error == nil ? CaperTheme.muted : CaperTheme.error)
-        status.accessibilityIdentifier = error == nil ? nil : "dm-create-error"
-        status.isAccessibilityElement = status.text != nil; updateDismissGuard()
+        let state = self.state
+        people.candidates = state.candidates; people.editable = !state.pending && !state.full
+        if people.text != state.username { people.setText(state.username) }
+        people.field.placeholder = state.fieldPlaceholder; people.field.accessibilityLabel = state.fieldPlaceholder
+        button.configuration?.title = state.submitLabel; button.accessibilityLabel = state.submitLabel; button.isEnabled = state.canSubmit
+        addAnother.isHidden = !state.canAddAnother
+        status.text = state.error ?? state.recipientLine
+        status.textColor = UIColor(state.error == nil ? CaperTheme.muted : CaperTheme.error)
+        status.accessibilityIdentifier = state.error == nil ? nil : "dm-create-error"
+        status.isAccessibilityElement = status.text != nil
+        existingBox.isHidden = state.existing == nil
+        if let existing = state.existing { openExisting.configuration?.title = "Open \(existing.title)"; openExisting.accessibilityLabel = "Open \(existing.title)" }
+        openExisting.isEnabled = !state.pending; startNew.isEnabled = !state.pending
+        updateDismissGuard()
+        let ids = state.chosen.map(\.id) + [state.pending ? "pending" : ""]
+        guard shownChosen != ids else { return }
+        shownChosen = ids
+        chosen.arrangedSubviews.forEach { chosen.removeArrangedSubview($0); $0.removeFromSuperview() }
+        chosen.isHidden = state.chosen.isEmpty
+        for person in state.chosen {
+            let avatar = UIKitAvatar(side: 24); avatar.show(name: person.displayName, avatarID: person.avatarId, picture: person.avatarPicture)
+            let name = Self.label(person.displayName, size: 13, bold: true)
+            let remove = Self.button("×") { [weak self] in self?.state.remove(person) }
+            remove.accessibilityLabel = "Remove \(person.displayName)"; remove.accessibilityIdentifier = "dm-remove-\(person.username)"
+            remove.widthAnchor.constraint(equalToConstant: 44).isActive = true; remove.isEnabled = !state.pending
+            let row = UIStackView(arrangedSubviews: [avatar, name, remove]); row.spacing = 10; row.alignment = .center
+            chosen.addArrangedSubview(row)
+        }
     }
-    private func start() {
-        guard !pending, valid else { return }
-        let submitted = resolved?.username ?? people.text, opening = recipientName != nil
-        pending = true; error = nil; render()
-        Task { [weak self, model] in
-            do {
-                if opening {
-                    if try await model.createDirectMessage(username: submitted) { self?.pending = false; self?.close(); return }
-                    self?.error = "Couldn’t open that conversation."
-                } else { self?.resolved = try await model.lookupDirectPerson(username: submitted) }
-            } catch { self?.error = FriendlyError.message(for: error) }
-            self?.pending = false; self?.render()
+}
+
+/// Group settings: the group's name, its members (N of 10) and who joins.
+/// Any member renames and adds people; only the owner removes them.
+@MainActor final class UIKitGroupSettings: UIKitMessageDialog {
+    private let state: NativeGroupSettings
+    private let leaveGroup: () -> Void
+    private let name = UIKitMessageDialog.workspaceField("", label: "Group name")
+    private let people = UIKitPeopleField(identifier: "group-add-username", listIdentifier: "group-add-suggestions", normalize: WorkspaceValidation.normalizeUsername)
+    private let membersHeading = UIKitMessageDialog.label("Members", size: 14, bold: true)
+    private let members = UIStackView()
+    private let failure = UIKitMessageDialog.label("", error: true)
+    private var save: UIButton!, add: UIButton!, leave: UIButton!
+    private var shownKey: String?
+    override var dismissDisabled: Bool { state.pending != nil }
+    init(model: AppModel, id: String, close: @escaping () -> Void, leave: @escaping () -> Void) {
+        state = NativeGroupSettings(model: model, id: id); leaveGroup = leave
+        super.init(title: GroupDirect.settingsTitle, close: close)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        name.text = state.name; name.accessibilityIdentifier = "group-name"
+        name.addAction(UIAction { [weak self] _ in guard let self else { return }; self.state.name = self.name.text ?? "" }, for: .editingChanged)
+        save = Self.button("Save name") { [weak self] in self?.state.save() }; save.accessibilityIdentifier = "group-name-save"
+        add = Self.button("Add") { [weak self] in self?.state.add() }; add.accessibilityIdentifier = "group-add-submit"
+        leave = Self.button("Leave group") { [weak self] in
+            guard let self, self.state.pending == nil else { return }; self.leaveGroup()
+        }
+        leave.accessibilityIdentifier = "group-leave"
+        people.field.placeholder = "Add by username"; people.field.accessibilityLabel = "Add by username"
+        people.changed = { [weak self] in self?.state.username = $0 }
+        people.submit = { [weak self] in self?.state.add() }
+        people.heightChanged = { [weak self] in self?.parent?.view.setNeedsLayout() }
+        members.axis = .vertical; members.spacing = 8; members.accessibilityIdentifier = "group-members"
+        [Self.label("Group name", bold: true), name, Self.label(GroupDirect.nameGuidance), save!, membersHeading, people, add!,
+         Self.label(GroupDirect.addGuidance), failure, members, leave!].forEach(body.addArrangedSubview)
+        observe(); Task { [model = state.model] in await model.refreshPeople() }
+    }
+    override func render() {
+        let state = self.state
+        // Left, removed elsewhere, or signed out: nothing left to manage.
+        guard state.current else { close(); return }
+        name.placeholder = state.namePlaceholder; name.isEnabled = state.pending == nil
+        save.isEnabled = state.canSave; save.configuration?.title = state.pending == "name" ? "Saving…" : "Save name"
+        people.candidates = state.candidates; people.editable = state.pending == nil && !state.full
+        if people.text != state.username { people.setText(state.username) }
+        people.field.placeholder = state.full ? GroupDirect.fullPlaceholder : "Add by username"
+        add.isEnabled = state.canAdd; add.configuration?.title = state.pending == "add" ? "Adding…" : "Add"
+        membersHeading.text = "Members  \(state.memberCount)"; membersHeading.accessibilityLabel = "Members \(state.memberCount)"
+        failure.text = state.error; failure.isHidden = state.error == nil
+        leave.isEnabled = state.pending == nil
+        if state.pending == nil, state.refocusMember { state.refocusMember = false; people.field.becomeFirstResponder() }
+        let list = state.group?.members ?? []
+        let key = list.map { "\($0.id)|\($0.displayName)|\($0.username)|\($0.avatarAsset ?? "")" }.joined(separator: ",")
+            + "#\(state.pending ?? "")#\(state.isOwner)"
+        guard shownKey != key else { return }
+        shownKey = key
+        members.arrangedSubviews.forEach { members.removeArrangedSubview($0); $0.removeFromSuperview() }
+        for member in list {
+            let avatar = UIKitAvatar(side: 30); avatar.show(name: member.displayName, avatarID: member.avatarId, picture: member.avatarPicture)
+            let detail = state.group.map { GroupDirect.memberDetail(member, group: $0, accountID: state.model.account?.id) } ?? "@\(member.username)"
+            let names = UIStackView(arrangedSubviews: [Self.label(member.displayName, size: 12, bold: true), Self.label(detail, size: 11)])
+            names.axis = .vertical; names.spacing = 1
+            let row = UIStackView(arrangedSubviews: [avatar, names]); row.spacing = 10; row.alignment = .center
+            if state.canRemove(member) {
+                let remove = Self.button(state.pending == member.id ? "Removing…" : "Remove") { [weak self] in self?.state.remove(member) }
+                remove.accessibilityLabel = "Remove \(member.displayName) from the group"
+                remove.accessibilityIdentifier = "group-remove-\(member.username)"
+                remove.isEnabled = state.pending == nil; remove.setContentHuggingPriority(.required, for: .horizontal)
+                row.addArrangedSubview(remove)
+            }
+            members.addArrangedSubview(row)
         }
     }
 }

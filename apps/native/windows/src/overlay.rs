@@ -525,6 +525,12 @@ const FIELD_PAD_Y: f32 = 8.0;
 /// The edit field shows this many lines, then scrolls.
 const FIELD_LINES: f32 = 6.0;
 pub(crate) const DIRECT_FIELD_H: f32 = 42.0;
+/// New message's added person, with Remove.
+const CHIP_H: f32 = 40.0;
+/// New message's `Part::LinkAction`s.
+pub const ADD_PERSON: u8 = 0;
+pub const OPEN_GROUP: u8 = 1;
+pub const NEW_GROUP: u8 = 2;
 /// A suggested person's row, and the highlighted row's fill (egui's).
 const SUGGEST_H: f32 = 44.0;
 
@@ -570,6 +576,13 @@ pub struct Dialog {
     pub recipient: Option<core::Person>,
     pub resolved: String,
     pub creating: bool,
+    /// New message's people added so far (the field may name one more),
+    /// and the group with exactly them, offered before starting another
+    /// (its ID and title).
+    pub chosen: Vec<core::Person>,
+    pub existing: Option<(String, String)>,
+    /// Your account, whom New message never adds.
+    pub me: Option<String>,
     /// The New DM field's people suggestions (egui's `people_field`): the
     /// rows for the typed text, the highlighted one, and whether Escape or
     /// a choice hid them until the text changes.
@@ -674,6 +687,9 @@ impl Dialog {
             recipient: None,
             resolved: String::new(),
             creating: false,
+            chosen: Vec::new(),
+            existing: None,
+            me: None,
             suggestions: Vec::new(),
             selected: 0,
             hidden: false,
@@ -717,7 +733,7 @@ impl Dialog {
             Kind::Edit => "Edit message".into(),
             Kind::Delete => "Delete message?".into(),
             Kind::History => "Message history".into(),
-            Kind::StartDirect => "New direct message".into(),
+            Kind::StartDirect => "New message".into(),
             Kind::Block => format!(
                 "Block {}?",
                 self.block
@@ -755,7 +771,7 @@ impl Dialog {
                 "{} \u{b7} Previous versions are retained.",
                 self.message.as_ref().map_or("", |m| m.author.name.as_str())
             ),
-            Kind::StartDirect => "Enter an exact username.".into(),
+            Kind::StartDirect => caper_client::model::NEW_MESSAGE_NOTE.into(),
             Kind::Block => "You won't see their messages unless you choose to, and they can't send you DMs or requests.".into(),
             Kind::Browse if self.shortcut_help() => "Type to filter. Esc closes.".into(),
             Kind::Browse if self.switcher() => {
@@ -775,6 +791,48 @@ impl Dialog {
             }
             Kind::LeaveChannel => "It will leave your sidebar. You can preview and rejoin from Browse channels. You\u{2019}ll disconnect from this channel\u{2019}s voice call.".into(),
         }
+    }
+
+    /// New message's people: those added, then the one the field names.
+    pub fn everyone(&self) -> Vec<core::Person> {
+        let mut everyone = self.chosen.clone();
+        if let Some(p) = &self.recipient
+            && !everyone.iter().any(|c| c.id == p.id)
+        {
+            everyone.push(p.clone());
+        }
+        everyone
+    }
+
+    /// Whether "Add someone else" shows: someone else is named and the
+    /// group has room (10 with you).
+    pub fn can_add_recipient(&self, me: Option<&str>) -> bool {
+        self.recipient
+            .as_ref()
+            .is_some_and(|p| Some(p.id.as_str()) != me)
+            && self.chosen.len() + 1 < caper_client::model::GROUP_MEMBER_LIMIT
+    }
+
+    /// New message's "Add someone else", "Open {group}" and "Start a new
+    /// group" (`Part::LinkAction`s `ADD_PERSON`, `OPEN_GROUP`, `NEW_GROUP`).
+    pub fn start_action_label(&self, k: u8) -> String {
+        match k {
+            ADD_PERSON => "Add someone else".into(),
+            OPEN_GROUP => format!(
+                "Open {}",
+                self.existing
+                    .as_ref()
+                    .map_or("", |(_, title)| title.as_str())
+            ),
+            _ => "Start a new group".into(),
+        }
+    }
+
+    /// Chosen person `k`'s row and its Remove, as spoken.
+    pub fn chosen_name(&self, k: usize) -> String {
+        self.chosen.get(k).map_or_else(String::new, |p| {
+            format!("{} @{}", p.display_name, p.username)
+        })
     }
 
     /// Who the New DM dialog will open, as egui shows them.
@@ -797,6 +855,7 @@ impl Dialog {
         if name != self.resolved {
             self.recipient = live.and_then(|l| l.person_named(&name)).cloned();
             self.error = None;
+            self.existing = None;
             if let Some(ip) = self.inviting.as_deref_mut() {
                 ip.status = None;
             }
@@ -827,9 +886,14 @@ impl Dialog {
                             &ip.invitations,
                         ),
                     },
+                    // New message's: not you or anyone already added.
                     None => live
                         .people()
                         .iter()
+                        .filter(|p| {
+                            Some(&p.id) != self.me.as_ref()
+                                && !self.chosen.iter().any(|c| c.id == p.id)
+                        })
                         .map(caper_client::mentions::Person::from)
                         .collect(),
                 };
@@ -893,8 +957,11 @@ impl Dialog {
             (Kind::History | Kind::Reactions, _) => "Close",
             (Kind::StartDirect, true) if self.creating => "Opening\u{2026}",
             (Kind::StartDirect, true) => "Finding\u{2026}",
-            (Kind::StartDirect, false) if self.recipient.is_some() => "Open conversation",
-            (Kind::StartDirect, false) => "Find person",
+            (Kind::StartDirect, false) if self.recipient.is_none() && !self.draft().is_empty() => {
+                "Find person"
+            }
+            (Kind::StartDirect, false) if self.everyone().len() > 1 => "Start group",
+            (Kind::StartDirect, false) => "Open conversation",
             (Kind::Block, false) => "Block",
             (Kind::Block, true) => "Blocking\u{2026}",
             (Kind::Browse, _) => "Close",
@@ -959,7 +1026,12 @@ impl Dialog {
                         Kind::Edit => caper_client::edits::valid_text(&self.draft()),
                         Kind::Delete | Kind::Block | Kind::LeaveSpace | Kind::LeaveChannel => true,
                         Kind::History | Kind::Browse | Kind::Reactions => false,
-                        Kind::StartDirect => self.draft().len() >= 3,
+                        Kind::StartDirect
+                            if self.recipient.is_none() && !self.draft().is_empty() =>
+                        {
+                            self.draft().len() >= 3
+                        }
+                        Kind::StartDirect => !self.everyone().is_empty(),
                         // Only a link the shared parser accepts can continue.
                         Kind::JoinInvite => {
                             self.invite.is_some()
@@ -1257,6 +1329,17 @@ impl Dialog {
             }
         }
         if self.kind == Kind::StartDirect {
+            // The people added so far, each with Remove.
+            if !self.chosen.is_empty() {
+                y += 12.0;
+                let rw = width(&layout(g, "Remove", &g.formats.button, 1e6)?) + 24.0;
+                for k in 0..self.chosen.len() {
+                    parts.push((Part::Member(k), (0.0, y, inner - rw - 12.0, CHIP_H)));
+                    let by = y + (CHIP_H - 32.0) / 2.0;
+                    parts.push((Part::RemoveMember(k), (inner - rw, by, rw, 32.0)));
+                    y += CHIP_H;
+                }
+            }
             // One line, egui's 42-DIP username field, then who it finds.
             y += 12.0;
             self.field
@@ -1277,6 +1360,39 @@ impl Dialog {
                 let l = layout(g, &label, &g.formats.dialog_note, inner)?;
                 parts.push((Part::Hint, (0.0, y, inner, height(&l))));
                 y += height(&l);
+            }
+            if self.can_add_recipient(self.me.as_deref()) {
+                y += 8.0;
+                let l = layout(
+                    g,
+                    &self.start_action_label(ADD_PERSON),
+                    &g.formats.button,
+                    1e6,
+                )?;
+                parts.push((
+                    Part::LinkAction(ADD_PERSON),
+                    (0.0, y, width(&l) + 24.0, 32.0),
+                ));
+                y += 32.0;
+            }
+            if self.existing.is_some() {
+                y += 12.0;
+                let note = caper_client::model::EXISTING_GROUP_NOTE;
+                let l = layout(g, note, &g.formats.dialog_note, inner)?;
+                parts.push((Part::Line(0), (0.0, y, inner, height(&l))));
+                y += height(&l) + 8.0;
+                let mut x = 0.0;
+                for k in [OPEN_GROUP, NEW_GROUP] {
+                    let l = layout(g, &self.start_action_label(k), &g.formats.button, 1e6)?;
+                    let bw = (width(&l) + 24.0).min(inner);
+                    if x > 0.0 && x + bw > inner {
+                        x = 0.0;
+                        y += 40.0;
+                    }
+                    parts.push((Part::LinkAction(k), (x, y, bw, 32.0)));
+                    x += bw + 8.0;
+                }
+                y += 32.0;
             }
         }
         // The review lists its error among its lines.
@@ -1497,6 +1613,38 @@ impl Dialog {
                     Part::Release | Part::Changes => {
                         self.draw_release(g, dc, (x, y, pw, ph), *part)?
                     }
+                    Part::Member(k) if self.kind == Kind::StartDirect => {
+                        if let Some(p) = self.chosen.get(*k) {
+                            let m = core::Member {
+                                admin: p.admin,
+                                id: p.id.clone(),
+                                username: p.username.clone(),
+                                display_name: p.display_name.clone(),
+                                avatar_id: p.avatar_id,
+                                avatar_asset: p.avatar_asset.clone(),
+                                avatar_url: p.avatar_url.clone(),
+                                owner: false,
+                            };
+                            let sub = format!("@{}", p.username);
+                            crate::space_settings::draw_person(g, dc, &m, &sub, (x, y, pw, ph))?;
+                        }
+                    }
+                    Part::RemoveMember(_) if self.kind == Kind::StartDirect => {
+                        self.button(g, dc, *part, "Remove", (x, y, pw, ph), Tone::Secondary)?
+                    }
+                    Part::LinkAction(k) if self.kind == Kind::StartDirect => self.button(
+                        g,
+                        dc,
+                        *part,
+                        &self.start_action_label(*k),
+                        (x, y, pw, ph),
+                        Tone::Secondary,
+                    )?,
+                    Part::Line(_) if self.kind == Kind::StartDirect => {
+                        let note = caper_client::model::EXISTING_GROUP_NOTE;
+                        let l = layout(g, note, &g.formats.dialog_note, pw)?;
+                        crate::text::draw(dc, &l, x, y, &g.brushes.text);
+                    }
                     _ => {}
                 }
             }
@@ -1533,6 +1681,7 @@ impl Dialog {
             Kind::StartDirect => Some("Username"),
             Kind::CreateSpace => Some("Gaming nights"),
             Kind::CreateChannel => Some("project-updates"),
+            Kind::InvitePeople if self.settings_group().is_some() => Some("Add by username"),
             Kind::InvitePeople => Some("Exact username"),
             // web's and egui's example under an empty field.
             Kind::JoinInvite => Some("it looks like \u{2192} caper.chat/invite/AbCdE12345"),
@@ -2302,17 +2451,83 @@ impl App {
             }
             Part::Channel(k) => return self.browse_open(k),
             Part::ManageRow(k) => return self.browse_manage(k),
+            Part::RemoveMember(k) if d.kind == Kind::StartDirect => {
+                if !d.busy && k < d.chosen.len() {
+                    d.chosen.remove(k);
+                    d.existing = None;
+                }
+            }
+            Part::LinkAction(ADD_PERSON) if d.kind == Kind::StartDirect => {
+                let me = self.live.as_ref().and_then(|l| l.account_id.clone());
+                if !d.busy && d.can_add_recipient(me.as_deref()) {
+                    d.chosen = d.everyone();
+                    d.recipient = None;
+                    d.existing = None;
+                    d.field.text.clear();
+                    d.field.caret = 0;
+                    d.field.anchor = 0;
+                    d.field.focused = true;
+                    self.events |= EV_FOCUS;
+                }
+            }
+            Part::LinkAction(OPEN_GROUP) if d.kind == Kind::StartDirect => {
+                let (Some(live), Some((id, _))) = (&mut self.live, d.existing.clone()) else {
+                    return;
+                };
+                if d.busy {
+                    return;
+                }
+                live.open_direct(id);
+                self.close_dialog();
+                self.set_browsing(false);
+                if let Err(e) = self.drain_live() {
+                    eprintln!("dialog action failed: {e:?}");
+                }
+                return;
+            }
+            Part::LinkAction(NEW_GROUP) if d.kind == Kind::StartDirect => {
+                let Some(live) = &mut self.live else { return };
+                if d.busy {
+                    return;
+                }
+                let usernames = d.everyone().into_iter().map(|p| p.username).collect();
+                d.busy = true;
+                d.creating = true;
+                d.error = None;
+                live.create_group(usernames, true);
+            }
             Part::Primary if d.kind == Kind::StartDirect => {
                 let Some(live) = &mut self.live else { return };
-                d.busy = true;
                 d.error = None;
-                // A known person opens at once; anyone else is looked up first.
-                match &d.recipient {
-                    Some(p) => {
+                // Anyone not known yet is looked up first.
+                if d.recipient.is_none() && !d.draft().is_empty() {
+                    d.busy = true;
+                    d.request = live.lookup_direct(d.draft());
+                } else {
+                    let everyone = d.everyone();
+                    let ids: Vec<&str> = live
+                        .account_id
+                        .as_deref()
+                        .into_iter()
+                        .chain(everyone.iter().map(|p| p.id.as_str()))
+                        .collect();
+                    let existing = (everyone.len() > 1)
+                        .then(|| live.group_with(&ids))
+                        .flatten();
+                    let mut usernames: Vec<String> =
+                        everyone.iter().map(|p| p.username.clone()).collect();
+                    if existing.is_some() {
+                        // Open it, or start another: the person chooses.
+                        d.existing = existing;
+                    } else if usernames.len() == 1 {
+                        d.busy = true;
                         d.creating = true;
-                        live.create_direct(p.username.clone());
+                        live.create_direct(usernames.remove(0));
+                    } else if !usernames.is_empty() {
+                        d.busy = true;
+                        d.creating = true;
+                        live.create_group(usernames, false);
                     }
-                    None => d.request = live.lookup_direct(d.draft()),
                 }
             }
             Part::Primary if d.kind == Kind::Block => {
@@ -2437,7 +2652,9 @@ impl App {
         if let Some(live) = &self.live {
             live.load_people();
         }
-        self.open_dialog(Dialog::start_direct());
+        let mut d = Dialog::start_direct();
+        d.me = self.live.as_ref().and_then(|l| l.account_id.clone());
+        self.open_dialog(d);
     }
 
     /// The New DM lookup's answer: the person to open, or why not.

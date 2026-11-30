@@ -69,6 +69,15 @@ private struct ChannelInput: Encodable {
     enum CodingKeys: String, CodingKey { case name; case privateChannel = "private" }
 }
 private struct UsernameInput: Encodable { let username: String }
+/// `{"name": null}` clears a group's name, so nil is sent rather than omitted.
+private struct GroupNameInput: Encodable {
+    let name: String?
+    private enum CodingKeys: String, CodingKey { case name }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(name, forKey: .name)
+    }
+}
 /// nil fields are omitted, which the API reads as null: default channel,
 /// never expires, no use limit.
 private struct InviteLinkInput: Encodable { let channelId: String?; let maxAge: Int?; let maxUses: Int? }
@@ -218,8 +227,10 @@ public actor APIClient {
             return source
         } catch let error as APIError where error.status == 404 { return nil }
     }
+    /// Pair DMs and groups together, by latest activity. Without `groups=1` the
+    /// server omits groups, which carry `group` instead of `peer`.
     public func directMessages() async throws -> [DirectMessageConversation] {
-        let response: DirectMessagesResponse = try await request("api/dms")
+        let response: DirectMessagesResponse = try await request("api/dms?groups=1")
         guard response.conversations.allSatisfy({
             (try? Sequence.compare($0.lastSeq, "0")) != nil && (try? Sequence.compare($0.readSeq, "0")) != nil
                 && (try? Sequence.compare($0.readSeq, $0.lastSeq)) != .orderedDescending
@@ -246,6 +257,31 @@ public actor APIClient {
     /// Hides an incoming request from you only; the sender is not told.
     public func declineDirectMessage(id: String) async throws {
         let _: Empty = try await request("api/dms/\(try pathID(id))/decline", method: "POST")
+    }
+    /// Starts a group with two or more other people, or reopens the most
+    /// recently active one with exactly them unless `separate`.
+    public func createGroupDirectMessage(usernames: [String], separate: Bool = false) async throws -> DirectMessageConversation {
+        struct Input: Encodable { let usernames: [String]; let new: Bool }
+        let conversation: DirectMessageConversation = try await request("api/dms/groups", method: "POST", body: Input(usernames: usernames, new: separate))
+        guard conversation.group != nil else { throw APIError(status: 502, message: "Caper returned another conversation.") }
+        return conversation
+    }
+    /// Nil or empty clears the name, so the group shows its members' names.
+    public func renameGroup(id: String, name: String?) async throws -> DirectMessageConversation {
+        let conversation: DirectMessageConversation = try await request("api/dms/\(try pathID(id))/group", method: "PATCH", body: GroupNameInput(name: name))
+        guard conversation.id == id, conversation.group != nil else { throw APIError(status: 502, message: "Caper returned another conversation.") }
+        return conversation
+    }
+    /// Any member adds people (already present ones are ignored), up to ten in all.
+    public func addGroupMembers(id: String, usernames: [String]) async throws -> DirectMessageConversation {
+        struct Input: Encodable { let usernames: [String] }
+        let conversation: DirectMessageConversation = try await request("api/dms/\(try pathID(id))/members", method: "POST", body: Input(usernames: usernames))
+        guard conversation.id == id, conversation.group != nil else { throw APIError(status: 502, message: "Caper returned another conversation.") }
+        return conversation
+    }
+    /// Your own account ID leaves the group; only its owner removes anyone else.
+    public func removeGroupMember(id: String, accountID: String) async throws {
+        let _: Empty = try await request("api/dms/\(try pathID(id))/members/\(try pathID(accountID))", method: "DELETE")
     }
     public func blocks() async throws -> [BlockedAccount] {
         let response: BlocksResponse = try await request("api/blocks")

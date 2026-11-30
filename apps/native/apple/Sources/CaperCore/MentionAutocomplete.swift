@@ -81,6 +81,11 @@ public struct MentionSource: Equatable, Sendable {
         return MentionSource(members: members, specials: false)
     }
 
+    /// A group DM: its members except you, in the order they joined. Never `everyone`/`here`.
+    static func group(_ group: DirectMessageGroup, accountID: String?) -> MentionSource {
+        MentionSource(members: group.others(accountID: accountID).map { MentionCandidate($0) }, specials: false)
+    }
+
     /// A feedback visit has no member list: the reporter, then people who
     /// already appear in the loaded messages (authors `GET /api/people` can
     /// name, and resolved `@` mentions), never yourself; plus `@feedback`.

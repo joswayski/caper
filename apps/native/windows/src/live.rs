@@ -1126,8 +1126,11 @@ impl Live {
 
     /// Unblocks the open DM's other person (its blocked bar's Unblock).
     pub fn unblock_open(&mut self) {
-        if let Some(d) = self.open_direct_conversation() {
-            let account = (&d.peer).into();
+        if let Some(peer) = self
+            .open_direct_conversation()
+            .and_then(|d| d.peer.as_ref())
+        {
+            let account = peer.into();
             self.unblock_account(account);
         }
     }
@@ -1189,6 +1192,41 @@ impl Live {
     /// Settings' Account results (egui's handling of each).
     fn account_settings(&mut self, result: AccountResult, out: &mut Vec<Update>) {
         match result {
+            AccountResult::Group { id, change, result } => {
+                let me = self.account_id.clone();
+                match (&result, &change) {
+                    (Ok(Some(updated)), _) => match self.directs.iter_mut().find(|d| d.id == id) {
+                        Some(d) => *d = updated.clone(),
+                        None => self.directs.push(updated.clone()),
+                    },
+                    // You left: it leaves the list, and an open one closes.
+                    (Ok(None), caper_client::worker::GroupChange::Remove(member))
+                        if Some(member) == me.as_ref() =>
+                    {
+                        self.directs.retain(|d| d.id != id);
+                        if self.direct.as_deref() == Some(id.as_str()) {
+                            self.navigate(self.space.clone(), None);
+                        }
+                    }
+                    (Ok(None), caper_client::worker::GroupChange::Remove(member)) => {
+                        if let Some(d) = self.directs.iter_mut().find(|d| d.id == id) {
+                            d.without_member(member);
+                        }
+                    }
+                    _ => {}
+                }
+                if result.is_ok() {
+                    out.push(Update::Badges);
+                    if self.direct.is_some() {
+                        out.push(Update::DirectHead);
+                    }
+                }
+                out.push(invite_answer(crate::invite_people::Answer::Group {
+                    id,
+                    change,
+                    result: result.map(|_| ()),
+                }));
+            }
             AccountResult::Blocks(Ok(blocks)) => {
                 self.blocks = Some(blocks);
                 self.blocks_error = None;
@@ -1216,7 +1254,7 @@ impl Live {
                             blocks.insert(0, account.clone());
                         }
                         for d in &mut self.directs {
-                            if d.peer.id == account.id {
+                            if d.is_with(&account.id) {
                                 d.blocked = blocked;
                             }
                         }
@@ -1226,7 +1264,7 @@ impl Live {
                                 .directs
                                 .iter()
                                 .filter(|d| {
-                                    d.peer.id == account.id
+                                    d.is_with(&account.id)
                                         && d.status == core::DirectStatus::Incoming
                                 })
                                 .map(|d| d.id.clone())
@@ -1474,7 +1512,7 @@ impl Live {
             person.apply_person(&update);
         }
         for direct in &mut self.directs {
-            direct.peer.apply_person(&update);
+            direct.apply_person(&update);
         }
         for person in self.blocks.iter_mut().flatten() {
             person.apply_person(&update);
@@ -1602,7 +1640,7 @@ impl Live {
         if let Some(d) = self
             .directs
             .iter()
-            .find(|d| Some(&d.peer.id) == me.as_ref())
+            .find(|d| me.as_deref().is_some_and(|me| d.is_with(me)))
         {
             let id = d.id.clone();
             return self.open_direct(id);
@@ -1610,6 +1648,28 @@ impl Live {
         if let Some(username) = self.username.clone() {
             self.create_direct(username);
         }
+    }
+
+    /// Starts a group with `usernames` (two or more), or reopens the one
+    /// with exactly them unless `separate`; it opens like a created DM.
+    pub fn create_group(&mut self, usernames: Vec<String>, separate: bool) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.navigation += 1;
+        self.worker.send(Command::CreateGroup {
+            generation: self.generation,
+            navigation: self.navigation,
+            token,
+            usernames,
+            separate,
+        });
+    }
+
+    /// The group whose members are exactly `accounts` (you included): its
+    /// ID and title.
+    pub fn group_with(&self, accounts: &[&str]) -> Option<(String, String)> {
+        core::group_with(&self.directs, accounts).map(|d| (d.id.clone(), d.title().to_owned()))
     }
 
     /// Opens the DM with `username`, creating it first when it is new.
@@ -1626,12 +1686,25 @@ impl Live {
         });
     }
 
-    /// The open DM, unless it is your own.
+    /// The open two-person DM, unless it is your own (or a group).
     fn open_direct_conversation(&self) -> Option<&core::DirectConversation> {
         let id = self.direct.as_ref()?;
-        self.directs
-            .iter()
-            .find(|d| &d.id == id && Some(&d.peer.id) != self.account_id.as_ref())
+        self.directs.iter().find(|d| {
+            &d.id == id
+                && d.peer_id()
+                    .is_some_and(|p| Some(p) != self.account_id.as_deref())
+        })
+    }
+
+    /// Whether DM `id` is a group.
+    pub fn is_group(&self, id: &str) -> bool {
+        self.directs.iter().any(|d| d.id == id && d.is_group())
+    }
+
+    /// The open group DM.
+    pub fn open_group(&self) -> Option<&core::DirectConversation> {
+        let id = self.direct.as_ref()?;
+        self.directs.iter().find(|d| &d.id == id && d.is_group())
     }
 
     pub fn is_blocked(&self, account: &str) -> bool {
@@ -1678,7 +1751,7 @@ impl Live {
 
     /// You blocked `id`, from Settings' list or their DM.
     pub fn blocked_person(&self, id: &str) -> bool {
-        self.is_blocked(id) || self.directs.iter().any(|d| d.peer.id == id && d.blocked)
+        self.is_blocked(id) || self.directs.iter().any(|d| d.is_with(id) && d.blocked)
     }
 
     /// Sends the card's `text` to `person` (`open_only`: only opens their
@@ -1837,16 +1910,41 @@ impl Live {
         peer: Option<mentions::Person>,
     ) -> (Vec<mentions::Person>, mentions::Specials) {
         let me = self.account_id.as_deref();
-        let dm_peer = self
+        let open = self
             .direct
             .as_ref()
-            .and_then(|id| self.directs.iter().find(|d| &d.id == id))
-            .map(|d| mentions::Person {
-                username: d.peer.username.clone(),
-                display_name: d.peer.display_name.clone(),
-                avatar_id: d.peer.avatar_id,
-                avatar_asset: d.peer.avatar_asset.clone(),
-                avatar_url: d.peer.avatar_url.clone(),
+            .and_then(|id| self.directs.iter().find(|d| &d.id == id));
+        // As web: a group offers only its members, never you.
+        if peer.is_none()
+            && let Some(group) = open.and_then(|d| d.group.as_ref())
+        {
+            let people = group
+                .others(me)
+                .map(|p| mentions::Person {
+                    username: p.username.clone(),
+                    display_name: p.display_name.clone(),
+                    avatar_id: p.avatar_id,
+                    avatar_asset: p.avatar_asset.clone(),
+                    avatar_url: p.avatar_url.clone(),
+                    invited: false,
+                })
+                .collect();
+            return (
+                people,
+                mentions::Specials {
+                    channel: false,
+                    feedback: true,
+                },
+            );
+        }
+        let dm_peer = open
+            .and_then(|d| d.peer.as_ref())
+            .map(|p| mentions::Person {
+                username: p.username.clone(),
+                display_name: p.display_name.clone(),
+                avatar_id: p.avatar_id,
+                avatar_asset: p.avatar_asset.clone(),
+                avatar_url: p.avatar_url.clone(),
                 invited: false,
             });
         if peer.is_some() || self.direct.is_some() {
@@ -1937,7 +2035,8 @@ impl Live {
     pub fn protected(&self, id: &str) -> bool {
         self.directs
             .iter()
-            .any(|d| d.peer.id == id && (d.peer.admin || d.peer.team))
+            .flat_map(core::DirectConversation::people)
+            .any(|p| p.id == id && (p.admin || p.team))
             || self.people.iter().any(|p| p.id == id && p.admin)
             || self
                 .detail
@@ -1962,20 +2061,21 @@ impl Live {
             });
         }
         let d = self.open_direct_conversation()?;
+        let peer = d.peer.as_ref()?;
         let kind = if d.status == core::DirectStatus::Incoming {
             BarKind::Request
-        } else if d.blocked || self.is_blocked(&d.peer.id) {
+        } else if d.blocked || self.is_blocked(&peer.id) {
             BarKind::Blocked
         } else {
             return None;
         };
         Some(Bar {
             kind,
-            name: d.peer.display_name.clone(),
-            username: d.peer.username.clone(),
+            name: peer.display_name.clone(),
+            username: peer.username.clone(),
             busy: self.answer,
             unblocking: self.block_busy,
-            protected: self.protected(&d.peer.id),
+            protected: self.protected(&peer.id),
             error: match kind {
                 BarKind::Request => self.answer_error.clone(),
                 BarKind::Blocked | BarKind::Preview => self.block_error.clone(),
@@ -1986,21 +2086,24 @@ impl Live {
     /// Above your own request's composer, until they accept.
     pub fn waiting_note(&self) -> Option<String> {
         let d = self.open_direct_conversation()?;
-        (d.status == core::DirectStatus::Outgoing && !d.blocked && !self.is_blocked(&d.peer.id))
-            .then(|| {
+        let peer = d.peer.as_ref()?;
+        (d.status == core::DirectStatus::Outgoing && !d.blocked && !self.is_blocked(&peer.id)).then(
+            || {
                 format!(
                     "Waiting for @{} to accept. They'll see your messages when they do.",
-                    d.peer.username
+                    peer.username
                 )
-            })
+            },
+        )
     }
 
     /// Whom the open DM's Block would block, and the request it declines.
     pub fn block_target(&self) -> Option<(core::BlockedAccount, Option<String>)> {
         let d = self.open_direct_conversation()?;
-        (!self.protected(&d.peer.id)).then(|| {
+        let peer = d.peer.as_ref()?;
+        (!self.protected(&peer.id)).then(|| {
             (
-                (&d.peer).into(),
+                peer.into(),
                 (d.status == core::DirectStatus::Incoming).then(|| d.id.clone()),
             )
         })
@@ -2113,8 +2216,8 @@ impl Live {
         let id = self.direct.as_ref()?;
         let d = self.directs.iter().find(|d| &d.id == id);
         Some(crate::model::Direct {
-            name: d.map_or_else(|| self.direct_name.clone(), |d| d.peer.display_name.clone()),
-            own: d.is_some_and(|d| Some(&d.peer.id) == self.account_id.as_ref()),
+            name: d.map_or_else(|| self.direct_name.clone(), |d| d.title().to_owned()),
+            own: d.is_some_and(|d| self.account_id.as_deref().is_some_and(|me| d.is_with(me))),
             note: d.map_or_else(
                 || "Only you and this person can read this conversation.".into(),
                 core::DirectConversation::empty_note,
@@ -4152,7 +4255,7 @@ impl Live {
     fn direct_unread(&self, d: &core::DirectConversation) -> bool {
         d.status != core::DirectStatus::Incoming
             && !d.blocked
-            && !self.is_blocked(&d.peer.id)
+            && !d.peer_id().is_some_and(|id| self.is_blocked(id))
             && d.has_unread()
     }
 
@@ -4188,19 +4291,34 @@ impl Live {
             }
         }
         for d in &self.directs {
-            let own = Some(d.peer.id.as_str()) == me;
+            // As web: a group by its title, found by its members' usernames.
+            if let Some(group) = &d.group {
+                rows.push(Row {
+                    id: d.id.clone(),
+                    name: group.title.clone(),
+                    private: false,
+                    joined: true,
+                    unread: self.direct_unread(d),
+                    detail: "Group".into(),
+                    alternates: group.members.iter().map(|m| m.username.clone()).collect(),
+                    target: Target::Direct,
+                });
+                continue;
+            }
+            let Some(peer) = &d.peer else { continue };
+            let own = Some(peer.id.as_str()) == me;
             rows.push(Row {
                 id: d.id.clone(),
                 name: if own {
-                    format!("{} (you)", d.peer.display_name)
+                    format!("{} (you)", peer.display_name)
                 } else {
-                    d.peer.display_name.clone()
+                    peer.display_name.clone()
                 },
                 private: false,
                 joined: true,
                 unread: d.status == core::DirectStatus::Incoming || self.direct_unread(d),
-                detail: format!("@{}", d.peer.username),
-                alternates: vec![d.peer.username.clone()],
+                detail: format!("@{}", peer.username),
+                alternates: vec![peer.username.clone()],
                 target: Target::Direct,
             });
         }
@@ -4224,7 +4342,7 @@ impl Live {
         for p in &self.people {
             if Some(p.id.as_str()) == me
                 || self.is_blocked(&p.id)
-                || self.directs.iter().any(|d| d.peer.id == p.id)
+                || self.directs.iter().any(|d| d.is_with(&p.id))
             {
                 continue;
             }
@@ -4308,11 +4426,11 @@ impl Live {
         let own = self
             .directs
             .iter()
-            .filter(|d| Some(d.peer.id.as_str()) == me);
+            .filter(|d| me.is_some_and(|me| d.is_with(me)));
         let others = self
             .directs
             .iter()
-            .filter(|d| Some(d.peer.id.as_str()) != me);
+            .filter(|d| !me.is_some_and(|me| d.is_with(me)));
         for d in own
             .chain(others)
             .filter(|d| d.status != core::DirectStatus::Incoming)
@@ -4344,7 +4462,8 @@ impl Live {
             return false;
         };
         if self.direct.as_ref() == Some(&channel) {
-            let blocked = |d: &core::DirectConversation| self.is_blocked(&d.peer.id);
+            let blocked =
+                |d: &core::DirectConversation| d.peer_id().is_some_and(|id| self.is_blocked(id));
             let Some(index) = self.directs.iter().position(|d| {
                 d.id == channel
                     && d.status != core::DirectStatus::Incoming
@@ -4441,6 +4560,56 @@ impl Live {
             prefix,
             d.members.clone(),
         ))
+    }
+
+    /// Group settings for group DM `id` (its name and members), or its
+    /// Leave group confirmation alone (`leave`).
+    pub fn group_settings(
+        &self,
+        id: &str,
+        leave: bool,
+    ) -> Option<crate::invite_people::InvitePeople> {
+        let d = self.directs.iter().find(|d| d.id == id)?;
+        let group = d.group.as_ref()?;
+        let me = self.account_id.clone()?;
+        let members = group
+            .members
+            .iter()
+            .map(|m| core::Member {
+                admin: m.admin,
+                id: m.id.clone(),
+                username: m.username.clone(),
+                display_name: m.display_name.clone(),
+                avatar_id: m.avatar_id,
+                avatar_asset: m.avatar_asset.clone(),
+                avatar_url: m.avatar_url.clone(),
+                owner: m.id == group.owner_id,
+            })
+            .collect();
+        let ip = crate::invite_people::InvitePeople::new(
+            d.id.clone(),
+            group.title.clone(),
+            None,
+            Vec::new(),
+            String::new(),
+            members,
+        );
+        Some(ip.group_settings(
+            crate::space_settings::GroupSettings {
+                owner: group.owner_id == me,
+                me,
+                leave_only: leave,
+            },
+            group.name.as_deref().unwrap_or_default(),
+        ))
+    }
+
+    /// Renames group `id`, adds people or removes someone (you: leave).
+    pub fn group_change(&self, id: &str, change: caper_client::worker::GroupChange) {
+        self.account(AccountOperation::Group {
+            id: id.to_owned(),
+            change,
+        });
     }
 
     /// Whether a menu offers Invite people: the open space you own, or
@@ -5627,7 +5796,7 @@ impl Live {
                             d.id == channel
                                 && (d.status == core::DirectStatus::Incoming
                                     || d.blocked
-                                    || self.is_blocked(&d.peer.id))
+                                    || d.peer_id().is_some_and(|id| self.is_blocked(id)))
                         });
                     let media = gateway::MediaWatch {
                         epoch: current,
