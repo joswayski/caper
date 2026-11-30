@@ -238,15 +238,13 @@ pub fn icon_colors(rgba: &[u8]) -> Option<[Rgb; 2]> {
 }
 
 /// The rows of the rail a frame draws, in points from its top: [`REACH`]
-/// around the leading end, and around the trailing end and the source and
-/// target tiles, whose plates light the rim at the rail's edge all through
-/// a glide.
+/// around the leading end, and the trailing end with the plate around it.
 pub fn band(frame: &Frame) -> (f32, f32) {
-    let (tail, ends) = (TAIL_REACH, [frame.tail, frame.source, frame.target]);
-    ends.iter()
-        .fold((frame.y - REACH, frame.y + REACH), |(top, bottom), &e| {
-            (top.min(e - tail), bottom.max(e + tail))
-        })
+    let tail = TAIL_REACH;
+    (
+        (frame.y - REACH).min(frame.tail - tail),
+        (frame.y + REACH).max(frame.tail + tail),
+    )
 }
 
 /// Rasterises rows `top..top + rows` (in device pixels, `scale` per point) of
@@ -753,8 +751,6 @@ mod tests {
                 spring.step(to, if i == 0 { 0.0 } else { 1.0 / 120.0 });
                 let f = Frame {
                     tail: spring.tail,
-                    source: spring.source,
-                    target: spring.target(),
                     since_select: i as f32 / 120.0,
                     ..frame(&tiles, spring.y, spring.velocity)
                 };
