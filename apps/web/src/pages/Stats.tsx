@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { emojiAsset, emojiCode } from "../chat/emoji";
 import Wordmark from "../components/Wordmark";
 import "./stats.css";
 
@@ -52,11 +53,13 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
           <Stat name="Channels" value={stats?.channels} />
           <Stat name="Messages" value={stats?.messages}>
             {stats && (
-              <ul className="stats-parts mt-3 space-y-1 text-sm">
-                <Part value={stats.reactions} label="reactions" />
-                <Part value={stats.voiceMessages} label="voice messages" />
-                <Part value={stats.attachments} label="attachments" />
-              </ul>
+              <Parts
+                parts={[
+                  [stats.reactions, "reactions"],
+                  [stats.voiceMessages, "voice messages"],
+                  [stats.attachments, "attachments"],
+                ]}
+              />
             )}
           </Stat>
           {stats && stats.topReactions.length > 0 && (
@@ -66,7 +69,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
                 <ol className="stats-emoji mt-1">
                   {stats.topReactions.map(({ emoji, count }) => (
                     <li key={emoji}>
-                      <span className="stats-value">{emoji}</span>
+                      <img src={emojiAsset(emojiCode(emoji))} alt={emoji} />
                       <span className="text-sm">
                         <span className="text-content tabular-nums">{count.toLocaleString("en-US")}</span>
                         <span className="sr-only"> times</span>
@@ -77,12 +80,10 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               </dd>
             </div>
           )}
-          {/* Voice time is recorded from November 2026; show it once there is some. */}
-          {stats && stats.voiceMinutes > 0 && (
-            <Stat name="Minutes in voice" value={stats.voiceMinutes}>
-              <ul className="stats-parts mt-3 text-sm">
-                <Part value={stats.voiceCalls} label={stats.voiceCalls === 1 ? "call" : "calls"} />
-              </ul>
+          {/* Voice calls are recorded from November 2026; show them once there are some. */}
+          {stats && stats.voiceCalls > 0 && (
+            <Stat name="Voice calls" value={stats.voiceCalls}>
+              <Parts parts={[[stats.voiceMinutes, stats.voiceMinutes === 1 ? "minute" : "minutes"]]} />
             </Stat>
           )}
         </dl>
@@ -103,11 +104,16 @@ function Stat({ name, value, children }: Readonly<{ name: string; value: number 
   );
 }
 
-function Part({ value, label }: Readonly<{ value: number; label: string }>) {
+/** What a total carries, numbers right-aligned so the labels line up. */
+function Parts({ parts }: Readonly<{ parts: [value: number, label: string][] }>) {
   return (
-    <li>
-      <span className="text-content tabular-nums">{value.toLocaleString("en-US")}</span> {label}
-    </li>
+    <ul className="stats-parts mt-3 text-sm">
+      {parts.map(([value, label]) => (
+        <li key={label}>
+          <span className="text-content tabular-nums">{value.toLocaleString("en-US")}</span> <span>{label}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

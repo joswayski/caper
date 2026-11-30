@@ -15,12 +15,24 @@
   white-space: nowrap;
 }
 /* What messages carry hangs off their total on a hairline, so it reads as part of messages. */
+/* Two columns shared by every line: numbers right-aligned, labels lined up. */
 .stats-parts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 0.3em;
   border-left: 1px solid var(--border);
   padding-left: 10px;
 }
+.stats-parts li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+.stats-parts li > :first-child {
+  justify-self: end;
+}
 
-/* Top reactions: each emoji at the size of a total, its count beneath. */
+/* Top reactions: each emoji (Twemoji, as everywhere in Caper) at the size of a total, its count beneath. */
 .stats-emoji {
   display: flex;
   flex-wrap: wrap;
@@ -30,9 +42,10 @@
   display: grid;
   justify-items: center;
 }
-/* Color emoji first, so no text font's outline glyph wins. */
-.stats-emoji .stats-value {
-  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", emoji, sans-serif;
+.stats-emoji img {
+  width: clamp(2rem, 6vw, 2.75rem);
+  height: clamp(2rem, 6vw, 2.75rem);
+  margin: 2px 0 6px;
 }
 
 /* Odometer: every digit is a 0–9 strip translated to its value. */

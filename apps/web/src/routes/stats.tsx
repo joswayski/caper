@@ -34,8 +34,8 @@ function previewText(stats: Stats | null) {
     count(stats.messages, "message"),
     count(stats.reactions, "reaction"),
   ];
-  if (stats.voiceMinutes > 0)
-    parts.push(`${count(stats.voiceMinutes, "minute")} in voice across ${count(stats.voiceCalls, "call")}`);
+  if (stats.voiceCalls > 0)
+    parts.push(`${count(stats.voiceCalls, "voice call")} (${count(stats.voiceMinutes, "minute")})`);
   return {
     title: `Caper by the numbers: ${count(stats.accounts, "account")}, ${count(stats.messages, "message")}`,
     description: `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)} so far. Updated hourly.`,

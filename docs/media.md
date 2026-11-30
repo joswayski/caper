@@ -5351,9 +5351,9 @@ The badge total is the inbox's unfiltered unread count, not a push count.
 
 `caper.chat/stats` shows all-time totals: accounts, spaces, channels and
 messages, with reactions, voice messages and other attachments as sub-lines
-under messages, the three most used reaction emoji, and minutes in voice with
-the number of calls once that is above zero (voice history started in November
-2026). The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
+under messages, the three most used reaction emoji (drawn with the app's Twemoji set), and
+voice calls with their minutes once there is one (voice history started in
+November 2026). The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
 while rendering, or the browser asks the same-origin API when that is unset.
 The API runs one aggregate query per pod at most once an hour (a failed query
 keeps the last totals and retries after a minute) and responds with
