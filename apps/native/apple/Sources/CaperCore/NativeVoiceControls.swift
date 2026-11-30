@@ -469,6 +469,10 @@ import UIKit
     private let face = CALayer()
     private let ring = CAShapeLayer()
     private let lock = UIKitVoiceLock(frame: .zero)
+    /// The mic, check or stop square: our own view, added after `face`, so it
+    /// always draws above the circle. UIButton's image view could end up under
+    /// the sublayers inserted at 0, which left the chalk circle blank.
+    private let glyph = UIImageView()
     /// In the glyph's place while a dictation's words come back.
     private let spinner = UIActivityIndicatorView(style: .medium)
     private static let side: CGFloat = 32
@@ -483,9 +487,14 @@ import UIKit
         ring.fillColor = UIColor.clear.cgColor; ring.lineWidth = 2; ring.opacity = 0
         ring.strokeColor = UIColor(CaperTheme.terracottaBright).cgColor
         layer.insertSublayer(face, at: 0); layer.insertSublayer(ring, at: 0)
+        glyph.contentMode = .center; glyph.isUserInteractionEnabled = false
+        glyph.translatesAutoresizingMaskIntoConstraints = false; addSubview(glyph)
         spinner.hidesWhenStopped = true; spinner.isUserInteractionEnabled = false
         spinner.translatesAutoresizingMaskIntoConstraints = false; addSubview(spinner)
-        NSLayoutConstraint.activate([spinner.centerXAnchor.constraint(equalTo: centerXAnchor), spinner.centerYAnchor.constraint(equalTo: centerYAnchor)])
+        NSLayoutConstraint.activate([
+            glyph.centerXAnchor.constraint(equalTo: centerXAnchor), glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
+            spinner.centerXAnchor.constraint(equalTo: centerXAnchor), spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { lock.removeFromSuperview(); session.stop() } }
@@ -522,11 +531,9 @@ import UIKit
         let busy = recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false
         isEnabled = recording || session.enabled
         alpha = isEnabled || busy ? 1 : 0.45
-        // The ink is baked into the image: a tinted template left the chalk circle blank on iPhone.
         let ink = UIColor(stopping ? CaperTheme.onAction : recording ? CaperTheme.text : CaperTheme.muted)
-        let glyph = stopping ? (recorder.dictating ? Self.check : Self.stopSquare) : Self.microphone
-        setImage(busy ? nil : glyph?.withTintColor(ink, renderingMode: .alwaysOriginal), for: .normal)
-        setImage(busy ? nil : glyph?.withTintColor(ink, renderingMode: .alwaysOriginal), for: .disabled)
+        let image = stopping ? (recorder.dictating ? Self.check : Self.stopSquare) : Self.microphone
+        glyph.image = busy ? nil : image?.withTintColor(ink, renderingMode: .alwaysOriginal)
         spinner.color = UIColor(CaperTheme.muted)
         if busy { spinner.startAnimating() } else { spinner.stopAnimating() }
         CATransaction.begin(); CATransaction.setDisableActions(true)
