@@ -52,7 +52,6 @@ import SwiftUI
     }
 
     static let deleteTitle = "Delete scheduled message?"
-    static let deleteDetail = "It won’t be sent."
 
     /// Minute precision: pickers can carry seconds from when they were set.
     static func minute(_ date: Date) -> Date {
@@ -248,7 +247,7 @@ import SwiftUI
     /// Delete asks first.
     public static func presentDelete(chat: ChatModel, message: ScheduledMessage, from presenter: UIViewController) {
         guard presenter.presentedViewController == nil else { return }
-        let confirmation = UIKitConfirmationDialog(title: ScheduleActions.deleteTitle, detail: ScheduleActions.deleteDetail, action: "Delete",
+        let confirmation = UIKitConfirmationDialog(title: ScheduleActions.deleteTitle, detail: ScheduleTime.deleteNotice(message, now: Date(), in: .current), action: "Delete",
                                                    pendingLabel: "Deleting…",
                                                    close: { [weak presenter] in presenter?.presentedViewController?.dismiss(animated: false) },
                                                    perform: { try await chat.deleteScheduled(message) })
@@ -517,7 +516,7 @@ import SwiftUI
     /// Delete asks first.
     public static func presentDelete(chat: ChatModel, message: ScheduledMessage, in parent: NSView) {
         present(in: parent, width: 500) { close in
-            AppKitConfirmationDialog(title: ScheduleActions.deleteTitle, detail: ScheduleActions.deleteDetail, action: "Delete",
+            AppKitConfirmationDialog(title: ScheduleActions.deleteTitle, detail: ScheduleTime.deleteNotice(message, now: Date(), in: .current), action: "Delete",
                                      close: close, perform: { try await chat.deleteScheduled(message) })
         }
     }

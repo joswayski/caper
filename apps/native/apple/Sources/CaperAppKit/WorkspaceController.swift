@@ -208,6 +208,8 @@ import CaperCore
     /// hides their list under it, open when the conversation opens.
     private lazy var scheduledBar = NativeButton("") { [weak self] in self?.toggleScheduledList() }
     private lazy var scheduledList = AppKitScheduledList(chat: model.chat)
+    /// The bar's trailing chevron, pointing up while the list is open, as web's.
+    private let scheduledChevron = NSImageView()
     private var scheduledListOpen = true
     private var scheduledListChannel: String?
     private var joiningChannelID: String?
@@ -259,6 +261,10 @@ import CaperCore
         scheduledBar.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
         scheduledBar.imagePosition = .imageLeading
         scheduledBar.contentInset(10)
+        scheduledChevron.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        scheduledChevron.contentTintColor = NativeStyle.muted
+        scheduledChevron.isHidden = true
+        scheduledBar.addSubview(scheduledChevron)
         emptyState.isHidden = true
         emptyState.setAccessibilityElement(false)
         voiceComposer.barHeightChanged = { [weak self] in self?.view.needsLayout = true }
@@ -845,6 +851,7 @@ import CaperCore
         let barY = quoteBottom - quoteHeight - recoveryHeight - listBlock - barHeight
         scheduledBar.frame = NSRect(x: 20, y: barY,
                                     width: min(max(0, center - 40), ceil(scheduledBar.fittingSize.width) + 20), height: 28)
+        scheduledChevron.frame = NSRect(x: scheduledBar.bounds.width - 32, y: 8, width: 12, height: 12)
         scheduledList.frame = NSRect(x: 20, y: barY + barHeight, width: max(0, center - 40), height: listHeight)
         let stackTop = barY
         let ringOverlap: CGFloat = stackTop == fieldTop && !composerField.isHidden ? 4 : 0
@@ -1086,6 +1093,17 @@ import CaperCore
             let hideList = scheduledBar.isHidden || !scheduledListOpen || chat.scheduledHere.isEmpty
             if scheduledList.isHidden != hideList { scheduledList.isHidden = hideList; view.needsLayout = true }
             scheduledBar.setAccessibilityExpanded(scheduledListOpen)
+            // Only a bar with a list collapses it; "Scheduled for …" alone has no chevron.
+            let collapsible = !chat.scheduledHere.isEmpty
+            if scheduledChevron.isHidden == collapsible {
+                scheduledChevron.isHidden = !collapsible
+                scheduledBar.contentInset(10, trailing: collapsible ? 22 : 10); view.needsLayout = true
+            }
+            let chevron = scheduledListOpen ? "chevron.up" : "chevron.down"
+            if scheduledChevron.identifier?.rawValue != chevron {
+                scheduledChevron.identifier = NSUserInterfaceItemIdentifier(chevron)
+                scheduledChevron.image = NSImage(systemSymbolName: chevron, accessibilityDescription: nil)
+            }
         }
         attach.isHidden = composerScroll.isHidden
         attach.isEnabled = chat.canAttach && composer.isEditable

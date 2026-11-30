@@ -19,7 +19,7 @@ import Observation
         config.image = UIImage(systemName: "clock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium))
         config.imagePadding = 6
         config.cornerStyle = .fixed; config.background.cornerRadius = CaperTheme.Radius.control
-        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 30)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var attributes = incoming
             attributes.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont(name: "Figtree-Regular", size: 12) ?? .systemFont(ofSize: 12))
@@ -29,9 +29,21 @@ import Observation
         button.contentHorizontalAlignment = .leading
         button.accessibilityIdentifier = "scheduled-messages-bar"
         button.addAction(UIAction { [weak self] _ in self?.toggleScheduledList() }, for: .primaryActionTriggered)
+        // The trailing chevron points up while the list is open, as web's.
+        let chevron = self.scheduledChevron
+        chevron.tintColor = CaperTheme.UI.muted
+        chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        chevron.isUserInteractionEnabled = false
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(chevron)
+        NSLayoutConstraint.activate([
+            chevron.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -12),
+            chevron.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+        ])
         button.isHidden = true
         return button
     }()
+    private let scheduledChevron = UIImageView()
     private let scheduledRows = UIStackView()
     private lazy var scheduledList: UIKitScheduledListScroll = {
         let scroll = UIKitScheduledListScroll()
@@ -145,6 +157,11 @@ import Observation
         }
         scheduledList.isHidden = !scheduledListOpen || signature.isEmpty
         scheduledBar.accessibilityValue = scheduledListOpen ? "Expanded" : "Collapsed"
+        let chevron = scheduledListOpen ? "chevron.up" : "chevron.down"
+        if scheduledChevron.accessibilityIdentifier != chevron {
+            scheduledChevron.accessibilityIdentifier = chevron
+            scheduledChevron.image = UIImage(systemName: chevron)
+        }
     }
     private func toggleScheduledList() {
         scheduledListOpen.toggle()
