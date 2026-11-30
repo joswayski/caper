@@ -11,6 +11,9 @@
 //! (`SpaceGlow.swift`) and Android (`SpaceGlow.kt`) port these functions line
 //! for line; keep the four in step.
 
+use rayon::prelude::*;
+use std::sync::OnceLock;
+
 /// An RGB colour with channels in 0..=1.
 pub type Rgb = [f32; 3];
 
@@ -58,7 +61,10 @@ pub struct Frame<'a> {
 /// leaves at speed and settles without overshoot, longer for longer trips
 /// (about 0.28 s to the next tile, at most 0.42 s). A new target mid-flight
 /// starts a new glide from where the plate is, keeping its speed when it
-/// already heads that way.
+/// already heads that way. A step covers at most [`MAX_STEP`], so a frame the
+/// app was too busy to draw slows the glide rather than making it jump.
+pub const MAX_STEP: f32 = 1.0 / 30.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pub y: f32,
@@ -111,7 +117,7 @@ impl Spring {
             *self = Self::at(target);
             return false;
         }
-        self.elapsed = (self.elapsed + dt.max(0.0)).min(self.duration);
+        self.elapsed = (self.elapsed + dt.clamp(0.0, MAX_STEP)).min(self.duration);
         let t = self.elapsed / self.duration;
         if t >= 1.0 {
             *self = Self::at(target);
@@ -219,21 +225,32 @@ pub fn render(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u8> {
             scene.row(scale, top + first + i, line);
         }
     };
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 8)
-        .min(rows.div_ceil(16));
-    if threads <= 1 {
-        paint(0, &mut out);
-        return out;
-    }
-    let per = rows.div_ceil(threads);
-    std::thread::scope(|scope| {
-        for (i, band) in out.chunks_mut(per * width * 4).enumerate() {
-            let paint = &paint;
-            scope.spawn(move || paint(i * per, band));
-        }
+    // Its own pool, kept between frames: starting threads every frame costs
+    // more than the rows near the plate, and the photo encoder's work on the
+    // shared pool must not hold a frame up. Small bands let idle threads take
+    // the costly rows around the plate.
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        (threads > 1)
+            .then(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .thread_name(|i| format!("space-glow-{i}"))
+                    .build()
+                    .ok()
+            })
+            .flatten()
     });
+    const BAND: usize = 8;
+    match pool {
+        Some(pool) if rows > BAND => pool.install(|| {
+            out.par_chunks_mut(BAND * width * 4)
+                .enumerate()
+                .for_each(|(i, band)| paint(i * BAND, band));
+        }),
+        _ => paint(0, &mut out),
+    }
     out
 }
 
@@ -264,8 +281,33 @@ struct Scene<'a> {
 struct Line {
     py: f32,
     qy: f32,
+    /// The coats as in [`Scene`], each with the least its distance can be on
+    /// this row, so pixels it cannot reach skip it.
+    coats: Vec<([f32; 5], f32)>,
     shadows: Vec<(f32, f32)>,
     trail_off: f32,
+    /// Each noise octave's lattice values down this row, already blended
+    /// between the lattice rows above and below it, from lattice column
+    /// `.0` on: the row's pixels only blend across.
+    noise: [(i32, Vec<f32>); 3],
+}
+
+impl Line {
+    /// Three octaves of value noise at `x` on this row: the glow's slow
+    /// colour drift.
+    fn fbm(&self, mut x: f32) -> f32 {
+        let (mut v, mut a) = (0.0, 0.5);
+        for (first, column) in &self.noise {
+            let ix = x.floor();
+            let fx = x - ix;
+            let ux = fx * fx * (3.0 - 2.0 * fx);
+            let i = (ix as i32 - first).clamp(0, column.len() as i32 - 2) as usize;
+            v += a * mix(column[i], column[i + 1], ux);
+            x = x * 2.03 + 1.7;
+            a *= 0.5;
+        }
+        v
+    }
 }
 
 impl<'a> Scene<'a> {
@@ -324,6 +366,11 @@ impl<'a> Scene<'a> {
             py,
             qy: py - f.y,
             // A shadow further than 32 points away is below a 255th.
+            coats: self
+                .coats
+                .iter()
+                .map(|&c| (c, (py - c[0]).abs() - c[1] + c[3]))
+                .collect(),
             shadows: self
                 .shadows
                 .iter()
@@ -331,6 +378,25 @@ impl<'a> Scene<'a> {
                 .filter(|&(t, _)| (py - t - 3.0).abs() - f.tile_half < 32.0)
                 .collect(),
             trail_off: (-along / 70.0).exp() * (1.0 - smoothstep(REACH * 0.6, REACH, along)),
+            noise: {
+                // The row's pixels run from x = 0 to just past the rail's width.
+                let t = f.time;
+                let (mut x0, mut x1) = (t * 0.14, (f.rail_width + 1.0) * 0.05 + t * 0.14);
+                let mut y = py * 0.05 - t * 0.1;
+                std::array::from_fn(|_| {
+                    let iy = y.floor();
+                    let fy = y - iy;
+                    let uy = fy * fy * (3.0 - 2.0 * fy);
+                    let (first, last) = (x0.floor() as i32, x1.floor() as i32 + 1);
+                    let column = (first..=last)
+                        .map(|ix| mix(hash(ix as f32, iy), hash(ix as f32, iy + 1.0), uy))
+                        .collect();
+                    x0 = x0 * 2.03 + 1.7;
+                    x1 = x1 * 2.03 + 1.7;
+                    y = y * 2.03 + 9.2;
+                    (first, column)
+                })
+            },
         }
     }
 
@@ -379,8 +445,11 @@ impl<'a> Scene<'a> {
             f.tile_radius,
         );
         plate = smin(plate, trail, 12.0);
-        for &[t, half, radius, lift, k] in &self.coats {
-            plate = smin(plate, sd_box(px - cx, py - t, half, half, radius) + lift, k);
+        for &([t, half, radius, lift, k], least) in &l.coats {
+            // A coat at least `k` beyond the plate leaves it as it is.
+            if least < plate + k {
+                plate = smin(plate, sd_box(px - cx, py - t, half, half, radius) + lift, k);
+            }
         }
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there), which keeps CPU rendering cheap.
@@ -395,7 +464,7 @@ impl<'a> Scene<'a> {
         let d = smin(plate, w - px, 9.0);
         let fill = 1.0 - smoothstep(-0.5, 0.5, d);
         let t = f.time;
-        let n = fbm(px * 0.05 + t * 0.14, py * 0.05 - t * 0.1);
+        let n = l.fbm(px * 0.05 + t * 0.14);
         let angle = qy.atan2(qx);
         let m = (0.5 + 0.5 * (angle + t * 0.5).sin() + (n - 0.5) * 1.2).clamp(0.0, 1.0);
         let [a, b] = f.colors;
@@ -475,27 +544,6 @@ fn hash(x: f32, y: f32) -> f32 {
     h = h.wrapping_mul(0x2c1b_3c6d);
     h ^= h >> 12;
     (h >> 8) as f32 / (1u32 << 24) as f32
-}
-
-fn noise(x: f32, y: f32) -> f32 {
-    let (ix, iy) = (x.floor(), y.floor());
-    let (fx, fy) = (x - ix, y - iy);
-    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
-    let top = mix(hash(ix, iy), hash(ix + 1.0, iy), ux);
-    let bottom = mix(hash(ix, iy + 1.0), hash(ix + 1.0, iy + 1.0), ux);
-    mix(top, bottom, uy)
-}
-
-/// Three octaves of value noise: the glow's slow colour drift.
-fn fbm(mut x: f32, mut y: f32) -> f32 {
-    let (mut v, mut a) = (0.0, 0.5);
-    for _ in 0..3 {
-        v += a * noise(x, y);
-        x = x * 2.03 + 1.7;
-        y = y * 2.03 + 9.2;
-        a *= 0.5;
-    }
-    v
 }
 
 fn hsv([r, g, b]: Rgb) -> (f32, f32, f32) {
@@ -625,6 +673,11 @@ mod tests {
         let y = spring.y;
         spring.step(300.0, 0.0);
         assert_eq!(spring.y, y);
+        // A long-stalled frame advances it no further than a 30 fps one.
+        let (mut stalled, mut paced) = (spring, spring);
+        stalled.step(300.0, 0.5);
+        paced.step(300.0, 1.0 / 30.0);
+        assert_eq!(stalled, paced);
     }
 
     #[test]

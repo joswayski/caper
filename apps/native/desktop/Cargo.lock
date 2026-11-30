@@ -595,6 +595,7 @@ dependencies = [
  "ort",
  "png 0.18.1",
  "rav1e",
+ "rayon",
  "reqwest",
  "resvg",
  "rodio",

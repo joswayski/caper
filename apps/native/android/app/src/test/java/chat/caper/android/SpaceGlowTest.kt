@@ -85,5 +85,11 @@ class SpaceGlowTest {
         val steps = path.zipWithNext { a, b -> b - a }
         assertTrue("$steps", steps.zipWithNext().all { (a, b) -> b <= a + 1e-3f })
         assertTrue("$steps", steps.last() < steps.first() / 8f)
+        // A long-stalled frame advances it no further than a 30 fps one.
+        val (stalled, paced) = Spring.at(0f) to Spring.at(0f)
+        for (glide in listOf(stalled, paced)) repeat(5) { glide.step(200f, 1f / 60f) }
+        stalled.step(200f, 0.5f)
+        paced.step(200f, 1f / 30f)
+        assertEquals(paced.y, stalled.y)
     }
 }

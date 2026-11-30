@@ -28,7 +28,8 @@ const TILE_RADIUS = 13;
  * The plate's motion toward the selected tile: an eased-out glide that leaves at speed and settles
  * without overshoot, longer for longer trips (about 0.28 s to the next tile, at most 0.42 s). A new
  * target mid-flight starts a new glide from where the plate is, keeping its speed when it already
- * heads that way.
+ * heads that way. A step covers at most 1/30 s, so a frame the page was too busy to draw slows the
+ * glide rather than making it jump.
  */
 export class Glide {
   velocity = 0;
@@ -56,7 +57,7 @@ export class Glide {
       this.to = target;
       this.elapsed = 0;
     }
-    this.elapsed = Math.min(this.elapsed + Math.max(dt, 0), this.duration);
+    this.elapsed = Math.min(this.elapsed + Math.min(Math.max(dt, 0), 1 / 30), this.duration);
     const t = this.duration > 0 ? this.elapsed / this.duration : 1;
     if (t >= 1) {
       Object.assign(this, new Glide(target));
@@ -333,6 +334,9 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
     let spring: Glide | undefined;
     let selected: string | undefined;
     let since = 99;
+    // Whether the last frame ran at full rate; a glide out of the idle drift
+    // starts from where it rests instead of a drift frame's long step.
+    let fast = false;
     let frame = 0;
     let last = 0;
     let drawn = 0;
@@ -365,9 +369,11 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
       if (!spring || reduced.matches) {
         spring = new Glide(target);
       } else {
-        moving = spring.step(target, dt);
-        since += dt;
+        const step = fast ? dt : 0;
+        moving = spring.step(target, step);
+        since += step;
       }
+      fast = moving || since < 1.2;
       const { y, velocity } = spring;
 
       const colors = items.map((item) => {
@@ -428,7 +434,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
       // Full rate while the plate moves or the light sweeps; then a slow drift at
       // about 20 fps, paused while the window is in the background.
       if (reduced.matches || !active()) return;
-      if (moving || since < 1.2) schedule();
+      if (fast) schedule();
       else
         frame = requestAnimationFrame(function idle(time) {
           if (time - drawn < 48) frame = requestAnimationFrame(idle);

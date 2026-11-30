@@ -136,7 +136,9 @@ internal object SpaceGlow {
                 to = target
                 elapsed = 0f
             }
-            elapsed = min(elapsed + max(dt, 0f), duration)
+            // At most 1/30 s a step, so a frame the app was too busy to draw slows the glide rather
+            // than making it jump.
+            elapsed = min(elapsed + dt.coerceIn(0f, 1f / 30f), duration)
             val t = if (duration > 0f) elapsed / duration else 1f
             if (t >= 1f) {
                 y = target; velocity = 0f; from = target; startVelocity = 0f; elapsed = 0f; duration = 0f
