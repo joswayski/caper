@@ -48,23 +48,25 @@ public enum NativePresentation {
 
     /// A header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then
     /// "11/28/26, 1:43 PM" (in the reader's date format), so a row still says
-    /// its day once its divider scrolls away. `includingDate` (pins) always says the date.
+    /// its day once its divider scrolls away. `includingDate` (pins) always says
+    /// the date. Times are in the reader's clock (`timeFormat`).
     public static func time(_ value: String, includingDate: Bool = false, now: Date = Date(),
                             calendar: Calendar = .current, locale: Locale = .current,
-                            format: CaperDateFormat = CaperDates.current) -> String {
+                            format: CaperDateFormat = CaperDates.current,
+                            timeFormat: CaperTimeFormat = CaperDates.timeFormat) -> String {
         guard let date = ChatTimestamp.date(value) else { return "" }
         if includingDate {
-            return CaperDates.written(date, .abbreviated, time: true, format: format, locale: locale, calendar: calendar)
+            return CaperDates.written(date, .abbreviated, time: true, format: format, timeFormat: timeFormat,
+                                      locale: locale, calendar: calendar)
         }
-        let clock = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar,
-                                                    timeZone: calendar.timeZone))
+        let clock = CaperDates.time(date, format: timeFormat, locale: locale, calendar: calendar)
         // Calendar days, not elapsed hours: 11 PM last night is yesterday at 9 AM.
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
                                            to: calendar.startOfDay(for: now)).day ?? 0
         if days <= 0 { return clock }
         if days == 1 { return "Yesterday at \(clock)" }
         // Two-digit years, as Discord and the other clients: "3/21/26, 8:02 PM".
-        return CaperDates.numericDateTime(date, format: format, locale: locale, calendar: calendar)
+        return CaperDates.numericDateTime(date, format: format, timeFormat: timeFormat, locale: locale, calendar: calendar)
     }
 
     public static func dayLabel(_ value: String, format: CaperDateFormat = CaperDates.current) -> String? {
@@ -72,9 +74,10 @@ public enum NativePresentation {
     }
 
     /// A message time's hover label, as web's: "Monday, November 30, 2026 at 12:04 AM".
-    public static func fullTime(_ value: String, format: CaperDateFormat = CaperDates.current) -> String? {
+    public static func fullTime(_ value: String, format: CaperDateFormat = CaperDates.current,
+                                timeFormat: CaperTimeFormat = CaperDates.timeFormat) -> String? {
         guard let date = ChatTimestamp.date(value), let day = dayLabel(value, format: format) else { return nil }
-        return "\(day) at \(date.formatted(Date.FormatStyle(date: .omitted, time: .shortened)))"
+        return "\(day) at \(CaperDates.time(date, format: timeFormat))"
     }
 
     public static func sameDay(_ first: String, _ second: String) -> Bool {

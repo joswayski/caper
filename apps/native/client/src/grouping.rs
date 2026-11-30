@@ -75,7 +75,7 @@ where
         return String::new();
     };
     let date = date.with_timezone(&now.timezone());
-    let clock = date.format("%-I:%M %p");
+    let clock = crate::dates::clock(&date);
     match (now.date_naive() - date.date_naive()).num_days() {
         ..=0 => clock.to_string(),
         1 => format!("Yesterday at {clock}"),
@@ -100,7 +100,7 @@ where
     format!(
         "{} at {}",
         dates::long(date.date_naive(), order),
-        date.format("%-I:%M %p")
+        crate::dates::clock(&date)
     )
 }
 

@@ -53,6 +53,21 @@ test("renders only Obsidian and Paper clickable preset cards and switches themes
     expect(formats[2].getAttribute("aria-pressed")).toBe("true");
     expect(formats[0].getAttribute("aria-pressed")).toBe("false");
     expect(window.localStorage.getItem("caper.dateFormat.v1")).toBe("dmy");
+
+    const clocks = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Time format"] button')];
+    expect(clocks.map((button) => button.querySelector("strong")?.textContent)).toEqual([
+      "Automatic",
+      "12-hour",
+      "24-hour",
+    ]);
+    expect(clocks[2].querySelector(".appearance-date-sample")?.textContent).toBe("13:45");
+    expect(clocks[0].getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+      clocks[2].click();
+    });
+    expect(clocks[2].getAttribute("aria-pressed")).toBe("true");
+    expect(clocks[0].getAttribute("aria-pressed")).toBe("false");
+    expect(window.localStorage.getItem("caper.timeFormat.v1")).toBe("24h");
     expect(document.documentElement.dataset.themeId).toBe("paper");
     expect(document.documentElement.dataset.appearance).toBe("light");
     expect(loadSavedTheme().id).toBe(PAPER_THEME.id);

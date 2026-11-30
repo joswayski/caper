@@ -181,8 +181,8 @@ enum PendingAction { case retry, edit, dismiss }
         needsDisplay = true
     }
 
-    /// Another date format: every row's time and divider are configured, and
-    /// measured, again; the reader keeps their place.
+    /// Another date or time format: every row's time and divider are
+    /// configured, and measured, again; the reader keeps their place.
     @objc private func handleDateFormatChange() {
         let anchor = geometry.anchor(at: contentView.bounds.minY)
         let ids = rowIDs

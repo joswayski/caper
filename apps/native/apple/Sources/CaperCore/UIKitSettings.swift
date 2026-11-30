@@ -18,6 +18,7 @@ import UIKit
     private var diagnostics: UIButton!
     private let version = UIKitVersionControl()
     private var dateChoices: [UIKitSettingsChoice] = []
+    private var timeChoices: [UIKitSettingsChoice] = []
     private var leaving = false
 
     init(model: AppModel, close: @escaping () -> Void) {
@@ -65,6 +66,18 @@ import UIKit
             return choice
         }
         section("Date format", dateChoices)
+
+        // Time format: this device's clock, each choice showing 1:45 PM today.
+        timeChoices = CaperTimeFormat.allCases.map { format in
+            let choice = UIKitSettingsChoice(title: format.title, detail: format.settingsDetail()) {
+                CaperDateFormatStore.shared.selectTime(format)
+            }
+            choice.accessibilityIdentifier = "time-format-\(format.rawValue)"
+            return choice
+        }
+        let timeNote = Self.label(CaperTimeFormat.settingsNote)
+        timeNote.textColor = UIColor(CaperTheme.muted)
+        section("Time format", [timeNote] + timeChoices)
 
         // Notifications
         pauseStatus.textColor = UIColor(CaperTheme.muted); pauseStatus.accessibilityIdentifier = "settings-do-not-disturb-status"
@@ -135,6 +148,8 @@ import UIKit
         sendOnStop.isOn = VoiceMessageSettings.shared.sendOnStop
         let dateFormat = CaperDateFormatStore.shared.format
         for (format, choice) in zip(CaperDateFormat.allCases, dateChoices) { choice.isSelected = format == dateFormat }
+        let timeFormat = CaperDateFormatStore.shared.timeFormat
+        for (format, choice) in zip(CaperTimeFormat.allCases, timeChoices) { choice.isSelected = format == timeFormat }
         audioTest.isEnabled = model.voice.phase != .leaving
         connection.isHidden = model.voice.phase != .connected
         // In a call; the Audio test has its own, while it captures.

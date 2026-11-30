@@ -57,17 +57,121 @@ public enum CaperDateFormat: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Every user-visible date goes through here, so the reader's date order
-/// applies everywhere. Month and weekday names stay in the device language and
-/// times keep the system's 12/24-hour clock; only the date part's order changes.
-/// ISO parsing and internal stamps don't use it.
+/// The reader's clock, a per-device preference (`caper.timeFormat.v1`) every
+/// client shares. `auto` follows the system's 12/24-hour setting.
+public enum CaperTimeFormat: String, CaseIterable, Identifiable, Sendable {
+    case auto
+    case h12 = "12h"
+    case h24 = "24h"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .auto: return "Automatic"
+        case .h12: return "12-hour"
+        case .h24: return "24-hour"
+        }
+    }
+
+    /// 12-hour or 24-hour: Automatic resolves to the system's clock.
+    public func resolved(locale: Locale = .current) -> CaperTimeFormat {
+        self == .auto ? Self.automaticClock(locale: locale) : self
+    }
+
+    /// The clock Automatic resolves to: 12-hour when the locale's preferred
+    /// hour ("j") comes with a day period (AM/PM) or a 1–12 hour.
+    public static func automaticClock(locale: Locale = .current) -> CaperTimeFormat {
+        let pattern = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? ""
+        var quoted = false
+        for character in pattern {
+            if character == "'" { quoted.toggle(); continue }
+            if !quoted, character == "a" || character == "h" || character == "K" { return .h12 }
+        }
+        return .h24
+    }
+
+    /// 1:45 PM on `date`'s day in this choice, for the settings rows:
+    /// "1:45 PM" or "13:45", the system's short time for Automatic.
+    public func example(_ date: Date = Date(), locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let sample = calendar.date(bySettingHour: 13, minute: 45, second: 0, of: date) ?? date
+        return CaperDates.time(sample, format: self, locale: locale, calendar: calendar)
+    }
+
+    /// Where Automatic gets its clock, shown under it in Settings.
+    public static let automaticNote = CaperDateFormat.automaticNote
+
+    /// What Automatic uses, shown under it in Settings: "Using 24-hour".
+    public static func automaticUsing(locale: Locale = .current) -> String {
+        "Using \(automaticClock(locale: locale).title)"
+    }
+
+    /// A settings row's detail: the sample time in this choice, plus which
+    /// clock Automatic uses and where it gets it.
+    public func settingsDetail(_ date: Date = Date()) -> String {
+        self == .auto ? "\(Self.automaticUsing())\n\(example(date))\n\(Self.automaticNote)" : example(date)
+    }
+
+    /// Settings' description of the choice.
+    public static let settingsNote = "How times read in messages, notifications and schedules on this device."
+}
+
+/// Every user-visible date and time goes through here, so the reader's date
+/// order and clock apply everywhere. Month and weekday names stay in the device
+/// language; times use the chosen 12/24-hour clock (the system's under
+/// Automatic). ISO parsing and internal stamps don't use it.
 public enum CaperDates {
     public static let defaultsKey = "caper.dateFormat.v1"
+    public static let timeDefaultsKey = "caper.timeFormat.v1"
 
     /// The saved choice, readable from any thread. Views that should redraw
     /// when it changes read `CaperDateFormatStore.shared.format` instead.
     public static var current: CaperDateFormat { preference.get() }
     static func setCurrent(_ format: CaperDateFormat) { preference.set(format) }
+
+    /// The saved clock, readable from any thread. Views that should redraw
+    /// when it changes read `CaperDateFormatStore.shared.timeFormat` instead.
+    public static var timeFormat: CaperTimeFormat { timePreference.get() }
+    static func setTimeFormat(_ format: CaperTimeFormat) { timePreference.set(format) }
+
+    /// A clock time: "1:45 PM" (12-hour) or "13:45" (24-hour), with the
+    /// locale's AM/PM markers; Automatic is the system's short time in its
+    /// own 12/24-hour clock.
+    public static func time(_ date: Date, format: CaperTimeFormat = timeFormat,
+                            locale: Locale = .current, calendar: Calendar = .current) -> String {
+        switch format {
+        case .auto:
+            return date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar,
+                                                   timeZone: calendar.timeZone))
+        case .h12: return patterned(date, "h:mm a", locale: clockLocale(.h12, locale: locale), timeZone: calendar.timeZone)
+        case .h24: return patterned(date, "HH:mm", locale: clockLocale(.h24, locale: locale), timeZone: calendar.timeZone)
+        }
+    }
+
+    /// A narrow gutter's time without AM/PM: "1:45" (12-hour) or "13:45" (24-hour).
+    public static func compactTime(_ date: Date, format: CaperTimeFormat = timeFormat,
+                                   locale: Locale = .current, calendar: Calendar = .current) -> String {
+        switch format {
+        case .auto:
+            return date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+                .hour(.defaultDigits(amPM: .omitted)).minute())
+        case .h12: return patterned(date, "h:mm", locale: clockLocale(.h12, locale: locale), timeZone: calendar.timeZone)
+        case .h24: return patterned(date, "HH:mm", locale: clockLocale(.h24, locale: locale), timeZone: calendar.timeZone)
+        }
+    }
+
+    /// The locale a time picker, or an explicit clock pattern, uses: the
+    /// device's own under Automatic, else one forcing the chosen 12- or
+    /// 24-hour cycle while keeping the language and region, so a system
+    /// 12/24-hour override can't rewrite "h:mm a" or "HH:mm" (QA1480).
+    public static func clockLocale(_ format: CaperTimeFormat = timeFormat, locale: Locale = .current) -> Locale {
+        guard format != .auto else { return locale }
+        var components = Locale.Components(locale: locale)
+        components.hourCycle = format == .h12 ? .oneToTwelve : .zeroToTwentyThree
+        return Locale(components: components)
+    }
 
     /// A written date, with names: what each style shows in en_US under
     /// Automatic, Month/Day/Year and Year-Month-Day, and under Day/Month/Year.
@@ -103,30 +207,34 @@ public enum CaperDates {
 
     /// A message header's date and time once it is older than yesterday:
     /// "3/21/26, 8:02 PM" under Automatic in en_US (two-digit years, as
-    /// Discord), else the chosen numeric date, a comma and the system's time.
-    public static func numericDateTime(_ date: Date, format: CaperDateFormat = current,
+    /// Discord), else the chosen numeric date, a comma and the chosen clock.
+    public static func numericDateTime(_ date: Date, format: CaperDateFormat = current, timeFormat: CaperTimeFormat = CaperDates.timeFormat,
                                        locale: Locale = .current, calendar: Calendar = .current) -> String {
-        guard format != .auto else {
+        guard format != .auto || timeFormat != .auto else {
             return date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
                 .year(.twoDigits).month(.defaultDigits).day().hour().minute())
         }
-        return "\(numericDate(date, format: format, locale: locale, timeZone: calendar.timeZone)), \(clock(date, locale: locale, calendar: calendar))"
+        return "\(numericDate(date, format: format, locale: locale, timeZone: calendar.timeZone)), \(time(date, format: timeFormat, locale: locale, calendar: calendar))"
     }
 
     /// A written date, optionally followed by the time. Automatic is exactly the
     /// system style it names; Day/Month/Year puts the day before the month, and
     /// Month/Day/Year and Year-Month-Day put the month first. A locale whose own
-    /// order already matches keeps its own pattern.
+    /// order already matches keeps its own pattern. The time is in the chosen clock.
     public static func written(_ date: Date, _ style: Written, time: Bool = false, format: CaperDateFormat = current,
+                               timeFormat: CaperTimeFormat = CaperDates.timeFormat,
                                locale: Locale = .current, calendar: Calendar = .current) -> String {
         let timeZone = calendar.timeZone
         let day: String
         if format == .auto {
             switch style {
             case .abbreviated:
-                // As `formatted(date: .abbreviated, time:)`, the time included.
-                return date.formatted(Date.FormatStyle(date: .abbreviated, time: time ? .shortened : .omitted,
-                                                       locale: locale, calendar: calendar, timeZone: timeZone))
+                // As `formatted(date: .abbreviated, time:)`, the time included
+                // when it follows the system's clock.
+                let abbreviated = Date.FormatStyle(date: .abbreviated, time: time && timeFormat == .auto ? .shortened : .omitted,
+                                                   locale: locale, calendar: calendar, timeZone: timeZone)
+                if !time || timeFormat == .auto { return date.formatted(abbreviated) }
+                day = date.formatted(abbreviated)
             case .full, .long:
                 day = formatters.string(date, key: "\(style)|\(locale.identifier)|\(timeZone.identifier)") {
                     let formatter = DateFormatter()
@@ -149,7 +257,7 @@ public enum CaperDates {
         } else {
             day = patterned(date, writtenPattern(style, dayFirst: format == .dmy, locale: locale), locale: locale, timeZone: timeZone)
         }
-        return time ? "\(day), \(clock(date, locale: locale, calendar: calendar))" : day
+        return time ? "\(day), \(Self.time(date, format: timeFormat, locale: locale, calendar: calendar))" : day
     }
 
     /// The explicit numeric patterns; nil for Automatic.
@@ -193,11 +301,6 @@ public enum CaperDates {
         return nil
     }
 
-    /// The system's short time, in its 12/24-hour clock: "8:02 PM", "20:02".
-    private static func clock(_ date: Date, locale: Locale, calendar: Calendar) -> String {
-        date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).hour().minute())
-    }
-
     private static func patterned(_ date: Date, _ pattern: String, locale: Locale, timeZone: TimeZone) -> String {
         formatters.string(date, key: "=\(pattern)|\(locale.identifier)|\(timeZone.identifier)") {
             let formatter = DateFormatter()
@@ -208,28 +311,29 @@ public enum CaperDates {
         }
     }
 
-    private static let preference = DateFormatPreferenceBox()
+    private static let preference = PreferenceBox<CaperDateFormat>(key: CaperDates.defaultsKey, fallback: .auto)
+    private static let timePreference = PreferenceBox<CaperTimeFormat>(key: CaperDates.timeDefaultsKey, fallback: .auto)
     /// Creating a DateFormatter per call is expensive and timelines format
     /// every visible row. Keys carry the pattern or style, locale and time
     /// zone, so another choice or locale gets its own formatter.
     private static let formatters = DateFormatterCache()
 }
 
-/// The saved choice behind a lock, so formatting on any thread reads it.
-private final class DateFormatPreferenceBox: @unchecked Sendable {
+/// A saved choice behind a lock, so formatting on any thread reads it.
+private final class PreferenceBox<Value: RawRepresentable & Sendable>: @unchecked Sendable where Value.RawValue == String {
     private let lock = NSLock()
-    private var value: CaperDateFormat
+    private var value: Value
 
-    init() {
-        value = UserDefaults.standard.string(forKey: CaperDates.defaultsKey).flatMap(CaperDateFormat.init(rawValue:)) ?? .auto
+    init(key: String, fallback: Value) {
+        value = UserDefaults.standard.string(forKey: key).flatMap(Value.init(rawValue:)) ?? fallback
     }
 
-    func get() -> CaperDateFormat {
+    func get() -> Value {
         lock.lock(); defer { lock.unlock() }
         return value
     }
 
-    func set(_ next: CaperDateFormat) {
+    func set(_ next: Value) {
         lock.lock(); defer { lock.unlock() }
         value = next
     }
@@ -249,16 +353,21 @@ private final class DateFormatterCache: @unchecked Sendable {
     }
 }
 
-/// The observable side of the preference, like `CaperThemeStore`: SwiftUI
-/// views and UIKit's observed renders read `format`, and AppKit views listen
-/// for `didChangeNotification`.
+/// The observable side of the date and time format preferences, like
+/// `CaperThemeStore`: SwiftUI views and UIKit's observed renders read `format`
+/// and `timeFormat`, and AppKit views listen for `didChangeNotification`,
+/// posted when either changes.
 @MainActor @Observable public final class CaperDateFormatStore {
     public static let shared = CaperDateFormatStore()
     public static let didChangeNotification = Notification.Name("CaperDateFormatDidChange")
 
     public private(set) var format: CaperDateFormat
+    public private(set) var timeFormat: CaperTimeFormat
 
-    private init() { format = CaperDates.current }
+    private init() {
+        format = CaperDates.current
+        timeFormat = CaperDates.timeFormat
+    }
 
     public func select(_ next: CaperDateFormat) {
         guard next != format else { return }
@@ -266,6 +375,14 @@ private final class DateFormatterCache: @unchecked Sendable {
         // Formatting reads the box; update it before observers redraw.
         CaperDates.setCurrent(next)
         format = next
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    public func selectTime(_ next: CaperTimeFormat) {
+        guard next != timeFormat else { return }
+        UserDefaults.standard.set(next.rawValue, forKey: CaperDates.timeDefaultsKey)
+        CaperDates.setTimeFormat(next)
+        timeFormat = next
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 }

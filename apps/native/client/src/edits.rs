@@ -62,7 +62,7 @@ where
             format!(
                 "{} · {}",
                 crate::dates::short(local.date_naive(), order),
-                local.format("%-I:%M %p")
+                crate::dates::clock(&local)
             )
         })
         .unwrap_or_else(|_| version.created_at.clone());

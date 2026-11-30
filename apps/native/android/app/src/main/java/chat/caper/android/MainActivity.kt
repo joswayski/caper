@@ -233,6 +233,9 @@ import chat.caper.android.data.CAPER_DM_EMPTY_NOTE
 import chat.caper.android.data.notifiesCaperTeam
 import chat.caper.android.data.visitTitle
 import chat.caper.android.data.DateFormatStore
+import chat.caper.android.data.clockTime
+import chat.caper.android.data.rememberHour24
+import chat.caper.android.data.shortClockTime
 import chat.caper.android.data.DateOrder
 import chat.caper.android.data.fullDate
 import chat.caper.android.data.numericDate
@@ -3743,8 +3746,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
  * reactions or replies.
  */
 @Composable private fun JoinRunRow(run: JoinRun, modifier: Modifier = Modifier, openAuthor: (ChatAuthor) -> Unit) {
-    val context = LocalContext.current
-    val hour24 = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
+    val hour24 = rememberHour24()
     val createdAt = run.people.first().createdAt
     val name = SpanStyle(color = Text, fontWeight = FontWeight.SemiBold)
     val styles = TextLinkStyles(name, hoveredStyle = name.copy(textDecoration = TextDecoration.Underline),
@@ -3957,8 +3959,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
  * actions or long-press sheet. Text and colours follow `data/CallRecords.kt`.
  */
 @Composable private fun CallRecordRow(message: ChatMessage, call: MessageCall, state: MessageRowState, inPins: Boolean) {
-    val context = LocalContext.current
-    val hour24 = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
+    val hour24 = rememberHour24()
     val line = remember(call, message.author.name, message.author.id, state.chatAuthorId, state.account?.id, message.createdAt) {
         callRecordLine(call, message.author.name, message.author.id, state.chatAuthorId ?: state.account?.id, message.createdAt)
     }
@@ -4522,8 +4523,8 @@ internal const val DELETED_REPLY = "Original message was deleted."
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val context = LocalContext.current
-    // The system's 24-hour setting, as the status bar clock shows it.
-    val hour24 = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
+    // The chosen time format (Automatic follows the system's 24-hour setting).
+    val hour24 = rememberHour24()
     // TalkBack keeps reading the name; the click label names the action.
     val profile = if (openAuthor == null) Modifier else Modifier
         .clickable(role = Role.Button, onClickLabel = "Open profile for $author", onClick = openAuthor)
@@ -5955,10 +5956,7 @@ internal fun fullDateLabel(
     value: String, zoneId: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
     order: DateOrder = DateFormatStore.order,
 ): String = runCatching { fullDate(Instant.parse(value).atZone(zoneId), order, locale) }.getOrDefault("")
-// Message times follow the system's 12/24-hour setting (`DateFormat.is24HourFormat`); AM/PM uses the current locale.
-private val clock12: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
-private val clock24: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
-private val clock12Short: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm")
+// Message times follow the chosen time format (`TimeFormatStore`, Automatic = the system's 12/24-hour setting); AM/PM uses the current locale.
 /**
  * A header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then "11/28/26, 1:43 PM",
  * so a row still says its day once its divider scrolls away. Calendar days, not elapsed hours.
@@ -5972,7 +5970,7 @@ internal fun timeLabel(
     order: DateOrder = DateFormatStore.order,
 ): String = runCatching {
     val at = Instant.parse(value).atZone(zoneId)
-    val clock = (if (hour24) clock24 else clock12).withLocale(locale).format(at)
+    val clock = clockTime(at, hour24, locale)
     when (ChronoUnit.DAYS.between(at.toLocalDate(), today)) {
         in Long.MIN_VALUE..0L -> clock
         1L -> "Yesterday at $clock"
@@ -5981,7 +5979,7 @@ internal fun timeLabel(
 }.getOrDefault("")
 /** A grouped row's hover time, without AM/PM ("8:28"; "20:28" in 24-hour time). */
 private fun shortTimeLabel(value: String, hour24: Boolean): String = runCatching {
-    (if (hour24) clock24 else clock12Short).format(Instant.parse(value).atZone(ZoneId.systemDefault()))
+    shortClockTime(Instant.parse(value).atZone(ZoneId.systemDefault()), hour24)
 }.getOrDefault("")
 
 @Composable

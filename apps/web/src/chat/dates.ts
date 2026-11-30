@@ -32,8 +32,8 @@ export function messageFullTime(value: string, day: Formatter, time: Formatter):
   return Number.isNaN(date.valueOf()) ? "" : `${day.format(date)} at ${time.format(date)}`;
 }
 
-export const messageDateTimeFormatter = (order?: DateFormat) =>
-  dateFormatter({ dateStyle: "short", timeStyle: "short" }, order);
+export const messageDateTimeFormatter = (order?: DateFormat, clock?: TimeFormat) =>
+  dateFormatter({ dateStyle: "short", timeStyle: "short" }, order, undefined, clock);
 
 /** The reader's date order, a per-device choice under Settings → Appearance, the same on every client. */
 export type DateFormat = "auto" | "mdy" | "dmy" | "ymd";
@@ -94,29 +94,107 @@ function subscribeDateFormat(listener: () => void) {
 /** The saved date order, re-rendering when it changes here or in another tab. */
 export const useDateFormat = () => useSyncExternalStore(subscribeDateFormat, loadDateFormat, () => "auto" as const);
 
+/** The reader's clock, a per-device choice under Settings → Appearance next to the date order. */
+export type TimeFormat = "auto" | "12h" | "24h";
+export const TIME_FORMATS: ReadonlyArray<{ id: TimeFormat; label: string }> = [
+  { id: "auto", label: "Automatic" },
+  { id: "12h", label: "12-hour" },
+  { id: "24h", label: "24-hour" },
+];
+export const TIME_FORMAT_STORAGE_KEY = "caper.timeFormat.v1";
+const TIME_FORMAT_EVENT = "caper:time-format";
+
+/** Settings' example time, 1:45 PM today: the afternoon shows which clock it is. */
+export const timeFormatSample = (now = new Date()) =>
+  new Date(now.getFullYear(), now.getMonth(), now.getDate(), 13, 45);
+
+/** The clock Automatic resolves to: whether the locale's hours run past 12. */
+export function localeTimeFormat(locale?: string): Exclude<TimeFormat, "auto"> {
+  const cycle = new Intl.DateTimeFormat(locale, { hour: "numeric" }).resolvedOptions().hourCycle;
+  return cycle === "h23" || cycle === "h24" ? "24h" : "12h";
+}
+
+export function loadTimeFormat(): TimeFormat {
+  if (typeof window === "undefined") return "auto";
+  try {
+    const saved = window.localStorage.getItem(TIME_FORMAT_STORAGE_KEY);
+    return TIME_FORMATS.some((format) => format.id === saved) ? (saved as TimeFormat) : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+export function saveTimeFormat(format: TimeFormat) {
+  try {
+    if (format === "auto") window.localStorage.removeItem(TIME_FORMAT_STORAGE_KEY);
+    else window.localStorage.setItem(TIME_FORMAT_STORAGE_KEY, format);
+  } catch {
+    // Private mode: the choice lasts until reload.
+  }
+  window.dispatchEvent(new Event(TIME_FORMAT_EVENT));
+}
+
+function subscribeTimeFormat(listener: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === TIME_FORMAT_STORAGE_KEY) listener();
+  };
+  window.addEventListener(TIME_FORMAT_EVENT, listener);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(TIME_FORMAT_EVENT, listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+/** The saved clock, re-rendering when it changes here or in another tab. */
+export const useTimeFormat = () => useSyncExternalStore(subscribeTimeFormat, loadTimeFormat, () => "auto" as const);
+
+/**
+ * Time-only options (`timeStyle` or `hour`, plus `second`) in the reader's clock. Automatic keeps them;
+ * 12-hour reads "1:45 PM" and 24-hour "09:05" and "13:45", whatever the locale's own clock.
+ */
+export function clockOptions(
+  options: Intl.DateTimeFormatOptions,
+  clock: TimeFormat = loadTimeFormat(),
+): Intl.DateTimeFormatOptions {
+  if (clock === "auto" || !(options.timeStyle || options.hour)) return options;
+  const { timeStyle: _timeStyle, hour: _hour, minute: _minute, hour12: _hour12, hourCycle: _cycle, ...rest } = options;
+  return clock === "24h"
+    ? { ...rest, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
+    : { ...rest, hour: "numeric", minute: "2-digit", hourCycle: "h12" };
+}
+
 export type Formatter = { format(date: Date): string };
 
 /**
- * A formatter for `options` in the reader's date order. Automatic is the locale's own format. Otherwise
- * numeric dates (`dateStyle: "short"` or `month: "numeric"`) read 11/28/26, 28/11/26 or 2026-11-28, and
- * written English dates put the day first only for Day/Month/Year ("28 Nov 2026"). The clock keeps
- * following the locale.
+ * A formatter for `options` in the reader's date order and clock. Automatic is the locale's own format.
+ * Otherwise numeric dates (`dateStyle: "short"` or `month: "numeric"`) read 11/28/26, 28/11/26 or
+ * 2026-11-28, and written English dates put the day first only for Day/Month/Year ("28 Nov 2026").
+ * Times follow `clockOptions`.
  */
 export function dateFormatter(
   options: Intl.DateTimeFormatOptions,
   order: DateFormat = loadDateFormat(),
   locale?: string,
+  clock: TimeFormat = loadTimeFormat(),
 ): Formatter {
-  if (order === "auto") return new Intl.DateTimeFormat(locale, options);
+  // `dateStyle` can't be combined with an explicit hour, so a chosen clock formats the time apart.
+  if (order === "auto" && (clock === "auto" || !options.dateStyle || !options.timeStyle))
+    return new Intl.DateTimeFormat(locale, options.dateStyle ? options : clockOptions(options, clock));
   const { timeStyle, hour, minute, second, hourCycle, ...dateOptions } = options;
   const time =
     timeStyle || hour
-      ? new Intl.DateTimeFormat(locale, timeStyle ? { timeStyle, hourCycle } : { hour, minute, second, hourCycle })
+      ? new Intl.DateTimeFormat(
+          locale,
+          clockOptions(timeStyle ? { timeStyle, hourCycle } : { hour, minute, second, hourCycle }, clock),
+        )
       : undefined;
   const day: Formatter =
-    dateOptions.dateStyle === "short" || dateOptions.month === "numeric"
-      ? { format: (date) => numericDate(date, order, dateOptions.dateStyle === "short") }
-      : new Intl.DateTimeFormat(writtenLocale(order, locale), dateOptions);
+    order === "auto"
+      ? new Intl.DateTimeFormat(locale, dateOptions)
+      : dateOptions.dateStyle === "short" || dateOptions.month === "numeric"
+        ? { format: (date) => numericDate(date, order, dateOptions.dateStyle === "short") }
+        : new Intl.DateTimeFormat(writtenLocale(order, locale), dateOptions);
   return { format: (date) => (time ? `${day.format(date)}, ${time.format(date)}` : day.format(date)) };
 }
 
@@ -138,11 +216,13 @@ function writtenLocale(order: Exclude<DateFormat, "auto">, locale?: string) {
 }
 
 /** A full date and time for tooltips and edit history, as `toLocaleString()` reads, in the reader's date order. */
-export function fullTimestamp(value: string, order?: DateFormat) {
+export function fullTimestamp(value: string, order?: DateFormat, clock?: TimeFormat) {
   const date = new Date(value);
   if (Number.isNaN(date.valueOf())) return "";
   return dateFormatter(
     { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" },
     order,
+    undefined,
+    clock,
   ).format(date);
 }

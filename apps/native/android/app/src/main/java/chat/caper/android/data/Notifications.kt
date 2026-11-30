@@ -106,12 +106,12 @@ internal fun muteActive(mutedUntil: String?, now: Instant): Boolean = when (mute
 /** `Muted until 5:00 PM` (with the date when it isn't today), `Muted` for forever, or null when not muted. */
 internal fun muteLabel(
     mutedUntil: String?, now: Instant, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
-    order: DateOrder = DateFormatStore.order,
+    order: DateOrder = DateFormatStore.order, hour24: Boolean = TimeFormatStore.hour24(),
 ): String? {
     if (!muteActive(mutedUntil, now)) return null
     val end = mutedUntil?.let(::muteEnd)?.atZone(zone) ?: return "Muted"
     val today = now.atZone(zone).toLocalDate()
-    val time = DateTimeFormatter.ofPattern("h:mm a", locale).format(end)
+    val time = clockTime(end, hour24, locale)
     if (end.toLocalDate() == today) return "Muted until $time"
     return "Muted until ${shortDate(end, withYear = end.year != today.year, order, locale)}, $time"
 }
@@ -171,7 +171,7 @@ private fun utcSeconds(instant: Instant) = instant.truncatedTo(ChronoUnit.SECOND
 /**
  * `Until 3:45 PM` (today), `Until tomorrow at 8:00 AM`, `Until Thu 8:00 AM` (later), or
  * `Until you turn it off`; null while Do Not Disturb is off. Times follow [hour24] (the
- * system's 12/24-hour setting) like message times.
+ * chosen time format) like message times.
  */
 internal fun dndEndLabel(
     pausedUntil: String?, now: Instant, zone: ZoneId = ZoneId.systemDefault(),
@@ -179,7 +179,7 @@ internal fun dndEndLabel(
 ): String? {
     if (!dndActive(pausedUntil, now)) return null
     val end = dndEnd(pausedUntil)?.atZone(zone) ?: return "Until you turn it off"
-    val time = DateTimeFormatter.ofPattern(if (hour24) "HH:mm" else "h:mm a", locale).format(end)
+    val time = clockTime(end, hour24, locale)
     val today = now.atZone(zone).toLocalDate()
     return when (end.toLocalDate()) {
         today -> "Until $time"

@@ -676,8 +676,8 @@ fn body(message: &Message, markup: &mut Markup) -> crate::markup::Body {
 pub struct Cache {
     /// Who views, as the cached rows were built for.
     viewer: Option<Viewed>,
-    /// The date order the cached rows' times and days were written in.
-    dates: Option<dates::DateOrder>,
+    /// The date order and clock the cached rows' times and days were written in.
+    dates: Option<(dates::DateOrder, dates::Clock)>,
     rows: HashMap<String, Kept>,
 }
 
@@ -688,7 +688,7 @@ type Kept = (Key<'static>, Row, Option<String>);
 
 impl Cache {
     /// The rows the last build kept, emptied to collect this build's; all of
-    /// them are dropped when the viewer or the date format changed.
+    /// them are dropped when the viewer or the date or time format changed.
     fn take(
         &mut self,
         viewer: &Viewer<'_>,
@@ -702,7 +702,7 @@ impl Cache {
                     && *joined == viewer.joined
                     && blocked == viewer.blocked
             });
-        let order = dates::current();
+        let order = (dates::current(), dates::current_clock());
         if !same || self.dates != Some(order) {
             self.dates = Some(order);
             self.rows.clear();

@@ -73,3 +73,49 @@ test("Automatic names the order its locale's short date uses", () => {
   assert.equal(localeDateOrder("ja-JP"), "ymd");
   assert.equal(localeDateOrder("fr-CA"), "ymd");
 });
+
+test("the chosen clock overrides the locale's 12- or 24-hour time, dates untouched", async () => {
+  const { clockOptions, dateFormatter, fullTimestamp, localeTimeFormat } = await import("../chat/dates.ts");
+  const { muteLabel, pauseLabel } = await import("../spaces/notifications.ts");
+  const previousTimezone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const afternoon = new Date("2026-11-28T18:43:00Z"); // 1:43 PM Nov 28 local
+    const morning = new Date("2026-11-28T14:05:00Z"); // 9:05 AM
+    const clean = (text: string) => text.replace(/\s/g, " ");
+    const time = (date: Date, locale: string, clock: "auto" | "12h" | "24h") =>
+      clean(new Intl.DateTimeFormat(locale, clockOptions({ hour: "numeric", minute: "2-digit" }, clock)).format(date));
+    assert.equal(time(afternoon, "en-US", "auto"), "1:43 PM");
+    assert.equal(time(afternoon, "en-US", "24h"), "13:43");
+    assert.equal(time(morning, "en-US", "24h"), "09:05");
+    assert.equal(time(afternoon, "en-GB", "auto"), "13:43");
+    assert.equal(time(afternoon, "en-GB", "12h").toLowerCase(), "1:43 pm");
+    // Date-only options never gain a time.
+    assert.deepEqual(clockOptions({ dateStyle: "medium" }, "24h"), { dateStyle: "medium" });
+
+    const short = { dateStyle: "short", timeStyle: "short" } as const;
+    assert.equal(clean(dateFormatter(short, "auto", "en-US", "24h").format(afternoon)), "11/28/26, 13:43");
+    assert.equal(clean(dateFormatter(short, "dmy", "en-US", "24h").format(morning)), "28/11/26, 09:05");
+    assert.equal(
+      clean(dateFormatter(short, "auto", "en-GB", "12h").format(afternoon)).toLowerCase(),
+      "28/11/2026, 1:43 pm",
+    );
+    assert.equal(
+      clean(dateFormatter({ dateStyle: "medium" }, "auto", "en-US", "24h").format(afternoon)),
+      "Nov 28, 2026",
+    );
+    assert.equal(clean(fullTimestamp(afternoon.toISOString(), "auto", "24h")).includes("13:43:00"), true);
+
+    const now = new Date("2026-11-28T12:00:00Z");
+    assert.equal(clean(muteLabel(afternoon.toISOString(), now, "en-US", "auto", "24h") ?? ""), "Muted until 13:43");
+    assert.equal(clean(pauseLabel(afternoon.toISOString(), now, "en-US", "auto", "12h") ?? ""), "Until 1:43 PM");
+    assert.equal(clean(pauseLabel("2026-12-10T18:43:00Z", now, "en-US", "mdy", "24h") ?? ""), "Until Dec 10, 13:43");
+
+    assert.equal(localeTimeFormat("en-US"), "12h");
+    assert.equal(localeTimeFormat("en-GB"), "24h");
+    assert.equal(localeTimeFormat("de-DE"), "24h");
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimezone;
+  }
+});

@@ -3,12 +3,15 @@
 //! `auto` following the system's date order. Numeric dates follow the order
 //! ("11/28/26", "28/11/26", "2026-11-28"); written dates put the day first
 //! only for day/month/year ("30 Nov 2026"), else the month ("Nov 30, 2026").
-//! Clock times are unaffected.
 //!
-//! Apps call [`set`] at startup and whenever the choice changes; formatters
-//! read [`current`], so views pick up a change on their next rebuild.
+//! Clock times follow a second preference, `caper.timeFormat.v1` (`auto`,
+//! `12h` or `24h`): "1:45 PM" or "13:45", `auto` following the system.
+//!
+//! Apps call [`set`] and [`set_time`] at startup and whenever a choice
+//! changes; formatters read [`current`] and [`current_clock`], so views pick
+//! up a change on their next rebuild.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, NaiveDate, Timelike};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The preference's key, the same on every client.
@@ -111,6 +114,185 @@ pub fn current() -> DateOrder {
         1 => DateOrder::Dmy,
         2 => DateOrder::Ymd,
         _ => DateOrder::Mdy,
+    }
+}
+
+/// The time format preference's key, the same on every client.
+pub const TIME_KEY: &str = "caper.timeFormat.v1";
+
+/// The stored clock choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimeFormat {
+    #[default]
+    Auto,
+    H12,
+    H24,
+}
+
+/// The clock times actually read in, once `auto` is resolved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clock {
+    #[default]
+    H12,
+    H24,
+}
+
+impl TimeFormat {
+    /// Settings' order.
+    pub const ALL: [Self; 3] = [Self::Auto, Self::H12, Self::H24];
+
+    /// A stored value; anything unknown (or nothing) is `auto`.
+    pub fn from_value(value: &str) -> Self {
+        match value {
+            "12h" => Self::H12,
+            "24h" => Self::H24,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::H12 => "12h",
+            Self::H24 => "24h",
+        }
+    }
+
+    /// Settings' name for it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Automatic",
+            Self::H12 => "12-hour",
+            Self::H24 => "24-hour",
+        }
+    }
+
+    /// The clock it reads in: `auto` asks the system.
+    pub fn clock(self) -> Clock {
+        match self {
+            Self::Auto => system_clock(),
+            Self::H12 => Clock::H12,
+            Self::H24 => Clock::H24,
+        }
+    }
+
+    /// Settings' example, 1:45 PM: "1:45 PM" or "13:45".
+    pub fn example(self) -> String {
+        time(
+            &chrono::NaiveTime::from_hms_opt(13, 45, 0).unwrap_or_default(),
+            self.clock(),
+        )
+    }
+}
+
+impl Clock {
+    /// Settings' name for it, as under Automatic: "Using 24-hour".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::H12 => "12-hour",
+            Self::H24 => "24-hour",
+        }
+    }
+}
+
+/// The clock formatters use until an app calls [`set_time`]: 12-hour.
+static CLOCK: AtomicU8 = AtomicU8::new(0);
+
+/// The stored choice behind [`CLOCK`]: 0 Automatic, 1 12-hour, 2 24-hour.
+static CHOSEN: AtomicU8 = AtomicU8::new(0);
+
+/// Makes `format` the clock times read in, returning it resolved.
+pub fn set_time(format: TimeFormat) -> Clock {
+    let clock = format.clock();
+    CLOCK.store(clock as u8, Ordering::Relaxed);
+    CHOSEN.store(format as u8, Ordering::Relaxed);
+    clock
+}
+
+/// The clock the reader picked, or `None` under Automatic, for views that
+/// read the system's clock their own way (GNOME's clock format).
+pub fn chosen_clock() -> Option<Clock> {
+    match CHOSEN.load(Ordering::Relaxed) {
+        1 => Some(Clock::H12),
+        2 => Some(Clock::H24),
+        _ => None,
+    }
+}
+
+/// The clock times read in now.
+pub fn current_clock() -> Clock {
+    match CLOCK.load(Ordering::Relaxed) {
+        1 => Clock::H24,
+        _ => Clock::H12,
+    }
+}
+
+/// "1:45 PM" or "13:45" ("9:05 AM" or "09:05" in the morning).
+pub fn time(at: &impl Timelike, clock: Clock) -> String {
+    match clock {
+        Clock::H24 => format!("{:02}:{:02}", at.hour(), at.minute()),
+        Clock::H12 => {
+            let (pm, hour) = at.hour12();
+            format!("{hour}:{:02} {}", at.minute(), if pm { "PM" } else { "AM" })
+        }
+    }
+}
+
+/// [`time`] in the current clock.
+pub fn clock(at: &impl Timelike) -> String {
+    time(at, current_clock())
+}
+
+/// The system's clock, or 12-hour when it can't be read.
+pub fn system_clock() -> Clock {
+    #[cfg(target_os = "windows")]
+    {
+        let pattern = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey("Control Panel\\International")
+            .ok()
+            .and_then(|key| {
+                key.get_value::<String, _>("sShortTime")
+                    .or_else(|_| key.get_value::<String, _>("sTimeFormat"))
+                    .ok()
+            });
+        if let Some(clock) = pattern.as_deref().and_then(time_pattern_clock) {
+            return clock;
+        }
+    }
+    ["LC_ALL", "LC_TIME", "LANG"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.is_empty())
+        .map_or(Clock::H12, |locale| locale_clock(&locale))
+}
+
+/// The clock of a Windows time pattern ("h:mm tt" → 12-hour, "HH:mm" →
+/// 24-hour), outside quoted literals.
+pub fn time_pattern_clock(pattern: &str) -> Option<Clock> {
+    let mut quoted = false;
+    for c in pattern.chars() {
+        match c {
+            '\'' => quoted = !quoted,
+            _ if quoted => {}
+            'h' => return Some(Clock::H12),
+            'H' => return Some(Clock::H24),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The clock a POSIX locale's region uses ("en_US" → 12-hour, "en_GB" →
+/// 24-hour). `C`, `POSIX` and locales without a region keep 12-hour.
+pub fn locale_clock(locale: &str) -> Clock {
+    let name = locale.split(['.', '@']).next().unwrap_or_default();
+    let Some(region) = name.split(['_', '-']).nth(1) else {
+        return Clock::H12;
+    };
+    match region.to_ascii_uppercase().as_str() {
+        "US" | "CA" | "AU" | "NZ" | "IN" | "PH" | "PK" | "BD" | "EG" | "SA" | "MY" | "CO"
+        | "PR" => Clock::H12,
+        _ => Clock::H24,
     }
 }
 
@@ -258,6 +440,39 @@ mod tests {
         assert_eq!(DateFormat::Mdy.example(nov_28()), "12/31/26");
         assert_eq!(DateOrder::Dmy.label(), DateFormat::Dmy.label());
         assert_eq!(DateFormat::Ymd.label(), "Year-Month-Day");
+    }
+
+    #[test]
+    fn clocks_read_twelve_or_twenty_four_hours() {
+        let at = |h, m| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        assert_eq!(time(&at(13, 45), Clock::H12), "1:45 PM");
+        assert_eq!(time(&at(13, 45), Clock::H24), "13:45");
+        assert_eq!(time(&at(9, 5), Clock::H12), "9:05 AM");
+        assert_eq!(time(&at(9, 5), Clock::H24), "09:05");
+        assert_eq!(time(&at(0, 30), Clock::H12), "12:30 AM");
+        assert_eq!(time(&at(0, 30), Clock::H24), "00:30");
+        assert_eq!(time(&at(12, 0), Clock::H12), "12:00 PM");
+        assert_eq!(TimeFormat::H24.example(), "13:45");
+        assert_eq!(TimeFormat::H12.example(), "1:45 PM");
+        for format in TimeFormat::ALL {
+            assert_eq!(TimeFormat::from_value(format.value()), format);
+        }
+        assert_eq!(TimeFormat::from_value("24H"), TimeFormat::Auto);
+        assert_eq!(TimeFormat::from_value(""), TimeFormat::Auto);
+        for (locale, clock) in [
+            ("en_US.UTF-8", Clock::H12),
+            ("C", Clock::H12),
+            ("en_AU", Clock::H12),
+            ("en_GB.UTF-8", Clock::H24),
+            ("de_DE@euro", Clock::H24),
+            ("ja_JP", Clock::H24),
+        ] {
+            assert_eq!(locale_clock(locale), clock, "{locale}");
+        }
+        assert_eq!(time_pattern_clock("h:mm tt"), Some(Clock::H12));
+        assert_eq!(time_pattern_clock("HH:mm"), Some(Clock::H24));
+        assert_eq!(time_pattern_clock("'h' HH:mm"), Some(Clock::H24));
+        assert_eq!(time_pattern_clock(""), None);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use crate::theme::*;
 use crate::{App, EV_FOCUS, EV_SCREEN, text};
 use audio::Mic;
 use caper_client::activity::Filter;
-use caper_client::dates::DateFormat;
+use caper_client::dates::{DateFormat, TimeFormat};
 use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel};
 use caper_client::notifications::{Change, PAUSE_PRESETS, Scope, account_level_label};
 use std::cell::RefCell;
@@ -218,6 +218,8 @@ pub enum SPart {
     ThemePaper,
     /// A date format, by its place in `DateFormat::ALL`.
     DateFormat(usize),
+    /// A time format, by its place in `TimeFormat::ALL`.
+    TimeFormat(usize),
 }
 
 impl SPart {
@@ -284,6 +286,7 @@ impl SPart {
             Self::Logout => 62,
             Self::Pause(k) => 63 + k,
             Self::DateFormat(k) => 70 + k,
+            Self::TimeFormat(k) => 76 + k,
             Self::FeedbackOpen(k) => 2_000_000 + 2 * k,
             Self::FeedbackArchive(k) => 2_000_001 + 2 * k,
             Self::ReleaseRevision(k) => 4000 + k,
@@ -305,6 +308,7 @@ impl SPart {
                 | Self::Input(_)
                 | Self::Output(_)
                 | Self::DateFormat(_)
+                | Self::TimeFormat(_)
         )
     }
 
@@ -444,6 +448,8 @@ pub struct Snapshot {
     pub theme_id: String,
     /// This device's date format.
     pub date_format: DateFormat,
+    /// This device's time format.
+    pub time_format: TimeFormat,
 }
 
 /// What the inbox shows (`Live::inbox_snapshot`).
@@ -610,6 +616,7 @@ impl Settings {
             SPart::Level(k) => s.level == Some(LEVELS[k]),
             SPart::Privacy(k) => s.privacy.as_deref() == Some(DM_PRIVACY[k].0),
             SPart::DateFormat(k) => s.date_format == DateFormat::ALL[k],
+            SPart::TimeFormat(k) => s.time_format == TimeFormat::ALL[k],
             SPart::Filter(k) => s.inbox.as_ref().is_some_and(|i| i.filter == k),
             SPart::UnreadOnly => s.inbox.as_ref().is_some_and(|i| i.unread_only),
             SPart::Input(k) => s.audio.as_ref().is_some_and(|a| a.input == Some(k)),
@@ -835,6 +842,23 @@ impl Builder<'_> {
                     &format!(
                         "Using {}, from the short date format in Windows Region settings.",
                         format.order().label()
+                    ),
+                    Style::Detail,
+                )?;
+            }
+        }
+        b.y += 22.0;
+        b.text("Time format", Style::Label)?;
+        for (k, format) in TimeFormat::ALL.into_iter().enumerate() {
+            b.row(
+                SPart::TimeFormat(k),
+                &format!("{} \u{b7} {}", format.label(), format.example()),
+            );
+            if format == TimeFormat::Auto {
+                b.text(
+                    &format!(
+                        "Using {}, from the time format in Windows Region settings.",
+                        format.clock().label()
                     ),
                     Style::Detail,
                 )?;
@@ -1458,6 +1482,7 @@ impl Settings {
             SPart::Level(_)
             | SPart::Privacy(_)
             | SPart::DateFormat(_)
+            | SPart::TimeFormat(_)
             | SPart::VoiceStarted
             | SPart::Input(_)
             | SPart::Output(_) => {
@@ -2199,6 +2224,11 @@ impl App {
                 .as_ref()
                 .and_then(|l| l.preferences.get(caper_client::dates::KEY))
                 .map_or_else(DateFormat::default, DateFormat::from_value),
+            time_format: self
+                .live
+                .as_ref()
+                .and_then(|l| l.preferences.get(caper_client::dates::TIME_KEY))
+                .map_or_else(TimeFormat::default, TimeFormat::from_value),
             ..Snapshot::default()
         };
         if let Some(live) = self.live.as_ref().filter(|_| self.c.is_live()) {
@@ -2333,6 +2363,11 @@ impl App {
             }
             SPart::DateFormat(k) => {
                 self.apply_date_format(DateFormat::ALL[k]);
+                self.settings_changed();
+                return;
+            }
+            SPart::TimeFormat(k) => {
+                self.apply_time_format(TimeFormat::ALL[k]);
                 self.settings_changed();
                 return;
             }

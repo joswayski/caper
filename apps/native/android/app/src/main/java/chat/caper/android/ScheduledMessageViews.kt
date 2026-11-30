@@ -13,7 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -28,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import chat.caper.android.data.rememberHour24
 import chat.caper.android.model.ConversationTimeZones
 import chat.caper.android.model.ScheduledMessage
 import chat.caper.android.ui.*
@@ -44,12 +44,6 @@ import kotlinx.coroutines.delay
 
 // The Schedule message menu, its Custom time dialog, the bar above the composer and the list it opens
 // (docs/media.md "Scheduled messages > Clients").
-
-/** The system's 12/24-hour setting, as message times use it. */
-@Composable private fun rememberHour24(): Boolean {
-    val context = LocalContext.current
-    return remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
-}
 
 /** The current time, ticking each minute while [active], for "It's 3:12 PM for Bob" and the presets. */
 @Composable private fun rememberMinute(active: Boolean): Instant {

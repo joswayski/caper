@@ -92,6 +92,8 @@ struct MessageRowState: Equatable {
     /// The reader's date format the time and pin date are shown in: another
     /// choice changes every row, so each reconfigures.
     var dateFormat = CaperDates.current
+    /// The reader's clock, for the same reason.
+    var timeFormat = CaperDates.timeFormat
     /// A DM call record's line: a compact system row, no avatar or actions.
     var call: CallRecord.Line?
 
@@ -111,6 +113,7 @@ struct MessageRowState: Equatable {
         createdAt = message.createdAt
         // Read from the store, so the observed render runs again when it changes.
         dateFormat = CaperDateFormatStore.shared.format
+        timeFormat = CaperDateFormatStore.shared.timeFormat
         text = message.isDeleted ? "" : message.content.text
         mentions = message.content.mentions
         self.grouped = grouped
@@ -593,7 +596,8 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         avatar.isHidden = row.grouped || row.call != nil
         if !avatar.isHidden { avatar.show(name: row.authorName, avatarID: row.avatarID, picture: row.picture) }
         name.text = row.authorName
-        let timeText = row.inPins ? Self.fullDate(row.createdAt, format: row.dateFormat) : NativePresentation.time(row.createdAt, format: row.dateFormat)
+        let timeText = row.inPins ? Self.fullDate(row.createdAt, format: row.dateFormat, timeFormat: row.timeFormat)
+            : NativePresentation.time(row.createdAt, format: row.dateFormat, timeFormat: row.timeFormat)
         time.text = row.pending ? (row.pendingError == nil ? "Sending…" : "") : timeText
         edited.isHidden = !row.edited
         // SwiftUI reads "Message history, version N"; this also says it was edited.
@@ -700,7 +704,8 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         guard let state, !state.deleted, state.call == nil, !state.text.isEmpty, !groups.isSubset(of: revealedSpoilers) else { return }
         revealedSpoilers.formUnion(groups)
         body.attributedText = Self.render(state, revealed: revealedSpoilers)
-        let timeText = state.inPins ? Self.fullDate(state.createdAt, format: state.dateFormat) : NativePresentation.time(state.createdAt, format: state.dateFormat)
+        let timeText = state.inPins ? Self.fullDate(state.createdAt, format: state.dateFormat, timeFormat: state.timeFormat)
+            : NativePresentation.time(state.createdAt, format: state.dateFormat, timeFormat: state.timeFormat)
         describeBody(state, timeText: timeText)
         UIAccessibility.post(notification: .layoutChanged, argument: body)
     }
@@ -873,10 +878,11 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         return result
     }
 
-    /// Pins show when, not just the time: "Nov 5, 2026 at 2:14 AM", in the reader's date format.
-    static func fullDate(_ value: String, format: CaperDateFormat = CaperDates.current) -> String {
-        guard let date = UIKitStyle.date(value) else { return NativePresentation.time(value, format: format) }
-        return CaperDates.written(date, .abbreviated, time: true, format: format)
+    /// Pins show when, not just the time: "Nov 5, 2026 at 2:14 AM", in the reader's date and time format.
+    static func fullDate(_ value: String, format: CaperDateFormat = CaperDates.current,
+                         timeFormat: CaperTimeFormat = CaperDates.timeFormat) -> String {
+        guard let date = UIKitStyle.date(value) else { return NativePresentation.time(value, format: format, timeFormat: timeFormat) }
+        return CaperDates.written(date, .abbreviated, time: true, format: format, timeFormat: timeFormat)
     }
 
     /// Plain runs in the body colour; pills and links keep their own. Spoilers
@@ -1340,9 +1346,16 @@ final class BlockedRunCell: UICollectionViewCell {
 struct JoinRunState: Equatable {
     let key: String
     let run: JoinRuns.Run
+    /// The reader's date and time formats the line's time is in, so another
+    /// choice reconfigures it.
+    let dateFormat: CaperDateFormat
+    let timeFormat: CaperTimeFormat
 
-    init(run: JoinRuns.Run) {
+    @MainActor init(run: JoinRuns.Run) {
         key = "join-\(run.first)"; self.run = run
+        // Read from the store, so the observed render runs again when it changes.
+        dateFormat = CaperDateFormatStore.shared.format
+        timeFormat = CaperDateFormatStore.shared.timeFormat
     }
 }
 
@@ -1401,7 +1414,7 @@ final class JoinRunCell: UICollectionViewCell, UITextViewDelegate {
                 line.append(NSAttributedString(string: part.text, attributes: [.font: UIKitStyle.font(13), .foregroundColor: UIKitStyle.muted]))
             }
         }
-        line.append(NSAttributedString(string: "  " + NativePresentation.time(state.run.people[0].createdAt),
+        line.append(NSAttributedString(string: "  " + NativePresentation.time(state.run.people[0].createdAt, format: state.dateFormat, timeFormat: state.timeFormat),
                                        attributes: [.font: UIKitStyle.font(10), .foregroundColor: UIKitStyle.muted]))
         text.attributedText = line
         text.accessibilityLabel = JoinRuns.sentence(state.run.people)

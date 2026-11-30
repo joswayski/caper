@@ -45,7 +45,15 @@ import { ForwardCard, ForwardConversation, ForwardPicker, type ForwardTarget } f
 import { Arrivals, useArrivalTap } from "./arrivals.ts";
 import { haptics } from "../haptics.ts";
 import { useTimelineMotion } from "./useTimelineMotion.ts";
-import { dateDivider, dateFormatter, dayFormatter, messageDateTimeFormatter, useDateFormat } from "./dates.ts";
+import {
+  clockOptions,
+  dateDivider,
+  dateFormatter,
+  dayFormatter,
+  messageDateTimeFormatter,
+  useDateFormat,
+  useTimeFormat,
+} from "./dates.ts";
 import { channelNewMessagesId, groupsWithPrevious, joinRuns } from "./grouping.ts";
 import { replyReference, ReplyContext, ReplyDraft } from "./Replies.tsx";
 import MessageRow, {
@@ -1902,19 +1910,19 @@ export default function Chat({
   // follow a locale, timezone or date format change.
   const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
   const dateFormat = useDateFormat();
+  const timeFormat = useTimeFormat();
   const timeFormatter = useMemo(
-    () =>
-      new Intl.DateTimeFormat(undefined, {
-        hour: "numeric",
-        minute: "2-digit",
-      }),
-    [locale, timeZone],
+    () => new Intl.DateTimeFormat(undefined, clockOptions({ hour: "numeric", minute: "2-digit" }, timeFormat)),
+    [locale, timeZone, timeFormat],
   );
-  const dateTimeFormatter = useMemo(() => messageDateTimeFormatter(dateFormat), [locale, timeZone, dateFormat]);
+  const dateTimeFormatter = useMemo(
+    () => messageDateTimeFormatter(dateFormat, timeFormat),
+    [locale, timeZone, dateFormat, timeFormat],
+  );
   const dividerFormatter = useMemo(() => dayFormatter(dateFormat), [locale, timeZone, dateFormat]);
   const pinTimeFormatter = useMemo(
-    () => dateFormatter({ dateStyle: "medium", timeStyle: "short" }, dateFormat),
-    [locale, timeZone, dateFormat],
+    () => dateFormatter({ dateStyle: "medium", timeStyle: "short" }, dateFormat, undefined, timeFormat),
+    [locale, timeZone, dateFormat, timeFormat],
   );
   // Mention labels name people from the directory; callers rebuild it on every
   // render, so rows get a lookup that only changes when the names do.

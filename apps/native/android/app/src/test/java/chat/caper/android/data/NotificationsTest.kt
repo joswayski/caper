@@ -135,6 +135,9 @@ class NotificationsTest {
         assertEquals("Muted until 9 Oct, 5:00 AM", muteLabel("2026-10-09T05:00:00Z", now, utc, Locale.US, DateOrder.Dmy))
         assertEquals("Muted until 2 Jan 2027, 9:30 AM", muteLabel("2027-01-02T09:30:00Z", now, utc, Locale.US, DateOrder.Dmy))
         assertEquals("Muted until Oct 9, 5:00 AM", muteLabel("2026-10-09T05:00:00Z", now, utc, Locale.US, DateOrder.Ymd))
+        // The clock follows the time format.
+        assertEquals("Muted until 17:00", muteLabel("2026-10-08T17:00:00Z", now, utc, Locale.US, hour24 = true))
+        assertEquals("Muted until 9 Oct, 05:00", muteLabel("2026-10-09T05:00:00Z", now, utc, Locale.US, DateOrder.Dmy, hour24 = true))
         assertEquals("Muted", muteLabel("forever", now, utc, Locale.US))
         assertNull(muteLabel("2026-10-08T02:00:00Z", now, utc, Locale.US))
         assertNull(muteLabel(null, now, utc, Locale.US))

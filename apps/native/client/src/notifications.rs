@@ -124,7 +124,7 @@ where
         return "Muted".into();
     };
     let local = until.with_timezone(&now.timezone());
-    let time = local.format("%-I:%M %p");
+    let time = crate::dates::clock(&local);
     if local.date_naive() == now.date_naive() {
         format!("Muted until {time}")
     } else if local.year() == now.year() {
@@ -202,7 +202,7 @@ where
         return "Until you turn it off".into();
     };
     let local = until.with_timezone(&now.timezone());
-    let time = local.format("%-I:%M %p");
+    let time = crate::dates::clock(&local);
     let days = (local.date_naive() - now.date_naive()).num_days();
     match days {
         ..=0 => format!("Until {time}"),

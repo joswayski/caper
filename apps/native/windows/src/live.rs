@@ -347,21 +347,42 @@ fn pinned_time(created_at: &str, order: DateOrder) -> Option<String> {
     Some(format!(
         "{} · {}",
         dates::medium(local.date_naive(), order),
-        local.format("%-I:%M %p")
+        dates::clock(&local)
     ))
 }
 
-/// Rewrites the dates `c` shows from `from` to the current order once the
-/// date format changes: each row's time and day divider whose text still
-/// begins with the old label (edits and other suffixes stay). `created` is
-/// each shown message's time by id.
-pub fn relabel_dates(c: &mut Conversation, created: &HashMap<String, String>, from: DateOrder) {
-    let to = dates::current();
-    if from == to {
-        return;
-    }
+/// Each shown message's date and time labels as they read now, by id: its
+/// header time, its pinned time and its day divider. Taken before a date or
+/// time format change so [`relabel_dates`] can find the old text.
+pub type Labels = HashMap<String, [Option<String>; 3]>;
+
+pub fn labels(c: &Conversation, created: &HashMap<String, String>) -> Labels {
     let now = chrono::Local::now();
-    let swap = |text: &mut String, old: Option<String>, new: Option<String>| {
+    let order = dates::current();
+    c.messages
+        .iter()
+        .filter_map(|shown| {
+            let at = created.get(&shown.id)?;
+            Some((
+                shown.id.clone(),
+                [
+                    Some(grouping::header_time_at(at, now, order)),
+                    pinned_time(at, order),
+                    date_label(at, order).map(|(_, label)| label),
+                ],
+            ))
+        })
+        .collect()
+}
+
+/// Rewrites the dates and times `c` shows from `before` to the current
+/// formats once one changes: each row's time and day divider whose text
+/// still begins with the old label (edits and other suffixes stay).
+/// `created` is each shown message's time by id.
+pub fn relabel_dates(c: &mut Conversation, created: &HashMap<String, String>, before: &Labels) {
+    let now = chrono::Local::now();
+    let order = dates::current();
+    let swap = |text: &mut String, old: &Option<String>, new: Option<String>| {
         if let (Some(old), Some(new)) = (old, new)
             && let Some(rest) = text.strip_prefix(old.as_str())
         {
@@ -371,17 +392,21 @@ pub fn relabel_dates(c: &mut Conversation, created: &HashMap<String, String>, fr
         false
     };
     for shown in &mut c.messages {
-        let Some(at) = created.get(&shown.id) else {
+        let (Some(at), Some([header, pinned, day])) =
+            (created.get(&shown.id), before.get(&shown.id))
+        else {
             continue;
         };
         shown.full_time = grouping::full_time(at);
-        let header = |order| Some(grouping::header_time_at(at, now, order));
-        if !swap(&mut shown.time, header(from), header(to)) {
-            swap(&mut shown.time, pinned_time(at, from), pinned_time(at, to));
+        if !swap(
+            &mut shown.time,
+            header,
+            Some(grouping::header_time_at(at, now, order)),
+        ) {
+            swap(&mut shown.time, pinned, pinned_time(at, order));
         }
         if let Some(date) = &mut shown.date {
-            let long = |order| date_label(at, order).map(|(_, label)| label);
-            swap(date, long(from), long(to));
+            swap(date, day, date_label(at, order).map(|(_, label)| label));
         }
     }
 }

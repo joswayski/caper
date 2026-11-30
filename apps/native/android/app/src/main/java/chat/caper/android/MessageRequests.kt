@@ -35,6 +35,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.caper.android.data.DELETE_ACCOUNT_URL
 import chat.caper.android.data.DateFormatStore
+import chat.caper.android.data.TimeFormat
+import chat.caper.android.data.TimeFormatStore
+import chat.caper.android.data.clockTime
+import chat.caper.android.data.timeFormatSample
 import chat.caper.android.data.DateOrder
 import chat.caper.android.data.numericDate
 import chat.caper.android.data.blockedRunLabel
@@ -221,6 +225,40 @@ import kotlinx.coroutines.launch
                     }
                     Text(numericDate(sample, option), color = activeTheme.textMuted, fontSize = 11.sp)
                     if (option == DateOrder.Auto) {
+                        Text("From your phone’s language and region settings.", color = activeTheme.textMuted, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(18.dp))
+    SettingLabel("Time format")
+    Text(
+        "How times read in messages, notifications and schedules on this device.",
+        color = activeTheme.textMuted,
+        fontSize = 12.sp,
+    )
+    val timeSample = remember { timeFormatSample() }
+    val selectedTime = TimeFormatStore.format
+    val systemHour24 = remember(context, selectedTime) { android.text.format.DateFormat.is24HourFormat(context) }
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TimeFormat.entries.forEach { option ->
+            val hour24 = option.hour24(systemHour24)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(MaterialTheme.shapes.small)
+                    .selectable(selectedTime == option, role = Role.RadioButton) { TimeFormatStore.select(context, option) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selectedTime == option, null)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(option.label, fontSize = 13.sp)
+                    if (option == TimeFormat.Auto) {
+                        Text("Using ${if (hour24) TimeFormat.H24.label else TimeFormat.H12.label}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(clockTime(timeSample, hour24), color = activeTheme.textMuted, fontSize = 11.sp)
+                    if (option == TimeFormat.Auto) {
                         Text("From your phone’s language and region settings.", color = activeTheme.textMuted, fontSize = 11.sp)
                     }
                 }

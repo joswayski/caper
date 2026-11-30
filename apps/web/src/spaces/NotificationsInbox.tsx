@@ -6,7 +6,7 @@ import Tooltip from "../components/Tooltip";
 import { setApplicationBadge, UNREAD_CHANGED } from "../account/app-badge";
 import { Dialog } from "./Dialog";
 import { listInbox, readInbox, type InboxItem, type InboxFilter } from "./client";
-import { dateFormatter, fullTimestamp, useDateFormat } from "../chat/dates.ts";
+import { dateFormatter, fullTimestamp, useDateFormat, useTimeFormat } from "../chat/dates.ts";
 import NotificationActions from "./NotificationActions";
 import "./notifications-inbox.css";
 
@@ -96,6 +96,7 @@ export default function NotificationsInbox({
   onCount: (count: number) => void;
 }) {
   const dateFormat = useDateFormat();
+  const timeFormat = useTimeFormat();
   const [filter, setFilter] = useState<InboxFilter>("all");
   const [unread, setUnread] = useState(true);
   const [items, setItems] = useState<InboxItem[]>([]);
@@ -436,7 +437,7 @@ export default function NotificationsInbox({
                     </span>
                   </button>
                   <div className="inbox-meta">
-                    <time dateTime={item.createdAt} title={fullTimestamp(item.createdAt, dateFormat)}>
+                    <time dateTime={item.createdAt} title={fullTimestamp(item.createdAt, dateFormat, timeFormat)}>
                       {dateFormatter({ month: "short", day: "numeric" }, dateFormat).format(new Date(item.createdAt))}
                     </time>
                     {item.unread && (

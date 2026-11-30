@@ -11,7 +11,7 @@ use super::{App, State};
 use crate::app::named;
 use crate::images::{Avatar, AvatarView, Icon};
 use crate::ui::label;
-use caper_client::dates::{self, DateFormat};
+use caper_client::dates::{self, DateFormat, TimeFormat};
 use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel};
 use caper_client::notifications::{self, Change, PAUSE_PRESETS, Scope};
 use caper_client::worker::AccountOperation;
@@ -296,6 +296,42 @@ impl App {
                     &format!(
                         "Using {}, from your system locale’s region (LC_TIME, or LANG).",
                         format.order().label()
+                    ),
+                    &["muted", "small"],
+                );
+                note.set_wrap(true);
+                note.set_xalign(0.0);
+                note.set_margin_start(28);
+                root.append(&note);
+            }
+        }
+
+        root.append(&label("Time format", &["settings-label", "settings-gap"]));
+        let chosen = self.time_format();
+        let mut time_group: Option<gtk::CheckButton> = None;
+        for format in TimeFormat::ALL {
+            let check = gtk::CheckButton::with_label(&format!(
+                "{} \u{b7} {}",
+                format.label(),
+                format.example()
+            ));
+            check.set_group(time_group.as_ref());
+            time_group.get_or_insert_with(|| check.clone());
+            check.set_active(format == chosen);
+            let weak = Rc::downgrade(self);
+            check.connect_toggled(move |check| {
+                if check.is_active()
+                    && let Some(app) = weak.upgrade()
+                {
+                    app.apply_time_format(format);
+                }
+            });
+            root.append(&check);
+            if format == TimeFormat::Auto {
+                let note = label(
+                    &format!(
+                        "Using {}, from your system locale’s region (LC_TIME, or LANG).",
+                        format.clock().label()
                     ),
                     &["muted", "small"],
                 );
@@ -663,6 +699,23 @@ impl App {
     fn apply_date_format(self: &Rc<Self>, format: DateFormat) {
         self.prefs.set(dates::KEY, format.value());
         dates::set(format);
+        self.render_rows();
+    }
+
+    /// This device's time format.
+    fn time_format(&self) -> TimeFormat {
+        TimeFormat::from_value(
+            &self
+                .prefs
+                .get::<String>(dates::TIME_KEY)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Saves and applies a time format; open messages are written again.
+    fn apply_time_format(self: &Rc<Self>, format: TimeFormat) {
+        self.prefs.set(dates::TIME_KEY, format.value());
+        dates::set_time(format);
         self.render_rows();
     }
 

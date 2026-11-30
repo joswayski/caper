@@ -722,16 +722,34 @@ impl App {
     /// dividers switch to it in place and their rows draw again. Pins pick
     /// it up when they next open.
     pub fn apply_date_format(&mut self, format: caper_client::dates::DateFormat) {
-        let from = caper_client::dates::current();
-        caper_client::dates::set(format);
-        let Some(l) = &mut self.live else { return };
-        l.preferences
-            .set(caper_client::dates::KEY, format.value().into());
+        self.relabel_times(caper_client::dates::KEY, format.value(), || {
+            caper_client::dates::set(format);
+        });
+    }
+
+    /// Saves and applies a time format, as `apply_date_format` does.
+    pub fn apply_time_format(&mut self, format: caper_client::dates::TimeFormat) {
+        self.relabel_times(caper_client::dates::TIME_KEY, format.value(), || {
+            caper_client::dates::set_time(format);
+        });
+    }
+
+    /// Saves preference `key` as `value`, runs `change`, and rewrites shown
+    /// message times and day dividers from their old labels to the new ones.
+    fn relabel_times(&mut self, key: &str, value: &str, change: impl FnOnce()) {
+        let Some(l) = &mut self.live else {
+            change();
+            return;
+        };
+        l.preferences.set(key, value.into());
         let created = l.created_times();
-        live::relabel_dates(&mut self.c, &created, from);
+        let before = live::labels(&self.c, &created);
+        let thread_before = self.thread.as_ref().map(|t| live::labels(&t.c, &created));
+        change();
+        live::relabel_dates(&mut self.c, &created, &before);
         self.rows.trim(0..0);
-        if let Some(t) = &mut self.thread {
-            live::relabel_dates(&mut t.c, &created, from);
+        if let (Some(t), Some(before)) = (&mut self.thread, thread_before) {
+            live::relabel_dates(&mut t.c, &created, &before);
             t.rows.trim(0..0);
             for i in 0..t.rows.len() {
                 let _ = t.rows.ensure(&self.g, &t.c, i);
@@ -6709,6 +6727,15 @@ fn main() -> Result<()> {
                     .map_or_else(
                         Default::default,
                         caper_client::dates::DateFormat::from_value,
+                    ),
+            );
+            caper_client::dates::set_time(
+                a.live
+                    .as_ref()
+                    .and_then(|live| live.preferences.get(caper_client::dates::TIME_KEY))
+                    .map_or_else(
+                        Default::default,
+                        caper_client::dates::TimeFormat::from_value,
                     ),
             );
             if light != theme::is_light() {

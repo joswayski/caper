@@ -41,9 +41,12 @@ enum Target {
     Reschedule(String),
 }
 
-/// Whether times show on a 12-hour clock: GNOME's clock format when its
-/// schema is installed, otherwise 12-hour.
+/// Whether times show on a 12-hour clock: the reader's time format, else
+/// GNOME's clock format when its schema is installed, otherwise 12-hour.
 fn hour12() -> bool {
+    if let Some(clock) = caper_client::dates::chosen_clock() {
+        return clock == caper_client::dates::Clock::H12;
+    }
     thread_local! {
         static HOUR12: OnceCell<bool> = const { OnceCell::new() };
     }

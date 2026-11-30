@@ -5,8 +5,13 @@ import {
   dateFormatSample,
   dateFormatter,
   localeDateOrder,
+  localeTimeFormat,
   saveDateFormat,
+  saveTimeFormat,
+  TIME_FORMATS,
+  timeFormatSample,
   useDateFormat,
+  useTimeFormat,
 } from "../chat/dates.ts";
 import "./appearance.css";
 
@@ -23,6 +28,9 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
   const dateFormat = useDateFormat();
   const sample = dateFormatSample();
   const automatic = DATE_FORMATS.find((format) => format.id === localeDateOrder())?.label;
+  const timeFormat = useTimeFormat();
+  const timeSample = timeFormatSample();
+  const automaticClock = TIME_FORMATS.find((format) => format.id === localeTimeFormat())?.label;
 
   return (
     <section className="appearance-settings" data-compact={compact ? "" : undefined} aria-label="Appearance">
@@ -84,6 +92,35 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
               )}
               <span className="appearance-date-sample" suppressHydrationWarning>
                 {dateFormatter({ dateStyle: "short" }, format.id).format(sample)}
+              </span>
+              {format.id === "auto" && (
+                <span className="appearance-date-note">From your browser’s language and region settings.</span>
+              )}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      <h4 className="appearance-label">Time format</h4>
+      <p className="appearance-copy">How times read in messages, notifications and schedules on this device.</p>
+      <div className="appearance-presets" role="group" aria-label="Time format">
+        {TIME_FORMATS.map((format) => (
+          <button
+            key={format.id}
+            type="button"
+            className="appearance-card appearance-date-card"
+            aria-pressed={timeFormat === format.id}
+            onClick={() => saveTimeFormat(format.id)}
+          >
+            <span className="appearance-card-meta">
+              <strong>{format.label}</strong>
+              {format.id === "auto" && (
+                <span className="appearance-date-style" suppressHydrationWarning>
+                  Using {automaticClock}
+                </span>
+              )}
+              <span className="appearance-date-sample" suppressHydrationWarning>
+                {dateFormatter({ timeStyle: "short" }, "auto", undefined, format.id).format(timeSample)}
               </span>
               {format.id === "auto" && (
                 <span className="appearance-date-note">From your browser’s language and region settings.</span>

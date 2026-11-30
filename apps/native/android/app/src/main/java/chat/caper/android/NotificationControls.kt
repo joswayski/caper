@@ -328,9 +328,8 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
  * It turns off by itself at the end, and the day words follow local midnight.
  */
 @Composable internal fun rememberDndLabel(pausedUntil: String?): String? {
-    val context = LocalContext.current
-    // The system's 24-hour setting, as message times use it.
-    val hour24 = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
+    // The chosen time format, as message times use it.
+    val hour24 = rememberHour24()
     var now by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(pausedUntil) {
         while (true) {

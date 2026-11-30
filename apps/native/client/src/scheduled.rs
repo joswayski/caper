@@ -462,10 +462,14 @@ pub fn wall(at: Timestamp, zone: &str) -> (Date, i8, i8) {
     (zoned.date(), zoned.hour(), zoned.minute())
 }
 
-/// Whether the device shows times on a 12-hour clock. Windows reads the
-/// user's short time format (`H` is 24-hour); other systems answer for
-/// themselves (GTK reads its own setting), defaulting to 12-hour.
+/// Whether times show on a 12-hour clock: the reader's time format, else
+/// under Automatic the device's. Windows reads the user's short time format
+/// (`H` is 24-hour); other systems answer for themselves (GTK reads its own
+/// setting), defaulting to 12-hour.
 pub fn device_hour12() -> bool {
+    if let Some(clock) = crate::dates::chosen_clock() {
+        return clock == crate::dates::Clock::H12;
+    }
     #[cfg(target_os = "windows")]
     {
         let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);

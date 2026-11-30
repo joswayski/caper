@@ -31,8 +31,6 @@ import chat.caper.android.model.*
 import chat.caper.android.ui.*
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -205,9 +203,8 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
 private fun versionLabel(version: MessageVersion): String {
     val date = runCatching {
         val at = Instant.parse(version.createdAt).atZone(ZoneId.systemDefault())
-        // Automatic keeps the locale's short date and time; a chosen order changes only the date.
-        if (DateFormatStore.order == DateOrder.Auto) DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).format(at)
-        else "${numericDate(at)}, ${DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(at)}"
+        // The date follows the date format (the locale's short date for Automatic), the time the time format.
+        "${numericDate(at)}, ${clockTime(at)}"
     }.getOrDefault(version.createdAt)
     return "${if (version.revision == 1) "Original version" else "Version ${version.revision}"} · $date"
 }

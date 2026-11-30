@@ -2836,7 +2836,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 keys.forEach(::discardDraftFiles)
                 scheduled()
                 flushDraft(ConversationDrafts.key(target))
-                val hour24 = android.text.format.DateFormat.is24HourFormat(getApplication())
+                val hour24 = chat.caper.android.data.TimeFormatStore.hour24(getApplication())
                 android.widget.Toast.makeText(getApplication(), scheduledConfirmation(Instant.parse(item.sendAt), java.time.ZoneId.systemDefault(), hour24), android.widget.Toast.LENGTH_SHORT).show()
             } catch (error: CancellationException) { throw error }
             catch (error: Throwable) {

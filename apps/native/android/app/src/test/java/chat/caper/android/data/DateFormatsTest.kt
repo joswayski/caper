@@ -1,6 +1,7 @@
 package chat.caper.android.data
 
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
@@ -45,5 +46,35 @@ class DateFormatsTest {
         assertEquals("Nov 30, 2026", shortDate(monday, withYear = true, order = DateOrder.Mdy, locale = Locale.US))
         // Names stay in the device language.
         assertEquals("Montag, 30 November 2026", fullDate(monday, DateOrder.Dmy, Locale.GERMANY))
+    }
+
+    @Test fun `stored time formats round-trip and anything else is automatic`() {
+        TimeFormat.entries.forEach { assertEquals(it, TimeFormat.fromId(it.id)) }
+        assertEquals(listOf("auto", "12h", "24h"), TimeFormat.entries.map { it.id })
+        assertEquals(listOf("Automatic", "12-hour", "24-hour"), TimeFormat.entries.map { it.label })
+        assertEquals(TimeFormat.Auto, TimeFormat.fromId(null))
+        assertEquals(TimeFormat.Auto, TimeFormat.fromId("24"))
+    }
+
+    @Test fun `automatic follows the system clock and a choice overrides it`() {
+        assertEquals(true, TimeFormat.Auto.hour24(system24 = true))
+        assertEquals(false, TimeFormat.Auto.hour24(system24 = false))
+        assertEquals(false, TimeFormat.H12.hour24(system24 = true))
+        assertEquals(true, TimeFormat.H24.hour24(system24 = false))
+    }
+
+    @Test fun `times read 12-hour or 24-hour`() {
+        val afternoon = LocalDateTime.of(2026, 11, 30, 13, 45)
+        val morning = LocalDateTime.of(2026, 11, 30, 9, 5)
+        assertEquals(afternoon, timeFormatSample(monday))
+        assertEquals("1:45 PM", clockTime(afternoon, hour24 = false, locale = Locale.US))
+        assertEquals("13:45", clockTime(afternoon, hour24 = true, locale = Locale.US))
+        assertEquals("9:05 AM", clockTime(morning, hour24 = false, locale = Locale.US))
+        assertEquals("09:05", clockTime(morning, hour24 = true, locale = Locale.US))
+        // The gutter's narrow time drops AM/PM.
+        assertEquals("1:45", shortClockTime(afternoon, hour24 = false, locale = Locale.US))
+        assertEquals("13:45", shortClockTime(afternoon, hour24 = true, locale = Locale.US))
+        assertEquals("9:05", shortClockTime(morning, hour24 = false, locale = Locale.US))
+        assertEquals("09:05", shortClockTime(morning, hour24 = true, locale = Locale.US))
     }
 }

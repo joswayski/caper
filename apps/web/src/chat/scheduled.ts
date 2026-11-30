@@ -1,6 +1,7 @@
 // Scheduled messages (docs/media.md, "Scheduled messages"): times picked in an
 // IANA zone, the presets the Schedule menu offers, and the account's pending
 // and failed scheduled messages, kept live from the profiles feed.
+import { clockOptions } from "./dates.ts";
 import type { ChatAttachment } from "./types.ts";
 
 export type ScheduledStatus = "pending" | "sent" | "failed" | "canceled";
@@ -230,9 +231,12 @@ export const firstName = (name: string) => name.trim().split(/\s+/)[0];
 
 // --- Words ------------------------------------------------------------------
 
-/** "9:00 AM" (or "09:00"), following the device's 12- or 24-hour setting. */
+/** "9:00 AM" (or "09:00"), in the reader's chosen clock. */
 export function clockTime(at: number, zone: string) {
-  return new Intl.DateTimeFormat(undefined, { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(at);
+  return new Intl.DateTimeFormat(
+    undefined,
+    clockOptions({ timeZone: zone, hour: "numeric", minute: "2-digit" }),
+  ).format(at);
 }
 
 /** "Eastern Time" for "America/New_York", falling back to the zone's ID. */

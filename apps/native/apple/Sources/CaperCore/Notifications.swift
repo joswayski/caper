@@ -463,16 +463,11 @@ public enum DoNotDisturbLabels {
     public static let saveFailed = "That change wasn’t saved. Try again."
 
     /// "Until 3:45 PM" today, "Until tomorrow at 8:00 AM", "Until Thu 8:00 AM"
-    /// later, or "Until you turn it off", in the locale's time format.
+    /// later, or "Until you turn it off", in the reader's clock.
     public static func endLabel(_ until: MuteUntil, now: Date = Date(), calendar: Calendar = .current,
-                                locale: Locale = .current) -> String {
+                                locale: Locale = .current, timeFormat: CaperTimeFormat = CaperDates.timeFormat) -> String {
         guard case let .date(date) = until else { return "Until you turn it off" }
-        let time = DateFormatter()
-        time.locale = locale
-        time.timeZone = calendar.timeZone
-        time.dateStyle = .none
-        time.timeStyle = .short
-        let clock = time.string(from: date)
+        let clock = CaperDates.time(date, format: timeFormat, locale: locale, calendar: calendar)
         if calendar.isDate(date, inSameDayAs: now) { return "Until \(clock)" }
         if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: tomorrow) {
             return "Until tomorrow at \(clock)"
@@ -518,14 +513,10 @@ public enum NotificationLabels {
     /// "Muted" with no end, else "Muted until 5:00 PM" in local time, with the
     /// date when it isn't today and the year when it isn't this year.
     public static func mutedStatus(_ mute: MuteUntil, now: Date = Date(), calendar: Calendar = .current,
-                                   locale: Locale = .current, format: CaperDateFormat = CaperDates.current) -> String {
+                                   locale: Locale = .current, format: CaperDateFormat = CaperDates.current,
+                                   timeFormat: CaperTimeFormat = CaperDates.timeFormat) -> String {
         guard case let .date(date) = mute else { return "Muted" }
-        let time = DateFormatter()
-        time.locale = locale
-        time.timeZone = calendar.timeZone
-        time.dateStyle = .none
-        time.timeStyle = .short
-        let clock = time.string(from: date)
+        let clock = CaperDates.time(date, format: timeFormat, locale: locale, calendar: calendar)
         if calendar.isDate(date, inSameDayAs: now) { return "Muted until \(clock)" }
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
         let day = CaperDates.written(date, sameYear ? .monthDay : .yearMonthDay, format: format, locale: locale, calendar: calendar)

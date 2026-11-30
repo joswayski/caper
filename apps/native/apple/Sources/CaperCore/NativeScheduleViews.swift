@@ -168,6 +168,8 @@ import AppKit
         picker.preferredDatePickerStyle = .inline
         picker.tintColor = CaperTheme.UI.text
         picker.accessibilityIdentifier = "schedule-date-time"
+        // The reader's 12- or 24-hour clock; Automatic keeps the system's.
+        if CaperDates.timeFormat != .auto { picker.locale = CaperDates.clockLocale() }
         let now = Date()
         picker.minimumDate = now
         picker.maximumDate = ScheduleTime.latest(from: now)
@@ -419,6 +421,8 @@ import AppKit
         let timeField = AppKitScheduleField("Time", picker: clock, elements: .hourMinute)
         day.setAccessibilityIdentifier("schedule-date")
         clock.setAccessibilityIdentifier("schedule-time")
+        // The reader's 12- or 24-hour clock; Automatic keeps the system's.
+        if CaperDates.timeFormat != .auto { clock.locale = CaperDates.clockLocale() }
         calendar.datePickerStyle = .clockAndCalendar
         calendar.datePickerElements = .yearMonthDay
         calendar.isBezeled = false; calendar.isBordered = false; calendar.drawsBackground = false

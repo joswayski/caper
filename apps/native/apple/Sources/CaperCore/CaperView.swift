@@ -5640,16 +5640,18 @@ private struct MessageRow: View {
     /// author and time from it, as from the header it replaces.
     private var groupedGutter: some View {
         let visible = false
-        let time = ChatDateDivider.date(message.createdAt)?.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute()) ?? ""
+        let time = ChatDateDivider.date(message.createdAt)
+            .map { CaperDates.compactTime($0, format: CaperDateFormatStore.shared.timeFormat) } ?? ""
         // A clear colour, not opacity or `hidden()`, so VoiceOver keeps the element.
         return Text(time).font(CaperTheme.font(10)).monospacedDigit().lineLimit(1).fixedSize()
             .foregroundStyle(visible ? CaperTheme.muted : Color.clear)
             .frame(width: 34, alignment: .trailing)
             .accessibilityLabel("\(message.author.name), \(timeLabel(message.createdAt))")
     }
-    /// Reading the store redraws the row when the reader's date format changes.
+    /// Reading the store redraws the row when the reader's date or time format changes.
     private func timeLabel(_ value: String, includingDate: Bool = false) -> String {
-        NativePresentation.time(value, includingDate: includingDate, format: CaperDateFormatStore.shared.format)
+        let store = CaperDateFormatStore.shared
+        return NativePresentation.time(value, includingDate: includingDate, format: store.format, timeFormat: store.timeFormat)
     }
 }
 #endif
@@ -8500,6 +8502,43 @@ private struct PrivacySheet: View {
         .accessibilityLabel("Date format")
     }
 
+    /// This device's clock, each choice showing 1:45 PM today in it.
+    private var timeFormatSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Time format").font(CaperTheme.font(13, weight: .bold)).padding(.top, 18).padding(.bottom, 4)
+            Text(CaperTimeFormat.settingsNote).font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
+            ForEach(CaperTimeFormat.allCases) { option in
+                let selected = dateFormat.timeFormat == option
+                Button { dateFormat.selectTime(option) } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                            .foregroundStyle(selected ? CaperTheme.terracottaBright : CaperTheme.muted)
+                            .font(.system(size: 15)).padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(option.title).font(CaperTheme.font(14)).foregroundStyle(CaperTheme.text)
+                            if option == .auto {
+                                Text(CaperTimeFormat.automaticUsing()).font(CaperTheme.font(12, weight: .semibold))
+                                    .foregroundStyle(CaperTheme.text)
+                            }
+                            Text(option.example()).font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+                            if option == .auto {
+                                Text(CaperTimeFormat.automaticNote).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }.padding(.vertical, 10).frame(minHeight: 48).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .modifier(ControlPointer())
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("time-format-\(option.rawValue)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Time format")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(title: "Settings & Privacy", detail: "Appearance, message requests, and blocked accounts.", closeLabel: "Close privacy settings", close: close)
@@ -8524,6 +8563,7 @@ private struct PrivacySheet: View {
                         }
                     }
                     dateFormatSection
+                    timeFormatSection
                     Rectangle().fill(CaperTheme.border).frame(height: 1).padding(.vertical, 6)
                     Text("Who can start a DM with you").font(CaperTheme.font(13, weight: .bold))
                     VStack(spacing: 0) {

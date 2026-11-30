@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Moon } from "lucide-react";
-import { useDateFormat } from "../chat/dates.ts";
+import { useDateFormat, useTimeFormat } from "../chat/dates.ts";
 import type { MutedUntil } from "../spaces/client.ts";
 import {
   isMuted,
@@ -15,11 +15,12 @@ import {
 export function useDoNotDisturb() {
   const settings = useNotificationSettings();
   const dateFormat = useDateFormat();
+  const timeFormat = useTimeFormat();
   const on = settings.loaded && isMuted(settings.pausedUntil);
   return {
     loaded: settings.loaded,
     on,
-    until: on ? pauseLabel(settings.pausedUntil, undefined, undefined, dateFormat) : undefined,
+    until: on ? pauseLabel(settings.pausedUntil, undefined, undefined, dateFormat, timeFormat) : undefined,
   };
 }
 

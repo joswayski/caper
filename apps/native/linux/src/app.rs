@@ -984,6 +984,11 @@ pub fn start(
             .get::<String>(caper_client::dates::KEY)
             .unwrap_or_default(),
     ));
+    caper_client::dates::set_time(caper_client::dates::TimeFormat::from_value(
+        &prefs
+            .get::<String>(caper_client::dates::TIME_KEY)
+            .unwrap_or_default(),
+    ));
     style.load_from_data(&crate::zoom::scale_css(STYLE, zoom));
     let active_theme = match prefs
         .get::<String>(caper_client::themes::THEME_PREF_KEY)

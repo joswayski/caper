@@ -214,14 +214,11 @@ public enum ScheduleTime {
         return calendar.date(from: parts)
     }
 
-    /// "9:00 AM" or "09:00", as the device's 12- or 24-hour setting says.
-    public static func clock(_ date: Date, in zone: TimeZone, locale: Locale = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = zone
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+    /// "9:00 AM" or "09:00", in the reader's clock (the device's 12- or
+    /// 24-hour setting under Automatic).
+    public static func clock(_ date: Date, in zone: TimeZone, locale: Locale = .current,
+                             timeFormat: CaperTimeFormat = CaperDates.timeFormat) -> String {
+        CaperDates.time(date, format: timeFormat, locale: locale, calendar: calendar(zone))
     }
 
     public static func title(_ preset: SchedulePreset, in zone: TimeZone, locale: Locale = .current) -> String {

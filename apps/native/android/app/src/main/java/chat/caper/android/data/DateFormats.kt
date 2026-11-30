@@ -1,9 +1,12 @@
 package chat.caper.android.data
 
 import android.content.Context
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import java.time.chrono.IsoChronology
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeFormatterBuilder
@@ -93,3 +96,72 @@ private fun written(date: TemporalAccessor, order: DateOrder, locale: Locale, st
         DateOrder.Dmy -> DateTimeFormatter.ofPattern(dayFirst, locale)
         DateOrder.Mdy, DateOrder.Ymd -> DateTimeFormatter.ofPattern(monthFirst, locale)
     }.format(date)
+
+/** The reader's clock, the same values on every client. [Auto] follows the system's 12/24-hour setting. */
+internal enum class TimeFormat(val id: String, val label: String) {
+    Auto("auto", "Automatic"),
+    H12("12h", "12-hour"),
+    H24("24h", "24-hour");
+
+    /** Whether this format writes 24-hour times; [Auto] takes the system's [system24] setting. */
+    fun hour24(system24: Boolean): Boolean = when (this) {
+        Auto -> system24
+        H12 -> false
+        H24 -> true
+    }
+
+    companion object {
+        fun fromId(id: String?): TimeFormat = entries.firstOrNull { it.id == id } ?: Auto
+    }
+}
+
+/** This device's [TimeFormat], saved next to the date format and observable, so open screens redraw their times when it changes. */
+internal object TimeFormatStore {
+    private const val PREFS_NAME = "caper_theme_prefs"
+    private const val PREF_KEY = "caper.timeFormat.v1"
+
+    var format by mutableStateOf(TimeFormat.Auto)
+        private set
+    /** The system's 24-hour setting as last read, for callers without a [Context]. */
+    private var system24 = false
+    private var initialized = false
+
+    fun init(context: Context) {
+        system24 = android.text.format.DateFormat.is24HourFormat(context)
+        if (initialized) return
+        initialized = true
+        format = TimeFormat.fromId(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(PREF_KEY, null))
+    }
+
+    fun select(context: Context, next: TimeFormat) {
+        format = next
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(PREF_KEY, next.id).apply()
+    }
+
+    /** Whether times are written 24-hour: the chosen format, and for [TimeFormat.Auto] the system's current setting. */
+    fun hour24(context: Context): Boolean {
+        system24 = android.text.format.DateFormat.is24HourFormat(context)
+        return format.hour24(system24)
+    }
+
+    /** [hour24] with the system setting last read, for code without a [Context]. */
+    fun hour24(): Boolean = format.hour24(system24)
+}
+
+/** [TimeFormatStore.hour24] for a composable: it redraws when the time format changes. */
+@Composable internal fun rememberHour24(): Boolean {
+    val context = LocalContext.current
+    val format = TimeFormatStore.format
+    return remember(context, format) { TimeFormatStore.hour24(context) }
+}
+
+/** Settings' example time, 1:45 PM today: "1:45 PM" or "13:45" can't be mistaken. */
+internal fun timeFormatSample(today: java.time.LocalDate = java.time.LocalDate.now()): java.time.LocalDateTime = today.atTime(13, 45)
+
+/** A clock time: "1:45 PM" (locale AM/PM markers), or "13:45" when [hour24]. */
+internal fun clockTime(time: TemporalAccessor, hour24: Boolean = TimeFormatStore.hour24(), locale: Locale = Locale.getDefault()): String =
+    DateTimeFormatter.ofPattern(if (hour24) "HH:mm" else "h:mm a", locale).format(time)
+
+/** The narrow gutter time without AM/PM: "1:45", or "13:45" when [hour24]. */
+internal fun shortClockTime(time: TemporalAccessor, hour24: Boolean = TimeFormatStore.hour24(), locale: Locale = Locale.getDefault()): String =
+    DateTimeFormatter.ofPattern(if (hour24) "HH:mm" else "h:mm", locale).format(time)

@@ -1,5 +1,6 @@
 package chat.caper.android
 
+import chat.caper.android.data.clockTime
 import chat.caper.android.model.ConversationTimeZones
 import chat.caper.android.model.TimeZoneMembers
 import chat.caper.android.model.ScheduledMessage
@@ -26,9 +27,9 @@ internal const val SCHEDULE_MAX_DAYS = 120L
 /** One of the Schedule menu's choices: its words and the moment it means. */
 internal data class SchedulePreset(val label: String, val at: ZonedDateTime)
 
-/** "9:00 AM", or "09:00" with the device's 24-hour setting, as message times are written. */
+/** "9:00 AM", or "09:00" with the 24-hour time format, as message times are written. */
 internal fun scheduleClock(at: ZonedDateTime, hour24: Boolean, locale: Locale = Locale.getDefault()): String =
-    DateTimeFormatter.ofPattern(if (hour24) "HH:mm" else "h:mm a", locale).format(at)
+    clockTime(at, hour24, locale)
 
 /**
  * Up to three presets in [now]'s zone: Later today at the first of 9:00 AM, 1:00 PM and 6:00 PM at least an hour
