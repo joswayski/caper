@@ -88,22 +88,20 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               />
             )}
           </Stat>
-          {stats && stats.topReactions.some(({ count }) => shown(count)) && (
+          {stats && stats.topReactions.length > 0 && shown(stats.reactions) && (
             <div className="stats-top min-w-0 border-t border-border pt-3">
               <dt className="text-sm">Top reactions</dt>
               <dd>
                 <ol className="stats-emoji mt-1">
-                  {stats.topReactions
-                    .filter(({ count }) => shown(count))
-                    .map(({ emoji, count }) => (
-                      <li key={emoji}>
-                        <img src={emojiAsset(emojiCode(emoji))} alt={emoji} />
-                        <span className="text-sm">
-                          <span className="text-content tabular-nums">{count.toLocaleString("en-US")}</span>
-                          <span className="sr-only"> times</span>
-                        </span>
-                      </li>
-                    ))}
+                  {stats.topReactions.map(({ emoji, count }) => (
+                    <li key={emoji}>
+                      <img src={emojiAsset(emojiCode(emoji))} alt={emoji} />
+                      <span className="text-sm">
+                        <span className="text-content tabular-nums">{count.toLocaleString("en-US")}</span>
+                        <span className="sr-only"> times</span>
+                      </span>
+                    </li>
+                  ))}
                 </ol>
               </dd>
             </div>
