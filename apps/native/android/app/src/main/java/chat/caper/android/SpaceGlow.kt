@@ -104,28 +104,48 @@ internal object SpaceGlow {
         val sidebar: Rgb,
     )
 
-    /** The plate's critically-damped-ish spring toward the selected tile. */
-    data class Spring(var y: Float, var velocity: Float) {
+    /**
+     * The plate's motion toward the selected tile: an eased glide that starts gently, speeds up and
+     * settles without overshoot, longer for longer trips (about 0.35 s to the next tile, at most
+     * 0.6 s). A new target mid-flight starts a new glide from where the plate is, keeping its speed.
+     */
+    class Spring private constructor(start: Float) {
+        var y = start
+            private set
+        var velocity = 0f
+            private set
+        private var from = start
+        private var to = start
+        private var startVelocity = 0f
+        private var elapsed = 0f
+        private var duration = 0f
+
         /** Advances [dt] seconds toward [target]. Returns false once settled. */
         fun step(target: Float, dt: Float): Boolean {
-            // Small steps keep the spring stable when a frame arrives late.
-            var left = dt.coerceIn(0f, 0.1f)
-            while (left > 0f) {
-                val h = min(left, 1f / 120f)
-                velocity += (170f * (target - y) - 22f * velocity) * h
-                y += velocity * h
-                left -= h
+            if (target != to) {
+                duration = min(0.3f + abs(target - y) * 0.0012f, 0.6f)
+                from = y
+                to = target
+                startVelocity = velocity
+                elapsed = 0f
             }
-            if (abs(target - y) < 0.05f && abs(velocity) < 1f) {
-                y = target
-                velocity = 0f
+            elapsed = min(elapsed + max(dt, 0f), duration)
+            val t = if (duration > 0f) elapsed / duration else 1f
+            if (t >= 1f) {
+                y = target; velocity = 0f; from = target; startVelocity = 0f; elapsed = 0f; duration = 0f
                 return false
             }
+            // A cubic from (from, startVelocity) to (to, at rest): it eases in from a standstill and
+            // always eases out.
+            val span = to - from
+            val (t2, t3) = t * t to t * t * t
+            y = from + span * (3f * t2 - 2f * t3) + startVelocity * duration * (t3 - 2f * t2 + t)
+            velocity = span * (6f * t - 6f * t2) / duration + startVelocity * (3f * t2 - 4f * t + 1f)
             return true
         }
 
         companion object {
-            fun at(y: Float) = Spring(y, 0f)
+            fun at(y: Float) = Spring(y)
         }
     }
 
@@ -550,6 +570,7 @@ private class SpaceGlowMotion {
     var sinceSelect by mutableFloatStateOf(SWEEP_DONE)
     var time by mutableFloatStateOf(0f)
     private var selection: String? = null
+    private var glide = SpaceGlow.Spring.at(0f)
 
     /**
      * Moves the plate toward [target] (the selected tile's centre, in points). Frames run every vsync
@@ -576,6 +597,7 @@ private class SpaceGlowMotion {
             if (!placed || still) {
                 y = goal
                 velocity = 0f
+                glide = SpaceGlow.Spring.at(goal)
                 placed = true
             }
             val moving = y != goal || velocity != 0f
@@ -591,10 +613,9 @@ private class SpaceGlowMotion {
             val dt = (now - last) / 1_000_000_000f
             last = now
             if (moving) {
-                val spring = SpaceGlow.Spring(y, velocity)
-                spring.step(goal, dt)
-                y = spring.y
-                velocity = spring.velocity
+                glide.step(goal, dt)
+                y = glide.y
+                velocity = glide.velocity
             }
             sinceSelect = min(sinceSelect + dt, SWEEP_DONE)
             time += dt

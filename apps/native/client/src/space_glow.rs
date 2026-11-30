@@ -54,32 +54,66 @@ pub struct Frame<'a> {
     pub sidebar: Rgb,
 }
 
-/// The plate's critically-damped-ish spring toward the selected tile.
+/// The plate's motion toward the selected tile: an eased glide that starts
+/// gently, speeds up and settles without overshoot, longer for longer trips
+/// (about 0.35 s to the next tile, at most 0.6 s). A new target mid-flight
+/// starts a new glide from where the plate is, keeping its speed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pub y: f32,
     pub velocity: f32,
+    from: f32,
+    to: f32,
+    start_velocity: f32,
+    elapsed: f32,
+    duration: f32,
 }
 
 impl Spring {
     pub fn at(y: f32) -> Self {
-        Self { y, velocity: 0.0 }
+        Self {
+            y,
+            velocity: 0.0,
+            from: y,
+            to: y,
+            start_velocity: 0.0,
+            elapsed: 0.0,
+            duration: 0.0,
+        }
     }
 
     /// Advances `dt` seconds toward `target`. Returns false once settled.
     pub fn step(&mut self, target: f32, dt: f32) -> bool {
-        // Small steps keep the spring stable when a frame arrives late.
-        let mut left = dt.clamp(0.0, 0.1);
-        while left > 0.0 {
-            let h = left.min(1.0 / 120.0);
-            self.velocity += (170.0 * (target - self.y) - 22.0 * self.velocity) * h;
-            self.y += self.velocity * h;
-            left -= h;
+        if target != self.to {
+            let distance = (target - self.y).abs();
+            *self = Self {
+                from: self.y,
+                to: target,
+                start_velocity: self.velocity,
+                elapsed: 0.0,
+                duration: (0.3 + distance * 0.0012).min(0.6),
+                ..*self
+            };
         }
-        if (target - self.y).abs() < 0.05 && self.velocity.abs() < 1.0 {
+        if self.duration <= 0.0 {
             *self = Self::at(target);
             return false;
         }
+        self.elapsed = (self.elapsed + dt.max(0.0)).min(self.duration);
+        let t = self.elapsed / self.duration;
+        if t >= 1.0 {
+            *self = Self::at(target);
+            return false;
+        }
+        // A cubic from (from, start_velocity) to (to, at rest): it eases in
+        // from a standstill and always eases out.
+        let (t2, t3) = (t * t, t * t * t);
+        let span = self.to - self.from;
+        self.y = self.from
+            + span * (3.0 * t2 - 2.0 * t3)
+            + self.start_velocity * self.duration * (t3 - 2.0 * t2 + t);
+        self.velocity = span * (6.0 * t - 6.0 * t2) / self.duration
+            + self.start_velocity * (3.0 * t2 - 4.0 * t + 1.0);
         true
     }
 }
@@ -556,14 +590,29 @@ mod tests {
     }
 
     #[test]
-    fn the_spring_settles_on_its_target() {
+    fn the_glide_eases_in_and_out_and_settles_on_its_target() {
         let mut spring = Spring::at(0.0);
-        let mut steps = 0;
+        let mut path = vec![];
         while spring.step(200.0, 1.0 / 60.0) {
-            steps += 1;
-            assert!(steps < 240, "unsettled after four seconds");
+            path.push(spring.y);
+            assert!(path.len() < 60, "unsettled after a second");
         }
         assert_eq!(spring, Spring::at(200.0));
+        // About half a second, never past the target.
+        assert!((25..=36).contains(&path.len()), "{}", path.len());
+        assert!(path.iter().all(|&y| (0.0..=200.0).contains(&y)));
+        // Slow off the mark and slow into the tile, fastest in the middle.
+        let steps: Vec<f32> = path.windows(2).map(|w| w[1] - w[0]).collect();
+        let peak = steps.iter().copied().fold(0.0, f32::max);
+        assert!(steps[0] < peak / 4.0 && steps[steps.len() - 1] < peak / 4.0);
+        // A new target mid-flight carries on from there without a jump.
+        let mut spring = Spring::at(0.0);
+        for _ in 0..10 {
+            spring.step(200.0, 1.0 / 60.0);
+        }
+        let (y, velocity) = (spring.y, spring.velocity);
+        spring.step(50.0, 0.0);
+        assert_eq!((spring.y, spring.velocity), (y, velocity));
     }
 
     #[test]

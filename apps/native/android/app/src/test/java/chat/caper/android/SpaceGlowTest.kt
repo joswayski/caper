@@ -68,13 +68,21 @@ class SpaceGlowTest {
         assertNull(SpaceGlow.iconColors(IntArray(50) { 0xff808080.toInt() }))
     }
 
-    @Test fun theSpringSettlesOnItsTarget() {
+    @Test fun theGlideEasesInAndOutAndSettlesOnItsTarget() {
         val spring = Spring.at(0f)
-        var steps = 0
+        val path = mutableListOf<Float>()
         while (spring.step(200f, 1f / 60f)) {
-            steps += 1
-            assertTrue("unsettled after four seconds", steps < 240)
+            path += spring.y
+            assertTrue("unsettled after a second", path.size < 60)
         }
-        assertEquals(Spring.at(200f), spring)
+        assertEquals(200f, spring.y)
+        assertEquals(0f, spring.velocity)
+        // About half a second, never past the target.
+        assertTrue("${path.size}", path.size in 25..36)
+        assertTrue(path.all { it in 0f..200f })
+        // Slow off the mark and slow into the tile, fastest in the middle.
+        val steps = path.zipWithNext { a, b -> b - a }
+        val peak = steps.max()
+        assertTrue(steps.first() < peak / 4f && steps.last() < peak / 4f)
     }
 }

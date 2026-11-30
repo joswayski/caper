@@ -24,6 +24,48 @@ const MAX_TILES = 16;
 const TILE_HALF = 20;
 const TILE_RADIUS = 13;
 
+/**
+ * The plate's motion toward the selected tile: an eased glide that starts gently, speeds up and
+ * settles without overshoot, longer for longer trips (about 0.35 s to the next tile, at most
+ * 0.6 s). A new target mid-flight starts a new glide from where the plate is, keeping its speed.
+ */
+export class Glide {
+  velocity = 0;
+  private from: number;
+  private to: number;
+  private startVelocity = 0;
+  private elapsed = 0;
+  private duration = 0;
+
+  constructor(public y: number) {
+    this.from = this.to = y;
+  }
+
+  /** Advances `dt` seconds toward `target`. Returns false once settled. */
+  step(target: number, dt: number): boolean {
+    if (target !== this.to) {
+      this.duration = Math.min(0.3 + Math.abs(target - this.y) * 0.0012, 0.6);
+      this.from = this.y;
+      this.to = target;
+      this.startVelocity = this.velocity;
+      this.elapsed = 0;
+    }
+    this.elapsed = Math.min(this.elapsed + Math.max(dt, 0), this.duration);
+    const t = this.duration > 0 ? this.elapsed / this.duration : 1;
+    if (t >= 1) {
+      Object.assign(this, new Glide(target));
+      return false;
+    }
+    // A cubic from (from, startVelocity) to (to, at rest): it eases in from a standstill and
+    // always eases out.
+    const span = this.to - this.from;
+    this.y =
+      this.from + span * (3 * t * t - 2 * t ** 3) + this.startVelocity * this.duration * (t ** 3 - 2 * t * t + t);
+    this.velocity = (span * (6 * t - 6 * t * t)) / this.duration + this.startVelocity * (3 * t * t - 4 * t + 1);
+    return true;
+  }
+}
+
 const smooth = (e0: number, e1: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
@@ -283,7 +325,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
     const { gl, u } = setup;
     const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-    const spring = { y: NaN, velocity: 0 };
+    let spring: Glide | undefined;
     let selected: string | undefined;
     let since = 99;
     let frame = 0;
@@ -303,7 +345,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
       const id = items[index]?.dataset.spaceId;
       if (index < 0 || !rail.clientWidth) {
         element.style.visibility = "hidden";
-        spring.y = NaN;
+        spring = undefined;
         selected = undefined;
         return;
       }
@@ -315,27 +357,19 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         selected = id;
       }
       let moving = false;
-      if (Number.isNaN(spring.y) || reduced.matches) {
-        spring.y = target;
-        spring.velocity = 0;
+      if (!spring || reduced.matches) {
+        spring = new Glide(target);
       } else {
-        for (let left = dt; left > 0; left -= 1 / 120) {
-          const step = Math.min(left, 1 / 120);
-          spring.velocity += (170 * (target - spring.y) - 22 * spring.velocity) * step;
-          spring.y += spring.velocity * step;
-        }
-        if (Math.abs(target - spring.y) < 0.05 && Math.abs(spring.velocity) < 1) {
-          spring.y = target;
-          spring.velocity = 0;
-        } else moving = true;
+        moving = spring.step(target, dt);
         since += dt;
       }
+      const { y, velocity } = spring;
 
       const colors = items.map((item) => {
         const url = item.dataset.icon;
         return (url && iconCache.get(url)) || DEFAULT_COLORS;
       });
-      const [a, b] = colorsAt(tiles, colors, spring.y);
+      const [a, b] = colorsAt(tiles, colors, y);
       if (now - sidebarRead > 1000) {
         sidebar = cssColor(getComputedStyle(rail).getPropertyValue("--surface-sidebar").trim(), probe);
         sidebarRead = now;
@@ -350,7 +384,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         }
       }
       const band = Math.min(REACH * 2, content);
-      const top = Math.min(Math.max(0, spring.y - REACH), content - band);
+      const top = Math.min(Math.max(0, y - REACH), content - band);
       const width = rail.clientWidth;
       const scale = Math.min(devicePixelRatio || 1, 2);
       const bufferWidth = Math.round(width * scale);
@@ -361,7 +395,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
       }
       element.style.height = `${band}px`;
       element.style.transform = `translateY(${top}px)`;
-      const near = tiles.filter((tile) => Math.abs(tile - spring.y) < REACH + 60).slice(0, MAX_TILES);
+      const near = tiles.filter((tile) => Math.abs(tile - y) < REACH + 60).slice(0, MAX_TILES);
       const list = new Float32Array(MAX_TILES);
       list.set(near);
       gl.viewport(0, 0, bufferWidth, bufferHeight);
@@ -371,8 +405,8 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
       gl.uniform1f(u.uRailW, width);
       gl.uniform1f(u.uHalf, TILE_HALF);
       gl.uniform1f(u.uRadius, TILE_RADIUS);
-      gl.uniform1f(u.uY, spring.y);
-      gl.uniform1f(u.uVel, spring.velocity);
+      gl.uniform1f(u.uY, y);
+      gl.uniform1f(u.uVel, velocity);
       gl.uniform1f(u.uSince, since);
       // A frozen clock under reduced motion; a wrapped one keeps float precision.
       gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);
