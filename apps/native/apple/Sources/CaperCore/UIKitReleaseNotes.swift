@@ -174,7 +174,13 @@ import Observation
             body.addArrangedSubview(Self.label(error, error: true))
             body.addArrangedSubview(Self.button("Retry") { [notes] in Task { await notes.refresh() } })
         }
-        body.addArrangedSubview(Self.button(display.automatic ? "Got it" : "Done", primary: true, action: close))
+        // A normal-width button on the trailing edge, as on Android and web,
+        // rather than a full-width bar that outweighs a short note.
+        let done = Self.button(display.automatic ? "Got it" : "Done", primary: true, action: close)
+        done.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
+        done.setContentHuggingPriority(.required, for: .horizontal)
+        let spacer = UIView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        body.addArrangedSubview(UIStackView(arrangedSubviews: [spacer, done]))
         if view.window != nil, let sheet = sheetPresentationController { sheet.animateChanges { sheet.invalidateDetents() } }
     }
     /// Release notes can be selected and copied, like text on web.
