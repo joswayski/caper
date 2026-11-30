@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import chat.caper.android.data.ActivityFilter
 import chat.caper.android.data.ActivityItem
 import chat.caper.android.data.feedbackAge
@@ -59,6 +61,7 @@ import kotlinx.coroutines.delay
             Modifier.clearAndSetSemantics { contentDescription = "${inbox.unreadCount} unread notifications" }, color = TerracottaBright, fontSize = 13.sp)
     }
     if (!shown) return
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(viewModel) {
         viewModel.setActivityVisible(true)
         onDispose { viewModel.setActivityVisible(false) }
@@ -67,7 +70,11 @@ import kotlinx.coroutines.delay
         // Rows (or "all caught up") loaded ahead, or a load on its way, show at once and refresh in place.
         val loaded = viewModel.activityInbox.value
         viewModel.loadActivity(poll = loaded.loading || loaded.loaded || loaded.items.isNotEmpty())
-        while (true) { delay(15_000); if (!viewModel.activityInbox.value.loading) viewModel.loadActivity(poll = true) }
+        // No requests while Caper is in the background; the next tick after its return polls again.
+        while (true) {
+            delay(15_000)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !viewModel.activityInbox.value.loading) viewModel.loadActivity(poll = true)
+        }
     }
     val closable = picking.isEmpty() && reacting == null
     val body: @Composable (Modifier) -> Unit = { bodyModifier ->

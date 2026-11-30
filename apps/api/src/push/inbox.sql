@@ -9,7 +9,18 @@ WITH visible AS (
     LEFT JOIN public.direct_reads dr ON dr.channel_id=c.id AND dr.user_id=$1
     LEFT JOIN public.notification_overrides co ON co.channel_id=c.id AND co.user_id=$1
     LEFT JOIN public.notification_overrides so ON so.space_id=c.space_id AND so.user_id=$1
-    WHERE c.deleted_at IS NULL AND (
+    WHERE c.deleted_at IS NULL
+      -- Every conversation the account could see, found by index, so the
+      -- checks below run for these rather than for every channel there is.
+      AND c.id IN (
+        SELECT d.channel_id FROM public.direct_conversations d WHERE $1 IN(d.low_user_id,d.high_user_id)
+        UNION ALL
+        SELECT g.channel_id FROM public.direct_group_members g WHERE g.user_id=$1 AND g.deleted_at IS NULL
+        UNION ALL
+        SELECT sc.id FROM public.space_members sm
+        JOIN public.channels sc ON sc.space_id=sm.space_id AND sc.deleted_at IS NULL
+        WHERE sm.user_id=$1 AND sm.deleted_at IS NULL)
+      AND (
         (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
             JOIN public.users peer ON peer.id=CASE WHEN d.low_user_id=$1 THEN d.high_user_id ELSE d.low_user_id END
             WHERE d.channel_id=c.id AND $1 IN(d.low_user_id,d.high_user_id)

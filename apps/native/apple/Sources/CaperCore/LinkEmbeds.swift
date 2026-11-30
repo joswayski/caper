@@ -479,9 +479,7 @@ enum LinkEmbeds {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    static func timestamp(_ value: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
-    }
+    /// RFC 3339, with or without fractional seconds, through the shared
+    /// parsers rather than two new ISO8601DateFormatters per footer.
+    static func timestamp(_ value: String) -> Date? { ChatTimestamp.date(value) }
 }

@@ -121,20 +121,26 @@ pub(super) async fn listed(
 /// they can see (declined requests stay hidden, as in the DM list) or a group.
 /// Composers suggest them after `@` in DMs; it is not a directory search.
 pub(crate) async fn people(pool: &PgPool, user: i64) -> Result<Vec<Value>, ApiError> {
+    // Gather the account's contacts first, then look each up by id: testing
+    // every account against the three conditions would read all of users.
     sqlx::query_scalar(
         "SELECT jsonb_build_object('id',u.external_id,'username',u.username,'displayName',u.display_name,'avatarId',u.avatar_id,'avatarAsset',u.avatar_asset,'admin',EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL))
          FROM public.users u
          WHERE u.id<>$1 AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL
-           AND (EXISTS(SELECT 1 FROM public.space_members mine
-                       JOIN public.space_members theirs ON theirs.space_id=mine.space_id AND theirs.deleted_at IS NULL
-                       JOIN public.spaces s ON s.id=mine.space_id AND s.deleted_at IS NULL AND NOT s.demo
-                       WHERE mine.user_id=$1 AND mine.deleted_at IS NULL AND theirs.user_id=u.id)
-             OR EXISTS(SELECT 1 FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
-                       WHERE ((d.low_user_id=$1 AND d.high_user_id=u.id) OR (d.high_user_id=$1 AND d.low_user_id=u.id))
-                         AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL))
-             OR EXISTS(SELECT 1 FROM public.direct_group_members mine
-                       JOIN public.direct_group_members theirs ON theirs.channel_id=mine.channel_id AND theirs.deleted_at IS NULL
-                       WHERE mine.user_id=$1 AND mine.deleted_at IS NULL AND theirs.user_id=u.id))
+           AND u.id IN (
+             SELECT theirs.user_id FROM public.space_members mine
+             JOIN public.space_members theirs ON theirs.space_id=mine.space_id AND theirs.deleted_at IS NULL
+             JOIN public.spaces s ON s.id=mine.space_id AND s.deleted_at IS NULL AND NOT s.demo
+             WHERE mine.user_id=$1 AND mine.deleted_at IS NULL
+             UNION
+             SELECT CASE WHEN d.low_user_id=$1 THEN d.high_user_id ELSE d.low_user_id END
+             FROM public.direct_conversations d JOIN public.channels c ON c.id=d.channel_id AND c.deleted_at IS NULL
+             WHERE $1 IN (d.low_user_id,d.high_user_id)
+               AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL)
+             UNION
+             SELECT theirs.user_id FROM public.direct_group_members mine
+             JOIN public.direct_group_members theirs ON theirs.channel_id=mine.channel_id AND theirs.deleted_at IS NULL
+             WHERE mine.user_id=$1 AND mine.deleted_at IS NULL)
          ORDER BY lower(u.username),u.id LIMIT 500",
     ).bind(user).fetch_all(pool).await.map_err(|_| chat::unavailable())
 }

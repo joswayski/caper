@@ -604,19 +604,34 @@ impl<T: Textures> Media<T> {
                     if now.saturating_duration_since(animation.seen) >= GIF_IDLE
             )
         });
-        let mut animated: Vec<(Instant, u64, usize, String)> = self
+        let mut bytes: usize = self
             .images
-            .iter()
-            .filter_map(|(id, entry)| match entry {
+            .values()
+            .filter_map(|entry| match entry {
                 Entry::Ready {
                     animation: Some(animation),
-                    used,
                     ..
-                } => Some((animation.seen, *used, animation.bytes, id.clone())),
+                } => Some(animation.bytes),
                 _ => None,
             })
-            .collect();
-        let mut bytes: usize = animated.iter().map(|(_, _, bytes, _)| bytes).sum();
+            .sum();
+        // This runs every frame: within the budget (as usual), nothing is
+        // listed, cloned or sorted.
+        let mut animated: Vec<(Instant, u64, usize, String)> = if bytes > GIF_BUDGET {
+            self.images
+                .iter()
+                .filter_map(|(id, entry)| match entry {
+                    Entry::Ready {
+                        animation: Some(animation),
+                        used,
+                        ..
+                    } => Some((animation.seen, *used, animation.bytes, id.clone())),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         animated.sort();
         for (_, used, size, id) in animated {
             // Tiles drawn last frame stay, so on-screen GIFs never reload.

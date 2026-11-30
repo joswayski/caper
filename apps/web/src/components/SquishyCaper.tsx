@@ -664,10 +664,12 @@ export default function SquishyCaper({
     let rafId = 0;
     let lastTime = performance.now();
     let telemetryCarry = 0;
+    // Off screen (scrolled away or in a hidden panel), the mascot pauses like a hidden tab.
+    let visible = true;
 
     const frame = (now: number) => {
       rafId = 0;
-      if (document.hidden) return;
+      if (document.hidden || !visible) return;
       const dt = (now - lastTime) / 1000;
       lastTime = now;
       const state = stateRef.current!;
@@ -691,7 +693,7 @@ export default function SquishyCaper({
     };
 
     const start = () => {
-      if (rafId || document.hidden) return;
+      if (rafId || document.hidden || !visible) return;
       lastTime = performance.now();
       rafId = requestAnimationFrame(frame);
     };
@@ -707,9 +709,20 @@ export default function SquishyCaper({
       }
     };
 
+    const stage = stageRef.current;
+    const observer =
+      stage && typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(([entry]) => {
+            visible = entry?.isIntersecting ?? true;
+            start();
+          })
+        : undefined;
+    if (stage) observer?.observe(stage);
+
     start();
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      observer?.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
       if (rafId) cancelAnimationFrame(rafId);
     };
