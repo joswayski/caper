@@ -255,6 +255,7 @@ import XCTest
         defer { app.terminate() }
         let main = app.windows["Caper — AppKit development (not feature complete)"]
         let caperMenu = app.menuBars.menuBarItems.matching(NSPredicate(format: "title BEGINSWITH %@ OR label BEGINSWITH %@", "Caper", "Caper")).firstMatch
+        let account = app.buttons["account-settings-menu"]
         let close = app.buttons["whats-new-done"]
         let done = app.buttons["Done"]
         let preview = app.staticTexts["TEST FIXTURE — Message editing"]
@@ -1471,9 +1472,11 @@ import XCTest
         profileDraft.click(); profileDraft.typeText(privateDraft)
         capture("pinner hover opens profile with independent draft wide", app: app)
         timeline.buttons["add-reaction-\(id)"].hover(); timeline.buttons["message-options-\(id)"].hover()
-        app.buttons["profile-author-chan00000001m04"].hover()
+        // The card opens under the "Pinned by" line and covers the next
+        // authors; Alex's member row is the ordinary person control in reach.
+        app.buttons["profile-member-member000002"].hover()
         try await Task.sleep(for: .milliseconds(500))
-        XCTAssertEqual(shownText(app.staticTexts["mention-card-username"]), "@maya", "Neighbor controls and ordinary authors must not replace the open pinner profile")
+        XCTAssertEqual(shownText(app.staticTexts["mention-card-username"]), "@maya", "Neighbor controls and ordinary people must not replace the open pinner profile")
         XCTAssertEqual(profileDraft.value as? String, privateDraft)
         badge.hover(); badge.click()
         XCTAssertEqual(profileDraft.value as? String, privateDraft, "Leaving/reentering and clicking the same pinner must not recreate its presenter draft")
