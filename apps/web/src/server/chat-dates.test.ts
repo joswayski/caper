@@ -41,3 +41,27 @@ test("message headers add the day once a message is older than today", () => {
     else process.env.TZ = previousTimezone;
   }
 });
+
+test("the chosen date order reorders numeric and written dates but keeps the locale's clock", async () => {
+  const { dateFormatter } = await import("../chat/dates.ts");
+  const previousTimezone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const date = new Date("2026-11-28T18:43:00Z"); // 1:43 PM Nov 28 local
+    const format = (options: Intl.DateTimeFormatOptions, order: "auto" | "mdy" | "dmy" | "ymd") =>
+      dateFormatter(options, order, "en-US").format(date).replace(/\s/g, " ");
+    const short = { dateStyle: "short", timeStyle: "short" } as const;
+    assert.equal(format(short, "auto"), "11/28/26, 1:43 PM");
+    assert.equal(format(short, "mdy"), "11/28/26, 1:43 PM");
+    assert.equal(format(short, "dmy"), "28/11/26, 1:43 PM");
+    assert.equal(format(short, "ymd"), "2026-11-28, 1:43 PM");
+    assert.equal(format({ dateStyle: "full" }, "dmy"), "Saturday, 28 November 2026");
+    assert.equal(format({ dateStyle: "medium" }, "ymd"), "Nov 28, 2026");
+    assert.equal(format({ month: "short", day: "numeric" }, "dmy"), "28 Nov");
+    // Other languages keep their own written order.
+    assert.equal(dateFormatter({ dateStyle: "medium" }, "mdy", "de-DE").format(date), "28.11.2026");
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimezone;
+  }
+});

@@ -490,7 +490,7 @@ public enum NotificationLabels {
     /// "Muted" with no end, else "Muted until 5:00 PM" in local time, with the
     /// date when it isn't today and the year when it isn't this year.
     public static func mutedStatus(_ mute: MuteUntil, now: Date = Date(), calendar: Calendar = .current,
-                                   locale: Locale = .current) -> String {
+                                   locale: Locale = .current, format: CaperDateFormat = CaperDates.current) -> String {
         guard case let .date(date) = mute else { return "Muted" }
         let time = DateFormatter()
         time.locale = locale
@@ -500,11 +500,8 @@ public enum NotificationLabels {
         let clock = time.string(from: date)
         if calendar.isDate(date, inSameDayAs: now) { return "Muted until \(clock)" }
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        let day = DateFormatter()
-        day.locale = locale
-        day.timeZone = calendar.timeZone
-        day.setLocalizedDateFormatFromTemplate(sameYear ? "MMMd" : "yMMMd")
-        return "Muted until \(day.string(from: date)), \(clock)"
+        let day = CaperDates.written(date, sameYear ? .monthDay : .yearMonthDay, format: format, locale: locale, calendar: calendar)
+        return "Muted until \(day), \(clock)"
     }
 }
 

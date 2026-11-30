@@ -11,6 +11,7 @@ use super::{App, State};
 use crate::app::named;
 use crate::images::{Avatar, AvatarView, Icon};
 use crate::ui::label;
+use caper_client::dates::{self, DateFormat};
 use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel};
 use caper_client::notifications::{self, Change, PAUSE_PRESETS, Scope};
 use caper_client::worker::AccountOperation;
@@ -267,6 +268,30 @@ impl App {
         preset_row.append(&obsidian_card);
         preset_row.append(&paper_card);
         root.append(&preset_row);
+
+        root.append(&label("Date format", &["settings-label", "settings-gap"]));
+        let today = chrono::Local::now().date_naive();
+        let chosen = self.date_format();
+        let mut date_group: Option<gtk::CheckButton> = None;
+        for format in DateFormat::ALL {
+            let check = gtk::CheckButton::with_label(&format!(
+                "{} \u{b7} {}",
+                format.label(),
+                format.example(today)
+            ));
+            check.set_group(date_group.as_ref());
+            date_group.get_or_insert_with(|| check.clone());
+            check.set_active(format == chosen);
+            let weak = Rc::downgrade(self);
+            check.connect_toggled(move |check| {
+                if check.is_active()
+                    && let Some(app) = weak.upgrade()
+                {
+                    app.apply_date_format(format);
+                }
+            });
+            root.append(&check);
+        }
 
         {
             let app = Rc::downgrade(self);
@@ -614,6 +639,18 @@ impl App {
             Some(doc) if doc.id == "paper" || doc.is_light() => caper_client::themes::paper(),
             _ => caper_client::themes::obsidian(),
         }
+    }
+
+    /// This device's date format.
+    fn date_format(&self) -> DateFormat {
+        DateFormat::from_value(&self.prefs.get::<String>(dates::KEY).unwrap_or_default())
+    }
+
+    /// Saves and applies a date format; open messages are written again.
+    fn apply_date_format(self: &Rc<Self>, format: DateFormat) {
+        self.prefs.set(dates::KEY, format.value());
+        dates::set(format);
+        self.render_rows();
     }
 
     pub(super) fn apply_theme_preset(&self, id: &str) {

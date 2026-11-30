@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { BUILTIN_THEMES, loadSavedTheme, selectPresetTheme, subscribeTheme, type CaperThemeDocument } from "./themes";
+import { DATE_FORMATS, dateFormatter, saveDateFormat, useDateFormat } from "../chat/dates.ts";
 import "./appearance.css";
 
 export default function AppearanceSettings({ compact = false }: { compact?: boolean }) {
@@ -12,6 +13,8 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
   }, []);
 
   const activePresetId = active.id === "paper" ? "paper" : "obsidian";
+  const dateFormat = useDateFormat();
+  const today = new Date();
 
   return (
     <section className="appearance-settings" data-compact={compact ? "" : undefined} aria-label="Appearance">
@@ -51,6 +54,25 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
             </button>
           );
         })}
+      </div>
+
+      <h2 className="appearance-heading appearance-subheading">Date format</h2>
+      <p className="appearance-copy">How dates read in messages, notifications and history on this device.</p>
+      <div className="appearance-presets" role="group" aria-label="Date format">
+        {DATE_FORMATS.map((format) => (
+          <button
+            key={format.id}
+            type="button"
+            className="appearance-card appearance-date-card"
+            aria-pressed={dateFormat === format.id}
+            onClick={() => saveDateFormat(format.id)}
+          >
+            <span className="appearance-card-meta">
+              <strong>{format.label}</strong>
+              <span suppressHydrationWarning>{dateFormatter({ dateStyle: "short" }, format.id).format(today)}</span>
+            </span>
+          </button>
+        ))}
       </div>
     </section>
   );

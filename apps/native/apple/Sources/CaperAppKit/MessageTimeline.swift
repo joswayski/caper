@@ -128,6 +128,8 @@ enum PendingAction { case retry, edit, dismiss }
             name: NSView.boundsDidChangeNotification, object: contentView)
         NotificationCenter.default.addObserver(self, selector: #selector(handleThemeChange),
             name: CaperThemeStore.didChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleDateFormatChange),
+            name: CaperDateFormatStore.didChangeNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(recede),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         setAccessibilityIdentifier("message-timeline")
@@ -177,6 +179,15 @@ enum PendingAction { case retry, edit, dismiss }
             row.needsDisplay = true
         }
         needsDisplay = true
+    }
+
+    /// Another date format: every row's time and divider are configured, and
+    /// measured, again; the reader keeps their place.
+    @objc private func handleDateFormatChange() {
+        let anchor = geometry.anchor(at: contentView.bounds.minY)
+        let ids = rowIDs
+        geometry.replace(ids: ids, width: contentSize.width, invalidating: Set(ids))
+        realize(anchor: anchor)
     }
 
     func update(_ messages: [ChatMessage], conversationID: String?, viewerID: String? = nil, blocked: Set<String> = [],

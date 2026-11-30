@@ -3,9 +3,9 @@
 
 use crate::images::{AvatarView, Icon, Images};
 use caper_client::attachments::FreshUrl;
-use caper_client::grouping;
 use caper_client::model::ReactorGroup;
 use caper_client::model::{Author, Mention, Message};
+use caper_client::{dates, grouping};
 use chrono::{DateTime, Local};
 use gtk::{glib, pango, prelude::*};
 use std::borrow::Cow;
@@ -666,6 +666,8 @@ fn body(message: &Message, markup: &mut Markup) -> crate::markup::Body {
 pub struct Cache {
     /// Who views, as the cached rows were built for.
     viewer: Option<Viewed>,
+    /// The date order the cached rows' times and days were written in.
+    dates: Option<dates::DateOrder>,
     rows: HashMap<String, Kept>,
 }
 
@@ -676,7 +678,7 @@ type Kept = (Key<'static>, Row, Option<String>);
 
 impl Cache {
     /// The rows the last build kept, emptied to collect this build's; all of
-    /// them are dropped when the viewer changed.
+    /// them are dropped when the viewer or the date format changed.
     fn take(
         &mut self,
         viewer: &Viewer<'_>,
@@ -690,7 +692,9 @@ impl Cache {
                     && *joined == viewer.joined
                     && blocked == viewer.blocked
             });
-        if !same {
+        let order = dates::current();
+        if !same || self.dates != Some(order) {
+            self.dates = Some(order);
             self.rows.clear();
             self.viewer = Some((
                 viewer.me.map(str::to_owned),
@@ -825,14 +829,14 @@ fn linked(message: &Message) -> Vec<(String, String)> {
 }
 
 /// A time's row label ("3:04 PM", "Yesterday at 3:04 PM") and its local day
-/// ("Monday, May 4, 2026").
+/// ("Monday, May 4, 2026"), in the chosen date format.
 fn when(created_at: &str) -> (String, Option<String>) {
     let local = DateTime::parse_from_rfc3339(created_at)
         .ok()
         .map(|date| date.with_timezone(&Local));
     (
         caper_client::grouping::header_time(created_at),
-        local.map(|date| date.format("%A, %B %-d, %Y").to_string()),
+        local.map(|date| dates::long(date.date_naive(), dates::current())),
     )
 }
 

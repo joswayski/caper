@@ -44,6 +44,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import chat.caper.android.data.embedFrame
+import chat.caper.android.data.mediumDate
 import chat.caper.android.data.embedPlayUrl
 import chat.caper.android.data.embedPlayerNavigation
 import chat.caper.android.data.messageLinkRanges
@@ -56,8 +57,6 @@ import coil3.compose.AsyncImage
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import kotlinx.coroutines.delay
 
 /** The composer's card for the draft's first link; [removed] tells whether a text is sent without cards. */
@@ -412,11 +411,9 @@ private val EmbedMediaShape = RoundedCornerShape(6.dp)
     )
 }
 
-private val FooterDate: DateTimeFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
-
-/** A footer timestamp as a medium date in this device's zone and locale, or null when it isn't a time. */
+/** A footer timestamp as a medium date in this device's zone, locale and date format, or null when it isn't a time. */
 internal fun embedFooterDate(timestamp: String?, zone: ZoneId = ZoneId.systemDefault()): String? {
     if (timestamp.isNullOrEmpty()) return null
     val instant = runCatching { OffsetDateTime.parse(timestamp).toInstant() }.recoverCatching { Instant.parse(timestamp) }.getOrNull() ?: return null
-    return FooterDate.format(instant.atZone(zone))
+    return mediumDate(instant.atZone(zone))
 }

@@ -936,6 +936,11 @@ pub fn start(
     let prefs = Rc::new(crate::prefs::Prefs::load());
     prefs.follow_window(&ui.window);
     let zoom = crate::zoom::valid(prefs.get::<f64>("zoom").unwrap_or(1.0));
+    caper_client::dates::set(caper_client::dates::DateFormat::from_value(
+        &prefs
+            .get::<String>(caper_client::dates::KEY)
+            .unwrap_or_default(),
+    ));
     style.load_from_data(&crate::zoom::scale_css(STYLE, zoom));
     let active_theme = match prefs
         .get::<String>(caper_client::themes::THEME_PREF_KEY)

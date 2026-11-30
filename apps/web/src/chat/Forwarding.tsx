@@ -14,6 +14,7 @@ import { MessageText } from "./MessageRow.tsx";
 import MentionTextarea from "./MentionTextarea.tsx";
 import { apiError, ChatHistoryError } from "./client.ts";
 import { emojiAsset, emojiCode } from "./emoji.ts";
+import { fullTimestamp } from "./dates.ts";
 import { attachmentsOf, isChatMessage, sequence, type ChatMessage } from "./types.ts";
 import { MessageAttachments } from "./Attachments.tsx";
 import MessageGif from "./MessageGif.tsx";
@@ -128,7 +129,7 @@ export function OriginalMessage({ message, onView }: { message: ChatMessage; onV
           <Avatar person={message.author} name={message.author.name} />
         </span>
         <strong>{message.author.name}</strong>
-        {message.editedAt && <small title={`Edited ${new Date(message.editedAt).toLocaleString()}`}>edited</small>}
+        {message.editedAt && <small title={`Edited ${fullTimestamp(message.editedAt)}`}>edited</small>}
       </header>
       {message.content.text && (
         <p>

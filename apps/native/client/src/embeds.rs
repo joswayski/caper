@@ -23,14 +23,15 @@ pub fn heading(embed: &Embed) -> &str {
         .unwrap_or(&embed.site.name)
 }
 
-/// Web's `dateStyle: "medium"`, in local time.
+/// Web's `dateStyle: "medium"`, in local time and the chosen order.
 fn footer_date(timestamp: &str) -> Option<String> {
     chrono::DateTime::parse_from_rfc3339(timestamp)
         .ok()
         .map(|date| {
-            date.with_timezone(&chrono::Local)
-                .format("%b %-d, %Y")
-                .to_string()
+            crate::dates::medium(
+                date.with_timezone(&chrono::Local).date_naive(),
+                crate::dates::current(),
+            )
         })
 }
 

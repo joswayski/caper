@@ -64,6 +64,8 @@ import CaperCore
 
     private func render() {
         let chat = model.chat, messages = model.chat.displayedPins
+        // Observed, so the cards' dates follow another date format.
+        _ = CaperDateFormatStore.shared.format
         let ids = Set(messages.map(\.id))
         for id in cards.keys.filter({ !ids.contains($0) }) { cards.removeValue(forKey: id)?.removeFromSuperview() }
         ordered = messages.map { message in

@@ -9,6 +9,7 @@
 //! separates rows: a date divider, a blocked-messages placeholder, a thread
 //! root above its replies, or the start of a list.
 
+use crate::dates::{self, DateOrder};
 use chrono::{DateTime, Local, TimeZone};
 
 /// At most this far apart (either direction) to share a header.
@@ -58,14 +59,15 @@ pub fn grouped_in<Tz: TimeZone>(previous: Option<&Row>, current: &Row, timezone:
         && before.with_timezone(timezone).date_naive() == after.with_timezone(timezone).date_naive()
 }
 
-/// A header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then
-/// "11/28/26, 1:43 PM", so a row still says its day once its divider scrolls
-/// away. Calendar days, not elapsed hours: 11 PM last night is yesterday at 9 AM.
+/// A header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then the
+/// numeric date in the chosen order ("11/28/26, 1:43 PM"), so a row still
+/// says its day once its divider scrolls away. Calendar days, not elapsed
+/// hours: 11 PM last night is yesterday at 9 AM.
 pub fn header_time(created_at: &str) -> String {
-    header_time_at(created_at, Local::now())
+    header_time_at(created_at, Local::now(), dates::current())
 }
 
-pub fn header_time_at<Tz: TimeZone>(created_at: &str, now: DateTime<Tz>) -> String
+pub fn header_time_at<Tz: TimeZone>(created_at: &str, now: DateTime<Tz>, order: DateOrder) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
@@ -77,7 +79,7 @@ where
     match (now.date_naive() - date.date_naive()).num_days() {
         ..=0 => clock.to_string(),
         1 => format!("Yesterday at {clock}"),
-        _ => format!("{}, {clock}", date.format("%-m/%-d/%y")),
+        _ => format!("{}, {clock}", dates::numeric(date.date_naive(), order)),
     }
 }
 
@@ -93,17 +95,46 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-11-30T05:21:00Z")
             .unwrap()
             .with_timezone(&new_york);
-        assert_eq!(header_time_at("2026-11-30T05:16:00Z", now), "12:16 AM");
+        let mdy = DateOrder::Mdy;
+        assert_eq!(header_time_at("2026-11-30T05:16:00Z", now, mdy), "12:16 AM");
         // Under 24 hours old but before midnight: yesterday, not a bare time.
         assert_eq!(
-            header_time_at("2026-11-30T04:43:00Z", now),
+            header_time_at("2026-11-30T04:43:00Z", now, mdy),
             "Yesterday at 11:43 PM"
         );
         assert_eq!(
-            header_time_at("2026-11-29T04:59:00Z", now),
+            header_time_at("2026-11-29T04:59:00Z", now, mdy),
             "11/28/26, 11:59 PM"
         );
-        assert_eq!(header_time_at("not a date", now), "");
+        assert_eq!(header_time_at("not a date", now, mdy), "");
+    }
+
+    #[test]
+    fn header_time_writes_older_days_in_the_chosen_order() {
+        let new_york = FixedOffset::west_opt(5 * 3_600).unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-11-30T05:21:00Z")
+            .unwrap()
+            .with_timezone(&new_york);
+        let older = "2026-11-29T04:59:00Z";
+        assert_eq!(
+            header_time_at(older, now, DateOrder::Dmy),
+            "28/11/26, 11:59 PM"
+        );
+        assert_eq!(
+            header_time_at(older, now, DateOrder::Ymd),
+            "2026-11-28, 11:59 PM"
+        );
+        // Today and yesterday read the same in every order.
+        for order in [DateOrder::Dmy, DateOrder::Ymd] {
+            assert_eq!(
+                header_time_at("2026-11-30T05:16:00Z", now, order),
+                "12:16 AM"
+            );
+            assert_eq!(
+                header_time_at("2026-11-30T04:43:00Z", now, order),
+                "Yesterday at 11:43 PM"
+            );
+        }
     }
 
     fn row(author: &str, created_at: &str) -> Row {

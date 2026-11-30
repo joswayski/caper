@@ -653,7 +653,7 @@ import Observation
         if !same { clear() }
         let arrives = same && self.order == nil && order != nil
         self.asset = asset; self.order = order; self.pick = pick; self.hold = hold
-        let date = asset.creationDate?.formatted(date: .abbreviated, time: .omitted) ?? ""
+        let date = asset.creationDate.map { CaperDates.written($0, .abbreviated) } ?? ""
         button.accessibilityIdentifier = "attach-drawer-tile"
         button.accessibilityLabel = "\(asset.mediaType == .video ? "Video, \(Int(asset.duration)) seconds" : AttachGalleryCache.isGIF(asset) ? "GIF" : "Photo"), \(date)"
         button.accessibilityValue = pending ? "Adding" : order.map { "Attached \($0)" } ?? (full ? "Attachment limit reached" : "")

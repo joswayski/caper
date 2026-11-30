@@ -22,7 +22,7 @@ test("renders only Obsidian and Paper clickable preset cards and switches themes
       root.render(<AppearanceSettings />);
     });
 
-    const buttons = [...host.querySelectorAll("button.appearance-card")];
+    const buttons = [...host.querySelectorAll('[aria-label="Themes"] button.appearance-card')];
     expect(buttons).toHaveLength(2);
     expect(buttons[0].textContent).toContain("Obsidian");
     expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
@@ -38,6 +38,21 @@ test("renders only Obsidian and Paper clickable preset cards and switches themes
 
     expect(buttons[0].getAttribute("aria-pressed")).toBe("false");
     expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
+
+    const formats = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Date format"] button')];
+    expect(formats.map((button) => button.querySelector("strong")?.textContent)).toEqual([
+      "Automatic",
+      "Month/Day/Year",
+      "Day/Month/Year",
+      "Year-Month-Day",
+    ]);
+    expect(formats[0].getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+      formats[2].click();
+    });
+    expect(formats[2].getAttribute("aria-pressed")).toBe("true");
+    expect(formats[0].getAttribute("aria-pressed")).toBe("false");
+    expect(window.localStorage.getItem("caper.dateFormat.v1")).toBe("dmy");
     expect(document.documentElement.dataset.themeId).toBe("paper");
     expect(document.documentElement.dataset.appearance).toBe("light");
     expect(loadSavedTheme().id).toBe(PAPER_THEME.id);

@@ -21,6 +21,7 @@ use crate::theme::*;
 use crate::{App, EV_FOCUS, EV_SCREEN, text};
 use audio::Mic;
 use caper_client::activity::Filter;
+use caper_client::dates::DateFormat;
 use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel};
 use caper_client::notifications::{Change, PAUSE_PRESETS, Scope, account_level_label};
 use std::cell::RefCell;
@@ -215,6 +216,8 @@ pub enum SPart {
     FeedbackArchive(usize),
     ThemeObsidian,
     ThemePaper,
+    /// A date format, by its place in `DateFormat::ALL`.
+    DateFormat(usize),
 }
 
 impl SPart {
@@ -280,6 +283,7 @@ impl SPart {
             Self::PauseOff => 61,
             Self::Logout => 62,
             Self::Pause(k) => 63 + k,
+            Self::DateFormat(k) => 70 + k,
             Self::FeedbackOpen(k) => 2_000_000 + 2 * k,
             Self::FeedbackArchive(k) => 2_000_001 + 2 * k,
             Self::ReleaseRevision(k) => 4000 + k,
@@ -295,7 +299,12 @@ impl SPart {
     pub fn is_radio(self) -> bool {
         matches!(
             self,
-            Self::Level(_) | Self::Privacy(_) | Self::Filter(_) | Self::Input(_) | Self::Output(_)
+            Self::Level(_)
+                | Self::Privacy(_)
+                | Self::Filter(_)
+                | Self::Input(_)
+                | Self::Output(_)
+                | Self::DateFormat(_)
         )
     }
 
@@ -433,6 +442,8 @@ pub struct Snapshot {
     /// The version was just copied: it reads "Copied".
     pub version_copied: bool,
     pub theme_id: String,
+    /// This device's date format.
+    pub date_format: DateFormat,
 }
 
 /// What the inbox shows (`Live::inbox_snapshot`).
@@ -598,6 +609,7 @@ impl Settings {
             SPart::VoiceStarted => s.voice_started,
             SPart::Level(k) => s.level == Some(LEVELS[k]),
             SPart::Privacy(k) => s.privacy.as_deref() == Some(DM_PRIVACY[k].0),
+            SPart::DateFormat(k) => s.date_format == DateFormat::ALL[k],
             SPart::Filter(k) => s.inbox.as_ref().is_some_and(|i| i.filter == k),
             SPart::UnreadOnly => s.inbox.as_ref().is_some_and(|i| i.unread_only),
             SPart::Input(k) => s.audio.as_ref().is_some_and(|a| a.input == Some(k)),
@@ -810,6 +822,15 @@ impl Builder<'_> {
             });
         }
         b.y += card_h;
+        b.y += 12.0;
+        b.text("Date format", Style::Label)?;
+        let today = chrono::Local::now().date_naive();
+        for (k, format) in DateFormat::ALL.into_iter().enumerate() {
+            b.row(
+                SPart::DateFormat(k),
+                &format!("{} \u{b7} {}", format.label(), format.example(today)),
+            );
+        }
         if snap.account {
             b.separator();
             b.text("Notifications", Style::Section)?;
@@ -1427,6 +1448,7 @@ impl Settings {
             SPart::Meter => self.draw_meter(g, dc, r)?,
             SPart::Level(_)
             | SPart::Privacy(_)
+            | SPart::DateFormat(_)
             | SPart::VoiceStarted
             | SPart::Input(_)
             | SPart::Output(_) => {
@@ -2162,6 +2184,11 @@ impl App {
             highlights: self.live.as_ref().map(|l| l.highlights.clone()),
             version_copied: s.is_some_and(|s| s.version_copied),
             theme_id: active_theme.id,
+            date_format: self
+                .live
+                .as_ref()
+                .and_then(|l| l.preferences.get(caper_client::dates::KEY))
+                .map_or_else(DateFormat::default, DateFormat::from_value),
             ..Snapshot::default()
         };
         if let Some(live) = self.live.as_ref().filter(|_| self.c.is_live()) {
@@ -2291,6 +2318,11 @@ impl App {
                         .set(caper_client::themes::THEME_PREF_KEY, "paper".into());
                 }
                 self.apply_theme(true);
+                self.settings_changed();
+                return;
+            }
+            SPart::DateFormat(k) => {
+                self.apply_date_format(DateFormat::ALL[k]);
                 self.settings_changed();
                 return;
             }

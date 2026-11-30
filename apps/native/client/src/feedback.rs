@@ -3,7 +3,7 @@
 //! joining it. The team reads it for context and replies there as themselves.
 
 use crate::model::History;
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
 use serde::Deserialize;
 
 /// Who wrote a report.
@@ -182,6 +182,16 @@ pub fn waiting_label(waiting: u64) -> String {
 /// A compact age: "now", "5m", "3h", "2d", then the date ("Oct 3", with the
 /// year once it differs).
 pub fn relative_time(created_at: &str, now: DateTime<Utc>) -> String {
+    relative_time_in(created_at, now, &Local, crate::dates::current())
+}
+
+/// `relative_time` with dates in `timezone` and `order` ("3 Oct" day first).
+pub fn relative_time_in<Tz: TimeZone>(
+    created_at: &str,
+    now: DateTime<Utc>,
+    timezone: &Tz,
+    order: crate::dates::DateOrder,
+) -> String {
     let Ok(date) = DateTime::parse_from_rfc3339(created_at) else {
         return String::new();
     };
@@ -193,11 +203,11 @@ pub fn relative_time(created_at: &str, now: DateTime<Utc>) -> String {
         3_600..86_400 => format!("{}h", seconds / 3_600),
         86_400..604_800 => format!("{}d", seconds / 86_400),
         _ => {
-            let local = date.with_timezone(&Local);
-            if local.year() == now.with_timezone(&Local).year() {
-                local.format("%b %-d").to_string()
+            let local = date.with_timezone(timezone).date_naive();
+            if local.year() == now.with_timezone(timezone).year() {
+                crate::dates::short(local, order)
             } else {
-                local.format("%b %-d, %Y").to_string()
+                crate::dates::medium(local, order)
             }
         }
     }
@@ -613,6 +623,24 @@ mod tests {
         assert!(!relative_time("2026-09-01T12:00:00Z", now).is_empty());
         assert!(relative_time("2024-09-01T12:00:00Z", now).ends_with("2024"));
         assert_eq!(relative_time("yesterday", now), "");
+    }
+
+    #[test]
+    fn older_relative_times_are_dated_in_the_chosen_order() {
+        use crate::dates::DateOrder;
+        let now = DateTime::parse_from_rfc3339("2026-11-30T19:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let utc = chrono::FixedOffset::east_opt(0).unwrap();
+        let date = |at: &str, order| relative_time_in(at, now, &utc, order);
+        let (this_year, last_year) = ("2026-11-03T12:00:00Z", "2025-11-28T12:00:00Z");
+        assert_eq!(date(this_year, DateOrder::Mdy), "Nov 3");
+        assert_eq!(date(this_year, DateOrder::Dmy), "3 Nov");
+        assert_eq!(date(this_year, DateOrder::Ymd), "Nov 3");
+        assert_eq!(date(last_year, DateOrder::Mdy), "Nov 28, 2025");
+        assert_eq!(date(last_year, DateOrder::Dmy), "28 Nov 2025");
+        assert_eq!(date(last_year, DateOrder::Ymd), "Nov 28, 2025");
+        assert_eq!(date("2026-11-30T18:55:00Z", DateOrder::Dmy), "5m");
     }
 
     #[test]

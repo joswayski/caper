@@ -2,6 +2,7 @@
 //! Desktop shows only the controls for now (they govern phone push). Changes
 //! apply at once and revert if saving fails. Pure so the rules are testable.
 
+use crate::dates::{self, DateOrder};
 use crate::model::{NotificationLevel, NotificationOverride, NotificationSettings};
 use chrono::{DateTime, Datelike, SecondsFormat, TimeZone, Timelike, Utc};
 use std::collections::BTreeMap;
@@ -109,6 +110,14 @@ pub fn mute_label<Tz: TimeZone>(mute: Mute, now: &DateTime<Tz>) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
+    mute_label_in(mute, now, crate::dates::current())
+}
+
+/// `mute_label` with dates in `order`.
+pub fn mute_label_in<Tz: TimeZone>(mute: Mute, now: &DateTime<Tz>, order: DateOrder) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let Mute::Until(until) = mute else {
         return "Muted".into();
     };
@@ -117,9 +126,15 @@ where
     if local.date_naive() == now.date_naive() {
         format!("Muted until {time}")
     } else if local.year() == now.year() {
-        format!("Muted until {}, {time}", local.format("%b %-d"))
+        format!(
+            "Muted until {}, {time}",
+            dates::short(local.date_naive(), order)
+        )
     } else {
-        format!("Muted until {}, {time}", local.format("%b %-d, %Y"))
+        format!(
+            "Muted until {}, {time}",
+            dates::medium(local.date_naive(), order)
+        )
     }
 }
 
@@ -173,6 +188,14 @@ pub fn pause_label<Tz: TimeZone>(pause: Mute, now: &DateTime<Tz>) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
+    pause_label_in(pause, now, crate::dates::current())
+}
+
+/// `pause_label` with dates in `order` ("Until 3 Dec, 8:00 AM").
+pub fn pause_label_in<Tz: TimeZone>(pause: Mute, now: &DateTime<Tz>, order: DateOrder) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let Mute::Until(until) = pause else {
         return "Until you turn it off".into();
     };
@@ -183,7 +206,7 @@ where
         ..=0 => format!("Until {time}"),
         1 => format!("Until tomorrow at {time}"),
         2..=6 => format!("Until {} {time}", local.format("%a")),
-        _ => format!("Until {}, {time}", local.format("%b %-d")),
+        _ => format!("Until {}, {time}", dates::short(local.date_naive(), order)),
     }
 }
 
@@ -603,13 +626,31 @@ mod tests {
         assert_eq!(preset(3, &five), "2026-11-26T13:00:00Z");
         assert_eq!(preset(4, &evening), "forever");
 
-        let label =
-            |value: &str| pause_label(mute(Some(value), evening.to_utc()).unwrap(), &evening);
+        let label_in = |value: &str, order| {
+            pause_label_in(
+                mute(Some(value), evening.to_utc()).unwrap(),
+                &evening,
+                order,
+            )
+        };
+        let label = |value: &str| label_in(value, DateOrder::Mdy);
         assert_eq!(label("2026-11-24T23:40:00Z"), "Until 6:40 PM");
         assert_eq!(label("2026-11-25T13:00:00Z"), "Until tomorrow at 8:00 AM");
         assert_eq!(label("2026-11-27T13:00:00Z"), "Until Fri 8:00 AM");
         assert_eq!(label("2026-12-03T13:00:00Z"), "Until Dec 3, 8:00 AM");
         assert_eq!(label("forever"), "Until you turn it off");
+        assert_eq!(
+            label_in("2026-12-03T13:00:00Z", DateOrder::Dmy),
+            "Until 3 Dec, 8:00 AM"
+        );
+        assert_eq!(
+            label_in("2026-12-03T13:00:00Z", DateOrder::Ymd),
+            "Until Dec 3, 8:00 AM"
+        );
+        assert_eq!(
+            label_in("2026-11-27T13:00:00Z", DateOrder::Dmy),
+            "Until Fri 8:00 AM"
+        );
 
         let mut notifications = loaded();
         let now = evening.to_utc();
@@ -942,19 +983,38 @@ mod tests {
         );
         let pacific = FixedOffset::west_opt(7 * 3600).unwrap();
         let local = now.with_timezone(&pacific);
-        assert_eq!(mute_label(Mute::Forever, &local), "Muted");
+        let label = |mute, order| mute_label_in(mute, &local, order);
+        let mdy = DateOrder::Mdy;
+        assert_eq!(label(Mute::Forever, mdy), "Muted");
         assert_eq!(
-            mute_label(Mute::Until(at("2026-10-09T00:00:00Z")), &local),
+            label(Mute::Until(at("2026-10-09T00:00:00Z")), mdy),
             "Muted until 5:00 PM",
             "local time"
         );
         assert_eq!(
-            mute_label(Mute::Until(at("2026-10-09T16:30:00Z")), &local),
+            label(Mute::Until(at("2026-10-09T16:30:00Z")), mdy),
             "Muted until Oct 9, 9:30 AM"
         );
         assert_eq!(
-            mute_label(Mute::Until(at("2027-01-02T16:30:00Z")), &local),
+            label(Mute::Until(at("2027-01-02T16:30:00Z")), mdy),
             "Muted until Jan 2, 2027, 9:30 AM"
+        );
+        // Day first only for day/month/year; the clock is unchanged.
+        let later = Mute::Until(at("2026-11-28T16:30:00Z"));
+        let next_year = Mute::Until(at("2027-01-02T16:30:00Z"));
+        assert_eq!(label(later, DateOrder::Dmy), "Muted until 28 Nov, 9:30 AM");
+        assert_eq!(
+            label(next_year, DateOrder::Dmy),
+            "Muted until 2 Jan 2027, 9:30 AM"
+        );
+        assert_eq!(label(later, DateOrder::Ymd), "Muted until Nov 28, 9:30 AM");
+        assert_eq!(
+            label(next_year, DateOrder::Ymd),
+            "Muted until Jan 2, 2027, 9:30 AM"
+        );
+        assert_eq!(
+            label(Mute::Until(at("2026-10-09T00:00:00Z")), DateOrder::Dmy),
+            "Muted until 5:00 PM"
         );
         assert_eq!(
             default_label(NotificationLevel::Mentions),

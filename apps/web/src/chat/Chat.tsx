@@ -45,7 +45,7 @@ import { ForwardCard, ForwardConversation, ForwardPicker, type ForwardTarget } f
 import { Arrivals, useArrivalTap } from "./arrivals.ts";
 import { haptics } from "../haptics.ts";
 import { useTimelineMotion } from "./useTimelineMotion.ts";
-import { dateDivider, dayFormatter, messageDateTimeFormatter } from "./dates.ts";
+import { dateDivider, dateFormatter, dayFormatter, messageDateTimeFormatter, useDateFormat } from "./dates.ts";
 import { channelNewMessagesId, groupsWithPrevious, joinRuns } from "./grouping.ts";
 import { replyReference, ReplyContext, ReplyDraft } from "./Replies.tsx";
 import MessageRow, {
@@ -1848,8 +1848,9 @@ export default function Chat({
   };
 
   // Share the formatters across visible rows (memoized rows compare them), but
-  // follow a locale or timezone change.
+  // follow a locale, timezone or date format change.
   const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  const dateFormat = useDateFormat();
   const timeFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat(undefined, {
@@ -1858,15 +1859,11 @@ export default function Chat({
       }),
     [locale, timeZone],
   );
-  const dateTimeFormatter = useMemo(messageDateTimeFormatter, [locale, timeZone]);
-  const dividerFormatter = useMemo(dayFormatter, [locale, timeZone]);
+  const dateTimeFormatter = useMemo(() => messageDateTimeFormatter(dateFormat), [locale, timeZone, dateFormat]);
+  const dividerFormatter = useMemo(() => dayFormatter(dateFormat), [locale, timeZone, dateFormat]);
   const pinTimeFormatter = useMemo(
-    () =>
-      new Intl.DateTimeFormat(undefined, {
-        dateStyle: "medium",
-        timeStyle: "short",
-      }),
-    [locale, timeZone],
+    () => dateFormatter({ dateStyle: "medium", timeStyle: "short" }, dateFormat),
+    [locale, timeZone, dateFormat],
   );
   // Mention labels name people from the directory; callers rebuild it on every
   // render, so rows get a lookup that only changes when the names do.

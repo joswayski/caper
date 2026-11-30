@@ -5,6 +5,7 @@ import Tooltip from "../components/Tooltip";
 import { setApplicationBadge, UNREAD_CHANGED } from "../account/app-badge";
 import { Dialog } from "./Dialog";
 import { listInbox, readInbox, type InboxItem, type InboxFilter } from "./client";
+import { dateFormatter, fullTimestamp, useDateFormat } from "../chat/dates.ts";
 import NotificationActions from "./NotificationActions";
 import "./notifications-inbox.css";
 
@@ -93,6 +94,7 @@ export default function NotificationsInbox({
   onOpen: (item: InboxItem) => void | Promise<void>;
   onCount: (count: number) => void;
 }) {
+  const dateFormat = useDateFormat();
   const [filter, setFilter] = useState<InboxFilter>("all");
   const [unread, setUnread] = useState(true);
   const [items, setItems] = useState<InboxItem[]>([]);
@@ -433,8 +435,8 @@ export default function NotificationsInbox({
                     </span>
                   </button>
                   <div className="inbox-meta">
-                    <time dateTime={item.createdAt} title={new Date(item.createdAt).toLocaleString()}>
-                      {new Date(item.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                    <time dateTime={item.createdAt} title={fullTimestamp(item.createdAt, dateFormat)}>
+                      {dateFormatter({ month: "short", day: "numeric" }, dateFormat).format(new Date(item.createdAt))}
                     </time>
                     {item.unread && (
                       <Tooltip content="Mark read without opening">

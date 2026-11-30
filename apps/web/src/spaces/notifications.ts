@@ -12,6 +12,7 @@ import {
   type NotificationOverride,
   type NotificationSettings,
 } from "./client.ts";
+import { dateFormatter, type DateFormat } from "../chat/dates.ts";
 
 export const levelLabels: Record<NotificationLevel, string> = {
   all: "All messages",
@@ -39,14 +40,14 @@ export function isMuted(mutedUntil: MutedUntil | undefined, now = Date.now()) {
 }
 
 /** "Muted until 5:00 PM" in local time, with the date when it isn't today, or "Muted" with no end. */
-export function muteLabel(mutedUntil: MutedUntil | undefined, now = new Date(), locale?: string) {
+export function muteLabel(mutedUntil: MutedUntil | undefined, now = new Date(), locale?: string, order?: DateFormat) {
   if (!mutedUntil || !isMuted(mutedUntil, now.getTime())) return undefined;
   if (mutedUntil === "forever") return "Muted";
   const until = new Date(mutedUntil);
   const time: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
   if (until.toDateString() === now.toDateString()) return `Muted until ${until.toLocaleTimeString(locale, time)}`;
   const year = until.getFullYear() === now.getFullYear() ? undefined : "numeric";
-  return `Muted until ${until.toLocaleString(locale, { month: "short", day: "numeric", year, ...time })}`;
+  return `Muted until ${dateFormatter({ month: "short", day: "numeric", year, ...time }, order, locale).format(until)}`;
 }
 
 /** Do Not Disturb's choices, the same on every client. */
@@ -68,7 +69,7 @@ export function pauseUntil(preset: (typeof pausePresets)[number], now = new Date
 
 /** When Do Not Disturb ends, in local time: "Until 3:45 PM", "Until tomorrow at 8:00 AM", "Until Thu 8:00 AM",
  * "Until Dec 3, 8:00 AM", or "Until you turn it off". Undefined when it is off. */
-export function pauseLabel(pausedUntil: MutedUntil | undefined, now = new Date(), locale?: string) {
+export function pauseLabel(pausedUntil: MutedUntil | undefined, now = new Date(), locale?: string, order?: DateFormat) {
   if (!pausedUntil || !isMuted(pausedUntil, now.getTime())) return undefined;
   if (pausedUntil === "forever") return "Until you turn it off";
   const until = new Date(pausedUntil);
@@ -78,7 +79,7 @@ export function pauseLabel(pausedUntil: MutedUntil | undefined, now = new Date()
   if (days <= 0) return `Until ${time}`;
   if (days === 1) return `Until tomorrow at ${time}`;
   if (days < 7) return `Until ${until.toLocaleDateString(locale, { weekday: "short" })} ${time}`;
-  return `Until ${until.toLocaleDateString(locale, { month: "short", day: "numeric" })}, ${time}`;
+  return `Until ${dateFormatter({ month: "short", day: "numeric" }, order, locale).format(until)}, ${time}`;
 }
 
 export type NotificationScope = { spaceId: string; channelId?: string } | { conversationId: string };

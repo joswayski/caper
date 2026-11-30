@@ -474,7 +474,7 @@ enum LinkEmbeds {
 
     /// The footer's small line: "309K likes · Mar 21, 2006".
     static func footerLine(_ footer: EmbedFooter) -> String? {
-        let date = footer.timestamp.flatMap(timestamp).map { $0.formatted(date: .abbreviated, time: .omitted) }
+        let date = footer.timestamp.flatMap(timestamp).map { CaperDates.written($0, .abbreviated) }
         let parts = [footer.text, date].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

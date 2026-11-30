@@ -451,7 +451,7 @@ import Observation
         if request == attempt { loading = false; render() }
     }
     private static func versionLabel(_ version: MessageVersion) -> String {
-        let date = ChatDateDivider.date(version.createdAt)?.formatted(date: .abbreviated, time: .shortened) ?? version.createdAt
+        let date = ChatDateDivider.date(version.createdAt).map { CaperDates.written($0, .abbreviated, time: true) } ?? version.createdAt
         return "\(version.revision == 1 ? "Original version" : "Version \(version.revision)") · \(date)"
     }
     private func text(_ value: String, tokens: [MessageDiffToken]? = nil, color: UIColor = .clear) -> UITextView {

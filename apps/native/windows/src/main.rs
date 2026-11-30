@@ -704,6 +704,30 @@ impl App {
         self.need = true;
     }
 
+    /// Saves and applies a date format: shown message times and day
+    /// dividers switch to it in place and their rows draw again. Pins pick
+    /// it up when they next open.
+    pub fn apply_date_format(&mut self, format: caper_client::dates::DateFormat) {
+        let from = caper_client::dates::current();
+        caper_client::dates::set(format);
+        let Some(l) = &mut self.live else { return };
+        l.preferences
+            .set(caper_client::dates::KEY, format.value().into());
+        let created = l.created_times();
+        live::relabel_dates(&mut self.c, &created, from);
+        self.rows.trim(0..0);
+        if let Some(t) = &mut self.thread {
+            live::relabel_dates(&mut t.c, &created, from);
+            t.rows.trim(0..0);
+            for i in 0..t.rows.len() {
+                let _ = t.rows.ensure(&self.g, &t.c, i);
+            }
+        }
+        self.drawn = None;
+        self.dirty = Dirty::all();
+        self.need = true;
+    }
+
     fn new(hwnd: HWND, g: Gfx, c: Conversation, bench: Bench) -> Result<Self> {
         apply_window_theme(hwnd);
         unsafe {
@@ -6520,6 +6544,15 @@ fn main() -> Result<()> {
                 a.panes.restore(&live.preferences);
                 theme::is_light_preference(live.preferences.theme_preference())
             });
+            caper_client::dates::set(
+                a.live
+                    .as_ref()
+                    .and_then(|live| live.preferences.get(caper_client::dates::KEY))
+                    .map_or_else(
+                        Default::default,
+                        caper_client::dates::DateFormat::from_value,
+                    ),
+            );
             if light != theme::is_light() {
                 a.apply_theme(light);
             }

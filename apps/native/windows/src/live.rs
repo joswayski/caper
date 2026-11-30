@@ -6,6 +6,7 @@
 //! builds, as in the egui client.
 use crate::avatars::Face;
 use crate::model::{self, Conversation, Person, Reaction, Span};
+use caper_client::dates::{self, DateOrder};
 use caper_client::notifications::{Change, Scope};
 use caper_client::reactions::{
     REACTOR_CACHE_LIMIT, Reacted, Reactions, ReactorCache, ReactorState,
@@ -309,15 +310,61 @@ pub struct Ids {
 }
 
 /// A timestamp's local day (its key) and divider label, as the egui client
-/// formats them ("Thursday, November 5, 2026").
-fn date_label(created_at: &str) -> Option<(String, String)> {
+/// formats them ("Thursday, November 5, 2026"), in `order`.
+fn date_label(created_at: &str, order: DateOrder) -> Option<(String, String)> {
     let local = chrono::DateTime::parse_from_rfc3339(created_at)
         .ok()?
         .with_timezone(&chrono::Local);
     Some((
         local.format("%Y-%m-%d").to_string(),
-        local.format("%A, %B %-d, %Y").to_string(),
+        dates::long(local.date_naive(), order),
     ))
+}
+
+/// A pinned message's full date and time ("Nov 5, 2026 · 3:04 PM").
+fn pinned_time(created_at: &str, order: DateOrder) -> Option<String> {
+    let local = chrono::DateTime::parse_from_rfc3339(created_at)
+        .ok()?
+        .with_timezone(&chrono::Local);
+    Some(format!(
+        "{} · {}",
+        dates::medium(local.date_naive(), order),
+        local.format("%-I:%M %p")
+    ))
+}
+
+/// Rewrites the dates `c` shows from `from` to the current order once the
+/// date format changes: each row's time and day divider whose text still
+/// begins with the old label (edits and other suffixes stay). `created` is
+/// each shown message's time by id.
+pub fn relabel_dates(c: &mut Conversation, created: &HashMap<String, String>, from: DateOrder) {
+    let to = dates::current();
+    if from == to {
+        return;
+    }
+    let now = chrono::Local::now();
+    let swap = |text: &mut String, old: Option<String>, new: Option<String>| {
+        if let (Some(old), Some(new)) = (old, new)
+            && let Some(rest) = text.strip_prefix(old.as_str())
+        {
+            *text = format!("{new}{rest}");
+            return true;
+        }
+        false
+    };
+    for shown in &mut c.messages {
+        let Some(at) = created.get(&shown.id) else {
+            continue;
+        };
+        let header = |order| Some(grouping::header_time_at(at, now, order));
+        if !swap(&mut shown.time, header(from), header(to)) {
+            swap(&mut shown.time, pinned_time(at, from), pinned_time(at, to));
+        }
+        if let Some(date) = &mut shown.date {
+            let long = |order| date_label(at, order).map(|(_, label)| label);
+            swap(date, long(from), long(to));
+        }
+    }
 }
 
 impl Ids {
@@ -346,8 +393,8 @@ impl Ids {
         );
         // As in egui's history: a divider at the first message and at each
         // new local day; it also ends the group above.
-        let date =
-            date_label(&m.created_at).filter(|(key, _)| self.last_date.as_ref() != Some(key));
+        let date = date_label(&m.created_at, dates::current())
+            .filter(|(key, _)| self.last_date.as_ref() != Some(key));
         // A join announcement never groups with the messages around it.
         let join = caper_client::joins::is_join(m);
         let grouped = !join && date.is_none() && grouping::grouped(self.last.as_ref(), &row);
@@ -3393,14 +3440,8 @@ impl Live {
             shown.edited_inline = false;
             shown.thread_replies = None;
             shown.thread_context = false;
-            shown.time = chrono::DateTime::parse_from_rfc3339(&m.created_at).map_or_else(
-                |_| m.created_at.clone(),
-                |t| {
-                    t.with_timezone(&chrono::Local)
-                        .format("%b %-d, %Y · %-I:%M %p")
-                        .to_string()
-                },
-            );
+            shown.time = pinned_time(&m.created_at, dates::current())
+                .unwrap_or_else(|| m.created_at.clone());
             if m.revision > 1 && !m.is_deleted() {
                 shown.time.push_str(" (edited)");
             }
@@ -3597,6 +3638,14 @@ impl Live {
             Some(authors) => core::reactor_summary(&authors, me, name, emoji),
             None => core::reactor_fallback(&reaction.author_ids, me, name, emoji),
         })
+    }
+
+    /// Each loaded message's `created_at` by id, to relabel shown dates.
+    pub fn created_times(&self) -> HashMap<String, String> {
+        self.timeline
+            .messages()
+            .map(|m| (m.id.clone(), m.created_at.clone()))
+            .collect()
     }
 
     /// A shown message as the server last sent it, by id.

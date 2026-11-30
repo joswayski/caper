@@ -120,3 +120,14 @@
   color: var(--text-muted);
   font-size: 0.72rem;
 }
+.appearance-subheading {
+  margin-top: 22px;
+}
+.appearance-date-card .appearance-card-meta {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.appearance-date-card .appearance-card-meta span {
+  font-variant-numeric: tabular-nums;
+}

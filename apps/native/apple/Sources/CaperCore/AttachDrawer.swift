@@ -948,7 +948,7 @@ private struct AttachLibraryTile: View {
 
     /// Read by the tile's button, which VoiceOver activates.
     static func label(_ asset: PHAsset) -> String {
-        let date = asset.creationDate?.formatted(date: .abbreviated, time: .omitted) ?? ""
+        let date = asset.creationDate.map { CaperDates.written($0, .abbreviated) } ?? ""
         if asset.mediaType == .video { return "Video, \(Int(asset.duration)) seconds, \(date)" }
         return "\(AttachGalleryCache.isGIF(asset) ? "GIF" : "Photo"), \(date)"
     }

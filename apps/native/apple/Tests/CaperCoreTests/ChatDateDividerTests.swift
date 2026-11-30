@@ -16,7 +16,7 @@ final class ChatDateDividerTests: XCTestCase {
         let locale = Locale(identifier: "en_US")
         let now = try XCTUnwrap(ChatTimestamp.date("2026-11-30T05:21:00Z")) // 12:21 AM Nov 30
         func time(_ value: String) -> String {
-            NativePresentation.time(value, now: now, calendar: calendar, locale: locale)
+            NativePresentation.time(value, now: now, calendar: calendar, locale: locale, format: .auto)
                 .replacingOccurrences(of: "\u{202F}", with: " ")
         }
         XCTAssertEqual(time("2026-11-30T05:16:00Z"), "12:16 AM")
@@ -78,7 +78,7 @@ final class ChatDateDividerTests: XCTestCase {
     func testFullDateIsLocalized() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         XCTAssertEqual(
-            ChatDateDivider.fullDateLabel("2026-09-29T06:30:00Z", locale: Locale(identifier: "en_US"), timeZone: zone),
+            ChatDateDivider.fullDateLabel("2026-09-29T06:30:00Z", locale: Locale(identifier: "en_US"), timeZone: zone, format: .auto),
             "Monday, September 28, 2026"
         )
     }

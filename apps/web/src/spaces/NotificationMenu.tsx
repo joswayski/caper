@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Bell, BellMinus, BellOff, BellRing, Check, ChevronRight } from "lucide-react";
+import { useDateFormat } from "../chat/dates.ts";
 import type { MutedUntil, NotificationChange, NotificationLevel } from "./client.ts";
 import { levelLabels, muteLabel, mutePresets, muteUntil, refreshNotificationSettings } from "./notifications.ts";
 
@@ -45,7 +46,8 @@ function MuteItems({
   onToggle: () => void;
   onChange: (change: { mutedUntil: MutedUntil }) => void;
 }) {
-  const label = muteLabel(mutedUntil);
+  const dateFormat = useDateFormat();
+  const label = muteLabel(mutedUntil, undefined, undefined, dateFormat);
   if (label)
     return (
       <button

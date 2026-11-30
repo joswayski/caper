@@ -183,15 +183,18 @@ final class NotificationSettingsTests: XCTestCase {
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         let locale = Locale(identifier: "en_US")
         let now = Date(timeIntervalSince1970: 1_791_478_800) // 2026-10-08T17:00:00Z, 10:00 AM PDT
-        func label(_ mute: MuteUntil) -> String {
+        func label(_ mute: MuteUntil, _ format: CaperDateFormat = .auto) -> String {
             // Newer ICU puts a narrow no-break space before AM/PM.
-            NotificationLabels.mutedStatus(mute, now: now, calendar: calendar, locale: locale)
+            NotificationLabels.mutedStatus(mute, now: now, calendar: calendar, locale: locale, format: format)
                 .replacingOccurrences(of: "\u{202F}", with: " ").replacingOccurrences(of: "\u{00A0}", with: " ")
         }
         XCTAssertEqual(label(.forever), "Muted")
         XCTAssertEqual(label(.date(Date(timeIntervalSince1970: 1_791_504_000))), "Muted until 5:00 PM") // same day
         XCTAssertEqual(label(.date(Date(timeIntervalSince1970: 1_791_590_400))), "Muted until Oct 9, 5:00 PM")
         XCTAssertEqual(label(.date(Date(timeIntervalSince1970: 1_798_938_000))), "Muted until Jan 2, 2027, 5:00 PM")
+        // Day/Month/Year puts the day first.
+        XCTAssertEqual(label(.date(Date(timeIntervalSince1970: 1_791_590_400)), .dmy), "Muted until 9 Oct, 5:00 PM")
+        XCTAssertEqual(label(.date(Date(timeIntervalSince1970: 1_798_938_000)), .dmy), "Muted until 2 Jan 2027, 5:00 PM")
     }
 
     // MARK: Effective state

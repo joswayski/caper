@@ -89,6 +89,9 @@ struct MessageRowState: Equatable {
     var repliesToViewer = false
     var admin = false
     var guest = false
+    /// The reader's date format the time and pin date are shown in: another
+    /// choice changes every row, so each reconfigures.
+    var dateFormat = CaperDates.current
 
     @MainActor
     init(message: ChatMessage, grouped: Bool, continued: Bool, viewerID: String?, focused: Bool = false, inPins: Bool = false,
@@ -104,6 +107,8 @@ struct MessageRowState: Equatable {
         avatarID = message.author.avatarId
         picture = message.author.avatarPicture
         createdAt = message.createdAt
+        // Read from the store, so the observed render runs again when it changes.
+        dateFormat = CaperDateFormatStore.shared.format
         text = message.isDeleted ? "" : message.content.text
         mentions = message.content.mentions
         self.grouped = grouped
@@ -583,7 +588,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         avatar.isHidden = row.grouped
         if !row.grouped { avatar.show(name: row.authorName, avatarID: row.avatarID, picture: row.picture) }
         name.text = row.authorName
-        let timeText = row.inPins ? Self.fullDate(row.createdAt) : NativePresentation.time(row.createdAt)
+        let timeText = row.inPins ? Self.fullDate(row.createdAt, format: row.dateFormat) : NativePresentation.time(row.createdAt, format: row.dateFormat)
         time.text = row.pending ? (row.pendingError == nil ? "Sending…" : "") : timeText
         edited.isHidden = !row.edited
         // SwiftUI reads "Message history, version N"; this also says it was edited.
@@ -683,7 +688,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         guard let state, !state.deleted, !state.text.isEmpty, !groups.isSubset(of: revealedSpoilers) else { return }
         revealedSpoilers.formUnion(groups)
         body.attributedText = Self.render(state, revealed: revealedSpoilers)
-        let timeText = state.inPins ? Self.fullDate(state.createdAt) : NativePresentation.time(state.createdAt)
+        let timeText = state.inPins ? Self.fullDate(state.createdAt, format: state.dateFormat) : NativePresentation.time(state.createdAt, format: state.dateFormat)
         describeBody(state, timeText: timeText)
         UIAccessibility.post(notification: .layoutChanged, argument: body)
     }
@@ -831,10 +836,10 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         return result
     }
 
-    /// Pins show when, not just the time: "Nov 5, 2026 at 2:14 AM".
-    static func fullDate(_ value: String) -> String {
-        guard let date = UIKitStyle.date(value) else { return NativePresentation.time(value) }
-        return date.formatted(date: .abbreviated, time: .shortened)
+    /// Pins show when, not just the time: "Nov 5, 2026 at 2:14 AM", in the reader's date format.
+    static func fullDate(_ value: String, format: CaperDateFormat = CaperDates.current) -> String {
+        guard let date = UIKitStyle.date(value) else { return NativePresentation.time(value, format: format) }
+        return CaperDates.written(date, .abbreviated, time: true, format: format)
     }
 
     /// Plain runs in the body colour; pills and links keep their own. Spoilers

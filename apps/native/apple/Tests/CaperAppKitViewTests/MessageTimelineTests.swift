@@ -503,9 +503,9 @@ import XCTest
             .sorted { $0.convert(.zero, to: timeline.documentView).y < $1.convert(.zero, to: timeline.documentView).y }
         XCTAssertEqual(dates.map { $0.accessibilityIdentifier() }, ["date-message-0", "date-message-1"],
             "First loaded day and local midnight get dividers; same-day followups and malformed dates do not")
-        let formatter = DateFormatter()
-        formatter.dateStyle = .full
-        XCTAssertEqual(dates.map(\.stringValue), [formatter.string(from: midnight.addingTimeInterval(-60)), formatter.string(from: midnight)])
+        // The full date in this device's date format (the system's full style under Automatic).
+        func full(_ date: Date) -> String { CaperDates.written(date, .full) }
+        XCTAssertEqual(dates.map(\.stringValue), [full(midnight.addingTimeInterval(-60)), full(midnight)])
         for label in dates {
             XCTAssertGreaterThanOrEqual(label.frame.width, try XCTUnwrap(label.cell).cellSize.width)
             let body = try XCTUnwrap(label.superview?.subviews.compactMap { $0 as? NSTextView }.first)

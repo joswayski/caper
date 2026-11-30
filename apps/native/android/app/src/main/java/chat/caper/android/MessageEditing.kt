@@ -201,7 +201,12 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
 }
 
 private fun versionLabel(version: MessageVersion): String {
-    val date = runCatching { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault()).format(Instant.parse(version.createdAt)) }.getOrDefault(version.createdAt)
+    val date = runCatching {
+        val at = Instant.parse(version.createdAt).atZone(ZoneId.systemDefault())
+        // Automatic keeps the locale's short date and time; a chosen order changes only the date.
+        if (DateFormatStore.order == DateOrder.Auto) DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).format(at)
+        else "${numericDate(at)}, ${DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(at)}"
+    }.getOrDefault(version.createdAt)
     return "${if (version.revision == 1) "Original version" else "Version ${version.revision}"} · $date"
 }
 

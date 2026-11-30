@@ -1,5 +1,6 @@
 import { Play } from "lucide-react";
 import { useState } from "react";
+import { dateFormatter } from "./dates.ts";
 import LinkedText from "./LinkedText.tsx";
 import type { ChatEmbed, EmbedBlock } from "./embeds.ts";
 
@@ -95,7 +96,7 @@ function footerTime(timestamp?: string) {
   if (Number.isNaN(date.getTime())) return null;
   return (
     <time dateTime={date.toISOString()} suppressHydrationWarning>
-      {date.toLocaleDateString(undefined, { dateStyle: "medium" })}
+      {dateFormatter({ dateStyle: "medium" }).format(date)}
     </time>
   );
 }

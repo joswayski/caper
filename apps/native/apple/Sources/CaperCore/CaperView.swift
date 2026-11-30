@@ -5258,7 +5258,8 @@ struct ChatDateDivider: View {
     let createdAt: String
 
     var body: some View {
-        if let label = Self.fullDateLabel(createdAt) {
+        // Reading the store redraws the divider when the reader's date format changes.
+        if let label = Self.fullDateLabel(createdAt, format: CaperDateFormatStore.shared.format) {
             HStack(spacing: 10) {
                 Rectangle().fill(CaperTheme.border).frame(height: 1)
                 Text(label).font(CaperTheme.font(10, weight: .bold)).foregroundStyle(CaperTheme.muted)
@@ -5275,9 +5276,10 @@ struct ChatDateDivider: View {
         return calendar.isDate(firstDate, inSameDayAs: secondDate)
     }
 
-    static func fullDateLabel(_ value: String, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+    static func fullDateLabel(_ value: String, locale: Locale = .current, timeZone: TimeZone = .current,
+                              format: CaperDateFormat = CaperDates.current) -> String? {
         guard let date = date(value) else { return nil }
-        return ChatTimestamp.fullDate(date, locale: locale, timeZone: timeZone)
+        return ChatTimestamp.fullDate(date, locale: locale, timeZone: timeZone, format: format)
     }
 
     /// The thread view's rule, the channel timeline's applied to its own rows:
@@ -5295,9 +5297,10 @@ struct ChatDateDivider: View {
     }
 }
 
-/// Shared timestamp parsers and the divider's date formatter. Timelines parse
-/// every row on each render (grouping, dividers, times), and creating
-/// ISO8601DateFormatter/DateFormatter per call is expensive.
+/// Shared timestamp parsers and the divider's date. Timelines parse every row
+/// on each render (grouping, dividers, times), and creating
+/// ISO8601DateFormatter/DateFormatter per call is expensive; `CaperDates`
+/// keeps the divider's formatter per date format, locale and time zone.
 enum ChatTimestamp {
     private static let fractional: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -5306,8 +5309,6 @@ enum ChatTimestamp {
     }()
     private static let whole = ISO8601DateFormatter()
     private static let lock = NSLock()
-    /// The last full-date formatter, rebuilt when the locale or time zone changes.
-    private static var fullDateFormatter: (key: String, formatter: DateFormatter)?
 
     /// Parsed timestamps: grouping, day dividers and row times each ask for
     /// the same message's date, and ISO 8601 parsing is slow enough to show
@@ -5326,18 +5327,12 @@ enum ChatTimestamp {
         return date
     }
 
-    /// "Monday, September 28, 2026" (the locale's full date style).
-    static func fullDate(_ date: Date, locale: Locale, timeZone: TimeZone) -> String {
-        let key = "\(locale.identifier)|\(timeZone.identifier)"
-        lock.lock(); defer { lock.unlock() }
-        if let cached = fullDateFormatter, cached.key == key { return cached.formatter.string(from: date) }
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.dateStyle = .full
-        formatter.timeStyle = .none
-        fullDateFormatter = (key, formatter)
-        return formatter.string(from: date)
+    /// "Monday, September 28, 2026" (the locale's full date style), or
+    /// "Monday, 28 September 2026" for Day/Month/Year.
+    static func fullDate(_ date: Date, locale: Locale, timeZone: TimeZone, format: CaperDateFormat = CaperDates.current) -> String {
+        var calendar = Calendar.current
+        calendar.timeZone = timeZone
+        return CaperDates.written(date, .full, format: format, locale: locale, calendar: calendar)
     }
 }
 
@@ -5417,7 +5412,7 @@ private struct MessageRow: View {
                         authorProfile("name") { Text(message.author.name).font(CaperTheme.font(13, weight: .bold)) }
                         if message.author.isAdmin { AdminBadge() }
                         if message.author.isGuest { Text("GUEST").font(CaperTheme.font(9, weight: .bold)).foregroundStyle(CaperTheme.muted).padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: 4).stroke(CaperTheme.border)) }
-                        Text(inPins ? ChatDateDivider.date(message.createdAt)?.formatted(date: .abbreviated, time: .shortened) ?? timeLabel(message.createdAt) : timeLabel(message.createdAt)).font(CaperTheme.font(10)).foregroundStyle(CaperTheme.muted)
+                        Text(timeLabel(message.createdAt, includingDate: inPins)).font(CaperTheme.font(10)).foregroundStyle(CaperTheme.muted)
                         if edited { editedMarker }
                     }
                 }
@@ -5615,7 +5610,10 @@ private struct MessageRow: View {
             .frame(width: 34, alignment: .trailing)
             .accessibilityLabel("\(message.author.name), \(timeLabel(message.createdAt))")
     }
-    private func timeLabel(_ value: String) -> String { NativePresentation.time(value) }
+    /// Reading the store redraws the row when the reader's date format changes.
+    private func timeLabel(_ value: String, includingDate: Bool = false) -> String {
+        NativePresentation.time(value, includingDate: includingDate, format: CaperDateFormatStore.shared.format)
+    }
 }
 #endif
 
@@ -8414,8 +8412,37 @@ private struct PrivacySheet: View {
     @Bindable var model: AppModel
     let close: () -> Void
     @State private var themeStore = CaperThemeStore.shared
+    @State private var dateFormat = CaperDateFormatStore.shared
     @State private var unblocking: Set<String> = []
     @State private var unblockError: String?
+
+    /// This device's date order, each choice showing today in it.
+    private var dateFormatSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Date format").font(CaperTheme.font(13, weight: .bold)).padding(.top, 8).padding(.bottom, 6)
+            ForEach(CaperDateFormat.allCases) { option in
+                let selected = dateFormat.format == option
+                Button { dateFormat.select(option) } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                            .foregroundStyle(selected ? CaperTheme.terracottaBright : CaperTheme.muted)
+                            .font(.system(size: 15)).padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(option.title).font(CaperTheme.font(14)).foregroundStyle(CaperTheme.text)
+                            Text(option.example()).font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+                        }
+                        Spacer(minLength: 0)
+                    }.padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .modifier(ControlPointer())
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("date-format-\(option.rawValue)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Date format")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(title: "Settings & Privacy", detail: "Appearance, message requests, and blocked accounts.", closeLabel: "Close privacy settings", close: close)
@@ -8439,6 +8466,7 @@ private struct PrivacySheet: View {
                             themeStore.selectPreset("paper")
                         }
                     }
+                    dateFormatSection
                     Rectangle().fill(CaperTheme.border).frame(height: 1).padding(.vertical, 6)
                     Text("Who can start a DM with you").font(CaperTheme.font(13, weight: .bold))
                     VStack(spacing: 0) {

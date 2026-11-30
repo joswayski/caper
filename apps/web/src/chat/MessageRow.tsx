@@ -14,7 +14,7 @@ import MessageReactions, { type ReactionSave } from "./MessageReactions.tsx";
 import { preloadReactionPicker, useQuickReactions } from "./MessageActions.tsx";
 import { emojiAsset, emojiCode } from "./emoji.ts";
 import { ForwardCard } from "./Forwarding.tsx";
-import { messageTime } from "./dates.ts";
+import { fullTimestamp, messageTime, type Formatter } from "./dates.ts";
 import { ReplyContext } from "./Replies.tsx";
 import LinkedText from "./LinkedText.tsx";
 import FormattedText, { CodeBlockView, QuoteBlock, quoteBlocks } from "./FormattedText.tsx";
@@ -268,7 +268,7 @@ export function AuthorName({
   );
 }
 
-export function timeLabel(value: string, formatter: Intl.DateTimeFormat) {
+export function timeLabel(value: string, formatter: Formatter) {
   const date = new Date(value);
   return Number.isNaN(date.valueOf()) ? "" : formatter.format(date);
 }
@@ -324,7 +324,7 @@ export interface MessageRowProps {
   channelId?: string;
   timeFormatter: Intl.DateTimeFormat;
   /** Dates headers older than yesterday. */
-  dateTimeFormatter: Intl.DateTimeFormat;
+  dateTimeFormatter: Formatter;
   /** Profile-card display names by account, most specific first. */
   mentionNames: ReadonlyMap<string, string>;
   /** Only rows with files receive these. */
@@ -410,7 +410,7 @@ function MessageRowView({
       <button
         type="button"
         className="chat-edited"
-        title={message.editedAt ? `Edited ${new Date(message.editedAt).toLocaleString()}` : undefined}
+        title={message.editedAt ? `Edited ${fullTimestamp(message.editedAt)}` : undefined}
         aria-label={`Message history, version ${message.revision}`}
         onClick={() => actions.openHistory(message.id)}
       >

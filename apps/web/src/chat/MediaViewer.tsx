@@ -31,6 +31,7 @@ import {
   useRole,
 } from "@floating-ui/react";
 import { movesOf, Velocity } from "../components/swipe.ts";
+import { dateFormatter } from "./dates.ts";
 import GifImage from "./GifImage.tsx";
 import type { EditTool } from "./edit.ts";
 import type { ChatAttachment } from "./types.ts";
@@ -457,7 +458,7 @@ export default function MediaViewer({
   const date = sentAt ? new Date(sentAt) : undefined;
   const time =
     date && !Number.isNaN(date.valueOf())
-      ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date)
+      ? dateFormatter({ dateStyle: "medium", timeStyle: "short" }).format(date)
       : undefined;
   // What download costs; message files always carry their stored size.
   const size = current?.size ? formatBytes(current.size) : undefined;

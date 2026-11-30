@@ -69,11 +69,9 @@ public struct DesktopUpdate: Equatable, Sendable {
         parser.timeZone = TimeZone(identifier: "UTC")
         parser.dateFormat = "yyyy-MM-dd"
         guard let date = parser.date(from: released) else { return nil }
-        let formatter = DateFormatter()
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateStyle = .long
-        formatter.timeStyle = .none
-        return formatter.string(from: date)
+        var utc = Calendar.current
+        if let zone = TimeZone(identifier: "UTC") { utc.timeZone = zone }
+        return CaperDates.written(date, .long, calendar: utc)
     }
 
     public var entries: [ChangelogEntry] {

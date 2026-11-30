@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useBackdropDismiss } from "../components/dialogBackdrop";
 import { dialogKeyDown } from "../components/dialogKeyboard";
 import { loadMessageVersions } from "./client.ts";
+import { fullTimestamp } from "./dates.ts";
 import { focusReturn } from "./focus-return.ts";
 import type { ChatMessage, MessageVersion } from "./types.ts";
 
@@ -16,8 +17,7 @@ const MessageDiff = lazy<typeof import("./MessageDiff.tsx").default>(() =>
       }),
 );
 const versionName = (revision: number) => (revision === 1 ? "Original version" : `Version ${revision}`);
-const at = (version: MessageVersion) =>
-  `${versionName(version.revision)} · ${new Date(version.createdAt).toLocaleString()}`;
+const at = (version: MessageVersion) => `${versionName(version.revision)} · ${fullTimestamp(version.createdAt)}`;
 
 // The optional renderer can fail to download or initialize. Keep history and
 // the surrounding conversation usable even when highlighting is unavailable.

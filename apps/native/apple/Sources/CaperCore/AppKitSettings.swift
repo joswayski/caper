@@ -391,6 +391,13 @@ import ServiceManagement
     private lazy var paperCard = AppKitThemePresetCard(preset: .paper) { [weak self] in
         self?.themeStore.selectPreset("paper")
     }
+    private let dateFormat = CaperDateFormatStore.shared
+    /// This device's date order, each choice showing today in it.
+    private lazy var dateChoices: [AppKitKitChoiceRow] = CaperDateFormat.allCases.map { format in
+        let row = AppKitKitChoiceRow(title: format.title, detail: format.example()) { [weak self] in self?.dateFormat.select(format) }
+        row.setAccessibilityIdentifier("date-format-\(format.rawValue)")
+        return row
+    }
 
     private lazy var launch = AppKitKitSwitchRow(title: "Launch at login", detail: "Open Caper when you sign in to your computer.",
                                                  identifier: "launch-at-login") { [weak self] on in self?.loginItem.setEnabled(on) }
@@ -471,6 +478,11 @@ import ServiceManagement
         themeCards.spacing = 10
         themeCards.translatesAutoresizingMaskIntoConstraints = false
         let appearance = section("Appearance", [appearanceNote, themeCards])
+        let dateRows = AppKitKit.stack(dateChoices, spacing: 0)
+        dateRows.setAccessibilityElement(true); dateRows.setAccessibilityRole(.radioGroup); dateRows.setAccessibilityLabel("Date format")
+        appearance.addArrangedSubview(AppKitKit.label("Date format", size: 12, weight: .bold, color: AppKitKit.muted))
+        appearance.addArrangedSubview(dateRows)
+        for row in dateChoices { AppKitKit.fillWidth(row, of: dateRows) }
 
         func row(_ views: [NSView]) -> NSStackView {
             let row = NSStackView(views: views); row.orientation = .horizontal; row.spacing = 8; return row
@@ -509,7 +521,7 @@ import ServiceManagement
         for view in content.arrangedSubviews where !(view is NSStackView) && !(view is NSButton) && !(view is NSTextField) {
             AppKitKit.fillWidth(view, of: content)
         }
-        for row in [themeCards, launch, keepRunning, sendOnStop] as [NSView] {
+        for row in [themeCards, dateRows, launch, keepRunning, sendOnStop] as [NSView] {
             if let stack = row.superview as? NSStackView { AppKitKit.fillWidth(row, of: stack) }
         }
         let scroll = appKitKitScroll(content, insets: NSEdgeInsets(top: 22, left: 22, bottom: 22, right: 22))
@@ -598,7 +610,7 @@ import ServiceManagement
     private func snapshot() -> [AnyHashable] {
         let c = controls
         return [loginItem.registered, loginItem.available, loginItem.status == .requiresApproval, loginItem.error,
-                voiceMessages.sendOnStop, closing.keepRunning, themeStore.active.id,
+                voiceMessages.sendOnStop, closing.keepRunning, themeStore.active.id, dateFormat.format,
                 model.account?.id, model.account?.displayName, model.account?.username, model.account?.avatarId,
                 model.account?.avatarAsset, model.account?.debugEnabled, model.doNotDisturb,
                 model.voice.phase == .connected, model.voice.phase == .leaving,
@@ -609,6 +621,7 @@ import ServiceManagement
         view.layer?.backgroundColor = AppKitKit.surface.cgColor
         obsidianCard.isSelected = themeStore.active.id != "paper"
         paperCard.isSelected = themeStore.active.id == "paper"
+        for (format, row) in zip(CaperDateFormat.allCases, dateChoices) { row.isSelected = format == dateFormat.format }
         launch.isOn = loginItem.registered
         launch.isEnabled = loginItem.available
         startupNotes.arrangedSubviews.forEach { $0.removeFromSuperview() }

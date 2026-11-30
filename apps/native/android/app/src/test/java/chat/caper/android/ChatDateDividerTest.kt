@@ -1,5 +1,6 @@
 package chat.caper.android
 
+import chat.caper.android.data.DateOrder
 import chat.caper.android.data.groupBlocked
 import chat.caper.android.model.ChatAuthor
 import chat.caper.android.model.ChatContent
@@ -29,6 +30,13 @@ class ChatDateDividerTest {
         assertEquals("Yesterday at 11:43 PM", time("2026-11-30T04:43:00Z"))
         assertEquals("11/28/26, 11:59 PM", time("2026-11-29T04:59:00Z"))
         assertEquals("", time("not a date"))
+        // A chosen date order changes only the date; the clock stays as it was.
+        fun ordered(order: DateOrder, hour24: Boolean = false, value: String = "2026-11-29T04:59:00Z") =
+            timeLabel(value, hour24, today, newYork, Locale.US, order).replace('\u202F', ' ')
+        assertEquals("11/28/26, 11:59 PM", ordered(DateOrder.Mdy))
+        assertEquals("28/11/26, 11:59 PM", ordered(DateOrder.Dmy))
+        assertEquals("2026-11-28, 23:59", ordered(DateOrder.Ymd, hour24 = true))
+        assertEquals("Yesterday at 11:43 PM", ordered(DateOrder.Dmy, value = "2026-11-30T04:43:00Z"))
     }
 
     private val maya = ChatAuthor("maya0000000a", "Maya", false)
@@ -66,6 +74,8 @@ class ChatDateDividerTest {
     }
 
     @Test fun `full date is localized`() {
-        assertEquals("Monday, September 28, 2026", fullDateLabel("2026-09-29T06:30:00Z", losAngeles, Locale.US))
+        assertEquals("Monday, September 28, 2026", fullDateLabel("2026-09-29T06:30:00Z", losAngeles, Locale.US, DateOrder.Auto))
+        assertEquals("Monday, 28 September 2026", fullDateLabel("2026-09-29T06:30:00Z", losAngeles, Locale.US, DateOrder.Dmy))
+        assertEquals("Monday, September 28, 2026", fullDateLabel("2026-09-29T06:30:00Z", losAngeles, Locale.US, DateOrder.Ymd))
     }
 }

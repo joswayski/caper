@@ -44,11 +44,26 @@ pub fn merge_versions(versions: &mut Vec<MessageVersion>, page: Vec<MessageVersi
 
 /// A version's name and local time, as the history lists it.
 pub fn version_label(version: &MessageVersion) -> String {
+    version_label_in(version, &chrono::Local, crate::dates::current())
+}
+
+/// `version_label` in `timezone`, dated in `order` ("28 Nov · 3:04 PM").
+pub fn version_label_in<Tz: chrono::TimeZone>(
+    version: &MessageVersion,
+    timezone: &Tz,
+    order: crate::dates::DateOrder,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let date = chrono::DateTime::parse_from_rfc3339(&version.created_at)
         .map(|date| {
-            date.with_timezone(&chrono::Local)
-                .format("%b %-d · %-I:%M %p")
-                .to_string()
+            let local = date.with_timezone(timezone);
+            format!(
+                "{} · {}",
+                crate::dates::short(local.date_naive(), order),
+                local.format("%-I:%M %p")
+            )
         })
         .unwrap_or_else(|_| version.created_at.clone());
     format!(
@@ -82,6 +97,32 @@ mod tests {
                 text("note")
             );
         }
+    }
+
+    #[test]
+    fn version_labels_are_dated_in_the_chosen_order() {
+        use crate::dates::DateOrder;
+        let version = |revision: u32| -> MessageVersion {
+            serde_json::from_value(serde_json::json!({
+                "revision": revision,
+                "content": { "version": 1, "type": "text", "text": "hi" },
+                "createdAt": "2026-11-28T15:04:00Z",
+            }))
+            .unwrap()
+        };
+        let utc = chrono::FixedOffset::east_opt(0).unwrap();
+        assert_eq!(
+            version_label_in(&version(1), &utc, DateOrder::Mdy),
+            "Original version · Nov 28 · 3:04 PM"
+        );
+        assert_eq!(
+            version_label_in(&version(2), &utc, DateOrder::Dmy),
+            "Version 2 · 28 Nov · 3:04 PM"
+        );
+        assert_eq!(
+            version_label_in(&version(2), &utc, DateOrder::Ymd),
+            "Version 2 · Nov 28 · 3:04 PM"
+        );
     }
 
     #[test]

@@ -243,19 +243,15 @@ public enum FeedbackInbox {
 
     /// "now", "5m", "3h", "2d", then a short date.
     public static func relativeTime(_ createdAt: String, now: Date = Date(), calendar: Calendar = .current,
-                                    locale: Locale = .current) -> String {
+                                    locale: Locale = .current, format: CaperDateFormat = CaperDates.current) -> String {
         guard let date = parseDate(createdAt) else { return "" }
         let seconds = max(0, now.timeIntervalSince(date))
         if seconds < 60 { return "now" }
         if seconds < 3_600 { return "\(Int(seconds / 60))m" }
         if seconds < 86_400 { return "\(Int(seconds / 3_600))h" }
         if seconds < 7 * 86_400 { return "\(Int(seconds / 86_400))d" }
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = calendar.timeZone
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        formatter.setLocalizedDateFormatFromTemplate(sameYear ? "MMMd" : "yMMMd")
-        return formatter.string(from: date)
+        return CaperDates.written(date, sameYear ? .monthDay : .yearMonthDay, format: format, locale: locale, calendar: calendar)
     }
 
     /// RFC 3339, with or without fractional seconds (Postgres sends microseconds).

@@ -141,6 +141,8 @@ class FeedbackTest {
         assertEquals("Sep 30", age("2026-09-30T10:00:00Z"))
         assertEquals("Oct 4, 2025", age("2025-10-04T10:00:00Z"))
         assertEquals("", age("yesterday"))
+        assertEquals("30 Sep", feedbackAge("2026-09-30T10:00:00Z", now, ZoneOffset.UTC, Locale.US, DateOrder.Dmy))
+        assertEquals("4 Oct 2025", feedbackAge("2025-10-04T10:00:00Z", now, ZoneOffset.UTC, Locale.US, DateOrder.Dmy))
     }
 
     @Test fun `archive moves whole threads and says whose feedback it is`() {

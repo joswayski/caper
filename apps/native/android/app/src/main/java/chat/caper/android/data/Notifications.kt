@@ -104,16 +104,16 @@ internal fun muteActive(mutedUntil: String?, now: Instant): Boolean = when (mute
 }
 
 /** `Muted until 5:00 PM` (with the date when it isn't today), `Muted` for forever, or null when not muted. */
-internal fun muteLabel(mutedUntil: String?, now: Instant, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String? {
+internal fun muteLabel(
+    mutedUntil: String?, now: Instant, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
+    order: DateOrder = DateFormatStore.order,
+): String? {
     if (!muteActive(mutedUntil, now)) return null
     val end = mutedUntil?.let(::muteEnd)?.atZone(zone) ?: return "Muted"
     val today = now.atZone(zone).toLocalDate()
-    val pattern = when {
-        end.toLocalDate() == today -> "h:mm a"
-        end.year == today.year -> "MMM d, h:mm a"
-        else -> "MMM d, yyyy, h:mm a"
-    }
-    return "Muted until ${DateTimeFormatter.ofPattern(pattern, locale).format(end)}"
+    val time = DateTimeFormatter.ofPattern("h:mm a", locale).format(end)
+    if (end.toLocalDate() == today) return "Muted until $time"
+    return "Muted until ${shortDate(end, withYear = end.year != today.year, order, locale)}, $time"
 }
 
 /** The mute choices, in display order. */

@@ -34,11 +34,15 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.caper.android.data.DELETE_ACCOUNT_URL
+import chat.caper.android.data.DateFormatStore
+import chat.caper.android.data.DateOrder
+import chat.caper.android.data.numericDate
 import chat.caper.android.data.blockedRunLabel
 import chat.caper.android.data.directPrivacyOptions
 import chat.caper.android.data.friendlyError
 import chat.caper.android.model.*
 import chat.caper.android.ui.*
+import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -170,7 +174,7 @@ import kotlinx.coroutines.launch
     }
 }
 
-/** Settings → Appearance: the theme presets. */
+/** Settings → Appearance: the theme presets and the date format. */
 @Composable internal fun AppearanceSettings() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val activeTheme = CaperThemeStore.active
@@ -194,6 +198,27 @@ import kotlinx.coroutines.launch
             modifier = Modifier.weight(1f),
             onClick = { CaperThemeStore.selectPreset(context, "paper") },
         )
+    }
+    Spacer(Modifier.height(6.dp))
+    SettingLabel("Date format")
+    val today = remember { LocalDate.now() }
+    val selectedOrder = DateFormatStore.order
+    Column(Modifier.selectableGroup()) {
+        DateOrder.entries.forEach { option ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                    .selectable(selectedOrder == option, role = Role.RadioButton) { DateFormatStore.select(context, option) }
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selectedOrder == option, null)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(option.label, fontSize = 13.sp)
+                    Text(numericDate(today, option), color = activeTheme.textMuted, fontSize = 11.sp)
+                }
+            }
+        }
     }
 }
 

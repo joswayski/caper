@@ -310,7 +310,7 @@ object CaperThemeStore {
 
 @Composable fun CaperTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
-    LaunchedEffect(context) { CaperThemeStore.init(context) }
+    LaunchedEffect(context) { CaperThemeStore.init(context); chat.caper.android.data.DateFormatStore.init(context) }
     val p = CaperThemeStore.active
     val scheme = if (p.isLight) {
         lightColorScheme(

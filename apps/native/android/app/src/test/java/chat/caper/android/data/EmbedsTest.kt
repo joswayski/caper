@@ -240,6 +240,7 @@ class EmbedsTest {
     @Test fun `footer dates are medium dates and other strings are skipped`() {
         assertNotNull(embedFooterDate("2006-03-21T20:50:14.000Z", ZoneOffset.UTC))
         assertNotNull(embedFooterDate("2006-03-21T20:50:14+02:00", ZoneOffset.UTC))
+        assertEquals(mediumDate(java.time.LocalDate.of(2006, 3, 21)), embedFooterDate("2006-03-21T20:50:14.000Z", ZoneOffset.UTC))
         assertNull(embedFooterDate("yesterday", ZoneOffset.UTC))
         assertNull(embedFooterDate(null))
     }

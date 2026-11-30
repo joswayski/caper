@@ -8,7 +8,6 @@ import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 // `@feedback` (or `@caper`) asks the Caper team to look at a conversation. The message stays
@@ -47,8 +46,8 @@ internal const val CAPER_DM_EMPTY_NOTE = "Messages here go to the Caper team."
 internal fun parseTimestamp(value: String): Instant? =
     runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull() ?: runCatching { Instant.parse(value) }.getOrNull()
 
-/** A compact relative time: "now", "5m", "3h", "2d", then the date ("Oct 4", or "Oct 4, 2025" in another year). */
-internal fun feedbackAge(createdAt: String, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String {
+/** A compact relative time: "now", "5m", "3h", "2d", then the date ("Oct 4", or "Oct 4, 2025" in another year; day first for [DateOrder.Dmy]). */
+internal fun feedbackAge(createdAt: String, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(), order: DateOrder = DateFormatStore.order): String {
     val time = parseTimestamp(createdAt) ?: return ""
     val elapsed = Duration.between(time, now)
     return when {
@@ -58,8 +57,7 @@ internal fun feedbackAge(createdAt: String, now: Instant = Instant.now(), zone: 
         elapsed.toDays() < 7 -> "${elapsed.toDays()}d"
         else -> {
             val date = time.atZone(zone)
-            val pattern = if (date.year == now.atZone(zone).year) "MMM d" else "MMM d, yyyy"
-            DateTimeFormatter.ofPattern(pattern, locale).format(date)
+            shortDate(date, withYear = date.year != now.atZone(zone).year, order, locale)
         }
     }
 }

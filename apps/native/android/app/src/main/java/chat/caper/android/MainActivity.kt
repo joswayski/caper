@@ -229,6 +229,10 @@ import chat.caper.android.data.CAPER_TEAM_NOTIFIED
 import chat.caper.android.data.CAPER_DM_EMPTY_NOTE
 import chat.caper.android.data.notifiesCaperTeam
 import chat.caper.android.data.visitTitle
+import chat.caper.android.data.DateFormatStore
+import chat.caper.android.data.DateOrder
+import chat.caper.android.data.fullDate
+import chat.caper.android.data.numericDate
 import chat.caper.android.model.*
 import chat.caper.android.push.CaperNotifications
 import chat.caper.android.push.IncomingCalls
@@ -239,7 +243,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
@@ -5844,9 +5847,10 @@ private fun String.codePointTake(max: Int): String = if (codePointCount(0, lengt
 private fun localDate(value: String, zoneId: ZoneId): LocalDate? = runCatching { Instant.parse(value).atZone(zoneId).toLocalDate() }.getOrNull()
 internal fun sameLocalDay(first: String, second: String, zoneId: ZoneId = ZoneId.systemDefault()): Boolean =
     localDate(first, zoneId)?.let { it == localDate(second, zoneId) } == true
-internal fun fullDateLabel(value: String, zoneId: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String = runCatching {
-    DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(locale).format(Instant.parse(value).atZone(zoneId))
-}.getOrDefault("")
+internal fun fullDateLabel(
+    value: String, zoneId: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
+    order: DateOrder = DateFormatStore.order,
+): String = runCatching { fullDate(Instant.parse(value).atZone(zoneId), order, locale) }.getOrDefault("")
 // Message times follow the system's 12/24-hour setting (`DateFormat.is24HourFormat`); AM/PM uses the current locale.
 private val clock12: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
 private val clock24: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
@@ -5861,13 +5865,14 @@ internal fun timeLabel(
     today: LocalDate = LocalDate.now(),
     zoneId: ZoneId = ZoneId.systemDefault(),
     locale: Locale = Locale.getDefault(),
+    order: DateOrder = DateFormatStore.order,
 ): String = runCatching {
     val at = Instant.parse(value).atZone(zoneId)
     val clock = (if (hour24) clock24 else clock12).withLocale(locale).format(at)
     when (ChronoUnit.DAYS.between(at.toLocalDate(), today)) {
         in Long.MIN_VALUE..0L -> clock
         1L -> "Yesterday at $clock"
-        else -> "${DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT).withLocale(locale).format(at)}, $clock"
+        else -> "${numericDate(at, order, locale)}, $clock"
     }
 }.getOrDefault("")
 /** A grouped row's hover time, without AM/PM ("8:28"; "20:28" in 24-hour time). */
