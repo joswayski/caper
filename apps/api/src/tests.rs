@@ -3885,6 +3885,8 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             "attachments": 2,
             "voiceMinutes": 60 + 45 + 10 + 11 + 10 + 10,
             "voiceCalls": 4,
+            // Each call from its first join to its last leave: 60, 55, 10 and 10¼.
+            "voiceCallMinutes": 135,
             "topReactions": [
                 { "emoji": "🎉", "count": 6 },
                 { "emoji": "😂", "count": 5 },
