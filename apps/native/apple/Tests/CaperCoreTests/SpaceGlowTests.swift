@@ -7,7 +7,7 @@ final class SpaceGlowTests: XCTestCase {
 
     private func frame(_ tiles: [Float], _ y: Float, _ velocity: Float) -> SpaceGlow.Frame {
         SpaceGlow.Frame(railWidth: 60, tileHalf: 20, tileRadius: 13, tiles: tiles, y: y, velocity: velocity,
-                        tail: y, source: y, target: y,
+                        tail: y,
                         sinceSelect: 5, time: 1, colors: [SpaceGlow.Rgb(0.2, 0.3, 1), SpaceGlow.Rgb(1, 0.2, 0.3)], sidebar: sidebar)
     }
 
@@ -45,22 +45,22 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertGreaterThan(on, off * 1.2, "\(on) \(off)")
     }
 
-    func testTheLiquidStretchesFromOneTileIntoTheNext() {
+    func testTheLiquidStretchesAcrossTheTilesItPasses() {
         let tiles: [Float] = [34, 84, 134, 184]
         // Mid-glide from the first tile to the last: the leading end near the
         // target, the trailing end just out of the source.
         var f = frame(tiles, 150, 600)
-        (f.tail, f.source, f.target) = (60, 34, 184)
-        // Between the ends the liquid runs down the gutter by the rail's edge.
-        XCTAssertGreaterThan(SpaceGlow.shade(f, tiles, 56, 105, 0.5)[3], 0.99)
-        // It doesn't coat the tiles it passes, and the source's plate has
-        // drained away: bare rail left of them.
-        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 8, 134, 0.5)[3], 0.1)
-        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 8, 34, 0.5)[3], 0.1)
-        // Once the leading end reaches it, the target's plate has swelled out.
-        var arrived = f
-        arrived.y = 184
-        XCTAssertGreaterThan(SpaceGlow.shade(arrived, tiles, 8, 184, 0.5)[3], 0.3)
+        f.tail = 60
+        // It wraps the tiles between its ends, left of them as at rest,
+        // rather than running down the gutter by the rail's edge.
+        XCTAssertGreaterThan(SpaceGlow.shade(f, tiles, 8, 134, 0.5)[3], 0.99)
+        XCTAssertGreaterThan(SpaceGlow.shade(f, tiles, 20, 84, 0.5)[3], 0.99)
+        // Between its ends it pinches in from the left, a neck.
+        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 8, 109, 0.5)[3], 0.5)
+        XCTAssertGreaterThan(SpaceGlow.shade(f, tiles, 20, 109, 0.5)[3], 0.99)
+        // Nothing past its ends.
+        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 8, 205, 0.5)[3], 0.1)
+        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 8, 15, 0.5)[3], 0.1)
     }
 
     func testNothingLitIsCutOffAtTheBandsEdges() {
@@ -70,7 +70,7 @@ final class SpaceGlowTests: XCTestCase {
             for i in 0..<80 {
                 _ = spring.step(to, i == 0 ? 0 : 1 / 120)
                 var f = frame(tiles, spring.y, spring.velocity)
-                (f.tail, f.source, f.target, f.sinceSelect) = (spring.tail, spring.source, spring.target, Float(i) / 120)
+                (f.tail, f.sinceSelect) = (spring.tail, Float(i) / 120)
                 let (top, bottom) = SpaceGlow.band(f)
                 // Along the band's edges the rail and the spill look as they do
                 // far from the glow, so the band ends without a seam.

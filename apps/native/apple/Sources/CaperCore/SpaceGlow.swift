@@ -11,9 +11,10 @@ import UIKit
 /// The selected space's liquid glow in the space rail, as the Rust reference
 /// `apps/native/client/src/space_glow.rs`: a plate in the sidebar's colour
 /// that melts out of the sidebar around the selected tile, rimmed in the space
-/// icon's own colours. Switching spaces stretches the liquid out of the old
-/// tile, down the rail's edge and into the new one, picking up the colours of
-/// the tiles it passes; a light sweeps the rim once on arrival. Tiles cast soft shadows on the light.
+/// icon's own colours. Switching spaces stretches the liquid across the rail
+/// from the old tile to the new one, wrapping the tiles it passes and picking
+/// up their colours; a light sweeps the rim once on arrival. Tiles cast soft
+/// shadows on the light.
 ///
 /// The functions below port the Rust ones line for line (snake_case names in
 /// camelCase); `shader` is the same `shade` in Metal, which `SpaceGlowView`
@@ -37,11 +38,9 @@ public enum SpaceGlow {
     /// and its texture stay in the rail.
     public static let spill: Float = 16
 
-    /// How far from the droplet a plate drains away or swells out, in points.
-    static let drain: Float = 26
     /// How wide the gooey necks between the liquid's shapes are, in points.
     static let goo: Float = 16
-    /// How far around the trailing end its body and the plate it drains reach.
+    /// How far around the trailing end the plate around it reaches.
     static let tailReach: Float = 60
     /// The share of a glide the trailing end waits before following.
     static let tailWait: Float = 0.12
@@ -61,10 +60,6 @@ public enum SpaceGlow {
         public var y: Float
         public var velocity: Float
         public var tail: Float
-        /// The tiles the liquid drains from and swells into (`Spring.source`
-        /// and `Spring.target`); the same tile at rest.
-        public var source: Float
-        public var target: Float
         /// Seconds since the selection changed, for the rim's light sweep.
         public var sinceSelect: Float
         /// A free-running clock in seconds, for the glow's slow drift and breathing.
@@ -75,9 +70,9 @@ public enum SpaceGlow {
         public var sidebar: Rgb
 
         public init(railWidth: Float, tileHalf: Float, tileRadius: Float, tiles: [Float], y: Float, velocity: Float,
-                    tail: Float, source: Float, target: Float, sinceSelect: Float, time: Float, colors: [Rgb], sidebar: Rgb) {
+                    tail: Float, sinceSelect: Float, time: Float, colors: [Rgb], sidebar: Rgb) {
             self.railWidth = railWidth; self.tileHalf = tileHalf; self.tileRadius = tileRadius; self.tiles = tiles
-            self.y = y; self.velocity = velocity; self.tail = tail; self.source = source; self.target = target
+            self.y = y; self.velocity = velocity; self.tail = tail
             self.sinceSelect = sinceSelect; self.time = time
             self.colors = colors; self.sidebar = sidebar
         }
@@ -95,9 +90,6 @@ public enum SpaceGlow {
         public var velocity: Float
         /// The trailing end.
         public var tail: Float
-        /// Where the liquid drains from: where the glide set off at rest, kept
-        /// through new targets mid-flight.
-        public var source: Float
         private var from: Float
         private var tailFrom: Float
         private var to: Float
@@ -106,11 +98,8 @@ public enum SpaceGlow {
         private var duration: Float = 0
 
         public static func at(_ y: Float) -> Spring {
-            Spring(y: y, velocity: 0, tail: y, source: y, from: y, tailFrom: y, to: y)
+            Spring(y: y, velocity: 0, tail: y, from: y, tailFrom: y, to: y)
         }
-
-        /// Where the liquid swells into: the glide's end.
-        public var target: Float { to }
 
         /// Advances `dt` seconds toward `target`. Returns false once settled.
         @discardableResult
@@ -120,7 +109,6 @@ public enum SpaceGlow {
             if target != to {
                 // The glide starts where the plate is now.
                 dt = 0
-                if duration <= 0 { source = y }
                 let span = target - y
                 duration = min(0.24 + abs(span) * 0.0008, 0.42)
                 // It leaves at two to three times its average speed, faster if
@@ -214,13 +202,9 @@ public enum SpaceGlow {
     }
 
     /// The rows of the rail a frame draws, in points from its top: `reach`
-    /// around the leading end, and around the trailing end and the source and
-    /// target tiles, whose plates light the rim at the rail's edge all through
-    /// a glide.
+    /// around the leading end, and the trailing end with the plate around it.
     public static func band(_ f: Frame) -> (Float, Float) {
-        [f.tail, f.source, f.target].reduce((f.y - reach, f.y + reach)) { band, end in
-            (min(band.0, end - tailReach), max(band.1, end + tailReach))
-        }
+        (min(f.y - reach, f.tail - tailReach), max(f.y + reach, f.tail + tailReach))
     }
 
     /// Rasterises rows `top..<top + rows` (in device pixels, `scale` per point) of
@@ -279,27 +263,25 @@ public enum SpaceGlow {
         let h = f.tileHalf
         let cx = w * 0.5
         let (qx, qy) = (px - cx, py - f.y)
-        // A plate around a tile, `a` of the way out of the sidebar: at 0 a
-        // sliver past the rail's edge, too far to touch it; at 1 around the
-        // tile, running on under the sidebar.
-        func plateAround(_ t: Float, _ a: Float) -> Float {
-            let (left, right) = (mix(w + 9.5, 6, a), w + 10)
-            let (halfW, halfH) = ((right - left) * 0.5, mix(9, h + 5, a))
-            return sdBox(px - (left + right) * 0.5, py - t, halfW, halfH, min(f.tileRadius + 2, halfW, halfH))
-        }
-        // The source's plate drains into the sidebar as the trailing end leaves
-        // it, and the target's swells out as the leading end arrives.
-        func out(_ end: Float, _ t: Float) -> Float { smoothstep(drain, 0, abs(end - t)) }
-        var plate = plateAround(f.target, out(f.y, f.target))
-        if f.source != f.target {
-            plate = smin(plate, plateAround(f.source, out(f.tail, f.source)), goo)
-        }
-        // Between the ends the liquid's body runs down the rail's edge, in the
-        // gutter between the tiles and the sidebar, thinning as it stretches;
-        // gooey necks join it to the plates.
+        // The liquid wraps the tiles the whole way: a plate-sized blob at each
+        // end, from just inside the rail's left edge out under the sidebar,
+        // and a body between them, joined by gooey necks. As it stretches the
+        // ends slim a little and the body pinches in from the left, so it
+        // parts and gathers like a drop rather than sliding.
         let length = abs(f.y - f.tail)
-        let halfW = 10 * (40 / (40 + length)).squareRoot()
-        plate = smin(plate, sdBox(px - (w - 3), py - (f.y + f.tail) * 0.5, halfW, length * 0.5 + halfW, halfW), goo)
+        let stretch = smoothstep(0, 40, length)
+        let k = goo * min(length / 20, 1) + 0.01
+        let (left, right) = (Float(6), w + 10)
+        func end(_ t: Float) -> Float {
+            let halfH = h + 5 - 5 * stretch
+            return sdBox(px - (left + right) * 0.5, py - t, (right - left) * 0.5, halfH, min(f.tileRadius + 2, halfH))
+        }
+        let neck = left + 14 * stretch * length / (length + 40)
+        let halfLen = length * 0.5
+        var plate = end(f.y)
+        plate = smin(plate, end(f.tail), k)
+        plate = smin(plate, sdBox(px - (neck + right) * 0.5, py - (f.y + f.tail) * 0.5, (right - neck) * 0.5, halfLen,
+                                  min(f.tileRadius + 2, halfLen)), k)
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there), which keeps CPU rendering cheap.
         if plate > 16 && px < w - 12 {
@@ -455,7 +437,6 @@ public enum SpaceGlow {
 
     constant float REACH = 150.0f;
     constant float SPILL = 16.0f;
-    constant float DRAIN = 26.0f;
     constant float GOO = 16.0f;
 
     struct Glow {
@@ -464,7 +445,7 @@ public enum SpaceGlow {
         float4 color0;  // colors[0], the band's top in points
         float4 color1;  // colors[1], the tile count
         float4 sidebar; // sidebar, the drawable's left edge in points
-        float4 ends;    // tail, source, target, unused
+        float4 tail;    // the trailing end, unused
     };
 
     struct GlowVertex {
@@ -520,14 +501,6 @@ public enum SpaceGlow {
         return v;
     }
 
-    // A plate around the tile at t, a of the way out of the sidebar: at 0 a
-    // sliver past the rail's edge; at 1 around the tile, on under the sidebar.
-    static float plate_around(float px, float py, float t, float a, float w, float h, float radius) {
-        float left = mix(w + 9.5f, 6.0f, a), right = w + 10.0f;
-        float half_w = (right - left) * 0.5f, half_h = mix(9.0f, h + 5.0f, a);
-        return sd_box(px - (left + right) * 0.5f, py - t, half_w, half_h, min(radius + 2.0f, min(half_w, half_h)));
-    }
-
     // The point's premultiplied colour; `light` and `rim_out` get the light's
     // colour and the rim's strength there, which the spill carries on.
     static float4 shade(constant Glow &f, constant float *tiles, uint count, float px, float py, float pixel,
@@ -536,19 +509,23 @@ public enum SpaceGlow {
         rim_out = 0.0f;
         float w = f.rail.x, h = f.rail.y, radius = f.rail.z, y = f.rail.w;
         float since_select = f.motion.y;
-        float tail = f.ends.x, source = f.ends.y, target = f.ends.z;
+        float tail = f.tail.x;
         float cx = w * 0.5f;
         float qx = px - cx, qy = py - y;
-        // The target's plate swells out as the leading end arrives; the
-        // source's drains into the sidebar as the trailing end leaves it.
-        float plate = plate_around(px, py, target, smooth_step(DRAIN, 0.0f, fabs(y - target)), w, h, radius);
-        if (source != target) {
-            plate = smin(plate, plate_around(px, py, source, smooth_step(DRAIN, 0.0f, fabs(tail - source)), w, h, radius), GOO);
-        }
-        // The body runs down the gutter by the rail's edge, thinning as it stretches.
+        // A plate-sized blob at each end and a body between them that pinches
+        // in from the left as it stretches, joined by gooey necks.
         float length = fabs(y - tail);
-        float body_w = 10.0f * sqrt(40.0f / (40.0f + length));
-        plate = smin(plate, sd_box(px - (w - 3.0f), py - (y + tail) * 0.5f, body_w, length * 0.5f + body_w, body_w), GOO);
+        float stretch = smooth_step(0.0f, 40.0f, length);
+        float k = GOO * min(length / 20.0f, 1.0f) + 0.01f;
+        float left = 6.0f, right = w + 10.0f;
+        float end_h = h + 5.0f - 5.0f * stretch;
+        float end_r = min(radius + 2.0f, end_h);
+        float plate = sd_box(px - (left + right) * 0.5f, py - y, (right - left) * 0.5f, end_h, end_r);
+        plate = smin(plate, sd_box(px - (left + right) * 0.5f, py - tail, (right - left) * 0.5f, end_h, end_r), k);
+        float neck = left + 14.0f * stretch * length / (length + 40.0f);
+        float half_len = length * 0.5f;
+        plate = smin(plate, sd_box(px - (neck + right) * 0.5f, py - (y + tail) * 0.5f, (right - neck) * 0.5f, half_len,
+                                   min(radius + 2.0f, half_len)), k);
         if (plate > 16.0f && px < w - 12.0f) {
             return float4(0.0f);
         }
@@ -686,7 +663,7 @@ final class SpaceGlowRenderer: @unchecked Sendable {
                 SIMD4<Float>(a[0], a[1], a[2], 0),
                 SIMD4<Float>(b[0], b[1], b[2], Float(min(frame.tiles.count, 256))),
                 SIMD4<Float>(s[0], s[1], s[2], left),
-                SIMD4<Float>(frame.tail, frame.source, frame.target, 0),
+                SIMD4<Float>(frame.tail, 0, 0, 0),
             ]
             // Metal needs bytes to bind even when no tile is near.
             let tiles = frame.tiles.isEmpty ? [Float(0)] : Array(frame.tiles.prefix(256))
@@ -1190,7 +1167,7 @@ private final class SpaceGlowDriver: @unchecked Sendable {
         let frame = SpaceGlow.Frame(
             railWidth: s.geometry.x, tileHalf: s.geometry.y, tileRadius: s.geometry.z,
             tiles: s.centers.filter { abs($0 - y) < SpaceGlow.reach + 60 },
-            y: y, velocity: s.spring.velocity, tail: s.spring.tail, source: s.spring.source, target: s.spring.target,
+            y: y, velocity: s.spring.velocity, tail: s.spring.tail,
             sinceSelect: s.reduceMotion ? 5 : min(Float(now - s.selectedAt), 5),
             time: s.time, colors: SpaceGlow.colorsAt(s.centers, s.palettes, y), sidebar: s.sidebar)
         // The band's rows, as `render` would draw them.
