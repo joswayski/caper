@@ -1,10 +1,12 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import Wordmark from "../components/Wordmark";
 
 // Mailbox that answers privacy and account-deletion requests.
 const CONTACT = "privacy@caper.chat";
 const UPDATED = "November 29, 2026";
+const LINK =
+  "rounded-[2px] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4";
 
 export const Route = createFileRoute("/privacy")({
   head: () => ({ meta: [{ title: "Privacy — Caper" }] }),
@@ -68,8 +70,12 @@ function Privacy() {
           <p>
             Voice calls travel through Cloudflare’s real-time network to the other people in the call. We don’t record
             calls. We do keep a record of when you join and leave each voice channel, which we use to count time spent
-            in voice, including the totals on our public stats page; the stats page shows only totals, never who was in
-            a call. The microphone test in audio settings runs on your device and isn’t uploaded.
+            in voice, including the totals on our public{" "}
+            <Link className={LINK} to="/stats">
+              stats page
+            </Link>
+            ; the stats page shows only totals, never who was in a call. The microphone test in audio settings runs on
+            your device and isn’t uploaded.
           </p>
         </Section>
 
@@ -77,7 +83,11 @@ function Privacy() {
           <p>
             We don’t sell your data or run third-party tracking analytics. Caper sets a single cookie to keep you signed
             in. If you open the GIF and sticker picker, your device connects directly to KLIPY, which may include
-            sponsored GIF results on mobile under KLIPY’s own privacy policy.
+            sponsored GIF results on mobile under KLIPY’s own{" "}
+            <a className={LINK} href="https://klipy.com/support/privacy-policy" rel="noreferrer" target="_blank">
+              privacy policy
+            </a>
+            .
           </p>
         </Section>
 
@@ -111,23 +121,21 @@ function Privacy() {
           <p>
             You can change your username, display name, and profile picture at any time. To get a copy of your data,
             email{" "}
-            <a
-              className="rounded-[2px] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4"
-              href={`mailto:${CONTACT}`}
-            >
+            <a className={LINK} href={`mailto:${CONTACT}`}>
               {CONTACT}
             </a>{" "}
-            from the address you sign in with. To delete your account, see below.
+            from the address you sign in with. To delete your account, see{" "}
+            <a className={LINK} href="#delete-account">
+              below
+            </a>
+            .
           </p>
         </Section>
 
         <Section title="Delete your account" id="delete-account">
           <p>
             Email{" "}
-            <a
-              className="rounded-[2px] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4"
-              href={`mailto:${CONTACT}?subject=Delete%20my%20Caper%20account`}
-            >
+            <a className={LINK} href={`mailto:${CONTACT}?subject=Delete%20my%20Caper%20account`}>
               {CONTACT}
             </a>{" "}
             from the address you sign in with and ask us to delete your Caper account. Privacy settings in every Caper
