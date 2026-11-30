@@ -63,9 +63,14 @@ import kotlinx.coroutines.delay
     return now
 }
 
-/** "· 3:00 PM for Bob" beside a time picked in yours, or "· 9:00 AM for you" beside one picked in theirs. */
-private fun otherZoneTime(at: Instant, audience: ScheduleAudience, theirs: Boolean, own: ZoneId, hour24: Boolean): String? {
-    val zone = audience.recipientZone ?: return null
+/**
+ * "· 3:00 PM for Bob" beside a time picked in yours, or "· 9:00 AM for you" beside one picked in theirs; in a
+ * channel, the time for up to [limit] people elsewhere: "3:00 PM for Bob · 6:00 AM for Dana".
+ */
+private fun otherZoneTime(at: Instant, audience: ScheduleAudience, theirs: Boolean, own: ZoneId, hour24: Boolean, limit: Int = 2): String? {
+    val zone = audience.recipientZone
+        ?: return audience.examples.take(limit).takeIf { it.isNotEmpty() }
+            ?.joinToString(" · ") { (name, theirZone) -> "${scheduleClock(at.atZone(theirZone), hour24)} for $name" }
     return if (theirs) "${scheduleClock(at.atZone(own), hour24)} for you" else "${scheduleClock(at.atZone(zone), hour24)} for ${audience.recipientName}"
 }
 
@@ -170,7 +175,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
                 Text(scheduleClock(ZonedDateTime.of(date, time, zone), hour24), maxLines = 1)
             }
         }
-        otherZoneTime(at, zones.audience, zones.theirs, zones.own, hour24)?.let { Text(it, color = TextMuted, fontSize = 12.sp) }
+        otherZoneTime(at, zones.audience, zones.theirs, zones.own, hour24, limit = 3)?.let { Text(it, color = TextMuted, fontSize = 12.sp) }
         error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(close, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }

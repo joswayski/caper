@@ -182,8 +182,8 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
 @Serializable data class ScheduledMessageList(val scheduled: List<ScheduledMessage>)
 /** `GET /api/conversations/{id}/time-zones`' one-to-one DM recipient; [timeZone] is null until their device reports one. */
 @Serializable data class TimeZoneRecipient(val name: String, val timeZone: String? = null)
-/** [members] readers (not you) in [timeZone]. */
-@Serializable data class TimeZoneMembers(val timeZone: String, val members: Int)
+/** [members] readers (not you) in [timeZone]; [example] names one of them, whoever posted there most recently. */
+@Serializable data class TimeZoneMembers(val timeZone: String, val members: Int, val example: String? = null)
 /**
  * Who a message in a conversation reaches, not counting you: the [recipient] of a one-to-one DM, the other
  * readers by zone (largest first) and [unknown] readers whose devices have not reported a zone.

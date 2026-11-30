@@ -638,9 +638,11 @@ it changes: `PUT /api/account/time-zone` `{"timeZone"}` → the same, stored on
 
 `GET /api/conversations/{channelId}/time-zones` → who a message there reaches,
 not counting the viewer:
-`{"recipient":{"name","timeZone"|null}|null,"zones":[{"timeZone","members"}],"unknown":n}`.
+`{"recipient":{"name","timeZone"|null}|null,"zones":[{"timeZone","members","example"}],"unknown":n}`.
 `recipient` is the other person of a one-to-one DM; `zones` counts everyone
-else who can read the conversation, largest first; `unknown` counts those whose
+else who can read the conversation, largest first, and `example` is the display
+name of one of them: whoever posted most recently among the conversation's
+last 500 messages, else the first alphabetically. `unknown` counts those whose
 devices have not reported a zone. No read access → 404 `conversation not found`.
 
 #### API
@@ -712,6 +714,11 @@ Every client offers the same flow:
 4. In channels and group DMs whose readers (you included) span more than one
    UTC offset right now: `This will notify people across N time zones.`, N
    being the number of distinct offsets (New York and Toronto count once).
+   Up to three people on other offsets illustrate it, one per offset, the
+   offsets with the most readers first, by first name: each preset shows two
+   (`9:00 AM · 3:00 PM for Bob · 6:00 AM for Dana`) and the dialog shows three
+   under its fields (`That's 3:00 PM for Bob, 6:00 AM for Dana and 7:30 PM for
+   Raj.`; native clients separate them with `·`).
 5. Scheduling clears the composer and its synced draft (its files stay staged
    for the scheduled message) and shows `Scheduled for <when>.` briefly, with
    `today`/`tomorrow` in lower case (`Scheduled for tomorrow at 9:00 AM.`).

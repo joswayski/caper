@@ -1,6 +1,7 @@
 package chat.caper.android
 
 import chat.caper.android.model.ConversationTimeZones
+import chat.caper.android.model.TimeZoneMembers
 import chat.caper.android.model.ScheduledMessage
 import java.time.DayOfWeek
 import java.time.Duration
@@ -85,11 +86,37 @@ internal fun offsetCount(zones: Collection<String>, now: Instant): Int =
     zones.mapNotNullTo(HashSet()) { zoneOrNull(it)?.rules?.getOffset(now) }.size
 
 /**
+ * Up to [limit] people a channel message reaches on other clocks than [own]'s, one per UTC offset, the offsets
+ * with the most people first: "3:00 PM for Bob" gives a feel for who is asleep. Zones sharing an offset (New York
+ * and Toronto) count as one, named after the largest of them that names someone.
+ */
+internal fun zoneExamples(zones: List<TimeZoneMembers>, own: ZoneId, now: Instant, limit: Int): List<Pair<String, ZoneId>> {
+    class Group(var members: Int = 0, var example: Pair<String, ZoneId>? = null)
+    val mine = own.rules.getOffset(now)
+    val groups = LinkedHashMap<ZoneOffset, Group>()
+    for (entry in zones) {
+        val zone = zoneOrNull(entry.timeZone) ?: continue
+        val offset = zone.rules.getOffset(now)
+        if (offset == mine) continue
+        val group = groups.getOrPut(offset) { Group() }
+        group.members += entry.members
+        val first = entry.example?.trim()?.split(Regex("\\s+"))?.first()?.takeIf { it.isNotEmpty() }
+        if (group.example == null && first != null) group.example = first to zone
+    }
+    return groups.entries.mapNotNull { (offset, group) -> group.example?.let { Triple(offset.totalSeconds, group.members, it) } }
+        .sortedWith(compareByDescending<Triple<Int, Int, Pair<String, ZoneId>>> { it.second }.thenBy { it.first })
+        .take(limit).map { it.third }
+}
+
+/**
  * Who a message reaches, for the Schedule menu and dialog: in a one-to-one DM whose recipient reported a zone
  * with another offset than [own], their [recipientName] and [recipientZone]; elsewhere, how many UTC offsets
- * the readers ([own] included) span now, [zoneCount].
+ * the readers ([own] included) span now, [zoneCount], and a few of them on other clocks, [examples].
  */
-internal data class ScheduleAudience(val recipientName: String? = null, val recipientZone: ZoneId? = null, val zoneCount: Int = 1) {
+internal data class ScheduleAudience(
+    val recipientName: String? = null, val recipientZone: ZoneId? = null, val zoneCount: Int = 1,
+    val examples: List<Pair<String, ZoneId>> = emptyList(),
+) {
     /** "This will notify people across N time zones.", for two or more offsets. */
     val notice: String? get() = if (recipientZone == null && zoneCount >= 2) "This will notify people across $zoneCount time zones." else null
 }
@@ -100,7 +127,7 @@ internal fun scheduleAudience(zones: ConversationTimeZones?, own: ZoneId, now: I
         val theirs = zoneOrNull(recipient.timeZone)?.takeIf { it.rules.getOffset(now) != own.rules.getOffset(now) }
         return ScheduleAudience(recipient.name.takeIf { theirs != null }, theirs)
     }
-    return ScheduleAudience(zoneCount = offsetCount(zones.zones.map { it.timeZone } + own.id, now))
+    return ScheduleAudience(zoneCount = offsetCount(zones.zones.map { it.timeZone } + own.id, now), examples = zoneExamples(zones.zones, own, now, 3))
 }
 
 /** Pending and failed messages are listed; sent and canceled ones leave. */

@@ -22,6 +22,7 @@ import {
   clockTime,
   deviceTimeZone,
   getScheduled,
+  firstName,
   offsetCount,
   offsetMinutes,
   receiveScheduled,
@@ -30,6 +31,7 @@ import {
   scheduleWhenInSentence,
   subscribeScheduled,
   wallClock,
+  zoneExamples,
   zonedTime,
   zoneName,
   type ConversationTimeZones,
@@ -55,6 +57,8 @@ function lookupZones(channelId: string) {
 export interface ScheduleAudience {
   recipient?: { name: string; first: string; timeZone: string };
   spread: number;
+  /** In a channel or group DM: a few people on other clocks, to show who a time reaches. */
+  examples: { name: string; timeZone: string }[];
 }
 
 function useAudience(channelId: string | undefined, active: boolean): ScheduleAudience {
@@ -71,19 +75,23 @@ function useAudience(channelId: string | undefined, active: boolean): ScheduleAu
   }, [channelId, active]);
   return useMemo(() => {
     const info = zones?.channelId === channelId ? zones?.value : undefined;
-    if (!info) return { spread: 0 };
+    if (!info) return { spread: 0, examples: [] };
     const now = Date.now();
     const mine = myZone();
     const theirs = info.recipient?.timeZone;
     if (info.recipient) {
       return theirs && offsetMinutes(now, theirs) !== offsetMinutes(now, mine)
         ? {
-            recipient: { name: info.recipient.name, first: info.recipient.name.split(/\s+/)[0], timeZone: theirs },
+            recipient: { name: info.recipient.name, first: firstName(info.recipient.name), timeZone: theirs },
             spread: 0,
+            examples: [],
           }
-        : { spread: 0 };
+        : { spread: 0, examples: [] };
     }
-    return { spread: offsetCount([mine, ...info.zones.map((zone) => zone.timeZone)], now) };
+    return {
+      spread: offsetCount([mine, ...info.zones.map((zone) => zone.timeZone)], now),
+      examples: zoneExamples(info.zones, mine, now, 3),
+    };
   }, [zones, channelId]);
 }
 
@@ -127,6 +135,11 @@ function SpreadNotice({ audience }: { audience: ScheduleAudience }) {
   ) : null;
 }
 
+/** The moment for a few people elsewhere: "3:00 PM for Bob · 11:00 PM for Carol". */
+function exampleClocks(at: number, audience: ScheduleAudience, limit: number) {
+  return audience.examples.slice(0, limit).map((example) => `${clockTime(at, example.timeZone)} for ${example.name}`);
+}
+
 /** The same moment on the other clock: "3:00 PM for Bob" or "9:00 AM your time". */
 function otherClock(at: number, audience: ScheduleAudience, theirs: boolean) {
   const recipient = audience.recipient;
@@ -135,6 +148,10 @@ function otherClock(at: number, audience: ScheduleAudience, theirs: boolean) {
     ? `${clockTime(at, myZone())} your time`
     : `${clockTime(at, recipient.timeZone)} for ${recipient.first}`;
 }
+
+/** "a", "a and b", "a, b and c". */
+const listed = (items: string[]) =>
+  items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 
 /** The clock button beside Send and its menu. */
 export function ScheduleButton({
@@ -214,7 +231,11 @@ export function ScheduleButton({
               {presets.map((preset) => (
                 <button key={preset.label} type="button" role="menuitem" onClick={() => pick(preset.at)}>
                   <span>{preset.label}</span>
-                  {audience.recipient && <small>{otherClock(preset.at, audience, theirs)}</small>}
+                  {audience.recipient ? (
+                    <small>{otherClock(preset.at, audience, theirs)}</small>
+                  ) : (
+                    audience.examples.length > 0 && <small>{exampleClocks(preset.at, audience, 2).join(" · ")}</small>
+                  )}
                 </button>
               ))}
               <hr />
@@ -385,6 +406,9 @@ export function ScheduleDialog({
       </div>
       {at !== undefined && audience.recipient && (
         <p className="chat-schedule-other">That’s {otherClock(at, audience, theirs)}.</p>
+      )}
+      {at !== undefined && !audience.recipient && audience.examples.length > 0 && (
+        <p className="chat-schedule-other">That’s {listed(exampleClocks(at, audience, 3))}.</p>
       )}
       <SpreadNotice audience={audience} />
       {error && (

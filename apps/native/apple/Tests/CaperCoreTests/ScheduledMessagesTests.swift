@@ -160,6 +160,31 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertNil(menu.recipientTimeLabel)
     }
 
+    func testChannelNamesOnePersonPerOtherOffsetBusiestFirst() throws {
+        let zones = try JSONDecoder().decode(ConversationTimeZones.self, from: Data(#"""
+            {"recipient":null,"unknown":0,"zones":[
+              {"timeZone":"Europe/Madrid","members":3,"example":"Bob Smith"},
+              {"timeZone":"Asia/Kolkata","members":2,"example":"Raj"},
+              {"timeZone":"America/Toronto","members":5,"example":"Tom"},
+              {"timeZone":"Europe/Paris","members":2,"example":"Eve"},
+              {"timeZone":"Asia/Tokyo","members":1,"example":"Carol"},
+              {"timeZone":"Pacific/Auckland","members":4}]}
+            """#.utf8))
+        let now = at("2026-12-02T12:00:00Z")
+        // Toronto shares New York's clock; Madrid and Paris are one offset of
+        // 5, named after Madrid; Auckland names nobody, so it is skipped.
+        XCTAssertEqual(zones.examples(viewer: newYork, now: now, limit: 2).map(\.name), ["Bob", "Raj"])
+        XCTAssertEqual(zones.examples(viewer: newYork, now: now, limit: 3).map(\.name), ["Bob", "Raj", "Carol"])
+        XCTAssertEqual(zones.examples(viewer: TimeZone(identifier: "Europe/Madrid")!, now: now, limit: 3).map(\.name),
+                       ["Tom", "Raj", "Carol"])
+        // Wednesday 7:00 AM in New York: Later today at 9:00 AM is 3:00 PM in
+        // Madrid and 7:30 PM in Kolkata; the dialog names a third person.
+        let menu = ScheduleMenu.build(now: now, viewer: newYork, zones: zones, recipientTime: false, locale: locale)
+        XCTAssertEqual(menu.choices.first.map { plain($0.label) }, "Later today at 9:00 AM · 3:00 PM for Bob · 7:30 PM for Raj")
+        XCTAssertEqual(menu.otherSide(at("2026-12-02T14:00:00Z"), viewer: newYork, locale: locale).map(plain),
+                       "3:00 PM for Bob · 7:30 PM for Raj · 11:00 PM for Carol")
+    }
+
     func testTimeZonesDecode() throws {
         let decoded = try JSONDecoder().decode(ConversationTimeZones.self, from: Data(
             #"{"recipient":{"name":"Bob","timeZone":null},"zones":[{"timeZone":"Europe/London","members":2}],"unknown":1}"#.utf8))

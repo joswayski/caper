@@ -25,8 +25,8 @@ export interface ScheduledMessage {
 export interface ConversationTimeZones {
   /** The other person of a one-to-one DM. */
   recipient: { name: string; timeZone: string | null } | null;
-  /** Everyone else who can read it, by zone. */
-  zones: { timeZone: string; members: number }[];
+  /** Everyone else who can read it, by zone, with one of them named. */
+  zones: { timeZone: string; members: number; example?: string }[];
   unknown: number;
 }
 
@@ -72,10 +72,16 @@ export function conversationTimeZones(value: unknown): ConversationTimeZones {
         }
       : null;
   const zones = Array.isArray(body.zones)
-    ? body.zones.filter(
-        (zone): zone is { timeZone: string; members: number } =>
-          !!zone && typeof zone.timeZone === "string" && typeof zone.members === "number",
-      )
+    ? body.zones
+        .filter(
+          (zone): zone is ConversationTimeZones["zones"][number] =>
+            !!zone && typeof zone.timeZone === "string" && typeof zone.members === "number",
+        )
+        .map(({ timeZone, members, example }) => ({
+          timeZone,
+          members,
+          ...(typeof example === "string" && example.trim() ? { example: example.trim() } : {}),
+        }))
     : [];
   return { recipient, zones, unknown: typeof body.unknown === "number" ? body.unknown : 0 };
 }
@@ -186,6 +192,41 @@ export function schedulePresets(now: number, zone: string): SchedulePreset[] {
 export function offsetCount(zones: string[], now: number) {
   return new Set(zones.map((zone) => offsetMinutes(now, zone))).size;
 }
+
+/**
+ * Up to `limit` people a channel message reaches on other clocks than
+ * `viewer`'s, one per UTC offset, the offsets with the most people first:
+ * "3:00 PM for Bob" gives a feel for who is asleep. Zones sharing an offset
+ * (New York and Toronto) count as one.
+ */
+export function zoneExamples(
+  zones: ConversationTimeZones["zones"],
+  viewer: string,
+  now: number,
+  limit: number,
+): { name: string; timeZone: string }[] {
+  const mine = offsetMinutes(now, viewer);
+  const groups = new Map<number, { members: number; example?: { name: string; timeZone: string } }>();
+  for (const zone of zones) {
+    const offset = offsetMinutes(now, zone.timeZone);
+    if (offset === mine) continue;
+    const group = groups.get(offset) ?? { members: 0 };
+    group.members += zone.members;
+    // Zones arrive largest first, so the first named one represents its offset.
+    if (!group.example && zone.example) group.example = { name: firstName(zone.example), timeZone: zone.timeZone };
+    groups.set(offset, group);
+  }
+  return [...groups.entries()]
+    .filter((entry): entry is [number, { members: number; example: { name: string; timeZone: string } }] =>
+      Boolean(entry[1].example),
+    )
+    .sort(([a, x], [b, y]) => y.members - x.members || a - b)
+    .slice(0, limit)
+    .map(([, group]) => group.example);
+}
+
+/** "Bob" for "Bob Smith". */
+export const firstName = (name: string) => name.trim().split(/\s+/)[0];
 
 // --- Words ------------------------------------------------------------------
 

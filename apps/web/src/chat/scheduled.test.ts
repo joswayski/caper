@@ -7,6 +7,7 @@ import {
   receiveScheduled,
   scheduledMessage,
   schedulePresets,
+  zoneExamples,
   zonedTime,
 } from "./scheduled.ts";
 
@@ -76,6 +77,27 @@ it("counts distinct current offsets, not zone names", () => {
   const at = Date.parse("2026-12-02T12:00:00Z");
   expect(offsetCount([NY, "America/Toronto"], at)).toBe(1);
   expect(offsetCount([NY, "America/Toronto", "Europe/Madrid", "Europe/Paris", "Asia/Kolkata"], at)).toBe(3);
+});
+
+it("names one person per other offset, the busiest offsets first", () => {
+  const at = Date.parse("2026-12-02T12:00:00Z");
+  const zones = [
+    { timeZone: "Europe/Madrid", members: 3, example: "Bob Smith" },
+    { timeZone: "Asia/Kolkata", members: 2, example: "Raj" },
+    // Toronto shares New York's clock, so it is never an example.
+    { timeZone: "America/Toronto", members: 5, example: "Tom" },
+    { timeZone: "Europe/Paris", members: 2, example: "Eve" },
+    { timeZone: "Asia/Tokyo", members: 1, example: "Carol" },
+    { timeZone: "Pacific/Auckland", members: 4 },
+  ];
+  // Madrid and Paris are one offset of 5, named after Madrid's larger group;
+  // Auckland names nobody, so it is skipped rather than shown blank.
+  expect(zoneExamples(zones, NY, at, 2)).toEqual([
+    { name: "Bob", timeZone: "Europe/Madrid" },
+    { name: "Raj", timeZone: "Asia/Kolkata" },
+  ]);
+  expect(zoneExamples(zones, NY, at, 3).map((example) => example.name)).toEqual(["Bob", "Raj", "Carol"]);
+  expect(zoneExamples(zones, "Europe/Madrid", at, 3).map((example) => example.name)).toEqual(["Tom", "Raj", "Carol"]);
 });
 
 describe("the account's scheduled messages", () => {

@@ -5550,8 +5550,16 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
     let alice = person(&pool, "alice").await;
     let bob = person(&pool, "bob").await;
     let carol = person(&pool, "carol").await;
-    let (space_id, _) = space(&pool, &alice, &[&bob, &carol]).await;
-    let general = channel(&pool, space_id, "general", false, &[&alice, &bob, &carol]).await;
+    let dave = person(&pool, "dave").await;
+    let (space_id, _) = space(&pool, &alice, &[&bob, &carol, &dave]).await;
+    let general = channel(
+        &pool,
+        space_id,
+        "general",
+        false,
+        &[&alice, &bob, &carol, &dave],
+    )
+    .await;
     let secret = channel(&pool, space_id, "secret", true, &[&alice]).await;
     let dm = direct(&h, &alice, "bob").await;
     let chat = Chat::new(
@@ -5560,7 +5568,11 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
     );
 
     // Devices report IANA zones; abbreviations and unknown names are refused.
-    for (who, zone) in [(&alice, "America/New_York"), (&bob, "Europe/Madrid")] {
+    for (who, zone) in [
+        (&alice, "America/New_York"),
+        (&bob, "Europe/Madrid"),
+        (&dave, "Europe/Madrid"),
+    ] {
         let (status, body) = call(
             &h.app,
             "PUT",
@@ -5585,7 +5597,8 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
         assert_eq!(status, StatusCode::BAD_REQUEST, "{zone}");
     }
 
-    // A DM names the recipient's zone; a channel counts everyone else's.
+    // A DM names the recipient's zone; a channel counts everyone else's and
+    // names one person per zone, alphabetically until someone posts.
     let zones = |channel: String| {
         let app = h.app.clone();
         let token = alice.token.clone();
@@ -5606,11 +5619,12 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
     assert_eq!(
         zones(dm.clone()).await,
         json!({"recipient": {"name": "Bob", "timeZone": "Europe/Madrid"},
-               "zones": [{"timeZone": "Europe/Madrid", "members": 1}], "unknown": 0})
+               "zones": [{"timeZone": "Europe/Madrid", "members": 1, "example": "Bob"}], "unknown": 0})
     );
     assert_eq!(
         zones(general.clone()).await,
-        json!({"recipient": null, "zones": [{"timeZone": "Europe/Madrid", "members": 1}], "unknown": 1})
+        json!({"recipient": null, "zones": [{"timeZone": "Europe/Madrid", "members": 2, "example": "Bob"}],
+               "unknown": 1})
     );
     let (status, _) = call(
         &h.app,
@@ -5807,4 +5821,11 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
         .map(|s| s["status"].as_str().unwrap())
         .collect();
     assert_eq!(statuses, vec!["failed"]);
+
+    // Whoever in a zone posted most recently becomes its example.
+    send(&h, &dave, &general, "morning from Madrid", None).await;
+    assert_eq!(
+        zones(general.clone()).await["zones"],
+        json!([{"timeZone": "Europe/Madrid", "members": 2, "example": "Dave"}])
+    );
 }

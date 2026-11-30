@@ -489,10 +489,12 @@ async fn set_time_zone(
 
 /// `GET /api/conversations/{channel}/time-zones` → who a message here
 /// reaches, by time zone, not counting the viewer:
-/// `{"recipient": {"name","timeZone"}|null, "zones": [{"timeZone","members"}],
+/// `{"recipient": {"name","timeZone"}|null, "zones": [{"timeZone","members","example"}],
 ///   "unknown": n}`. `recipient` is the other person in a one-to-one DM;
 /// `zones` counts everyone else who can read the conversation, largest first,
-/// and `unknown` those whose devices have not reported a zone yet.
+/// with `example` naming one of them (whoever posted here most recently, so
+/// it is likely someone the viewer knows), and `unknown` those whose devices
+/// have not reported a zone yet.
 async fn time_zones(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -509,7 +511,7 @@ async fn time_zones(
     .await
     .map_err(database_error)?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "conversation not found"))?;
-    let zones: Vec<(Option<String>, i64)> = sqlx::query_as(
+    let zones: Vec<(Option<String>, i64, String)> = sqlx::query_as(
         "WITH readers AS (
            SELECT sm.user_id FROM public.channels c
              JOIN public.spaces s ON s.id=c.space_id AND s.deleted_at IS NULL
@@ -517,9 +519,21 @@ async fn time_zones(
            WHERE c.id=$1 AND public.can_view_channel(c.id,sm.user_id)
            UNION SELECT low_user_id FROM public.direct_conversations WHERE channel_id=$1
            UNION SELECT high_user_id FROM public.direct_conversations WHERE channel_id=$1
-           UNION SELECT user_id FROM public.direct_group_members WHERE channel_id=$1 AND deleted_at IS NULL)
-         SELECT u.time_zone, count(*) FROM readers r JOIN public.users u ON u.id=r.user_id AND u.deleted_at IS NULL
-         WHERE u.id<>$2 GROUP BY u.time_zone ORDER BY count(*) DESC, u.time_zone",
+           UNION SELECT user_id FROM public.direct_group_members WHERE channel_id=$1 AND deleted_at IS NULL),
+         recent AS (
+           SELECT cs.user_id, max(m.channel_seq) AS seq FROM (
+             SELECT session_id, channel_seq FROM public.messages
+             WHERE channel_id=$1 AND deleted_at IS NULL ORDER BY channel_seq DESC LIMIT 500) m
+           JOIN public.chat_sessions cs ON cs.id=m.session_id GROUP BY cs.user_id),
+         people AS (
+           SELECT u.time_zone, u.display_name, count(*) OVER (PARTITION BY u.time_zone) AS members,
+                  row_number() OVER (PARTITION BY u.time_zone
+                                     ORDER BY recent.seq DESC NULLS LAST, u.display_name, u.id) AS rank
+           FROM readers r JOIN public.users u ON u.id=r.user_id AND u.deleted_at IS NULL
+           LEFT JOIN recent ON recent.user_id=u.id
+           WHERE u.id<>$2)
+         SELECT time_zone, members, display_name FROM people WHERE rank=1
+         ORDER BY members DESC, time_zone",
     )
     .bind(channel_id)
     .bind(user)
@@ -538,12 +552,14 @@ async fn time_zones(
     .map_err(database_error)?;
     let unknown: i64 = zones
         .iter()
-        .filter(|(zone, _)| zone.is_none())
-        .map(|(_, count)| count)
+        .filter(|(zone, _, _)| zone.is_none())
+        .map(|(_, count, _)| count)
         .sum();
     let zones: Vec<Value> = zones
         .into_iter()
-        .filter_map(|(zone, members)| Some(json!({"timeZone": zone?, "members": members})))
+        .filter_map(|(zone, members, example)| {
+            Some(json!({"timeZone": zone?, "members": members, "example": example}))
+        })
         .collect();
     Ok(Json(json!({
         "recipient": recipient.map(|(name, zone)| json!({"name": name, "timeZone": zone})),

@@ -68,6 +68,14 @@ public struct ConversationTimeZones: Decodable, Equatable, Sendable {
     public struct Zone: Decodable, Equatable, Sendable {
         public let timeZone: String
         public let members: Int
+        /// One of them, whoever posted there most recently.
+        public let example: String?
+    }
+    /// Someone a channel message reaches on another clock than yours.
+    public struct Example: Equatable, Sendable {
+        /// Their first name.
+        public let name: String
+        public let zone: TimeZone
     }
     /// The other person of a one-to-one DM.
     public let recipient: Recipient?
@@ -101,6 +109,28 @@ public struct ConversationTimeZones: Decodable, Equatable, Sendable {
             if let known = TimeZone(identifier: zone.timeZone) { offsets.insert(known.secondsFromGMT(for: now)) }
         }
         return offsets.count
+    }
+
+    /// Up to `limit` people a channel message reaches on other clocks than
+    /// yours, one per UTC offset, the offsets with the most people first:
+    /// "3:00 PM for Bob" gives a feel for who is asleep. Zones sharing an
+    /// offset count as one, named after the largest of them naming someone.
+    public func examples(viewer: TimeZone, now: Date, limit: Int) -> [Example] {
+        guard recipient == nil else { return [] }
+        let mine = viewer.secondsFromGMT(for: now)
+        var order: [Int] = [], members: [Int: Int] = [:], named: [Int: Example] = [:]
+        for entry in zones {
+            guard let zone = TimeZone(identifier: entry.timeZone) else { continue }
+            let offset = zone.secondsFromGMT(for: now)
+            guard offset != mine else { continue }
+            if members[offset] == nil { order.append(offset) }
+            members[offset, default: 0] += entry.members
+            let first = entry.example?.split(whereSeparator: \.isWhitespace).first.map(String.init)
+            if named[offset] == nil, let first { named[offset] = Example(name: first, zone: zone) }
+        }
+        return order.filter { named[$0] != nil }
+            .sorted { (members[$0] ?? 0, -$0) > (members[$1] ?? 0, -$1) }
+            .prefix(limit).compactMap { named[$0] }
     }
 
     /// Channels and group DMs spanning more than one offset.
@@ -303,7 +333,8 @@ public struct ScheduleMenu: Equatable {
     public struct Choice: Equatable {
         /// "Tomorrow at 9:00 AM".
         public let title: String
-        /// The other side's time in a DM across zones: "3:00 PM for Bob" or "3:00 AM for you".
+        /// The other side's time in a DM across zones: "3:00 PM for Bob" or "3:00 AM for you";
+        /// in a channel, a couple of people elsewhere: "3:00 PM for Bob · 6:00 AM for Dana".
         public let detail: String?
         public let date: Date
         /// What the menu shows: "Tomorrow at 9:00 AM · 3:00 PM for Bob".
@@ -319,6 +350,8 @@ public struct ScheduleMenu: Equatable {
     public let recipientZone: TimeZone?
     /// The switch's choice: true picks the recipient's zone.
     public let usesRecipientZone: Bool
+    /// In a channel or group DM: a few people on other clocks.
+    public let examples: [ConversationTimeZones.Example]
     /// The zone the presets and dialog use, and the one stored.
     public let zone: TimeZone
     public let choices: [Choice]
@@ -333,19 +366,31 @@ public struct ScheduleMenu: Equatable {
         let usesRecipient = recipientTime && recipientZone != nil
         let picked = usesRecipient ? recipientZone ?? viewer : viewer
         let heading = recipientZone.flatMap { zone in name.map { "It's \(ScheduleTime.clock(now, in: zone, locale: locale)) for \($0)" } }
+        let examples = zones?.examples(viewer: viewer, now: now, limit: 3) ?? []
         let choices = ScheduleTime.presets(now: now, zone: picked).map { preset in
             Choice(title: ScheduleTime.title(preset, in: picked, locale: locale),
-                   detail: otherSide(preset.date, recipientZone: recipientZone, name: name, usesRecipient: usesRecipient, viewer: viewer, locale: locale),
+                   detail: otherSide(preset.date, recipientZone: recipientZone, name: name, usesRecipient: usesRecipient, viewer: viewer, locale: locale)
+                       ?? exampleClocks(preset.date, examples.prefix(2), locale: locale),
                    date: preset.date)
         }
         return ScheduleMenu(heading: heading, notice: zones?.spreadNotice(viewer: viewer, now: now), recipientName: name,
-                            recipientZone: name == nil ? nil : recipientZone, usesRecipientZone: usesRecipient, zone: picked, choices: choices)
+                            recipientZone: name == nil ? nil : recipientZone, usesRecipientZone: usesRecipient,
+                            examples: examples, zone: picked, choices: choices)
     }
 
-    /// A time's other side in a DM across zones, for the dialog's picked time as for presets.
+    /// "3:00 PM for Bob · 6:00 AM for Dana", or nil without anyone.
+    private static func exampleClocks(_ date: Date, _ examples: ArraySlice<ConversationTimeZones.Example>,
+                                      locale: Locale) -> String? {
+        examples.isEmpty ? nil : examples.map { "\(ScheduleTime.clock(date, in: $0.zone, locale: locale)) for \($0.name)" }
+            .joined(separator: " · ")
+    }
+
+    /// A time's other side in a DM across zones, or up to three people
+    /// elsewhere in a channel, for the dialog's picked time.
     public func otherSide(_ date: Date, viewer: TimeZone, locale: Locale = .current) -> String? {
         Self.otherSide(date, recipientZone: recipientZone, name: recipientName,
                        usesRecipient: usesRecipientZone, viewer: viewer, locale: locale)
+            ?? Self.exampleClocks(date, examples.prefix(3), locale: locale)
     }
 
     private static func otherSide(_ date: Date, recipientZone: TimeZone?, name: String?, usesRecipient: Bool,

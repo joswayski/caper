@@ -79,6 +79,22 @@ class ScheduledMessagesTest {
         assertNull(scheduleAudience(ConversationTimeZones(recipient = TimeZoneRecipient("Bob", null)), newYork, now).recipientZone)
     }
 
+    @Test fun `a channel names one person per other offset, the busiest offsets first`() {
+        val now = Instant.parse("2026-12-02T12:00:00Z")
+        val zones = listOf(
+            TimeZoneMembers("Europe/Madrid", 3, "Bob Smith"), TimeZoneMembers("Asia/Kolkata", 2, "Raj"),
+            // Toronto shares New York's clock, so it is never an example.
+            TimeZoneMembers("America/Toronto", 5, "Tom"), TimeZoneMembers("Europe/Paris", 2, "Eve"),
+            TimeZoneMembers("Asia/Tokyo", 1, "Carol"), TimeZoneMembers("Pacific/Auckland", 4),
+        )
+        // Madrid and Paris are one offset of 5, named after Madrid; Auckland names nobody, so it is skipped.
+        assertEquals(listOf("Bob" to ZoneId.of("Europe/Madrid"), "Raj" to ZoneId.of("Asia/Kolkata")), zoneExamples(zones, newYork, now, 2))
+        assertEquals(listOf("Bob", "Raj", "Carol"), zoneExamples(zones, newYork, now, 3).map { it.first })
+        assertEquals(listOf("Tom", "Raj", "Carol"), zoneExamples(zones, ZoneId.of("Europe/Madrid"), now, 3).map { it.first })
+        assertEquals(listOf("Bob", "Raj", "Carol"),
+            scheduleAudience(ConversationTimeZones(zones = zones), newYork, now).examples.map { it.first })
+    }
+
     @Test fun `device zones are IANA names, never bare offsets`() {
         assertEquals("America/New_York", deviceTimeZone(newYork))
         assertEquals("UTC", deviceTimeZone(ZoneId.of("UTC")))
