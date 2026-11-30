@@ -146,10 +146,11 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               </dd>
             </div>
           )}
-          {/* Voice history starts in November 2026. A call is one stretch of voice in a
-              channel or DM, from the first join until everyone left. */}
+          {/* Voice history starts in November 2026. Minutes in voice sum every
+              participant's stay; a call is one stretch of voice from first join
+              until everyone left. */}
           {stats && (
-            <Stat name="Voice calls" value={stats.voiceCalls}>
+            <Stat name="Minutes in voice" value={stats.voiceMinutes}>
               <Parts parts={voiceParts(stats)} />
             </Stat>
           )}
@@ -178,12 +179,11 @@ function averageCall(minutes: number, calls: number) {
   return average < 10 ? Math.round(average * 10) / 10 : Math.round(average);
 }
 
-/** Sub-lines under Voice calls: wall-clock total, average, and longest (once there are multiple calls). */
+/** Sub-lines under Minutes in voice: call count, average length, and longest call (once there are multiple calls). */
 export function voiceParts(
-  stats: Pick<Stats, "voiceCalls" | "voiceMinutes" | "voiceCallMinutes" | "longestVoiceCallMinutes">,
+  stats: Pick<Stats, "voiceCalls" | "voiceCallMinutes" | "longestVoiceCallMinutes">,
 ): [number, string][] {
-  const totalMinutes = stats.voiceCallMinutes ?? stats.voiceMinutes;
-  const parts: [number, string][] = [[totalMinutes, plural(totalMinutes, "minute")]];
+  const parts: [number, string][] = [[stats.voiceCalls, plural(stats.voiceCalls, "call")]];
   if (stats.voiceCallMinutes !== undefined && stats.voiceCalls > 0) {
     parts.push([averageCall(stats.voiceCallMinutes, stats.voiceCalls), "minute average call"]);
   }

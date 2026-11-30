@@ -26,39 +26,36 @@ describe("stats formatting", () => {
     expect(formatUpdatedAt("2026-11-29T05:00:00.000Z", base)).toBe("1 day ago");
   });
 
-  it("builds consistent wall-clock voice call parts", () => {
+  it("builds voice sub-lines under Minutes in voice", () => {
     expect(
       voiceParts({
         voiceCalls: 4,
-        voiceMinutes: 146,
         voiceCallMinutes: 135,
         longestVoiceCallMinutes: 60,
       }),
     ).toEqual([
-      [135, "minutes"],
+      [4, "calls"],
       [34, "minute average call"],
       [60, "minute longest call"],
     ]);
 
-    // Single call omits redundant longest call and uses singular minute.
+    // Single call omits redundant longest call and uses singular call.
     expect(
       voiceParts({
         voiceCalls: 1,
-        voiceMinutes: 3,
         voiceCallMinutes: 1,
         longestVoiceCallMinutes: 1,
       }),
     ).toEqual([
-      [1, "minute"],
+      [1, "call"],
       [1, "minute average call"],
     ]);
 
-    // Older API without voiceCallMinutes or longestVoiceCallMinutes falls back to voiceMinutes.
+    // Older API without voiceCallMinutes or longestVoiceCallMinutes still shows call count.
     expect(
       voiceParts({
         voiceCalls: 3,
-        voiceMinutes: 12,
       }),
-    ).toEqual([[12, "minutes"]]);
+    ).toEqual([[3, "calls"]]);
   });
 });
