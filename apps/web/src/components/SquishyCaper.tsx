@@ -202,6 +202,72 @@ function buildEyeNode(
       );
       return g;
     }
+    case "love":
+      return svgEl("path", {
+        d: heartPath(x, y + 0.4, 5.6),
+        class: "squishy-caper-eye-heart",
+        transform: `rotate(${tiltDeg} ${x} ${y})`,
+      });
+    case "starry":
+      return svgEl("path", {
+        d: starPath(x, y, 6.2, 2.7),
+        class: "squishy-caper-eye-star",
+        transform: `rotate(${tiltDeg + Math.sin(elapsed * 8) * 10} ${x} ${y})`,
+      });
+    case "smug": {
+      const g = svgEl("g", { transform: `rotate(${tiltDeg} ${x} ${y})` });
+      g.append(
+        svgEl("path", {
+          d: `M ${x - 4.8} ${y - 1.2} L ${x + 4.8} ${y - 1.2} A 4.8 4.4 0 0 1 ${x - 4.8} ${y - 1.2} Z`,
+          class: "squishy-caper-face-fill",
+        }),
+        svgEl("path", {
+          d: `M ${x - 5.4} ${y - 1.4} L ${x + 5.4} ${y - 1.4}`,
+          class: "squishy-caper-face-stroke-thin",
+        }),
+      );
+      return g;
+    }
+    case "shy":
+      return svgEl("path", {
+        d: `M ${x - 4.2} ${y - 0.8} Q ${x} ${y + 3.6} ${x + 4.2} ${y - 0.8}`,
+        class: "squishy-caper-face-stroke",
+        transform: `rotate(${tiltDeg} ${x} ${y})`,
+      });
+    case "giggle":
+      return svgEl("path", {
+        d: isLeft
+          ? `M ${x - 4.6} ${y - 3.2} L ${x + 3.2} ${y + 0.4} L ${x - 4.6} ${y + 3.8}`
+          : `M ${x + 4.6} ${y - 3.2} L ${x - 3.2} ${y + 0.4} L ${x + 4.6} ${y + 3.8}`,
+        class: "squishy-caper-face-stroke",
+        transform: `rotate(${tiltDeg} ${x} ${y})`,
+      });
+    case "surprised": {
+      const g = svgEl("g", { transform: `rotate(${tiltDeg} ${x} ${y})` });
+      g.append(
+        svgEl("circle", { cx: x, cy: y + 0.6, r: 5.2, class: "squishy-caper-face-fill" }),
+        svgEl("circle", { cx: x - 1.6, cy: y - 1.1, r: 1.9, class: "squishy-caper-eye-glint" }),
+        svgEl("path", {
+          d: `M ${x - 4.4} ${y - 6.6} Q ${x} ${y - 9.2} ${x + 4.4} ${y - 6.6}`,
+          class: "squishy-caper-face-stroke-thin",
+        }),
+      );
+      return g;
+    }
+    case "sleepy": {
+      const g = svgEl("g", { transform: `rotate(${tiltDeg} ${x} ${y})` });
+      g.append(
+        svgEl("path", {
+          d: `M ${x - 4.6} ${y + 0.2} Q ${x} ${y + 4.4} ${x + 4.6} ${y + 0.2}`,
+          class: "squishy-caper-face-stroke-thin",
+        }),
+        svgEl("path", {
+          d: `M ${x - 4.4} ${y - 2.6} L ${x + 4.4} ${y - 2.6}`,
+          class: "squishy-caper-face-stroke-thin",
+        }),
+      );
+      return g;
+    }
     case "idle":
     default:
       return svgEl("ellipse", {
@@ -236,6 +302,8 @@ function buildMouthNode(x: number, y: number, mood: SquishyMood, tiltDeg: number
         transform: `rotate(${tiltDeg} ${x} ${y})`,
       });
     case "happy":
+    case "love":
+    case "starry":
       return svgEl("path", {
         d: `M ${x - 7.5} ${y - 1.2} Q ${x} ${y + 8.5} ${x + 7.5} ${y - 1.2}`,
         class: "squishy-caper-face-stroke",
@@ -264,6 +332,42 @@ function buildMouthNode(x: number, y: number, mood: SquishyMood, tiltDeg: number
     case "worried":
       return svgEl("path", {
         d: `M ${x - 5.5} ${y + 3.2} Q ${x} ${y - 2.5} ${x + 5.5} ${y + 3.2}`,
+        class: "squishy-caper-face-stroke-thin",
+        transform: `rotate(${tiltDeg} ${x} ${y})`,
+      });
+    case "smug":
+      return svgEl("path", {
+        d: `M ${x - 5.5} ${y + 1.6} Q ${x + 1.2} ${y + 3.8} ${x + 6.8} ${y - 2.2}`,
+        class: "squishy-caper-face-stroke",
+        transform: `rotate(${tiltDeg} ${x} ${y})`,
+      });
+    case "shy":
+      return svgEl("path", {
+        d: `M ${x - 5.4} ${y + 0.4} Q ${x - 2.7} ${y + 3.8} ${x} ${y + 0.6} Q ${x + 2.7} ${y + 3.8} ${x + 5.4} ${y + 0.4}`,
+        class: "squishy-caper-face-stroke-thin",
+        transform: `rotate(${tiltDeg} ${x} ${y})`,
+      });
+    case "giggle":
+      return svgEl("path", {
+        d: `M ${x - 7.2} ${y - 1.2} L ${x + 7.2} ${y - 1.2} Q ${x} ${y + 10.2} ${x - 7.2} ${y - 1.2} Z`,
+        class: "squishy-caper-mouth-open",
+        transform: `rotate(${tiltDeg} ${x} ${y})`,
+      });
+    case "surprised":
+      return svgEl("ellipse", {
+        cx: x,
+        cy: y + 1.6,
+        rx: 3.4,
+        ry: 4.1,
+        class: "squishy-caper-face-fill",
+        transform: `rotate(${tiltDeg} ${x} ${y})`,
+      });
+    case "sleepy":
+      return svgEl("ellipse", {
+        cx: x,
+        cy: y + 1.8,
+        rx: 2.8,
+        ry: 3.3,
         class: "squishy-caper-face-stroke-thin",
         transform: `rotate(${tiltDeg} ${x} ${y})`,
       });
@@ -580,6 +684,91 @@ export default function SquishyCaper({
     };
   }, []);
 
+  const activePointerIdRef = useRef<number | null>(null);
+
+  const toNormalized = (clientX: number, clientY: number): { nx: number; ny: number } => {
+    const el = svgRef.current;
+    if (!el) return { nx: 0, ny: 0 };
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return { nx: 0, ny: 0 };
+    const vx = ((clientX - rect.left) / rect.width) * VIEW_SIZE;
+    const vy = ((clientY - rect.top) / rect.height) * VIEW_SIZE;
+    return {
+      nx: (vx - CX) / RADIUS,
+      ny: (vy - CY) / RADIUS,
+    };
+  };
+
+  const finishRelease = (pointerId?: number) => {
+    if (pointerId !== undefined && activePointerIdRef.current !== null && pointerId !== activePointerIdRef.current) {
+      return;
+    }
+    const capturedId = activePointerIdRef.current;
+    activePointerIdRef.current = null;
+    if (capturedId !== null && stageRef.current) {
+      try {
+        if (stageRef.current.hasPointerCapture?.(capturedId)) {
+          stageRef.current.releasePointerCapture?.(capturedId);
+        }
+      } catch {
+        // Capture may already have been released by the browser.
+      }
+    }
+    const state = stateRef.current;
+    if (!state || !state.pressed) return;
+    const result = releaseSquishy(state);
+    if (state.mood === "dizzy") recordSquishEvent(0, 1);
+    onInteractionRef.current?.({ type: "release", pokes: result.pokes, flung: result.flung });
+    playSquishySound(releaseSoundFor(state.mood), state.pokes, mutedRef.current);
+    syncDomRef.current();
+  };
+  const finishReleaseRef = useRef(finishRelease);
+  finishReleaseRef.current = finishRelease;
+
+  // Global release safety net: guarantees drags never stay stuck if pointer capture is lost,
+  // the pointer releases over an iframe/outside the window, focus blurs, or a context menu opens.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onWindowPointerUp = (event: globalThis.PointerEvent) => {
+      finishReleaseRef.current(event.pointerId);
+    };
+    const onWindowPointerCancel = (event: globalThis.PointerEvent) => {
+      finishReleaseRef.current(event.pointerId);
+    };
+    const onWindowBlurOrMenu = () => {
+      finishReleaseRef.current();
+    };
+    const onWindowDragMove = (event: globalThis.PointerEvent) => {
+      const state = stateRef.current;
+      if (!state?.pressed) return;
+      if (event.pointerType === "mouse" && (event.buttons & 1) === 0) {
+        finishReleaseRef.current();
+        return;
+      }
+      if (activePointerIdRef.current !== null && event.pointerId !== activePointerIdRef.current) return;
+      const el = svgRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const vx = ((event.clientX - rect.left) / rect.width) * VIEW_SIZE;
+      const vy = ((event.clientY - rect.top) / rect.height) * VIEW_SIZE;
+      moveSquishy(state, (vx - CX) / RADIUS, (vy - CY) / RADIUS);
+    };
+
+    window.addEventListener("pointerup", onWindowPointerUp);
+    window.addEventListener("pointercancel", onWindowPointerCancel);
+    window.addEventListener("pointermove", onWindowDragMove, { passive: true });
+    window.addEventListener("blur", onWindowBlurOrMenu);
+    window.addEventListener("contextmenu", onWindowBlurOrMenu);
+    return () => {
+      window.removeEventListener("pointerup", onWindowPointerUp);
+      window.removeEventListener("pointercancel", onWindowPointerCancel);
+      window.removeEventListener("pointermove", onWindowDragMove);
+      window.removeEventListener("blur", onWindowBlurOrMenu);
+      window.removeEventListener("contextmenu", onWindowBlurOrMenu);
+    };
+  }, []);
+
   // Watch the cursor anywhere in the window so the caper eagerly follows your mouse,
   // then falls back to its sneaky left/right "crossing the street" look after brief stillness.
   useEffect(() => {
@@ -590,7 +779,13 @@ export default function SquishyCaper({
       if (event.pointerType === "touch") return;
       const state = stateRef.current;
       const el = svgRef.current;
-      if (!state || !el || state.pressed) return;
+      if (!state || !el) return;
+      if (state.pressed) {
+        if (event.pointerType === "mouse" && (event.buttons & 1) === 0) {
+          finishReleaseRef.current();
+        }
+        return;
+      }
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const centerX = rect.left + rect.width / 2;
@@ -626,26 +821,18 @@ export default function SquishyCaper({
     };
   }, [trackWindowPointer]);
 
-  const toNormalized = (clientX: number, clientY: number): { nx: number; ny: number } => {
-    const el = svgRef.current;
-    if (!el) return { nx: 0, ny: 0 };
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return { nx: 0, ny: 0 };
-    const vx = ((clientX - rect.left) / rect.width) * VIEW_SIZE;
-    const vy = ((clientY - rect.top) / rect.height) * VIEW_SIZE;
-    return {
-      nx: (vx - CX) / RADIUS,
-      ny: (vy - CY) / RADIUS,
-    };
-  };
-
   const handlePointerEnter = () => {
     onInteractionRef.current?.({ type: "hover", pokes: stateRef.current!.pokes });
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 && event.pointerType === "mouse") return;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    activePointerIdRef.current = event.pointerId;
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic or unsupported pointers fall back to window listeners.
+    }
     const { nx, ny } = toNormalized(event.clientX, event.clientY);
     pressSquishy(stateRef.current!, nx, ny);
     recordSquishEvent(1, 0);
@@ -655,28 +842,28 @@ export default function SquishyCaper({
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const state = stateRef.current!;
+    if (state.pressed) {
+      if (event.pointerType === "mouse" && (event.buttons & 1) === 0) {
+        finishRelease();
+        return;
+      }
+      if (activePointerIdRef.current !== null && event.pointerId !== activePointerIdRef.current) return;
+    }
     const { nx, ny } = toNormalized(event.clientX, event.clientY);
-    moveSquishy(stateRef.current!, nx, ny);
+    moveSquishy(state, nx, ny);
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
-    }
-    const wasPressed = stateRef.current!.pressed;
-    const result = releaseSquishy(stateRef.current!);
-    if (wasPressed) {
-      if (stateRef.current!.mood === "dizzy") recordSquishEvent(0, 1);
-      onInteractionRef.current?.({ type: "release", pokes: result.pokes, flung: result.flung });
-      playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
-    }
-    syncDomRef.current();
+    finishRelease(event.pointerId);
   };
 
-  const handlePointerCancel = () => {
-    const result = releaseSquishy(stateRef.current!);
-    onInteractionRef.current?.({ type: "release", pokes: result.pokes, flung: result.flung });
-    syncDomRef.current();
+  const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    finishRelease(event.pointerId);
+  };
+
+  const handleLostPointerCapture = (event: PointerEvent<HTMLDivElement>) => {
+    finishRelease(event.pointerId);
   };
 
   const handlePointerLeave = () => {
@@ -716,14 +903,17 @@ export default function SquishyCaper({
         ref={stageRef}
         role="img"
         tabIndex={0}
+        draggable={false}
         aria-label="Squishy Caper mascot — drag, press, or press Space to squish"
         className="squishy-caper-stage"
         style={{ width: size, height: size }}
+        onDragStart={(event) => event.preventDefault()}
         onPointerEnter={handlePointerEnter}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
         onPointerLeave={handlePointerLeave}
         onKeyDown={handleKeyDown}
       >

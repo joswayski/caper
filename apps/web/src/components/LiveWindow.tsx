@@ -32,18 +32,21 @@ interface Shockwave {
 
 const BUBBLE_COLORS = ["#6f9948", "#77a659", "#b9d9a3", "#4cc970"] as const;
 /**
- * Give the Caper time to do its sneaky left/right "crossing the street" look
- * and let visitors hover or squish it before bursting into the live demo.
+ * Give the Caper a quick, playful peek before bursting into the live demo.
  */
-const MIN_INTRO_MS = 3_000;
-/** Extra breathing room while hovering directly over the Caper so it doesn't vanish mid-reach. */
-const HOVER_GRACE_MS = 1_800;
-/** Extra playtime after each squish/poke/fling so visitors can keep playing before the burst. */
-const PLAY_GRACE_MS = 2_600;
+const MIN_INTRO_MS = 1_400;
+/** Brief breathing room while hovering directly over the Caper. */
+const HOVER_GRACE_MS = 700;
+/** Short extra playtime when poking/squishing, always bounded by MAX_INTRO_MS. */
+const PLAY_GRACE_MS = 1_100;
+/** Hard cap on hover/click grace extensions once /demo is ready. */
+const MAX_INTRO_MS = 4_000;
+/** Absolute ceiling even if a pointer is still held down so the demo always reveals. */
+const HARD_MAX_INTRO_MS = 5_000;
 /** Anticipation crouch before the Caper pops open into the live window. */
 const POP_ANTICIPATION_MS = 180;
 /** Ceiling so the demo reveals even if the frame message is never delivered. */
-const READY_FALLBACK_MS = 6_000;
+const READY_FALLBACK_MS = 4_000;
 /** Remove the overlay and particle canvas once the burst settles. */
 const FX_CLEANUP_MS = 820;
 
@@ -128,7 +131,7 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     return () => observer.disconnect();
   }, []);
 
-  // Wait for /demo to paint AND let the sneaky peek + any active squishing finish before bursting open.
+  // Wait for /demo to paint AND let the sneaky peek + brief squishing finish before bursting open.
   useEffect(() => {
     const frame = frameRef.current;
     const now = performance.now();
@@ -149,6 +152,7 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
       if (poppingStarted) return;
       poppingStarted = true;
       window.clearTimeout(fallbackTimer);
+      window.clearTimeout(hardMaxTimer);
       window.clearTimeout(delayTimer);
 
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -176,8 +180,6 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
       const state = interactionRef.current;
       if (!state.demoReady) return;
       window.clearTimeout(delayTimer);
-      // Never yank the Caper away mid-grab!
-      if (state.pressed) return;
 
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (reduced) {
@@ -185,11 +187,29 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
         return;
       }
 
-      const wait = Math.max(0, state.earliestRevealAt - performance.now());
+      const hardDeadline = state.mountedAt + HARD_MAX_INTRO_MS;
+      const nowMs = performance.now();
+      // While the user is actively holding down the mascot, wait until release — up to HARD_MAX_INTRO_MS.
+      if (state.pressed && nowMs < hardDeadline) {
+        delayTimer = window.setTimeout(
+          () => {
+            beginPop();
+          },
+          Math.max(0, hardDeadline - nowMs),
+        );
+        return;
+      }
+
+      const cappedTarget = Math.min(state.earliestRevealAt, state.mountedAt + MAX_INTRO_MS);
+      const wait = Math.max(0, cappedTarget - nowMs);
       delayTimer = window.setTimeout(() => {
-        // Re-check in case the user grabbed it right before the timer fired.
-        if (interactionRef.current.pressed) return;
-        const remaining = interactionRef.current.earliestRevealAt - performance.now();
+        const current = interactionRef.current;
+        const currentNow = performance.now();
+        if (current.pressed && currentNow < hardDeadline) {
+          scheduleReveal();
+          return;
+        }
+        const remaining = Math.min(current.earliestRevealAt, current.mountedAt + MAX_INTRO_MS) - currentNow;
         if (remaining > 16) {
           scheduleReveal();
           return;
@@ -221,12 +241,17 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     frame?.addEventListener("load", ping);
     ping();
     const fallbackTimer = window.setTimeout(markReady, READY_FALLBACK_MS);
+    const hardMaxTimer = window.setTimeout(() => {
+      interactionRef.current.demoReady = true;
+      beginPop();
+    }, HARD_MAX_INTRO_MS);
 
     return () => {
       scheduleRevealRef.current = () => undefined;
       window.removeEventListener("message", onMessage);
       frame?.removeEventListener("load", ping);
       window.clearTimeout(fallbackTimer);
+      window.clearTimeout(hardMaxTimer);
       window.clearTimeout(delayTimer);
       window.clearTimeout(popTimer);
       window.clearTimeout(cleanupTimer);
@@ -237,10 +262,11 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     if (phaseRef.current !== "loading") return;
     const state = interactionRef.current;
     const now = performance.now();
+    const cap = state.mountedAt + MAX_INTRO_MS;
     switch (event.type) {
       case "hover":
         state.hovering = true;
-        state.earliestRevealAt = Math.max(state.earliestRevealAt, now + HOVER_GRACE_MS);
+        state.earliestRevealAt = Math.min(cap, Math.max(state.earliestRevealAt, now + HOVER_GRACE_MS));
         scheduleRevealRef.current();
         break;
       case "leave":
@@ -249,16 +275,16 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
         break;
       case "press":
         state.pressed = true;
-        state.earliestRevealAt = Math.max(state.earliestRevealAt, now + PLAY_GRACE_MS);
+        state.earliestRevealAt = Math.min(cap, Math.max(state.earliestRevealAt, now + PLAY_GRACE_MS));
         scheduleRevealRef.current();
         break;
       case "release":
         state.pressed = false;
-        state.earliestRevealAt = Math.max(state.earliestRevealAt, now + PLAY_GRACE_MS);
+        state.earliestRevealAt = Math.min(cap, Math.max(state.earliestRevealAt, now + PLAY_GRACE_MS));
         scheduleRevealRef.current();
         break;
       case "poke":
-        state.earliestRevealAt = Math.max(state.earliestRevealAt, now + PLAY_GRACE_MS);
+        state.earliestRevealAt = Math.min(cap, Math.max(state.earliestRevealAt, now + PLAY_GRACE_MS));
         scheduleRevealRef.current();
         break;
     }

@@ -58,4 +58,18 @@ final class SquishyCaperTests: XCTestCase {
             XCTAssertEqual(String(data: wav[8..<12], encoding: .ascii), "WAVE")
         }
     }
+
+    func testRapidPokesCycleDiverseEmotions() {
+        let engine = SquishyCaperEngine(reducedMotion: false)
+        var seen: [SquishyCaperEngine.Mood] = []
+        var dizzyCount = 0
+        for _ in 0..<14 {
+            engine.step(rawDt: 0.1)
+            engine.poke(fling: false)
+            if engine.mood == .dizzy { dizzyCount += 1 }
+            if !seen.contains(engine.mood) { seen.append(engine.mood) }
+        }
+        XCTAssertEqual(dizzyCount, 1)
+        XCTAssertGreaterThanOrEqual(seen.count, 8)
+    }
 }

@@ -232,6 +232,55 @@ pub enum Mood {
     Blep,
     Dizzy,
     Worried,
+    Love,
+    Starry,
+    Smug,
+    Shy,
+    Giggle,
+    Surprised,
+    Sleepy,
+}
+
+const RELEASE_MOOD_CYCLE: [Mood; 16] = [
+    Mood::Happy,
+    Mood::Giggle,
+    Mood::Surprised,
+    Mood::Shy,
+    Mood::Blep,
+    Mood::Love,
+    Mood::Smug,
+    Mood::Starry,
+    Mood::Happy,
+    Mood::Shy,
+    Mood::Giggle,
+    Mood::Sleepy,
+    Mood::Starry,
+    Mood::Blep,
+    Mood::Love,
+    Mood::Smug,
+];
+
+const FLING_CALLOUTS: [&str; 4] = ["wheee!", "spinny!", "woozy!", "weee!"];
+const RAPID_DIZZY_CALLOUTS: [&str; 3] = ["whoaaa!", "too fast!", "so dizzy!"];
+
+fn pick_word(words: &[&'static str], pokes: u32) -> &'static str {
+    words[(pokes.saturating_sub(1) as usize) % words.len()]
+}
+
+fn callout_for_mood(mood: Mood, pokes: u32) -> &'static str {
+    match mood {
+        Mood::Happy => pick_word(&["boing!", "squish!", "bloop!", "plop!"], pokes),
+        Mood::Giggle => pick_word(&["hehehe!", "giggle!", "tickles!"], pokes),
+        Mood::Surprised => pick_word(&["oh!", "boop!", "bonk!", "huh?!"], pokes),
+        Mood::Shy => pick_word(&["eep!", "heehee", "stahp~"], pokes),
+        Mood::Blep => pick_word(&["blep!", "mlem!", "extra briny!"], pokes),
+        Mood::Love => pick_word(&["aww ♥", "luv u!", "sweet!"], pokes),
+        Mood::Smug => pick_word(&["heh.", "smooth.", "nice."], pokes),
+        Mood::Starry => pick_word(&["sparkly!", "ooh!", "shiny!"], pokes),
+        Mood::Sleepy => pick_word(&["yawn…", "cozy…", "zzz"], pokes),
+        Mood::Dizzy => pick_word(&FLING_CALLOUTS, pokes),
+        _ => pick_word(&POKE_CALLOUTS, pokes),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,6 +452,13 @@ impl SquishyCaper {
             return Some(match self.mood {
                 Mood::Dizzy => "whoaaa—dizzy!!".to_owned(),
                 Mood::Blep => "blep.".to_owned(),
+                Mood::Love => "aww, thanks!".to_owned(),
+                Mood::Starry => "oooh, shiny!".to_owned(),
+                Mood::Smug => "too smooth.".to_owned(),
+                Mood::Shy => "heehee, stop it~".to_owned(),
+                Mood::Giggle => "hey, that tickles!".to_owned(),
+                Mood::Surprised => "whoa, boop!".to_owned(),
+                Mood::Sleepy => "five more minutes…".to_owned(),
                 _ if self.pokes >= 10 => format!("{} squishes! new record?", self.pokes),
                 _ if self.pokes >= 6 => "okay okay, still loading!".to_owned(),
                 _ if self.pokes >= 3 => "hey, that tickles!".to_owned(),
@@ -427,10 +483,20 @@ impl SquishyCaper {
 
         if self.reduced_motion {
             self.pokes = self.pokes.saturating_add(1);
-            let cycle = [Mood::Happy, Mood::Blep, Mood::Squished];
+            let cycle = [
+                Mood::Happy,
+                Mood::Giggle,
+                Mood::Blep,
+                Mood::Love,
+                Mood::Starry,
+                Mood::Shy,
+                Mood::Smug,
+                Mood::Surprised,
+                Mood::Sleepy,
+            ];
             self.mood = cycle[(self.pokes as usize - 1) % cycle.len()];
             self.mood_timer = 1.6;
-            let text = POKE_CALLOUTS[(self.pokes as usize - 1) % POKE_CALLOUTS.len()];
+            let text = callout_for_mood(self.mood, self.pokes);
             self.callout = Some(Callout {
                 text,
                 x: 0.0,
@@ -499,33 +565,23 @@ impl SquishyCaper {
         self.pull_vx -= self.pull_x * 5.2;
         self.pull_vy -= self.pull_y * 5.2;
 
-        if flung || self.rapid_pokes >= 6 {
+        let rapid_burst = !flung && self.rapid_pokes >= 9;
+        if flung || rapid_burst {
+            self.rapid_pokes = 0;
             let dir = if self.pull_x >= 0.0 { 1.0 } else { -1.0 };
             self.spin_v += dir * if flung { 14.5 } else { 12.0 };
             self.mood = Mood::Dizzy;
             self.mood_timer = 2.1;
-            self.spawn_particles(8, true);
+            self.spawn_particles(8, Some(ParticleKind::Star));
+            let text = if flung {
+                pick_word(&FLING_CALLOUTS, self.pokes)
+            } else {
+                pick_word(&RAPID_DIZZY_CALLOUTS, self.pokes)
+            };
             self.callout = Some(Callout {
-                text: if flung { "wheee!" } else { "whoaaa!" },
+                text,
                 x: (self.pull_x * 0.4).clamp(-0.5, 0.5),
                 y: -0.95,
-                age: 0.0,
-                max_age: 0.95,
-            });
-        } else if self.pokes.is_multiple_of(5) || self.rapid_pokes == 4 {
-            let dir = if self.pokes.is_multiple_of(2) {
-                1.0
-            } else {
-                -1.0
-            };
-            self.spin_v += dir * 4.5;
-            self.mood = Mood::Blep;
-            self.mood_timer = 1.9;
-            self.spawn_particles(5, false);
-            self.callout = Some(Callout {
-                text: "blep!",
-                x: 0.1,
-                y: -0.92,
                 age: 0.0,
                 max_age: 0.95,
             });
@@ -535,13 +591,31 @@ impl SquishyCaper {
             } else {
                 -1.0
             };
-            self.spin_v += dir * 3.2;
-            self.mood = Mood::Happy;
-            self.mood_timer = 1.5;
-            self.spawn_particles(4, false);
-            let text = POKE_CALLOUTS[(self.pokes as usize - 1) % POKE_CALLOUTS.len()];
+            let mood = RELEASE_MOOD_CYCLE[(self.pokes as usize - 1) % RELEASE_MOOD_CYCLE.len()];
+            let spin_boost = match mood {
+                Mood::Blep | Mood::Starry => 4.5,
+                Mood::Sleepy => 1.8,
+                _ => 3.2,
+            };
+            self.spin_v += dir * spin_boost;
+            self.mood = mood;
+            self.mood_timer = match mood {
+                Mood::Blep | Mood::Love | Mood::Starry => 1.9,
+                _ => 1.6,
+            };
+            let bias = match mood {
+                Mood::Love | Mood::Shy => Some(ParticleKind::Heart),
+                Mood::Starry => Some(ParticleKind::Star),
+                _ => None,
+            };
+            let count = if matches!(mood, Mood::Love | Mood::Starry) {
+                6
+            } else {
+                4
+            };
+            self.spawn_particles(count, bias);
             self.callout = Some(Callout {
-                text,
+                text: callout_for_mood(mood, self.pokes),
                 x: dir * 0.18,
                 y: -0.92,
                 age: 0.0,
@@ -747,6 +821,9 @@ impl SquishyCaper {
         if self.error {
             return 0.0;
         }
+        if matches!(self.mood, Mood::Shy | Mood::Love) {
+            return 0.78;
+        }
         if self.show_blush() {
             return 0.62;
         }
@@ -810,22 +887,27 @@ impl SquishyCaper {
         }
     }
 
-    fn spawn_particles(&mut self, count: usize, include_stars: bool) {
-        let kinds: &[ParticleKind] = if include_stars {
-            &[
+    fn spawn_particles(&mut self, count: usize, bias: Option<ParticleKind>) {
+        let kinds: &[ParticleKind] = match bias {
+            Some(ParticleKind::Heart) => &[
+                ParticleKind::Heart,
+                ParticleKind::Heart,
+                ParticleKind::Bubble,
+                ParticleKind::Star,
+            ],
+            Some(ParticleKind::Star) => &[
                 ParticleKind::Star,
                 ParticleKind::Bubble,
                 ParticleKind::Star,
                 ParticleKind::Bubble,
                 ParticleKind::Heart,
-            ]
-        } else {
-            &[
+            ],
+            _ => &[
                 ParticleKind::Bubble,
                 ParticleKind::Bubble,
                 ParticleKind::Star,
                 ParticleKind::Heart,
-            ]
+            ],
         };
         let denom = count.saturating_sub(1).max(1) as f32;
         for i in 0..count {
@@ -912,7 +994,14 @@ impl SquishyCaper {
     pub fn show_blush(&self) -> bool {
         matches!(
             self.mood,
-            Mood::Squished | Mood::Happy | Mood::Blep | Mood::Dizzy
+            Mood::Squished
+                | Mood::Happy
+                | Mood::Blep
+                | Mood::Dizzy
+                | Mood::Love
+                | Mood::Starry
+                | Mood::Shy
+                | Mood::Giggle
         )
     }
 }
@@ -1156,6 +1245,32 @@ mod tests {
         }
         assert!(c.blush_opacity() > 0.2);
         assert!(!c.particles.is_empty());
+    }
+
+    #[test]
+    fn rapid_pokes_cycle_diverse_emotions_instead_of_repeating_dizzy() {
+        let mut c = SquishyCaper::new(false);
+        let mut seen = Vec::new();
+        let mut dizzy_count = 0;
+        for _ in 0..14 {
+            c.step(0.1);
+            c.poke(false);
+            if c.mood == Mood::Dizzy {
+                dizzy_count += 1;
+            }
+            if !seen.contains(&c.mood) {
+                seen.push(c.mood);
+            }
+        }
+        assert_eq!(
+            dizzy_count, 1,
+            "expected only one dizzy burst in 14 rapid pokes"
+        );
+        assert!(
+            seen.len() >= 8,
+            "expected at least 8 distinct moods across 14 rapid pokes, got {:?}",
+            seen
+        );
     }
 }
 

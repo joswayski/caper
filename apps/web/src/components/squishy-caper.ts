@@ -13,7 +13,21 @@
  *   allowing gentle expression swaps when tapped.
  */
 
-export type SquishyMood = "idle" | "squished" | "stretched" | "happy" | "blep" | "dizzy" | "worried";
+export type SquishyMood =
+  | "idle"
+  | "squished"
+  | "stretched"
+  | "happy"
+  | "blep"
+  | "dizzy"
+  | "worried"
+  | "love"
+  | "starry"
+  | "smug"
+  | "shy"
+  | "giggle"
+  | "surprised"
+  | "sleepy";
 
 export type ParticleKind = "bubble" | "star" | "heart";
 
@@ -104,11 +118,61 @@ export const POKE_CALLOUTS = [
   "squish!",
   "bloop!",
   "plop!",
-  "wheee!",
   "bonk!",
   "giggle!",
   "extra briny!",
+  "sparkly!",
 ] as const;
+
+const RELEASE_MOOD_CYCLE: readonly SquishyMood[] = [
+  "happy",
+  "giggle",
+  "surprised",
+  "shy",
+  "blep",
+  "love",
+  "smug",
+  "starry",
+  "happy",
+  "shy",
+  "giggle",
+  "sleepy",
+  "starry",
+  "blep",
+  "love",
+  "smug",
+];
+
+const FLING_CALLOUTS = ["wheee!", "spinny!", "woozy!", "weee!"] as const;
+const RAPID_DIZZY_CALLOUTS = ["whoaaa!", "too fast!", "so dizzy!"] as const;
+
+function calloutForMood(mood: SquishyMood, pokes: number): string {
+  const pick = (words: readonly string[]) => words[(pokes - 1) % words.length] ?? words[0]!;
+  switch (mood) {
+    case "happy":
+      return pick(["boing!", "squish!", "bloop!", "plop!"]);
+    case "giggle":
+      return pick(["hehehe!", "giggle!", "tickles!"]);
+    case "surprised":
+      return pick(["oh!", "boop!", "bonk!", "huh?!"]);
+    case "shy":
+      return pick(["eep!", "heehee", "stahp~"]);
+    case "blep":
+      return pick(["blep!", "mlem!", "extra briny!"]);
+    case "love":
+      return pick(["aww ♥", "luv u!", "sweet!"]);
+    case "smug":
+      return pick(["heh.", "smooth.", "nice."]);
+    case "starry":
+      return pick(["sparkly!", "ooh!", "shiny!"]);
+    case "sleepy":
+      return pick(["yawn…", "cozy…", "zzz"]);
+    case "dizzy":
+      return pick(FLING_CALLOUTS);
+    default:
+      return pick(POKE_CALLOUTS);
+  }
+}
 
 export interface SquishyCaperState {
   elapsed: number;
@@ -218,10 +282,18 @@ export function sneakyPeekGaze(elapsed: number): { lookX: number; lookY: number;
   };
 }
 
-/** Soft rosy blush opacity: bright on joyful/squished moods, warm and subtle while idling or hovering. */
+/** Soft rosy blush opacity: bright on joyful/squished/shy/love moods, warm and subtle while idling or hovering. */
 export function squishyBlushOpacity(state: SquishyCaperState): number {
   if (state.error) return 0;
-  if (state.mood === "squished" || state.mood === "happy" || state.mood === "blep" || state.mood === "dizzy") {
+  if (state.mood === "shy" || state.mood === "love") return 0.78;
+  if (
+    state.mood === "squished" ||
+    state.mood === "happy" ||
+    state.mood === "blep" ||
+    state.mood === "dizzy" ||
+    state.mood === "giggle" ||
+    state.mood === "starry"
+  ) {
     return 0.62;
   }
   const ramp = idleMotionRamp(state.elapsed);
@@ -271,6 +343,13 @@ export function squishySubCaption(state: SquishyCaperState): string | null {
   if (state.pokes > 0) {
     if (state.mood === "dizzy") return "whoaaa—dizzy!!";
     if (state.mood === "blep") return "blep.";
+    if (state.mood === "love") return "aww, thanks!";
+    if (state.mood === "starry") return "oooh, shiny!";
+    if (state.mood === "smug") return "too smooth.";
+    if (state.mood === "shy") return "heehee, stop it~";
+    if (state.mood === "giggle") return "hey, that tickles!";
+    if (state.mood === "surprised") return "whoa, boop!";
+    if (state.mood === "sleepy") return "five more minutes…";
     if (state.pokes >= 10) return `${state.pokes} squishes! new record?`;
     if (state.pokes >= 6) return "okay okay, still loading!";
     if (state.pokes >= 3) return "hey, that tickles!";
@@ -322,7 +401,7 @@ export function pressSquishy(state: SquishyCaperState, nx: number, ny: number): 
     state.pokes += 1;
     state.mood = pickReducedMotionMood(state.pokes);
     state.moodTimer = 1.6;
-    spawnCallout(state, POKE_CALLOUTS[(state.pokes - 1) % POKE_CALLOUTS.length] ?? "boing!", 0, -0.95);
+    spawnCallout(state, calloutForMood(state.mood, state.pokes), 0, -0.95);
     return;
   }
 
@@ -378,26 +457,29 @@ export function releaseSquishy(state: SquishyCaperState): { flung: boolean; poke
   state.pullVx -= state.pullX * 5.2;
   state.pullVy -= state.pullY * 5.2;
 
-  if (flung || state.rapidPokes >= 6) {
+  const rapidBurst = !flung && state.rapidPokes >= 9;
+  if (flung || rapidBurst) {
+    // Reset cadence after a dizzy burst so fast clicking keeps cycling emotions instead of repeating "whoaaa!".
+    state.rapidPokes = 0;
     const dir = state.pullX >= 0 ? 1 : -1;
     state.spinV += dir * (flung ? 14.5 : 12.0);
     state.mood = "dizzy";
     state.moodTimer = 2.1;
-    spawnParticles(state, 8, true);
-    spawnCallout(state, flung ? "wheee!" : "whoaaa!", clamp(state.pullX * 0.4, -0.5, 0.5), -1.12);
-  } else if (state.pokes % 5 === 0 || state.rapidPokes === 4) {
-    state.spinV += (state.pokes % 2 === 0 ? 1 : -1) * 4.5;
-    state.mood = "blep";
-    state.moodTimer = 1.9;
-    spawnParticles(state, 5, false);
-    spawnCallout(state, "blep!", 0.1, -1.08);
+    spawnParticles(state, 8, "star");
+    const words = flung ? FLING_CALLOUTS : RAPID_DIZZY_CALLOUTS;
+    const word = words[(state.pokes - 1) % words.length] ?? words[0];
+    spawnCallout(state, word, clamp(state.pullX * 0.4, -0.5, 0.5), -1.12);
   } else {
-    state.spinV += (state.pokes % 2 === 0 ? 1 : -1) * 3.2;
-    state.mood = "happy";
-    state.moodTimer = 1.5;
-    spawnParticles(state, 4, false);
-    const word = POKE_CALLOUTS[(state.pokes - 1) % POKE_CALLOUTS.length] ?? "boing!";
-    spawnCallout(state, word, (state.pokes % 2 === 0 ? 1 : -1) * 0.18, -1.08);
+    const dir = state.pokes % 2 === 0 ? 1 : -1;
+    const mood = RELEASE_MOOD_CYCLE[(state.pokes - 1) % RELEASE_MOOD_CYCLE.length] ?? "happy";
+    const spinBoost = mood === "blep" || mood === "starry" ? 4.5 : mood === "sleepy" ? 1.8 : 3.2;
+    state.spinV += dir * spinBoost;
+    state.mood = mood;
+    state.moodTimer = mood === "blep" || mood === "love" || mood === "starry" ? 1.9 : 1.6;
+    const particleBias: ParticleKind | null =
+      mood === "love" || mood === "shy" ? "heart" : mood === "starry" ? "star" : null;
+    spawnParticles(state, mood === "love" || mood === "starry" ? 6 : 4, particleBias);
+    spawnCallout(state, calloutForMood(mood, state.pokes), dir * 0.18, -1.08);
   }
 
   state.dragTargetX = 0;
@@ -429,11 +511,11 @@ export function crouchSquishy(state: SquishyCaperState): void {
   state.moodTimer = 0.8;
   if (state.reducedMotion) return;
   state.squishV += 8.6;
-  spawnParticles(state, 5, true);
+  spawnParticles(state, 5, "star");
 }
 
 function pickReducedMotionMood(pokes: number): SquishyMood {
-  const cycle: SquishyMood[] = ["happy", "blep", "squished", "happy", "blep"];
+  const cycle: SquishyMood[] = ["happy", "giggle", "blep", "love", "starry", "shy", "smug", "surprised", "sleepy"];
   return cycle[(pokes - 1) % cycle.length] ?? "happy";
 }
 
@@ -448,10 +530,13 @@ function spawnCallout(state: SquishyCaperState, text: string, x: number, y: numb
   };
 }
 
-function spawnParticles(state: SquishyCaperState, count: number, includeStars: boolean): void {
-  const kinds: ParticleKind[] = includeStars
-    ? ["star", "bubble", "star", "bubble", "heart"]
-    : ["bubble", "bubble", "star", "heart"];
+function spawnParticles(state: SquishyCaperState, count: number, bias: ParticleKind | null): void {
+  const kinds: ParticleKind[] =
+    bias === "heart"
+      ? ["heart", "heart", "bubble", "star"]
+      : bias === "star"
+        ? ["star", "bubble", "star", "bubble", "heart"]
+        : ["bubble", "bubble", "star", "heart"];
   for (let i = 0; i < count; i++) {
     const angle =
       -Math.PI * 0.88 + (Math.PI * 0.76 * i) / Math.max(1, count - 1) + (((state.nextId * 37) % 10) - 5) * 0.04;

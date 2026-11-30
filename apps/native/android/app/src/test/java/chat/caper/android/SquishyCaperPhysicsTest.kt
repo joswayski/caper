@@ -60,4 +60,20 @@ class SquishyCaperPhysicsTest {
             assertTrue("expected audible but subtle peak, got $peak", peak in 500..6000)
         }
     }
+
+    @Test
+    fun rapidPokesCycleDiverseEmotions() {
+        val engine = SquishyCaperEngine(reducedMotion = false)
+        val seen = mutableSetOf<SquishyMood>()
+        var dizzyCount = 0
+        repeat(14) {
+            engine.step(0.1f)
+            engine.press(0f, 0f)
+            engine.release()
+            if (engine.mood == SquishyMood.Dizzy) dizzyCount++
+            seen.add(engine.mood)
+        }
+        assertEquals(1, dizzyCount)
+        assertTrue("expected at least 8 distinct moods, got $seen", seen.size >= 8)
+    }
 }

@@ -3827,10 +3827,15 @@ impl App {
                 return Some(LRESULT(0));
             }
             WM_KILLFOCUS => {
+                self.empty_squishy_up();
                 if let Some(f) = self.focused_field_mut() {
                     f.end();
                 }
                 self.caret_tick(true);
+                return None;
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                self.empty_squishy_up();
                 return None;
             }
             _ => return None,
@@ -3963,6 +3968,21 @@ impl App {
                     self.signin_activate(Some(p));
                 }
                 done
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                if let Some(s) = self.signin.as_mut()
+                    && s.restoring
+                {
+                    let (handled, batch) = s.squishy_up();
+                    if let (Some((squishes, flings)), Some(l)) = (batch, &self.live) {
+                        l.report_squishes(squishes, flings);
+                    }
+                    if handled {
+                        self.dirty.signin = true;
+                        self.need = true;
+                    }
+                }
+                None
             }
             WM_LBUTTONDBLCLK | WM_MOUSEWHEEL => done,
             WM_SETCURSOR => {

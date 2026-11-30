@@ -227,3 +227,103 @@ test("idle Caper sneaks a left-right look around, blushes softly, and spawns gen
   expect(squishyBlushOpacity(state)).toBeGreaterThan(0.2);
   expect(state.particles.length).toBeGreaterThan(0);
 });
+
+test("rapid clicking cycles through diverse emotions instead of spamming dizzy/whoaaa!", () => {
+  const state = createSquishyState();
+  const seenMoods = new Set<string>();
+  const seenCallouts = new Set<string>();
+  let dizzyCount = 0;
+
+  for (let i = 0; i < 14; i++) {
+    stepSquishy(state, 0.1);
+    pokeSquishy(state, false);
+    seenMoods.add(state.mood);
+    if (state.callout?.text) seenCallouts.add(state.callout.text);
+    if (state.mood === "dizzy") dizzyCount += 1;
+  }
+
+  expect(dizzyCount).toBe(1);
+  expect(seenMoods.size).toBeGreaterThanOrEqual(8);
+  expect(seenCallouts.size).toBeGreaterThanOrEqual(8);
+});
+
+test("drag release recovers cleanly via window pointerup, blur, lostpointercapture, and buttons===0", async () => {
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  const events: string[] = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <SquishyCaper size={144} showCaption={false} muted onInteraction={(event) => events.push(event.type)} />,
+      );
+    });
+    const stage = container.querySelector<HTMLDivElement>(".squishy-caper-stage")!;
+    expect(stage).not.toBeNull();
+
+    // 1. Released outside the element on window pointerup
+    await act(async () => {
+      stage.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse" }),
+      );
+    });
+    expect(stage.classList.contains("is-pressed")).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, pointerType: "mouse" }));
+    });
+    expect(stage.classList.contains("is-pressed")).toBe(false);
+
+    // 2. Released when mouse button bitmask drops to 0 during pointermove (missed pointerup outside viewport)
+    await act(async () => {
+      stage.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, buttons: 1, pointerId: 2, pointerType: "mouse" }),
+      );
+    });
+    expect(stage.classList.contains("is-pressed")).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, buttons: 0, pointerId: 2, pointerType: "mouse" }),
+      );
+    });
+    expect(stage.classList.contains("is-pressed")).toBe(false);
+
+    // 3. Released on window blur
+    await act(async () => {
+      stage.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, buttons: 1, pointerId: 3, pointerType: "mouse" }),
+      );
+    });
+    expect(stage.classList.contains("is-pressed")).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(stage.classList.contains("is-pressed")).toBe(false);
+
+    // 4. Released on lostpointercapture
+    await act(async () => {
+      stage.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, buttons: 1, pointerId: 4, pointerType: "mouse" }),
+      );
+    });
+    expect(stage.classList.contains("is-pressed")).toBe(true);
+    await act(async () => {
+      stage.dispatchEvent(
+        new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 4, pointerType: "mouse" }),
+      );
+    });
+    expect(stage.classList.contains("is-pressed")).toBe(false);
+
+    expect(events.filter((e) => e === "press")).toHaveLength(4);
+    expect(events.filter((e) => e === "release")).toHaveLength(4);
+
+    await act(async () => {
+      root.unmount();
+    });
+  } finally {
+    container.remove();
+  }
+});

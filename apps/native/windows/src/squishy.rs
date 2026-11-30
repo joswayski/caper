@@ -571,6 +571,251 @@ unsafe fn draw_eye(
                 };
                 dc.DrawLine(a, b, ink, 2.3 * scale, round);
             }
+            Mood::Love => {
+                dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
+                let r = 5.6 * scale;
+                let cy = pt.Y + 0.4 * scale;
+                let heart = factory.CreatePathGeometry()?;
+                let s = heart.Open()?;
+                s.BeginFigure(
+                    Vector2 {
+                        X: pt.X,
+                        Y: cy + r * 0.75,
+                    },
+                    D2D1_FIGURE_BEGIN_FILLED,
+                );
+                s.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: Vector2 {
+                        X: pt.X - r * 1.2,
+                        Y: cy,
+                    },
+                    point2: Vector2 {
+                        X: pt.X - r * 0.85,
+                        Y: cy - r * 0.95,
+                    },
+                    point3: Vector2 {
+                        X: pt.X,
+                        Y: cy - r * 0.25,
+                    },
+                });
+                s.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: Vector2 {
+                        X: pt.X + r * 0.85,
+                        Y: cy - r * 0.95,
+                    },
+                    point2: Vector2 {
+                        X: pt.X + r * 1.2,
+                        Y: cy,
+                    },
+                    point3: Vector2 {
+                        X: pt.X,
+                        Y: cy + r * 0.75,
+                    },
+                });
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                s.Close()?;
+                let pink = dc.CreateSolidColorBrush(&color(0xEB8090, 1.0), None)?;
+                dc.FillGeometry(&heart, &pink, None);
+                dc.DrawGeometry(&heart, ink, 1.2 * scale, round);
+            }
+            Mood::Starry => {
+                let wobble = (elapsed * 8.0).sin() * 10.0;
+                dc.SetTransform(&(rotate_around(tilt_deg + wobble, pt.X, pt.Y) * *base));
+                let star = factory.CreatePathGeometry()?;
+                let s = star.Open()?;
+                for i in 0..8 {
+                    let rad = if i % 2 == 0 { 6.2 * scale } else { 2.7 * scale };
+                    let a = (i as f32) * PI / 4.0 - PI / 2.0;
+                    let p = Vector2 {
+                        X: pt.X + a.cos() * rad,
+                        Y: pt.Y + a.sin() * rad,
+                    };
+                    if i == 0 {
+                        s.BeginFigure(p, D2D1_FIGURE_BEGIN_FILLED);
+                    } else {
+                        s.AddLine(p);
+                    }
+                }
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                s.Close()?;
+                let gold = dc.CreateSolidColorBrush(&color(0xE2C36B, 1.0), None)?;
+                dc.FillGeometry(&star, &gold, None);
+                dc.DrawGeometry(&star, ink, 1.2 * scale, round);
+            }
+            Mood::Smug => {
+                dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
+                let half = factory.CreatePathGeometry()?;
+                let s = half.Open()?;
+                let p0 = Vector2 {
+                    X: pt.X - 4.8 * scale,
+                    Y: pt.Y - 1.2 * scale,
+                };
+                let p1 = Vector2 {
+                    X: pt.X + 4.8 * scale,
+                    Y: pt.Y - 1.2 * scale,
+                };
+                s.BeginFigure(p0, D2D1_FIGURE_BEGIN_FILLED);
+                s.AddLine(p1);
+                add_quad(
+                    &s,
+                    p1,
+                    Vector2 {
+                        X: pt.X,
+                        Y: pt.Y + 7.2 * scale,
+                    },
+                    p0,
+                );
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                s.Close()?;
+                dc.FillGeometry(&half, ink, None);
+                dc.DrawLine(
+                    Vector2 {
+                        X: pt.X - 5.4 * scale,
+                        Y: pt.Y - 1.4 * scale,
+                    },
+                    Vector2 {
+                        X: pt.X + 5.4 * scale,
+                        Y: pt.Y - 1.4 * scale,
+                    },
+                    ink,
+                    2.3 * scale,
+                    round,
+                );
+            }
+            Mood::Shy => {
+                dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
+                let path = factory.CreatePathGeometry()?;
+                let s = path.Open()?;
+                let p0 = Vector2 {
+                    X: pt.X - 4.2 * scale,
+                    Y: pt.Y - 0.8 * scale,
+                };
+                s.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+                add_quad(
+                    &s,
+                    p0,
+                    Vector2 {
+                        X: pt.X,
+                        Y: pt.Y + 3.6 * scale,
+                    },
+                    Vector2 {
+                        X: pt.X + 4.2 * scale,
+                        Y: pt.Y - 0.8 * scale,
+                    },
+                );
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                dc.DrawGeometry(&path, ink, 3.2 * scale, round);
+            }
+            Mood::Giggle => {
+                dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
+                let dir = if is_left { 1.0 } else { -1.0 };
+                let path = factory.CreatePathGeometry()?;
+                let s = path.Open()?;
+                s.BeginFigure(
+                    Vector2 {
+                        X: pt.X - 4.6 * dir * scale,
+                        Y: pt.Y - 3.2 * scale,
+                    },
+                    D2D1_FIGURE_BEGIN_HOLLOW,
+                );
+                s.AddLine(Vector2 {
+                    X: pt.X + 3.2 * dir * scale,
+                    Y: pt.Y + 0.4 * scale,
+                });
+                s.AddLine(Vector2 {
+                    X: pt.X - 4.6 * dir * scale,
+                    Y: pt.Y + 3.8 * scale,
+                });
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                dc.DrawGeometry(&path, ink, 3.2 * scale, round);
+            }
+            Mood::Surprised => {
+                dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: pt.X,
+                            Y: pt.Y + 0.6 * scale,
+                        },
+                        radiusX: 5.2 * scale,
+                        radiusY: 5.2 * scale,
+                    },
+                    ink,
+                );
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: pt.X - 1.6 * scale,
+                            Y: pt.Y - 1.1 * scale,
+                        },
+                        radiusX: 1.9 * scale,
+                        radiusY: 1.9 * scale,
+                    },
+                    glint,
+                );
+                let brow = factory.CreatePathGeometry()?;
+                let s = brow.Open()?;
+                let p0 = Vector2 {
+                    X: pt.X - 4.4 * scale,
+                    Y: pt.Y - 6.6 * scale,
+                };
+                s.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+                add_quad(
+                    &s,
+                    p0,
+                    Vector2 {
+                        X: pt.X,
+                        Y: pt.Y - 9.2 * scale,
+                    },
+                    Vector2 {
+                        X: pt.X + 4.4 * scale,
+                        Y: pt.Y - 6.6 * scale,
+                    },
+                );
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                dc.DrawGeometry(&brow, ink, 2.3 * scale, round);
+            }
+            Mood::Sleepy => {
+                dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
+                let arc = factory.CreatePathGeometry()?;
+                let s = arc.Open()?;
+                let p0 = Vector2 {
+                    X: pt.X - 4.6 * scale,
+                    Y: pt.Y + 0.2 * scale,
+                };
+                s.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+                add_quad(
+                    &s,
+                    p0,
+                    Vector2 {
+                        X: pt.X,
+                        Y: pt.Y + 4.4 * scale,
+                    },
+                    Vector2 {
+                        X: pt.X + 4.6 * scale,
+                        Y: pt.Y + 0.2 * scale,
+                    },
+                );
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                dc.DrawGeometry(&arc, ink, 2.3 * scale, round);
+                dc.DrawLine(
+                    Vector2 {
+                        X: pt.X - 4.4 * scale,
+                        Y: pt.Y - 2.6 * scale,
+                    },
+                    Vector2 {
+                        X: pt.X + 4.4 * scale,
+                        Y: pt.Y - 2.6 * scale,
+                    },
+                    ink,
+                    2.3 * scale,
+                    round,
+                );
+            }
             Mood::Idle => {
                 dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
                 dc.FillEllipse(
@@ -628,7 +873,7 @@ unsafe fn draw_mouth(
                     ink,
                 );
             }
-            Mood::Happy => {
+            Mood::Happy | Mood::Love | Mood::Starry => {
                 let path = factory.CreatePathGeometry()?;
                 let s = path.Open()?;
                 let p0 = Vector2 {
@@ -765,6 +1010,121 @@ unsafe fn draw_mouth(
                 s.EndFigure(D2D1_FIGURE_END_OPEN);
                 s.Close()?;
                 dc.DrawGeometry(&frown, ink, 2.3 * scale, round);
+            }
+            Mood::Smug => {
+                let smirk = factory.CreatePathGeometry()?;
+                let s = smirk.Open()?;
+                let p0 = Vector2 {
+                    X: pt.X - 5.5 * scale,
+                    Y: pt.Y + 1.6 * scale,
+                };
+                s.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+                add_quad(
+                    &s,
+                    p0,
+                    Vector2 {
+                        X: pt.X + 1.2 * scale,
+                        Y: pt.Y + 3.8 * scale,
+                    },
+                    Vector2 {
+                        X: pt.X + 6.8 * scale,
+                        Y: pt.Y - 2.2 * scale,
+                    },
+                );
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                dc.DrawGeometry(&smirk, ink, 3.2 * scale, round);
+            }
+            Mood::Shy => {
+                let w = factory.CreatePathGeometry()?;
+                let s = w.Open()?;
+                let p0 = Vector2 {
+                    X: pt.X - 5.4 * scale,
+                    Y: pt.Y + 0.4 * scale,
+                };
+                let mid = Vector2 {
+                    X: pt.X,
+                    Y: pt.Y + 0.6 * scale,
+                };
+                s.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+                add_quad(
+                    &s,
+                    p0,
+                    Vector2 {
+                        X: pt.X - 2.7 * scale,
+                        Y: pt.Y + 3.8 * scale,
+                    },
+                    mid,
+                );
+                add_quad(
+                    &s,
+                    mid,
+                    Vector2 {
+                        X: pt.X + 2.7 * scale,
+                        Y: pt.Y + 3.8 * scale,
+                    },
+                    Vector2 {
+                        X: pt.X + 5.4 * scale,
+                        Y: pt.Y + 0.4 * scale,
+                    },
+                );
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.Close()?;
+                dc.DrawGeometry(&w, ink, 2.3 * scale, round);
+            }
+            Mood::Giggle => {
+                let laugh = factory.CreatePathGeometry()?;
+                let s = laugh.Open()?;
+                let p0 = Vector2 {
+                    X: pt.X - 7.2 * scale,
+                    Y: pt.Y - 1.2 * scale,
+                };
+                let p1 = Vector2 {
+                    X: pt.X + 7.2 * scale,
+                    Y: pt.Y - 1.2 * scale,
+                };
+                s.BeginFigure(p0, D2D1_FIGURE_BEGIN_FILLED);
+                s.AddLine(p1);
+                add_quad(
+                    &s,
+                    p1,
+                    Vector2 {
+                        X: pt.X,
+                        Y: pt.Y + 10.2 * scale,
+                    },
+                    p0,
+                );
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                s.Close()?;
+                dc.FillGeometry(&laugh, ink, None);
+            }
+            Mood::Surprised => {
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: pt.X,
+                            Y: pt.Y + 1.6 * scale,
+                        },
+                        radiusX: 3.4 * scale,
+                        radiusY: 4.1 * scale,
+                    },
+                    ink,
+                );
+            }
+            Mood::Sleepy => {
+                dc.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: pt.X,
+                            Y: pt.Y + 1.8 * scale,
+                        },
+                        radiusX: 2.8 * scale,
+                        radiusY: 3.3 * scale,
+                    },
+                    ink,
+                    2.3 * scale,
+                    round,
+                );
             }
             Mood::Idle => {
                 let smile = factory.CreatePathGeometry()?;

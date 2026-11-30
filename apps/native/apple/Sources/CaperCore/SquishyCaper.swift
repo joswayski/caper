@@ -13,6 +13,7 @@ import UIKit
 public final class SquishyCaperEngine {
     public enum Mood: Equatable {
         case idle, squished, stretched, happy, blep, dizzy, worried
+        case love, starry, smug, shy, giggle, surprised, sleepy
     }
 
     public enum ParticleKind {
@@ -60,8 +61,35 @@ public final class SquishyCaperEngine {
     ]
 
     public static let pokeCallouts: [String] = [
-        "boing!", "squish!", "bloop!", "plop!", "wheee!", "bonk!", "giggle!", "extra briny!",
+        "boing!", "squish!", "bloop!", "plop!", "bonk!", "giggle!", "extra briny!", "sparkly!",
     ]
+
+    private static let releaseMoodCycle: [Mood] = [
+        .happy, .giggle, .surprised, .shy, .blep, .love, .smug, .starry,
+        .happy, .shy, .giggle, .sleepy, .starry, .blep, .love, .smug,
+    ]
+    private static let flingCallouts = ["wheee!", "spinny!", "woozy!", "weee!"]
+    private static let rapidDizzyCallouts = ["whoaaa!", "too fast!", "so dizzy!"]
+
+    private static func pickWord(_ words: [String], pokes: Int) -> String {
+        words[max(0, pokes - 1) % words.count]
+    }
+
+    private static func calloutForMood(_ mood: Mood, pokes: Int) -> String {
+        switch mood {
+        case .happy: return pickWord(["boing!", "squish!", "bloop!", "plop!"], pokes: pokes)
+        case .giggle: return pickWord(["hehehe!", "giggle!", "tickles!"], pokes: pokes)
+        case .surprised: return pickWord(["oh!", "boop!", "bonk!", "huh?!"], pokes: pokes)
+        case .shy: return pickWord(["eep!", "heehee", "stahp~"], pokes: pokes)
+        case .blep: return pickWord(["blep!", "mlem!", "extra briny!"], pokes: pokes)
+        case .love: return pickWord(["aww ♥", "luv u!", "sweet!"], pokes: pokes)
+        case .smug: return pickWord(["heh.", "smooth.", "nice."], pokes: pokes)
+        case .starry: return pickWord(["sparkly!", "ooh!", "shiny!"], pokes: pokes)
+        case .sleepy: return pickWord(["yawn…", "cozy…", "zzz"], pokes: pokes)
+        case .dizzy: return pickWord(flingCallouts, pokes: pokes)
+        default: return pickWord(pokeCallouts, pokes: pokes)
+        }
+    }
 
     /// Authentic Caper silhouette from apps/web/public/caper-face.svg normalized around (989.5, 170.5) / 70.
     public static let bodyStart = CGPoint(x: -0.1499, y: -0.7697)
@@ -168,9 +196,11 @@ public final class SquishyCaperEngine {
     public var totalSquish: CGFloat { squish + idleSquish }
     public var showBlush: Bool {
         mood == .squished || mood == .happy || mood == .blep || mood == .dizzy
+            || mood == .love || mood == .starry || mood == .shy || mood == .giggle
     }
     public var blushOpacity: CGFloat {
         if error { return 0 }
+        if mood == .shy || mood == .love { return 0.78 }
         if showBlush { return 0.62 }
         if hovering { return 0.44 }
         return 0.28 * idleRamp()
@@ -204,6 +234,13 @@ public final class SquishyCaperEngine {
         if pokes > 0 {
             if mood == .dizzy { return "whoaaa—dizzy!!" }
             if mood == .blep { return "blep." }
+            if mood == .love { return "aww, thanks!" }
+            if mood == .starry { return "oooh, shiny!" }
+            if mood == .smug { return "too smooth." }
+            if mood == .shy { return "heehee, stop it~" }
+            if mood == .giggle { return "hey, that tickles!" }
+            if mood == .surprised { return "whoa, boop!" }
+            if mood == .sleepy { return "five more minutes…" }
             if pokes >= 10 { return "\(pokes) squishes! new record?" }
             if pokes >= 6 { return "okay okay, still loading!" }
             if pokes >= 3 { return "hey, that tickles!" }
@@ -223,11 +260,11 @@ public final class SquishyCaperEngine {
 
         if reducedMotion {
             pokes += 1
-            let cycle: [Mood] = [.happy, .blep, .squished]
+            let cycle: [Mood] = [.happy, .giggle, .blep, .love, .starry, .shy, .smug, .surprised, .sleepy]
             mood = cycle[(pokes - 1) % cycle.count]
             moodTimer = 1.6
             callout = Callout(
-                text: Self.pokeCallouts[(pokes - 1) % Self.pokeCallouts.count],
+                text: Self.calloutForMood(mood, pokes: pokes),
                 x: 0, y: -0.95, age: 0, maxAge: 0.95
             )
             return
@@ -274,31 +311,33 @@ public final class SquishyCaperEngine {
         pullVelocity.x -= pull.x * 5.2
         pullVelocity.y -= pull.y * 5.2
 
-        if flung || rapidPokes >= 6 {
+        let rapidBurst = !flung && rapidPokes >= 9
+        if flung || rapidBurst {
+            rapidPokes = 0
             let dir: CGFloat = pull.x >= 0 ? 1 : -1
             spinVelocity += dir * (flung ? 14.5 : 12.0)
             mood = .dizzy
             moodTimer = 2.1
-            spawnParticles(count: 8, includeStars: true)
+            spawnParticles(count: 8, bias: .star)
+            let word = flung
+                ? Self.pickWord(Self.flingCallouts, pokes: pokes)
+                : Self.pickWord(Self.rapidDizzyCallouts, pokes: pokes)
             callout = Callout(
-                text: flung ? "wheee!" : "whoaaa!",
+                text: word,
                 x: Self.clamp(pull.x * 0.4, -0.5, 0.5), y: -0.95, age: 0, maxAge: 0.95
             )
-        } else if pokes.isMultiple(of: 5) || rapidPokes == 4 {
-            let dir: CGFloat = pokes.isMultiple(of: 2) ? 1 : -1
-            spinVelocity += dir * 4.5
-            mood = .blep
-            moodTimer = 1.9
-            spawnParticles(count: 5, includeStars: false)
-            callout = Callout(text: "blep!", x: 0.1, y: -0.92, age: 0, maxAge: 0.95)
         } else {
             let dir: CGFloat = pokes.isMultiple(of: 2) ? 1 : -1
-            spinVelocity += dir * 3.2
-            mood = .happy
-            moodTimer = 1.5
-            spawnParticles(count: 4, includeStars: false)
+            let nextMood = Self.releaseMoodCycle[(pokes - 1) % Self.releaseMoodCycle.count]
+            let spinBoost: CGFloat = (nextMood == .blep || nextMood == .starry) ? 4.5 : (nextMood == .sleepy ? 1.8 : 3.2)
+            spinVelocity += dir * spinBoost
+            mood = nextMood
+            moodTimer = (nextMood == .blep || nextMood == .love || nextMood == .starry) ? 1.9 : 1.6
+            let bias: ParticleKind? = (nextMood == .love || nextMood == .shy) ? .heart : (nextMood == .starry ? .star : nil)
+            let count = (nextMood == .love || nextMood == .starry) ? 6 : 4
+            spawnParticles(count: count, bias: bias)
             callout = Callout(
-                text: Self.pokeCallouts[(pokes - 1) % Self.pokeCallouts.count],
+                text: Self.calloutForMood(nextMood, pokes: pokes),
                 x: dir * 0.18, y: -0.92, age: 0, maxAge: 0.95
             )
         }
@@ -459,10 +498,16 @@ public final class SquishyCaperEngine {
         }
     }
 
-    private func spawnParticles(count: Int, includeStars: Bool) {
-        let kinds: [ParticleKind] = includeStars
-            ? [.star, .bubble, .star, .bubble, .heart]
-            : [.bubble, .bubble, .star, .heart]
+    private func spawnParticles(count: Int, bias: ParticleKind?) {
+        let kinds: [ParticleKind]
+        switch bias {
+        case .heart:
+            kinds = [.heart, .heart, .bubble, .star]
+        case .star:
+            kinds = [.star, .bubble, .star, .bubble, .heart]
+        default:
+            kinds = [.bubble, .bubble, .star, .heart]
+        }
         let denom = CGFloat(max(1, count - 1))
         for i in 0..<count {
             nextID += 1
@@ -764,6 +809,92 @@ public enum SquishyCaperRenderer {
                 ctx.addLine(to: CGPoint(x: 5 * scale, y: -4.5 * scale))
             }
             ctx.strokePath()
+        case .love:
+            ctx.rotate(by: tilt)
+            let r = 5.6 * scale
+            let cy = 0.4 * scale
+            let heart = CGMutablePath()
+            heart.move(to: CGPoint(x: 0, y: cy + r * 0.75))
+            heart.addCurve(
+                to: CGPoint(x: 0, y: cy - r * 0.25),
+                control1: CGPoint(x: -r * 1.2, y: cy),
+                control2: CGPoint(x: -r * 0.85, y: cy - r * 0.95)
+            )
+            heart.addCurve(
+                to: CGPoint(x: 0, y: cy + r * 0.75),
+                control1: CGPoint(x: r * 0.85, y: cy - r * 0.95),
+                control2: CGPoint(x: r * 1.2, y: cy)
+            )
+            heart.closeSubpath()
+            ctx.addPath(heart)
+            ctx.setFillColor(CGColor(srgbRed: 235 / 255, green: 128 / 255, blue: 144 / 255, alpha: 1))
+            ctx.fillPath()
+            ctx.addPath(heart)
+            ctx.setStrokeColor(ink); ctx.setLineWidth(1.2 * scale)
+            ctx.strokePath()
+        case .starry:
+            ctx.rotate(by: tilt + sin(elapsed * 8) * 10 * .pi / 180)
+            let star = CGMutablePath()
+            for i in 0..<8 {
+                let rad = (i % 2 == 0) ? 6.2 * scale : 2.7 * scale
+                let a = CGFloat(i) * .pi / 4 - .pi / 2
+                let p = CGPoint(x: cos(a) * rad, y: sin(a) * rad)
+                if i == 0 { star.move(to: p) } else { star.addLine(to: p) }
+            }
+            star.closeSubpath()
+            ctx.addPath(star)
+            ctx.setFillColor(CGColor(srgbRed: 226 / 255, green: 195 / 255, blue: 107 / 255, alpha: 1))
+            ctx.fillPath()
+            ctx.addPath(star)
+            ctx.setStrokeColor(ink); ctx.setLineWidth(1.2 * scale)
+            ctx.strokePath()
+        case .smug:
+            ctx.rotate(by: tilt)
+            let half = CGMutablePath()
+            half.move(to: CGPoint(x: -4.8 * scale, y: -1.2 * scale))
+            half.addLine(to: CGPoint(x: 4.8 * scale, y: -1.2 * scale))
+            half.addQuadCurve(to: CGPoint(x: -4.8 * scale, y: -1.2 * scale), control: CGPoint(x: 0, y: 7.2 * scale))
+            half.closeSubpath()
+            ctx.addPath(half)
+            ctx.setFillColor(ink)
+            ctx.fillPath()
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)
+            ctx.move(to: CGPoint(x: -5.4 * scale, y: -1.4 * scale))
+            ctx.addLine(to: CGPoint(x: 5.4 * scale, y: -1.4 * scale))
+            ctx.strokePath()
+        case .shy:
+            ctx.rotate(by: tilt)
+            ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
+            ctx.move(to: CGPoint(x: -4.2 * scale, y: -0.8 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 4.2 * scale, y: -0.8 * scale), control: CGPoint(x: 0, y: 3.6 * scale))
+            ctx.strokePath()
+        case .giggle:
+            ctx.rotate(by: tilt)
+            ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
+            let dir: CGFloat = isLeft ? 1 : -1
+            ctx.move(to: CGPoint(x: -4.6 * dir * scale, y: -3.2 * scale))
+            ctx.addLine(to: CGPoint(x: 3.2 * dir * scale, y: 0.4 * scale))
+            ctx.addLine(to: CGPoint(x: -4.6 * dir * scale, y: 3.8 * scale))
+            ctx.strokePath()
+        case .surprised:
+            ctx.rotate(by: tilt)
+            ctx.setFillColor(ink)
+            ctx.fillEllipse(in: CGRect(x: -5.2 * scale, y: -4.6 * scale, width: 10.4 * scale, height: 10.4 * scale))
+            ctx.setFillColor(glint)
+            ctx.fillEllipse(in: CGRect(x: -3.5 * scale, y: -3.0 * scale, width: 3.8 * scale, height: 3.8 * scale))
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)
+            ctx.move(to: CGPoint(x: -4.4 * scale, y: -6.6 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 4.4 * scale, y: -6.6 * scale), control: CGPoint(x: 0, y: -9.2 * scale))
+            ctx.strokePath()
+        case .sleepy:
+            ctx.rotate(by: tilt)
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)
+            ctx.move(to: CGPoint(x: -4.6 * scale, y: 0.2 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 4.6 * scale, y: 0.2 * scale), control: CGPoint(x: 0, y: 4.4 * scale))
+            ctx.strokePath()
+            ctx.move(to: CGPoint(x: -4.4 * scale, y: -2.6 * scale))
+            ctx.addLine(to: CGPoint(x: 4.4 * scale, y: -2.6 * scale))
+            ctx.strokePath()
         case .idle:
             ctx.rotate(by: tilt)
             ctx.setFillColor(ink)
@@ -789,7 +920,7 @@ public enum SquishyCaperRenderer {
         case .stretched:
             ctx.setFillColor(ink)
             ctx.fillEllipse(in: CGRect(x: -4.2 * scale, y: -3.9 * scale, width: 8.4 * scale, height: 10.8 * scale))
-        case .happy:
+        case .happy, .love, .starry:
             ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
             ctx.move(to: CGPoint(x: -7.5 * scale, y: -1.2 * scale))
             ctx.addQuadCurve(to: CGPoint(x: 7.5 * scale, y: -1.2 * scale), control: CGPoint(x: 0, y: 8.5 * scale))
@@ -820,6 +951,32 @@ public enum SquishyCaperRenderer {
             ctx.move(to: CGPoint(x: -5.5 * scale, y: 3.2 * scale))
             ctx.addQuadCurve(to: CGPoint(x: 5.5 * scale, y: 3.2 * scale), control: CGPoint(x: 0, y: -2.5 * scale))
             ctx.strokePath()
+        case .smug:
+            ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
+            ctx.move(to: CGPoint(x: -5.5 * scale, y: 1.6 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 6.8 * scale, y: -2.2 * scale), control: CGPoint(x: 1.2 * scale, y: 3.8 * scale))
+            ctx.strokePath()
+        case .shy:
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)
+            ctx.move(to: CGPoint(x: -5.4 * scale, y: 0.4 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 0, y: 0.6 * scale), control: CGPoint(x: -2.7 * scale, y: 3.8 * scale))
+            ctx.addQuadCurve(to: CGPoint(x: 5.4 * scale, y: 0.4 * scale), control: CGPoint(x: 2.7 * scale, y: 3.8 * scale))
+            ctx.strokePath()
+        case .giggle:
+            let laugh = CGMutablePath()
+            laugh.move(to: CGPoint(x: -7.2 * scale, y: -1.2 * scale))
+            laugh.addLine(to: CGPoint(x: 7.2 * scale, y: -1.2 * scale))
+            laugh.addQuadCurve(to: CGPoint(x: -7.2 * scale, y: -1.2 * scale), control: CGPoint(x: 0, y: 10.2 * scale))
+            laugh.closeSubpath()
+            ctx.addPath(laugh)
+            ctx.setFillColor(ink)
+            ctx.fillPath()
+        case .surprised:
+            ctx.setFillColor(ink)
+            ctx.fillEllipse(in: CGRect(x: -3.4 * scale, y: -2.5 * scale, width: 6.8 * scale, height: 8.2 * scale))
+        case .sleepy:
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale)
+            ctx.strokeEllipse(in: CGRect(x: -2.8 * scale, y: -1.5 * scale, width: 5.6 * scale, height: 6.6 * scale))
         case .idle:
             ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
             ctx.move(to: CGPoint(x: -6.4 * scale, y: -0.4 * scale))
@@ -1376,12 +1533,26 @@ public struct SquishyCaperView: UIViewRepresentable {
         return CGPoint(x: (pt.x - bounds.midX) / radius, y: (pt.y - (bounds.midY + 4 * scale)) / radius)
     }
 
+    private func finishRelease() {
+        guard engine.pressed else { return }
+        engine.release()
+        if engine.mood == .dizzy { reporter.record(squishes: 0, flings: 1) }
+        SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
+        needsDisplay = true
+    }
+
     public override func mouseMoved(with event: NSEvent) {
+        if engine.pressed && (NSEvent.pressedMouseButtons & 1) == 0 {
+            finishRelease()
+        }
         let n = normalized(event)
         engine.move(nx: n.x, ny: n.y)
     }
 
     public override func mouseExited(with event: NSEvent) {
+        if engine.pressed && (NSEvent.pressedMouseButtons & 1) == 0 {
+            finishRelease()
+        }
         engine.leave()
     }
 
@@ -1395,18 +1566,16 @@ public struct SquishyCaperView: UIViewRepresentable {
     }
 
     public override func mouseDragged(with event: NSEvent) {
+        if engine.pressed && (NSEvent.pressedMouseButtons & 1) == 0 {
+            finishRelease()
+            return
+        }
         let n = normalized(event)
         engine.move(nx: n.x, ny: n.y)
     }
 
     public override func mouseUp(with event: NSEvent) {
-        let wasPressed = engine.pressed
-        let flung = engine.release()
-        if wasPressed {
-            if flung { reporter.record(squishes: 0, flings: 1) }
-            SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
-        }
-        needsDisplay = true
+        finishRelease()
     }
 
     public override func keyDown(with event: NSEvent) {

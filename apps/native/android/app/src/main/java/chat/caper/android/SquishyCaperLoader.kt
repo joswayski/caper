@@ -67,7 +67,10 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
-internal enum class SquishyMood { Idle, Squished, Stretched, Happy, Blep, Dizzy, Worried }
+internal enum class SquishyMood {
+    Idle, Squished, Stretched, Happy, Blep, Dizzy, Worried,
+    Love, Starry, Smug, Shy, Giggle, Surprised, Sleepy,
+}
 internal enum class SquishyParticleKind { Bubble, Star, Heart }
 
 internal data class SquishyPt(val x: Float, val y: Float)
@@ -114,8 +117,34 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
         )
 
         val POKE_CALLOUTS = listOf(
-            "boing!", "squish!", "bloop!", "plop!", "wheee!", "bonk!", "giggle!", "extra briny!",
+            "boing!", "squish!", "bloop!", "plop!", "bonk!", "giggle!", "extra briny!", "sparkly!",
         )
+
+        private val RELEASE_MOOD_CYCLE = arrayOf(
+            SquishyMood.Happy, SquishyMood.Giggle, SquishyMood.Surprised, SquishyMood.Shy,
+            SquishyMood.Blep, SquishyMood.Love, SquishyMood.Smug, SquishyMood.Starry,
+            SquishyMood.Happy, SquishyMood.Shy, SquishyMood.Giggle, SquishyMood.Sleepy,
+            SquishyMood.Starry, SquishyMood.Blep, SquishyMood.Love, SquishyMood.Smug,
+        )
+        private val FLING_CALLOUTS = listOf("wheee!", "spinny!", "woozy!", "weee!")
+        private val RAPID_DIZZY_CALLOUTS = listOf("whoaaa!", "too fast!", "so dizzy!")
+
+        private fun pickWord(words: List<String>, pokes: Int): String =
+            words[(pokes - 1).coerceAtLeast(0) % words.size]
+
+        private fun calloutForMood(mood: SquishyMood, pokes: Int): String = when (mood) {
+            SquishyMood.Happy -> pickWord(listOf("boing!", "squish!", "bloop!", "plop!"), pokes)
+            SquishyMood.Giggle -> pickWord(listOf("hehehe!", "giggle!", "tickles!"), pokes)
+            SquishyMood.Surprised -> pickWord(listOf("oh!", "boop!", "bonk!", "huh?!"), pokes)
+            SquishyMood.Shy -> pickWord(listOf("eep!", "heehee", "stahp~"), pokes)
+            SquishyMood.Blep -> pickWord(listOf("blep!", "mlem!", "extra briny!"), pokes)
+            SquishyMood.Love -> pickWord(listOf("aww ♥", "luv u!", "sweet!"), pokes)
+            SquishyMood.Smug -> pickWord(listOf("heh.", "smooth.", "nice."), pokes)
+            SquishyMood.Starry -> pickWord(listOf("sparkly!", "ooh!", "shiny!"), pokes)
+            SquishyMood.Sleepy -> pickWord(listOf("yawn…", "cozy…", "zzz"), pokes)
+            SquishyMood.Dizzy -> pickWord(FLING_CALLOUTS, pokes)
+            else -> pickWord(POKE_CALLOUTS, pokes)
+        }
 
         val BODY_START = SquishyPt(-0.1499f, -0.7697f)
         val BODY_SEGMENTS = listOf(
@@ -188,10 +217,14 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
     var callout: SquishyCallout? = null
 
     val totalSquish: Float get() = squish + idleSquish
-    val showBlush: Boolean get() = mood == SquishyMood.Squished || mood == SquishyMood.Happy || mood == SquishyMood.Blep || mood == SquishyMood.Dizzy
+    val showBlush: Boolean
+        get() = mood == SquishyMood.Squished || mood == SquishyMood.Happy || mood == SquishyMood.Blep ||
+            mood == SquishyMood.Dizzy || mood == SquishyMood.Love || mood == SquishyMood.Starry ||
+            mood == SquishyMood.Shy || mood == SquishyMood.Giggle
     val blushOpacity: Float
         get() = when {
             error -> 0f
+            mood == SquishyMood.Shy || mood == SquishyMood.Love -> 0.78f
             showBlush -> 0.62f
             else -> 0.28f * idleRamp()
         }
@@ -206,6 +239,13 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
             return when {
                 mood == SquishyMood.Dizzy -> "whoaaa—dizzy!!"
                 mood == SquishyMood.Blep -> "blep."
+                mood == SquishyMood.Love -> "aww, thanks!"
+                mood == SquishyMood.Starry -> "oooh, shiny!"
+                mood == SquishyMood.Smug -> "too smooth."
+                mood == SquishyMood.Shy -> "heehee, stop it~"
+                mood == SquishyMood.Giggle -> "hey, that tickles!"
+                mood == SquishyMood.Surprised -> "whoa, boop!"
+                mood == SquishyMood.Sleepy -> "five more minutes…"
                 pokes >= 10 -> "$pokes squishes! new record?"
                 pokes >= 6 -> "okay okay, still loading!"
                 pokes >= 3 -> "hey, that tickles!"
@@ -228,10 +268,13 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
 
         if (reducedMotion) {
             pokes += 1
-            val cycle = arrayOf(SquishyMood.Happy, SquishyMood.Blep, SquishyMood.Squished)
+            val cycle = arrayOf(
+                SquishyMood.Happy, SquishyMood.Giggle, SquishyMood.Blep, SquishyMood.Love,
+                SquishyMood.Starry, SquishyMood.Shy, SquishyMood.Smug, SquishyMood.Surprised, SquishyMood.Sleepy,
+            )
             mood = cycle[(pokes - 1) % cycle.size]
             moodTimer = 1.6f
-            callout = SquishyCallout(POKE_CALLOUTS[(pokes - 1) % POKE_CALLOUTS.size], 0f, -0.95f, 0f, 0.95f)
+            callout = SquishyCallout(calloutForMood(mood, pokes), 0f, -0.95f, 0f, 0.95f)
             return
         }
 
@@ -269,31 +312,38 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
         pullVx -= pullX * 5.2f
         pullVy -= pullY * 5.2f
 
-        when {
-            flung || rapidPokes >= 6 -> {
-                val dir = if (pullX >= 0f) 1f else -1f
-                spinV += dir * (if (flung) 14.5f else 12.0f)
-                mood = SquishyMood.Dizzy
-                moodTimer = 2.1f
-                spawnParticles(8, true)
-                callout = SquishyCallout(if (flung) "wheee!" else "whoaaa!", (pullX * 0.4f).coerceIn(-0.5f, 0.5f), -0.95f, 0f, 0.95f)
+        val rapidBurst = !flung && rapidPokes >= 9
+        if (flung || rapidBurst) {
+            rapidPokes = 0
+            val dir = if (pullX >= 0f) 1f else -1f
+            spinV += dir * (if (flung) 14.5f else 12.0f)
+            mood = SquishyMood.Dizzy
+            moodTimer = 2.1f
+            spawnParticles(8, SquishyParticleKind.Star)
+            val word = if (flung) pickWord(FLING_CALLOUTS, pokes) else pickWord(RAPID_DIZZY_CALLOUTS, pokes)
+            callout = SquishyCallout(word, (pullX * 0.4f).coerceIn(-0.5f, 0.5f), -0.95f, 0f, 0.95f)
+        } else {
+            val dir = if (pokes % 2 == 0) 1f else -1f
+            val nextMood = RELEASE_MOOD_CYCLE[(pokes - 1) % RELEASE_MOOD_CYCLE.size]
+            val spinBoost = when (nextMood) {
+                SquishyMood.Blep, SquishyMood.Starry -> 4.5f
+                SquishyMood.Sleepy -> 1.8f
+                else -> 3.2f
             }
-            pokes % 5 == 0 || rapidPokes == 4 -> {
-                val dir = if (pokes % 2 == 0) 1f else -1f
-                spinV += dir * 4.5f
-                mood = SquishyMood.Blep
-                moodTimer = 1.9f
-                spawnParticles(5, false)
-                callout = SquishyCallout("blep!", 0.1f, -0.92f, 0f, 0.95f)
+            spinV += dir * spinBoost
+            mood = nextMood
+            moodTimer = when (nextMood) {
+                SquishyMood.Blep, SquishyMood.Love, SquishyMood.Starry -> 1.9f
+                else -> 1.6f
             }
-            else -> {
-                val dir = if (pokes % 2 == 0) 1f else -1f
-                spinV += dir * 3.2f
-                mood = SquishyMood.Happy
-                moodTimer = 1.5f
-                spawnParticles(4, false)
-                callout = SquishyCallout(POKE_CALLOUTS[(pokes - 1) % POKE_CALLOUTS.size], dir * 0.18f, -0.92f, 0f, 0.95f)
+            val bias = when (nextMood) {
+                SquishyMood.Love, SquishyMood.Shy -> SquishyParticleKind.Heart
+                SquishyMood.Starry -> SquishyParticleKind.Star
+                else -> null
             }
+            val count = if (nextMood == SquishyMood.Love || nextMood == SquishyMood.Starry) 6 else 4
+            spawnParticles(count, bias)
+            callout = SquishyCallout(calloutForMood(nextMood, pokes), dir * 0.18f, -0.92f, 0f, 0.95f)
         }
         dragTargetX = 0f
         dragTargetY = 0f
@@ -455,11 +505,11 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
         while (particles.size > 16) particles.removeAt(0)
     }
 
-    private fun spawnParticles(count: Int, includeStars: Boolean) {
-        val kinds = if (includeStars) {
-            arrayOf(SquishyParticleKind.Star, SquishyParticleKind.Bubble, SquishyParticleKind.Star, SquishyParticleKind.Bubble, SquishyParticleKind.Heart)
-        } else {
-            arrayOf(SquishyParticleKind.Bubble, SquishyParticleKind.Bubble, SquishyParticleKind.Star, SquishyParticleKind.Heart)
+    private fun spawnParticles(count: Int, bias: SquishyParticleKind?) {
+        val kinds = when (bias) {
+            SquishyParticleKind.Heart -> arrayOf(SquishyParticleKind.Heart, SquishyParticleKind.Heart, SquishyParticleKind.Bubble, SquishyParticleKind.Star)
+            SquishyParticleKind.Star -> arrayOf(SquishyParticleKind.Star, SquishyParticleKind.Bubble, SquishyParticleKind.Star, SquishyParticleKind.Bubble, SquishyParticleKind.Heart)
+            else -> arrayOf(SquishyParticleKind.Bubble, SquishyParticleKind.Bubble, SquishyParticleKind.Star, SquishyParticleKind.Heart)
         }
         val denom = max(1, count - 1).toFloat()
         for (i in 0 until count) {
@@ -728,19 +778,24 @@ internal fun SquishyCaperMascot(
                     Haptics.tap(view)
                     SquishyCaperSounds.play(context, SquishySoundKind.Squish, engine.pokes)
                     frameTick++
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        if (!change.pressed) {
-                            val flung = engine.release()
-                            if (flung) recordEvent(0, 1)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                            if (!change.pressed) {
+                                break
+                            }
+                            engine.move((change.position.x - cx) / radius, (change.position.y - cy) / radius)
+                            change.consume()
+                        }
+                    } finally {
+                        if (engine.pressed) {
+                            engine.release()
+                            if (engine.mood == SquishyMood.Dizzy) recordEvent(0, 1)
                             Haptics.tap(view)
                             SquishyCaperSounds.play(context, SquishyCaperSounds.releaseKind(engine.mood), engine.pokes)
                             frameTick++
-                            break
                         }
-                        engine.move((change.position.x - cx) / radius, (change.position.y - cy) / radius)
-                        change.consume()
                     }
                 }
             },
@@ -1039,6 +1094,83 @@ private fun DrawScope.drawSquishyEye(
                 }
                 drawPath(brow, ink, style = thin)
             }
+            SquishyMood.Love -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                val r = 5.6f * scale
+                val cy = 0.4f * scale
+                val heart = Path().apply {
+                    moveTo(0f, cy + r * 0.75f)
+                    cubicTo(-r * 1.2f, cy, -r * 0.85f, cy - r * 0.95f, 0f, cy - r * 0.25f)
+                    cubicTo(r * 0.85f, cy - r * 0.95f, r * 1.2f, cy, 0f, cy + r * 0.75f)
+                    close()
+                }
+                drawPath(heart, Color(0xFFEB8090))
+                drawPath(heart, ink, style = Stroke(width = 1.2f * scale, join = StrokeJoin.Round))
+            }
+            SquishyMood.Starry -> withTransform({
+                rotate(tiltDeg + sin(elapsed * 8f) * 10f, Offset.Zero)
+            }) {
+                val star = Path().apply {
+                    for (i in 0 until 8) {
+                        val rad = if (i % 2 == 0) 6.2f * scale else 2.7f * scale
+                        val a = i * (PI.toFloat() / 4f) - PI.toFloat() / 2f
+                        if (i == 0) moveTo(cos(a) * rad, sin(a) * rad) else lineTo(cos(a) * rad, sin(a) * rad)
+                    }
+                    close()
+                }
+                drawPath(star, PinGold)
+                drawPath(star, ink, style = Stroke(width = 1.2f * scale, join = StrokeJoin.Round))
+            }
+            SquishyMood.Smug -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                val half = Path().apply {
+                    moveTo(-4.8f * scale, -1.2f * scale)
+                    lineTo(4.8f * scale, -1.2f * scale)
+                    quadraticTo(0f, 7.2f * scale, -4.8f * scale, -1.2f * scale)
+                    close()
+                }
+                drawPath(half, ink)
+                val lid = Path().apply {
+                    moveTo(-5.4f * scale, -1.4f * scale)
+                    lineTo(5.4f * scale, -1.4f * scale)
+                }
+                drawPath(lid, ink, style = thin)
+            }
+            SquishyMood.Shy -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                val path = Path().apply {
+                    moveTo(-4.2f * scale, -0.8f * scale)
+                    quadraticTo(0f, 3.6f * scale, 4.2f * scale, -0.8f * scale)
+                }
+                drawPath(path, ink, style = stroke)
+            }
+            SquishyMood.Giggle -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                val dir = if (isLeft) 1f else -1f
+                val path = Path().apply {
+                    moveTo(-4.6f * dir * scale, -3.2f * scale)
+                    lineTo(3.2f * dir * scale, 0.4f * scale)
+                    lineTo(-4.6f * dir * scale, 3.8f * scale)
+                }
+                drawPath(path, ink, style = stroke)
+            }
+            SquishyMood.Surprised -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                drawCircle(ink, radius = 5.2f * scale, center = Offset(0f, 0.6f * scale))
+                drawCircle(glint, radius = 1.9f * scale, center = Offset(-1.6f * scale, -1.1f * scale))
+                val brow = Path().apply {
+                    moveTo(-4.4f * scale, -6.6f * scale)
+                    quadraticTo(0f, -9.2f * scale, 4.4f * scale, -6.6f * scale)
+                }
+                drawPath(brow, ink, style = thin)
+            }
+            SquishyMood.Sleepy -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
+                val arc = Path().apply {
+                    moveTo(-4.6f * scale, 0.2f * scale)
+                    quadraticTo(0f, 4.4f * scale, 4.6f * scale, 0.2f * scale)
+                }
+                drawPath(arc, ink, style = thin)
+                val lid = Path().apply {
+                    moveTo(-4.4f * scale, -2.6f * scale)
+                    lineTo(4.4f * scale, -2.6f * scale)
+                }
+                drawPath(lid, ink, style = thin)
+            }
             SquishyMood.Idle -> withTransform({ rotate(tiltDeg, Offset.Zero) }) {
                 val ry = 4.4f * eyeScaleY * scale
                 drawOval(ink, topLeft = Offset(-4.4f * scale, -ry), size = Size(8.8f * scale, ry * 2f))
@@ -1071,7 +1203,7 @@ private fun DrawScope.drawSquishyMouth(
                 topLeft = Offset(-4.2f * scale, -3.9f * scale),
                 size = Size(8.4f * scale, 10.8f * scale),
             )
-            SquishyMood.Happy -> {
+            SquishyMood.Happy, SquishyMood.Love, SquishyMood.Starry -> {
                 val path = Path().apply {
                     moveTo(-7.5f * scale, -1.2f * scale)
                     quadraticTo(0f, 8.5f * scale, 7.5f * scale, -1.2f * scale)
@@ -1107,6 +1239,41 @@ private fun DrawScope.drawSquishyMouth(
                 }
                 drawPath(frown, ink, style = thin)
             }
+            SquishyMood.Smug -> {
+                val smirk = Path().apply {
+                    moveTo(-5.5f * scale, 1.6f * scale)
+                    quadraticTo(1.2f * scale, 3.8f * scale, 6.8f * scale, -2.2f * scale)
+                }
+                drawPath(smirk, ink, style = stroke)
+            }
+            SquishyMood.Shy -> {
+                val w = Path().apply {
+                    moveTo(-5.4f * scale, 0.4f * scale)
+                    quadraticTo(-2.7f * scale, 3.8f * scale, 0f, 0.6f * scale)
+                    quadraticTo(2.7f * scale, 3.8f * scale, 5.4f * scale, 0.4f * scale)
+                }
+                drawPath(w, ink, style = thin)
+            }
+            SquishyMood.Giggle -> {
+                val laugh = Path().apply {
+                    moveTo(-7.2f * scale, -1.2f * scale)
+                    lineTo(7.2f * scale, -1.2f * scale)
+                    quadraticTo(0f, 10.2f * scale, -7.2f * scale, -1.2f * scale)
+                    close()
+                }
+                drawPath(laugh, ink)
+            }
+            SquishyMood.Surprised -> drawOval(
+                ink,
+                topLeft = Offset(-3.4f * scale, -2.5f * scale),
+                size = Size(6.8f * scale, 8.2f * scale),
+            )
+            SquishyMood.Sleepy -> drawOval(
+                ink,
+                topLeft = Offset(-2.8f * scale, -1.5f * scale),
+                size = Size(5.6f * scale, 6.6f * scale),
+                style = thin,
+            )
             SquishyMood.Idle -> {
                 val smile = Path().apply {
                     moveTo(-6.4f * scale, -0.4f * scale)

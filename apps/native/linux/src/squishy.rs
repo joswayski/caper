@@ -110,6 +110,19 @@ fn build_squishy_area_with_caption(
             area_ref.queue_draw();
         });
     }
+    {
+        let eng = engine.clone();
+        let area_ref = area.clone();
+        drag.connect_cancel(move |_, _| {
+            let mut state = eng.borrow_mut();
+            if state.pressed {
+                state.release();
+            }
+            drop(state);
+            area_ref.set_cursor_from_name(Some("grab"));
+            area_ref.queue_draw();
+        });
+    }
     area.add_controller(drag);
 
     // Hover eye-tracking
@@ -544,6 +557,123 @@ fn draw_eye(
             }
             let _ = cr.stroke();
         }
+        Mood::Love => {
+            cr.rotate(tilt);
+            let r = 5.6 * scale;
+            cr.move_to(0.0, 0.4 * scale + r * 0.75);
+            cr.curve_to(
+                -r * 1.2,
+                0.4 * scale,
+                -r * 0.85,
+                0.4 * scale - r * 0.95,
+                0.0,
+                0.4 * scale - r * 0.25,
+            );
+            cr.curve_to(
+                r * 0.85,
+                0.4 * scale - r * 0.95,
+                r * 1.2,
+                0.4 * scale,
+                0.0,
+                0.4 * scale + r * 0.75,
+            );
+            cr.close_path();
+            cr.set_source_rgb(235.0 / 255.0, 128.0 / 255.0, 144.0 / 255.0);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgb(22.0 / 255.0, 33.0 / 255.0, 17.0 / 255.0);
+            cr.set_line_width(1.2 * scale);
+            let _ = cr.stroke();
+        }
+        Mood::Starry => {
+            cr.rotate(tilt + (elapsed * 8.0).sin() * 10.0 * PI / 180.0);
+            for i in 0..8 {
+                let rad = if i % 2 == 0 { 6.2 * scale } else { 2.7 * scale };
+                let a = f64::from(i) * PI / 4.0 - PI / 2.0;
+                if i == 0 {
+                    cr.move_to(a.cos() * rad, a.sin() * rad);
+                } else {
+                    cr.line_to(a.cos() * rad, a.sin() * rad);
+                }
+            }
+            cr.close_path();
+            cr.set_source_rgb(226.0 / 255.0, 195.0 / 255.0, 107.0 / 255.0);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgb(22.0 / 255.0, 33.0 / 255.0, 17.0 / 255.0);
+            cr.set_line_width(1.2 * scale);
+            let _ = cr.stroke();
+        }
+        Mood::Smug => {
+            cr.rotate(tilt);
+            cr.move_to(-4.8 * scale, -1.2 * scale);
+            cr.line_to(4.8 * scale, -1.2 * scale);
+            cr.arc(0.0, -1.2 * scale, 4.6 * scale, 0.0, PI);
+            cr.close_path();
+            let _ = cr.fill();
+            cr.set_line_width(2.3 * scale);
+            cr.move_to(-5.4 * scale, -1.4 * scale);
+            cr.line_to(5.4 * scale, -1.4 * scale);
+            let _ = cr.stroke();
+        }
+        Mood::Shy => {
+            cr.rotate(tilt);
+            cr.set_line_width(3.2 * scale);
+            cr.move_to(-4.2 * scale, -0.8 * scale);
+            cr.curve_to(
+                -1.4 * scale,
+                2.8 * scale,
+                1.4 * scale,
+                2.8 * scale,
+                4.2 * scale,
+                -0.8 * scale,
+            );
+            let _ = cr.stroke();
+        }
+        Mood::Giggle => {
+            cr.rotate(tilt);
+            cr.set_line_width(3.2 * scale);
+            let dir = if is_left { 1.0 } else { -1.0 };
+            cr.move_to(-4.6 * dir * scale, -3.2 * scale);
+            cr.line_to(3.2 * dir * scale, 0.4 * scale);
+            cr.line_to(-4.6 * dir * scale, 3.8 * scale);
+            let _ = cr.stroke();
+        }
+        Mood::Surprised => {
+            cr.rotate(tilt);
+            cr.arc(0.0, 0.6 * scale, 5.2 * scale, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.set_source_rgb(244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0);
+            cr.arc(-1.6 * scale, -1.1 * scale, 1.9 * scale, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.set_source_rgb(22.0 / 255.0, 33.0 / 255.0, 17.0 / 255.0);
+            cr.set_line_width(2.3 * scale);
+            cr.move_to(-4.4 * scale, -6.6 * scale);
+            cr.curve_to(
+                -1.5 * scale,
+                -9.0 * scale,
+                1.5 * scale,
+                -9.0 * scale,
+                4.4 * scale,
+                -6.6 * scale,
+            );
+            let _ = cr.stroke();
+        }
+        Mood::Sleepy => {
+            cr.rotate(tilt);
+            cr.set_line_width(2.3 * scale);
+            cr.move_to(-4.6 * scale, 0.2 * scale);
+            cr.curve_to(
+                -1.5 * scale,
+                3.8 * scale,
+                1.5 * scale,
+                3.8 * scale,
+                4.6 * scale,
+                0.2 * scale,
+            );
+            let _ = cr.stroke();
+            cr.move_to(-4.4 * scale, -2.6 * scale);
+            cr.line_to(4.4 * scale, -2.6 * scale);
+            let _ = cr.stroke();
+        }
         Mood::Idle => {
             cr.rotate(tilt);
             cr.scale(4.4 * scale, 4.4 * eye_scale_y * scale);
@@ -573,7 +703,7 @@ fn draw_mouth(cr: &cairo::Context, pt: (f64, f64), mood: Mood, scale: f64, tilt:
             cr.arc(0.0, 0.3, 1.0, 0.0, 2.0 * PI);
             let _ = cr.fill();
         }
-        Mood::Happy => {
+        Mood::Happy | Mood::Love | Mood::Starry => {
             cr.set_line_width(3.2 * scale);
             cr.move_to(-7.5 * scale, -1.2 * scale);
             cr.curve_to(
@@ -647,6 +777,65 @@ fn draw_mouth(cr: &cairo::Context, pt: (f64, f64), mood: Mood, scale: f64, tilt:
                 5.5 * scale,
                 3.2 * scale,
             );
+            let _ = cr.stroke();
+        }
+        Mood::Smug => {
+            cr.set_line_width(3.2 * scale);
+            cr.move_to(-5.5 * scale, 1.6 * scale);
+            cr.curve_to(
+                -1.0 * scale,
+                3.6 * scale,
+                3.2 * scale,
+                2.4 * scale,
+                6.8 * scale,
+                -2.2 * scale,
+            );
+            let _ = cr.stroke();
+        }
+        Mood::Shy => {
+            cr.set_line_width(2.3 * scale);
+            cr.move_to(-5.4 * scale, 0.4 * scale);
+            cr.curve_to(
+                -3.6 * scale,
+                3.6 * scale,
+                -1.8 * scale,
+                3.6 * scale,
+                0.0,
+                0.6 * scale,
+            );
+            cr.curve_to(
+                1.8 * scale,
+                3.6 * scale,
+                3.6 * scale,
+                3.6 * scale,
+                5.4 * scale,
+                0.4 * scale,
+            );
+            let _ = cr.stroke();
+        }
+        Mood::Giggle => {
+            cr.move_to(-7.2 * scale, -1.2 * scale);
+            cr.line_to(7.2 * scale, -1.2 * scale);
+            cr.curve_to(
+                3.5 * scale,
+                8.2 * scale,
+                -3.5 * scale,
+                8.2 * scale,
+                -7.2 * scale,
+                -1.2 * scale,
+            );
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        Mood::Surprised => {
+            cr.scale(3.4 * scale, 4.1 * scale);
+            cr.arc(0.0, 0.4, 1.0, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        Mood::Sleepy => {
+            cr.set_line_width(2.3 * scale);
+            cr.scale(2.8 * scale, 3.3 * scale);
+            cr.arc(0.0, 0.55, 1.0, 0.0, 2.0 * PI);
             let _ = cr.stroke();
         }
         Mood::Idle => {
