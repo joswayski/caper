@@ -293,9 +293,14 @@ impl App {
             root.append(&check);
             if format == DateFormat::Auto {
                 let note = label(
-                    "Uses your system locale’s region (LC_TIME, or LANG).",
+                    &format!(
+                        "Using {}, from your system locale’s region (LC_TIME, or LANG).",
+                        format.order().label()
+                    ),
                     &["muted", "small"],
                 );
+                note.set_wrap(true);
+                note.set_xalign(0.0);
                 note.set_margin_start(28);
                 root.append(&note);
             }

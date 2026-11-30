@@ -17,18 +17,43 @@ public enum CaperDateFormat: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Today in this choice's numeric form, for the settings rows: the system's
-    /// short date for Automatic, else "11/30/26", "30/11/26" or "2026-11-30".
+    /// December 31 of `date`'s year in this choice's numeric form, for the
+    /// settings rows, so day and month can't be mistaken for each other: the
+    /// system's short date for Automatic, else "12/31/26", "31/12/26" or "2026-12-31".
     public func example(_ date: Date = Date(), locale: Locale = .current, timeZone: TimeZone = .current) -> String {
-        CaperDates.numericDate(date, format: self, locale: locale, timeZone: timeZone)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let year = calendar.component(.year, from: date)
+        let sample = calendar.date(from: DateComponents(year: year, month: 12, day: 31, hour: 12)) ?? date
+        return CaperDates.numericDate(sample, format: self, locale: locale, timeZone: timeZone)
+    }
+
+    /// The order Automatic resolves to: where the locale's short date puts its
+    /// year, month and day.
+    public static func automaticOrder(locale: Locale = .current) -> CaperDateFormat {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.dateStyle = .short
+        formatter.timeStyle = .none
+        let pattern = Array(formatter.dateFormat ?? "")
+        let at = { (letters: Set<Character>) in pattern.firstIndex(where: letters.contains) ?? Int.max }
+        let year = at(["y", "u"]), month = at(["M", "L"]), day = at(["d"])
+        if year < month { return .ymd }
+        return day < month ? .dmy : .mdy
     }
 
     /// Where Automatic gets its order, shown under it in Settings.
-    public static let automaticNote = "Uses the date format from your device’s Language & Region settings."
+    public static let automaticNote = "From your device’s Language & Region settings."
 
-    /// A settings row's detail: today in this choice, plus where Automatic gets its order.
+    /// What Automatic uses, shown under it in Settings: "Using Day/Month/Year".
+    public static func automaticUsing(locale: Locale = .current) -> String {
+        "Using \(automaticOrder(locale: locale).title)"
+    }
+
+    /// A settings row's detail: the sample date in this choice, plus which
+    /// order Automatic uses and where it gets it.
     public func settingsDetail(_ date: Date = Date()) -> String {
-        self == .auto ? "\(example(date))\n\(Self.automaticNote)" : example(date)
+        self == .auto ? "\(Self.automaticUsing())\n\(example(date))\n\(Self.automaticNote)" : example(date)
     }
 }
 

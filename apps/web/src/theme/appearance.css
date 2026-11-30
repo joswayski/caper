@@ -23,7 +23,8 @@
   font-weight: 800;
   letter-spacing: -0.02em;
 }
-.appearance-copy {
+/* Two classes: Settings' `.privacy-settings section > p` would otherwise zero this margin. */
+.appearance-settings .appearance-copy {
   margin: 0 0 14px;
   color: var(--text-muted);
   font-size: 0.8rem;
@@ -32,12 +33,12 @@
 .appearance-presets {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 .appearance-card {
   display: grid;
-  gap: 10px;
-  padding: 12px;
+  gap: 12px;
+  padding: 14px;
   border: 1.5px solid var(--border);
   border-radius: var(--radius-card);
   background: var(--surface-raised);
@@ -120,20 +121,32 @@
   color: var(--text-muted);
   font-size: 0.72rem;
 }
-.appearance-subheading {
-  margin-top: 22px;
+.appearance-settings .appearance-label {
+  margin: 28px 0 6px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+/* Every card's text starts at its top, however tall its row. */
+.appearance-date-card {
+  align-content: start;
 }
 .appearance-date-card .appearance-card-meta {
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  justify-content: flex-start;
+  gap: 4px;
 }
-.appearance-date-card .appearance-card-meta span {
+.appearance-date-card .appearance-card-meta .appearance-date-style {
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.appearance-date-card .appearance-card-meta .appearance-date-sample {
   font-variant-numeric: tabular-nums;
 }
 .appearance-date-card .appearance-card-meta .appearance-date-note {
   margin-top: 2px;
   font-size: 0.68rem;
-  font-variant-numeric: normal;
-  line-height: 1.35;
+  line-height: 1.4;
 }

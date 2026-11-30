@@ -44,7 +44,7 @@ const CARD_W: f32 = 560.0;
 const PAD: f32 = 24.0;
 /// The title row above the scrolling body.
 const HEAD_H: f32 = 64.0;
-const ROW_H: f32 = 26.0;
+const ROW_H: f32 = 32.0;
 const BUTTON_H: f32 = 30.0;
 /// An inbox filter's chip.
 const CHIP_H: f32 = 28.0;
@@ -57,7 +57,7 @@ pub const TIMER_VERSION_COPIED: usize = 47;
 /// Redraws Settings while a switch's knob slides.
 pub const TIMER_SWITCH: usize = 52;
 /// The gap around a section's separator.
-const SECTION_GAP: f32 = 18.0;
+const SECTION_GAP: f32 = 22.0;
 pub const LEVELS: [NotificationLevel; 3] = [
     NotificationLevel::All,
     NotificationLevel::Mentions,
@@ -822,7 +822,7 @@ impl Builder<'_> {
             });
         }
         b.y += card_h;
-        b.y += 12.0;
+        b.y += 22.0;
         b.text("Date format", Style::Label)?;
         let today = chrono::Local::now().date_naive();
         for (k, format) in DateFormat::ALL.into_iter().enumerate() {
@@ -832,7 +832,10 @@ impl Builder<'_> {
             );
             if format == DateFormat::Auto {
                 b.text(
-                    "Uses the short date format from Windows Region settings.",
+                    &format!(
+                        "Using {}, from the short date format in Windows Region settings.",
+                        format.order().label()
+                    ),
                     Style::Detail,
                 )?;
             }
@@ -871,7 +874,7 @@ impl Builder<'_> {
             if let Some(e) = &snap.pause_error {
                 b.text(e, Style::Error)?;
             }
-            b.y += 12.0;
+            b.y += 18.0;
             b.text("Notify me about", Style::Label)?;
             for (k, level) in LEVELS.iter().enumerate() {
                 b.row(SPart::Level(k), account_level_label(*level));
@@ -948,7 +951,7 @@ impl Builder<'_> {
                     b.button(SPart::RetryPrivacy, "Try again")?;
                 }
             }
-            b.y += 14.0;
+            b.y += 18.0;
             b.text("Blocked accounts", Style::Label)?;
             b.y += 6.0;
             match &snap.blocks {
@@ -1923,7 +1926,8 @@ impl Builder<'_> {
             face: None,
         });
         self.texts += 1;
-        self.y += h + 2.0;
+        // A group's label stands a little apart from the choices under it.
+        self.y += h + if s == Style::Label { 6.0 } else { 2.0 };
         Ok(())
     }
 

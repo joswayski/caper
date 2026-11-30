@@ -33,8 +33,11 @@ final class DateFormatTests: XCTestCase {
         XCTAssertEqual(numeric(march, .dmy), "5/3/26")
         XCTAssertEqual(numeric(march, .ymd), "2026-03-05")
         // Settings shows each choice with today in it.
-        XCTAssertEqual(CaperDateFormat.dmy.example(monday, locale: us, timeZone: calendar.timeZone), "30/11/26")
-        XCTAssertEqual(CaperDateFormat.auto.example(monday, locale: us, timeZone: calendar.timeZone), "11/30/26")
+        XCTAssertEqual(CaperDateFormat.dmy.example(monday, locale: us, timeZone: calendar.timeZone), "31/12/26")
+        XCTAssertEqual(CaperDateFormat.auto.example(monday, locale: us, timeZone: calendar.timeZone), "12/31/26")
+        XCTAssertEqual(CaperDateFormat.automaticOrder(locale: us), .mdy)
+        XCTAssertEqual(CaperDateFormat.automaticOrder(locale: Locale(identifier: "en_GB")), .dmy)
+        XCTAssertEqual(CaperDateFormat.automaticOrder(locale: Locale(identifier: "ja_JP")), .ymd)
     }
 
     /// Headers keep "today" and "Yesterday at" times; older ones use the chosen order.

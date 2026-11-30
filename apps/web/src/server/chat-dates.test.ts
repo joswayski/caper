@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { dateDivider, messageTime } from "../chat/dates.ts";
+import { dateDivider, localeDateOrder, messageTime } from "../chat/dates.ts";
 
 test("date dividers follow local midnight, not UTC midnight or elapsed hours", () => {
   const previousTimezone = process.env.TZ;
@@ -64,4 +64,12 @@ test("the chosen date order reorders numeric and written dates but keeps the loc
     if (previousTimezone === undefined) delete process.env.TZ;
     else process.env.TZ = previousTimezone;
   }
+});
+
+test("Automatic names the order its locale's short date uses", () => {
+  assert.equal(localeDateOrder("en-US"), "mdy");
+  assert.equal(localeDateOrder("en-GB"), "dmy");
+  assert.equal(localeDateOrder("de-DE"), "dmy");
+  assert.equal(localeDateOrder("ja-JP"), "ymd");
+  assert.equal(localeDateOrder("fr-CA"), "ymd");
 });

@@ -38,6 +38,19 @@ export const DATE_FORMATS: ReadonlyArray<{ id: DateFormat; label: string }> = [
   { id: "ymd", label: "Year-Month-Day" },
 ];
 export const DATE_FORMAT_STORAGE_KEY = "caper.dateFormat.v1";
+
+/** Settings' example date, December 31 this year: day and month can't be mistaken for each other. */
+export const dateFormatSample = (now = new Date()) => new Date(now.getFullYear(), 11, 31);
+
+/** The order Automatic resolves to: the locale's short date, by where its year, month and day fall. */
+export function localeDateOrder(locale?: string): Exclude<DateFormat, "auto"> {
+  const parts = new Intl.DateTimeFormat(locale, { dateStyle: "short" })
+    .formatToParts(new Date(2026, 11, 31))
+    .map((part) => part.type);
+  const at = (type: Intl.DateTimeFormatPartTypes) => parts.indexOf(type);
+  if (at("year") < at("month")) return "ymd";
+  return at("day") < at("month") ? "dmy" : "mdy";
+}
 const DATE_FORMAT_EVENT = "caper:date-format";
 
 export function loadDateFormat(): DateFormat {

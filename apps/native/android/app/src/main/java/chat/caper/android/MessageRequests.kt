@@ -42,7 +42,7 @@ import chat.caper.android.data.directPrivacyOptions
 import chat.caper.android.data.friendlyError
 import chat.caper.android.model.*
 import chat.caper.android.ui.*
-import java.time.LocalDate
+import chat.caper.android.data.dateFormatSample
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -199,25 +199,29 @@ import kotlinx.coroutines.launch
             onClick = { CaperThemeStore.selectPreset(context, "paper") },
         )
     }
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(18.dp))
     SettingLabel("Date format")
-    val today = remember { LocalDate.now() }
+    val sample = remember { dateFormatSample() }
+    val automatic = remember { DateOrder.forLocale() }
     val selectedOrder = DateFormatStore.order
-    Column(Modifier.selectableGroup()) {
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         DateOrder.entries.forEach { option ->
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(MaterialTheme.shapes.small)
                     .selectable(selectedOrder == option, role = Role.RadioButton) { DateFormatStore.select(context, option) }
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RadioButton(selectedOrder == option, null)
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(option.label, fontSize = 13.sp)
-                    Text(numericDate(today, option), color = activeTheme.textMuted, fontSize = 11.sp)
                     if (option == DateOrder.Auto) {
-                        Text("Uses your phone’s language and region settings.", color = activeTheme.textMuted, fontSize = 11.sp)
+                        Text("Using ${automatic.label}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(numericDate(sample, option), color = activeTheme.textMuted, fontSize = 11.sp)
+                    if (option == DateOrder.Auto) {
+                        Text("From your phone’s language and region settings.", color = activeTheme.textMuted, fontSize = 11.sp)
                     }
                 }
             }

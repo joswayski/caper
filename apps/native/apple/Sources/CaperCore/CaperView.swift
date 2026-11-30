@@ -8419,7 +8419,7 @@ private struct PrivacySheet: View {
     /// This device's date order, each choice showing today in it.
     private var dateFormatSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Date format").font(CaperTheme.font(13, weight: .bold)).padding(.top, 8).padding(.bottom, 6)
+            Text("Date format").font(CaperTheme.font(13, weight: .bold)).padding(.top, 18).padding(.bottom, 8)
             ForEach(CaperDateFormat.allCases) { option in
                 let selected = dateFormat.format == option
                 Button { dateFormat.select(option) } label: {
@@ -8429,6 +8429,10 @@ private struct PrivacySheet: View {
                             .font(.system(size: 15)).padding(.top, 1)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(option.title).font(CaperTheme.font(14)).foregroundStyle(CaperTheme.text)
+                            if option == .auto {
+                                Text(CaperDateFormat.automaticUsing()).font(CaperTheme.font(12, weight: .semibold))
+                                    .foregroundStyle(CaperTheme.text)
+                            }
                             Text(option.example()).font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
                             if option == .auto {
                                 Text(CaperDateFormat.automaticNote).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted)
@@ -8436,7 +8440,7 @@ private struct PrivacySheet: View {
                             }
                         }
                         Spacer(minLength: 0)
-                    }.padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+                    }.padding(.vertical, 10).frame(minHeight: 48).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .modifier(ControlPointer())
                     .accessibilityAddTraits(selected ? .isSelected : [])

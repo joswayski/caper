@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.time.chrono.IsoChronology
 import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeFormatterBuilder
 import java.time.format.FormatStyle
 import java.time.temporal.TemporalAccessor
 import java.util.Locale
@@ -18,8 +20,25 @@ internal enum class DateOrder(val id: String, val label: String) {
 
     companion object {
         fun fromId(id: String?): DateOrder = entries.firstOrNull { it.id == id } ?: Auto
+
+        /** The order [Auto] resolves to: where the locale's short date puts its year, month and day. */
+        fun forLocale(locale: Locale = Locale.getDefault()): DateOrder {
+            val pattern = DateTimeFormatterBuilder.getLocalizedDateTimePattern(FormatStyle.SHORT, null, IsoChronology.INSTANCE, locale)
+            val year = pattern.indexOf('y').let { if (it < 0) pattern.indexOf('u') else it }
+            val month = pattern.indexOf('M').let { if (it < 0) pattern.indexOf('L') else it }
+            val day = pattern.indexOf('d')
+            return when {
+                year in 0 until month -> Ymd
+                day in 0 until month -> Dmy
+                else -> Mdy
+            }
+        }
     }
 }
+
+/** Settings' example date, December 31 this year: day and month can't be mistaken for each other. */
+internal fun dateFormatSample(today: java.time.LocalDate = java.time.LocalDate.now()): java.time.LocalDate =
+    java.time.LocalDate.of(today.year, 12, 31)
 
 /** This device's [DateOrder], saved like the theme and observable, so open screens redraw their dates when it changes. */
 internal object DateFormatStore {

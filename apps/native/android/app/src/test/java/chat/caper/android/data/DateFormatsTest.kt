@@ -26,6 +26,14 @@ class DateFormatsTest {
         assertEquals(DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT).withLocale(Locale.GERMANY).format(day), numericDate(day, DateOrder.Auto, Locale.GERMANY))
     }
 
+    @Test fun `automatic names the order the locale uses`() {
+        assertEquals(DateOrder.Mdy, DateOrder.forLocale(Locale.US))
+        assertEquals(DateOrder.Dmy, DateOrder.forLocale(Locale.UK))
+        assertEquals(DateOrder.Dmy, DateOrder.forLocale(Locale.GERMANY))
+        assertEquals(DateOrder.Ymd, DateOrder.forLocale(Locale.JAPAN))
+        assertEquals(LocalDate.of(2026, 12, 31), dateFormatSample(day))
+    }
+
     @Test fun `written dates put the day first only for day-month-year`() {
         assertEquals("Monday, 30 November 2026", fullDate(monday, DateOrder.Dmy, Locale.US))
         assertEquals("Monday, November 30, 2026", fullDate(monday, DateOrder.Mdy, Locale.UK))

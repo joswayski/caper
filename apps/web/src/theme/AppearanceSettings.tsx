@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { BUILTIN_THEMES, loadSavedTheme, selectPresetTheme, subscribeTheme, type CaperThemeDocument } from "./themes";
-import { DATE_FORMATS, dateFormatter, saveDateFormat, useDateFormat } from "../chat/dates.ts";
+import {
+  DATE_FORMATS,
+  dateFormatSample,
+  dateFormatter,
+  localeDateOrder,
+  saveDateFormat,
+  useDateFormat,
+} from "../chat/dates.ts";
 import "./appearance.css";
 
 export default function AppearanceSettings({ compact = false }: { compact?: boolean }) {
@@ -14,7 +21,8 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
 
   const activePresetId = active.id === "paper" ? "paper" : "obsidian";
   const dateFormat = useDateFormat();
-  const today = new Date();
+  const sample = dateFormatSample();
+  const automatic = DATE_FORMATS.find((format) => format.id === localeDateOrder())?.label;
 
   return (
     <section className="appearance-settings" data-compact={compact ? "" : undefined} aria-label="Appearance">
@@ -56,7 +64,7 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
         })}
       </div>
 
-      <h2 className="appearance-heading appearance-subheading">Date format</h2>
+      <h4 className="appearance-label">Date format</h4>
       <p className="appearance-copy">How dates read in messages, notifications and history on this device.</p>
       <div className="appearance-presets" role="group" aria-label="Date format">
         {DATE_FORMATS.map((format) => (
@@ -69,9 +77,16 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
           >
             <span className="appearance-card-meta">
               <strong>{format.label}</strong>
-              <span suppressHydrationWarning>{dateFormatter({ dateStyle: "short" }, format.id).format(today)}</span>
               {format.id === "auto" && (
-                <span className="appearance-date-note">Uses your browser’s language and region settings.</span>
+                <span className="appearance-date-style" suppressHydrationWarning>
+                  Using {automatic}
+                </span>
+              )}
+              <span className="appearance-date-sample" suppressHydrationWarning>
+                {dateFormatter({ dateStyle: "short" }, format.id).format(sample)}
+              </span>
+              {format.id === "auto" && (
+                <span className="appearance-date-note">From your browser’s language and region settings.</span>
               )}
             </span>
           </button>

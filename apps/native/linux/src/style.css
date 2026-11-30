@@ -1980,10 +1980,10 @@ window.caper checkbutton:focus-visible {
   outline-offset: 1px;
 }
 
-/* Settings, as desktop: 18px (and the row spacing) around each rule, and
+/* Settings, as desktop: room around each rule and between groups, and
    regular-weight switch titles. */
 .settings-rule {
-  margin: 16px 0 8px;
+  margin: 18px 0 10px;
 }
 
 .settings-label {
@@ -1991,7 +1991,7 @@ window.caper checkbutton:focus-visible {
 }
 
 .settings-gap {
-  margin-top: 8px;
+  margin-top: 14px;
 }
 
 window.caper check:checked,

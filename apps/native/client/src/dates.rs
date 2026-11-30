@@ -8,7 +8,7 @@
 //! Apps call [`set`] at startup and whenever the choice changes; formatters
 //! read [`current`], so views pick up a change on their next rebuild.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The preference's key, the same on every client.
@@ -76,9 +76,22 @@ impl DateFormat {
         }
     }
 
-    /// Settings' example: `today` as numeric dates show it, "30/11/26".
+    /// Settings' example: December 31 of `today`'s year as numeric dates show
+    /// it, "31/12/26", so day and month can't be mistaken for each other.
     pub fn example(self, today: NaiveDate) -> String {
-        numeric(today, self.order())
+        let sample = NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap_or(today);
+        numeric(sample, self.order())
+    }
+}
+
+impl DateOrder {
+    /// Settings' name for it, as under Automatic: "Using Day/Month/Year".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mdy => "Month/Day/Year",
+            Self::Dmy => "Day/Month/Year",
+            Self::Ymd => "Year-Month-Day",
+        }
     }
 }
 
@@ -241,7 +254,9 @@ mod tests {
         }
         assert_eq!(DateFormat::from_value(""), DateFormat::Auto);
         assert_eq!(DateFormat::from_value("MDY"), DateFormat::Auto);
-        assert_eq!(DateFormat::Dmy.example(nov_28()), "28/11/26");
+        assert_eq!(DateFormat::Dmy.example(nov_28()), "31/12/26");
+        assert_eq!(DateFormat::Mdy.example(nov_28()), "12/31/26");
+        assert_eq!(DateOrder::Dmy.label(), DateFormat::Dmy.label());
         assert_eq!(DateFormat::Ymd.label(), "Year-Month-Day");
     }
 
