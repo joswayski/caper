@@ -426,7 +426,11 @@ new endpoint or event the demo should show needs a fixture in `demo/server.ts`.
 `demo/scenario.ts` holds the fictional cast, seed history and a 49-second loop
 of posts, typing, reactions, thread replies, an edit, a forward, voice joins and
 presence changes. The loop pauses off screen or in a hidden tab (the homepage
-posts `caper-demo-visibility`). Nothing plays audio or asks for the microphone.
+posts `caper-demo-visibility`). While `/demo` boots and prepares its first
+conversation, `LiveWindow.tsx` shows a hopping, squishable Caper character and
+bursts automatically into the live 3D window once `/demo` posts
+`caper-demo-ready` (answering `caper-demo-ping` on mount). Nothing plays audio
+or asks for the microphone.
 
 The window is a tilted picture that takes no input. Its centered pill is the only
 action: Click to join (signed-out visitors reach email-code sign-in), Finish

@@ -85,18 +85,23 @@ export function layoutLiveScene(stage: HTMLElement, scene: HTMLElement) {
       `rotateX(${rest.x.toFixed(3)}deg) rotateY(${rest.y.toFixed(3)}deg) rotateZ(${rest.z.toFixed(3)}deg)`;
   };
   applyRestTransform();
-  // The homepage's arrival animation temporarily translates the whole scene.
-  // Exclude that transient translate from the resting measurement during React
-  // hydration or resize, then restore it before the browser can paint.
+  // The homepage's arrival animation temporarily translates and scales the whole
+  // scene. Exclude those transient properties from the resting measurement
+  // during React hydration or resize, then restore them before paint.
   const inlineTranslate = scene.style.getPropertyValue("translate");
   const inlineTranslatePriority = scene.style.getPropertyPriority("translate");
+  const inlineScale = scene.style.getPropertyValue("scale");
+  const inlineScalePriority = scene.style.getPropertyPriority("scale");
   scene.style.setProperty("translate", "none", "important");
+  scene.style.setProperty("scale", "none", "important");
   let projected: DOMRect;
   try {
     projected = scene.getBoundingClientRect();
   } finally {
     if (inlineTranslate) scene.style.setProperty("translate", inlineTranslate, inlineTranslatePriority);
     else scene.style.removeProperty("translate");
+    if (inlineScale) scene.style.setProperty("scale", inlineScale, inlineScalePriority);
+    else scene.style.removeProperty("scale");
   }
   geometry.dx += stageBox.left + stageBox.width / 2 - (projected.left + projected.width / 2);
   geometry.dy += stageBox.top + stageBox.height / 2 - (projected.top + projected.height / 2);
@@ -202,6 +207,7 @@ export function attachLiveMotion(stage: HTMLElement, scene: HTMLElement, options
     (target as Element | null)?.closest?.("[data-live-control], button, [role='button']");
   const pointerDown = (event: PointerEvent) => {
     if (active || press || !event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+    if (stage.dataset.demoState && stage.dataset.demoState !== "revealed") return;
     if (interactive(event.target)) return;
     options.interacted();
     press = { id: event.pointerId, x: event.clientX, y: event.clientY, tiltX: tilt.x, tiltY: tilt.y, dragging: false };

@@ -16,3 +16,7 @@
   border: 0;
   border-radius: 0;
 }
+.demo-pending {
+  height: 100dvh;
+  background: var(--surface);
+}
