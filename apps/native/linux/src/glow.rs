@@ -35,8 +35,8 @@ struct Motion {
     space: Option<usize>,
     /// When the selection last moved, for the rim's sweep.
     selected_at: Option<Instant>,
-    /// The previous step while the plate moves.
-    last: Option<Instant>,
+    /// The previous step's frame time while the plate moves, in µs.
+    last: Option<i64>,
     epoch: Instant,
 }
 
@@ -54,9 +54,11 @@ impl Default for Motion {
 
 impl Motion {
     /// Follows the selected space `target` (its index and tile centre y,
-    /// `None` outside a space). `animate` false jumps the plate. True when
-    /// it needs rendering.
-    fn follow(&mut self, target: Option<(usize, f32)>, animate: bool) -> bool {
+    /// `None` outside a space). `animate` false jumps the plate. `now` is
+    /// the frame's time in µs, from GTK's frame clock: stepping by when frames
+    /// show rather than when this runs keeps the motion even. True when it
+    /// needs rendering.
+    fn follow(&mut self, target: Option<(usize, f32)>, animate: bool, now: i64) -> bool {
         let Some((space, y)) = target else {
             self.space = None;
             self.selected_at = None;
@@ -80,8 +82,9 @@ impl Motion {
             self.last = None;
             return changed;
         }
-        let now = Instant::now();
-        let dt = self.last.map_or(0.0, |last| (now - last).as_secs_f32());
+        let dt = self
+            .last
+            .map_or(0.0, |last| (now - last).max(0) as f32 / 1e6);
         self.last = Some(now);
         if !spring.step(y, dt) {
             self.last = None;
@@ -309,7 +312,11 @@ impl RailGlow {
         if target.is_some() && (width <= 0 || height <= 0) {
             return None;
         }
-        state.motion.follow(target, animate);
+        let now = self
+            .host
+            .frame_clock()
+            .map_or_else(glib::monotonic_time, |clock| clock.frame_time());
+        state.motion.follow(target, animate, now);
         let pace = state.motion.pace(animate);
         let Some(spring) = state.motion.spring else {
             self.picture.set_visible(false);
@@ -373,16 +380,16 @@ mod tests {
     #[test]
     fn the_first_selection_appears_in_place_and_later_ones_travel() {
         let mut m = Motion::default();
-        assert!(m.follow(Some((0, 32.0)), true));
+        assert!(m.follow(Some((0, 32.0)), true, 0));
         assert_eq!(m.pace(true), Pace::Slow);
-        assert!(m.follow(Some((2, 126.0)), true));
+        assert!(m.follow(Some((2, 126.0)), true, 16_000));
         assert_eq!(m.pace(true), Pace::Fast);
         // Animations off: it jumps and stays still.
-        assert!(m.follow(Some((1, 79.0)), false));
+        assert!(m.follow(Some((1, 79.0)), false, 32_000));
         assert_eq!(m.spring, Some(Spring::at(79.0)));
         assert_eq!(m.pace(false), Pace::Still);
         // Leaving for a DM removes it.
-        assert!(m.follow(None, true));
+        assert!(m.follow(None, true, 48_000));
         assert_eq!(m.pace(true), Pace::Still);
     }
 }

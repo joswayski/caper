@@ -160,130 +160,244 @@ pub fn icon_colors(rgba: &[u8]) -> Option<[Rgb; 2]> {
 
 /// Rasterises rows `top..top + rows` (in device pixels, `scale` per point) of
 /// the rail, `ceil(rail_width * scale)` pixels wide, as premultiplied RGBA8.
+/// Rows are shared across the CPU's cores; it runs every display frame while
+/// the plate moves.
 pub fn render(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u8> {
     let width = (frame.rail_width * scale).ceil() as usize;
     let mut out = vec![0u8; width * rows * 4];
-    // Only tiles near the plate shape it or shade its light.
-    let near: Vec<f32> = frame
-        .tiles
-        .iter()
-        .copied()
-        .filter(|&t| (t - frame.y).abs() < REACH + 60.0)
-        .collect();
-    for row in 0..rows {
-        let py = (top + row) as f32 / scale + 0.5 / scale;
-        for col in 0..width {
-            let px = col as f32 / scale + 0.5 / scale;
-            let [r, g, b, a] = shade(frame, &near, px, py);
-            let i = (row * width + col) * 4;
-            out[i] = (r * 255.0 + 0.5) as u8;
-            out[i + 1] = (g * 255.0 + 0.5) as u8;
-            out[i + 2] = (b * 255.0 + 0.5) as u8;
-            out[i + 3] = (a * 255.0 + 0.5) as u8;
-        }
+    if width == 0 || rows == 0 {
+        return out;
     }
+    let scene = Scene::new(frame);
+    let paint = |first: usize, band: &mut [u8]| {
+        for (i, line) in band.chunks_exact_mut(width * 4).enumerate() {
+            scene.row(scale, top + first + i, line);
+        }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 8)
+        .min(rows.div_ceil(16));
+    if threads <= 1 {
+        paint(0, &mut out);
+        return out;
+    }
+    let per = rows.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (i, band) in out.chunks_mut(per * width * 4).enumerate() {
+            let paint = &paint;
+            scope.spawn(move || paint(i * per, band));
+        }
+    });
     out
 }
 
 /// One point's premultiplied colour: the shader.
 pub fn shade(f: &Frame, tiles: &[f32], px: f32, py: f32) -> [f32; 4] {
-    let w = f.rail_width;
-    let h = f.tile_half;
-    let cx = w * 0.5;
-    let (qx, qy) = (px - cx, py - f.y);
-    let moving = (f.velocity.abs() / 260.0).clamp(0.0, 1.0);
-    let stretch = (f.velocity.abs() * 0.02).min(18.0);
-    // The plate runs from just inside the rail's left edge out under the sidebar.
-    let mut plate = sd_box(
-        px - (cx + 8.0),
-        qy,
-        cx + 2.0,
-        h + 5.0 + stretch,
-        f.tile_radius + 2.0,
-    );
-    let trail = sd_box(
-        px - (cx + 10.0),
-        py - (f.y - f.velocity * 0.06),
-        h + 6.0,
-        h - 4.0,
-        f.tile_radius,
-    );
-    plate = smin(plate, trail, 12.0);
-    for &t in tiles {
-        // While moving, the liquid coats each tile it passes, then drains off.
-        let dy = (t - f.y) / 46.0;
-        let g = moving * (-dy * dy).exp();
-        if g > 0.001 {
-            let coat = sd_box(
-                px - cx,
-                py - t,
-                h - 4.0 + 7.0 * g,
-                h - 4.0 + 7.0 * g,
-                f.tile_radius + 2.0 * g,
-            );
-            plate = smin(plate, coat + (1.0 - g) * 30.0, 10.0 * g + 0.01);
+    let frame = Frame { tiles, ..*f };
+    let scene = Scene::new(&frame);
+    scene.shade(&scene.line(py), px)
+}
+
+/// What a frame's pixels share, worked out once per frame.
+struct Scene<'a> {
+    f: &'a Frame<'a>,
+    cx: f32,
+    stretch: f32,
+    /// Tiles the moving liquid coats: centre y, half side, radius, lift, blend.
+    coats: Vec<[f32; 5]>,
+    /// Tiles that shade the light: centre y and strength.
+    shadows: Vec<(f32, f32)>,
+    breathe: f32,
+    sweep_at: f32,
+    sweep_fade: f32,
+    /// How far the plate's shapes reach from `f.y`, for skipping empty rows.
+    reach: f32,
+}
+
+/// What a row's pixels share.
+struct Line {
+    py: f32,
+    qy: f32,
+    shadows: Vec<(f32, f32)>,
+    trail_off: f32,
+}
+
+impl<'a> Scene<'a> {
+    fn new(f: &'a Frame<'a>) -> Self {
+        let h = f.tile_half;
+        let moving = (f.velocity.abs() / 260.0).clamp(0.0, 1.0);
+        let stretch = (f.velocity.abs() * 0.02).min(18.0);
+        let mut coats = Vec::new();
+        let mut shadows = Vec::new();
+        // Only tiles near the plate shape it or shade its light.
+        for &t in f.tiles.iter().filter(|&&t| (t - f.y).abs() < REACH + 60.0) {
+            // While moving, the liquid coats each tile it passes, then drains off.
+            let dy = (t - f.y) / 46.0;
+            let g = moving * (-dy * dy).exp();
+            if g > 0.001 {
+                let half = h - 4.0 + 7.0 * g;
+                coats.push([
+                    t,
+                    half,
+                    f.tile_radius + 2.0 * g,
+                    (1.0 - g) * 30.0,
+                    10.0 * g + 0.01,
+                ]);
+            }
+            // Every other tile casts a soft shadow on the light, from slightly above.
+            let away = (t - f.y) / 22.0;
+            let other = 1.0 - (-away * away).exp();
+            if other > 1e-4 {
+                shadows.push((t, other));
+            }
+        }
+        let mut reach = (h + 5.0 + stretch).max((f.velocity * 0.06).abs() + h);
+        for c in &coats {
+            reach = reach.max((c[0] - f.y).abs() + c[1]);
+        }
+        // Each smooth union rounds its joint out by at most a quarter of its width.
+        reach += 3.0 + coats.iter().map(|c| c[4] / 4.0).sum::<f32>();
+        Self {
+            f,
+            cx: f.rail_width * 0.5,
+            stretch,
+            coats,
+            shadows,
+            breathe: 0.85 + 0.15 * (f.time * 1.3).sin(),
+            sweep_at: -std::f32::consts::FRAC_PI_2 + f.since_select * 7.0,
+            sweep_fade: 1.0 - smoothstep(0.2, 1.1, f.since_select),
+            // The smooth unions round each joint by at most a quarter of their width.
+            reach,
         }
     }
-    // Away from the plate and the rail's edge nothing is drawn (exact: every
-    // term below is zero there), which keeps CPU rendering cheap.
-    if plate > 16.0 && px < w - 12.0 {
-        return [0.0; 4];
+
+    fn line(&self, py: f32) -> Line {
+        let f = self.f;
+        let along = (py - f.y).abs();
+        Line {
+            py,
+            qy: py - f.y,
+            // A shadow further than 32 points away is below a 255th.
+            shadows: self
+                .shadows
+                .iter()
+                .copied()
+                .filter(|&(t, _)| (py - t - 3.0).abs() - f.tile_half < 32.0)
+                .collect(),
+            trail_off: (-along / 70.0).exp() * (1.0 - smoothstep(REACH * 0.6, REACH, along)),
+        }
     }
-    let mut shadow = 1.0f32;
-    for &t in tiles {
-        // Every other tile casts a soft shadow on the light, from slightly above.
-        let away = (t - f.y) / 22.0;
-        let other = 1.0 - (-away * away).exp();
-        let s = sd_box(px - cx - 1.0, py - t - 3.0, h, h, f.tile_radius);
-        shadow = shadow.min(1.0 - 0.7 * other * (-s.max(0.0) / 5.0).exp());
+
+    /// Writes device-pixel row `row`.
+    fn row(&self, scale: f32, row: usize, out: &mut [u8]) {
+        let line = self.line(row as f32 / scale + 0.5 / scale);
+        // Rows clear of every shape show only the rim along the rail's edge.
+        let start = if line.qy.abs() > self.reach + 16.0 {
+            ((self.f.rail_width - 12.0) * scale).floor().max(0.0) as usize
+        } else {
+            0
+        };
+        for (col, px) in out
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+            .skip(start)
+        {
+            let c = self.shade(&line, col as f32 / scale + 0.5 / scale);
+            for (o, v) in px.iter_mut().zip(c) {
+                *o = (v * 255.0 + 0.5) as u8;
+            }
+        }
     }
-    let d = smin(plate, w - px, 9.0);
-    let fill = 1.0 - smoothstep(-0.5, 0.5, d);
-    let t = f.time;
-    let n = fbm(px * 0.05 + t * 0.14, py * 0.05 - t * 0.1);
-    let angle = qy.atan2(qx);
-    let m = (0.5 + 0.5 * (angle + t * 0.5).sin() + (n - 0.5) * 1.2).clamp(0.0, 1.0);
-    let [a, b] = f.colors;
-    let c = [mix(a[0], b[0], m), mix(a[1], b[1], m), mix(a[2], b[2], m)];
-    let near_plate = smoothstep(16.0, -2.0, plate);
-    // The rim keeps glowing along the rail's edge, fading away from the plate.
-    let along = (py - f.y).abs();
-    let trail_off = (-along / 70.0).exp() * (1.0 - smoothstep(REACH * 0.6, REACH, along));
-    let edge = near_plate.max(trail_off * smoothstep(w - 12.0, w - 1.0, px));
-    let breathe = 0.85 + 0.15 * (t * 1.3).sin();
-    // The plate's inner light fades out before the rail's edge, so the plate
-    // meets the sidebar in its exact colour; the rim's thin line stays.
-    let blend = 1.0 - smoothstep(w - 20.0, w - 1.0, px);
-    let inner = if d < 0.0 {
-        blend.max(smoothstep(-2.0, 0.0, d))
-    } else {
-        1.0
-    };
-    let wash = fill
-        * near_plate
-        * (0.12 + 0.3 * n)
-        * breathe
-        * shadow
-        * (-(qx * qx + qy * qy).sqrt() / 52.0).exp()
-        * blend;
-    let rim = (-d.abs() / 1.3).exp() * edge * 0.95 * breathe * mix(1.0, shadow, 0.6) * inner;
-    let haze = if d >= 0.0 {
-        (-d / 10.0).exp() * near_plate * 0.45 * breathe * shadow
-    } else {
-        0.0
-    };
-    let sweep_at = -std::f32::consts::FRAC_PI_2 + f.since_select * 7.0;
-    let off = (angle - sweep_at).sin().atan2((angle - sweep_at).cos());
-    let sweep =
-        (-off * off * 5.0).exp() * (1.0 - smoothstep(0.2, 1.1, f.since_select)) * near_plate;
-    let light = wash + rim + haze;
-    let white = sweep * (rim * 1.3 + haze);
-    let alpha = (fill + light + sweep * rim).clamp(0.0, 1.0);
-    // The light covers the plate rather than adding to it, so it still shows on
-    // light themes' near-white sidebars.
-    let cover = 1.0 - light.min(1.0);
-    let channel = |i: usize| (f.sidebar[i] * fill * cover + c[i] * light + white).min(alpha);
-    [channel(0), channel(1), channel(2), alpha]
+
+    fn shade(&self, l: &Line, px: f32) -> [f32; 4] {
+        let f = self.f;
+        let w = f.rail_width;
+        let h = f.tile_half;
+        let cx = self.cx;
+        let (qx, qy, py) = (px - cx, l.qy, l.py);
+        // The plate runs from just inside the rail's left edge out under the sidebar.
+        let mut plate = sd_box(
+            px - (cx + 8.0),
+            qy,
+            cx + 2.0,
+            h + 5.0 + self.stretch,
+            f.tile_radius + 2.0,
+        );
+        let trail = sd_box(
+            px - (cx + 10.0),
+            py - (f.y - f.velocity * 0.06),
+            h + 6.0,
+            h - 4.0,
+            f.tile_radius,
+        );
+        plate = smin(plate, trail, 12.0);
+        for &[t, half, radius, lift, k] in &self.coats {
+            plate = smin(plate, sd_box(px - cx, py - t, half, half, radius) + lift, k);
+        }
+        // Away from the plate and the rail's edge nothing is drawn (exact: every
+        // term below is zero there), which keeps CPU rendering cheap.
+        if plate > 16.0 && px < w - 12.0 {
+            return [0.0; 4];
+        }
+        let mut shadow = 1.0f32;
+        for &(t, other) in &l.shadows {
+            let s = sd_box(px - cx - 1.0, py - t - 3.0, h, h, f.tile_radius);
+            shadow = shadow.min(1.0 - 0.7 * other * (-s.max(0.0) / 5.0).exp());
+        }
+        let d = smin(plate, w - px, 9.0);
+        let fill = 1.0 - smoothstep(-0.5, 0.5, d);
+        let t = f.time;
+        let n = fbm(px * 0.05 + t * 0.14, py * 0.05 - t * 0.1);
+        let angle = qy.atan2(qx);
+        let m = (0.5 + 0.5 * (angle + t * 0.5).sin() + (n - 0.5) * 1.2).clamp(0.0, 1.0);
+        let [a, b] = f.colors;
+        let c = [mix(a[0], b[0], m), mix(a[1], b[1], m), mix(a[2], b[2], m)];
+        let near_plate = smoothstep(16.0, -2.0, plate);
+        // The rim keeps glowing along the rail's edge, fading away from the plate.
+        let edge = near_plate.max(l.trail_off * smoothstep(w - 12.0, w - 1.0, px));
+        let breathe = self.breathe;
+        // The plate's inner light fades out before the rail's edge, so the plate
+        // meets the sidebar in its exact colour; the rim's thin line stays.
+        let blend = 1.0 - smoothstep(w - 20.0, w - 1.0, px);
+        let inner = if d < 0.0 {
+            blend.max(smoothstep(-2.0, 0.0, d))
+        } else {
+            1.0
+        };
+        let wash = fill
+            * near_plate
+            * (0.12 + 0.3 * n)
+            * breathe
+            * shadow
+            * (-(qx * qx + qy * qy).sqrt() / 52.0).exp()
+            * blend;
+        let rim = (-d.abs() / 1.3).exp() * edge * 0.95 * breathe * mix(1.0, shadow, 0.6) * inner;
+        let haze = if d >= 0.0 {
+            (-d / 10.0).exp() * near_plate * 0.45 * breathe * shadow
+        } else {
+            0.0
+        };
+        let sweep = if self.sweep_fade > 0.0 && near_plate > 0.0 {
+            // The angle from the sweep, wrapped to -π..π.
+            let tau = std::f32::consts::TAU;
+            let off = (angle - self.sweep_at + std::f32::consts::PI).rem_euclid(tau)
+                - std::f32::consts::PI;
+            (-off * off * 5.0).exp() * self.sweep_fade * near_plate
+        } else {
+            0.0
+        };
+        let light = wash + rim + haze;
+        let white = sweep * (rim * 1.3 + haze);
+        let alpha = (fill + light + sweep * rim).clamp(0.0, 1.0);
+        // The light covers the plate rather than adding to it, so it still shows on
+        // light themes' near-white sidebars.
+        let cover = 1.0 - light.min(1.0);
+        let channel = |i: usize| (f.sidebar[i] * fill * cover + c[i] * light + white).min(alpha);
+        [channel(0), channel(1), channel(2), alpha]
+    }
 }
 
 fn sd_box(x: f32, y: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
@@ -307,9 +421,15 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// A lattice point's value in 0..1. The GPU ports hash with `sin`; here an
+/// integer hash costs a fraction of that, and the noise looks the same.
 fn hash(x: f32, y: f32) -> f32 {
-    let v = (x * 127.1 + y * 311.7).sin() * 43758.547;
-    v - v.floor()
+    let mut h =
+        (x as i32 as u32).wrapping_mul(0x8da6_b343) ^ (y as i32 as u32).wrapping_mul(0xd816_3841);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
 fn noise(x: f32, y: f32) -> f32 {

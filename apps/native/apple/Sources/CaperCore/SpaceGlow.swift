@@ -773,9 +773,11 @@ public typealias SpaceGlowColor = UIColor
         link?.preferredFrameRateRange = fast ? .default : CAFrameRateRange(minimum: 8, maximum: 20, preferred: 20)
     }
 
-    fileprivate func tick() {
-        let now = CACurrentMediaTime()
-        let dt = Float(now - (lastTick ?? now))
+    /// `now` is when this frame will show (the link's target timestamp):
+    /// stepping by it rather than by when the callback runs keeps the motion
+    /// even however late the main thread gets to it.
+    fileprivate func tick(_ now: CFTimeInterval) {
+        let dt = Float(max(0, now - (lastTick ?? now)))
         lastTick = now
         time += dt
         if let targetY { spring.step(targetY, dt) }
@@ -869,6 +871,6 @@ public typealias SpaceGlowColor = UIColor
 
     @objc func tick(_ link: CADisplayLink) {
         guard let view else { link.invalidate(); return }
-        view.tick()
+        view.tick(link.targetTimestamp)
     }
 }
