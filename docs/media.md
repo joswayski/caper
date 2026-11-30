@@ -322,6 +322,14 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   Native clients capture sound with the same rule: only when the platform can
   exclude Caper's own output.
 - Mobile browsers cannot capture a screen; they can watch.
+- **Apple clients.** The Mac app shares a display, window or app from the
+  system's ScreenCaptureKit picker (Caper's own windows are left out), sent
+  through the call's existing connection at the `screenShare` caps. It shares
+  without sound: its custom audio device feeds every audio track the
+  microphone, so there is no separate track for computer sound, and the share
+  says so. iPhone and iPad watch only (sharing would need a broadcast upload
+  extension). Both pull a share only while it is open, play its sound with the
+  call's audio, and show it full screen on request.
 
 Shares and views are recorded like voice stays (see Voice history):
 `screen_shares` has one row per share (sharer, channel, whether it carried

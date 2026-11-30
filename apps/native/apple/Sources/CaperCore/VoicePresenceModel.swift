@@ -9,6 +9,8 @@ public struct VoiceSpectator: Decodable, Identifiable, Equatable, Sendable {
     public let deafened: Bool
     public var avatarAsset: String? = nil
     public var avatarUrl: String? = nil
+    /// Sharing their screen. Absent from older servers and when not sharing.
+    public var sharing: Bool? = nil
 }
 
 extension VoiceSpectator: AvatarPictureCarrying {}

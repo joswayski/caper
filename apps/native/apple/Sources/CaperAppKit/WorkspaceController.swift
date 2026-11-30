@@ -36,6 +36,9 @@ import CaperCore
     private let callObservation = NativeObservation()
     /// A ringing DM call, over the top of the stage.
     private lazy var incomingCall = NativeIncomingCallCard(model: model)
+    /// Screen shares in your call, above its conversation (not in a thread pane).
+    private lazy var screenShares = NativeScreenShares(model: model)
+    private lazy var shareCheck = NativeShareCheckCard(model: model)
     private let updateObservation = NativeObservation()
     /// The shipping app's updater; nil in the development host and thread panes.
     var updater: AppUpdater?
@@ -564,7 +567,10 @@ import CaperCore
                 updateObservation.start(reading: { updater.controls }) { [weak self] in self?.navigation.updates = $0 }
             }
             callObservation.start { [weak self] in self?.updateCallButton() }
+            stage.addSubview(screenShares, positioned: .above, relativeTo: timeline)
+            screenShares.changed = { [weak self] in self?.view.needsLayout = true }
             view.addSubview(incomingCall)
+            view.addSubview(shareCheck)
             invitationObservation.start(reading: { [weak self] in
                 (self?.model.notificationInvitation?.id, self?.model.notificationChannelInvitation?.id,
                  self?.model.deliverableInviteLink?.id, self?.model.officialSpaceOffer?.space?.id)
@@ -862,7 +868,9 @@ import CaperCore
         join.frame = NSRect(x: center - 20 - joinWidth, y: (composerField.frame.midY - 19).rounded(), width: joinWidth, height: 38)
         let statusY = previewJoin ? (join.frame.midY - statusHeight / 2).rounded()
             : directBar.isHidden ? stackTop + ringOverlap - (roomyStatus ? 24 : 18) : height - max(138, directBar.preferredHeight(width: center - 40) + 32) + 6
-        let top: CGFloat = 48
+        let sharesHeight = inThread ? 0 : screenShares.height(width: center, available: height)
+        if !inThread { screenShares.frame = NSRect(x: 0, y: 48, width: center, height: sharesHeight) }
+        let top: CGFloat = 48 + sharesHeight
         // The timeline runs on to the pane's bottom, under the status row and
         // composer, and reserves what they cover at its end.
         timeline.frame = NSRect(x: 0, y: top, width: center, height: max(0, height - top))
@@ -892,6 +900,10 @@ import CaperCore
             let size = NativeIncomingCallCard.size
             let cardWidth = min(size.width, max(0, view.bounds.width - 24))
             incomingCall.frame = NSRect(x: (view.bounds.width - cardWidth) / 2, y: 12, width: cardWidth, height: size.height)
+            let checkSize = NativeShareCheckCard.size
+            let checkWidth = min(checkSize.width, max(0, view.bounds.width - 24))
+            shareCheck.frame = NSRect(x: (view.bounds.width - checkWidth) / 2, y: incomingCall.isHidden ? 12 : incomingCall.frame.maxY + 8,
+                                      width: checkWidth, height: checkSize.height)
         }
         focusComposerIfRequested()
     }

@@ -1,0 +1,173 @@
+import Foundation
+import WebRTC
+#if os(macOS)
+import AppKit
+public typealias ScreenVideoBase = NSView
+#else
+import UIKit
+public typealias ScreenVideoBase = UIView
+#endif
+
+/// Someone's shared screen, drawn with Metal and letterboxed in its bounds.
+/// It plays no sound: the share's sound plays with the call's audio.
+@MainActor public final class ScreenVideoView: ScreenVideoBase {
+    #if os(macOS)
+    private let renderer = RTCMTLNSVideoView(frame: .zero)
+    #else
+    private let renderer = RTCMTLVideoView(frame: .zero)
+    #endif
+    private weak var track: RTCVideoTrack?
+    private var participantID: String?
+    private weak var voice: VoiceClient?
+    private let observation = ScreenVideoObservation()
+    /// Whether the picture arrived, to hide the "Connecting…" placeholder.
+    public var receivingChanged: ((Bool) -> Void)?
+
+    public init() {
+        super.init(frame: .zero)
+        #if os(macOS)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        #else
+        backgroundColor = .black
+        renderer.videoContentMode = .scaleAspectFit
+        isUserInteractionEnabled = false
+        #endif
+        addSubview(renderer)
+        setAccessibilityHiddenRecursively()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setAccessibilityHiddenRecursively() {
+        #if os(macOS)
+        renderer.setAccessibilityElement(false)
+        #else
+        renderer.isAccessibilityElement = false
+        #endif
+    }
+
+    /// Shows the participant's share while it is watched; nil detaches it.
+    public func show(participantID: String?, voice: VoiceClient?) {
+        self.participantID = participantID; self.voice = voice
+        guard participantID != nil, let voice else { attach(nil); observation.stop(); return }
+        observation.start(reading: { [weak self] in
+            guard let self, let id = self.participantID else { return nil as RTCVideoTrack? }
+            return voice.screenVideo[id]
+        }) { [weak self] track in self?.attach(track) }
+    }
+
+    private func attach(_ next: RTCVideoTrack?) {
+        guard next !== track else { return }
+        track?.remove(renderer)
+        track = next
+        next?.add(renderer)
+        receivingChanged?(next != nil)
+    }
+
+    #if os(macOS)
+    public override func layout() { super.layout(); renderer.frame = bounds }
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { track?.remove(renderer) } else if let track { track.add(renderer) }
+    }
+    #else
+    public override func layoutSubviews() { super.layoutSubviews(); renderer.frame = bounds }
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { track?.remove(renderer) } else if let track { track.add(renderer) }
+    }
+    #endif
+}
+
+/// Re-reads an observable value until stopped.
+@MainActor private final class ScreenVideoObservation {
+    private var generation = 0
+    func start<Value>(reading: @escaping () -> Value, update: @escaping (Value) -> Void) {
+        generation += 1
+        let current = generation
+        func track() {
+            guard current == generation else { return }
+            let value = withObservationTracking(reading) {
+                Task { @MainActor in track() }
+            }
+            update(value)
+        }
+        track()
+    }
+    func stop() { generation += 1 }
+}
+
+/// One live share in your call, as the shares panel lists it.
+public struct ScreenSharer: Identifiable, Equatable {
+    public let id: String
+    public let name: String
+    public let isSelf: Bool
+    /// You opened it: its picture and sound are pulled.
+    public let watching: Bool
+}
+
+/// Web's screen-share wording and rules, shared by the Mac and iPhone hosts.
+@MainActor public enum ScreenSharePresentation {
+    /// Everyone sharing in your call, you first; empty unless connected.
+    public static func sharers(_ model: AppModel) -> [ScreenSharer] {
+        let voice = model.voice
+        guard voice.phase == .connected else { return [] }
+        return VoicePresentation.people(model).filter(\.sharing).map {
+            ScreenSharer(id: $0.id, name: $0.name, isSelf: $0.isSelf, watching: voice.watching.contains($0.id))
+        }
+    }
+
+    /// Whether the open conversation is your call's: shares show above it,
+    /// and leaving it stops watching them.
+    public static func here(_ model: AppModel) -> Bool {
+        let voice = model.voice
+        guard voice.phase == .connected, let context = voice.context else { return false }
+        if let channel = model.visitChannel, model.visit != nil { return channel.id == context.channelID }
+        if context.direct { return model.selectedDirectMessageID == context.channelID }
+        return model.selectedDirectMessageID == nil && model.selectedChannelID == context.channelID
+    }
+
+    /// Whether the shares panel shows: a share in the call, or why yours ended.
+    public static func showsPanel(_ model: AppModel) -> Bool {
+        here(model) && (!sharers(model).isEmpty || model.voice.screenShareNotice != nil)
+    }
+
+    /// "Sam is sharing their screen" / "You are sharing your screen".
+    public static func cardText(_ sharer: ScreenSharer) -> (name: String, rest: String) {
+        sharer.isSelf ? ("You", " are sharing your screen") : (sharer.name, " is sharing their screen")
+    }
+
+    /// This device can share now: connected, sharing on, and the Mac.
+    public static func canShare(_ voice: VoiceClient) -> Bool {
+        VoiceClient.canShareScreen && voice.phase == .connected && (voice.screenShareSettings?.maxShares ?? 0) > 0
+    }
+
+    /// Every share slot is taken by someone else.
+    public static func full(_ model: AppModel) -> Bool {
+        let voice = model.voice
+        return voice.screenShare == nil && sharers(model).count >= (voice.screenShareSettings?.maxShares ?? 0)
+    }
+
+    /// The share toggle's tooltip, as web's.
+    public static func toggleHelp(_ model: AppModel) -> String {
+        let voice = model.voice
+        if voice.screenShare != nil { return "Stop sharing" }
+        guard full(model) else { return "Share your screen" }
+        let limit = voice.screenShareSettings?.maxShares ?? 0
+        return limit == 1 ? "Someone is already sharing" : "\(limit) people are already sharing"
+    }
+
+    public static func toggle(_ model: AppModel) {
+        let voice = model.voice
+        if voice.screenShare != nil { CaperHaptics.tap(); Task { await voice.stopScreenShare() }; return }
+        guard canShare(voice), !full(model) else { return }
+        CaperHaptics.tap()
+        Task { await voice.startScreenShare() }
+    }
+
+    /// "Your share stops in 42 seconds unless you keep it going."
+    public static func checkDetail(deadline: Date, now: Date) -> String {
+        let seconds = max(0, Int(deadline.timeIntervalSince(now).rounded(.up)))
+        return "Your share stops in \(seconds) \(seconds == 1 ? "second" : "seconds") unless you keep it going."
+    }
+}

@@ -44,6 +44,10 @@ import CaperCore
     private lazy var deafen: NativeButton = NativeButton.icon("Deafen audio", symbol: "headphones") { [weak self] in
         guard let self else { return }; VoicePresentation.toggleDeafen(self.model.voice); self.deafen.squashGlyph()
     }
+    /// Share your screen, or Stop sharing (web's live toggle).
+    private lazy var share = NativeButton.icon("Share your screen", symbol: "display") { [weak self] in
+        guard let self else { return }; ScreenSharePresentation.toggle(self.model)
+    }
     private lazy var leave = NativeButton.icon("Disconnect", symbol: "phone.down.fill") { [weak self] in
         guard let self else { return }; VoicePresentation.leave(self.model)
     }
@@ -76,7 +80,7 @@ import CaperCore
         addSubview(heading); addSubview(clock); addSubview(body); addSubview(deck); addSubview(join)
         [state, roomOverflow].forEach { body.addSubview($0) }
         deck.layer?.addSublayer(deckBorder)
-        [mute, deafen, leave].forEach { deck.addSubview($0) }
+        [mute, deafen, share, leave].forEach { deck.addSubview($0) }
         roomOverflow.alignment = .center; roomOverflow.wantsLayer = true
         roomOverflow.layer?.backgroundColor = NativeStyle.raised.cgColor
         roomOverflow.layer?.cornerRadius = 10
@@ -89,6 +93,7 @@ import CaperCore
         mute.setAccessibilityIdentifier("voice-call-mute")
         deafen.setAccessibilityIdentifier("voice-call-deafen")
         leave.setAccessibilityIdentifier("voice-call-leave")
+        share.setAccessibilityIdentifier("voice-call-share")
         leave.mutesAtRest = false
         leave.font = NativeStyle.font(11, bold: true)
         join.font = NativeStyle.font(12, bold: true)
@@ -166,6 +171,7 @@ import CaperCore
 
         updateMuteButton(muted: model.voice.muted)
         updateDeafenButton(deafened: model.voice.deafened)
+        updateShareButton()
         leave.title = joining ? " Cancel" : ""
         leave.image = NSImage(systemSymbolName: "phone.down.fill", accessibilityDescription: nil)
         leave.imagePosition = joining ? .imageLeading : .imageOnly
@@ -238,6 +244,24 @@ import CaperCore
         deafen.layer?.borderColor = (deafened ? NativeStyle.voiceOff.withAlphaComponent(0.26) : CaperThemeStore.callControlBorderColor).cgColor
     }
 
+    private func updateShareButton() {
+        let sharing = model.voice.screenShare != nil
+        share.isHidden = !own || isJoining || !(sharing || ScreenSharePresentation.canShare(model.voice))
+        guard !share.isHidden else { return }
+        let full = ScreenSharePresentation.full(model)
+        share.image = NSImage(systemSymbolName: sharing ? "rectangle.slash" : "display", accessibilityDescription: nil)
+        share.setAccessibilityLabel(sharing ? "Stop sharing your screen" : "Share your screen")
+        share.setAccessibilityValue(sharing ? "Sharing" : "Off")
+        share.toolTip = ScreenSharePresentation.toggleHelp(model)
+        share.isEnabled = sharing || !full
+        let live = NativeStyle.voiceSessionGreen
+        share.contentTintColor = sharing ? live : NativeStyle.text
+        share.layer?.cornerRadius = CaperTheme.Radius.control
+        share.layer?.backgroundColor = (sharing ? live.withAlphaComponent(0.16) : CaperThemeStore.callControlFillColor).cgColor
+        share.layer?.borderWidth = 1
+        share.layer?.borderColor = (sharing ? live.withAlphaComponent(0.3) : CaperThemeStore.callControlBorderColor).cgColor
+    }
+
     func height(width: CGFloat) -> CGFloat {
         guard live else { return 32 }
         guard own else { return 104 }
@@ -300,9 +324,11 @@ import CaperCore
 
         let leaveWidth: CGFloat = isJoining ? 74 : 36
         let deafenWidth: CGFloat = 36
-        let muteWidth = max(64, deck.bounds.width - 24 - deafenWidth - leaveWidth - 12)
+        let shareWidth: CGFloat = share.isHidden ? 0 : 36
+        let muteWidth = max(64, deck.bounds.width - 24 - deafenWidth - leaveWidth - 12 - (shareWidth > 0 ? shareWidth + 6 : 0))
         mute.frame = NSRect(x: 12, y: 8, width: muteWidth, height: 32)
         deafen.frame = NSRect(x: mute.frame.maxX + 6, y: 8, width: deafenWidth, height: 32)
+        share.frame = NSRect(x: deafen.frame.maxX + 6, y: 8, width: shareWidth, height: 32)
         leave.frame = NSRect(x: deck.bounds.width - 12 - leaveWidth, y: 8, width: leaveWidth, height: 32)
 
         join.frame = live ? NSRect(x: bounds.width - 84, y: bounds.height - 44, width: 72, height: 32)
@@ -404,6 +430,8 @@ import CaperCore
 @MainActor private final class NativeVoiceFace: NSButton {
     private let avatar = NativeAvatar()
     private let badge = NSImageView()
+    /// Sharing their screen (web's live-screen-badge).
+    private let screenBadge = NSImageView()
     private let ring = CALayer()
     private let open: () -> Void
     var showList: (() -> Void)?
@@ -414,7 +442,11 @@ import CaperCore
         title = ""; isBordered = false; wantsLayer = true
         font = NativeStyle.font(12, bold: true); contentTintColor = NativeStyle.text
         target = self; action = #selector(opened)
-        addSubview(avatar); addSubview(badge); layer?.addSublayer(ring)
+        addSubview(avatar); addSubview(badge); addSubview(screenBadge); layer?.addSublayer(ring)
+        screenBadge.image = NSImage(systemSymbolName: "display", accessibilityDescription: nil)
+        screenBadge.contentTintColor = NSColor(CaperTheme.voiceSessionGreen)
+        screenBadge.wantsLayer = true; screenBadge.layer?.backgroundColor = NativeStyle.blackout.cgColor
+        screenBadge.layer?.cornerRadius = 8; screenBadge.setAccessibilityElement(false); screenBadge.isHidden = true
         ring.borderWidth = 2; ring.borderColor = NSColor(CaperTheme.voiceSessionGreen).cgColor
         badge.contentTintColor = NSColor(CaperTheme.error)
         badge.wantsLayer = true; badge.layer?.backgroundColor = NativeStyle.blackout.cgColor
@@ -429,19 +461,21 @@ import CaperCore
         badge.isHidden = !person.muted && !person.deafened
         badge.image = NSImage(systemSymbolName: person.deafened ? "speaker.slash.fill" : "mic.slash.fill", accessibilityDescription: nil)
         ring.isHidden = !person.speaking
+        screenBadge.isHidden = !person.sharing
         setAccessibilityLabel(person.name + (person.isSelf ? " (you)" : ""))
         setAccessibilityValue(VoicePresentation.state(person)); setAccessibilityIdentifier("voice-face-\(person.id)")
         toolTip = person.isSelf ? "\(person.name) (you): right-click for everyone" : "\(person.name): right-click for volume"
         setAccessibilityCustomActions([NSAccessibilityCustomAction(name: person.isSelf ? "Show everyone" : "Volume", handler: { [weak self] in self?.showList?(); return true })])
     }
     func updateMore(_ count: Int, speaking: Bool) {
-        title = "+\(count)"; avatar.isHidden = true; badge.isHidden = true; rounded = false; ring.isHidden = !speaking
+        title = "+\(count)"; avatar.isHidden = true; badge.isHidden = true; screenBadge.isHidden = true; rounded = false; ring.isHidden = !speaking
         setAccessibilityLabel("\(count) more in the call"); setAccessibilityIdentifier("voice-faces-more")
         toolTip = "Right-click for everyone in the call"
         setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Show everyone", handler: { [weak self] in self?.showList?(); return true })])
     }
     func updateRoom(_ person: VoiceSpectator) {
         title = ""; avatar.isHidden = false; badge.isHidden = true; ring.isHidden = true
+        screenBadge.isHidden = person.sharing != true
         avatar.update(name: person.name, avatarId: person.avatarId, picture: person.avatarPicture)
         setAccessibilityLabel(person.name); setAccessibilityValue(""); setAccessibilityCustomActions([])
         setAccessibilityIdentifier("room-face-\(person.id)"); toolTip = nil
@@ -450,6 +484,7 @@ import CaperCore
         super.layout()
         avatar.frame = bounds.insetBy(dx: 2, dy: 2)
         badge.frame = NSRect(x: bounds.width - 15, y: 0, width: 15, height: 15)
+        screenBadge.frame = NSRect(x: bounds.width - 15, y: bounds.height - 15, width: 15, height: 15)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         ring.frame = bounds; ring.cornerRadius = rounded ? ProfilePicturePolicy.cornerRadius(side: bounds.width) : bounds.width / 2
         CATransaction.commit()

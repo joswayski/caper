@@ -65,7 +65,9 @@ BOOL CaperCustomAudioFactoryAvailable(void) {
 RTCPeerConnectionFactory *CaperCreateAudioPeerFactory(NSObject *device) {
     if (!CaperCustomAudioFactoryAvailable()) { return nil; }
     if (![device conformsToProtocol:@protocol(RTCAudioDevice)]) { return nil; }
-    return [[RTCPeerConnectionFactory alloc] initWithEncoderFactory:nil decoderFactory:nil audioDevice:(id<RTCAudioDevice>)device];
+    return [[RTCPeerConnectionFactory alloc] initWithEncoderFactory:[[RTCDefaultVideoEncoderFactory alloc] init]
+                                                     decoderFactory:[[RTCDefaultVideoDecoderFactory alloc] init]
+                                                        audioDevice:(id<RTCAudioDevice>)device];
 }
 
 @interface CaperSyntheticAudioDevice () <RTCAudioDevice>

@@ -660,6 +660,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         }
         view.addSubview(collection)
         embed(voiceStrip)
+        view.addSubview(screenShares)
+        screenShares.present = { [weak self] controller in self?.present(controller, animated: !UIKitStyle.reduceMotion) }
         embed(notices)
         for label in [statusTitle, status] { label.textAlignment = .center; label.numberOfLines = 0 }
         statusStack.axis = .vertical
@@ -670,8 +672,10 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         skeleton.isHidden = true
         view.addSubview(skeleton)
         view.addSubview(typing)
-        timelineUnderStrip = collection.topAnchor.constraint(equalTo: voiceStrip.view.bottomAnchor)
-        timelineUnderHeader = collection.topAnchor.constraint(equalTo: header.bottomAnchor)
+        // Screen shares in your call sit between the header (or the phone's
+        // voice strip) and the timeline, which starts under them.
+        timelineUnderStrip = screenShares.topAnchor.constraint(equalTo: voiceStrip.view.bottomAnchor)
+        timelineUnderHeader = screenShares.topAnchor.constraint(equalTo: header.bottomAnchor)
         NSLayoutConstraint.activate([
             // At the timeline's top, as SwiftUI's MessageSkeleton.
             skeleton.topAnchor.constraint(equalTo: collection.topAnchor),
@@ -681,6 +685,11 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             voiceStrip.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             voiceStrip.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             timelineUnderStrip,
+            screenShares.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            screenShares.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            collection.topAnchor.constraint(equalTo: screenShares.bottomAnchor),
+            // Collapsed while no share shows; its rows set its height otherwise.
+            screenShares.heightAnchor.constraint(equalToConstant: 0).withPriority(.defaultLow),
             notices.view.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             notices.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             // The timeline runs on under its notices, the typing row and the
@@ -802,6 +811,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
 
     /// Your call, or Join for the open channel's voice.
     private lazy var voiceStrip = NativeVoiceStripController(model: model) { [weak self] in self?.browse?() }
+    private lazy var screenShares = ScreenSharesView(model: model)
     /// A failed action or a voice error, above the composer.
     private lazy var notices = UIKitConversationNotices(model: model)
     /// A detached window's Jump to latest was pressed: once the reopened

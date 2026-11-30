@@ -79,6 +79,41 @@ final class VoicePresenceTests: XCTestCase {
         XCTAssertNil(empty.sessionStartedAt)
     }
 
+    func testScreenSharesInRostersAndPrompts() throws {
+        // A sharer is whoever lists a screen track; their computer sound alone does not count.
+        let roster = try JSONDecoder().decode(VoiceSnapshot.self, from: Data(#"""
+            {"participants":[
+              {"id":"a","name":"A","muted":false,"deafened":false,"tracks":[{"id":"m1","kind":"microphone"},{"id":"s1","kind":"screen"},{"id":"s2","kind":"screenAudio"}]},
+              {"id":"b","name":"B","muted":false,"deafened":false,"tracks":[{"id":"m2","kind":"microphone"},{"id":"x","kind":"screenAudio"}]},
+              {"id":"c","name":"C","muted":false,"deafened":false,"tracks":[]}
+            ],"revision":1}
+            """#.utf8))
+        XCTAssertEqual(roster.participants.map(\.sharing), [true, false, false])
+        // Presence rosters carry the flag instead of tracks.
+        let decoder = JSONDecoder()
+        XCTAssertEqual(try decoder.decode(VoiceSpectator.self, from: Data(#"{"id":"a","name":"A","muted":false,"deafened":false,"sharing":true}"#.utf8)).sharing, true)
+        XCTAssertNil(try decoder.decode(VoiceSpectator.self, from: Data(#"{"id":"a","name":"A","muted":false,"deafened":false}"#.utf8)).sharing)
+
+        // The server's limit and switch wording reach the sharer; other refusals use Caper's.
+        XCTAssertEqual(VoiceClient.shareRefusal(APIError(status: 409, message: "Someone is already sharing their screen.", code: "share_limit")),
+                       "Someone is already sharing their screen.")
+        XCTAssertEqual(VoiceClient.shareRefusal(APIError(status: 403, message: "Screen sharing is turned off.", code: "share_off")),
+                       "Screen sharing is turned off.")
+        XCTAssertEqual(VoiceClient.shareRefusal(APIError(status: 409, message: "already sharing", code: "already_sharing")),
+                       "You’re already sharing your screen.")
+        XCTAssertEqual(VoiceClient.shareRefusal(APIError(status: 403, message: "forbidden")),
+                       "You don’t have permission to share your screen here.")
+
+        // "Still sharing?" counts whole seconds up, so it never shows 0 while time is left.
+        let now = Date(timeIntervalSince1970: 1_000)
+        XCTAssertEqual(ScreenSharePresentation.checkDetail(deadline: now.addingTimeInterval(60), now: now),
+                       "Your share stops in 60 seconds unless you keep it going.")
+        XCTAssertEqual(ScreenSharePresentation.checkDetail(deadline: now.addingTimeInterval(0.2), now: now),
+                       "Your share stops in 1 second unless you keep it going.")
+        XCTAssertEqual(ScreenSharePresentation.checkDetail(deadline: now.addingTimeInterval(-3), now: now),
+                       "Your share stops in 0 seconds unless you keep it going.")
+    }
+
     func testVoiceSessionDurationBoundariesAndFutureClamp() {
         let now = Date(timeIntervalSince1970: 10_000)
         func formatted(_ seconds: Int) -> String {

@@ -33,8 +33,31 @@ public struct IceServer: Decodable, Sendable {
     }
 }
 
+/// What the API lets this call share, sent with every join.
+public struct ScreenShareSettings: Decodable, Equatable, Sendable {
+    /// Simultaneous shares per call; 0 means sharing is off.
+    public let maxShares: Int
+    public let maxHeight: Int
+    public let maxFrameRate: Int
+    public let maxBitrateKbps: Int
+    /// "Still sharing?" appears this long after starting or last answering,
+    public let checkAfterSeconds: Double
+    /// and the share stops when nobody answers within this.
+    public let answerWithinSeconds: Double
+}
+
+/// Your own screen share while it runs.
+public struct OwnScreenShare: Equatable, Sendable {
+    /// The server accepted it; until then it is starting.
+    public var published = false
+    /// It carries the computer's sound.
+    public var audio = false
+    /// "Still sharing?" is showing and the share stops at this time.
+    public var checkDeadline: Date?
+}
+
 private struct TurnGeneration: Codable { let generation: String; let refreshAfterMs: Int; let expiresInMs: Int }
-private struct JoinResponse: Decodable { let token: String; let id: String; let iceServers: [IceServer]; let turn: TurnGeneration? }
+private struct JoinResponse: Decodable { let token: String; let id: String; let iceServers: [IceServer]; let turn: TurnGeneration?; let screenShare: ScreenShareSettings? }
 private struct TurnResponse: Decodable { let iceServers: [IceServer]; let turn: TurnGeneration }
 private struct JoinBody: Encodable { let name: String; let muted: Bool; let deafened: Bool; let joinStartedAt: Int64 }
 private struct SDP: Codable { let type: String; let sdp: String }
@@ -42,6 +65,7 @@ private struct PublishBody: Encodable { let kind = "microphone"; let mid: String
 private struct TrackRef: Decodable { let mid: String }
 private struct SignalingResponse: Decodable { let sessionDescription: SDP?; let tracks: [TrackRef]?; let requiresImmediateRenegotiation: Bool? }
 private struct SubscribeBody: Encodable { let trackId: String }
+private struct ShareBody: Encodable { let mid: String; let sessionDescription: SDP }
 private struct NegotiateBody: Encodable { let sessionDescription: SDP }
 private struct StateBody: Encodable { let muted: Bool; let deafened: Bool; let sequence: Int }
 private struct EmptyBody: Encodable {}
@@ -55,6 +79,8 @@ public struct VoiceParticipant: Decodable, Identifiable, Sendable {
     fileprivate let tracks: [VoiceTrack]
     public var avatarAsset: String? = nil
     public var avatarUrl: String? = nil
+    /// Sharing their screen: the roster lists its `screen` track.
+    public var sharing: Bool { tracks.contains { $0.kind == "screen" } }
 }
 
 extension VoiceParticipant: AvatarPictureCarrying {}
@@ -225,6 +251,24 @@ public final class VoiceClient {
     private var comparisonGeneration: Int?
     public private(set) var diagnostics: VoiceDiagnostics?
     public internal(set) var context: VoiceContext?
+    /// What this call lets you share; nil before joining and from APIs without screen sharing.
+    public private(set) var screenShareSettings: ScreenShareSettings?
+    /// Your own screen share while it runs.
+    public private(set) var screenShare: OwnScreenShare?
+    /// Why your share ended or runs without sound, until the next share or call.
+    public var screenShareNotice: String?
+    /// Participants whose screen share this device pulls.
+    public private(set) var watching: Set<String> = []
+    /// Watched shares' pictures by sharer, once their video arrives.
+    private(set) var screenVideo: [String: RTCVideoTrack] = [:]
+    /// Whether this Mac can share: shares need ScreenCaptureKit's picker. iPhone and iPad watch only.
+    public static var canShareScreen: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
 
     private let api: APIClient
     private var channelID: String?
@@ -236,7 +280,13 @@ public final class VoiceClient {
     private var subscribed: [String: String] = [:]
     private var remoteAudio: [RTCAudioTrack] = []
     private var remoteAudioByMID: [String: RTCAudioTrack] = [:]
+    private var remoteVideoByMID: [String: RTCVideoTrack] = [:]
     private var participantByMID: [String: String] = [:]
+    /// Each pulled track's kind (microphone, screen, screenAudio), by MID.
+    private var kindByMID: [String: String] = [:]
+    /// The newest roster, replayed when watching starts or stops.
+    private var lastSnapshot: VoiceSnapshot?
+    private var share: ShareSession?
     private var pollTask: Task<Void, Never>?
     private var turnTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
@@ -371,7 +421,7 @@ public final class VoiceClient {
                 try? await api.media(channelID: channelID, operation: "leave", token: joined.token, body: EmptyBody())
                 return
             }
-            token = joined.token; selfID = joined.id
+            token = joined.token; selfID = joined.id; screenShareSettings = joined.screenShare
             #if os(macOS) || os(iOS)
             // A canceled or denied join must not initialize local audio. Warm
             // inference only for the current owned lease, before creating media.
@@ -402,6 +452,15 @@ public final class VoiceClient {
                             self.applyLocalPlayback(to: track, participantID: participantID)
                         }
                     }
+                }
+            }
+            // A watched screen share's picture; its sound arrives as audio above.
+            delegate.receivedVideo = { [weak self, weak peer] callbackPeer, transceiver, track in
+                Task { @MainActor in
+                    guard let self, let peer, callbackPeer === peer, self.peer === peer, self.generation == attempt,
+                          !transceiver.mid.isEmpty else { return }
+                    self.remoteVideoByMID[transceiver.mid] = track
+                    self.updateScreenVideo()
                 }
             }
             delegate.connectionChanged = { [weak self, weak peer] callbackPeer, state in
@@ -706,17 +765,28 @@ public final class VoiceClient {
         // An equal revision is replayed on purpose: the lease refresh and the
         // unavailable-pull retry must be able to reconcile the same roster again.
         guard snapshot.revision == snapshotRevisions.latest || snapshotRevisions.accept(snapshot.revision) else { return }
+        lastSnapshot = snapshot
         participants = snapshot.participants
         sessionStartedAt = snapshot.sessionStartedAt
+        // A share that ended is not watched again when its sharer shares later.
+        let sharing = Set(snapshot.participants.filter(\.sharing).map(\.id))
+        if !watching.isSubset(of: sharing) { watching.formIntersection(sharing) }
+        reconcileScreenShare()
         var unavailable = false
-        let liveTracks = Set(snapshot.participants.filter { $0.id != selfID }.flatMap(\.tracks).filter { $0.kind == "microphone" }.map(\.id))
-        for departed in Set(subscribed.keys).subtracting(liveTracks) {
+        // Microphones play at once; a screen share only while someone watches it.
+        let wanted = Set(snapshot.participants.filter { $0.id != selfID }.flatMap { participant in
+            participant.tracks.filter { $0.kind == "microphone" || watching.contains(participant.id) }
+        }.map(\.id))
+        for departed in Set(subscribed.keys).subtracting(wanted) {
             if let mid = subscribed.removeValue(forKey: departed) {
                 if let track = remoteAudioByMID.removeValue(forKey: mid) {
                     track.isEnabled = false
                     remoteAudio.removeAll { $0 === track }
                 }
+                remoteVideoByMID.removeValue(forKey: mid)
                 participantByMID.removeValue(forKey: mid)
+                kindByMID.removeValue(forKey: mid)
+                updateScreenVideo()
                 do { try await api.media(channelID: callChannelID, operation: "close", token: token, body: CloseBody(mid: mid)) }
                 catch let failure as APIError where failure.status == 404 {
                     // Web closeMid: the server already dropped subscriptions to a
@@ -726,7 +796,7 @@ public final class VoiceClient {
             }
         }
         for participant in snapshot.participants where participant.id != selfID {
-            for track in participant.tracks where track.kind == "microphone" && subscribed[track.id] == nil {
+            for track in participant.tracks where wanted.contains(track.id) && subscribed[track.id] == nil {
                 guard generation == attempt, self.peer === peer else { return }
                 let response: SignalingResponse
                 do { response = try await api.media(channelID: callChannelID, operation: "subscribe", token: token, body: SubscribeBody(trackId: track.id)) }
@@ -758,10 +828,225 @@ public final class VoiceClient {
                 guard generation == attempt, self.peer === peer else { return }
                 subscribed[track.id] = mid
                 participantByMID[mid] = participant.id
+                kindByMID[mid] = track.kind
                 if let audio = remoteAudioByMID[mid] { applyLocalPlayback(to: audio, participantID: participant.id) }
+                updateScreenVideo()
             }
         }
         schedulePullRetry(unavailable: unavailable, generation: attempt, peer: peer)
+    }
+
+    /// Starts pulling a participant's screen share and its sound. Only people
+    /// in the call can watch; microphones keep playing either way.
+    public func watchScreen(participantID: String) async {
+        guard phase == .connected, participantID != selfID, !watching.contains(participantID),
+              participants.contains(where: { $0.id == participantID && $0.sharing }) else { return }
+        watching.insert(participantID)
+        await replayRoster()
+    }
+
+    /// Stops pulling a participant's screen share, so it costs no bandwidth.
+    public func unwatchScreen(participantID: String) async {
+        guard watching.remove(participantID) != nil else { return }
+        updateScreenVideo()
+        await replayRoster()
+    }
+
+    /// Leaving the call's conversation stops watching every share in it.
+    public func unwatchAllScreens() async {
+        guard !watching.isEmpty else { return }
+        watching = []
+        updateScreenVideo()
+        await replayRoster()
+    }
+
+    /// Reconciles subscriptions with the newest roster after `watching` changed.
+    private func replayRoster() async {
+        guard phase == .connected, let snapshot = lastSnapshot, let token, let peer else { return }
+        let attempt = generation
+        do { try await apply(snapshot: snapshot, generation: attempt, peer: peer, token: token) }
+        catch {
+            guard generation == attempt, self.peer === peer else { return }
+            if let failure = error as? APIError, failure.endsVoiceAccess {
+                detachLocal(); phase = .failed; self.error = "Voice access ended. Rejoin to recover."
+            } else { scheduleReconnect(generation: attempt) }
+        }
+    }
+
+    /// Publishes each watched sharer's video once both its track and its owner are known.
+    private func updateScreenVideo() {
+        var next: [String: RTCVideoTrack] = [:]
+        for (mid, track) in remoteVideoByMID {
+            if let id = participantByMID[mid], watching.contains(id) { next[id] = track }
+        }
+        if next.count != screenVideo.count || next.contains(where: { screenVideo[$0.key] !== $0.value }) { screenVideo = next }
+    }
+
+    /// Shares a display, window or app chosen in the system picker. Returns
+    /// once the share is live, refused, or the picker was closed. The Mac
+    /// shares without the computer's sound: the call's audio device carries
+    /// only the microphone. iPhone and iPad only watch.
+    public func startScreenShare() async {
+        #if os(macOS)
+        guard phase == .connected, share == nil, let settings = screenShareSettings,
+              let factory, let peer, let token else { return }
+        guard settings.maxShares > 0 else { error = "Screen sharing is turned off."; return }
+        let attempt = generation
+        let callChannelID = channelID
+        screenShareNotice = nil
+        let source = factory.videoSource(forScreenCast: true)
+        let capture = ScreenCapture(source: source, maxHeight: settings.maxHeight, frameRate: settings.maxFrameRate)
+        // Closing the picker is not an error.
+        guard let filter = await capture.pick() else { capture.stop(); return }
+        guard generation == attempt, self.peer === peer, phase == .connected, share == nil else { capture.stop(); return }
+        let session = ShareSession { capture.stop() }
+        share = session
+        screenShare = OwnScreenShare()
+        // The system's Stop sharing, or the shared window closing.
+        capture.ended = { [weak self, weak session] in
+            guard let self, let session, self.share === session else { return }
+            Task { await self.stopScreenShare() }
+        }
+        do { try await capture.start(filter) } catch {
+            if share === session { endScreenShare() }
+            self.error = "Caper couldn’t capture your screen. Allow Screen Recording for Caper in System Settings › Privacy & Security."
+            return
+        }
+        guard share === session, generation == attempt else { return }
+        screenShareNotice = "Your screen is shared without sound: the Mac app can’t send your computer’s sound yet."
+        do {
+            try await acquireSignaling(generation: attempt, peer: peer)
+            defer { releaseSignaling(generation: attempt, peer: peer) }
+            guard share === session else { return }
+            let track = factory.videoTrack(with: source, trackId: "caper-screen")
+            let options = RTCRtpTransceiverInit()
+            options.direction = .sendOnly
+            options.streamIds = ["caper-screen"]
+            let encoding = RTCRtpEncodingParameters()
+            encoding.maxBitrateBps = NSNumber(value: settings.maxBitrateKbps * 1_000)
+            encoding.maxFramerate = NSNumber(value: settings.maxFrameRate)
+            options.sendEncodings = [encoding]
+            guard let transceiver = peer.addTransceiver(with: track, init: options) else { throw VoiceError.setup }
+            session.transceiver = transceiver
+            let offer = try await peer.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
+            try checkCurrentAttempt(attempt, peer: peer)
+            try await peer.setLocalDescription(offer)
+            try checkCurrentAttempt(attempt, peer: peer)
+            guard let local = peer.localDescription, !transceiver.mid.isEmpty else { throw VoiceError.setup }
+            let response: SignalingResponse
+            do {
+                response = try await api.media(channelID: callChannelID, operation: "share", token: token,
+                                               body: ShareBody(mid: transceiver.mid, sessionDescription: SDP(type: "offer", sdp: local.sdp)))
+            } catch let failure as APIError where failure.status < 500 && failure.status != 408 {
+                // Refused before reaching the provider (limit, permission): the
+                // offer was never answered, so roll it back; the microphone stays.
+                try? await peer.setLocalDescription(RTCSessionDescription(type: .rollback, sdp: ""))
+                transceiver.stopInternal()
+                session.transceiver = nil
+                throw failure
+            }
+            try checkCurrentAttempt(attempt, peer: peer)
+            guard let answer = response.sessionDescription else { throw VoiceError.invalidAnswer }
+            try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer.sdp))
+            // Stopped while starting: the next roster stops it on the server too.
+            guard share === session else { return }
+            session.publishedAt = Date()
+            screenShare?.published = true
+            scheduleShareCheck(session)
+        } catch {
+            if share === session { endScreenShare(); screenShareNotice = nil }
+            guard generation == attempt, self.peer === peer else { return }
+            if let failure = error as? APIError, failure.status < 500, failure.status != 408 {
+                self.error = Self.shareRefusal(failure)
+            } else if !(error is CancellationError) {
+                // A provider failure ended this participant on the server, as
+                // after a failed microphone publication.
+                scheduleReconnect(generation: attempt)
+            }
+        }
+        #endif
+    }
+
+    /// What a refused share tells you: the server's limit and switch wording, else Caper's.
+    nonisolated static func shareRefusal(_ failure: APIError) -> String {
+        switch failure.code {
+        case "share_limit", "share_off": return failure.message
+        case "already_sharing": return "You’re already sharing your screen."
+        default: return failure.status == 403 ? "You don’t have permission to share your screen here."
+            : "Your screen share couldn’t start. Try again."
+        }
+    }
+
+    /// Stops your screen share; the call and microphone carry on.
+    public func stopScreenShare(notice: String? = nil) async {
+        guard let session = share else { return }
+        let published = session.publishedAt != nil
+        endScreenShare()
+        screenShareNotice = notice
+        // An unpublished share is rolled back by its own start.
+        guard published, phase == .connected, let token else { return }
+        // A lost response is retried by the next roster (reconcileScreenShare).
+        try? await api.media(channelID: channelID, operation: "share-stop", token: token, body: EmptyBody())
+    }
+
+    /// Answers "Still sharing?": the share runs another check period.
+    public func confirmScreenShare() async {
+        guard let session = share, session.publishedAt != nil, let token else { return }
+        do {
+            try await api.media(channelID: channelID, operation: "share-confirm", token: token, body: EmptyBody())
+            guard share === session else { return }
+            scheduleShareCheck(session)
+        } catch let failure as APIError where failure.status == 403 || failure.status == 404 {
+            // The share already ended, or you lost the Stream permission.
+            guard share === session else { return }
+            await stopScreenShare(notice: "Your screen share ended.")
+        } catch {
+            guard share === session else { return }
+            self.error = "Your answer didn’t reach Caper. Try again."
+        }
+    }
+
+    /// Asks "Still sharing?" after the check period; nobody answering stops the share.
+    private func scheduleShareCheck(_ session: ShareSession) {
+        guard let settings = screenShareSettings else { return }
+        session.timer?.cancel()
+        screenShare?.checkDeadline = nil
+        session.timer = Task { [weak self, weak session] in
+            try? await Task.sleep(for: .seconds(settings.checkAfterSeconds))
+            guard !Task.isCancelled, let self, let session, self.share === session else { return }
+            self.screenShare?.checkDeadline = Date().addingTimeInterval(settings.answerWithinSeconds)
+            try? await Task.sleep(for: .seconds(settings.answerWithinSeconds))
+            guard !Task.isCancelled, self.share === session else { return }
+            await self.stopScreenShare(notice: "Your screen share stopped because nobody answered “Still sharing?”.")
+        }
+    }
+
+    /// Stops local capture and retires the share's sender without renegotiating:
+    /// the server closes its MID, and later offers list it as inactive.
+    private func endScreenShare() {
+        guard let session = share else { return }
+        share = nil; screenShare = nil
+        session.timer?.cancel()
+        session.stopCapture()
+        if let transceiver = session.transceiver, !transceiver.isStopped {
+            transceiver.sender.track = nil
+            var directionError: NSError?
+            transceiver.setDirection(.inactive, error: &directionError)
+        }
+    }
+
+    /// Keeps your share and the roster in agreement after missed responses.
+    private func reconcileScreenShare() {
+        let listed = participants.first { $0.id == selfID }?.sharing == true
+        if listed, share == nil, let token {
+            // A stop whose response was lost.
+            let callChannelID = channelID
+            Task { [api] in try? await api.media(channelID: callChannelID, operation: "share-stop", token: token, body: EmptyBody()) }
+        } else if !listed, let session = share, let publishedAt = session.publishedAt,
+                  // A roster sent just before the share committed can arrive after it.
+                  Date().timeIntervalSince(publishedAt) > 5 {
+            Task { await self.stopScreenShare(notice: "Your screen share ended.") }
+        }
     }
 
     /// Web PULL_RETRY_DELAYS_MS: re-read the roster until every listed track pulls.
@@ -887,6 +1172,10 @@ public final class VoiceClient {
         pullRetryTask?.cancel(); pullRetryTask = nil; pullRetryIndex = 0
         if let mediaSubscriptionID { Task { await gateway.unsubscribe(mediaSubscriptionID) } }
         mediaSubscriptionID = nil
+        // Leaving the call ends your share and every watched one.
+        endScreenShare()
+        screenShareSettings = nil; watching = []; screenVideo = [:]
+        remoteVideoByMID = [:]; kindByMID = [:]; lastSnapshot = nil
         #if !os(iOS)
         microphone?.isEnabled = false
         remoteAudio.forEach { $0.isEnabled = false }
@@ -899,7 +1188,7 @@ public final class VoiceClient {
         channelID = nil
         // An automatic reconnect rejoins the same call, where everyone else keeps
         // their id: keep each person's volume and Mute for me, as web does.
-        if !preservingContext { context = nil; participantGains = [:]; locallyMutedParticipants = []; microphoneLost = false }
+        if !preservingContext { context = nil; participantGains = [:]; locallyMutedParticipants = []; microphoneLost = false; screenShareNotice = nil }
     }
 
     private func scheduleReconnect(generation attempt: Int) {
@@ -1207,7 +1496,9 @@ public final class VoiceClient {
         for stat in report.statistics.values {
             guard (stat.values["kind"] as? String) == "audio",
                   let level = (stat.values["audioLevel"] as? NSNumber)?.doubleValue, level.isFinite else { continue }
-            if stat.type == "inbound-rtp", let mid = stat.values["mid"] as? String, let id = participantByMID[mid] {
+            // Shared computer sound is not the sharer speaking.
+            if stat.type == "inbound-rtp", let mid = stat.values["mid"] as? String, let id = participantByMID[mid],
+               kindByMID[mid] ?? "microphone" == "microphone" {
                 levels[id] = max(levels[id] ?? 0, level)
             } else if stat.type == "media-source", let selfID {
                 levels[selfID] = max(levels[selfID] ?? 0, level)
@@ -1389,6 +1680,16 @@ public final class VoiceClient {
     }
 }
 
+/// Your running screen share: its sender, when the server accepted it, and its
+/// "Still sharing?" timer. `stopCapture` ends the platform capture.
+@MainActor private final class ShareSession {
+    var transceiver: RTCRtpTransceiver?
+    var publishedAt: Date?
+    var timer: Task<Void, Never>?
+    let stopCapture: @MainActor () -> Void
+    init(stopCapture: @escaping @MainActor () -> Void) { self.stopCapture = stopCapture }
+}
+
 private struct TurnRequest: Encodable { let generation: String }
 private struct CloseBody: Encodable { let mid: String }
 private enum VoiceError: LocalizedError { case setup, invalidAnswer, permission, timeout
@@ -1404,6 +1705,7 @@ private enum VoiceError: LocalizedError { case setup, invalidAnswer, permission,
 
 private final class PeerDelegate: NSObject, RTCPeerConnectionDelegate, @unchecked Sendable {
     var receivedAudio: (@Sendable (RTCPeerConnection, RTCRtpTransceiver, RTCAudioTrack) -> Void)?
+    var receivedVideo: (@Sendable (RTCPeerConnection, RTCRtpTransceiver, RTCVideoTrack) -> Void)?
     var connectionChanged: (@Sendable (RTCPeerConnection, RTCPeerConnectionState) -> Void)?
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
@@ -1417,6 +1719,7 @@ private final class PeerDelegate: NSObject, RTCPeerConnectionDelegate, @unchecke
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) { connectionChanged?(peerConnection, newState) }
     func peerConnection(_ peerConnection: RTCPeerConnection, didStartReceivingOn transceiver: RTCRtpTransceiver) {
         if let track = transceiver.receiver.track as? RTCAudioTrack { receivedAudio?(peerConnection, transceiver, track) }
+        else if let track = transceiver.receiver.track as? RTCVideoTrack { receivedVideo?(peerConnection, transceiver, track) }
     }
 }
 

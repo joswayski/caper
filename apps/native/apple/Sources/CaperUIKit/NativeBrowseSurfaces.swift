@@ -367,7 +367,7 @@ private final class NativeVoiceCard: UIView {
             for person in split.shown {
                 let face = faces[person.id] ?? makeFace(id: person.isSelf ? nil : person.id)
                 face.update(name: person.name, avatarID: person.avatarID, picture: person.picture, speaking: person.speaking,
-                    muted: person.muted, deafened: person.deafened, label: person.name + (person.isSelf ? " (you)" : ""), value: VoicePresentation.state(person))
+                    muted: person.muted, deafened: person.deafened, sharing: person.sharing, label: person.name + (person.isSelf ? " (you)" : ""), value: VoicePresentation.state(person))
                 face.accessibilityIdentifier = "voice-face-\(person.id)"; next[person.id] = face; order.append(face)
             }
             if !split.folded.isEmpty {
@@ -377,7 +377,7 @@ private final class NativeVoiceCard: UIView {
         } else if !own {
             for person in occupants.prefix(3) {
                 let face = faces[person.id] ?? makeFace(id: person.id)
-                face.update(name: person.name, avatarID: person.avatarId, picture: person.avatarPicture, label: person.name)
+                face.update(name: person.name, avatarID: person.avatarId, picture: person.avatarPicture, sharing: person.sharing == true, label: person.name)
                 face.accessibilityIdentifier = "room-face-\(person.id)"; next[person.id] = face; order.append(face)
             }
         }
@@ -422,6 +422,8 @@ extension NativeVoiceCard: UIGestureRecognizerDelegate {
 private final class NativeVoiceFace: UIButton {
     private let avatar = AvatarView(side: 36)
     private let badge = UIImageView()
+    /// Sharing their screen (web's live-screen-badge).
+    private let screenBadge = UIImageView(image: UIImage(systemName: "display"))
     private let ring = CALayer()
     private let list: () -> Void
     init(open: @escaping () -> Void, list: @escaping () -> Void) {
@@ -429,6 +431,9 @@ private final class NativeVoiceFace: UIButton {
         avatar.isUserInteractionEnabled = false; addSubview(avatar)
         NSLayoutConstraint.activate([avatar.centerXAnchor.constraint(equalTo: centerXAnchor), avatar.centerYAnchor.constraint(equalTo: centerYAnchor)])
         addSubview(badge); badge.tintColor = UIKitStyle.error; badge.backgroundColor = UIKitStyle.blackout; badge.layer.cornerRadius = 7
+        addSubview(screenBadge); screenBadge.tintColor = UIColor(CaperTheme.voiceSessionGreen); screenBadge.backgroundColor = UIKitStyle.blackout
+        screenBadge.layer.cornerRadius = 7; screenBadge.contentMode = .center; screenBadge.isHidden = true
+        screenBadge.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 8, weight: .bold)
         layer.addSublayer(ring); ring.borderColor = UIColor(CaperTheme.voiceSessionGreen).cgColor; ring.borderWidth = 2
         titleLabel?.font = UIKitStyle.font(12, .bold); setTitleColor(UIKitStyle.text, for: .normal)
         addAction(UIAction { _ in if !SwipeTapGuard.swiping { open() } }, for: .primaryActionTriggered)
@@ -437,20 +442,23 @@ private final class NativeVoiceFace: UIButton {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func held(_ gesture: UILongPressGestureRecognizer) { if gesture.state == .began { cancelTracking(with: nil); list() } }
-    func update(name: String, avatarID: Int?, picture: CaperPicture?, speaking: Bool = false, muted: Bool = false, deafened: Bool = false, label: String, value: String = "") {
+    func update(name: String, avatarID: Int?, picture: CaperPicture?, speaking: Bool = false, muted: Bool = false, deafened: Bool = false,
+                sharing: Bool = false, label: String, value: String = "") {
+        screenBadge.isHidden = !sharing
         setTitle(nil, for: .normal); avatar.isHidden = false; avatar.show(name: name, avatarID: avatarID, picture: picture)
         ring.isHidden = !speaking; ring.cornerRadius = picture == nil ? 22 : ProfilePicturePolicy.cornerRadius(side: 44)
         badge.isHidden = !muted && !deafened; badge.image = UIKitStyle.icon(deafened ? "headphone-off" : "mic-off")?.resized(to: 14)
         accessibilityLabel = label; accessibilityValue = value
     }
     func more(_ count: Int, speaking: Bool) {
-        avatar.isHidden = true; badge.isHidden = true; setTitle("+\(count)", for: .normal); ring.isHidden = !speaking; ring.cornerRadius = 22
+        avatar.isHidden = true; badge.isHidden = true; screenBadge.isHidden = true; setTitle("+\(count)", for: .normal); ring.isHidden = !speaking; ring.cornerRadius = 22
         accessibilityLabel = "\(count) more in the call"; accessibilityIdentifier = "voice-faces-more"
     }
     override func layoutSubviews() {
         super.layoutSubviews(); ring.frame = bounds
         let scale = min(1, max(0, bounds.width - 4) / 36); avatar.transform = CGAffineTransform(scaleX: scale, y: scale)
         badge.frame = CGRect(x: bounds.width - 14, y: bounds.height - 14, width: 14, height: 14)
+        screenBadge.frame = CGRect(x: bounds.width - 14, y: 0, width: 14, height: 14)
     }
 }
 
@@ -534,7 +542,7 @@ private final class NativeParticipantRow: UIStackView {
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func update(_ person: CallPerson, expanded: Bool) {
         avatar.show(name: person.name, avatarID: person.avatarID, picture: person.picture); name.text = person.name + (person.isSelf ? " (you)" : "")
-        status.text = person.locallyMuted ? "You muted \(person.name)" : person.speaking ? "Speaking" : person.deafened ? "Deafened" : person.muted ? "Muted" : ""
+        status.text = person.locallyMuted ? "You muted \(person.name)" : person.speaking ? "Speaking" : person.sharing ? "Sharing their screen" : person.deafened ? "Deafened" : person.muted ? "Muted" : ""
         status.accessibilityIdentifier = person.locallyMuted ? "participant-local-muted-\(id)" : "participant-status-\(id)"
         audio.isHidden = person.isSelf; audio.accessibilityLabel = "Audio controls for \(person.name)"; audio.accessibilityValue = expanded ? "Expanded" : "Collapsed"
         controls.isHidden = !expanded; backgroundColor = expanded ? UIKitStyle.raised : .clear

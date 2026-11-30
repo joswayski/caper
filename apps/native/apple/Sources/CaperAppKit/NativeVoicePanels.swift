@@ -149,7 +149,7 @@ import CaperCore
         name.stringValue = person.name + (person.isSelf ? " (you)" : "")
         name.font = NativeStyle.font(13, bold: person.speaking)
         avatar.update(name: person.name, avatarId: person.avatarID, picture: person.picture)
-        status.stringValue = person.locallyMuted ? "You muted \(person.name)" : person.speaking ? "Speaking" : person.deafened ? "Deafened" : person.muted ? "Muted" : ""
+        status.stringValue = person.locallyMuted ? "You muted \(person.name)" : person.speaking ? "Speaking" : person.sharing ? "Sharing their screen" : person.deafened ? "Deafened" : person.muted ? "Muted" : ""
         status.textColor = person.locallyMuted ? NativeStyle.accent : person.speaking ? NativeStyle.voiceSessionGreen : NativeStyle.muted
         status.setAccessibilityIdentifier(person.locallyMuted ? "participant-local-muted-\(id)" : "participant-status-\(id)")
         audio.isHidden = person.isSelf

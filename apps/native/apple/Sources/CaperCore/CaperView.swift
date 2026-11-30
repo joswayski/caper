@@ -2167,7 +2167,8 @@ struct SidebarIconButton: ButtonStyle {
         let own = model.voice.isSelf(participantID: participant.id) ? model.account : nil
         return VoiceSpectator(id: participant.id, avatarId: participant.avatarId, name: participant.name, muted: participant.muted,
                               deafened: participant.deafened, avatarAsset: own != nil ? own?.avatarAsset : participant.avatarAsset,
-                              avatarUrl: own != nil ? own?.avatarUrl : participant.avatarUrl)
+                              avatarUrl: own != nil ? own?.avatarUrl : participant.avatarUrl,
+                              sharing: own != nil ? model.voice.screenShare?.published == true : participant.sharing)
     }
 }
 
@@ -2295,6 +2296,8 @@ public struct CallPerson: Identifiable {
     public let speaking: Bool
     /// You muted them for yourself only.
     public let locallyMuted: Bool
+    /// Sharing their screen (your own share once the server accepted it).
+    public var sharing = false
 }
 
 /// Native hosts use the shipping presentation rules, not a second roster or
@@ -2352,7 +2355,8 @@ public struct CallPerson: Identifiable {
                           muted: mine ? voice.muted : participant.muted,
                           deafened: mine ? voice.deafened : participant.deafened,
                           speaking: voice.speakingParticipants.contains(participant.id),
-                          locallyMuted: !mine && voice.locallyMutedParticipants.contains(participant.id))
+                          locallyMuted: !mine && voice.locallyMutedParticipants.contains(participant.id),
+                          sharing: mine ? voice.screenShare?.published == true : participant.sharing)
     }
     return LiveNow.selfFirst(people) { $0.isSelf }
 }
@@ -2750,7 +2754,8 @@ private struct VoiceFace: View {
 
     /// Spoken with the face: Speaking, then Muted or Deafened.
     static func state(_ person: CallPerson) -> String {
-        [person.speaking ? "Speaking" : "", person.deafened ? "Deafened" : person.muted ? "Muted" : ""]
+        [person.speaking ? "Speaking" : "", person.deafened ? "Deafened" : person.muted ? "Muted" : "",
+         person.sharing ? "Sharing their screen" : ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
