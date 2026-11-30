@@ -1,0 +1,174 @@
+{
+  "$comment": "Space permission bits, the labels every client shows for them, and the role templates. The API (apps/api/src/spaces/permissions.rs) is the source of truth for the numbers; docs/media.md (Space permissions) explains the rules. Bits travel as decimal strings.",
+  "permissions": [
+    {
+      "key": "VIEW_CHANNEL",
+      "bit": 0,
+      "scope": "channel",
+      "label": "View channels",
+      "description": "See the channel, read its history and join it."
+    },
+    {
+      "key": "SEND_MESSAGES",
+      "bit": 1,
+      "scope": "channel",
+      "label": "Send messages",
+      "description": "Post messages and thread replies."
+    },
+    {
+      "key": "ATTACH_FILES",
+      "bit": 2,
+      "scope": "channel",
+      "label": "Attach files",
+      "description": "Upload photos, videos and files."
+    },
+    {
+      "key": "ADD_REACTIONS",
+      "bit": 3,
+      "scope": "channel",
+      "label": "Add reactions",
+      "description": "React to messages with emoji."
+    },
+    {
+      "key": "MENTION_EVERYONE",
+      "bit": 4,
+      "scope": "channel",
+      "label": "Mention @everyone",
+      "description": "Notify everyone with @everyone and @here."
+    },
+    {
+      "key": "PIN_MESSAGES",
+      "bit": 5,
+      "scope": "channel",
+      "label": "Pin messages",
+      "description": "Pin and unpin messages."
+    },
+    {
+      "key": "MANAGE_MESSAGES",
+      "bit": 6,
+      "scope": "channel",
+      "label": "Manage messages",
+      "description": "Delete other people's messages."
+    },
+    {
+      "key": "CONNECT",
+      "bit": 7,
+      "scope": "channel",
+      "label": "Connect",
+      "description": "Join voice in the channel."
+    },
+    {
+      "key": "SPEAK",
+      "bit": 8,
+      "scope": "channel",
+      "label": "Speak",
+      "description": "Talk in voice. Without it, people join muted."
+    },
+    {
+      "key": "STREAM",
+      "bit": 9,
+      "scope": "channel",
+      "label": "Share screen",
+      "description": "Share a screen in a voice call."
+    },
+    {
+      "key": "ADMINISTRATOR",
+      "bit": 16,
+      "scope": "space",
+      "label": "Administrator",
+      "description": "Every permission, and every private channel. Grant with care."
+    },
+    {
+      "key": "MANAGE_SPACE",
+      "bit": 17,
+      "scope": "space",
+      "label": "Manage space",
+      "description": "Change the space's name, icon and join-message channel."
+    },
+    {
+      "key": "MANAGE_ROLES",
+      "bit": 18,
+      "scope": "space",
+      "label": "Manage roles",
+      "description": "Create, edit and assign roles below their own, and edit channel permissions."
+    },
+    {
+      "key": "MANAGE_CHANNELS",
+      "bit": 19,
+      "scope": "space",
+      "label": "Manage channels",
+      "description": "Create, edit, order and delete channels and categories."
+    },
+    {
+      "key": "VIEW_SETTINGS",
+      "bit": 20,
+      "scope": "space",
+      "label": "View settings",
+      "description": "See invite links, invitations and channel permissions without changing them."
+    },
+    {
+      "key": "VIEW_AUDIT_LOG",
+      "bit": 21,
+      "scope": "space",
+      "label": "View audit log",
+      "description": "See who changed roles, permissions and members."
+    },
+    {
+      "key": "CREATE_INVITES",
+      "bit": 22,
+      "scope": "space",
+      "label": "Create invites",
+      "description": "Create invite links and invite people by username."
+    },
+    {
+      "key": "MANAGE_INVITES",
+      "bit": 23,
+      "scope": "space",
+      "label": "Manage invites",
+      "description": "Revoke invite links and invitations, and set the vanity link."
+    },
+    {
+      "key": "REMOVE_MEMBERS",
+      "bit": 24,
+      "scope": "space",
+      "label": "Remove members",
+      "description": "Remove members whose highest role is below their own."
+    },
+    {
+      "key": "CREATE_EXPRESSIONS",
+      "bit": 25,
+      "scope": "space",
+      "label": "Add emoji",
+      "description": "Add custom emoji, and rename or remove their own."
+    },
+    {
+      "key": "MANAGE_EXPRESSIONS",
+      "bit": 26,
+      "scope": "space",
+      "label": "Manage emoji",
+      "description": "Rename or remove anyone's custom emoji."
+    }
+  ],
+  "templates": [
+    {
+      "key": "admin",
+      "name": "Admin",
+      "description": "Runs the space: every permission except Administrator.",
+      "permissions": "134087679"
+    },
+    {
+      "key": "moderator",
+      "name": "Moderator",
+      "description": "Keeps conversations healthy: deletes and pins messages, removes members, reads the audit log.",
+      "permissions": "23068768"
+    },
+    {
+      "key": "readOnlyAdmin",
+      "name": "Read-only admin",
+      "description": "Sees settings and the audit log, and can't change anything.",
+      "permissions": "3145728"
+    }
+  ],
+  "everyoneDefault": "33555391",
+  "channelMask": "1023"
+}

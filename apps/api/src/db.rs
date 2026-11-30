@@ -230,7 +230,16 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
         format!("GRANT USAGE ON SEQUENCE public.feedback_reports_id_seq TO {role}"),
         format!("GRANT EXECUTE ON FUNCTION public.feedback_access(bigint, bigint) TO {role}"),
         format!(
-            "GRANT EXECUTE ON FUNCTION public.space_permissions(bigint, bigint), public.channel_permissions(bigint, bigint), public.can_view_channel(bigint, bigint) TO {role}"
+            "GRANT EXECUTE ON FUNCTION public.space_permissions(bigint, bigint), public.channel_permissions(bigint, bigint), public.can_view_channel(bigint, bigint), public.space_rank(bigint, bigint) TO {role}"
+        ),
+        // Roles, member roles and overwrites are removed by setting deleted_at;
+        // the audit log is append-only.
+        format!(
+            "GRANT SELECT, INSERT, UPDATE ON public.space_roles, public.space_member_roles, public.channel_overwrites TO {role}"
+        ),
+        format!("GRANT SELECT, INSERT ON public.space_audit_log TO {role}"),
+        format!(
+            "GRANT USAGE ON SEQUENCE public.space_roles_id_seq, public.space_member_roles_id_seq, public.channel_overwrites_id_seq, public.space_audit_log_id_seq TO {role}"
         ),
         // Devices are revoked and preferences updated in place; only finished
         // jobs and deliveries (operational state) are pruned.
@@ -537,6 +546,10 @@ mod tests {
             ("public.scheduled_messages", "SELECT"),
             ("public.scheduled_messages", "INSERT"),
             ("public.scheduled_messages", "UPDATE"),
+            ("public.space_roles", "UPDATE"),
+            ("public.space_member_roles", "UPDATE"),
+            ("public.channel_overwrites", "UPDATE"),
+            ("public.space_audit_log", "INSERT"),
         ] {
             assert!(
                 sqlx::query_scalar::<_, bool>("SELECT has_table_privilege($1, $2, $3)")
@@ -572,6 +585,10 @@ mod tests {
             "public.channel_reads",
             "public.thread_reads",
             "public.scheduled_messages",
+            "public.space_roles",
+            "public.space_member_roles",
+            "public.channel_overwrites",
+            "public.space_audit_log",
         ] {
             assert!(
                 !sqlx::query_scalar::<_, bool>("SELECT has_table_privilege($1, $2, 'DELETE')")

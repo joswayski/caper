@@ -865,6 +865,10 @@ async fn account_notifications_skip_history_replay_gaps_and_recheck_private_acce
         .unwrap();
     // Resume includes only this account's rows, even though the cursor is global.
     let mut replay = connect(address, &users[1].1).await;
+    // Answer the connection's first heartbeat (which `next` reports as fresh
+    // activity) before declaring this desktop idle, so that reply can't land
+    // after the declaration and race the replay below.
+    next(&mut replay, "heartbeat", None).await;
     // This desktop was last touched minutes ago; the phone just now.
     transmit(
         &mut replay,

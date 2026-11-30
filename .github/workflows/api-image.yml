@@ -7,6 +7,7 @@ on:
     paths:
       - apps/api/**
       - shared/messages/**
+      - shared/permissions/**
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/api-image.yml

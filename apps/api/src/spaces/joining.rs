@@ -31,14 +31,17 @@ pub(super) async fn join_channel(
     Path((space, channel)): Path<(String, String)>,
 ) -> Result<Json<Channel>, ApiError> {
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
-    let (_, id, name, private, admin, category_id) =
+    let (_, id, name, private, _, category_id) =
         member_channel(&mut tx, &space, &channel, principal.user.id).await?;
-    if private && !admin {
-        let granted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.channel_members WHERE channel_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
-            .bind(id).bind(principal.user.id).fetch_one(&mut *tx).await.map_err(database_error)?;
-        if !granted {
-            return Err(not_found());
-        }
+    // Grants, overwrites and Administrator decide who sees a channel.
+    let visible: bool = sqlx::query_scalar("SELECT public.can_view_channel($1,$2)")
+        .bind(id)
+        .bind(principal.user.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    if !visible {
+        return Err(not_found());
     }
     sqlx::query(
         "INSERT INTO public.channel_joins(channel_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
@@ -56,6 +59,7 @@ pub(super) async fn join_channel(
         private,
         joined: true,
         category_id,
+        permissions: None,
     }))
 }
 
@@ -193,6 +197,7 @@ pub(super) async fn add_channel_member(
             display_name: member.4,
             owner: false,
             admin,
+            role_ids: Vec::new(),
         }),
     ))
 }
@@ -245,6 +250,7 @@ pub(super) async fn remove_channel_member(
             .bind(id).bind(target).execute(&mut *tx).await.map_err(database_error)?;
     }
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::permissions_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -282,6 +288,7 @@ pub(super) async fn accept_channel_invitation(
     .await
     .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    crate::profiles::permissions_changed(&state, space_id);
     Ok(Json(Channel {
         id: channel,
         space_id: space,
@@ -289,6 +296,7 @@ pub(super) async fn accept_channel_invitation(
         private,
         joined: true,
         category_id,
+        permissions: None,
     }))
 }
 

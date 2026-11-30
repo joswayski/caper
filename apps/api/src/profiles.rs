@@ -34,6 +34,38 @@ pub(crate) fn space_changed(state: &AppState, space: i64) {
     });
 }
 
+/// After a committed role, member-role, overwrite or private-grant change:
+/// members reload the space for their new bits. Returns at once.
+pub(crate) fn permissions_changed(state: &AppState, space: i64) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        if publish_permissions(&state, space).await.is_err() {
+            tracing::warn!(
+                event_name = "space_permissions_update_skipped",
+                "space permissions update was not published"
+            );
+        }
+    });
+}
+
+async fn publish_permissions(state: &AppState, space: i64) -> Result<(), ()> {
+    let pool = state.database.as_ref().ok_or(())?;
+    let (id, audience): (String, Vec<i64>) = sqlx::query_as(
+        "SELECT s.external_id, ARRAY(SELECT user_id FROM public.space_members WHERE space_id=s.id AND deleted_at IS NULL)
+         FROM public.spaces s WHERE s.id=$1",
+    )
+    .bind(space)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| ())?;
+    publish(
+        state,
+        audience,
+        json!({"type":"space.permissions","spaceId":id}),
+    )
+    .await
+}
+
 type Person = (String, String, String, i16, Option<String>, bool);
 
 pub(crate) async fn publish_account(state: &AppState, user: i64) -> Result<(), ()> {

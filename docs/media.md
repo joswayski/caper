@@ -854,49 +854,124 @@ check membership and channel visibility, including replay and live delivery.
 
 ### Space permissions
 
-Space management and channel visibility are guarded by permission bits.
-`public.space_permissions(space, account)` resolves an account's bits in a space
-and `public.channel_permissions(channel, account)` in a channel (migration `202612040001_space_permissions.sql`); every
-visibility query, push expansion, unread count and the gateway use
+Every capability in a space is one permission bit. `shared/permissions/permissions.json`
+lists the bits, the label and description every client shows for each, the role
+templates, the `@everyone` default and the channel mask. Bits travel as decimal
+strings; clients test them with arbitrary-precision (or 64-bit) integers.
+
+| Bit | Permission | Scope | Guards |
+| --- | --- | --- | --- |
+| 0 | View channel | channel | Seeing a channel, its history, joining it |
+| 1 | Send messages | channel | Messages, thread replies, forwarding into the channel, scheduled sends |
+| 2 | Attach files | channel | Attachments and GIFs |
+| 3 | Add reactions | channel | Adding a reaction (removing your own is always allowed) |
+| 4 | Mention everyone | channel | `@everyone` and `@here` notify only with it |
+| 5 | Pin messages | channel | Pinning and unpinning |
+| 6 | Manage messages | channel | Deleting other people's messages |
+| 7 | Connect | channel | Joining voice |
+| 8 | Speak | channel | Publishing a microphone track |
+| 9 | Stream | channel | Starting a screen share in a voice call |
+| 16 | Administrator | space | Every bit, in every channel, overwrites ignored |
+| 17 | Manage space | space | Name, icon, join-message channel |
+| 18 | Manage roles | space | Roles below your highest role, member roles, channel overwrites, private-channel grants |
+| 19 | Manage channels | space | Creating, editing, ordering and deleting channels and categories |
+| 20 | View settings | space | Reading invite links, pending invitations, channel overwrites and grants |
+| 21 | View audit log | space | `GET /api/spaces/{space}/audit-log` |
+| 22 | Create invites | space | Invite links and username invitations |
+| 23 | Manage invites | space | Revoking and regenerating links, the vanity link, cancelling invitations |
+| 24 | Remove members | space | Removing a member whose highest role is below yours (anyone may leave) |
+| 25 | Create expressions | space | Adding custom emoji; renaming or removing your own |
+| 26 | Manage expressions | space | Renaming or removing anyone's custom emoji |
+
+#### Resolution
+
+`public.space_permissions(space, account)` and
+`public.channel_permissions(channel, account)` (migrations
+`202612040001_space_permissions.sql` and `202612050001_space_roles.sql`) own the
+math, following Discord:
+
+1. Not a member: 0. The owner: every bit below 2^53 (`9007199254740991`).
+2. Space bits are the `@everyone` role's bits ORed with every role the member
+   holds. With Administrator the result is every bit, in every channel.
+3. In a channel, starting from the space bits: apply the `@everyone`
+   overwrite (deny, then allow), then the union of the member's role overwrites
+   (all denies, then all allows), then the member's own overwrite. A private
+   channel acts as an `@everyone` deny of View channel, and each private-channel
+   grant (`channel_members`) as a member allow of it.
+4. Without View channel an account holds nothing in the channel; without Send
+   messages it holds neither Attach files nor Mention everyone.
+
+Of the channel bits, only View channel is enforced so far; the others are
+resolved and sent to clients but not yet checked on sends, reactions, pins,
+deletion or voice.
+
+Every visibility query, push expansion, unread count and the gateway use
 `public.can_view_channel(channel, account)`. Handlers lock the space, then read
-permissions (`require_space` in `apps/api/src/spaces.rs`), so a concurrent
-revocation is never read from an older snapshot. A missing bit answers 404, like
-an unknown space.
+permissions (`require_space` in `apps/api/src/spaces.rs`). A missing space bit
+answers 404, like an unknown space.
 
-| Bit | Permission | Guards |
-| --- | --- | --- |
-| 0 | View channel | Seeing a channel, its history, joining it |
-| 1 | Send messages | |
-| 2 | Attach files | |
-| 3 | Add reactions | |
-| 4 | Mention everyone | `@everyone` and `@here` |
-| 5 | Pin messages | |
-| 7 | Connect | Joining voice |
-| 8 | Speak | |
-| 9 | Stream | Starting a screen share in a voice call |
-| 16 | Administrator | Every bit, and private channels without a grant |
-| 17 | Manage space | Name, icon, join-message channel |
-| 18 | Manage roles | Private-channel grants |
-| 19 | Manage channels | Creating, editing, ordering and deleting channels and categories |
-| 20 | View settings | Reading invite links, pending invitations and private-channel grants |
-| 22 | Create invites | Invite links and username invitations |
-| 23 | Manage invites | Revoking and regenerating links, the vanity link, cancelling invitations |
-| 24 | Remove members | Removing a member (anyone may leave) |
-| 25 | Create expressions | Adding custom emoji; renaming or removing your own |
-| 26 | Manage expressions | Renaming or removing anyone's custom emoji |
+**Hierarchy.** Roles are ordered by `position` (`@everyone` is 0, higher
+outranks lower). Your rank is your highest role's position; the owner outranks
+everyone. With Manage roles you can create roles, edit, delete, reorder and
+assign only roles below your rank, edit `@everyone`, and grant (as role bits or
+overwrite allows/denies) only bits you hold yourself. Remove members needs a
+rank above the target's. Administrator does not bypass the hierarchy. A
+violation answers 403 `role hierarchy`. Only the owner deletes the space.
 
-The owner holds every bit below 2^53 (`9007199254740991`); other members hold
-bits 0–5, 7–9 and 25 (`33555391`); other accounts hold none. There are no custom roles yet,
-so only the owner manages a space. Only the owner can delete a space. Without
-View channel an account holds nothing in that channel; a private channel shows
-only to its grants and Administrators. Of the channel bits, only View channel is
-checked so far; every member holds the others. Bits 6 and 10–15 are reserved for future
-channel permissions and 21 for the audit log.
+#### Roles API
 
-The API sends the viewer's bits as a decimal string, `permissions`, on each
-space in `GET /api/spaces`, `GET /api/spaces/{space}`, renames and joins. Space
-updates sent to every member (`summary`) omit it, and clients keep the bits
-they had. Clients test bits with arbitrary-precision integers.
+Members read roles; changes need Manage roles. Role and member IDs are external
+IDs.
+
+- `GET /api/spaces/{space}` adds `roles` (highest first, `@everyone` last:
+  `{id, name, color, position, permissions, everyone}`, `color` an RGB integer or
+  null), `roleIds` on each member (never the `@everyone` role) and `permissions`
+  on each channel (the viewer's channel bits). Member pages
+  (`GET /api/spaces/{space}/members`) carry `roleIds` too.
+- `POST /api/spaces/{space}/roles` `{name, color?, permissions?, template?}`
+  creates a role just above `@everyone`. `template` is a key from
+  `permissions.json` and fills the bits (and the name when `name` is empty).
+  At most 100 roles per space. Answers 201 with the role.
+- `PATCH /api/spaces/{space}/roles/{role}` `{name?, color?, permissions?}`;
+  `color: null` clears it. `@everyone` keeps its name.
+- `DELETE /api/spaces/{space}/roles/{role}` removes the role from everyone who
+  holds it and its channel overwrites. `@everyone` can't be deleted.
+- `PUT /api/spaces/{space}/roles/order` `{roles: [ids, highest first]}` lists
+  every role except `@everyone`; roles at or above your rank must keep their
+  places.
+- `PUT /api/spaces/{space}/members/{user}/roles` `{roleIds}` sets the member's
+  roles and answers `{roleIds}`. Roles at or above your rank are left as they
+  were, so you can't add or remove them.
+- `GET /api/spaces/{space}/channels/{channel}/overwrites` (View settings or
+  Manage roles) answers `{overwrites: [{type: "role"|"member", id, allow, deny,
+  name}]}`, `@everyone` first.
+- `PUT /api/spaces/{space}/channels/{channel}/overwrites/{type}/{id}`
+  `{allow, deny}` (decimal strings of channel bits, mask `1023`; a bit can't be
+  in both). Both `"0"` removes it. Answers the overwrite.
+- `DELETE` on the same path removes it (204).
+- `GET /api/spaces/{space}/audit-log?before={id}` (View audit log) answers
+  `{entries: [{id, action, actor: {id, username, displayName}, targetId,
+  targetName, changes, createdAt}], next}`, newest first, 50 per page.
+  Actions: `role.create`, `role.update`, `role.delete`, `role.order`,
+  `member.roles`, `member.remove`, `channel.overwrite`, `channel.create`,
+  `channel.update`, `channel.delete`, `space.update`. `changes` is a list of
+  `{key, old, new}`.
+
+A read-only channel is an `@everyone` overwrite that denies Send messages,
+with allows for the roles that may post.
+
+**Live updates.** Every role, member-role, overwrite or private-grant change
+publishes `{"type":"space.permissions","spaceId"}` to the space's members on
+the gateway `profiles` subscription. Clients reload the space
+(`GET /api/spaces/{space}`) and the spaces list for fresh bits; the gateway
+re-checks channel access on every delivered event, so a revoked channel stops
+delivering at once. Space updates sent to every member (`space.updated`) omit
+`permissions`, and clients keep the bits they had.
+
+#### Clients
+
+Clients gate space management on `ownerId` and don't use roles yet; they
+ignore `roles`, `roleIds` and channel `permissions`.
 
 #### Name characters
 
