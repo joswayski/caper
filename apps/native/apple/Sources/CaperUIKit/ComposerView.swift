@@ -607,16 +607,23 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// The scene is out of the foreground: iOS 26's full-screen screenshot
     /// editor backgrounds the app, as Control Center and the app switcher
-    /// deactivate it. Editing may end meanwhile; the drawer stays and comes
-    /// back with the scene, as the keyboard does.
+    /// deactivate it. Editing may end meanwhile; the keyboard, or the drawer,
+    /// comes back with the scene, with the draft and its suggestions.
     private var away = false
+    /// The field had focus when the scene left the foreground.
+    private var editingWhenAway = false
     @objc private func sceneDeactivating(_ notification: Notification) {
-        if let scene = notification.object as? UIScene, scene === window?.windowScene { away = true }
+        guard let scene = notification.object as? UIScene, scene === window?.windowScene, !away else { return }
+        away = true; editingWhenAway = textView.isFirstResponder
     }
     @objc private func sceneActivated(_ notification: Notification) {
         guard let scene = notification.object as? UIScene, scene === window?.windowScene else { return }
         away = false
-        restoreDrawer()
+        let editing = editingWhenAway; editingWhenAway = false
+        if drawer != nil { restoreDrawer() }
+        else if editing, window != nil, !isHidden, textView.isEditable, presentedByNothing, !textView.isFirstResponder {
+            textView.becomeFirstResponder()
+        }
     }
 
     /// The field returns while the cover is still closing, so wait for its

@@ -32,6 +32,92 @@ import UIKit
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
+/// A theme to choose, as web's and the Mac's Appearance cards: a miniature
+/// Caper (sidebar, conversation lines and a send pill) in the preset's own
+/// colors over its name and Dark or Light. The selected card wears the green
+/// ring.
+@MainActor final class UIKitThemeCard: UIControl {
+    private let preset: CaperThemeDocument
+
+    init(preset: CaperThemeDocument, action: @escaping () -> Void) {
+        self.preset = preset
+        super.init(frame: .zero)
+        isOpaque = false; contentMode = .redraw
+        heightAnchor.constraint(equalToConstant: 102).isActive = true
+        isAccessibilityElement = true
+        accessibilityLabel = "\(preset.name) (\(preset.isLight ? "Light" : "Dark"))"
+        accessibilityTraits = .button
+        accessibilityIdentifier = "appearance-\(preset.id)"
+        addAction(UIAction { _ in action() }, for: .touchUpInside)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isSelected: Bool {
+        didSet {
+            accessibilityTraits = isSelected ? [.button, .selected] : .button
+            setNeedsDisplay()
+        }
+    }
+    override var isHighlighted: Bool {
+        didSet {
+            setNeedsDisplay()
+            let pressed = isHighlighted && !CaperAccessibility.reduceMotion
+            UIView.animate(withDuration: 0.12) { self.transform = pressed ? CGAffineTransform(scaleX: 0.985, y: 0.985) : .identity }
+        }
+    }
+
+    private static func color(_ hex: String) -> UIColor {
+        guard hex.hasPrefix("#"), hex.count == 7, let value = UInt32(hex.dropFirst(), radix: 16) else { return .gray }
+        return UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                       blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    }
+
+    override func draw(_ rect: CGRect) {
+        let card = bounds.insetBy(dx: 2, dy: 2)
+        let outline = UIBezierPath(roundedRect: card, cornerRadius: 13)
+        UIColor(isHighlighted ? CaperTheme.composer : CaperTheme.raised).setFill(); outline.fill()
+        if isSelected {
+            let halo = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: 14)
+            UIColor(CaperTheme.terracottaBright).withAlphaComponent(0.26).setStroke(); halo.lineWidth = 3; halo.stroke()
+        }
+        UIColor(isSelected ? CaperTheme.terracottaBright : CaperTheme.border).setStroke()
+        outline.lineWidth = isSelected ? 1.5 : 1; outline.stroke()
+
+        // The miniature, in the preset's colors whichever theme is active.
+        let swatch = CGRect(x: card.minX + 10, y: card.minY + 10, width: card.width - 20, height: 54)
+        let frame = UIBezierPath(roundedRect: swatch, cornerRadius: 9)
+        Self.color(preset.surfaces.frame).setFill(); frame.fill()
+        UIColor(white: 0.5, alpha: 0.24).setStroke(); frame.lineWidth = 1; frame.stroke()
+        let inner = swatch.insetBy(dx: 6, dy: 6)
+        let sidebarWidth = floor(inner.width * 0.28)
+        let sidebar = CGRect(x: inner.minX, y: inner.minY, width: sidebarWidth, height: inner.height)
+        let conversation = CGRect(x: sidebar.maxX + 5, y: inner.minY, width: inner.width - sidebarWidth - 5, height: inner.height)
+        Self.color(preset.surfaces.sidebar).setFill(); UIBezierPath(roundedRect: sidebar, cornerRadius: 5).fill()
+        Self.color(preset.surfaces.conversation).setFill(); UIBezierPath(roundedRect: conversation, cornerRadius: 6).fill()
+        func bar(_ rect: CGRect, _ hex: String, _ alpha: CGFloat = 0.72) {
+            Self.color(hex).withAlphaComponent(alpha).setFill()
+            UIBezierPath(roundedRect: rect, cornerRadius: rect.height / 2).fill()
+        }
+        let side = max(6, sidebar.width - 10)
+        bar(CGRect(x: sidebar.minX + 5, y: sidebar.minY + 6, width: side * 0.78, height: 4.5), preset.brand.caper, 0.9)
+        bar(CGRect(x: sidebar.minX + 5, y: sidebar.minY + 15, width: side * 0.56, height: 4.5), preset.text.muted)
+        bar(CGRect(x: sidebar.minX + 5, y: sidebar.minY + 24, width: side * 0.66, height: 4.5), preset.text.muted)
+        let lines = max(12, conversation.width - 12)
+        bar(CGRect(x: conversation.minX + 6, y: conversation.minY + 6, width: lines * 0.68, height: 4.5), preset.text.primary, 0.78)
+        bar(CGRect(x: conversation.minX + 6, y: conversation.minY + 14.5, width: lines * 0.48, height: 4.5), preset.text.muted, 0.68)
+        bar(CGRect(x: conversation.maxX - 32, y: conversation.maxY - 14.5, width: 26, height: 8.5), preset.action.primary, 1)
+
+        // Name on the leading edge, Dark or Light on the trailing one.
+        let font = { (name: String, size: CGFloat) -> UIFont in UIFont(name: name, size: size) ?? .systemFont(ofSize: size) }
+        let title = NSAttributedString(string: preset.name, attributes: [.font: font("Figtree-Bold", 14), .foregroundColor: UIColor(CaperTheme.text)])
+        let tag = NSAttributedString(string: preset.isLight ? "Light" : "Dark",
+                                     attributes: [.font: font("Figtree-Medium", 12), .foregroundColor: UIColor(CaperTheme.muted)])
+        let metaY = swatch.maxY + 9
+        title.draw(at: CGPoint(x: card.minX + 12, y: metaY))
+        tag.draw(at: CGPoint(x: card.maxX - 12 - tag.size().width, y: metaY + 1.5))
+    }
+}
+
 @MainActor final class UIKitPrivacyDialog: UIKitMessageDialog {
     private let model: AppModel
     private let accounts = UIStackView()

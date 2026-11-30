@@ -42,15 +42,18 @@ import UIKit
         // Appearance: web's and macOS's two presets. Switching rebuilds the
         // window's views in the new theme.
         let active = CaperThemeStore.shared.active.id
-        let themes = [("obsidian", "Obsidian", "Dark"), ("paper", "Paper", "Light")].map { id, title, detail in
-            let choice = UIKitSettingsChoice(title: title, detail: detail) {
-                guard CaperThemeStore.shared.active.id != id else { return }
-                CaperThemeStore.shared.selectPreset(id)
+        let cards = [CaperThemeDocument.obsidian, .paper].map { preset in
+            let card = UIKitThemeCard(preset: preset) {
+                guard CaperThemeStore.shared.active.id != preset.id else { return }
+                CaperThemeStore.shared.selectPreset(preset.id)
             }
-            choice.isSelected = active == id; choice.accessibilityIdentifier = "appearance-\(id)"
-            return choice
+            card.isSelected = active == preset.id
+            return card
         }
-        section("Appearance", themes)
+        let themes = UIStackView(arrangedSubviews: cards); themes.distribution = .fillEqually; themes.spacing = 10
+        let note = Self.label("Choose between Obsidian Dark and Paper Light.")
+        note.textColor = UIColor(CaperTheme.muted)
+        section("Appearance", [note, themes])
 
         // Date format: this device's date order, each choice showing today in
         // it. Open timelines redraw in the new one; render marks the choice.

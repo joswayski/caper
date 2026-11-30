@@ -136,13 +136,26 @@ final class CaperUIKitSceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let window, let model = root?.model else { return }
         window.overrideUserInterfaceStyle = CaperTheme.interfaceStyle
         window.tintColor = UIKitStyle.terracottaBright
+        // The old screen stays on top while the new views build, load their
+        // rows and settle their layout underneath, then fades into them, so
+        // the spaces never visibly reload or jump.
+        let cover = window.snapshotView(afterScreenUpdates: false)
+        if let cover { cover.frame = window.bounds; window.addSubview(cover) }
         let rebuilt = RootViewController(model: model, cached: nil)
         root = rebuilt
-        let replace = { UIView.transition(with: window, duration: UIKitStyle.reduceMotion ? 0 : 0.2, options: .transitionCrossDissolve) {
+        let presented = window.rootViewController?.presentedViewController
+        // Switching from Settings keeps Settings open, drawn in the new theme.
+        let reopenSettings = presented.map { UIKitHosting.isSettings($0) } ?? false
+        let replace = {
             window.rootViewController = rebuilt
-        } }
-        if let presented = window.rootViewController?.presentedViewController { presented.dismiss(animated: false, completion: replace) }
-        else { replace() }
+            if let cover { window.bringSubviewToFront(cover) }
+            if reopenSettings { rebuilt.present(UIKitHosting.settings(model: model), animated: false) }
+            window.layoutIfNeeded()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                UIView.animate(withDuration: UIKitStyle.reduceMotion ? 0 : 0.2, animations: { cover?.alpha = 0 }) { _ in cover?.removeFromSuperview() }
+            }
+        }
+        if let presented { presented.dismiss(animated: false, completion: replace) } else { replace() }
     }
 
     /// Invite links (`caper://invite/<code>`, https://caper.chat/invite/<code>),

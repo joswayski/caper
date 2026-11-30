@@ -240,6 +240,9 @@ import UniformTypeIdentifiers
         return navigation
     }
 
+    /// Settings is this presentation, so a theme switch can reopen it.
+    public static func isSettings(_ controller: UIViewController) -> Bool { controller is UIKitSettingsNavigation }
+
     /// "Leave <group>?": leaving removes it from the list and, when open, the view.
     private static func leaveGroup(model: AppModel, id: String, close: @escaping () -> Void) -> UIViewController {
         UIKitConfirmationDialog(title: GroupDirect.leaveTitle(model.directMessages.first { $0.id == id }), detail: GroupDirect.leaveDetail,

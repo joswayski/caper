@@ -104,7 +104,12 @@ import Observation
         guard !closing, let sheet else { return }
         closing = true; self.sheet = nil; model.whatsNew.dismiss(sheet.display); sheet.stop()
         let complete: () -> Void = { [weak self] in self?.closing = false; self?.sync() }
-        if let presenter = sheet.presentingViewController { presenter.dismiss(animated: false, completion: complete) } else { complete() }
+        // A swipe or a tap outside already took it away. Dismissing again
+        // would close Settings under it, or be dropped mid-transition without
+        // its completion, leaving `closing` set so it never opened again.
+        if sheet.view.window != nil, !sheet.isBeingDismissed, let presenter = sheet.presentingViewController {
+            presenter.dismiss(animated: false, completion: complete)
+        } else { complete() }
     }
 }
 
