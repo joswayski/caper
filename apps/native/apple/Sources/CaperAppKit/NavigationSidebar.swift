@@ -209,7 +209,7 @@ import CaperCore
         feedbackNote.maximumNumberOfLines = 0; feedbackNote.lineBreakMode = .byWordWrapping; feedbackNote.cell?.wraps = true
         for (button, symbol, id) in [(feedbackMore, "chevron.down", "feedback-load-older"), (feedbackArchived, "archivebox", "feedback-show-archived")] {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            button.imagePosition = .imageLeft; button.alignment = .left
+            button.imagePosition = .imageLeft; button.alignment = .left; button.contentInset(9)
             button.font = NativeStyle.font(12); button.profileFeedback = true
             button.contentTintColor = NativeStyle.muted
             button.layer?.backgroundColor = NSColor.clear.cgColor
@@ -226,6 +226,8 @@ import CaperCore
         space.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
         space.imagePosition = .imageRight
         space.alignment = .left; space.font = NativeStyle.font(15, bold: true)
+        // The wash spans the list's column; the name starts on the rows' icons.
+        space.contentInset(6)
         heading.alignment = .left; heading.font = NativeStyle.font(12, bold: true)
         heading.setAccessibilityIdentifier("channels-toggle")
         [space, heading, account].forEach { $0.layer?.backgroundColor = NSColor.clear.cgColor }
@@ -574,7 +576,7 @@ import CaperCore
         var nextRequests: [String: NativeButton] = [:]
         if !model.messageRequests.isEmpty {
             requests.title = "\(model.showingMessageRequests ? "⌄" : "›")  Message requests  \(model.messageRequests.count)"
-            requests.alignment = .left
+            requests.alignment = .left; requests.contentInset(NativeDirectRow.avatarX)
             requests.setAccessibilityIdentifier("message-requests")
             requests.setAccessibilityLabel("Message requests")
             requests.setAccessibilityValue("\(model.messageRequests.count) \(model.messageRequests.count == 1 ? "request" : "requests"), \(model.showingMessageRequests ? "Expanded" : "Collapsed")")
@@ -588,7 +590,7 @@ import CaperCore
                     // Requests are always two-person DMs; groups have none.
                     button.title = "\(request.title) · @\(request.peer?.username ?? "")"
                     button.setAccessibilityLabel(button.title)
-                    button.alignment = .left
+                    button.alignment = .left; button.contentInset(NativeDirectRow.nameX)
                     button.setAccessibilityIdentifier("message-request-\(request.id)")
                     button.setAccessibilityValue(model.selectedDirectMessageID == request.id ? "Selected" : "")
                     button.layer?.backgroundColor = model.selectedDirectMessageID == request.id ? NativeStyle.accent.withAlphaComponent(0.16).cgColor : NSColor.clear.cgColor
@@ -1036,6 +1038,12 @@ private final class NativeSidebarHeading: NativeView {
                 self.updateActions()
             }
         }
+        if chevron != nil, let toggle = title as? NativeButton {
+            // As web's section toggle: one wash over the chevron and title,
+            // 6 points of padding, and the chevron brightens on hover.
+            toggle.contentInset(Self.toggleInset, trailing: 6)
+            toggle.hoverChanged = { [weak self] hovering in self?.hoverToggle(hovering) }
+        }
         if let chevron {
             chevron.fillColor = nil; chevron.strokeColor = NativeStyle.muted.cgColor
             chevron.lineWidth = 1.5; chevron.lineCap = .round; chevron.lineJoin = .round
@@ -1072,14 +1080,27 @@ private final class NativeSidebarHeading: NativeView {
             action.frame = NSRect(x: right, y: (bounds.height - 28) / 2, width: 28, height: 28)
             right -= 2
         }
-        let left: CGFloat = chevron != nil ? 20 : icon != nil ? NativeDirectRow.nameX : 0
         icon?.frame = NSRect(x: NativeDirectRow.avatarX, y: ((bounds.height - NativeDirectRow.avatarSide) / 2).rounded(),
                              width: NativeDirectRow.avatarSide, height: NativeDirectRow.avatarSide)
-        title.frame = NSRect(x: left, y: title is NSButton ? 0 : (bounds.height - 18) / 2,
-            width: max(0, right - left), height: title is NSButton ? bounds.height : 18)
+        if chevron != nil, title is NSButton {
+            // The toggle's wash starts on the list's edge, as the rows' do,
+            // and is as tall as the actions beside it.
+            title.frame = NSRect(x: 0, y: ((bounds.height - 28) / 2).rounded(), width: max(0, right), height: 28)
+        } else {
+            let left: CGFloat = chevron != nil ? 20 : icon != nil ? NativeDirectRow.nameX : 0
+            title.frame = NSRect(x: left, y: title is NSButton ? 0 : (bounds.height - 18) / 2,
+                width: max(0, right - left), height: title is NSButton ? bounds.height : 18)
+        }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         chevron?.bounds = NSRect(x: 0, y: 0, width: 12, height: 12)
-        chevron?.position = CGPoint(x: 6, y: bounds.midY)
+        chevron?.position = CGPoint(x: title is NSButton ? Self.toggleInset - 12 : 6, y: bounds.midY)
+        CATransaction.commit()
+    }
+    /// The toggle's title starts after 6 points of padding, the 12-point chevron and a 6-point gap.
+    static let toggleInset: CGFloat = 24
+    private func hoverToggle(_ hovering: Bool) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        chevron?.strokeColor = (hovering ? NativeStyle.text : NativeStyle.muted).cgColor
         CATransaction.commit()
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -1522,6 +1543,8 @@ private final class NativeFeedbackRow: NativeView {
         super.init()
         layer?.cornerRadius = 6
         button.layer?.backgroundColor = NSColor.clear.cgColor
+        // The row's own wash covers Archive too; the button's would stop short of it.
+        button.showsDefaultHover = false
         [button, avatar, name, status, detail, archiveButton].forEach { addSubview($0) }
         [avatar, name, status, detail].forEach { $0.setAccessibilityElement(false) }
         name.lineBreakMode = .byTruncatingTail; detail.lineBreakMode = .byTruncatingTail

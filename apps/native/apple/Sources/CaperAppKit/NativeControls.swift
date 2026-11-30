@@ -100,7 +100,34 @@ class NativeView: NSView {
     }
 }
 
+/// Draws the title and image `leading`/`trailing` points inside the bounds, so
+/// a hover wash pads its content instead of touching it.
+private final class NativeButtonCell: NSButtonCell {
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        var frame = cellFrame
+        frame.origin.x += leading
+        frame.size.width = max(0, frame.width - leading - trailing)
+        super.drawInterior(withFrame: frame, in: controlView)
+    }
+    override var cellSize: NSSize {
+        var size = super.cellSize
+        size.width += leading + trailing
+        return size
+    }
+}
+
 final class NativeButton: NSButton {
+    override class var cellClass: AnyClass? { get { NativeButtonCell.self } set {} }
+    /// Room between the hover wash's edges and the title or image. Give a
+    /// left-aligned title one, so the wash pads it as web's button padding
+    /// does; `trailing` defaults to the same room.
+    func contentInset(_ leading: CGFloat, trailing: CGFloat? = nil) {
+        guard let cell = cell as? NativeButtonCell, cell.leading != leading || cell.trailing != trailing ?? leading else { return }
+        cell.leading = leading; cell.trailing = trailing ?? leading
+        invalidateIntrinsicContentSize(); needsDisplay = true
+    }
     private let actionHandler: () -> Void
     private let isPrimary: Bool
     private var themeObserver: NSObjectProtocol?

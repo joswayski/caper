@@ -325,7 +325,10 @@ private final class AppKitKitButtonCell: NSButtonCell {
     override var intrinsicContentSize: NSSize {
         let text = attributedTitle.size()
         let bare = kind == .plain || kind == .text
-        let horizontal: CGFloat = bare ? 4 : 24
+        // A worded plain button ("Dismiss", "Show more") pads its title 6
+        // points inside its hover wash, as web's text buttons; a glyph (✕, ●)
+        // stays tight.
+        let horizontal: CGFloat = bare ? (title.contains(where: \.isLetter) ? 12 : 4) : 24
         let vertical: CGFloat = bare ? 4 : 16
         let inset = 2 * ((cell as? AppKitKitButtonCell)?.inset ?? 0)
         // A leading icon beside a title (not an icon-only button) widens it.

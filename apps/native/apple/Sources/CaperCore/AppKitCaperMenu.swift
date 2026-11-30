@@ -164,8 +164,11 @@ public extension CaperMenuItem {
             self.close()
             return onAnchor ? nil : event
         }
+        // Only real scrolling closes it. A two-finger click on a trackpad sends
+        // zero-length scroll events as the fingers land and lift, which would
+        // close a context menu opened beside the pointer (a rail tile's) at once.
         let scroll = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
-            if let self, event.window !== self.panel { self.close() }
+            if let self, event.window !== self.panel, event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 { self.close() }
             return event
         }
         let keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in

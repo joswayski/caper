@@ -1453,6 +1453,14 @@ import XCTest
             XCTAssertFalse(profileClose.exists); XCTAssertFalse(tooltip.exists)
             capture("native person hover wash \(identifier) wide", app: app)
         }
+        // The sidebar's space name and Channels toggle pad their content
+        // inside a wash that starts on the rows' edge.
+        for identifier in ["selected-space-name", "channels-toggle"] {
+            let control = app.buttons[identifier]
+            XCTAssertTrue(control.waitForExistence(timeout: 5)); composer.hover(); control.hover()
+            try await Task.sleep(for: .milliseconds(300))
+            capture("native sidebar hover wash \(identifier) wide", app: app)
+        }
         let badge = timeline.buttons["pinned-by-\(id)"]
         XCTAssertTrue(badge.waitForExistence(timeout: 5)); XCTAssertEqual(badge.label, "Open profile for Maya Live")
         quick.hover(); badge.hover()
