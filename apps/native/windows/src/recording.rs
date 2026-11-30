@@ -1,8 +1,10 @@
 //! Dictation and voice messages from the composer, as on the egui desktop.
 //! The microphone ("Dictate", beside GIF) replaces the composer with a
 //! recording bar: Discard, a live dot and timer, the input meter, "Voice
-//! note" and "Done, insert text". Done transcribes the recording (`POST
-//! /api/dictation`) and inserts the words at the caret; "Voice note" keeps
+//! note" and "Done, insert text". While recording, the audio streams to
+//! live dictation and the words so far show above the controls; Done
+//! inserts its final words at the caret (transcribing the recording with
+//! `POST /api/dictation` when live dictation has none); "Voice note" keeps
 //! it as a voice message instead, staged with the composer's files (it
 //! uploads at once, so transcription starts, and goes with the next Send).
 //! While the words come back the bar says "Transcribing…" (the recording is
@@ -15,11 +17,12 @@ use crate::icons::{self, Icon};
 use crate::overlay::Rect;
 use crate::{App, EV_SCREEN};
 use caper_client::uploads::{Body, Prepared};
-use caper_client::voice_note::{self, LiveMeter, Recorder, RecorderEvent};
+use caper_client::voice_note::{self, LiveDictation, LiveMeter, Recorder, RecorderEvent};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows::core::Result;
 
@@ -30,6 +33,9 @@ pub const BAR_H: f32 = 48.0;
 const DONE: f32 = 32.0;
 const NOTE_W: f32 = 88.0;
 const BUTTON_H: f32 = 28.0;
+/// The live words' inset from the bar's sides and top.
+const WORDS_X: f32 = 14.0;
+const WORDS_TOP: f32 = 8.0;
 
 /// The bar's controls (and its status text, for UI Automation).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,6 +69,13 @@ pub struct Recording {
     /// "Voice note": keep this one as a voice message.
     as_voice: bool,
     meter: LiveMeter,
+    /// The words so far; `None` signed out or once it is a voice note
+    /// (closed).
+    live: Option<LiveDictation>,
+    /// The words shown (read each tick, only while dictating), and when
+    /// they first showed.
+    words: String,
+    words_at: Option<Instant>,
 }
 
 impl Recording {
@@ -81,6 +94,9 @@ pub struct Dictation {
     channel: String,
     prepared: Arc<Prepared>,
     error: Option<String>,
+    /// Live dictation's final words, for the first attempt only (Retry
+    /// transcribes the recording).
+    live: Option<LiveDictation>,
 }
 
 pub enum Rec {
@@ -210,11 +226,16 @@ impl App {
         };
         self.status = None;
         self.playback.stop();
+        // The words show on the clock's next step.
+        let dictation = live
+            .profile_session()
+            .map(|(_, api, token)| LiveDictation::start(api.base(), token, || {}));
         let p = &live.voice.preferences;
         let recorder = Recorder::start(
             p.input.clone(),
             p.input_percent,
             p.processing_strength,
+            dictation.as_ref(),
             || {},
         );
         self.rec = Some(Rec::Recording(Recording {
@@ -224,6 +245,9 @@ impl App {
             sending: false,
             as_voice: false,
             meter: LiveMeter::default(),
+            live: dictation,
+            words: String::new(),
+            words_at: None,
         }));
         self.rec_changed();
     }
@@ -250,7 +274,8 @@ impl App {
     }
 
     /// Trash, Cancel, Discard or Escape: dropping the recorder closes the
-    /// microphone and nothing is uploaded; a late transcript matches no key.
+    /// microphone and live dictation's socket, and nothing is uploaded; a
+    /// late transcript matches no key.
     pub fn discard_recording(&mut self) {
         if self.rec.take().is_some() {
             self.rec_changed();
@@ -267,9 +292,42 @@ impl App {
             r.sending = true;
             r.as_voice |= as_voice;
             r.recorder.finish();
+            // Done asks for the last words at once; a voice note drops them.
+            if r.as_voice {
+                r.live = None;
+            } else if let Some(live) = &r.live {
+                live.finish();
+            }
         }
+        self.words_tick();
         self.dirty.composer = true;
         self.need = true;
+    }
+
+    /// Reads the words so far into the bar while dictating (none once
+    /// stopped); the bar grows or shrinks with their lines.
+    fn words_tick(&mut self) {
+        let Some(Rec::Recording(r)) = &mut self.rec else {
+            return;
+        };
+        let words = r
+            .live
+            .as_ref()
+            .filter(|_| r.started.is_some() && !r.sending)
+            .map(LiveDictation::words)
+            .unwrap_or_default();
+        if words == r.words {
+            return;
+        }
+        if r.words.is_empty() {
+            r.words_at = Some(Instant::now());
+        }
+        r.words = words;
+        let (_, _, bw, _) = self.box_rect();
+        if (self.rec_height(bw) - self.box_h).abs() > 0.01 {
+            self.dirty.layout = true;
+            self.events |= EV_SCREEN;
+        }
     }
 
     /// The clock's step: the recorder's news, then the live meter.
@@ -294,6 +352,7 @@ impl App {
                 r.sending = true;
             }
         }
+        self.words_tick();
         if self.rec().is_some() {
             self.dirty.composer = true;
             self.need = true;
@@ -331,6 +390,7 @@ impl App {
                         channel: r.channel,
                         prepared,
                         error: None,
+                        live: r.live,
                     }));
                     self.send_dictation();
                 }
@@ -366,10 +426,11 @@ impl App {
             d.error = Some(voice_note::dictation_error(Some(400)).into());
             return;
         };
+        let live = d.live.take();
         match self
             .live
             .as_mut()
-            .and_then(|l| l.dictate(audio.clone(), d.prepared.content_type.clone()))
+            .and_then(|l| l.dictate(audio.clone(), d.prepared.content_type.clone(), live))
         {
             Some(key) => {
                 d.key = key;
@@ -429,12 +490,43 @@ impl App {
         true
     }
 
+    /// The words so far laid out for a bar `bw` wide, and the height they
+    /// take above its controls: at most three lines, and the space above
+    /// them. None without words.
+    fn words_layout(&self, bw: f32) -> Option<(IDWriteTextLayout, f32)> {
+        let Some(Rec::Recording(r)) = self.rec() else {
+            return None;
+        };
+        if r.words.is_empty() {
+            return None;
+        }
+        let layout = self
+            .g
+            .layout(
+                &gfx::wide(&r.words),
+                &self.g.formats.dictation,
+                (bw - 2.0 * WORDS_X).max(1.0),
+            )
+            .ok()?;
+        let m = gfx::metrics(&layout);
+        let line = m.height / m.lineCount.max(1) as f32;
+        Some((layout, WORDS_TOP + m.height.min(3.0 * line)))
+    }
+
+    /// The bar's height for a composer `bw` wide: its controls, under the
+    /// words so far while dictating.
+    pub fn rec_height(&self, bw: f32) -> f32 {
+        BAR_H + self.words_layout(bw).map_or(0.0, |(_, h)| h)
+    }
+
     /// The bar's parts, composer-local, for a composer `bw` wide.
     pub fn rec_layout(&self, bw: f32) -> Vec<(RPart, D2D_RECT_F)> {
         let Some(rec) = self.rec() else {
             return Vec::new();
         };
-        let cy = BAR_H / 2.0;
+        // The controls sit under the words.
+        let top = self.words_layout(bw).map_or(0.0, |(_, h)| h);
+        let cy = top + BAR_H / 2.0;
         let mut out = Vec::new();
         let width = |text: &str| {
             self.g
@@ -462,7 +554,10 @@ impl App {
                     done.left - 8.0,
                     cy + DONE / 2.0,
                 );
-                out.push((RPart::Status, rect(43.0, 8.0, note.left - 8.0, BAR_H - 8.0)));
+                out.push((
+                    RPart::Status,
+                    rect(43.0, top + 8.0, note.left - 8.0, top + BAR_H - 8.0),
+                ));
                 out.push((RPart::VoiceNote, note));
                 out.push((RPart::Done, done));
             }
@@ -501,10 +596,12 @@ impl App {
                 } else if r.sending {
                     "Adding to your message\u{2026}".into()
                 } else {
-                    format!(
-                        "Recording voice message, {}",
-                        voice_note::duration_label(r.elapsed().as_millis() as u64)
-                    )
+                    let time = voice_note::duration_label(r.elapsed().as_millis() as u64);
+                    if r.words.is_empty() {
+                        format!("Recording voice message, {time}")
+                    } else {
+                        format!("Recording voice message, {time}. {}", r.words)
+                    }
                 }
             }
             (Rec::Recording(_), RPart::VoiceNote) => "Voice note".into(),
@@ -625,12 +722,33 @@ impl App {
             return Ok(());
         };
         unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
-        let body = rect(0.5, 0.5, bw - 0.5, BAR_H - 0.5);
+        let words = self.words_layout(bw);
+        let top = words.as_ref().map_or(0.0, |(_, h)| *h);
+        let body = rect(0.5, 0.5, bw - 0.5, top + BAR_H - 0.5);
         fill_round(dc, body, 8.0, &g.solid(crate::theme::surface_composer())?);
         stroke_round(dc, body, 8.0, &g.brushes.border);
+        // The words so far in muted italics, the newest line at the bottom
+        // and older ones clipped at the top; they fade in (at once when
+        // animations are off).
+        if let (Some((layout, _)), Rec::Recording(r)) = (&words, rec) {
+            let alpha = match r.words_at {
+                Some(at) if crate::files::motion() => {
+                    crate::motion::ease(at.elapsed().as_secs_f64() / crate::motion::FAST) as f32
+                }
+                _ => 1.0,
+            };
+            let brush = unsafe {
+                dc.CreateSolidColorBrush(&gfx::color(crate::theme::text_muted(), alpha), None)?
+            };
+            let clip = rect(WORDS_X, WORDS_TOP, bw - WORDS_X, top);
+            unsafe { dc.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED) };
+            let height = gfx::metrics(layout).height;
+            crate::text::draw(dc, layout, WORDS_X, top - height, &brush);
+            unsafe { dc.PopAxisAlignedClip() };
+        }
         let parts = self.rec_layout(bw);
         let at = |p: RPart| parts.iter().find(|(q, _)| *q == p).map(|(_, r)| *r);
-        let cy = BAR_H / 2.0;
+        let cy = top + BAR_H / 2.0;
         let state = |p: RPart| {
             if !self.rec_enabled(p) {
                 0
@@ -677,9 +795,9 @@ impl App {
                 let status = at(RPart::Status).unwrap_or(rect(0.0, 0.0, 0.0, 0.0));
                 let meter = rect(
                     59.0 + tm.widthIncludingTrailingWhitespace.max(30.0) + 8.0,
-                    8.0,
+                    top + 8.0,
                     status.right,
-                    BAR_H - 8.0,
+                    top + BAR_H - 8.0,
                 );
                 if live {
                     let levels: Vec<f32> = r.meter.bars.iter().copied().collect();

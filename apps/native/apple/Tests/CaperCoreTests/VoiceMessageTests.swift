@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import XCTest
 @testable import CaperCore
 #if os(macOS)
@@ -735,3 +736,185 @@ private final class VoiceComposerURLProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 #endif
+
+/// Live dictation (`/api/dictation/live`) against an in-memory socket: what is
+/// sent, in what order, and when Done falls back to posting the recording.
+final class LiveDictationTests: XCTestCase {
+    private func pcm(_ byte: UInt8) -> Data { Data(repeating: byte, count: LiveDictationPCM.frameBytes) }
+
+    func testAudioWaitsForTheSocketThenGoesBeforeDoneAndTheFinalWordsComeBack() async {
+        let socket = LiveTestSocket(), opening = LiveOpening(), shown = LiveShown()
+        let heard = XCTestExpectation(description: "words so far shown")
+        let live = LiveDictation(connect: { await opening.wait(); return socket }) { words in
+            shown.words.append(words); heard.fulfill()
+        }
+        live.send(pcm(1))
+        live.send(pcm(2))
+        await opening.open()
+        socket.push(#"{"type":"text","text":"hello"}"#)
+        await fulfillment(of: [heard], timeout: 2)
+        live.send(pcm(3))
+        live.finish()
+        await fulfillment(of: [socket.doneSent], timeout: 2)
+        live.send(pcm(4))
+        XCTAssertEqual(socket.sent, ["data 1", "data 2", "data 3", LiveDictation.doneFrame], "early audio first, nothing after Done")
+        // Words after Done don't replace what is shown; the final words come back trimmed.
+        socket.push(#"{"type":"text","text":"hello there"}"#)
+        socket.push(#"{"type":"done","text":" hello there \n"}"#)
+        let words = await live.result()
+        XCTAssertEqual(words, "hello there")
+        XCTAssertTrue(socket.cancelled, "closed once the words are in")
+        let texts = await MainActor.run { shown.words }
+        XCTAssertEqual(texts, ["hello"])
+    }
+
+    func testEmptyFinalWordsMeanNoSpeechAndEveryFailurePostsTheRecordingInstead() async {
+        let silent = LiveTestSocket()
+        let quiet = LiveDictation(connect: { silent }) { _ in }
+        quiet.finish()
+        silent.push(#"{"type":"done","text":""}"#)
+        let nothing = await quiet.result()
+        XCTAssertEqual(nothing, "", "no speech: an empty answer, not a fallback")
+
+        let failing = LiveTestSocket()
+        let failed = LiveDictation(connect: { failing }) { _ in }
+        failed.finish()
+        failing.push(#"{"type":"failed"}"#)
+        let failedWords = await failed.result()
+        XCTAssertNil(failedWords)
+
+        let dropping = LiveTestSocket()
+        let dropped = LiveDictation(connect: { dropping }) { _ in }
+        dropped.finish()
+        dropping.drop()
+        let droppedWords = await dropped.result()
+        XCTAssertNil(droppedWords, "a dropped connection")
+
+        let unavailable = LiveDictation(connect: { nil }) { _ in }
+        unavailable.finish()
+        let unavailableWords = await unavailable.result()
+        XCTAssertNil(unavailableWords, "no socket (signed out)")
+
+        let discarded = LiveTestSocket()
+        let closed = LiveDictation(connect: { discarded }) { _ in }
+        closed.send(pcm(1))
+        closed.close()
+        let closedWords = await closed.result()
+        XCTAssertNil(closedWords, "discarded")
+    }
+
+    func testTenSecondsOfAudioWithoutASocketGivesUpLiveMode() async {
+        let socket = LiveTestSocket(), opening = LiveOpening()
+        let live = LiveDictation(connect: { await opening.wait(); return socket }) { _ in }
+        for _ in 0...(LiveDictation.backlogBytes / LiveDictationPCM.frameBytes) { live.send(pcm(1)) }
+        let words = await live.result()
+        XCTAssertNil(words)
+        await opening.open()
+        XCTAssertTrue(socket.sent.isEmpty)
+    }
+
+    func testProcessedAudioBecomes16kHzMono16BitFrames() throws {
+        var frames: [Data] = []
+        let converter = try XCTUnwrap(LiveDictationPCM(inputSampleRate: 48_000) { frames.append($0) })
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 1, interleaved: true))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800))
+        // One second of a 440 Hz tone in 100 ms buffers, as the writer queue drains it.
+        for slice in 0..<10 {
+            buffer.frameLength = 4_800
+            let samples = try XCTUnwrap(buffer.int16ChannelData?[0])
+            for index in 0..<4_800 {
+                samples[index] = Int16(8_000 * sin(Double(slice * 4_800 + index) * 2 * .pi * 440 / 48_000))
+            }
+            converter.add(buffer)
+        }
+        converter.add(nil)
+        let total = frames.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(Double(total), Double(LiveDictationPCM.bytesPerSecond), accuracy: Double(LiveDictationPCM.minimumBytes + 64),
+                       "one second at 16 kHz, 16-bit mono")
+        XCTAssertTrue(frames.dropLast().allSatisfy { $0.count == LiveDictationPCM.frameBytes }, "100 ms frames")
+        XCTAssertTrue(frames.allSatisfy { $0.count >= LiveDictationPCM.minimumBytes && $0.count <= 64 * 1024 && $0.count % 2 == 0 })
+        // Little-endian samples that still carry the tone.
+        let peak = Data(frames.joined()).withUnsafeBytes { bytes in
+            stride(from: 0, to: bytes.count - 1, by: 2).map { abs(Int(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: Int16.self)))) }.max() ?? 0
+        }
+        XCTAssertGreaterThan(peak, 6_000)
+        converter.add(buffer)
+        XCTAssertEqual(frames.reduce(0) { $0 + $1.count }, total, "nothing after the end")
+    }
+}
+
+/// The words `onText` showed, read on the main actor.
+private final class LiveShown: @unchecked Sendable {
+    var words: [String] = []
+}
+
+/// Holds `connect` until `open`, like a socket still opening.
+private actor LiveOpening {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        guard !opened else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        opened = true
+        waiters.forEach { $0.resume() }; waiters = []
+    }
+}
+
+private final class LiveTestSocket: GatewaySocket, @unchecked Sendable {
+    private enum Closed: Error { case closed }
+    private let lock = NSLock()
+    private var inbox: [GatewaySocketMessage] = []
+    private var waiter: CheckedContinuation<GatewaySocketMessage, Error>?
+    private var isClosed = false
+    private var isCancelled = false
+    private var frames: [String] = []
+    let doneSent = XCTestExpectation(description: "done sent")
+
+    /// "data <first byte>" for audio, the text of text frames.
+    var sent: [String] { lock.withLock { frames } }
+    var cancelled: Bool { lock.withLock { isCancelled } }
+
+    func resume() {}
+    func receive() async throws -> GatewaySocketMessage {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.lock()
+            if !inbox.isEmpty {
+                let message = inbox.removeFirst(); lock.unlock(); continuation.resume(returning: message)
+            } else if isClosed {
+                lock.unlock(); continuation.resume(throwing: Closed.closed)
+            } else {
+                waiter = continuation; lock.unlock()
+            }
+        }
+    }
+    func send(_ message: GatewaySocketMessage) async throws {
+        switch message {
+        case .data(let pcm): lock.withLock { frames.append("data \(pcm.first ?? 0)") }
+        case .string(let text):
+            lock.withLock { frames.append(text) }
+            if text == LiveDictation.doneFrame { doneSent.fulfill() }
+        }
+    }
+    func cancel() {
+        lock.lock(); isCancelled = true
+        lock.unlock()
+        drop()
+    }
+    /// The connection ends without an answer.
+    func drop() {
+        lock.lock(); isClosed = true
+        let waiting = waiter; waiter = nil
+        lock.unlock()
+        waiting?.resume(throwing: Closed.closed)
+    }
+    func push(_ text: String) {
+        lock.lock()
+        if let waiting = waiter {
+            waiter = nil; lock.unlock(); waiting.resume(returning: .string(text))
+        } else {
+            inbox.append(.string(text)); lock.unlock()
+        }
+    }
+}

@@ -6698,6 +6698,34 @@ a.chat-draft-preview {
 .chat-profile-composer > .chat-voice-recorder {
   margin: 0;
 }
+/* The words so far, above the controls: the newest line stays in view and
+   older ones fade out of the top. */
+.chat-voice-recorder:has(.chat-voice-words) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.chat-voice-words {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: calc(3 * 1.45em + 8px);
+  margin: 0;
+  overflow: hidden;
+  padding: 8px 10px 0;
+  color: var(--text-muted);
+  font-size: 0.9375rem;
+  font-style: italic;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  mask-image: linear-gradient(to bottom, transparent, #000 12px);
+  animation: chat-voice-words-in var(--motion-fast) var(--ease-out);
+}
+@keyframes chat-voice-words-in {
+  from {
+    opacity: 0;
+  }
+}
 /* Rises out of the draft below it; leaving is instant. */
 @keyframes chat-voice-bar-in {
   from {
@@ -7183,6 +7211,7 @@ a.chat-draft-preview {
 }
 @media (prefers-reduced-motion: reduce) {
   .chat-voice-recorder,
+  .chat-voice-words,
   .chat-voice-transcript[data-arrive],
   .chat-voice-recorder .chat-voice-stop:not(:disabled),
   .chat-voice-dot[data-live],

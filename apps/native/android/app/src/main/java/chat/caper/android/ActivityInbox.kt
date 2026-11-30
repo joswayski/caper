@@ -234,6 +234,7 @@ internal fun activityLocation(item: ActivityItem): String =
             else recording.file.delete()
         },
         dictate = viewModel::dictate,
+        listen = viewModel::liveDictation,
         retryVoice = { if (current()) viewModel.retryProfileVoice(person, null, item.actorName) {} },
         discardVoice = { if (current()) viewModel.discardProfileVoice(person) },
     )

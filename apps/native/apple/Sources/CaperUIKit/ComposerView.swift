@@ -268,7 +268,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         ])
         recordingBarGap = field.topAnchor.constraint(equalTo: recordingBar.bottomAnchor)
         recordingBarGap.isActive = true
-        recordingBarHeight = recordingBar.heightAnchor.constraint(equalToConstant: 42)
+        // At least the controls' row; live dictation's words grow it upward.
+        recordingBarHeight = recordingBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 42)
         fieldToBottom = field.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
         fieldToBottom.isActive = true
         sendShown = [send.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 8)]

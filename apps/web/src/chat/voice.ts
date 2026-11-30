@@ -334,6 +334,91 @@ export async function transcribeVoice(recording: VoiceRecording, signal?: AbortS
   return typeof body?.text === "string" ? body.text.trim() : "";
 }
 
+/** Live dictation (`/api/dictation/live`): the microphone streams to the API,
+ * which sends back the words so far while the person speaks. */
+export interface LiveDictation {
+  /** 16 kHz mono 16-bit samples. */
+  send(pcm: Int16Array): void;
+  /** Done: every word, or undefined when the recording has to be sent instead. */
+  finish(): Promise<string | undefined>;
+  /** Discards: nothing more is shown or kept. */
+  close(): void;
+}
+
+/** After Done, the last phrase gets this long before the recording is sent instead. */
+const LIVE_FINISH_MS = 15_000;
+/** Audio held while the socket opens: 10 s of 100 ms frames. */
+const LIVE_BACKLOG = 100;
+
+export function openLiveDictation(
+  onText: (text: string) => void,
+  connect: (url: string) => WebSocket = (url) => new WebSocket(url),
+): LiveDictation {
+  let socket: WebSocket | undefined;
+  try {
+    socket = connect(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/dictation/live`);
+    socket.binaryType = "arraybuffer";
+  } catch {
+    socket = undefined;
+  }
+  let backlog: ArrayBuffer[] | undefined = [];
+  let finishing = false;
+  let settled = false;
+  let resolve: ((text: string | undefined) => void) | undefined;
+  const result = new Promise<string | undefined>((done) => (resolve = done));
+  const settle = (text: string | undefined) => {
+    if (settled) return;
+    settled = true;
+    resolve?.(text);
+    if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
+  };
+  if (!socket) settle(undefined);
+  else {
+    const open = socket;
+    open.onopen = () => {
+      for (const frame of backlog ?? []) open.send(frame);
+      backlog = undefined;
+      if (finishing) open.send(JSON.stringify({ type: "done" }));
+    };
+    open.onmessage = ({ data }) => {
+      if (typeof data !== "string") return;
+      let message: { type?: unknown; text?: unknown };
+      try {
+        message = JSON.parse(data) as typeof message;
+      } catch {
+        return;
+      }
+      const text = typeof message.text === "string" ? message.text : "";
+      if (message.type === "text" && !finishing && !settled) onText(text);
+      else if (message.type === "done") settle(text.trim());
+      else if (message.type === "failed") settle(undefined);
+    };
+    open.onclose = open.onerror = () => settle(undefined);
+  }
+  return {
+    send(pcm) {
+      if (settled || finishing || !socket) return;
+      // Copied: the samples may be a view into a buffer that is reused.
+      const frame = pcm.slice().buffer;
+      if (socket.readyState === WebSocket.OPEN) socket.send(frame);
+      else if (backlog && backlog.length < LIVE_BACKLOG) backlog.push(frame);
+      // Too long to connect: the recording is sent at Done instead.
+      else settle(undefined);
+    },
+    finish() {
+      if (!finishing && !settled && socket) {
+        finishing = true;
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "done" }));
+        setTimeout(() => settle(undefined), LIVE_FINISH_MS);
+      }
+      return result;
+    },
+    close() {
+      settle(undefined);
+    },
+  };
+}
+
 export function dictationError(status: number): string {
   if (status === 429) return "You've dictated a lot this hour. Try again later.";
   if (status === 413) return "Dictation is limited to 10 minutes.";
@@ -488,11 +573,14 @@ async function openVoiceInput(audio: CallAudio, onLost: () => void): Promise<Voi
  * recording. The capture is our own: a voice channel's tracks are never touched. */
 export async function startVoiceRecording({
   onLevel,
+  onPcm,
   onLimit,
   now = () => performance.now(),
 }: {
   /** RMS level of each ~20 ms sample of the processed audio. */
   onLevel?: (rms: number) => void;
+  /** The processed audio as 16 kHz mono 16-bit samples, every 100 ms, for live dictation. */
+  onPcm?: (pcm: Int16Array) => void;
   /** Ten minutes passed or the microphone went away (`lost`); the caller stops and sends. */
   onLimit?: (lost: boolean) => void;
   now?: () => number;
@@ -540,6 +628,20 @@ export async function startVoiceRecording({
   } catch {
     // Without Web Audio the recording still works; it just has a flat waveform.
   }
+  let pcm: AudioWorkletNode | undefined;
+  if (onPcm && context && source && typeof AudioWorkletNode !== "undefined") {
+    try {
+      await context.audioWorklet.addModule("/audio/dictation-v1/pcm16k.js");
+      pcm = new AudioWorkletNode(context, "caper-pcm16k", { numberOfInputs: 1, numberOfOutputs: 0 });
+      pcm.port.onmessage = ({ data }) => {
+        if (!finished && data instanceof ArrayBuffer) onPcm(new Int16Array(data));
+      };
+      source.connect(pcm);
+    } catch {
+      // Without it there are no live words; Done sends the recording instead.
+      pcm = undefined;
+    }
+  }
   const samples = analyser ? new Float32Array(analyser.fftSize) : undefined;
   const startedAt = now();
   let finished = false;
@@ -566,6 +668,7 @@ export async function startVoiceRecording({
     } catch {
       /* Already disconnected. */
     }
+    if (pcm) pcm.port.onmessage = null;
     if (ownContext) void context?.close().catch(() => undefined);
     else if (context) releaseAudioContext(context);
   };

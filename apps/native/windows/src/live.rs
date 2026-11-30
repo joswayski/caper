@@ -2889,9 +2889,15 @@ impl Live {
         self.cancel_assets(ids);
     }
 
-    /// Transcribes a recording (`POST /api/dictation`); its key, or None
-    /// when signed out.
-    pub fn dictate(&mut self, audio: Arc<[u8]>, content_type: String) -> Option<u64> {
+    /// A recording's words: live dictation's final words when `live` has
+    /// them, otherwise `POST /api/dictation`'s. Its key, or None when signed
+    /// out.
+    pub fn dictate(
+        &mut self,
+        audio: Arc<[u8]>,
+        content_type: String,
+        live: Option<caper_client::voice_note::LiveDictation>,
+    ) -> Option<u64> {
         let token = self.token.clone()?;
         self.dictations += 1;
         self.worker.send(Command::Dictate {
@@ -2899,6 +2905,7 @@ impl Live {
             key: self.dictations,
             audio,
             content_type,
+            live,
         });
         Some(self.dictations)
     }

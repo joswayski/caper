@@ -2299,7 +2299,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             },
                         ),
                             transcribe = viewModel::dictate,
-                            insert = { words -> dictateAtSelection(draft, words)?.let { draft = it; true } ?: false })
+                            insert = { words -> dictateAtSelection(draft, words)?.let { draft = it; true } ?: false },
+                            listen = viewModel::liveDictation)
                         val voiceBlocked = voiceRecordBlocked(state.pendingMessage != null, stagedVoice = files.any { it.voice })
                         val broadcastChecked = pending?.broadcast ?: broadcast
                         // The label toggles too, as one checkbox control.
@@ -2680,7 +2681,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             send = { viewModel.sendVoice(it.file, it.durationMs, it.waveform) },
                         ),
                             transcribe = viewModel::dictate,
-                            insert = { words -> dictateAtSelection(draft, words)?.let { updateDraft(it); viewModel.setTyping(true); true } ?: false })
+                            insert = { words -> dictateAtSelection(draft, words)?.let { updateDraft(it); viewModel.setTyping(true); true } ?: false },
+                            listen = viewModel::liveDictation)
                         val voiceBlocked = voiceRecordBlocked(state.pendingMessage != null, stagedVoice = state.drafts.any { it.voice })
                         VoiceRecordingNotice(recorder)
                         val hasContent = draft.text.isNotBlank() || state.drafts.isNotEmpty()

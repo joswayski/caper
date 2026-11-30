@@ -894,6 +894,21 @@ public actor APIClient {
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Live dictation's WebSocket (`/api/dictation/live`), signed in like any
+    /// API call (ws:// for an http origin); not yet resumed. Nil when signed out.
+    func liveDictationSocket() -> (any GatewaySocket)? {
+        guard let token, var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
+        components.scheme = components.scheme == "http" ? "ws" : "wss"
+        components.path = "/api/dictation/live"
+        components.query = nil; components.fragment = nil
+        guard let url = components.url else { return nil }
+        // Silence sends nothing back for a while: allow a whole 10-minute dictation.
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 660)
+        request.setValue(Self.clientLabel, forHTTPHeaderField: "x-caper-client")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+        return URLSessionGatewaySocket(session.webSocketTask(with: request))
+    }
+
     public func createAsset(_ input: AssetCreateInput) async throws -> AssetReservation {
         let reservation: AssetReservation = try await request("api/assets", method: "POST", body: input)
         guard Self.validAssetID(reservation.id) else { throw APIError(status: 502, message: "The upload service returned an invalid response.") }
