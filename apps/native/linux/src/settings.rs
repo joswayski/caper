@@ -3,7 +3,7 @@
 //! starting), Voice & audio, Startup (launch at login, and keeping Caper
 //! running when its window closes), Privacy & blocked accounts (with Delete
 //! account), About (version, updates, What's new), Log out and Quit Caper.
-//! Your avatar in the account bar opens Do Not Disturb's menu. Account
+//! The moon button in the account bar opens Do Not Disturb's menu. Account
 //! choices save as soon as they change and revert with an inline error. A
 //! child of `app`.
 

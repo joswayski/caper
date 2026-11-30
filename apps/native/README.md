@@ -77,8 +77,9 @@ against the parity fixture (`scripts/native-parity-fixture.mjs`).
   audio, Privacy & blocked accounts, About (version, What’s new) and Log out
   (desktop adds Startup after Voice & audio). Phones push it full-screen, and
   Back returns to it from its sub-pages. Do Not Disturb's quick toggle is a
-  moon button beside the gear on phones and macOS, your avatar on Linux, and
-  your name's account menu (after Edit profile) on web and Windows; see [notifications](../../docs/notifications.md#do-not-disturb).
+  standalone moon button in the account bar on every client (beside the audio
+  controls on desktop and web, beside the gear on phones), while your avatar and
+  name open Edit profile directly; see [notifications](../../docs/notifications.md#do-not-disturb).
 - Each client reopens the last space and channel (per account and device, IDs
   only, joined channels only), falling back to the first joined channel.
 - Unsent conversation drafts and thread replies survive quitting, relaunching

@@ -184,9 +184,9 @@
   flex: 1 1 auto;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   height: 32px;
-  padding: 0 6px;
+  padding: 0 4px;
   border: 1px solid transparent;
   border-radius: var(--radius);
   color: var(--text);
@@ -230,9 +230,9 @@
   font-size: 0.8rem;
   line-height: 20px;
 }
-/* Near the 220px sidebar minimum the controls left the name about 20px ("F…").
-   Show the avatar alone instead; the button keeps its "Account menu for …" name. */
-@container account (max-width: 209px) {
+/* Near the 220px sidebar minimum the controls leave the name too narrow ("F…").
+   Show the avatar alone instead; the button keeps its "Edit profile for …" name. */
+@container account (max-width: 230px) {
   .account-label {
     display: none;
   }
@@ -3044,21 +3044,12 @@ button.voice-strip-open {
 .account-label:has(.account-dnd) .account-name {
   line-height: 16px;
 }
-/* Signed in, your name opens the account menu: it fills the bar like the
-   plain profile button, not the square icon triggers beside it. */
-.call-settings.account-menu {
-  min-width: 0;
-  flex: 1 1 auto;
-  display: flex;
-}
-.call-settings-trigger.account-profile {
-  width: auto;
-  min-width: 0;
-  flex: 1 1 auto;
-  display: flex;
-  justify-content: flex-start;
-  padding: 0 6px;
+/* The standalone Do Not Disturb moon fills and brightens while active. */
+.call-settings-trigger.dnd-active {
   color: var(--text);
+}
+.call-settings-trigger.dnd-active svg {
+  fill: currentColor;
 }
 /* The moon takes the presence dot's place on your own avatar. */
 .dnd-badge {
@@ -3081,12 +3072,6 @@ button.voice-strip-open {
 }
 .call-settings-panel > .dnd-menu {
   gap: 0;
-}
-/* Do Not Disturb's choices follow Edit profile in the account menu. */
-.call-settings-panel > .dnd-menu:not(:first-child) {
-  margin-top: 5px;
-  padding-top: 5px;
-  border-top: 1px solid var(--border);
 }
 .dnd-menu > strong {
   padding: 8px 8px 4px;

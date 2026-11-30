@@ -1973,9 +1973,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         .semantics { if (feedbackSelected) selected = true }
                         .padding(horizontal = 9.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Icon(painterResource(R.drawable.lucide_inbox), null, Modifier.size(17.dp), tint = if (feedbackSelected) TerracottaBright else TextMuted)
+                        Icon(painterResource(R.drawable.lucide_life_buoy), null, Modifier.size(17.dp), tint = if (feedbackSelected) TerracottaBright else TextMuted)
                         Spacer(Modifier.width(9.dp))
-                        Text("Feedback", Modifier.weight(1f), color = if (feedbackSelected) Text else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text("Feedback", Modifier.weight(1f), color = Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         if (state.feedbackWaiting > 0) {
                             Text(state.feedbackWaiting.toString(),
                                 Modifier.padding(start = 6.dp).background(Terracotta, CircleShape)

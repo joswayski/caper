@@ -649,7 +649,7 @@ fn badge(g: &Gfx, dc: &ID2D1DeviceContext, n: u64, right: f32, cy: f32) -> Resul
     Ok(b.left)
 }
 
-/// An account panel row in `r`: a bell ("Notifications") or speech bubble
+/// An account panel row in `r`: a bell ("Notifications") or life buoy
 /// ("Feedback"), the label, and the count.
 pub fn draw_inbox(
     g: &Gfx,
@@ -663,7 +663,7 @@ pub fn draw_inbox(
     crate::icons::draw(
         dc,
         if row.kind == RowKind::Feedback {
-            crate::icons::Icon::MessageCircle
+            crate::icons::Icon::LifeBuoy
         } else {
             crate::icons::Icon::Bell
         },
@@ -677,7 +677,22 @@ pub fn draw_inbox(
     );
     let mut right = r.right - 8.0;
     if let Some(n) = row.count {
-        right = badge(g, dc, n, right, cy)? - 8.0;
+        if row.kind == RowKind::Notifications {
+            let label = if n > 99 { "99+".into() } else { n.to_string() };
+            let l = g.layout(&gfx::wide(&label), &g.formats.direct_name, 1e6)?;
+            let lm = gfx::metrics(&l);
+            let left = right - lm.widthIncludingTrailingWhitespace;
+            text::draw(
+                dc,
+                &l,
+                left,
+                cy - 1.0 - lm.height / 2.0,
+                &g.brushes.terracotta_bright,
+            );
+            right = left - 8.0;
+        } else {
+            right = badge(g, dc, n, right, cy)? - 8.0;
+        }
     }
     let x = r.left + 32.0;
     let name = g.layout(
@@ -686,12 +701,7 @@ pub fn draw_inbox(
         (right - x).max(1.0),
     )?;
     let m = gfx::metrics(&name);
-    let brush = if on {
-        &g.brushes.text
-    } else {
-        &g.brushes.muted
-    };
-    text::draw(dc, &name, x, cy - 1.0 - m.height / 2.0, brush);
+    text::draw(dc, &name, x, cy - 1.0 - m.height / 2.0, &g.brushes.text);
     Ok(())
 }
 

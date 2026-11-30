@@ -1252,29 +1252,10 @@ impl App {
         });
         let app = self.clone();
         ui.first_logout.connect_clicked(move |_| app.sign_out());
-        // Your name opens your own card (Edit profile); your avatar, Do Not
-        // Disturb's menu.
-        {
-            let target = ui.account_name.clone().upcast::<gtk::Widget>();
-            let click = gtk::GestureClick::new();
-            let (weak, anchor) = (Rc::downgrade(self), target.clone());
-            click.connect_released(move |_, _, _, _| {
-                let Some(app) = weak.upgrade() else {
-                    return;
-                };
-                let me = app
-                    .state
-                    .borrow()
-                    .account
-                    .as_ref()
-                    .map(|account| account.id.clone());
-                if let Some(me) = me {
-                    app.open_profile(me, None, &anchor);
-                }
-            });
-            target.add_controller(click);
-            target.set_cursor_from_name(Some("pointer"));
-        }
+        // Your avatar and name open Edit profile; the moon button opens Do Not Disturb.
+        let app = self.clone();
+        ui.account_profile
+            .connect_clicked(move |_| app.open_profile_editor());
         let app = self.clone();
         ui.code_button.button.connect_clicked(move |_| {
             // Out of attempts, it asks for a new code instead.
@@ -8148,12 +8129,20 @@ impl App {
             ui.account_status.set_visible(paused.is_some());
             ui.account_moon.set_visible(paused.is_some());
             ui.account_status.set_tooltip_text(paused.as_deref());
+            ui.account_profile.set_tooltip_text(paused.as_deref());
             // Also the moon's accessible description (GTK 4.8 has no other
             // way to set one after building).
             ui.dnd.set_tooltip_text(Some(&format!(
                 "Do Not Disturb · {}",
                 paused.as_deref().unwrap_or("Off")
             )));
+            let (moon_icon, moon_color) = if paused.is_some() {
+                (Icon::MoonFill, "#f4f4f6")
+            } else {
+                (Icon::Moon, "#b9bcbe")
+            };
+            ui.dnd
+                .set_child(Some(&self.images.icon_image(moon_icon, moon_color, 18)));
             ui.account_avatar.set(
                 &self.images,
                 &Avatar::new(

@@ -27,6 +27,7 @@ import {
   Headphones,
   Mic,
   MicOff,
+  Moon,
   Phone,
   PhoneOff,
   Settings,
@@ -589,7 +590,7 @@ export default function Call({
   const [identityReady, setIdentityReady] = useState(!!initialAccount);
   const [availability, setAvailability] = useState<Record<string, boolean>>({});
   const [audioPanel, setAudioPanel] = useState<"mic" | "connection">();
-  const [audioMenu, setAudioMenu] = useState<"input" | "output" | "account">();
+  const [audioMenu, setAudioMenu] = useState<"input" | "output" | "dnd">();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const closeSettings = () => setSettingsOpen(false);
@@ -647,7 +648,7 @@ export default function Call({
     const update = () => {
       setNarrow(media.matches);
       setMembersVisible(media.matches || membersForThread.current.hidden ? false : wideMembersVisible.current);
-      if (media.matches) setAudioMenu((menu) => (menu === "account" ? menu : undefined));
+      if (media.matches) setAudioMenu((menu) => (menu === "dnd" ? menu : undefined));
     };
     update();
     media.addEventListener("change", update);
@@ -2346,62 +2347,13 @@ export default function Call({
               </div>
             )}
             <div className="call-account">
-              {account ? (
-                // Your name opens Edit profile and Do Not Disturb; Settings has the rest.
-                <AudioMenu
-                  label={`Account menu for ${identityName}`}
-                  tooltip={doNotDisturb.on ? `Do Not Disturb · ${doNotDisturb.until}` : undefined}
-                  settings
-                  className="account-menu"
-                  triggerClassName="account-profile"
-                  icon={
-                    <>
-                      <span className="account-avatar">
-                        <Avatar person={account} name={identityName} />
-                        {/* Your own avatar wears the moon while Do Not Disturb holds alerts back. */}
-                        {account && doNotDisturb.on ? (
-                          <DoNotDisturbBadge />
-                        ) : (
-                          <PresenceDot
-                            status={accountPresence ? selfPresence : localPresence}
-                            live={accountPresence ? presenceLive : true}
-                          />
-                        )}
-                      </span>
-                      <span className="account-label">
-                        <strong className="account-name" title={identityName}>
-                          {identityName || "Loading…"}
-                        </strong>
-                        {account && doNotDisturb.on && (
-                          <small className="account-dnd" title={doNotDisturb.until}>
-                            Do Not Disturb
-                          </small>
-                        )}
-                      </span>
-                    </>
-                  }
-                  open={audioMenu === "account"}
-                  onOpenChange={(open) => setAudioMenu(open ? "account" : undefined)}
-                  menuRef={audioMenu === "account" ? audioMenuRef : undefined}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAudioMenu(undefined);
-                      setProfileOpen(true);
-                    }}
-                  >
-                    Edit profile
-                  </button>
-                  <DoNotDisturbMenu onDone={() => setAudioMenu(undefined)} />
-                </AudioMenu>
-              ) : (
+              <Tooltip content={account && doNotDisturb.on ? `Do Not Disturb · ${doNotDisturb.until}` : undefined}>
                 <button
                   className="account-profile"
                   type="button"
-                  disabled={!identityReady}
-                  aria-label="Sign in to edit your profile"
-                  onClick={() => window.location.assign("/login")}
+                  disabled={!account && !identityReady}
+                  aria-label={account ? `Edit profile for ${identityName}` : "Sign in to edit your profile"}
+                  onClick={() => (account ? setProfileOpen(true) : window.location.assign("/login"))}
                 >
                   <span className="account-avatar">
                     <Avatar person={account} name={identityName} />
@@ -2426,6 +2378,20 @@ export default function Call({
                     )}
                   </span>
                 </button>
+              </Tooltip>
+              {account && (
+                <AudioMenu
+                  label="Do Not Disturb"
+                  tooltip={doNotDisturb.on ? `Do Not Disturb · ${doNotDisturb.until}` : "Do Not Disturb"}
+                  settings
+                  triggerClassName={doNotDisturb.on ? "dnd-active" : undefined}
+                  icon={<Moon aria-hidden="true" />}
+                  open={audioMenu === "dnd"}
+                  onOpenChange={(open) => setAudioMenu(open ? "dnd" : undefined)}
+                  menuRef={audioMenu === "dnd" ? audioMenuRef : undefined}
+                >
+                  <DoNotDisturbMenu onDone={() => setAudioMenu(undefined)} />
+                </AudioMenu>
               )}
               {!narrow && (
                 <>

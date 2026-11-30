@@ -80,29 +80,22 @@ const MENU_W: f32 = 232.0;
 const MENU_ITEM_H: f32 = 32.0;
 /// A menu's heading row above its items.
 const MENU_HEAD_H: f32 = 30.0;
-/// The line between the account menu's Edit profile and Do Not Disturb.
-const MENU_RULE_H: f32 = 9.0;
-/// The account menu's item after Do Not Disturb's presets (`PAUSE_PRESETS`).
+/// The Do Not Disturb menu's item after its presets (`PAUSE_PRESETS`).
 pub const MENU_TURN_OFF: usize = PAUSE_PRESETS.len();
-/// The account menu's first item.
-pub const MENU_EDIT_PROFILE: usize = MENU_TURN_OFF + 1;
-/// The account bar's microphone and speaker buttons and their device
-/// chevrons, between your name and the gear (web's, Linux's and macOS's).
+/// The account bar's Do Not Disturb, microphone and speaker buttons and their
+/// device chevrons, between your name and the gear (web's, Linux's and macOS's).
 const FOOT_BUTTON_W: f32 = 28.0;
 const FOOT_CHEVRON_W: f32 = 16.0;
 
-/// The account menu's item `k`: Edit profile, a Do Not Disturb preset, or
-/// Turn off.
+/// The Do Not Disturb menu's item `k`: a preset or Turn off.
 fn menu_item(k: usize) -> &'static str {
-    if k == MENU_EDIT_PROFILE {
-        return "Edit profile";
-    }
     PAUSE_PRESETS.get(k).map_or("Turn off", |p| p.0)
 }
 
-/// The account bar's audio controls, left to right.
+/// The account bar's quick controls, left to right.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FootButton {
+    DoNotDisturb,
     Mute,
     InputOptions,
     Deafen,
@@ -110,23 +103,26 @@ pub enum FootButton {
 }
 
 impl FootButton {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
+        Self::DoNotDisturb,
         Self::Mute,
         Self::InputOptions,
         Self::Deafen,
         Self::OutputOptions,
     ];
 
+    pub const NARROW: [Self; 1] = [Self::DoNotDisturb];
+
     pub fn index(self) -> usize {
         self as usize
     }
 }
 
-/// What the account bar's menu lists: your account's choices (your name),
+/// What the account bar's menu lists: Do Not Disturb (the moon button),
 /// or the microphones or speakers (a chevron).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuKind {
-    Account,
+    DoNotDisturb,
     Input,
     Output,
 }
@@ -135,7 +131,6 @@ pub enum MenuKind {
 #[derive(Clone, PartialEq, Debug)]
 enum Line {
     Heading(String),
-    Rule,
     Item(usize),
 }
 
@@ -143,7 +138,6 @@ impl Line {
     fn height(&self) -> f32 {
         match self {
             Self::Heading(_) => MENU_HEAD_H,
-            Self::Rule => MENU_RULE_H,
             Self::Item(_) => MENU_ITEM_H,
         }
     }
@@ -2877,16 +2871,14 @@ impl App {
         self.foot_shown() && contains(self.gear_rect(), x, y)
     }
 
-    /// Your avatar and name before the audio controls (client DIPs): the
-    /// account menu.
+    /// Your avatar and name before the quick controls (client DIPs): Edit profile.
     pub fn me_rect(&self) -> Rect {
         let (x, _) = self.foot_span();
         let (gx, gy, _, gh) = self.gear_rect();
-        let right = if self.foot_buttons_shown() {
-            self.foot_button_rect(FootButton::Mute).0
-        } else {
-            gx
-        };
+        let right = self
+            .visible_foot_buttons()
+            .first()
+            .map_or(gx, |&b| self.foot_button_rect(b).0);
         (x + 4.0, gy - 4.0, right - 4.0 - (x + 4.0), gh + 8.0)
     }
 
@@ -2900,13 +2892,25 @@ impl App {
         self.foot_shown() && !self.is_narrow()
     }
 
-    /// Audio control `b` (client DIPs), right to left from the gear.
+    /// Visible quick controls beside the gear: all five wide, Do Not Disturb
+    /// alone in narrow mode (matching web, iOS and Android).
+    pub fn visible_foot_buttons(&self) -> &'static [FootButton] {
+        if !self.foot_shown() {
+            &[]
+        } else if self.is_narrow() {
+            &FootButton::NARROW
+        } else {
+            &FootButton::ALL
+        }
+    }
+
+    /// Quick control `b` (client DIPs), right to left from the gear.
     pub fn foot_button_rect(&self, b: FootButton) -> Rect {
         let (gx, gy, _, gh) = self.gear_rect();
         let mut x = gx - 2.0;
-        for f in FootButton::ALL.into_iter().rev() {
+        for &f in self.visible_foot_buttons().iter().rev() {
             x -= match f {
-                FootButton::Mute | FootButton::Deafen => FOOT_BUTTON_W,
+                FootButton::DoNotDisturb | FootButton::Mute | FootButton::Deafen => FOOT_BUTTON_W,
                 FootButton::InputOptions | FootButton::OutputOptions => FOOT_CHEVRON_W,
             };
             if f == b {
@@ -2914,25 +2918,24 @@ impl App {
             }
         }
         let w = match b {
-            FootButton::Mute | FootButton::Deafen => FOOT_BUTTON_W,
+            FootButton::DoNotDisturb | FootButton::Mute | FootButton::Deafen => FOOT_BUTTON_W,
             FootButton::InputOptions | FootButton::OutputOptions => FOOT_CHEVRON_W,
         };
         (x, gy - 2.0, w, gh + 4.0)
     }
 
     pub fn foot_button_at(&self, x: f32, y: f32) -> Option<FootButton> {
-        if !self.foot_buttons_shown() {
-            return None;
-        }
-        FootButton::ALL
-            .into_iter()
+        self.visible_foot_buttons()
+            .iter()
+            .copied()
             .find(|&b| contains(self.foot_button_rect(b), x, y))
     }
 
-    /// Clicks, Enter and UIA Invoke on the audio controls. Mute and Deafen
-    /// apply to the next call when none is under way, as on web.
+    /// Clicks, Enter and UIA Invoke on the account bar's quick controls.
+    /// Mute and Deafen apply to the next call when none is under way, as on web.
     pub fn foot_button_activate(&mut self, b: FootButton) {
         match b {
+            FootButton::DoNotDisturb => self.toggle_account_menu(MenuKind::DoNotDisturb),
             FootButton::Mute => {
                 if let Some(live) = &mut self.live {
                     live.toggle_mute();
@@ -2947,13 +2950,15 @@ impl App {
             FootButton::OutputOptions => self.toggle_account_menu(MenuKind::Output),
         }
         self.dirty.sidebar = true;
+        self.dirty.narrow = true;
         self.need = true;
     }
 
-    /// Mute or Deafen's accessible name and tooltip.
+    /// A quick control's accessible name and tooltip.
     pub fn foot_button_name(&self, b: FootButton) -> String {
         let audio = self.live.as_ref().map(|l| &l.voice.state.audio);
         match b {
+            FootButton::DoNotDisturb => return self.pause_heading(),
             FootButton::Mute if audio.is_some_and(|a| a.muted) => "Unmute microphone",
             FootButton::Mute => "Mute microphone",
             FootButton::Deafen if audio.is_some_and(|a| a.deafened) => "Undeafen audio",
@@ -2964,7 +2969,7 @@ impl App {
         .into()
     }
 
-    /// Do Not Disturb's heading in the account menu, and your name's help
+    /// Do Not Disturb's heading in its menu, and your name's help
     /// text: its end while it is on.
     pub fn pause_heading(&self) -> String {
         match self.live.as_ref().and_then(crate::live::Live::paused) {
@@ -2978,24 +2983,19 @@ impl App {
         match self.account_menu.as_ref().map(|m| m.kind) {
             Some(MenuKind::Input) => "Input device".into(),
             Some(MenuKind::Output) => "Output device".into(),
-            _ => "Account menu".into(),
+            _ => "Do Not Disturb".into(),
         }
     }
 
-    /// The open menu's lines: your account's Edit profile first, then Do
-    /// Not Disturb's choices under their heading; a chevron's System default
-    /// and devices.
+    /// The open menu's lines: Do Not Disturb's choices under their heading,
+    /// or a chevron's System default and devices.
     fn account_lines(&self) -> Vec<Line> {
         let Some(m) = &self.account_menu else {
             return Vec::new();
         };
         match m.kind {
-            MenuKind::Account => {
-                let mut lines = vec![
-                    Line::Item(MENU_EDIT_PROFILE),
-                    Line::Rule,
-                    Line::Heading(self.pause_heading()),
-                ];
+            MenuKind::DoNotDisturb => {
+                let mut lines = vec![Line::Heading(self.pause_heading())];
                 if self.live.as_ref().is_some_and(|l| l.paused().is_some()) {
                     lines.push(Line::Item(MENU_TURN_OFF));
                 }
@@ -3052,7 +3052,7 @@ impl App {
         };
         let v = &live.voice;
         let (saved, devices) = match m.kind {
-            MenuKind::Account => return false,
+            MenuKind::DoNotDisturb => return false,
             MenuKind::Input => (&v.preferences.input, &v.inputs),
             MenuKind::Output => (&v.preferences.output, &v.outputs),
         };
@@ -3138,15 +3138,14 @@ impl App {
         }
     }
 
-    /// The open menu (client DIPs), above your name or the chevron that
-    /// opened it, inside the sidebar.
+    /// The open menu (client DIPs), above the button that opened it, inside the sidebar.
     pub fn account_menu_rect(&self) -> Rect {
         let h = self.account_lines().iter().map(Line::height).sum::<f32>() + 12.0;
-        let (mx, my, _, _) = self.me_rect();
+        let (_, my, _, _) = self.me_rect();
         let x = match self.account_menu.as_ref().map(|m| m.kind) {
             Some(MenuKind::Input) => self.foot_button_rect(FootButton::Mute).0,
             Some(MenuKind::Output) => self.foot_button_rect(FootButton::Deafen).0,
-            _ => mx,
+            _ => self.foot_button_rect(FootButton::DoNotDisturb).0,
         };
         let (left, w) = self.foot_span();
         let x = x.min(left + w - MENU_W).max(left);
@@ -3183,7 +3182,7 @@ impl App {
             Some(m) if m.kind == kind => None,
             _ => Some(AccountMenu { hover: None, kind }),
         };
-        if kind != MenuKind::Account
+        if kind != MenuKind::DoNotDisturb
             && self.account_menu.is_some()
             && let Some(live) = &mut self.live
             && live.voice.inputs.is_empty()
@@ -3193,6 +3192,7 @@ impl App {
         }
         self.dirty.settings = true;
         self.dirty.sidebar = true;
+        self.dirty.narrow = true;
         self.events |= EV_SCREEN | EV_FOCUS;
         self.need = true;
     }
@@ -3201,21 +3201,18 @@ impl App {
         let kind = self
             .account_menu
             .take()
-            .map_or(MenuKind::Account, |m| m.kind);
+            .map_or(MenuKind::DoNotDisturb, |m| m.kind);
         self.dirty.settings = true;
         self.need = true;
         self.dirty.sidebar = true;
+        self.dirty.narrow = true;
         self.events |= EV_SCREEN | EV_FOCUS;
         match kind {
             MenuKind::Input | MenuKind::Output => {
                 self.pick_device(kind == MenuKind::Input, k);
                 return;
             }
-            MenuKind::Account if k == MENU_EDIT_PROFILE => {
-                self.open_profile_editor();
-                return;
-            }
-            MenuKind::Account => {}
+            MenuKind::DoNotDisturb => {}
         }
         if let Some(live) = &mut self.live {
             live.pause((k < MENU_TURN_OFF).then_some(k));
@@ -3245,7 +3242,7 @@ impl App {
         let kind = self.account_menu.as_ref()?.kind;
         // The control that opened the menu: its own click only closes it.
         let opener = match kind {
-            MenuKind::Account => self.on_me(x, y),
+            MenuKind::DoNotDisturb => self.foot_button_at(x, y) == Some(FootButton::DoNotDisturb),
             MenuKind::Input => self.foot_button_at(x, y) == Some(FootButton::InputOptions),
             MenuKind::Output => self.foot_button_at(x, y) == Some(FootButton::OutputOptions),
         };
@@ -3423,9 +3420,9 @@ impl App {
                 stroke_round(dc, f, RADIUS, &g.brushes.terracotta);
             }
         }
-        // Your avatar and name open the account menu.
+        // Your avatar and name open Edit profile directly.
         let open = self.account_menu.as_ref().map(|m| m.kind);
-        if self.me_hover || open == Some(MenuKind::Account) {
+        if self.me_hover {
             let (mx, my, mw, mh) = self.me_rect();
             fill_round(
                 dc,
@@ -3460,64 +3457,71 @@ impl App {
         }
         let (mx, _, mw, _) = self.me_rect();
         let name_w = mx - dx + mw - 6.0 - (cx + 21.0);
-        let name = g.layout(
-            &gfx::wide(&live.account_name),
-            &g.formats.direct_unread,
-            name_w.max(1.0),
-        )?;
-        unsafe { name.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
-        crate::emoji::apply(&name, &live.account_name, 13.0, 1.0)?;
-        let nm = gfx::metrics(&name);
-        if paused {
-            let note = g.layout(
-                &gfx::wide("Do Not Disturb"),
-                &g.formats.direct_note,
+        if name_w >= 28.0 {
+            let name = g.layout(
+                &gfx::wide(&live.account_name),
+                &g.formats.direct_unread,
                 name_w.max(1.0),
             )?;
-            unsafe { note.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
-            let h = nm.height + gfx::metrics(&note).height;
-            text::draw(dc, &name, cx + 21.0, cy - h / 2.0, &g.brushes.text);
-            text::draw(
-                dc,
-                &note,
-                cx + 21.0,
-                cy - h / 2.0 + nm.height,
-                &g.brushes.muted,
-            );
-        } else {
-            text::draw(dc, &name, cx + 21.0, cy - nm.height / 2.0, &g.brushes.text);
+            unsafe { name.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
+            crate::emoji::apply(&name, &live.account_name, 13.0, 1.0)?;
+            let nm = gfx::metrics(&name);
+            if paused {
+                let note = g.layout(
+                    &gfx::wide("Do Not Disturb"),
+                    &g.formats.direct_note,
+                    name_w.max(1.0),
+                )?;
+                unsafe { note.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
+                let h = nm.height + gfx::metrics(&note).height;
+                text::draw(dc, &name, cx + 21.0, cy - h / 2.0, &g.brushes.text);
+                text::draw(
+                    dc,
+                    &note,
+                    cx + 21.0,
+                    cy - h / 2.0 + nm.height,
+                    &g.brushes.muted,
+                );
+            } else {
+                text::draw(dc, &name, cx + 21.0, cy - nm.height / 2.0, &g.brushes.text);
+            }
         }
-        if self.foot_buttons_shown() {
+        let buttons = self.visible_foot_buttons();
+        if !buttons.is_empty() {
             let audio = &live.voice.state.audio;
             // A muted microphone or deafened output turns its button and
             // chevron red over one red wash, as on web, macOS and Discord.
             let wash = unsafe {
                 dc.CreateSolidColorBrush(&gfx::color(crate::theme::voice_off(), 0.16), None)?
             };
-            for (button, chevron, off) in [
-                (FootButton::Mute, FootButton::InputOptions, audio.muted),
-                (
-                    FootButton::Deafen,
-                    FootButton::OutputOptions,
-                    audio.deafened,
-                ),
-            ] {
-                if off {
-                    let (bx, by, _, bh) = self.foot_button_rect(button);
-                    let (cx, _, cw, _) = self.foot_button_rect(chevron);
-                    fill_round(dc, rect(bx - dx, by, cx - dx + cw, by + bh), 6.0, &wash);
+            if self.foot_buttons_shown() {
+                for (button, chevron, off) in [
+                    (FootButton::Mute, FootButton::InputOptions, audio.muted),
+                    (
+                        FootButton::Deafen,
+                        FootButton::OutputOptions,
+                        audio.deafened,
+                    ),
+                ] {
+                    if off {
+                        let (bx, by, _, bh) = self.foot_button_rect(button);
+                        let (cx, _, cw, _) = self.foot_button_rect(chevron);
+                        fill_round(dc, rect(bx - dx, by, cx - dx + cw, by + bh), 6.0, &wash);
+                    }
                 }
             }
-            for b in FootButton::ALL {
+            for &b in buttons {
                 let (bx, by, bw, bh) = self.foot_button_rect(b);
                 let r = rect(bx - dx, by, bx - dx + bw, by + bh);
                 let menu = match b {
+                    FootButton::DoNotDisturb => Some(MenuKind::DoNotDisturb),
                     FootButton::InputOptions => Some(MenuKind::Input),
                     FootButton::OutputOptions => Some(MenuKind::Output),
                     _ => None,
                 };
                 let lit = self.audio_hover == Some(b) || (menu.is_some() && open == menu);
                 let on = match b {
+                    FootButton::DoNotDisturb => false,
                     FootButton::Mute | FootButton::InputOptions => audio.muted,
                     FootButton::Deafen | FootButton::OutputOptions => audio.deafened,
                 };
@@ -3526,6 +3530,8 @@ impl App {
                     fill_round(dc, r, 6.0, if on { &wash } else { &g.brushes.hover });
                 }
                 let (icon, inset) = match b {
+                    FootButton::DoNotDisturb if paused => (Icon::MoonFill, 5.0),
+                    FootButton::DoNotDisturb => (Icon::Moon, 5.0),
                     FootButton::Mute if on => (Icon::MicOff, 5.0),
                     FootButton::Mute => (Icon::Mic, 5.0),
                     FootButton::Deafen if on => (Icon::VolumeX, 5.0),
@@ -3540,7 +3546,7 @@ impl App {
                     rect(ix, iy, ix + side, iy + side),
                     if on {
                         crate::theme::voice_off()
-                    } else if lit {
+                    } else if lit || (b == FootButton::DoNotDisturb && paused) {
                         crate::theme::text()
                     } else {
                         crate::theme::text_muted()
@@ -3637,29 +3643,22 @@ impl App {
                         let lm = gfx::metrics(&l);
                         text::draw(dc, &l, 16.0, y + (h - lm.height) / 2.0, &g.brushes.muted);
                     }
-                    Line::Rule => unsafe {
-                        dc.FillRectangle(
-                            &rect(12.0, y + h / 2.0 - 0.5, mw - 12.0, y + h / 2.0 + 0.5),
-                            &g.brushes.border,
-                        );
-                    },
                     Line::Item(k) => {
                         let (x, w) = (6.0, mw - 12.0);
                         if m.hover == Some(*k) {
                             fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
                         }
-                        let dnd = m.kind == MenuKind::Account && *k != MENU_EDIT_PROFILE;
+                        let dnd = m.kind == MenuKind::DoNotDisturb;
                         let brush = if dnd && !can_pause {
                             &g.brushes.muted
                         } else {
                             &g.brushes.text
                         };
-                        // Each item's icon leads: Edit profile, Do Not
-                        // Disturb's end and its lengths, or the device kind.
+                        // Each item's icon leads: Do Not Disturb's end and
+                        // its lengths, or the device kind.
                         let icon = match m.kind {
-                            MenuKind::Account if *k == MENU_EDIT_PROFILE => Icon::User,
-                            MenuKind::Account if *k == MENU_TURN_OFF => Icon::Bell,
-                            MenuKind::Account => Icon::Moon,
+                            MenuKind::DoNotDisturb if *k == MENU_TURN_OFF => Icon::Bell,
+                            MenuKind::DoNotDisturb => Icon::Moon,
                             MenuKind::Input => Icon::Mic,
                             MenuKind::Output => Icon::Volume,
                         };

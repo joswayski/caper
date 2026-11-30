@@ -1171,10 +1171,11 @@ pub struct Ui {
     pub inbox: gtk::Button,
     pub inbox_count: gtk::Label,
     pub directs: gtk::ListBox,
+    pub account_profile: gtk::Button,
     pub account_avatar: AvatarView,
     pub account_name: gtk::Label,
-    /// "Do Not Disturb" under your name, the moon on your avatar, and your
-    /// avatar's button, which opens its menu.
+    /// "Do Not Disturb" under your name, the moon on your avatar, and the
+    /// moon button that opens its menu.
     pub account_status: gtk::Label,
     pub account_moon: gtk::Box,
     pub dnd: gtk::Button,
@@ -1641,7 +1642,7 @@ impl Ui {
         feedback.add_css_class("panel-feedback");
         feedback.set_visible(false);
         let feedback_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        feedback_line.append(&images.icon_image(Icon::Speech, "#b9bcbe", 16));
+        feedback_line.append(&images.icon_image(Icon::LifeBuoy, "#b9bcbe", 16));
         let feedback_name = label("Feedback", &[]);
         feedback_name.set_hexpand(true);
         feedback_name.set_xalign(0.0);
@@ -1684,13 +1685,20 @@ impl Ui {
         account_moon.set_can_target(false);
         account_moon.set_visible(false);
         account_avatar.root.add_overlay(&account_moon);
-        // Your avatar opens Do Not Disturb's menu; your name, your card.
+        // Your avatar and name open Edit profile; the moon button opens Do Not Disturb.
+        let profile_row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        profile_row.append(&account_avatar.root);
+        profile_row.append(&names);
+        let account_profile: gtk::Button = crate::app::named("GtkButton", "Edit profile");
+        account_profile.set_child(Some(&profile_row));
+        account_profile.add_css_class("flat");
+        account_profile.add_css_class("account-profile");
+        account_profile.set_hexpand(true);
+        account_profile.set_valign(gtk::Align::Center);
         let dnd: gtk::Button = crate::app::named("GtkButton", "Do Not Disturb");
-        dnd.set_child(Some(&account_avatar.root));
+        dnd.set_child(Some(&images.icon_image(Icon::Moon, "#b9bcbe", 18)));
         dnd.set_tooltip_text(Some("Do Not Disturb"));
         dnd.add_css_class("flat");
-        dnd.add_css_class("account-avatar");
-        dnd.set_valign(gtk::Align::Center);
         let settings: gtk::Button = crate::app::named("GtkButton", "User Settings");
         settings.set_child(Some(&images.icon_image(Icon::Settings, "#b9bcbe", 18)));
         settings.set_tooltip_text(Some("User Settings"));
@@ -1716,8 +1724,8 @@ impl Ui {
         };
         let input_options = options("Input Options");
         let output_options = options("Output Options");
+        dock.append(&account_profile);
         dock.append(&dnd);
-        dock.append(&names);
         let audio = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         audio.append(&mic);
         audio.append(&input_options);
@@ -2186,6 +2194,7 @@ impl Ui {
             inbox,
             inbox_count,
             directs,
+            account_profile,
             account_avatar,
             account_name,
             account_status,

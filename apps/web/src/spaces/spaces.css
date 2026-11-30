@@ -241,7 +241,7 @@
   background: var(--surface-conversation);
 }
 .spaces-loading > .people-panel {
-  width: var(--channel-sidebar-width, 260px);
+  width: var(--channel-sidebar-width, 280px);
 }
 .spaces-loading-heading {
   display: flex;
@@ -483,22 +483,9 @@ html[data-resizing-sections] * {
 .spaces-room .channel-navigation > header::after {
   bottom: 0;
 }
-/* The same gap above the account bar as below it, so it sits centred between
-   the channel list's divider and the sidebar's bottom edge. */
 .spaces-room .voice-panel {
   position: relative;
-  margin-top: var(--workspace-bottom-inset);
-}
-.spaces-room .voice-panel::before {
-  position: absolute;
-  /* The divider sits one gap above the panel, outside its border. */
-  top: calc(-1px - var(--workspace-bottom-inset));
-  left: -13px;
-  right: -13px;
-  height: 1px;
-  background: var(--border);
-  content: "";
-  pointer-events: none;
+  margin-top: 8px;
 }
 .direct-section .channel-section-heading {
   flex-shrink: 0;
@@ -3132,9 +3119,6 @@ html[data-resizing-sections] * {
   .call-room.spaces-room {
     --channel-sidebar-inset: 10px;
   }
-  .spaces-room .voice-panel::before {
-    content: none;
-  }
   .spaces-room .sidebar-channels {
     padding: 0 14px 18px;
   }
@@ -3368,7 +3352,7 @@ html[data-resizing-sections] * {
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: var(--radius);
-  color: var(--text-muted);
+  color: var(--text);
   font: inherit;
   font-size: 0.8rem;
   font-weight: 650;
@@ -3384,6 +3368,8 @@ html[data-resizing-sections] * {
   flex: 0 0 18px;
   width: 18px;
   height: 18px;
+  color: var(--text-muted);
+  transition: color var(--motion-fast) var(--ease-out);
 }
 @media (hover: hover) {
   .account-shortcuts .notifications-entry:hover,
@@ -3393,6 +3379,10 @@ html[data-resizing-sections] * {
     border-color: var(--hover-pill-border);
     background-color: var(--hover-pill-bg);
     box-shadow: var(--hover-pill-shadow);
+  }
+  .account-shortcuts .notifications-entry:hover svg,
+  .account-shortcuts .feedback-section .feedback-section-title:hover svg {
+    color: var(--text);
   }
 }
 .account-shortcuts .notifications-entry:focus-visible,

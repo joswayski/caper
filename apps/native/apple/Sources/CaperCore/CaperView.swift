@@ -8005,7 +8005,7 @@ private struct AccountPanelRow: View {
     var body: some View {
         Button { if !SwipeTapGuard.swiping { action() } } label: {
             HStack(spacing: 9) {
-                Image(systemName: symbol).frame(width: 24)
+                Image(systemName: symbol).foregroundStyle(CaperTheme.muted).frame(width: 24)
                 Text(title).lineLimit(1)
                 Spacer()
                 if count > 0 {

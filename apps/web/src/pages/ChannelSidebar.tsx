@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-const DEFAULT_WIDTH = 260;
+const DEFAULT_WIDTH = 280;
 const MIN_WIDTH = 220;
 const MAX_WIDTH = 440;
 const STORAGE_KEY = "caper:channel-sidebar-width";

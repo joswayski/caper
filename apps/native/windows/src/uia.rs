@@ -494,9 +494,7 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             out.extend((0..a.inbox_rows().len()).map(Id::Inbox));
             if a.foot_shown() {
                 out.push(Id::Me);
-                if a.foot_buttons_shown() {
-                    out.extend(crate::settings::FootButton::ALL.map(Id::Audio));
-                }
+                out.extend(a.visible_foot_buttons().iter().copied().map(Id::Audio));
                 out.push(Id::Gear);
             }
             out.extend(a.account_menu.as_ref().map(|_| Id::AccountMenu));
@@ -764,7 +762,7 @@ fn exists(a: &App, id: Id) -> bool {
         Id::Typing => a.typing_label().is_some(),
         Id::Settings(p) => a.settings.as_ref().is_some_and(|s| s.parts().contains(&p)),
         Id::Gear | Id::Me => a.foot_shown(),
-        Id::Audio(_) => a.foot_buttons_shown(),
+        Id::Audio(b) => a.visible_foot_buttons().contains(&b),
         Id::Inbox(k) => k < a.inbox_rows().len(),
         Id::MembersToggle => a.members_toggle_rect().is_some() && a.dialog.is_none(),
         Id::PinsButton => a.pins_button_rect().is_some() && a.dialog.is_none(),
@@ -923,7 +921,7 @@ fn name(a: &App, id: Id) -> String {
         Id::Settings(p) => a.settings.as_ref().map_or_else(String::new, |s| s.name(p)),
         Id::Gear => "User Settings".into(),
         Id::Me => format!(
-            "Account menu for {}",
+            "Edit profile for {}",
             a.live.as_ref().map_or("", |l| l.account_name.as_str())
         ),
         Id::Audio(b) => a.foot_button_name(b),
@@ -2681,7 +2679,7 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::Narrow(p) => a.narrow_activate(p),
                 Id::Voice(p) => a.voice_activate(p),
                 Id::Gear => a.open_settings(),
-                Id::Me => a.toggle_account_menu(crate::settings::MenuKind::Account),
+                Id::Me => a.open_profile_editor(),
                 Id::Audio(b) => a.foot_button_activate(b),
                 Id::Inbox(k) => a.pick_inbox(k),
                 Id::MembersToggle => a.toggle_members(),

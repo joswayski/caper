@@ -2985,6 +2985,7 @@ impl App {
         if audio != self.audio_hover {
             self.audio_hover = audio;
             self.dirty.sidebar = true;
+            self.dirty.narrow = true;
             self.need = true;
         }
         let me = self.pointer.is_some_and(|(x, y)| self.on_me(x, y));
@@ -3508,7 +3509,7 @@ impl App {
                 } else if let Some(b) = self.foot_button_at(x, y) {
                     self.foot_button_activate(b);
                 } else if self.on_me(x, y) {
-                    self.toggle_account_menu(settings::MenuKind::Account);
+                    self.open_profile_editor();
                 } else if let Some(k) = self.inbox_at(x, y) {
                     self.pick_inbox(k);
                 } else if self.on_members_toggle(x, y) {

@@ -1538,7 +1538,7 @@ final class AccountPanelRow: UIControl {
         layer.cornerRadius = 8
         layer.cornerCurve = .continuous
         icon.image = image?.resized(to: 16).withRenderingMode(.alwaysTemplate)
-        icon.tintColor = UIKitStyle.text
+        icon.tintColor = UIKitStyle.muted
         icon.contentMode = .center
         title.text = text
         title.lineBreakMode = .byTruncatingTail
