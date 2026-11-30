@@ -72,18 +72,10 @@ describe("stats formatting", () => {
     ]);
   });
 
-  it("builds squish sub-lines for dizzy flings and signed-in personal counts", () => {
-    expect(squishParts({ caperSquishes: 25, caperFlings: 1 })).toEqual([[1, "dizzy fling"]]);
-    expect(squishParts({ caperSquishes: 25, caperFlings: 4 }, { squishes: 7, flings: 2 })).toEqual([
-      [4, "dizzy flings"],
-      [7, "by you"],
-    ]);
-    // Personal flings still surface ahead of the hourly /api/stats refresh.
-    expect(squishParts({ caperSquishes: 0, caperFlings: 0 }, { squishes: 3, flings: 1 })).toEqual([
-      [1, "dizzy fling"],
-      [3, "by you"],
-    ]);
-    expect(squishParts({ caperSquishes: 5, caperFlings: 0 }, { squishes: 0, flings: 0 })).toEqual([]);
+  it("shows only your own squishes under Caper squishes", () => {
+    expect(squishParts({ squishes: 7, flings: 2 })).toEqual([[7, "by you"]]);
+    expect(squishParts({ squishes: 0, flings: 3 })).toEqual([]);
+    expect(squishParts(null)).toEqual([]);
   });
 });
 

@@ -1563,19 +1563,54 @@ async fn account_me(
     headers: HeaderMap,
 ) -> Json<Value> {
     // Every client loads the account at launch and sign-in: keep the country
-    // the account uses Caper from current, writing only when it changed. A
-    // database hiccup never fails the account itself.
+    // the account uses Caper from current, writing only when it changed. The
+    // first time an account gets a country, its earlier squishes (from before
+    // squishes were counted by country) join that country's total. A database
+    // hiccup never fails the account itself.
     if let (Some(pool), Some(country)) = (&state.database, request_country(&headers)) {
-        let _ = sqlx::query(
-            "UPDATE public.users SET country = $2, country_updated_at = now()
-             WHERE id = $1 AND country IS DISTINCT FROM $2",
-        )
-        .bind(principal.user.id)
-        .bind(country)
-        .execute(pool)
-        .await;
+        let _ = record_account_country(pool, principal.user.id, &country).await;
     }
     Json(own_account(&state, &principal.user).await)
+}
+
+async fn record_account_country(
+    pool: &sqlx::PgPool,
+    user_id: i64,
+    country: &str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some(previous): Option<Option<String>> = sqlx::query_scalar(
+        "SELECT country FROM public.users
+         WHERE id = $1 AND country IS DISTINCT FROM $2 FOR UPDATE",
+    )
+    .bind(user_id)
+    .bind(country)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(());
+    };
+    sqlx::query("UPDATE public.users SET country = $2, country_updated_at = now() WHERE id = $1")
+        .bind(user_id)
+        .bind(country)
+        .execute(&mut *tx)
+        .await?;
+    if previous.is_none() {
+        sqlx::query(
+            "INSERT INTO public.caper_squish_countries (country, squishes, flings, updated_at)
+             SELECT $2, squishes, flings, now() FROM public.user_caper_squishes
+             WHERE user_id = $1 AND squishes + flings > 0
+             ON CONFLICT (country) DO UPDATE
+             SET squishes = public.caper_squish_countries.squishes + EXCLUDED.squishes,
+                 flings = public.caper_squish_countries.flings + EXCLUDED.flings,
+                 updated_at = now()",
+        )
+        .bind(user_id)
+        .bind(country)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
 }
 
 /// The signed-in account as `/api/account/me` and account changes return it.

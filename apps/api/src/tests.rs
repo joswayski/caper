@@ -871,6 +871,18 @@ async fn loading_the_account_records_the_country_it_is_used_from(pool: sqlx::PgP
         .execute(&pool)
         .await
         .unwrap();
+    // Squishes from before countries were counted, and France's own so far.
+    sqlx::query("INSERT INTO public.user_caper_squishes(user_id,squishes,flings) VALUES ($1,12,2)")
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO public.caper_squish_countries(country,squishes,flings) VALUES ('FR',5,1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let (mut state, _) = state();
     state.database = Some(pool.clone());
     state.auth = auth::AuthVerifier::new();
@@ -931,6 +943,15 @@ async fn loading_the_account_records_the_country_it_is_used_from(pool: sqlx::PgP
         .await
         .unwrap();
     assert_eq!(country().await.1, before);
+    // The account's earlier squishes went to its first country, once; moving
+    // to another country later credits nothing.
+    let countries: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT country, squishes, flings FROM public.caper_squish_countries ORDER BY country",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(countries, vec![("FR".into(), 17, 3)]);
 }
 
 #[tokio::test]

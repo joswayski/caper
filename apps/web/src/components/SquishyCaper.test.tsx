@@ -179,8 +179,7 @@ test("StatsPage renders aggregate Caper squishes and dizzy flings and tolerates 
   );
   expect(withSquishes).toContain("Caper squishes");
   expect(withSquishes).toContain("1,234");
-  expect(withSquishes).toContain("dizzy flings");
-  expect(withSquishes).toContain("56");
+  expect(withSquishes).not.toContain("dizzy fling");
   expect(withSquishes).not.toContain("Caper moods");
   expect(withSquishes).not.toContain("lovestruck blushes");
 

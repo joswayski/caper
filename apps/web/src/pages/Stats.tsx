@@ -25,7 +25,7 @@ export type Stats = {
   screenShareMinutes?: number;
   screenWatchMinutes?: number;
   longestScreenShareMinutes?: number;
-  /** Caper squishes, dizzy flings, and triggered moods across all clients; absent from older APIs. */
+  /** Caper squishes across all clients; absent from older APIs. The API also sends flings and moods, which the page doesn't show. */
   caperSquishes?: number;
   caperFlings?: number;
   caperMoods?: { mood: string; count: number }[];
@@ -223,7 +223,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
           )}
           {(!stats || totalSquishes !== undefined) && (
             <Stat name="Caper squishes" value={totalSquishes}>
-              {stats && <Parts parts={squishParts(stats, mySquishes)} />}
+              {stats && <Parts parts={squishParts(mySquishes)} />}
             </Stat>
           )}
           {stats?.caperCountries && stats.caperCountries.length > 0 && (
@@ -265,20 +265,9 @@ function Stat({ name, value, children }: Readonly<{ name: string; value: number 
   );
 }
 
-/** Sub-lines under Caper squishes: dizzy flings and (when signed in) your own squishes. */
-export function squishParts(
-  stats: Pick<Stats, "caperSquishes" | "caperFlings">,
-  mine?: AccountSquishes | null,
-): [number, string][] {
-  const parts: [number, string][] = [];
-  const flings = Math.max(stats.caperFlings ?? 0, mine?.flings ?? 0);
-  if (flings > 0) {
-    parts.push([flings, plural(flings, "dizzy fling")]);
-  }
-  if (mine && mine.squishes > 0) {
-    parts.push([mine.squishes, "by you"]);
-  }
-  return parts;
+/** Sub-line under Caper squishes: your own squishes, when signed in. */
+export function squishParts(mine?: AccountSquishes | null): [number, string][] {
+  return mine && mine.squishes > 0 ? [[mine.squishes, "by you"]] : [];
 }
 
 /** Whole minutes, or tenths while calls are still short. */

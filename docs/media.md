@@ -4476,7 +4476,10 @@ accompanies a voice join, the API uses the stored display name.
 `users.country` (Cloudflare's two-letter `CF-IPCountry`; unknown `XX` and Tor
 `T1` are ignored) with `country_updated_at`, writing only when it changes, so
 country-specific rules can be applied when required. It is never returned by
-the API or shown to other people.
+the API or shown to other people. The first time an account gets a country, its
+lifetime `user_caper_squishes` are added to that country in
+`caper_squish_countries`, so squishes from before countries were counted still
+show by country.
 
 Each code is six uppercase characters from `ABCDEFGHJKMNPQRSTWXYZ23456789`
 (excluding ambiguous `0/O`, `1/I/L` and `U/V`). Codes expire after 10 minutes, are
@@ -6063,7 +6066,7 @@ counters in `user_caper_squishes` (readable by that account via
 `GET /api/account/squishes`). Each batch also adds to its country's running
 totals in `caper_squish_countries` (from `CF-IPCountry`, nothing else about the
 request); `caperCountries` lists the top ten. `caper_squish_moods` still counts
-triggered moods, but the page no longer shows them. `customReactions` counts the reactions using a
+triggered moods and `caperFlings` dizzy flings, but the page shows neither. `customReactions` counts the reactions using a
 [custom emoji](#custom-emoji) and `customEmojis` the emoji spaces currently
 have; custom emoji never appear in `topReactions`, since their names and images
 belong to their spaces. The `/api/stats` response carries
