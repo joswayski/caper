@@ -55,7 +55,7 @@ interface Decoded {
 }
 
 /** EXIF orientation applied; HEIC everywhere (libheif where the browser cannot), other formats where the browser can. */
-async function decode(file: Blob): Promise<Decoded> {
+export async function decode(file: Blob): Promise<Decoded> {
   if (typeof createImageBitmap !== "undefined") {
     const bitmap = await decodeBitmap(file, { imageOrientation: "from-image" });
     if (bitmap) return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
@@ -97,10 +97,14 @@ async function fallback(canvas: Surface) {
 }
 
 /** Shrinks an oversized GIF in a worker (inline where workers are unavailable, as in tests). */
-function shrinkGifOffPage(bytes: Uint8Array): Promise<{ bytes: Uint8Array; edge: number } | undefined> {
+export function shrinkGifOffPage(
+  bytes: Uint8Array,
+  budget = MAX_GIF_BYTES,
+  maxEdge?: number,
+): Promise<{ bytes: Uint8Array; edge: number } | undefined> {
   const inline = () => {
     try {
-      return shrinkGif(bytes, MAX_GIF_BYTES);
+      return shrinkGif(bytes, budget, maxEdge);
     } catch (error) {
       if (error instanceof GifShrinkError) return undefined;
       throw error;
@@ -122,7 +126,7 @@ function shrinkGifOffPage(bytes: Uint8Array): Promise<{ bytes: Uint8Array; edge:
     worker.onmessage = (event: MessageEvent<{ bytes?: Uint8Array; edge?: number }>) =>
       done(event.data.bytes && event.data.edge ? { bytes: event.data.bytes, edge: event.data.edge } : undefined);
     worker.onerror = () => done();
-    worker.postMessage({ bytes, budget: MAX_GIF_BYTES }, [bytes.buffer]);
+    worker.postMessage({ bytes, budget, maxEdge }, [bytes.buffer]);
   });
 }
 
@@ -192,7 +196,10 @@ export async function preparePicture(file: Blob, edit?: AttachmentEdit): Promise
   }
 }
 
-export type PictureTarget = { purpose: "avatar"; draft?: boolean } | { purpose: "spaceIcon"; spaceId: string };
+export type PictureTarget =
+  | { purpose: "avatar"; draft?: boolean }
+  | { purpose: "spaceIcon"; spaceId: string }
+  | { purpose: "emoji"; spaceId: string };
 
 async function failure(response: Response, purpose: PicturePurpose) {
   const body = (await response.json().catch(() => undefined)) as { error?: unknown; code?: unknown } | undefined;
@@ -218,7 +225,7 @@ export async function uploadPicture(
     signal: AbortSignal.timeout(15_000),
     body: JSON.stringify({
       purpose: target.purpose,
-      ...(target.purpose === "spaceIcon" ? { spaceId: target.spaceId } : {}),
+      ...(target.purpose !== "avatar" ? { spaceId: target.spaceId } : {}),
       filename: pictureFilename(target.purpose, picture.contentType),
       contentType: picture.contentType,
       byteSize: blob.size,

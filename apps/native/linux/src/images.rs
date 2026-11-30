@@ -11,6 +11,7 @@
 use crate::host::Signal;
 use caper_client::Rgba;
 use caper_client::api::Api;
+use caper_client::custom_emoji::CustomEmoji;
 use caper_client::model::DirectGroup;
 use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -218,6 +219,8 @@ struct Pictures {
     /// Each loaded picture's two glow colours (`caper_client::space_glow`),
     /// `None` for one without a clear colour.
     glows: HashMap<String, Option<[caper_client::space_glow::Rgb; 2]>>,
+    /// Custom emoji: decoded whole and letterboxed, never cropped.
+    whole: HashSet<String>,
 }
 
 pub struct Images {
@@ -410,13 +413,20 @@ impl Images {
         pictures.loading.insert(asset.to_owned());
         let edge = pictures.wanted(asset);
         let animate = motion();
+        let whole = pictures.whole.contains(asset);
         let (api, signals) = (self.api.clone(), self.signals.clone());
         let (asset, url) = (asset.to_owned(), url.to_owned());
         std::thread::spawn(move || {
             let image = api
                 .fetch_media(&url)
                 .ok()
-                .and_then(|bytes| caper_client::pictures::decode(&bytes, animate))
+                .and_then(|bytes| {
+                    if whole {
+                        caper_client::pictures::decode_whole(&bytes, animate)
+                    } else {
+                        caper_client::pictures::decode(&bytes, animate)
+                    }
+                })
                 .filter(|frames| !frames.is_empty())
                 .map(|frames| fit(frames, edge));
             let _ = signals.try_send(Signal::Picture {
@@ -475,6 +485,80 @@ impl Images {
         }
     }
 
+    /// A custom emoji's picture (whole, on a transparent square) for
+    /// `edge` device pixels, starting its load; `None` until it loads, and
+    /// when it fails, so callers show its `:name:`.
+    pub fn custom_emoji(&self, emoji: &CustomEmoji, edge: u32) -> Option<gdk::Texture> {
+        let source = emoji.source()?;
+        self.pictures
+            .borrow_mut()
+            .whole
+            .insert(source.asset.to_owned());
+        self.picture(source.asset, source.url.unwrap_or_default(), edge)
+    }
+
+    /// Whether a custom emoji's picture has loaded, so rows can tell when
+    /// theirs changed.
+    pub fn custom_emoji_ready(&self, emoji: Option<&CustomEmoji>) -> bool {
+        emoji.is_some_and(|emoji| {
+            self.pictures
+                .borrow()
+                .ready
+                .contains_key(&emoji.emoji_asset)
+        })
+    }
+
+    /// A reaction's emoji `size` px square: a custom emoji's picture
+    /// (playing like profile pictures, its first frame with reduced
+    /// motion), else its `:name:` until it loads or when it fails; a
+    /// standard emoji as text. Named `:name:` for screen readers.
+    pub fn reaction_emoji(
+        &self,
+        emoji: &str,
+        custom: Option<&CustomEmoji>,
+        size: i32,
+        markup_size: &str,
+    ) -> gtk::Widget {
+        let label = caper_client::custom_emoji::label(emoji, custom);
+        let edge = u32::try_from(size * 2).unwrap_or(64);
+        if caper_client::custom_emoji::is_custom(emoji)
+            && let Some(custom) = custom
+            && let Some(texture) = self.custom_emoji(custom, edge)
+        {
+            let image: gtk::Image = crate::app::named("GtkImage", &label);
+            image.set_pixel_size(size);
+            image.add_css_class("custom-emoji");
+            let frames = self
+                .pictures
+                .borrow()
+                .animations
+                .get(&custom.emoji_asset)
+                .cloned()
+                .filter(|_| motion());
+            let texture = match frames {
+                Some(frames) => crate::animate::play(&image, &frames, 0, |image, frame| {
+                    if let Some(image) = image.downcast_ref::<gtk::Image>() {
+                        image.set_paintable(Some(frame));
+                    }
+                }),
+                None => texture,
+            };
+            image.set_paintable(Some(&texture));
+            return image.upcast();
+        }
+        let text = gtk::Label::new(None);
+        if caper_client::custom_emoji::is_custom(emoji) {
+            text.set_label(&label);
+            text.add_css_class("custom-emoji-name");
+        } else {
+            text.set_markup(&format!(
+                "<span font_size=\"{markup_size}\">{}</span>",
+                glib::markup_escape_text(emoji)
+            ));
+        }
+        text.upcast()
+    }
+
     /// An animated picture's frames, once loaded.
     fn animation(&self, avatar: &Avatar) -> Option<Rc<AnimationFrames>> {
         let (asset, _) = avatar.picture.as_ref()?;
@@ -502,6 +586,7 @@ impl Images {
         pictures.waiting.clear();
         pictures.failed.clear();
         pictures.glows.clear();
+        pictures.whole.clear();
     }
 }
 

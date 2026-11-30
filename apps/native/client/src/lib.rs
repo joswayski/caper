@@ -17,6 +17,7 @@ pub mod calls;
 pub mod clicker;
 pub mod compress;
 pub mod credentials;
+pub mod custom_emoji;
 pub mod daily_icon;
 pub mod dates;
 pub mod drafts;

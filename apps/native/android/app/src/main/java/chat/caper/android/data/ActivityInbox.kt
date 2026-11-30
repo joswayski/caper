@@ -1,5 +1,7 @@
 package chat.caper.android.data
 
+import chat.caper.android.model.CustomEmoji
+import chat.caper.android.model.TolerantCustomEmojiSerializer
 import kotlinx.serialization.Serializable
 
 @Serializable data class ActivityItem(
@@ -9,7 +11,11 @@ import kotlinx.serialization.Serializable
     val channelId: String? = null, val channelName: String? = null,
     val conversationId: String? = null, val messageId: String? = null,
     val threadRootId: String? = null, val emoji: String? = null,
+    /** A reaction's custom emoji (`emoji` is `custom:{id}`); null for standard emoji, older servers and malformed ones. */
+    @Serializable(with = TolerantCustomEmojiSerializer::class) val customEmoji: CustomEmoji? = null,
 ) {
+    /** A reaction's emoji as text: the glyph, or `:name:` for a custom emoji. */
+    val reactionText: String get() = emoji?.takeIf { it.isNotEmpty() }?.let { reactionLabel(it, customEmoji) }.orEmpty()
     val canReply: Boolean get() = kind in setOf("message", "mention", "reply", "reaction") &&
         !messageId.isNullOrEmpty() && !(conversationId ?: channelId).isNullOrEmpty()
     val draftKey: String get() = "inbox:" + listOf(id, conversationId ?: channelId.orEmpty(), messageId.orEmpty(), threadRootId.orEmpty())
@@ -73,9 +79,12 @@ internal data class ActivityGroup(val items: List<ActivityItem>) {
             else -> "${names[0]} and ${names.size - 1} others"
         }
     }
+    /** A reaction row's distinct emoji, newest first, with each custom emoji's details. */
+    val reactions: List<Pair<String, CustomEmoji?>> get() = items.filter { it.kind == "reaction" && !it.emoji.isNullOrEmpty() }
+        .distinctBy { it.emoji }.map { it.emoji.orEmpty() to it.customEmoji }
     /** The line in place of the description; a single item keeps today's description (none for messages). */
     val summary: String? get() = if (items.size == 1) when (newest.kind) {
-        "reaction" -> "Reacted ${newest.emoji.orEmpty()} to your message"
+        "reaction" -> "Reacted ${newest.reactionText} to your message"
         "direct.request" -> "Wants to send you messages"
         "space.invitation" -> "Invited you to a space"
         "channel.invitation" -> "Invited you to a private channel"
@@ -84,7 +93,7 @@ internal data class ActivityGroup(val items: List<ActivityItem>) {
         "message" -> "${items.size} messages"
         "reply" -> "${items.size} replies"
         "mention" -> "Mentioned you ${items.size} times"
-        "reaction" -> "Reacted ${items.mapNotNull { it.emoji?.takeIf(String::isNotEmpty) }.distinct().joinToString(" ")} to your message"
+        "reaction" -> "Reacted ${reactions.joinToString(" ") { reactionLabel(it.first, it.second) }} to your message"
         else -> null
     }
 }

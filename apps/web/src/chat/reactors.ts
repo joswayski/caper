@@ -2,6 +2,7 @@ import type { PersonPicture } from "../account/pictures.ts";
 import { apiError } from "./client.ts";
 import { emojiCode, emojiNames } from "./emoji.ts";
 import type { ChatReaction } from "./types.ts";
+import type { CustomEmoji } from "./custom-emoji.ts";
 
 export interface ReactionAuthor extends PersonPicture {
   id: string;
@@ -13,7 +14,8 @@ export interface ReactionAuthor extends PersonPicture {
 export interface ReactionList {
   messageId: string;
   reactionSeq: string;
-  reactions: { emoji: string; authors: ReactionAuthor[] }[];
+  /** `custom` carries a custom emoji's current name and picture. */
+  reactions: { emoji: string; authors: ReactionAuthor[]; custom?: CustomEmoji }[];
 }
 
 export function isReactionList(value: unknown): value is ReactionList {

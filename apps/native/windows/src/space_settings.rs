@@ -1289,6 +1289,7 @@ impl crate::App {
             });
         }
         self.open_dialog(d);
+        self.load_space_emoji();
     }
 
     /// Group DM `id`'s Group settings (`leave`: only its Leave group

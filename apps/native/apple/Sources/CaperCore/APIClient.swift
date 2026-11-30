@@ -1015,6 +1015,45 @@ public actor APIClient {
         try await request("api/spaces/\(try pathID(spaceID))/icon", method: "DELETE")
     }
 
+    // MARK: Custom emoji
+
+    /// Your spaces in rail order, each with its active emoji and whether you may add more.
+    public func emojiCatalog() async throws -> [EmojiSpace] {
+        let response: EmojiCatalogResponse = try await request("api/emojis")
+        return response.spaces
+    }
+
+    /// A space's emoji with who added each (members only).
+    public func spaceEmojis(spaceID: String) async throws -> SpaceEmojiList {
+        try await request("api/spaces/\(try pathID(spaceID))/emojis")
+    }
+
+    /// Verifies an uploaded emoji picture; nothing is applied until it is named.
+    public func completeEmojiUpload(id: String) async throws {
+        guard Self.validAssetID(id) else { throw APIError(status: 400, message: "Invalid file ID.") }
+        let _: Empty = try await request("api/assets/\(id)/complete", method: "POST")
+    }
+
+    /// Names an uploaded picture, adding it to the space. Retrying with the
+    /// same upload and name returns the same emoji.
+    public func createEmoji(spaceID: String, asset: String, name: String) async throws -> CustomEmoji {
+        guard Self.validAssetID(asset) else { throw APIError(status: 400, message: "Invalid file ID.") }
+        struct Input: Encodable { let asset: String; let name: String }
+        return try await request("api/spaces/\(try pathID(spaceID))/emojis", method: "POST", body: Input(asset: asset, name: name))
+    }
+
+    public func renameEmoji(spaceID: String, emojiID: String, name: String) async throws -> CustomEmoji {
+        struct Input: Encodable { let name: String }
+        return try await request("api/spaces/\(try pathID(spaceID))/emojis/\(try pathID(emojiID))", method: "PATCH", body: Input(name: name))
+    }
+
+    /// Already gone (404) counts as removed.
+    public func removeEmoji(spaceID: String, emojiID: String) async throws {
+        do {
+            let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/emojis/\(try pathID(emojiID))", method: "DELETE")
+        } catch let error as APIError where error.status == 404 {}
+    }
+
     /// Fresh signed URLs for up to 100 attachments; ids the account can no
     /// longer see are omitted. `url` is present only for ready files, so a
     /// processing file may return just `previewUrl`.

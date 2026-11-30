@@ -85,7 +85,8 @@ import AppKit
     private func render(_ reactions: [MessageReaction]) {
         tabs.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for reaction in reactions {
-            let tab = AppKitReactorTab(emoji: reaction.emoji, count: reaction.authorIds.count, selected: reaction.emoji == selected) { [weak self] in
+            let custom = chat.messages.first { $0.id == messageID }.flatMap { chat.customEmoji(for: $0, emoji: reaction.emoji) }
+            let tab = AppKitReactorTab(emoji: reaction.emoji, custom: custom, count: reaction.authorIds.count, selected: reaction.emoji == selected) { [weak self] in
                 guard let self else { return }
                 self.selected = reaction.emoji
                 self.render(self.chat.messages.first { $0.id == self.messageID }?.reactions ?? [])
@@ -98,7 +99,8 @@ import AppKit
         guard let message = chat.messages.first(where: { $0.id == messageID }),
               let reaction = reactions.first(where: { $0.emoji == selected }) else { return }
         func add(_ view: NSView) { people.addArrangedSubview(view); AppKitKit.fillWidth(view, of: people) }
-        let name = AppKitKit.label(ReactionSummary.emojiLabel(emojiName: EmojiArtwork.name(for: reaction.emoji), emoji: reaction.emoji),
+        let emojiName = CustomEmojiRules.summaryName(reaction.emoji, custom: chat.customEmoji(for: message, emoji: reaction.emoji))
+        let name = AppKitKit.label(ReactionSummary.emojiLabel(emojiName: emojiName, emoji: reaction.emoji),
                                    size: 12, weight: .medium, color: AppKitKit.muted)
         name.setAccessibilityIdentifier("reactors-emoji-name")
         add(padded(name, NSEdgeInsets(top: 14, left: 16, bottom: 6, right: 16)))
@@ -162,14 +164,21 @@ import AppKit
     private let handler: () -> Void
     private let isChosen: Bool
 
-    init(emoji: String, count: Int, selected: Bool, action: @escaping () -> Void) {
+    init(emoji: String, custom: CustomEmoji?, count: Int, selected: Bool, action: @escaping () -> Void) {
         handler = action; isChosen = selected
         super.init(frame: .zero)
         title = ""; isBordered = false; focusRingType = .none
         target = self; self.action = #selector(fire)
         translatesAutoresizingMaskIntoConstraints = false
         let art: NSView
-        if let entry = EmojiArtwork.entry(for: emoji), let image = EmojiArtwork.image(for: entry) {
+        if CustomEmojiRules.isCustom(emoji) {
+            let view = AppKitReactionEmoji(side: 20, textSize: 12)
+            view.show(emoji, custom: custom)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.heightAnchor.constraint(equalToConstant: 20).isActive = true
+            view.changed = { [weak view] in view?.invalidateIntrinsicContentSize() }
+            art = view
+        } else if let entry = EmojiArtwork.entry(for: emoji), let image = EmojiArtwork.image(for: entry) {
             let view = NSImageView(image: NSImage(cgImage: image, size: NSSize(width: 20, height: 20)))
             view.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([view.widthAnchor.constraint(equalToConstant: 20), view.heightAnchor.constraint(equalToConstant: 20)])
@@ -195,7 +204,7 @@ import AppKit
             underline.leadingAnchor.constraint(equalTo: leadingAnchor), underline.trailingAnchor.constraint(equalTo: trailingAnchor),
             underline.bottomAnchor.constraint(equalTo: bottomAnchor), underline.heightAnchor.constraint(equalToConstant: 2),
         ])
-        setAccessibilityLabel("\(emoji), \(count) \(count == 1 ? "person" : "people")")
+        setAccessibilityLabel("\(CustomEmojiRules.label(emoji, custom: custom)), \(count) \(count == 1 ? "person" : "people")")
         setAccessibilityIdentifier("reactors-tab-\(emoji)")
         setAccessibilitySelected(selected)
     }

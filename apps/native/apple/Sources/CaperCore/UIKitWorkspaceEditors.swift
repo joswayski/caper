@@ -30,6 +30,9 @@ import UIKit
             if !state.inviteOnly, state.model.detail?.space.demo != true {
                 body.addArrangedSubview(UIKitSpaceIcon(model: state.model, present: { [weak self] in self?.present($0, animated: false) }))
             }
+            if !state.inviteOnly, let space = state.model.detail?.space, space.demo != true {
+                body.addArrangedSubview(UIKitSpaceEmoji(model: state.model, spaceID: space.id, present: { [weak self] in self?.present($0, animated: false) }))
+            }
             let links = UIKitInviteLinks(state: NativeInviteLinks(model: state.model, showsDefault: state.inviteOnly, channelID: channelID), present: { [weak self] in self?.present($0, animated: false) })
             body.addArrangedSubview(links)
             if !state.inviteOnly {

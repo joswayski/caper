@@ -623,11 +623,15 @@ export function encodeShrunk(bytes: Uint8Array, edge: number, stride = 1): Uint8
  * The largest square re-encoding of `bytes` within `budget` bytes: 512 px,
  * then smaller edges, then fewer frames (each lasting longer).
  */
-export function shrinkGif(bytes: Uint8Array, budget: number): { bytes: Uint8Array; edge: number } {
+export function shrinkGif(
+  bytes: Uint8Array,
+  budget: number,
+  maxEdge: number = SHRINK_EDGES[0],
+): { bytes: Uint8Array; edge: number } {
   const { width, height } = header(bytes);
-  const short = Math.min(width, height);
-  const edges = SHRINK_EDGES.filter((edge) => edge <= short);
-  if (!edges.length) edges.push(short as (typeof SHRINK_EDGES)[number]);
+  const short = Math.min(width, height, maxEdge);
+  const edges: number[] = SHRINK_EDGES.filter((edge) => edge <= short);
+  if (!edges.length) edges.push(short);
   let frames = Infinity;
   let edge = edges[0];
   let stride = 1;

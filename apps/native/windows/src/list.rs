@@ -358,12 +358,26 @@ impl ForwardCard {
                 .reactions
                 .iter()
                 .filter(|r| !r.author_ids.is_empty())
-                .map(|r| format!("{} {}", r.emoji, r.author_ids.len()))
+                .map(|r| {
+                    let custom = caper_client::custom_emoji::of(r);
+                    format!(
+                        "{} {}",
+                        emoji::reaction_text(&r.emoji, custom.as_ref()),
+                        r.author_ids.len()
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("  "),
         };
+        let customs: Vec<_> = source
+            .iter()
+            .flat_map(|source| &source.reactions)
+            .filter(|r| !r.author_ids.is_empty())
+            .filter_map(caper_client::custom_emoji::of)
+            .filter(crate::avatars::emoji_ready)
+            .collect();
         let summary_layout = g.layout(&gfx::wide(&summary), &g.formats.quote_meta, inner)?;
-        emoji::apply(&summary_layout, &summary, 12.0, 1.0)?;
+        emoji::apply_reactions(&summary_layout, &summary, &customs, 12.0, 1.0)?;
         Ok(Self {
             label: g.layout(&gfx::wide(label), &g.formats.quote_meta, inner)?,
             original,
@@ -993,9 +1007,13 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
     };
     let mut reactions = Vec::new();
     for r in &m.reactions {
-        let label = format!("{} {}", r.emoji, r.count);
+        let label = format!(
+            "{} {}",
+            emoji::reaction_text(&r.emoji, r.custom.as_ref()),
+            r.count
+        );
         let l = g.layout(&gfx::wide(&label), &g.formats.reaction, 10_000.0)?;
-        emoji::apply(&l, &label, 12.0, 1.35)?;
+        emoji::apply_reactions(&l, &label, r.custom.as_slice(), 12.0, 1.35)?;
         reactions.push((
             l.clone(),
             gfx::metrics(&l).widthIncludingTrailingWhitespace,

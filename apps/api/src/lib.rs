@@ -92,6 +92,7 @@ mod direct;
 mod drafts;
 mod email;
 mod embeds;
+mod emojis;
 mod environment;
 mod feedback;
 #[path = "../../../shared/messages/formatting.rs"]
@@ -1191,6 +1192,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .merge(spaces::routes())
         .merge(assets::routes())
         .merge(pictures::routes())
+        .merge(emojis::routes())
         .merge(direct::routes())
         .merge(drafts::routes())
         .merge(scheduled::routes())

@@ -254,7 +254,7 @@ pub fn animated_format(head: &[u8]) -> Option<&'static str> {
 }
 
 /// An animated WebP's canvas or an APNG's IHDR size.
-fn animated_dimensions(head: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn animated_dimensions(head: &[u8]) -> Option<(u32, u32)> {
     let u24 = |at: usize| {
         head.get(at..at + 3)
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], 0]) + 1)
@@ -442,10 +442,15 @@ pub fn reservation(target: &Target, prepared: &Prepared) -> Value {
 /// keeping its timing. 512 px first, then smaller edges, then fewer frames
 /// (each lasting as long as the ones it replaces).
 pub fn shrink_gif(bytes: &[u8], budget: usize) -> Result<Prepared, String> {
+    shrink_gif_within(bytes, budget, SHRINK_EDGES[0])
+}
+
+/// [`shrink_gif`] to at most `max_edge` px: custom emoji shrink to 128.
+pub fn shrink_gif_within(bytes: &[u8], budget: usize, max_edge: u32) -> Result<Prepared, String> {
     let (width, height) = gif_dimensions(bytes)
         .filter(|(width, height)| *width > 0 && *height > 0)
         .ok_or(INVALID)?;
-    let short = width.min(height);
+    let short = width.min(height).min(max_edge);
     let mut edges: Vec<u32> = SHRINK_EDGES
         .into_iter()
         .filter(|edge| *edge <= short)
@@ -664,7 +669,10 @@ pub fn animated_edge(frames: usize, side: u32) -> Option<u32> {
     (edge >= MIN_ANIMATED_EDGE.min(side)).then_some(edge)
 }
 
-fn square(image: &image::RgbaImage, edge: u32) -> Rgba {
+fn square(image: &image::RgbaImage, edge: u32, whole: bool) -> Rgba {
+    if whole {
+        return letterbox(image, edge);
+    }
     let (x, y, side) = square_crop(image.width(), image.height());
     let view = image::imageops::crop_imm(image, x, y, side, side);
     let scaled = if side > edge {
@@ -679,13 +687,36 @@ fn square(image: &image::RgbaImage, edge: u32) -> Rgba {
 /// WebP or APNG when `animate` and the budget allow, otherwise one still.
 /// Squares of at most [`DISPLAY_EDGE`] pixels.
 pub fn decode(bytes: &[u8], animate: bool) -> Option<Frames> {
+    decode_shaped(bytes, animate, false)
+}
+
+/// [`decode`] for a custom emoji: the whole picture, never cropped, fitted
+/// on a transparent square (letterboxed) so it draws like any picture.
+pub fn decode_whole(bytes: &[u8], animate: bool) -> Option<Frames> {
+    decode_shaped(bytes, animate, true)
+}
+
+fn decode_shaped(bytes: &[u8], animate: bool, whole: bool) -> Option<Frames> {
     if animate
         && (is_gif(bytes) || animated_format(bytes).is_some())
-        && let Some(frames) = decode_animation(bytes)
+        && let Some(frames) = decode_animation(bytes, whole)
     {
         return Some(frames);
     }
-    decode_still(bytes).map(|image| vec![(image, Duration::ZERO)])
+    decode_still(bytes, whole).map(|image| vec![(image, Duration::ZERO)])
+}
+
+/// `image` whole, scaled down to fit `edge`, centred on a transparent square.
+fn letterbox(image: &image::RgbaImage, edge: u32) -> Rgba {
+    let fit = crate::custom_emoji::fit(image.width(), image.height(), edge);
+    let scaled = if (fit.width, fit.height) == image.dimensions() {
+        image.clone()
+    } else {
+        image::imageops::thumbnail(image, fit.width, fit.height)
+    };
+    let mut canvas = image::RgbaImage::new(fit.side, fit.side);
+    image::imageops::overlay(&mut canvas, &scaled, i64::from(fit.x), i64::from(fit.y));
+    Rgba::from_image(canvas)
 }
 
 fn limits() -> image::Limits {
@@ -721,14 +752,19 @@ fn animated_frame_count(bytes: &[u8]) -> Option<usize> {
     (frames > 0).then_some(frames)
 }
 
-fn decode_animation(bytes: &[u8]) -> Option<Frames> {
+fn decode_animation(bytes: &[u8], whole: bool) -> Option<Frames> {
     use image::AnimationDecoder;
     let (count, (width, height)) = if is_gif(bytes) {
         (gif_frame_count(bytes)?, gif_dimensions(bytes)?)
     } else {
         (animated_frame_count(bytes)?, animated_dimensions(bytes)?)
     };
-    let edge = animated_edge(count, width.min(height))?;
+    let side = if whole {
+        width.max(height)
+    } else {
+        width.min(height)
+    };
+    let edge = animated_edge(count, side)?;
     let cursor = std::io::Cursor::new(bytes);
     let decoded = match animated_format(bytes) {
         None => {
@@ -760,7 +796,7 @@ fn decode_animation(bytes: &[u8]) -> Option<Frames> {
         } else {
             delay
         };
-        let image = square(&frame.into_buffer(), edge);
+        let image = square(&frame.into_buffer(), edge, whole);
         total += image.pixels.len();
         // The header undercounted: a still, not a truncated loop.
         if total > FRAME_BUDGET || frames.len() >= MAX_FRAMES {
@@ -771,7 +807,7 @@ fn decode_animation(bytes: &[u8]) -> Option<Frames> {
     (frames.len() > 1).then_some(frames)
 }
 
-fn decode_still(bytes: &[u8]) -> Option<Rgba> {
+fn decode_still(bytes: &[u8], whole: bool) -> Option<Rgba> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -782,7 +818,7 @@ fn decode_still(bytes: &[u8]) -> Option<Rgba> {
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
-    Some(square(&image.to_rgba8(), DISPLAY_EDGE))
+    Some(square(&image.to_rgba8(), DISPLAY_EDGE, whole))
 }
 
 #[cfg(test)]

@@ -1889,6 +1889,154 @@ async fn reactor_lists_name_people_in_reaction_order_for_readers_only(pool: PgPo
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires disposable loopback DATABASE_URL"]
+async fn custom_emoji_reactions_carry_their_image_and_outlive_removal(pool: PgPool) {
+    let mut users = Vec::new();
+    for name in ["alice", "bob", "carol"] {
+        let user: i64 = sqlx::query_scalar("INSERT INTO public.users(external_id,username,display_name) VALUES($1,$1,$1) RETURNING id")
+            .bind(name).fetch_one(&pool).await.unwrap();
+        let hash = Sha256::digest(name.as_bytes()).to_vec();
+        sqlx::query("INSERT INTO public.account_sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 day')")
+            .bind(&hash).bind(user).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO public.chat_sessions(external_id,token_hash,name,user_id,account_session_hash) VALUES($1,$2,$1,$3,$2)")
+            .bind(name).bind(hash).bind(user).execute(&pool).await.unwrap();
+        users.push(user);
+    }
+    // Alice's emoji lives in "home". The conversation is in "work", where
+    // Carol isn't a member of home.
+    let mut spaces = Vec::new();
+    for (space, members) in [("home", &users[..2]), ("work", &users[..])] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO public.spaces(external_id,name,owner_id) VALUES($1,$1,$2) RETURNING id",
+        )
+        .bind(space)
+        .bind(users[0])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for user in members {
+            sqlx::query("INSERT INTO public.space_members(space_id,user_id) VALUES($1,$2)")
+                .bind(id)
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        spaces.push(id);
+    }
+    let channel = "work-general".to_owned();
+    let channel_id: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name) VALUES($1,$2,'general') RETURNING id")
+        .bind(&channel).bind(spaces[1]).fetch_one(&pool).await.unwrap();
+    for user in &users {
+        sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) VALUES($1,$2)")
+            .bind(channel_id)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO public.assets(external_id,owner_id,purpose,space_id,kind,content_type,filename,byte_size,uploaded_at)
+                 VALUES('PPPPPPPPPPPPPPPPPPPP',$1,'emoji',$2,'image','image/gif','emoji.gif',100,now())")
+        .bind(users[0]).bind(spaces[0]).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO public.space_emojis(external_id,space_id,asset_id,name,created_by) VALUES('parrot000001',$1,'PPPPPPPPPPPPPPPPPPPP','parrot',$2)")
+        .bind(spaces[0]).bind(users[0]).execute(&pool).await.unwrap();
+    let parrot = "custom:parrot000001";
+    let message = persist(&pool, &channel, "alice", Uuid::new_v4(), "react to me")
+        .await
+        .unwrap();
+    let message = message["id"].as_str().unwrap();
+    let code = |result: Result<Value, ApiError>| result.unwrap_err().code;
+
+    // Carol can't start a reaction with an emoji from a space she isn't in,
+    // nor anyone with an emoji that doesn't exist.
+    assert_eq!(
+        code(persist_reaction(&pool, &channel, message, "carol", parrot, true).await),
+        Some("emoji_unavailable")
+    );
+    assert_eq!(
+        code(
+            persist_reaction(
+                &pool,
+                &channel,
+                message,
+                "alice",
+                "custom:missing00001",
+                true
+            )
+            .await
+        ),
+        Some("emoji_unavailable")
+    );
+    // Its members can, anywhere; the snapshot carries the name and image.
+    let snapshot = persist_reaction(&pool, &channel, message, "bob", parrot, true)
+        .await
+        .unwrap();
+    let custom = json!({"id":"parrot000001","name":"parrot","emojiAsset":"PPPPPPPPPPPPPPPPPPPP"});
+    assert_eq!(
+        snapshot["reactions"],
+        json!([{"emoji":parrot,"authorIds":["bob"],"custom":custom}])
+    );
+    // Once someone used it, anyone who can react may join in.
+    let snapshot = persist_reaction(&pool, &channel, message, "carol", parrot, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["reactions"][0]["authorIds"],
+        json!(["bob", "carol"])
+    );
+    let snapshot = persist_reaction(&pool, &channel, message, "alice", "👍", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["reactions"][1],
+        json!({"emoji":"👍","authorIds":["alice"]})
+    );
+    let history = history_page(&pool, &channel, None, Some(users[2]))
+        .await
+        .unwrap();
+    assert_eq!(history["messages"][0]["reactions"], snapshot["reactions"]);
+    let list = reactor_list(&pool, &channel, message, Some(users[2]))
+        .await
+        .unwrap();
+    assert_eq!(list["reactions"][0]["custom"], custom);
+    assert!(list["reactions"][1].get("custom").is_none());
+
+    // A removed emoji stays on the reaction and can still be left or joined,
+    // but no new reaction can start with it.
+    sqlx::query("UPDATE public.space_emojis SET deleted_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let other = persist(&pool, &channel, "alice", Uuid::new_v4(), "another")
+        .await
+        .unwrap();
+    let other = other["id"].as_str().unwrap();
+    assert_eq!(
+        code(persist_reaction(&pool, &channel, other, "bob", parrot, true).await),
+        Some("emoji_unavailable")
+    );
+    let snapshot = persist_reaction(&pool, &channel, message, "carol", parrot, false)
+        .await
+        .unwrap();
+    assert_eq!(snapshot["reactions"][0]["authorIds"], json!(["bob"]));
+    let snapshot = persist_reaction(&pool, &channel, message, "alice", parrot, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["reactions"][0]["authorIds"],
+        json!(["alice", "bob"])
+    );
+    assert_eq!(snapshot["reactions"][0]["custom"], custom);
+
+    // Quick reactions are standard emoji only.
+    let mut connection = pool.acquire().await.unwrap();
+    let quick = crate::accounts::quick_reactions(&mut connection, users[1])
+        .await
+        .unwrap();
+    assert_eq!(quick, ["👍", "❤️", "😂"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL"]
 async fn direct_reactions_require_participants_and_preserve_history_sequences(pool: PgPool) {
     let mut users = Vec::new();
     for name in ["alice", "bob", "outsider"] {

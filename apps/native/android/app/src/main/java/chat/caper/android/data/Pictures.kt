@@ -43,10 +43,12 @@ data class ProfileAvatar(
     init { require(avatarId in 0..799) }
 }
 
-/** What a picture is for: your profile picture, or the icon of a space you own. */
+/** What a picture is for: your profile picture, the icon of a space you own, or a custom emoji for a space. */
 sealed interface PictureTarget {
     data object Avatar : PictureTarget
     data class SpaceIcon(val spaceId: String) : PictureTarget
+    /** Completing it applies nothing; naming it (`POST /api/spaces/{space}/emojis`) adds the emoji. */
+    data class Emoji(val spaceId: String) : PictureTarget
 }
 
 private val GIF87A = "GIF87a".toByteArray(Charsets.US_ASCII)
@@ -113,7 +115,7 @@ fun pictureSampleSize(width: Int, height: Int): Int {
     return sample
 }
 
-/** `avatar.<ext>` or `space-icon.<ext>` for the uploaded type. */
+/** `avatar.<ext>`, `space-icon.<ext>` or `emoji.<ext>` for the uploaded type. */
 fun pictureFilename(target: PictureTarget, contentType: String): String {
     val extension = when (contentType) {
         "image/gif" -> "gif"
@@ -121,7 +123,11 @@ fun pictureFilename(target: PictureTarget, contentType: String): String {
         "image/jpeg" -> "jpg"
         else -> "webp"
     }
-    return (if (target is PictureTarget.SpaceIcon) "space-icon" else "avatar") + ".$extension"
+    return when (target) {
+        PictureTarget.Avatar -> "avatar"
+        is PictureTarget.SpaceIcon -> "space-icon"
+        is PictureTarget.Emoji -> "emoji"
+    } + ".$extension"
 }
 
 /** Friendly copy for a failed picture change, upload or removal. */
@@ -132,10 +138,13 @@ fun pictureError(error: Throwable, target: PictureTarget): String = when (error)
         error.code == "picture_type" -> "Use a PNG, JPEG, WebP or GIF picture."
         error.code == "picture_too_large" || error.status == 413 -> "That picture is too large. Try another one."
         error.code == "picture_invalid" || error.status == 422 -> PicturePolicy.UNUSABLE
+        (error.code == "picture_rate_limited" || error.status == 429) && target is PictureTarget.Emoji -> EmojiPolicy.RATE_LIMITED
         error.code == "picture_rate_limited" || error.status == 429 -> "You’ve changed pictures too many times today. Try again later."
         error.status == 503 -> "Picture uploads aren’t available right now."
         error.status == 409 -> "The upload didn’t finish. Try again."
         error.status == 404 && target is PictureTarget.SpaceIcon -> "Only the space owner can change its icon."
+        error.status == 404 && target is PictureTarget.Emoji -> EmojiPolicy.NOT_ALLOWED
+        error.status == 400 && target is PictureTarget.Emoji -> PicturePolicy.UNUSABLE
         error.status == 400 -> "Pictures can be up to 1024 × 1024."
         else -> friendlyError(error)
     }
@@ -145,7 +154,8 @@ fun pictureError(error: Throwable, target: PictureTarget): String = when (error)
 /**
  * Reserve a picture upload, PUT the bytes straight to storage with exactly the presigned
  * headers, then confirm. Draft completion only verifies the asset, returning the unchanged
- * account; the caller commits its ID with the profile. Space icons still apply immediately.
+ * account; the caller commits its ID with the profile. Space icons still apply immediately;
+ * an emoji's completion applies nothing until it is named.
  * A failed upload cancels the reservation.
  */
 class PictureUploader(
@@ -159,9 +169,14 @@ class PictureUploader(
         val bytes = MetadataStrip.cleanPicture(picture.bytes, picture.contentType)
         val size = bytes.size.toLong()
         if (size < 1) throw PictureException(PicturePolicy.UNUSABLE)
+        val (purpose, spaceId) = when (target) {
+            PictureTarget.Avatar -> "avatar" to null
+            is PictureTarget.SpaceIcon -> "spaceIcon" to target.spaceId
+            is PictureTarget.Emoji -> "emoji" to target.spaceId
+        }
         val reservation = api.createPicture(
-            token, (target as? PictureTarget.SpaceIcon)?.spaceId, pictureFilename(target, picture.contentType),
-            picture.contentType, size, picture.width, picture.height,
+            token, spaceId, pictureFilename(target, picture.contentType),
+            picture.contentType, size, picture.width, picture.height, purpose,
         )
         try {
             currentCoroutineContext().ensureActive()
@@ -171,6 +186,7 @@ class PictureUploader(
             val applied = when (target) {
                 PictureTarget.Avatar -> result.account != null
                 is PictureTarget.SpaceIcon -> result.space?.id == target.spaceId
+                is PictureTarget.Emoji -> true
             }
             if (result.id != reservation.id || !applied) throw UploadException("The upload service returned an invalid response.")
             return result

@@ -44,6 +44,7 @@ export default function EmojiButton({
   onSendGif,
   gifDisabled,
   label,
+  custom,
 }: {
   disabled?: boolean;
   onSelect: (emoji: string) => void;
@@ -53,6 +54,8 @@ export default function EmojiButton({
   onSendGif?: (gif: ChatGif, query: string) => void;
   gifDisabled?: boolean;
   label?: string;
+  /** A reaction picker: also offer custom emoji (never in message text). */
+  custom?: boolean;
 }) {
   const [open, setOpenState] = useState(false);
   const drawer = useSyncExternalStore(subscribeDrawer, isDrawerLayout, () => false);
@@ -111,6 +114,7 @@ export default function EmojiButton({
             />
           ) : (
             <ReactionPicker
+              custom={custom}
               onSelect={(emoji) => {
                 setOpen(false);
                 onSelect(emoji);

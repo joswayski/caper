@@ -340,7 +340,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val unloadedAttachments = mutableMapOf<String, AttachmentsUpdate>()
     /** Link cards for messages not loaded yet, applied when they arrive (`data/Embeds.kt`). */
     private val unloadedEmbeds = linkedMapOf<String, EmbedsUpdate>()
-    private data class ReactionIntent(val emoji: String, val active: Boolean, val version: Long)
+    private data class ReactionIntent(val emoji: String, val active: Boolean, val version: Long, val custom: CustomEmoji? = null)
     private val reactionIntents = mutableMapOf<String, LinkedHashMap<String, ReactionIntent>>()
     private val reactionWorkers = mutableMapOf<String, Job>()
     private val authoritativeReactionMessages = mutableMapOf<String, ChatMessage>()
@@ -380,6 +380,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val pictureUploader = PictureUploader(api)
     /** Profile picture and space icon changes in flight, by [AppUiState.pictureSaves] key. */
     private val pictureJobs = mutableMapOf<String, Job>()
+    /** The `GET /api/emojis` refresh in flight; pickers opening meanwhile share it. */
+    private var emojiCatalogJob: Job? = null
+    private var emojiCatalogGeneration = -1L
     /** Client compression settings from `GET /api/assets/usage`. */
     private var compression = CompressionSettings()
     private val uploadJobs = mutableMapOf<String, Job>()
@@ -3046,8 +3049,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val target = (mutable.value.messages + mutable.value.pinnedMessages).firstOrNull { it.id == messageId } ?: return
         val own = mutable.value.chatAuthorId ?: mutable.value.account?.id ?: return
         authoritativeReactionMessages.putIfAbsent(messageId, target)
-        reactionIntents.getOrPut(messageId) { linkedMapOf() }[emoji] = ReactionIntent(emoji, active, ++reactionIntentVersion)
-        mutable.value = mutable.value.copy(reactionSaves = mutable.value.reactionSaves + (key to ReactionSaveUi(emoji, active)))
+        // Keep a custom emoji's details: the message's own, or the catalog's for a new group.
+        val custom = target.reactions.firstOrNull { it.emoji == emoji }?.custom ?: catalogEmoji(mutable.value.emojiSpaces, emoji)
+        reactionIntents.getOrPut(messageId) { linkedMapOf() }[emoji] = ReactionIntent(emoji, active, ++reactionIntentVersion, custom)
+        mutable.value = mutable.value.copy(reactionSaves = mutable.value.reactionSaves + (key to ReactionSaveUi(emoji, active, custom = custom)))
         projectPendingReaction(messageId, own)
         if (reactionWorkers[messageId]?.isActive == true) return
         val request = generation
@@ -3079,7 +3084,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                             if (current?.version == intent.version) {
                                 reactionIntents[messageId]?.remove(intent.emoji)
                                 mutable.value = mutable.value.copy(reactionSaves = mutable.value.reactionSaves +
-                                    ("$messageId:${intent.emoji}" to ReactionSaveUi(intent.emoji, intent.active, false, message(error))))
+                                    ("$messageId:${intent.emoji}" to ReactionSaveUi(intent.emoji, intent.active, false, message(error), intent.custom)))
                                 projectPendingReaction(messageId, own)
                             }
                         }
@@ -3157,14 +3162,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val own = mutable.value.chatAuthorId ?: mutable.value.account?.id
         return messages.map { message ->
             if (message.id in authoritativeReactionMessages) authoritativeReactionMessages[message.id] = message
-            val intents = reactionIntents[message.id]?.values.orEmpty().map { ReactionSaveUi(it.emoji, it.active) }
+            val intents = reactionIntents[message.id]?.values.orEmpty().map { ReactionSaveUi(it.emoji, it.active, custom = it.custom) }
             if (own == null) message else projectReactionIntents(message, own, intents)
         }
     }
 
     private fun projectPendingReaction(messageId: String, own: String) {
         val authoritative = authoritativeReactionMessages[messageId] ?: return
-        val intents = reactionIntents[messageId]?.values.orEmpty().map { ReactionSaveUi(it.emoji, it.active) }
+        val intents = reactionIntents[messageId]?.values.orEmpty().map { ReactionSaveUi(it.emoji, it.active, custom = it.custom) }
         fun project(message: ChatMessage): ChatMessage = if (message.id == messageId)
             projectReactionIntents(message.copy(reactions = authoritative.reactions, reactionSeq = authoritative.reactionSeq), own, intents)
         else message
@@ -4938,6 +4943,73 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     pictureError(error, target)))
             }
         }
+    }
+
+    // --- Custom emoji ----------------------------------------------------------------------------
+
+    /**
+     * Refreshes your spaces' custom emoji, each time a reaction picker opens. Pickers show the
+     * last list meanwhile; a failure keeps it (none before the first load).
+     */
+    fun loadEmojiSpaces() {
+        val token = accountToken ?: return
+        val request = accountGeneration
+        if (emojiCatalogJob?.isActive == true && emojiCatalogGeneration == request) return
+        emojiCatalogJob?.cancel()
+        emojiCatalogGeneration = request
+        emojiCatalogJob = viewModelScope.launch {
+            try {
+                val spaces = api.emojiCatalog(token)
+                if (request == accountGeneration) mutable.value = mutable.value.copy(emojiSpaces = spaces)
+            } catch (error: CancellationException) { throw error } catch (_: Throwable) {}
+        }
+    }
+
+    /** Copies and prepares a picked picture as an emoji, with a name suggested from its file name. */
+    internal suspend fun prepareEmoji(uri: Uri): Pair<PreparedPicture, String> {
+        val directory = File(uploadSession, "emoji-${UUID.randomUUID()}")
+        try {
+            val picked = preparer.copy(uri, directory)
+            return PicturePreparer.prepareEmoji(picked.source) to suggestedEmojiName(picked.name)
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { directory.deleteRecursively() }
+        }
+    }
+
+    /** Uploads a prepared emoji picture for [spaceId]; returns the upload's asset ID, which [nameEmoji] adds. */
+    internal suspend fun uploadEmoji(epoch: Long, spaceId: String, picture: PreparedPicture): String {
+        check(epoch == accountGeneration) { "Account changed." }
+        return pictureUploader.upload(requireAccountToken(), PictureTarget.Emoji(spaceId), picture).id
+    }
+
+    /** Names an uploaded emoji, adding it to the space and, at once, to the pickers. */
+    internal suspend fun nameEmoji(epoch: Long, spaceId: String, asset: String, name: String): CustomEmoji {
+        check(epoch == accountGeneration) { "Account changed." }
+        val emoji = api.addEmoji(requireAccountToken(), spaceId, asset, name)
+        if (epoch == accountGeneration) {
+            mutable.value = mutable.value.copy(emojiSpaces = mutable.value.emojiSpaces?.map { space ->
+                if (space.id == spaceId && space.emojis.none { it.id == emoji.id }) space.copy(emojis = space.emojis + emoji) else space
+            })
+            loadEmojiSpaces()
+        }
+        return emoji
+    }
+
+    internal suspend fun spaceEmojis(epoch: Long, spaceId: String): SpaceEmojiList {
+        check(epoch == accountGeneration) { "Account changed." }
+        return api.spaceEmojis(requireAccountToken(), spaceId)
+    }
+
+    internal suspend fun renameEmoji(epoch: Long, spaceId: String, id: String, name: String) {
+        check(epoch == accountGeneration) { "Account changed." }
+        api.renameEmoji(requireAccountToken(), spaceId, id, name)
+        if (epoch == accountGeneration) loadEmojiSpaces()
+    }
+
+    internal suspend fun removeEmoji(epoch: Long, spaceId: String, id: String) {
+        check(epoch == accountGeneration) { "Account changed." }
+        api.removeEmoji(requireAccountToken(), spaceId, id)
+        if (epoch == accountGeneration) loadEmojiSpaces()
     }
 
     suspend fun avatarHistory(epoch: Long, cursor: String?) : chat.caper.android.model.AvatarHistory {

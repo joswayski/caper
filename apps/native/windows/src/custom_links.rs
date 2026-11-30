@@ -26,6 +26,8 @@ pub const USES: u8 = 1;
 pub const NAME: u8 = 2;
 /// Manage space's vanity link name (`space_settings`).
 pub const VANITY: u8 = 3;
+/// A custom emoji's new name (`space_emoji`).
+pub const EMOJI: u8 = 4;
 
 const AMOUNT_W: f32 = 72.0;
 const CONTROL_H: f32 = 38.0;
@@ -115,6 +117,7 @@ impl Dialog {
         match self.number_focus() {
             Some(NAME) => self.busy,
             Some(VANITY) => self.inviting.as_ref().is_some_and(|ip| ip.vanity_pending),
+            Some(EMOJI) => self.inviting.as_ref().is_some_and(|ip| ip.emoji.pending),
             _ => self.inviting.as_ref().is_some_and(|ip| ip.pending),
         }
     }
@@ -212,8 +215,8 @@ impl Dialog {
         let focus = ip.focus;
         let mut changed = false;
         for (k, (f, seen)) in ip.numbers.iter_mut().zip(&mut ip.seen).enumerate() {
-            // The name keeps what `space_settings` lets it.
-            if k as u8 == NAME {
+            // The names keep what `space_settings` and `space_emoji` let them.
+            if k as u8 == NAME || k as u8 == EMOJI {
                 f.focused = focus == Some(NAME);
                 f.caret_on = true;
                 continue;
@@ -303,6 +306,12 @@ impl Dialog {
             Part::Number(AMOUNT) => "Expire after amount".into(),
             Part::Number(NAME) => self.manage_label().into(),
             Part::Number(VANITY) => "Vanity link name".into(),
+            Part::Number(EMOJI) => ip
+                .emoji
+                .renaming
+                .as_ref()
+                .and_then(|id| ip.emoji.list.as_ref()?.emojis.iter().find(|e| &e.id == id))
+                .map_or_else(String::new, |e| format!("New name for :{}:", e.name)),
             Part::Number(_) => "Max uses".into(),
             Part::Unit(k) => EXPIRY_UNITS
                 .get(k as usize)
@@ -483,6 +492,7 @@ impl Dialog {
                 (USES, colw),
                 (NAME, name_w),
                 (VANITY, inner),
+                (EMOJI, Self::emoji_name_w(inner)),
             ] {
                 ip.numbers[k as usize].relayout_with(
                     g,
@@ -549,6 +559,7 @@ impl Dialog {
                     NAME if self.settings_channel().is_some() => Some("project-updates"),
                     NAME => Some("Gaming nights"),
                     VANITY => Some("your-space"),
+                    EMOJI => Some(caper_client::custom_emoji::NAME_PLACEHOLDER),
                     _ => None,
                 };
                 let hint = hint

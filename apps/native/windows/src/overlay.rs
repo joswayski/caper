@@ -347,6 +347,8 @@ pub enum Kind {
     /// "Create a category" and "Edit category" (`categories`): a name and
     /// an optional emoji; editing offers Delete category.
     Category,
+    /// "Add emoji" (`space_emoji`): a picture, its name and its space.
+    AddEmoji,
     /// "Invite people to {space}": its invite link and invitations.
     InvitePeople,
     /// The update review (`updates`): what's new and Restart to update.
@@ -458,6 +460,10 @@ pub enum Part {
     EmojiRemove,
     CategoryLabel,
     CategoryChoice(usize),
+    /// Add emoji's parts and Manage space's Emoji section (`space_emoji`'s
+    /// slots).
+    EmojiForm(u8),
+    SpaceEmoji(u16),
     /// Schedule message's and the scheduled list's own parts
     /// (`schedule`'s slots).
     Schedule(u16),
@@ -528,6 +534,8 @@ impl Part {
             Self::CategoryLabel => 30_215,
             Self::CategoryChoice(k) => 170_000 + k,
             Self::Schedule(k) => 180_000 + k as usize,
+            Self::EmojiForm(k) => 250_000 + k as usize,
+            Self::SpaceEmoji(k) => 260_000 + k as usize,
         }
     }
 
@@ -651,6 +659,8 @@ pub struct Dialog {
     pub schedule: Option<Box<crate::schedule::View>>,
     /// The category dialog's draft.
     pub category: Option<Box<crate::categories::Draft>>,
+    /// Add emoji's draft beyond its name.
+    pub add_emoji: Option<Box<crate::space_emoji::Form>>,
     /// Create a channel's and Channel settings' categories to choose from
     /// (id, title), and the one chosen.
     pub categories: Vec<(String, String)>,
@@ -752,6 +762,7 @@ impl Dialog {
             forwarding: None,
             schedule: None,
             category: None,
+            add_emoji: None,
             categories: Vec::new(),
             category_choice: None,
             official: None,
@@ -794,6 +805,7 @@ impl Dialog {
             Kind::CreateSpace => "Create a space".into(),
             Kind::CreateChannel => "Create a channel".into(),
             Kind::Category => self.category_title(),
+            Kind::AddEmoji => caper_client::custom_emoji::TITLE.into(),
             Kind::InvitePeople => self.invite_people_title(),
             Kind::Update => Self::update_title().into(),
             Kind::LeaveSpace | Kind::LeaveChannel => {
@@ -831,6 +843,7 @@ impl Dialog {
             ),
             Kind::JoinInvite | Kind::Invitation => self.invite_note(),
             Kind::Category => self.category_note(),
+            Kind::AddEmoji => caper_client::custom_emoji::DESCRIPTION.into(),
             Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation | Kind::Official => String::new(),
             Kind::Schedule | Kind::Scheduled => String::new(),
             Kind::InvitePeople => self.invite_people_note(),
@@ -1023,6 +1036,7 @@ impl Dialog {
             (Kind::CreateChannel, false) => "Create channel",
             (Kind::CreateSpace | Kind::CreateChannel, true) => "Creating\u{2026}",
             (Kind::Category, _) => self.category_primary(),
+            (Kind::AddEmoji, _) => self.add_emoji_primary(),
             (Kind::InvitePeople, _) => self.invite_people_primary(),
             (Kind::Update, _) => self.update_primary(),
             (Kind::Profile, _) => "Save profile",
@@ -1095,7 +1109,7 @@ impl Dialog {
                         }
                         Kind::Invitation => true,
                         Kind::CreateSpace | Kind::CreateChannel => !self.create_name().is_empty(),
-                        Kind::Category => true,
+                        Kind::Category | Kind::AddEmoji => true,
                         Kind::InvitePeople => self.invite_enabled(part),
                         Kind::Update => true,
                         Kind::Profile => self.profile_enabled(part),
@@ -1135,6 +1149,8 @@ impl Dialog {
             | Part::Toggle => !self.busy,
             Part::Retry | Part::Older => self.history.as_ref().is_some_and(|v| !v.loading),
             Part::Schedule(_) => self.schedule.is_some() && self.schedule_enabled(part),
+            Part::EmojiForm(k) => self.emoji_form_enabled(k),
+            Part::SpaceEmoji(k) => self.space_emoji_enabled(k),
             Part::Title
             | Part::Note
             | Part::Error
@@ -1181,7 +1197,7 @@ impl Dialog {
         self.parts
             .iter()
             .find(|(p, r)| {
-                matches!(
+                (matches!(
                     p,
                     Part::Field
                         | Part::Reload
@@ -1219,7 +1235,8 @@ impl Dialog {
                         | Part::Emoji
                         | Part::EmojiRemove
                         | Part::CategoryChoice(_)
-                ) && contains(*r, x, y)
+                ) || p.emoji_button())
+                    && contains(*r, x, y)
                     && match self.kind {
                         Kind::History | Kind::InvitePeople | Kind::Reactions => {
                             !p.in_body() || contains(self.body, x, y)
@@ -1342,6 +1359,9 @@ impl Dialog {
         }
         if self.kind == Kind::Category {
             y = self.relayout_category(g, inner, y, &mut parts)?;
+        }
+        if self.kind == Kind::AddEmoji {
+            y = self.relayout_add_emoji(g, inner, y, &mut parts)?;
         }
         if self.kind == Kind::Update {
             // The notes give up room so the actions stay on screen, as
@@ -1515,7 +1535,8 @@ impl Dialog {
                 | Kind::JoinInvite
                 | Kind::CreateSpace
                 | Kind::CreateChannel
-                | Kind::Category => (fh - LINE) / 2.0,
+                | Kind::Category
+                | Kind::AddEmoji => (fh - LINE) / 2.0,
                 _ => FIELD_PAD_Y,
             };
             // Create a channel's field starts after its # or lock.
@@ -1686,6 +1707,7 @@ impl Dialog {
                     {
                         self.draw_category_part(g, dc, *part, (x, y, pw, ph))?
                     }
+                    Part::EmojiForm(k) => self.draw_add_emoji_part(g, dc, *k, (x, y, pw, ph))?,
                     Part::Preview if self.kind == Kind::Official => {
                         self.draw_official_head(g, dc, (x, y, pw, ph))?
                     }
@@ -1818,6 +1840,7 @@ impl Dialog {
             Kind::CreateSpace => Some("Gaming nights"),
             Kind::CreateChannel => Some("project-updates"),
             Kind::Category => Some("Projects"),
+            Kind::AddEmoji => Some(caper_client::custom_emoji::NAME_PLACEHOLDER),
             Kind::InvitePeople if self.settings_group().is_some() => Some("Add by username"),
             Kind::InvitePeople => Some("Exact username"),
             // web's and egui's example under an empty field.
@@ -2356,6 +2379,7 @@ impl App {
                 | Kind::CreateSpace
                 | Kind::CreateChannel
                 | Kind::Category
+                | Kind::AddEmoji
                 | Kind::InvitePeople
                 | Kind::Profile
                 | Kind::Forward
@@ -2434,6 +2458,13 @@ impl App {
         if self.restore_forward() {
             return;
         }
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == Kind::AddEmoji)
+        {
+            return self.close_add_emoji();
+        }
         let back = self
             .dialog
             .as_ref()
@@ -2479,7 +2510,11 @@ impl App {
             }
             if matches!(
                 d.kind,
-                Kind::JoinInvite | Kind::CreateSpace | Kind::CreateChannel | Kind::Category
+                Kind::JoinInvite
+                    | Kind::CreateSpace
+                    | Kind::CreateChannel
+                    | Kind::Category
+                    | Kind::AddEmoji
             ) {
                 let typed = d.draft();
                 if typed != d.resolved {
@@ -2521,6 +2556,9 @@ impl App {
         }
         if d.kind == Kind::Update {
             return self.update_activate(part);
+        }
+        if d.kind == Kind::AddEmoji {
+            return self.add_emoji_activate(part);
         }
         // Join space and Not now answer the offer; closing it doesn't.
         if d.kind == Kind::Official && matches!(part, Part::Primary | Part::Cancel) {
@@ -2808,6 +2846,8 @@ impl App {
             | Part::Emoji
             | Part::EmojiRemove
             | Part::CategoryLabel
+            | Part::EmojiForm(_)
+            | Part::SpaceEmoji(_)
             | Part::Schedule(_) => {}
         }
         self.dialog_changed();
@@ -3298,6 +3338,7 @@ impl App {
                             Some(crate::custom_links::VANITY) => {
                                 Some(Part::Vanity(crate::space_settings::VANITY_SAVE))
                             }
+                            Some(crate::custom_links::EMOJI) => d.emoji_save_part(),
                             Some(_) => Some(Part::CreateLink),
                             None => d.field.focused.then_some(Part::Primary),
                         };
@@ -3331,6 +3372,7 @@ impl App {
                                     | Kind::CreateSpace
                                     | Kind::CreateChannel
                                     | Kind::Category
+                                    | Kind::AddEmoji
                             ) =>
                     {
                         self.dialog_activate(Part::Primary)
@@ -3397,6 +3439,7 @@ impl App {
                         | Kind::CreateSpace
                         | Kind::CreateChannel
                         | Kind::Category
+                        | Kind::AddEmoji
                         | Kind::InvitePeople
                 ) && d.field.focused
                     && !d.busy

@@ -1046,7 +1046,23 @@ extension ChatMessage {
 public struct MessageReaction: Codable, Equatable, Sendable, Identifiable {
     public let emoji: String
     public let authorIds: [String]
+    /// A custom emoji's details (`emoji` is `custom:{id}`). A malformed or
+    /// missing value leaves nil, and the reaction shows `:custom emoji:`.
+    public var custom: CustomEmoji? = nil
     public var id: String { emoji }
+
+    public init(emoji: String, authorIds: [String], custom: CustomEmoji? = nil) {
+        self.emoji = emoji; self.authorIds = authorIds; self.custom = custom
+    }
+
+    private enum CodingKeys: String, CodingKey { case emoji, authorIds, custom }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        emoji = try values.decode(String.self, forKey: .emoji)
+        authorIds = try values.decode([String].self, forKey: .authorIds)
+        custom = CustomEmojiRules.isCustom(emoji) ? (try? values.decodeIfPresent(Lossy<CustomEmoji>.self, forKey: .custom))?.value : nil
+    }
 }
 
 /// One person in a who-reacted list. `id` is the public user ID used in
@@ -1079,8 +1095,21 @@ public struct ReactorGroup: Codable, Equatable, Sendable {
     public let emoji: String
     /// In reaction order: the first person to react comes first.
     public let authors: [ReactorPerson]
+    /// A custom emoji with its current name.
+    public var custom: CustomEmoji? = nil
 
-    public init(emoji: String, authors: [ReactorPerson]) { self.emoji = emoji; self.authors = authors }
+    public init(emoji: String, authors: [ReactorPerson], custom: CustomEmoji? = nil) {
+        self.emoji = emoji; self.authors = authors; self.custom = custom
+    }
+
+    private enum CodingKeys: String, CodingKey { case emoji, authors, custom }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        emoji = try values.decode(String.self, forKey: .emoji)
+        authors = try values.decode([ReactorPerson].self, forKey: .authors)
+        custom = CustomEmojiRules.isCustom(emoji) ? (try? values.decodeIfPresent(Lossy<CustomEmoji>.self, forKey: .custom))?.value : nil
+    }
 }
 
 /// `GET /api/chat/channels/{channel}/messages/{message}/reactions`.

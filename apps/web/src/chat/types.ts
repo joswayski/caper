@@ -1,6 +1,7 @@
 import type { PersonPicture } from "../account/pictures.ts";
 import type { ChatCall, ChatCallEvent } from "./calls.ts";
 import type { ChatEmbedsEvent } from "./embeds.ts";
+import type { CustomEmoji } from "./custom-emoji.ts";
 
 export interface ChatAuthor extends PersonPicture {
   id: string;
@@ -58,8 +59,11 @@ export interface ChatThreadSummary {
 }
 
 export interface ChatReaction {
+  /** A Unicode emoji, or `custom:{id}` for a space's custom emoji. */
   emoji: string;
   authorIds: string[];
+  /** A custom emoji's name and picture (custom-emoji.ts). */
+  custom?: CustomEmoji;
 }
 
 export interface ChatReactionEvent {

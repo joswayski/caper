@@ -9,8 +9,8 @@ use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::theme::*;
 use crate::{App, EV_FOCUS, EV_SCREEN, EV_TEXT};
+use caper_client::custom_emoji::{self as custom, CustomEmoji, EmojiSpace};
 use caper_client::model as core;
-use std::sync::Arc;
 use windows::Win32::Foundation::{LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::*;
@@ -196,6 +196,8 @@ const GRID_Y: f32 = LABEL_Y + 17.0 + 6.0;
 const CELL_H: f32 = 40.0;
 const COLUMNS: usize = 8;
 const CELL_W: f32 = INNER_W / COLUMNS as f32;
+/// Add emoji's row at the bottom of a reaction picker.
+const FOOTER_H: f32 = 36.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum PPart {
@@ -204,6 +206,33 @@ pub enum PPart {
     Search,
     /// An emoji of the current choices, by its index.
     Emoji(usize),
+    /// Add emoji, in a reaction picker when you may add some.
+    Add,
+}
+
+/// One emoji the picker offers: a standard one, or a space's custom emoji
+/// (reaction pickers only).
+#[derive(Clone)]
+pub enum Choice {
+    Standard(&'static Entry),
+    Custom(CustomEmoji),
+}
+
+impl Choice {
+    /// What choosing it reacts with or inserts.
+    pub fn emoji(&self) -> String {
+        match self {
+            Self::Standard(entry) => entry.emoji.clone(),
+            Self::Custom(c) => c.key(),
+        }
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            Self::Standard(entry) => entry.name.clone(),
+            Self::Custom(c) => c.label(),
+        }
+    }
 }
 
 /// The draft that owns an emoji insertion, independent of later navigation.
@@ -226,7 +255,13 @@ pub struct Picker {
     pub search: Composer,
     pub scroll: f32,
     pub hover: Option<PPart>,
-    pub choices: Arc<Vec<&'static Entry>>,
+    pub choices: Vec<Choice>,
+    /// A reaction picker: your spaces' custom emoji join the standard ones.
+    pub custom: bool,
+    /// The spaces with emoji, whose categories follow the standard ones
+    /// (`category` past `CATEGORIES`), and whether Add emoji shows.
+    pub spaces: Vec<EmojiSpace>,
+    pub can_add: bool,
     /// "Insert emoji" instead of a reaction: the composer its choice goes
     /// into (channel, thread root, or profile recipient) and the selection
     /// it replaces, in UTF-16 units.
@@ -251,7 +286,10 @@ impl Picker {
             search,
             scroll: 0.0,
             hover: None,
-            choices: Arc::new(Vec::new()),
+            choices: Vec::new(),
+            custom: false,
+            spaces: Vec::new(),
+            can_add: false,
             insert: None,
         };
         p.refresh();
@@ -274,10 +312,62 @@ impl Picker {
             .to_lowercase()
     }
 
-    /// The choices for the current category or search, in web's order.
-    fn refresh(&mut self) {
-        self.choices = emoji::picker_choices(CATEGORIES[self.category].0, &self.query());
+    /// The choices for the current category or search, in web's order;
+    /// a reaction picker's custom emoji from the catalog as last loaded.
+    pub fn refresh(&mut self) {
+        let catalog = if self.custom {
+            custom::catalog().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.can_add = !custom::creatable(&catalog).is_empty();
+        // The space shown stays chosen; one whose emoji were all removed
+        // falls back to the first category.
+        let shown = self.space().map(|space| space.id.clone());
+        self.spaces = custom::picker_spaces(&catalog)
+            .into_iter()
+            .cloned()
+            .collect();
+        if let Some(id) = shown {
+            self.category = self
+                .spaces
+                .iter()
+                .position(|space| space.id == id)
+                .map_or(0, |k| CATEGORIES.len() + k);
+        }
+        let query = self.query();
+        self.choices = if !query.is_empty() {
+            custom::search(&self.spaces, &query)
+                .into_iter()
+                .cloned()
+                .map(Choice::Custom)
+                .chain(
+                    emoji::picker_choices(CATEGORIES[0].0, &query)
+                        .iter()
+                        .map(|entry| Choice::Standard(entry)),
+                )
+                .collect()
+        } else if let Some(space) = self.space() {
+            space.emojis.iter().cloned().map(Choice::Custom).collect()
+        } else {
+            emoji::picker_choices(CATEGORIES[self.category].0, "")
+                .iter()
+                .map(|entry| Choice::Standard(entry))
+                .collect()
+        };
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+    }
+
+    /// The space whose category shows, if one does.
+    pub fn space(&self) -> Option<&EmojiSpace> {
+        self.category
+            .checked_sub(CATEGORIES.len())
+            .and_then(|k| self.spaces.get(k))
+    }
+
+    /// The category tabs: the standard ones, then a space's each.
+    fn tabs(&self) -> usize {
+        CATEGORIES.len() + self.spaces.len()
     }
 
     pub fn rect(&self) -> Rect {
@@ -285,7 +375,7 @@ impl Picker {
     }
 
     fn grid_h(&self) -> f32 {
-        PICKER_H - M - GRID_Y
+        PICKER_H - M - GRID_Y - if self.can_add { FOOTER_H } else { 0.0 }
     }
 
     fn max_scroll(&self) -> f32 {
@@ -305,7 +395,11 @@ impl Picker {
     fn local(&self, part: PPart) -> Rect {
         match part {
             PPart::Close => (M + INNER_W - 28.0, M + 1.0, 28.0, 28.0),
-            PPart::Category(k) => (M + INNER_W / 8.0 * k as f32, CAT_Y, INNER_W / 8.0, CAT_H),
+            PPart::Category(k) => {
+                let w = INNER_W / self.tabs() as f32;
+                (M + w * k as f32, CAT_Y, w, CAT_H)
+            }
+            PPart::Add => (M, PICKER_H - M - FOOTER_H + 4.0, INNER_W, FOOTER_H - 4.0),
             PPart::Search => (M, SEARCH_Y, INNER_W, SEARCH_H),
             PPart::Emoji(i) => (
                 M + CELL_W * (i % COLUMNS) as f32,
@@ -323,15 +417,18 @@ impl Picker {
 
     pub fn parts(&self) -> Vec<PPart> {
         let mut out = vec![PPart::Close];
-        out.extend((0..CATEGORIES.len()).map(PPart::Category));
+        out.extend((0..self.tabs()).map(PPart::Category));
         out.push(PPart::Search);
         out.extend(self.visible().map(PPart::Emoji));
+        if self.can_add {
+            out.push(PPart::Add);
+        }
         out
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<PPart> {
         let (lx, ly) = (x - self.x, y - self.y);
-        if (GRID_Y..PICKER_H - M).contains(&ly) {
+        if (GRID_Y..GRID_Y + self.grid_h()).contains(&ly) {
             return self
                 .visible()
                 .map(PPart::Emoji)
@@ -354,12 +451,16 @@ impl Picker {
     pub fn name(&self, part: PPart) -> String {
         match part {
             PPart::Close => "Close emoji picker".into(),
-            PPart::Category(k) => CATEGORIES[k].1.into(),
+            PPart::Category(k) => match CATEGORIES.get(k) {
+                Some(category) => category.1.into(),
+                None => self
+                    .spaces
+                    .get(k - CATEGORIES.len())
+                    .map_or_else(String::new, |space| space.name.clone()),
+            },
             PPart::Search => "Search emoji".into(),
-            PPart::Emoji(i) => self
-                .choices
-                .get(i)
-                .map_or_else(String::new, |e| e.name.clone()),
+            PPart::Emoji(i) => self.choices.get(i).map_or_else(String::new, Choice::name),
+            PPart::Add => custom::TITLE.into(),
         }
     }
 
@@ -392,7 +493,7 @@ impl Picker {
                 },
                 1.0,
             );
-            for (k, (_, _, icon)) in CATEGORIES.iter().enumerate() {
+            for k in 0..self.tabs() {
                 let (x, y, w, h) = self.local(PPart::Category(k));
                 if self.hover == Some(PPart::Category(k)) {
                     fill_round(
@@ -402,9 +503,33 @@ impl Picker {
                         &g.brushes.hover,
                     );
                 }
-                if let Some(entry) = emoji::find(icon) {
-                    let (mx, my) = (x + w / 2.0, y + h / 2.0);
-                    emoji::draw(dc, entry, rect(mx - 11.0, my - 11.0, mx + 11.0, my + 11.0));
+                let (mx, my) = (x + w / 2.0, y + h / 2.0);
+                let tile = rect(mx - 11.0, my - 11.0, mx + 11.0, my + 11.0);
+                match CATEGORIES.get(k) {
+                    Some((_, _, icon)) => {
+                        if let Some(entry) = emoji::find(icon) {
+                            emoji::draw(dc, entry, tile);
+                        }
+                    }
+                    // A space's tab: its icon, else its initial.
+                    None => {
+                        let space = &self.spaces[k - CATEGORIES.len()];
+                        let icon =
+                            crate::avatars::Avatar::new(None, &space.icon_asset, &space.icon_url);
+                        if !crate::avatars::draw(dc, &icon, tile, 6.0) {
+                            fill_round(dc, tile, 6.0, &g.brushes.raised);
+                            let l =
+                                g.layout(&gfx::wide(&space.initial()), &g.formats.picker, 22.0)?;
+                            let m = gfx::metrics(&l);
+                            crate::text::draw(
+                                dc,
+                                &l,
+                                mx - m.widthIncludingTrailingWhitespace / 2.0,
+                                my - m.height / 2.0,
+                                &g.brushes.text,
+                            );
+                        }
+                    }
                 }
                 if self.selected_category() == Some(k) {
                     dc.FillRectangle(
@@ -433,10 +558,12 @@ impl Picker {
             self.search
                 .draw_text(g, dc, ox, oy, Some((&hint, &g.brushes.hint)));
             dc.PopAxisAlignedClip();
-            let label = if self.search.text.is_empty() {
-                CATEGORIES[self.category].1
-            } else {
+            let label = if !self.search.text.is_empty() {
                 "Search results"
+            } else if let Some(space) = self.space() {
+                space.name.as_str()
+            } else {
+                CATEGORIES[self.category].1
             };
             let l = g.layout(&gfx::wide(label), &g.formats.picker, 1e6)?;
             crate::text::draw(dc, &l, M, LABEL_Y, &g.brushes.muted);
@@ -449,7 +576,7 @@ impl Picker {
                 crate::text::draw(dc, &l, M, GRID_Y, &g.brushes.muted);
             }
             dc.PushAxisAlignedClip(
-                &rect(M, GRID_Y, PICKER_W - M, PICKER_H - M),
+                &rect(M, GRID_Y, PICKER_W - M, GRID_Y + self.grid_h()),
                 D2D1_ANTIALIAS_MODE_ALIASED,
             );
             emoji::batch(|| {
@@ -464,14 +591,45 @@ impl Picker {
                         );
                     }
                     let (mx, my) = (x + w / 2.0, y + h / 2.0);
-                    emoji::draw(
-                        dc,
-                        self.choices[i],
-                        rect(mx - 15.0, my - 15.0, mx + 15.0, my + 15.0),
-                    );
+                    let cell = rect(mx - 15.0, my - 15.0, mx + 15.0, my + 15.0);
+                    match &self.choices[i] {
+                        Choice::Standard(entry) => emoji::draw(dc, entry, cell),
+                        // Its picture, else `:name:` until it loads.
+                        Choice::Custom(c) => {
+                            if !crate::avatars::draw_emoji(dc, c, cell)
+                                && let Ok(l) =
+                                    g.layout(&gfx::wide(&c.label()), &g.formats.picker, w - 4.0)
+                            {
+                                let _ = l.SetMaxHeight(h - 4.0);
+                                crate::text::draw(dc, &l, x + 2.0, y + 2.0, &g.brushes.muted);
+                            }
+                        }
+                    }
                 }
             });
             dc.PopAxisAlignedClip();
+            if self.can_add {
+                let (x, y, w, h) = self.local(PPart::Add);
+                dc.FillRectangle(&rect(x, y - 4.0, x + w, y - 3.0), &g.brushes.border);
+                if self.hover == Some(PPart::Add) {
+                    fill_round(dc, rect(x, y, x + w, y + h), 8.0, &g.brushes.hover);
+                }
+                icons::draw(
+                    dc,
+                    Icon::Plus,
+                    rect(
+                        x + 8.0,
+                        y + (h - 16.0) / 2.0,
+                        x + 24.0,
+                        y + (h + 16.0) / 2.0,
+                    ),
+                    crate::theme::text_muted(),
+                    1.0,
+                );
+                let l = g.layout(&gfx::wide(custom::TITLE), &g.formats.picker, w)?;
+                let lh = gfx::metrics(&l).height;
+                crate::text::draw(dc, &l, x + 30.0, y + (h - lh) / 2.0, &g.brushes.text);
+            }
         }
         Ok(())
     }
@@ -809,7 +967,14 @@ impl App {
         self.close_menu();
         self.close_gifs(false);
         self.set_composer_focus(false);
-        self.picker = Some(Picker::new(i, id, anchor, (self.w, self.h)));
+        let mut picker = Picker::new(i, id, anchor, (self.w, self.h));
+        // Reactions add your spaces' emoji: the last list now, refreshed.
+        picker.custom = true;
+        picker.refresh();
+        if let Some(live) = &mut self.live {
+            live.emoji(custom::Operation::Catalog);
+        }
+        self.picker = Some(picker);
         self.picker_changed(true);
         self.events |= EV_SCREEN | EV_FOCUS;
     }
@@ -1012,11 +1177,23 @@ impl App {
                 p.search.focused = true;
                 self.events |= EV_FOCUS;
             }
+            PPart::Add => {
+                let space = p
+                    .space()
+                    .and_then(|space| {
+                        custom::catalog()?
+                            .into_iter()
+                            .find(|s| s.id == space.id && s.can_create)
+                    })
+                    .map(|space| space.id);
+                self.close_picker();
+                return self.open_add_emoji(space);
+            }
             PPart::Emoji(i) => {
-                let Some(entry) = p.choices.get(i) else {
+                let Some(choice) = p.choices.get(i) else {
                     return;
                 };
-                let (id, emoji) = (p.id.clone(), entry.emoji.clone());
+                let (id, emoji) = (p.id.clone(), choice.emoji());
                 if let Some((root, start, end)) = p.insert.clone() {
                     self.close_picker_refocus();
                     return self.insert_composer_emoji(root, start, end, &emoji);

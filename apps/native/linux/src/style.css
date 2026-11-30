@@ -870,7 +870,7 @@ popover.emoji-picker gridview > child:hover {
   background: @caper_surface_hover;
 }
 
-popover.emoji-picker image.mine {
+popover.emoji-picker .mine {
   background: alpha(@caper_terracotta, 0.22);
   border-radius: 6px;
 }
@@ -3622,4 +3622,40 @@ button.theme-card.selected {
 .direct-call.text-button {
   min-height: 30px;
   padding: 2px 12px;
+}
+
+/* Custom emoji: drawn whole on a transparent square, no rounded corners;
+   `:name:` stands in until the picture loads. */
+image.custom-emoji {
+  border-radius: 0;
+}
+
+.custom-emoji-name {
+  font-size: 12px;
+  color: @caper_text_muted;
+}
+
+.emoji-footer {
+  border-top: 1px solid @caper_border;
+  padding-top: 4px;
+}
+
+/* Add emoji's previews: the picture on light and dark squares. */
+.add-emoji-preview {
+  min-width: 64px;
+  min-height: 64px;
+  border-radius: 10px;
+  border: 1px solid @caper_border;
+}
+
+.add-emoji-preview.light {
+  background: #f4f4f6;
+}
+
+.add-emoji-preview.dark {
+  background: #090a0c;
+}
+
+.space-emoji-row {
+  padding: 4px 0;
 }

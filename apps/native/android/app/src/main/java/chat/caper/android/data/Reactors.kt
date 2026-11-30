@@ -41,9 +41,12 @@ internal class ReactorCache(private val limit: Int = 64) {
 internal fun reactorName(reactor: Reactor): String =
     reactor.displayName?.takeIf { it.isNotBlank() } ?: reactor.username?.takeIf { it.isNotBlank() } ?: "Someone"
 
-/** ":thumbs-up:" from the emoji catalog, or the glyph itself when no name is known. */
+/**
+ * ":thumbs-up:" from the emoji catalog (or a custom emoji's name), or the glyph itself when no
+ * name is known; an unknown custom emoji is ":custom emoji:".
+ */
 internal fun reactionEmojiLabel(emojiName: String?, emoji: String): String =
-    emojiName?.takeIf { it.isNotBlank() }?.let { ":$it:" } ?: emoji
+    emojiName?.takeIf { it.isNotBlank() }?.let { ":$it:" } ?: if (isCustomEmojiKey(emoji)) customEmojiLabel(null) else emoji
 
 /**
  * Shared wording: "You, Alice A, Bob B and 2 others reacted with :thumbs-up:".

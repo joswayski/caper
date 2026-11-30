@@ -113,4 +113,65 @@ final class ReactorSummaryTests: XCTestCase {
         XCTAssertEqual(ReactionSummary.text(authors: [bob, alice, me], selfID: "me", emojiName: "thumbs-up", emoji: "👍"),
                        "You, Bob B and Alice A reacted with :thumbs-up:")
     }
+
+    func testCustomReactionsDecodeTheirPictureAndAMissingOneStillShows() throws {
+        let json = Data("""
+        [{"emoji":"custom:Parrot000001","authorIds":["alice"],
+          "custom":{"id":"Parrot000001","name":"party_parrot","emojiAsset":"Asset0000000000000001","emojiUrl":"https://cdn.caper.chat/e?sig=1"}},
+         {"emoji":"custom:Missing00001","authorIds":["bob"]},
+         {"emoji":"custom:Broken000001","authorIds":["bob"],"custom":{"id":"","name":1}},
+         {"emoji":"👍","authorIds":["me"],"custom":{"id":"x","name":"y","emojiAsset":"z"}}]
+        """.utf8)
+        let reactions = try JSONDecoder().decode([MessageReaction].self, from: json)
+        XCTAssertEqual(reactions.map(\.emoji), ["custom:Parrot000001", "custom:Missing00001", "custom:Broken000001", "👍"])
+        let parrot = try XCTUnwrap(reactions[0].custom)
+        XCTAssertEqual(parrot.name, "party_parrot")
+        XCTAssertEqual(parrot.picture?.asset, "Asset0000000000000001")
+        XCTAssertEqual(parrot.key, "custom:Parrot000001")
+        XCTAssertNil(reactions[1].custom); XCTAssertNil(reactions[2].custom, "a malformed custom never fails the message")
+        XCTAssertNil(reactions[3].custom, "standard emoji ignore it")
+        XCTAssertEqual(try JSONDecoder().decode(MessageReaction.self, from: JSONEncoder().encode(reactions[0])), reactions[0],
+                       "cached snapshots keep the details")
+
+        XCTAssertEqual(CustomEmojiRules.label("custom:Parrot000001", custom: parrot), ":party_parrot:")
+        XCTAssertEqual(CustomEmojiRules.label("custom:Missing00001", custom: nil), ":custom emoji:")
+        XCTAssertEqual(CustomEmojiRules.label("🎉", custom: nil), "🎉")
+        XCTAssertEqual(ReactionSummary.text(authors: [me, alice], selfID: "me",
+                                            emojiName: CustomEmojiRules.summaryName("custom:Parrot000001", custom: parrot), emoji: "custom:Parrot000001"),
+                       "You and Alice A reacted with :party_parrot:")
+        XCTAssertEqual(ReactionSummary.fallback(authorIDs: ["a", "b"], selfID: nil,
+                                                emojiName: CustomEmojiRules.summaryName("custom:Missing00001", custom: nil), emoji: "custom:Missing00001"),
+                       "2 people reacted with :custom emoji:")
+        XCTAssertTrue(CustomEmojiRules.matches(parrot, term: "party parrot"), "underscores match spaces")
+        XCTAssertTrue(CustomEmojiRules.matches(parrot, term: "parrot"))
+        XCTAssertFalse(CustomEmojiRules.matches(parrot, term: "cat"))
+
+        let group = try JSONDecoder().decode(ReactorGroup.self, from: Data("""
+        {"emoji":"custom:Parrot000001","authors":[{"id":"alice"}],"custom":{"id":"Parrot000001","name":"parrot_v2","emojiAsset":"Asset0000000000000001"}}
+        """.utf8))
+        XCTAssertEqual(group.custom?.name, "parrot_v2", "the who-reacted list carries the current name")
+    }
+
+    func testEmojiCatalogAndSpaceListsSkipMalformedEntries() throws {
+        let catalog = try JSONDecoder().decode(EmojiCatalogResponse.self, from: Data("""
+        {"spaces":[{"id":"Space0000001","name":"Studio","iconAsset":null,"canCreate":true,
+                    "emojis":[{"id":"Parrot000001","name":"party_parrot","emojiAsset":"Asset0000000000000001"},{"id":"bad"}]},
+                   {"id":"Space0000002","name":"Old"}]}
+        """.utf8))
+        XCTAssertEqual(catalog.spaces.map(\.id), ["Space0000001"])
+        XCTAssertEqual(catalog.spaces[0].emojis.map(\.name), ["party_parrot"])
+        XCTAssertNil(catalog.spaces[0].iconPicture)
+
+        let list = try JSONDecoder().decode(SpaceEmojiList.self, from: Data("""
+        {"emojis":[{"id":"Parrot000001","spaceId":"Space0000001","name":"party_parrot","emojiAsset":"Asset0000000000000001",
+                    "createdAt":"2026-11-30T12:00:00Z","creator":{"id":"alice","username":"alice","displayName":null}},
+                   {"id":"Cat000000001","spaceId":"Space0000001","name":"cat","emojiAsset":"Asset0000000000000002",
+                    "createdAt":"2026-11-30T12:00:00Z","creator":{"id":"gone","username":null,"displayName":null}}],
+         "canCreate":true,"canManage":false}
+        """.utf8))
+        XCTAssertEqual(list.emojis.map(\.addedBy), ["Added by alice", "Added by a former member"])
+        XCTAssertTrue(list.editable(list.emojis[0], accountID: "alice"), "your own with canCreate")
+        XCTAssertFalse(list.editable(list.emojis[1], accountID: "alice"), "someone else's needs canManage")
+        XCTAssertTrue(SpaceEmojiList(emojis: list.emojis, canCreate: false, canManage: true).editable(list.emojis[1], accountID: "alice"))
+    }
 }

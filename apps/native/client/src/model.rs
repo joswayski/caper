@@ -1725,8 +1725,17 @@ impl EmbedsUpdate {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Reaction {
+    /// A Unicode emoji, or `custom:{id}` for a space's custom emoji.
     pub emoji: String,
     pub author_ids: Vec<String>,
+    /// A custom emoji's name and picture (`crate::custom_emoji`). Old
+    /// servers omit it, and a malformed one reads as absent.
+    #[serde(
+        default,
+        deserialize_with = "crate::custom_emoji::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub custom: Option<crate::custom_emoji::CustomEmoji>,
 }
 
 /// One person in a "who reacted" list. `id` is the public user ID used in
@@ -1754,6 +1763,9 @@ pub struct ReactorGroup {
     pub emoji: String,
     /// In reaction order: the first person to react comes first.
     pub authors: Vec<Reactor>,
+    /// A custom emoji with its current name.
+    #[serde(default, deserialize_with = "crate::custom_emoji::lenient")]
+    pub custom: Option<crate::custom_emoji::CustomEmoji>,
 }
 
 /// `GET /api/chat/channels/{channel}/messages/{message}/reactions`.
@@ -4038,6 +4050,7 @@ mod tests {
         original.reactions = vec![Reaction {
             emoji: "👍".into(),
             author_ids: vec!["other".into()],
+            custom: None,
         }];
         original.pin_seq = Some("13".into());
         original.pin = Some(Pin {
@@ -4555,6 +4568,7 @@ mod tests {
             reactions: vec![Reaction {
                 emoji: "👍".into(),
                 author_ids: authors.iter().map(|id| (*id).into()).collect(),
+                custom: None,
             }],
         };
         timeline.merge_reaction_ack(update("3", &["me"])).unwrap();
@@ -4580,6 +4594,7 @@ mod tests {
         current.reactions = vec![Reaction {
             emoji: "❤️".into(),
             author_ids: vec!["me".into()],
+            custom: None,
         }];
         timeline.reset(vec![current], "8").unwrap();
         timeline.prepend(vec![message("one", 1)]).unwrap();
@@ -4600,6 +4615,7 @@ mod tests {
             reactions: vec![Reaction {
                 emoji: "👍".into(),
                 author_ids: vec![author.into()],
+                custom: None,
             }],
         }
     }
@@ -4942,6 +4958,7 @@ mod tests {
         stale.reactions = vec![Reaction {
             emoji: "👍".into(),
             author_ids: vec!["stale".into()],
+            custom: None,
         }];
         timeline.prepend(vec![stale]).unwrap();
         let older = timeline
@@ -5120,15 +5137,18 @@ mod tests {
             ReactorGroup {
                 emoji: "👍".into(),
                 authors: vec![person("ana", Some("Ana")), person("gone", Some("Gone"))],
+                custom: None,
             },
             ReactorGroup {
                 emoji: "🎉".into(),
                 authors: vec![person("bo", Some("Bo"))],
+                custom: None,
             },
         ];
         let reaction = |ids: &[&str]| Reaction {
             emoji: "👍".into(),
             author_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            custom: None,
         };
         // Loaded order first; another emoji names Bo; you need no name.
         let list = reactor_list(&groups, &reaction(&["me", "bo", "ana"]), Some("me")).unwrap();
@@ -5499,6 +5519,7 @@ mod tests {
         record.reactions = vec![Reaction {
             emoji: "👍".into(),
             author_ids: vec!["author".into()],
+            custom: None,
         }];
         record.reaction_seq = Some(seq.to_string());
         record.call = Some(CallRecord {

@@ -91,6 +91,7 @@ async fn list(
               'id',a.id,'kind',a.kind,'createdAt',a.created_at,'unread',a.is_unread,
               'actorId',actor.external_id,'actorName',COALESCE(actor.display_name,actor.username,'Caper member'),'avatarId',actor.avatar_id,
               'body',left(COALESCE(m.payload->'content'->>'text',''),280),'emoji',a.emoji,
+              'customEmoji',CASE WHEN e.id IS NOT NULL THEN jsonb_build_object('id',e.external_id,'name',e.name,'emojiAsset',e.asset_id) END,
               'spaceId',s.external_id,'spaceName',s.name,
               'channelId',CASE WHEN a.space_id IS NOT NULL THEN c.external_id END,'channelName',c.name,
               'conversationId',CASE WHEN a.space_id IS NULL THEN c.external_id END,
@@ -100,6 +101,7 @@ async fn list(
             LEFT JOIN public.messages root ON root.id=m.thread_root_id
             LEFT JOIN public.channels c ON c.id=a.channel_id
             LEFT JOIN public.spaces s ON s.id=a.space_id
+            LEFT JOIN public.space_emojis e ON a.emoji LIKE 'custom:%' AND e.external_id=substr(a.emoji,8)
             WHERE ({}) AND (NOT $2 OR a.is_unread)
               AND ($3::timestamptz IS NULL OR (a.created_at,a.id)<($3,$4::text))
             ORDER BY a.created_at DESC,a.id DESC LIMIT 41

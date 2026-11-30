@@ -24,7 +24,10 @@ export type Stats = {
   caperSquishes?: number;
   caperFlings?: number;
   caperMoods?: { mood: string; count: number }[];
-  /** The most used emoji, most first; at most five. */
+  /** Reactions with a space's custom emoji (part of `reactions`), and the custom emoji spaces have; absent from older APIs. */
+  customReactions?: number;
+  customEmojis?: number;
+  /** The most used standard emoji, most first; at most five. */
   topReactions: { emoji: string; count: number }[];
   updatedAt: string;
 };
@@ -159,13 +162,20 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
 
         <dl className="stats-grid mt-10">
           <Stat name="Accounts" value={stats?.accounts} />
-          <Stat name="Spaces" value={stats?.spaces} />
+          <Stat name="Spaces" value={stats?.spaces}>
+            {stats && (
+              <Parts
+                parts={[[stats.customEmojis ?? 0, plural(stats.customEmojis ?? 0, "custom emoji", "custom emoji")]]}
+              />
+            )}
+          </Stat>
           <Stat name="Channels" value={stats?.channels} />
           <Stat name="Messages" value={stats?.messages}>
             {stats && (
               <Parts
                 parts={[
                   [stats.reactions, plural(stats.reactions, "reaction")],
+                  [stats.customReactions ?? 0, plural(stats.customReactions ?? 0, "custom emoji reaction")],
                   [stats.voiceMessages, plural(stats.voiceMessages, "voice message")],
                   [stats.attachments, plural(stats.attachments, "attachment")],
                 ]}

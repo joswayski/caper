@@ -74,7 +74,10 @@ import AppKit
         update(message)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    /// The message last shown, so a custom emoji that loads later redraws only it.
+    private var shown: ChatMessage?
     func update(_ message: ChatMessage) {
+        shown = message
         let author = message.author
         avatar.update(name: author.name, avatarId: author.avatarId, picture: author.avatarPicture); name.stringValue = author.name
         badges.stringValue = [author.isAdmin ? "ADMIN" : "", message.editedAt != nil && !message.isDeleted ? "edited" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -93,20 +96,28 @@ import AppKit
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: reactions.textColor ?? AppKitKit.text]
         let side = ceil(font.pointSize * 4 / 3)
         let line = NSMutableAttributedString()
+        let pixels = CustomEmojiPictures.pixelSize(points: side, scale: window?.backingScaleFactor ?? 2)
         for (index, reaction) in list.enumerated() {
             if index > 0 { line.append(NSAttributedString(string: "   ", attributes: attributes)) }
-            if let artwork = NativePresentation.emojiImage(reaction.emoji) {
+            // A custom emoji's still picture once loaded, else its `:name:`.
+            var still: CGImage?
+            if CustomEmojiRules.isCustom(reaction.emoji) {
+                still = CustomEmojiPictures.still(reaction.custom, pixelSize: pixels, loaded: { [weak self] in
+                    guard let self, self.shown == message else { return }; self.update(message)
+                })
+            }
+            if let artwork = NativePresentation.emojiImage(reaction.emoji) ?? still {
                 let attachment = NSTextAttachment()
                 attachment.image = NSImage(cgImage: artwork, size: NSSize(width: side, height: side))
                 attachment.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
                 line.append(NSAttributedString(attachment: attachment))
             } else {
-                line.append(NSAttributedString(string: reaction.emoji, attributes: attributes))
+                line.append(NSAttributedString(string: CustomEmojiRules.label(reaction.emoji, custom: reaction.custom), attributes: attributes))
             }
             line.append(NSAttributedString(string: " \(reaction.authorIds.count)", attributes: attributes))
         }
         reactions.attributedStringValue = line
-        reactions.setAccessibilityLabel(list.map { "\($0.emoji), \($0.authorIds.count) reactions" }.joined(separator: ", "))
+        reactions.setAccessibilityLabel(list.map { "\(CustomEmojiRules.label($0.emoji, custom: $0.custom)), \($0.authorIds.count) reactions" }.joined(separator: ", "))
         reactions.isHidden = list.isEmpty
     }
 }
@@ -168,7 +179,10 @@ import UIKit
         update(message)
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    /// The message last shown, so a custom emoji that loads later redraws only it.
+    private var shown: ChatMessage?
     func update(_ message: ChatMessage) {
+        shown = message
         let author = message.author
         avatar.show(name: author.name, avatarID: author.avatarId, picture: author.avatarPicture); name.text = author.name
         badges.text = [author.isAdmin ? "ADMIN" : "", message.editedAt != nil && !message.isDeleted ? "edited" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -184,20 +198,28 @@ import UIKit
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: reactions.textColor as UIColor]
         let side = ceil(font.pointSize * 4 / 3)
         let line = NSMutableAttributedString()
+        let pixels = CustomEmojiPictures.pixelSize(points: side, scale: window?.screen.scale ?? UIScreen.main.scale)
         for (index, reaction) in list.enumerated() {
             if index > 0 { line.append(NSAttributedString(string: "   ", attributes: attributes)) }
-            if let artwork = NativePresentation.emojiImage(reaction.emoji) {
+            // A custom emoji's still picture once loaded, else its `:name:`.
+            var still: CGImage?
+            if CustomEmojiRules.isCustom(reaction.emoji) {
+                still = CustomEmojiPictures.still(reaction.custom, pixelSize: pixels, loaded: { [weak self] in
+                    guard let self, self.shown == message else { return }; self.update(message)
+                })
+            }
+            if let artwork = NativePresentation.emojiImage(reaction.emoji) ?? still {
                 let attachment = NSTextAttachment()
-                attachment.image = UIImage(cgImage: artwork, scale: CGFloat(artwork.width) / side, orientation: .up)
+                attachment.image = UIImage(cgImage: artwork, scale: CGFloat(max(artwork.width, artwork.height)) / side, orientation: .up)
                 attachment.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
                 line.append(NSAttributedString(attachment: attachment))
             } else {
-                line.append(NSAttributedString(string: reaction.emoji, attributes: attributes))
+                line.append(NSAttributedString(string: CustomEmojiRules.label(reaction.emoji, custom: reaction.custom), attributes: attributes))
             }
             line.append(NSAttributedString(string: " \(reaction.authorIds.count)", attributes: attributes))
         }
         reactions.attributedText = line
-        reactions.accessibilityLabel = list.map { "\($0.emoji), \($0.authorIds.count) reactions" }.joined(separator: ", ")
+        reactions.accessibilityLabel = list.map { "\(CustomEmojiRules.label($0.emoji, custom: $0.custom)), \($0.authorIds.count) reactions" }.joined(separator: ", ")
         reactions.isHidden = list.isEmpty
     }
 }

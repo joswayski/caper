@@ -2167,6 +2167,10 @@ impl App {
                     body.append(&separator());
                     self.build_join_messages(&state, &body, &mut widgets);
                     body.append(&separator());
+                    if let Some(space) = state.space.clone() {
+                        self.build_emoji_section(&body, &space);
+                        body.append(&separator());
+                    }
                     let invited = gtk::Box::new(gtk::Orientation::Vertical, 6);
                     body.append(&invited);
                     widgets.invited = Some(invited);
@@ -3001,6 +3005,7 @@ impl App {
                     button.upcast_ref(),
                     "Choose emoji",
                     Default::default(),
+                    None,
                     move |emoji, _| {
                         let Some(app) = picked.upgrade() else {
                             return;

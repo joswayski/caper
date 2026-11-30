@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::core::*;
 
+pub use caper_client::custom_emoji::CustomEmoji;
 pub use caper_client::emoji::{CATEGORIES, Entry, find, picker_choices};
 
 pub const CELL: u32 = caper_client::emoji::CELL_EDGE;
@@ -331,6 +332,122 @@ impl IDWriteInlineObject_Impl for Inline_Impl {
         }
         Ok(())
     }
+}
+
+/// Where a custom emoji's picture goes in reaction text: [`apply_custom`]
+/// draws it over this character.
+pub const OBJECT: char = '\u{FFFC}';
+
+/// A reaction's emoji as layout text: [`OBJECT`] for a custom emoji whose
+/// picture is ready (starting its load otherwise), else its `:name:`; a
+/// standard emoji as itself (drawn by [`apply`]).
+pub fn reaction_text(emoji: &str, custom: Option<&CustomEmoji>) -> String {
+    match custom {
+        Some(c)
+            if caper_client::custom_emoji::is_custom(emoji) && crate::avatars::emoji_ready(c) =>
+        {
+            OBJECT.to_string()
+        }
+        _ => caper_client::custom_emoji::label(emoji, custom),
+    }
+}
+
+/// One custom emoji inside a DirectWrite layout, drawn whole from the
+/// picture cache (`avatars::draw_emoji`) like [`Inline`] draws Twemoji.
+#[implement(IDWriteInlineObject)]
+pub struct CustomInline {
+    pub emoji: CustomEmoji,
+    pub size: f32,
+    pub pad: f32,
+    pub baseline: f32,
+}
+
+impl IDWriteInlineObject_Impl for CustomInline_Impl {
+    fn Draw(
+        &self,
+        _: *const core::ffi::c_void,
+        _: Ref<IDWriteTextRenderer>,
+        x: f32,
+        y: f32,
+        _: BOOL,
+        _: BOOL,
+        _: Ref<IUnknown>,
+    ) -> Result<()> {
+        crate::text::with_current_dc(|dc| {
+            crate::avatars::draw_emoji(
+                dc,
+                &self.emoji,
+                D2D_RECT_F {
+                    left: x + self.pad,
+                    top: y,
+                    right: x + self.pad + self.size,
+                    bottom: y + self.size,
+                },
+            );
+        });
+        Ok(())
+    }
+
+    fn GetMetrics(&self) -> Result<DWRITE_INLINE_OBJECT_METRICS> {
+        Ok(DWRITE_INLINE_OBJECT_METRICS {
+            width: self.size + 2.0 * self.pad,
+            height: self.size,
+            baseline: self.baseline,
+            supportsSideways: false.into(),
+        })
+    }
+
+    fn GetOverhangMetrics(&self) -> Result<DWRITE_OVERHANG_METRICS> {
+        Ok(DWRITE_OVERHANG_METRICS::default())
+    }
+
+    fn GetBreakConditions(
+        &self,
+        before: *mut DWRITE_BREAK_CONDITION,
+        after: *mut DWRITE_BREAK_CONDITION,
+    ) -> Result<()> {
+        unsafe {
+            *before = DWRITE_BREAK_CONDITION_NEUTRAL;
+            *after = DWRITE_BREAK_CONDITION_NEUTRAL;
+        }
+        Ok(())
+    }
+}
+
+/// Draws `customs`, in order, over each [`OBJECT`] in `text` (from
+/// [`reaction_text`]), `scale` times the font size, then Twemoji as [`apply`].
+pub fn apply_reactions(
+    layout: &IDWriteTextLayout,
+    text: &str,
+    customs: &[CustomEmoji],
+    font_size: f32,
+    scale: f32,
+) -> Result<()> {
+    let size = font_size * scale;
+    let mut customs = customs.iter();
+    for (at, unit) in (0u32..).zip(text.encode_utf16()) {
+        if unit == OBJECT as u16
+            && let Some(emoji) = customs.next()
+        {
+            let obj: IDWriteInlineObject = CustomInline {
+                emoji: emoji.clone(),
+                size,
+                pad: 0.5,
+                baseline: size * 0.82,
+            }
+            .into();
+            unsafe {
+                layout.SetInlineObject(
+                    &obj,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: at,
+                        length: 1,
+                    },
+                )?
+            };
+        }
+    }
+    apply(layout, text, font_size, scale).map(|_| ())
 }
 
 /// Replaces every emoji grapheme of `text` in `layout` with its artwork,

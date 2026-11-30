@@ -105,8 +105,8 @@ pub struct InvitePeople {
     /// choices open), the number field with the keyboard, and why the
     /// last link couldn't be made.
     pub settings_open: bool,
-    pub numbers: [Composer; 4],
-    pub seen: [Vec<u16>; 4],
+    pub numbers: [Composer; 5],
+    pub seen: [Vec<u16>; 5],
     pub unit: invites::ExpiryUnit,
     pub landing: Option<String>,
     pub landing_open: bool,
@@ -139,6 +139,9 @@ pub struct InvitePeople {
     pub join_open: bool,
     pub join_pending: bool,
     pub join_error: Option<String>,
+    /// Manage space's Emoji section (`space_emoji`; `numbers[EMOJI]` holds
+    /// a rename's draft).
+    pub emoji: crate::space_emoji::Section,
 }
 
 impl InvitePeople {
@@ -176,8 +179,15 @@ impl InvitePeople {
                 crate::custom_links::number("100"),
                 Composer::default(),
                 Composer::default(),
+                Composer::default(),
             ],
-            seen: [gfx::wide(amount), gfx::wide("100"), Vec::new(), Vec::new()],
+            seen: [
+                gfx::wide(amount),
+                gfx::wide("100"),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ],
             unit,
             landing,
             landing_open: false,
@@ -198,6 +208,7 @@ impl InvitePeople {
             join_open: false,
             join_pending: false,
             join_error: None,
+            emoji: Default::default(),
         }
     }
 
@@ -389,6 +400,7 @@ impl Dialog {
             Part::Landing => !ip.pending && !ip.public.is_empty(),
             Part::Number(crate::custom_links::NAME) => !self.busy,
             Part::Number(crate::custom_links::VANITY) => ip.vanity_loaded && !ip.vanity_pending,
+            Part::Number(crate::custom_links::EMOJI) => !ip.emoji.pending,
             Part::LinkCopy(_) => true,
             Part::Custom
             | Part::Number(_)
@@ -505,16 +517,20 @@ impl Dialog {
     /// More invite options or a confirmation is showing (Escape and an
     /// outside click close it first).
     pub(crate) fn invite_layered(&self) -> bool {
-        self.inviting.as_ref().is_some_and(|ip| {
-            ip.menu
-                || ip.landing_open
-                || ip.confirm.is_some()
-                || ip.removing.is_some()
-                || ip.deleting
-        })
+        self.space_emoji_layered()
+            || self.inviting.as_ref().is_some_and(|ip| {
+                ip.menu
+                    || ip.landing_open
+                    || ip.confirm.is_some()
+                    || ip.removing.is_some()
+                    || ip.deleting
+            })
     }
 
     pub(crate) fn invite_back(&mut self) {
+        if self.space_emoji_layered() {
+            return self.space_emoji_back();
+        }
         let busy = self.busy;
         if let Some(ip) = self.inviting.as_deref_mut() {
             if ip.menu || ip.landing_open {
@@ -922,6 +938,7 @@ impl Dialog {
         if matches!(ip.manage, Some(Manage::Space)) {
             y = self.relayout_vanity(g, inner, y, &mut parts)? + 22.0;
             y = self.relayout_join(g, inner, y, &mut parts)? + 22.0;
+            y = self.relayout_space_emoji(g, inner, y, &mut parts)? + 22.0;
         }
         if self.members_shown() {
             if !ip.invitations.is_empty() {
@@ -1323,6 +1340,7 @@ impl Dialog {
                 };
                 self.button(g, dc, part, self.primary_label(), (x, y, w, h), tone)?;
             }
+            Part::SpaceEmoji(k) => self.draw_space_emoji_part(g, dc, k, (x, y, w, h))?,
             _ if part.custom() || matches!(part, Part::LinkRow(_)) => {
                 self.draw_custom_part(g, dc, part, (x, y, w, h))?
             }
@@ -1402,6 +1420,9 @@ impl App {
 
     /// Clicks and UIA Invoke on the dialog's own parts.
     pub(crate) fn invite_people_activate(&mut self, part: Part) {
+        if let Part::SpaceEmoji(k) = part {
+            return self.space_emoji_activate(k);
+        }
         let hwnd = self.hwnd;
         let (Some(d), Some(live)) = (self.dialog.as_mut(), self.live.as_ref()) else {
             return;

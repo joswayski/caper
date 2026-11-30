@@ -1,0 +1,789 @@
+//! Custom emoji (`caper_client::custom_emoji`): the reaction pickers'
+//! catalog, the **Add emoji** dialog, and Manage space → **Emoji**, where a
+//! space's emoji are listed with who added each, renamed and removed. A
+//! child of `app`.
+
+use super::App;
+use super::admin::{actions, button, heading, hint};
+use crate::ui::label;
+use caper_client::custom_emoji::{self as custom, Operation, Outcome, SpaceEmojiList};
+use caper_client::pictures::Prepared;
+use caper_client::worker::Command;
+use gtk::{glib, prelude::*};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// The open Add emoji dialog and the shown Emoji section.
+#[derive(Default)]
+pub(super) struct EmojiUi {
+    add: Option<AddDialog>,
+    section: Option<Section>,
+    /// Fences preparing: only the latest picked file counts.
+    request: u64,
+}
+
+struct AddDialog {
+    window: gtk::Window,
+    choose: gtk::Button,
+    previews: [gtk::Image; 2],
+    name: gtk::Entry,
+    spaces: gtk::Box,
+    dropdown: Option<(gtk::DropDown, Vec<String>)>,
+    error: gtk::Label,
+    save: gtk::Button,
+    /// The space asked for when it opened.
+    initial: Option<String>,
+    picture: Option<Arc<Prepared>>,
+    /// An upload kept after a name clash (picture, space, asset), so only
+    /// the name is sent again.
+    uploaded: Option<(Arc<Prepared>, String, String)>,
+    preparing: bool,
+    saving: bool,
+}
+
+/// Each emoji (id, name, picture ready), the one being renamed and the one
+/// asking to be removed, and whether a change is on its way.
+type Drawn = (
+    Vec<(String, String, bool)>,
+    Option<String>,
+    Option<String>,
+    bool,
+);
+
+struct Section {
+    space: String,
+    add: gtk::Button,
+    error: gtk::Label,
+    list: gtk::Box,
+    loaded: Option<SpaceEmojiList>,
+    editing: Option<String>,
+    draft: String,
+    confirming: Option<String>,
+    pending: bool,
+    /// What the list last drew, so a picture arriving redraws it once.
+    shown: Option<Drawn>,
+}
+
+impl App {
+    fn send_emoji(&self, operation: Operation) {
+        let state = self.state.borrow();
+        let Some(token) = state.token.clone() else {
+            return;
+        };
+        self.worker.send(Command::Emoji {
+            epoch: state.epoch,
+            token,
+            operation,
+        });
+    }
+
+    /// What a reaction picker adds: your spaces' emoji (loaded again as it
+    /// opens; the last list shows meanwhile) and Add emoji.
+    pub(super) fn reaction_custom(self: &Rc<Self>) -> crate::picker::Custom {
+        self.send_emoji(Operation::Catalog);
+        let weak = Rc::downgrade(self);
+        crate::picker::Custom {
+            add: Rc::new(move |space| {
+                if let Some(app) = weak.upgrade() {
+                    app.open_add_emoji(space);
+                }
+            }),
+        }
+    }
+
+    /// The custom emoji worker answered.
+    pub(super) fn emoji_outcome(self: &Rc<Self>, outcome: Outcome) {
+        match outcome {
+            Outcome::Catalog(Ok(spaces)) => {
+                custom::set_catalog(spaces);
+                crate::picker::refresh();
+                self.render_add_emoji();
+            }
+            // Failure: no custom categories, or the last list.
+            Outcome::Catalog(Err(_)) => {}
+            Outcome::Space { space, result } => {
+                if let Some(section) = self.emoji_ui.borrow_mut().section.as_mut()
+                    && section.space == space
+                {
+                    match result {
+                        Ok(list) => {
+                            section.loaded = Some(list);
+                            section.error.set_visible(false);
+                        }
+                        Err(error) => {
+                            section.error.set_label(&error);
+                            section.error.set_visible(true);
+                        }
+                    }
+                }
+                self.render_emoji_section();
+            }
+            Outcome::Prepared { request, result } => {
+                let mut ui = self.emoji_ui.borrow_mut();
+                if request != ui.request {
+                    return;
+                }
+                let Some(add) = ui.add.as_mut() else { return };
+                add.preparing = false;
+                let mut suggested = None;
+                match result {
+                    Ok(picked) => {
+                        add.error.set_visible(false);
+                        let first = picked
+                            .preview
+                            .as_ref()
+                            .and_then(|frames| frames.first())
+                            .and_then(|(image, _)| crate::media::texture(image));
+                        for preview in &add.previews {
+                            preview.set_paintable(first.as_ref());
+                        }
+                        if add.name.text().trim().is_empty() {
+                            suggested = Some((add.name.clone(), picked.name));
+                        }
+                        add.picture = Some(picked.picture);
+                    }
+                    Err(error) => {
+                        add.error.set_label(&error);
+                        add.error.set_visible(true);
+                    }
+                }
+                drop(ui);
+                // Outside the borrow: typing into the field renders the dialog.
+                if let Some((field, name)) = suggested {
+                    field.set_text(&name);
+                }
+                self.render_add_emoji();
+            }
+            Outcome::Added {
+                space,
+                uploaded,
+                result,
+            } => {
+                let mut ui = self.emoji_ui.borrow_mut();
+                let mut close = None;
+                if let Some(add) = ui.add.as_mut() {
+                    add.saving = false;
+                    add.uploaded = uploaded.and_then(|asset| {
+                        add.picture
+                            .clone()
+                            .map(|picture| (picture, space.clone(), asset))
+                    });
+                    match &result {
+                        Ok(_) => close = Some(add.window.clone()),
+                        Err(error) => {
+                            add.error.set_label(error);
+                            add.error.set_visible(true);
+                        }
+                    }
+                }
+                let reload = result.is_ok()
+                    && ui
+                        .section
+                        .as_ref()
+                        .is_some_and(|section| section.space == space);
+                drop(ui);
+                if let Some(window) = close {
+                    window.close();
+                }
+                if result.is_ok() {
+                    crate::picker::refresh();
+                    self.send_emoji(Operation::Catalog);
+                }
+                if reload {
+                    self.send_emoji(Operation::Space(space));
+                }
+                self.render_add_emoji();
+            }
+            Outcome::Changed { space, result } => {
+                if let Some(section) = self.emoji_ui.borrow_mut().section.as_mut()
+                    && section.space == space
+                {
+                    section.pending = false;
+                    match result {
+                        Ok(()) => {
+                            section.editing = None;
+                            section.confirming = None;
+                        }
+                        Err(error) => {
+                            section.error.set_label(&error);
+                            section.error.set_visible(true);
+                        }
+                    }
+                }
+                self.send_emoji(Operation::Space(space));
+                self.send_emoji(Operation::Catalog);
+                self.render_emoji_section();
+            }
+        }
+    }
+
+    /// Signed out, or the account changed: nothing of the last one stays.
+    pub(super) fn forget_emoji(&self) {
+        custom::clear();
+        let add = {
+            let mut ui = self.emoji_ui.borrow_mut();
+            ui.section = None;
+            ui.add.take()
+        };
+        if let Some(add) = add {
+            add.window.close();
+        }
+    }
+
+    // ---- Add emoji ----------------------------------------------------------
+
+    /// Opens Add emoji, with `space` chosen when given.
+    pub(super) fn open_add_emoji(self: &Rc<Self>, space: Option<String>) {
+        if let Some(add) = self.emoji_ui.borrow().add.as_ref() {
+            add.window.present();
+            return;
+        }
+        self.send_emoji(Operation::Catalog);
+        let (window, root, _) = self.admin_shell(custom::TITLE, 400);
+        let intro = hint(custom::DESCRIPTION);
+        root.append(&intro);
+
+        root.append(&heading(custom::CHOOSE_STEP));
+        root.append(&hint(custom::CHOOSE_HINT));
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let previews = ["light", "dark"].map(|tone| {
+            let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            frame.add_css_class("add-emoji-preview");
+            frame.add_css_class(tone);
+            // The dark one repeats the light one: screen readers skip it.
+            let image: gtk::Image = if tone == "light" {
+                crate::app::named("GtkImage", "Preview on a light background")
+            } else {
+                gtk::Image::builder()
+                    .accessible_role(gtk::AccessibleRole::Presentation)
+                    .build()
+            };
+            image.set_pixel_size(48);
+            image.set_hexpand(true);
+            image.set_vexpand(true);
+            frame.append(&image);
+            line.append(&frame);
+            image
+        });
+        let choose = button("Choose picture", "");
+        choose.set_valign(gtk::Align::Center);
+        line.append(&choose);
+        root.append(&line);
+
+        let name_label = heading(custom::NAME_STEP);
+        root.append(&name_label);
+        let name_line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        name_line.append(&label(":", &["muted"]));
+        let name = gtk::Entry::new();
+        name.set_placeholder_text(Some(custom::NAME_PLACEHOLDER));
+        name.set_max_length(34);
+        name.set_hexpand(true);
+        name.set_input_hints(gtk::InputHints::NO_SPELLCHECK);
+        name_label.set_mnemonic_widget(Some(&name));
+        name_line.append(&name);
+        name_line.append(&label(":", &["muted"]));
+        root.append(&name_line);
+        let spaces = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        root.append(&spaces);
+        let error = label("", &["error"]);
+        error.set_wrap(true);
+        error.set_xalign(0.0);
+        error.set_visible(false);
+        root.append(&error);
+        let cancel = button("Cancel", "");
+        let save = button("Save", "primary");
+        root.append(&actions(&cancel, &save));
+        window.set_child(Some(&root));
+
+        let weak = window.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                window.close();
+            }
+        });
+        let app = Rc::downgrade(self);
+        choose.connect_clicked(move |_| {
+            if let Some(app) = app.upgrade() {
+                app.choose_emoji_picture();
+            }
+        });
+        let app = Rc::downgrade(self);
+        save.connect_clicked(move |_| {
+            if let Some(app) = app.upgrade() {
+                app.save_emoji();
+            }
+        });
+        let app = Rc::downgrade(self);
+        name.connect_activate(move |_| {
+            if let Some(app) = app.upgrade() {
+                app.save_emoji();
+            }
+        });
+        let app = Rc::downgrade(self);
+        name.connect_changed(move |_| {
+            let Some(app) = app.upgrade() else { return };
+            if let Ok(ui) = app.emoji_ui.try_borrow()
+                && let Some(add) = ui.add.as_ref()
+            {
+                add.error.set_visible(false);
+            }
+            glib::idle_add_local_once(move || app.render_add_emoji());
+        });
+        let app = Rc::downgrade(self);
+        let closing = window.clone();
+        window.connect_close_request(move |_| {
+            if let Some(app) = app.upgrade() {
+                let mut ui = app.emoji_ui.borrow_mut();
+                if ui.add.as_ref().is_some_and(|add| add.window == closing) {
+                    ui.add = None;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        self.emoji_ui.borrow_mut().add = Some(AddDialog {
+            window: window.clone(),
+            choose: choose.clone(),
+            previews,
+            name,
+            spaces,
+            dropdown: None,
+            error,
+            save,
+            initial: space,
+            picture: None,
+            uploaded: None,
+            preparing: false,
+            saving: false,
+        });
+        self.render_add_emoji();
+        window.present();
+        choose.grab_focus();
+    }
+
+    /// The space chooser (shown when more than one space allows adding),
+    /// and what can be pressed now.
+    fn render_add_emoji(&self) {
+        let mut ui = self.emoji_ui.borrow_mut();
+        let Some(add) = ui.add.as_mut() else { return };
+        let spaces = custom::catalog().unwrap_or_default();
+        let allowed: Vec<_> = custom::creatable(&spaces);
+        let ids: Vec<String> = allowed.iter().map(|space| space.id.clone()).collect();
+        if allowed.len() > 1 {
+            if add.dropdown.as_ref().is_none_or(|(_, shown)| *shown != ids) {
+                let chosen = add
+                    .dropdown
+                    .as_ref()
+                    .and_then(|(dropdown, shown)| shown.get(dropdown.selected() as usize))
+                    .cloned()
+                    .or_else(|| add.initial.clone());
+                super::clear(&add.spaces);
+                let step = heading(custom::SPACE_STEP);
+                add.spaces.append(&step);
+                let names: Vec<&str> = allowed.iter().map(|space| space.name.as_str()).collect();
+                let dropdown = gtk::DropDown::from_strings(&names);
+                step.set_mnemonic_widget(Some(&dropdown));
+                if let Some(index) = chosen.and_then(|id| ids.iter().position(|item| *item == id)) {
+                    dropdown.set_selected(index as u32);
+                }
+                add.spaces.append(&dropdown);
+                add.dropdown = Some((dropdown, ids));
+            }
+        } else if add.dropdown.take().is_some() {
+            super::clear(&add.spaces);
+        }
+        let busy = add.preparing || add.saving;
+        add.choose.set_sensitive(!busy);
+        add.choose.set_label(if add.preparing {
+            "Preparing…"
+        } else if add.picture.is_some() {
+            "Choose another"
+        } else {
+            "Choose picture"
+        });
+        add.save
+            .set_label(if add.saving { "Saving…" } else { "Save" });
+        add.save.set_sensitive(
+            !busy
+                && add.picture.is_some()
+                && !add.name.text().trim().is_empty()
+                && !allowed.is_empty(),
+        );
+        add.name.set_sensitive(!add.saving);
+    }
+
+    fn choose_emoji_picture(self: &Rc<Self>) {
+        if self.chooser.borrow().is_some() {
+            return;
+        }
+        let parent = self
+            .emoji_ui
+            .borrow()
+            .add
+            .as_ref()
+            .map(|add| add.window.clone());
+        #[allow(deprecated)]
+        let dialog = gtk::FileChooserNative::new(
+            Some("Choose a picture"),
+            parent.as_ref(),
+            gtk::FileChooserAction::Open,
+            Some("Choose"),
+            Some("Cancel"),
+        );
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Pictures"));
+        for extension in caper_client::pictures::PICKER_EXTENSIONS {
+            filter.add_suffix(extension);
+        }
+        #[allow(deprecated)]
+        dialog.add_filter(&filter);
+        let app = self.clone();
+        #[allow(deprecated)]
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk::ResponseType::Accept
+                && let Some(path) = dialog.file().and_then(|file| file.path())
+            {
+                app.prepare_emoji(path);
+            }
+            dialog.destroy();
+            app.chooser.replace(None);
+        });
+        #[allow(deprecated)]
+        dialog.show();
+        self.chooser.replace(Some(dialog));
+    }
+
+    fn prepare_emoji(self: &Rc<Self>, path: PathBuf) {
+        let request = {
+            let mut ui = self.emoji_ui.borrow_mut();
+            ui.request += 1;
+            let request = ui.request;
+            let Some(add) = ui.add.as_mut() else { return };
+            add.preparing = true;
+            add.error.set_visible(false);
+            request
+        };
+        self.render_add_emoji();
+        self.send_emoji(Operation::Prepare {
+            request,
+            path,
+            animate: crate::images::motion(),
+        });
+    }
+
+    fn save_emoji(self: &Rc<Self>) {
+        let operation = {
+            let mut ui = self.emoji_ui.borrow_mut();
+            let Some(add) = ui.add.as_mut() else { return };
+            if add.saving || add.preparing {
+                return;
+            }
+            let name = custom::normalized_name(&add.name.text());
+            let spaces = custom::catalog().unwrap_or_default();
+            let allowed = custom::creatable(&spaces);
+            let chosen = add
+                .dropdown
+                .as_ref()
+                .and_then(|(dropdown, ids)| ids.get(dropdown.selected() as usize).cloned())
+                .or_else(|| {
+                    add.initial
+                        .clone()
+                        .filter(|id| allowed.iter().any(|space| space.id == *id))
+                })
+                .or_else(|| allowed.first().map(|space| space.id.clone()));
+            let failure = match (&add.picture, chosen) {
+                (None, _) => Err(custom::CHOOSE_FIRST),
+                _ if !custom::valid_name(&name) => Err(custom::NAME_RULE),
+                (_, None) => Err(custom::NO_SPACE),
+                (Some(picture), Some(space)) => Ok((picture.clone(), space)),
+            };
+            match failure {
+                Err(message) => {
+                    add.error.set_label(message);
+                    add.error.set_visible(true);
+                    return;
+                }
+                Ok((picture, space)) => {
+                    add.saving = true;
+                    add.error.set_visible(false);
+                    let uploaded = add
+                        .uploaded
+                        .as_ref()
+                        .filter(|(kept, kept_space, _)| {
+                            Arc::ptr_eq(kept, &picture) && *kept_space == space
+                        })
+                        .map(|(_, _, asset)| asset.clone());
+                    Operation::Add {
+                        space,
+                        picture,
+                        uploaded,
+                        name,
+                    }
+                }
+            }
+        };
+        self.render_add_emoji();
+        self.send_emoji(operation);
+    }
+
+    // ---- Manage space → Emoji ------------------------------------------------
+
+    /// The Emoji section of Manage space for `space`, loading its list.
+    pub(super) fn build_emoji_section(self: &Rc<Self>, body: &gtk::Box, space: &str) {
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = heading(custom::SECTION_TITLE);
+        title.set_hexpand(true);
+        title.set_xalign(0.0);
+        top.append(&title);
+        let add = button(custom::TITLE, "");
+        add.set_visible(false);
+        top.append(&add);
+        body.append(&top);
+        body.append(&hint(custom::SECTION_DESCRIPTION));
+        let error = label("", &["error"]);
+        error.set_wrap(true);
+        error.set_xalign(0.0);
+        error.set_visible(false);
+        body.append(&error);
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        body.append(&list);
+        let (app, id) = (Rc::downgrade(self), space.to_owned());
+        add.connect_clicked(move |_| {
+            if let Some(app) = app.upgrade() {
+                app.open_add_emoji(Some(id.clone()));
+            }
+        });
+        self.emoji_ui.borrow_mut().section = Some(Section {
+            space: space.to_owned(),
+            add,
+            error,
+            list,
+            loaded: None,
+            editing: None,
+            draft: String::new(),
+            confirming: None,
+            pending: false,
+            shown: None,
+        });
+        self.send_emoji(Operation::Space(space.to_owned()));
+    }
+
+    /// Draws the section's list from the last load; a picture arriving
+    /// redraws it.
+    pub(super) fn render_emoji_section(self: &Rc<Self>) {
+        let me = self
+            .state
+            .borrow()
+            .account
+            .as_ref()
+            .map(|account| account.id.clone());
+        let mut ui = self.emoji_ui.borrow_mut();
+        let Some(section) = ui.section.as_mut() else {
+            return;
+        };
+        // Manage space closed: the section went with it.
+        if section.list.root().is_none() {
+            ui.section = None;
+            return;
+        }
+        let Some(list) = section.loaded.clone() else {
+            return;
+        };
+        section.add.set_visible(list.can_create);
+        let shown = (
+            list.emojis
+                .iter()
+                .map(|emoji| {
+                    (
+                        emoji.id.clone(),
+                        emoji.name.clone(),
+                        self.images.custom_emoji_ready(Some(&emoji.emoji())),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            section.editing.clone(),
+            section.confirming.clone(),
+            section.pending,
+        );
+        if section.shown.as_ref() == Some(&shown) {
+            return;
+        }
+        section.shown = Some(shown);
+        super::clear(&section.list);
+        if list.emojis.is_empty() {
+            section.list.append(&hint(custom::SECTION_EMPTY));
+        }
+        for emoji in &list.emojis {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            row.add_css_class("space-emoji-row");
+            let picture =
+                self.images
+                    .reaction_emoji(&emoji.emoji().key(), Some(&emoji.emoji()), 32, "24pt");
+            picture.set_size_request(32, 32);
+            row.append(&picture);
+            if section.editing.as_deref() == Some(emoji.id.as_str()) {
+                let entry: gtk::Entry =
+                    crate::app::named("GtkEntry", &format!("New name for :{}:", emoji.name));
+                entry.set_text(&section.draft);
+                entry.set_max_length(34);
+                entry.set_hexpand(true);
+                entry.set_sensitive(!section.pending);
+                row.append(&entry);
+                let save: gtk::Button = crate::app::named("GtkButton", "Save name");
+                save.set_child(Some(&self.images.icon_image(
+                    crate::images::Icon::Check,
+                    "#b9bcbe",
+                    16,
+                )));
+                save.add_css_class("flat");
+                save.set_sensitive(!section.pending);
+                let cancel: gtk::Button = crate::app::named("GtkButton", "Cancel rename");
+                cancel.set_child(Some(&self.images.icon_image(
+                    crate::images::Icon::Close,
+                    "#b9bcbe",
+                    16,
+                )));
+                cancel.add_css_class("flat");
+                row.append(&save);
+                row.append(&cancel);
+                let app = Rc::downgrade(self);
+                entry.connect_changed(move |entry| {
+                    if let Some(app) = app.upgrade()
+                        && let Some(section) = app.emoji_ui.borrow_mut().section.as_mut()
+                    {
+                        section.draft = entry.text().into();
+                    }
+                });
+                let rename = {
+                    let (app, id) = (Rc::downgrade(self), emoji.id.clone());
+                    move || {
+                        if let Some(app) = app.upgrade() {
+                            app.rename_emoji(&id);
+                        }
+                    }
+                };
+                let again = rename.clone();
+                entry.connect_activate(move |_| again());
+                save.connect_clicked(move |_| rename());
+                let app = Rc::downgrade(self);
+                cancel.connect_clicked(move |_| {
+                    if let Some(app) = app.upgrade() {
+                        if let Some(section) = app.emoji_ui.borrow_mut().section.as_mut() {
+                            section.editing = None;
+                        }
+                        app.render_emoji_section();
+                    }
+                });
+                let focus = entry.clone();
+                glib::idle_add_local_once(move || {
+                    focus.grab_focus();
+                });
+            } else {
+                let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                text.set_hexpand(true);
+                let name = label(&format!(":{}:", emoji.name), &["author"]);
+                name.set_xalign(0.0);
+                text.append(&name);
+                let by = label(&emoji.added_by(), &["muted", "small"]);
+                by.set_xalign(0.0);
+                text.append(&by);
+                row.append(&text);
+                if list.editable(emoji, me.as_deref()) {
+                    if section.confirming.as_deref() == Some(emoji.id.as_str()) {
+                        let remove = button("Remove", "danger");
+                        remove.set_sensitive(!section.pending);
+                        let (app, id) = (Rc::downgrade(self), emoji.id.clone());
+                        remove.connect_clicked(move |_| {
+                            if let Some(app) = app.upgrade() {
+                                app.remove_emoji(&id);
+                            }
+                        });
+                        let keep = button("Cancel", "");
+                        let app = Rc::downgrade(self);
+                        keep.connect_clicked(move |_| {
+                            if let Some(app) = app.upgrade() {
+                                if let Some(section) = app.emoji_ui.borrow_mut().section.as_mut() {
+                                    section.confirming = None;
+                                }
+                                app.render_emoji_section();
+                            }
+                        });
+                        row.append(&keep);
+                        row.append(&remove);
+                    } else {
+                        for (icon, verb) in [
+                            (crate::images::Icon::Pencil, "Rename"),
+                            (crate::images::Icon::Trash, "Remove"),
+                        ] {
+                            let tool: gtk::Button =
+                                crate::app::named("GtkButton", &format!("{verb} :{}:", emoji.name));
+                            tool.set_child(Some(&self.images.icon_image(icon, "#b9bcbe", 16)));
+                            tool.add_css_class("flat");
+                            tool.set_tooltip_text(Some(verb));
+                            let (app, id, name) =
+                                (Rc::downgrade(self), emoji.id.clone(), emoji.name.clone());
+                            tool.connect_clicked(move |_| {
+                                let Some(app) = app.upgrade() else { return };
+                                if let Some(section) = app.emoji_ui.borrow_mut().section.as_mut() {
+                                    section.error.set_visible(false);
+                                    if verb == "Rename" {
+                                        section.draft.clone_from(&name);
+                                        section.editing = Some(id.clone());
+                                        section.confirming = None;
+                                    } else {
+                                        section.confirming = Some(id.clone());
+                                        section.editing = None;
+                                    }
+                                }
+                                app.render_emoji_section();
+                            });
+                            row.append(&tool);
+                        }
+                    }
+                }
+            }
+            section.list.append(&row);
+        }
+    }
+
+    fn rename_emoji(self: &Rc<Self>, id: &str) {
+        let operation = {
+            let mut ui = self.emoji_ui.borrow_mut();
+            let Some(section) = ui.section.as_mut() else {
+                return;
+            };
+            let name = custom::normalized_name(&section.draft);
+            if !custom::valid_name(&name) {
+                section.error.set_label(custom::NAME_RULE);
+                section.error.set_visible(true);
+                return;
+            }
+            section.pending = true;
+            section.error.set_visible(false);
+            Operation::Rename {
+                space: section.space.clone(),
+                id: id.to_owned(),
+                name,
+            }
+        };
+        self.send_emoji(operation);
+        self.render_emoji_section();
+    }
+
+    fn remove_emoji(self: &Rc<Self>, id: &str) {
+        let operation = {
+            let mut ui = self.emoji_ui.borrow_mut();
+            let Some(section) = ui.section.as_mut() else {
+                return;
+            };
+            section.pending = true;
+            section.error.set_visible(false);
+            Operation::Remove {
+                space: section.space.clone(),
+                id: id.to_owned(),
+            }
+        };
+        self.send_emoji(operation);
+        self.render_emoji_section();
+    }
+}

@@ -1298,16 +1298,36 @@ enum PendingAction { case retry, edit, dismiss }
             // Web's chip: the same Twemoji artwork as the hover bubble and
             // picker, then a bold count; terracotta when it includes you.
             let count = "\(reaction.authorIds.count)"
-            if let art = NativePresentation.emojiImage(reaction.emoji) {
+            let label = CustomEmojiRules.label(reaction.emoji, custom: reaction.custom)
+            if CustomEmojiRules.isCustom(reaction.emoji) {
+                // A space's custom emoji: its picture (`:name:` until it loads) before the count.
+                let art = button.subviews.compactMap { $0 as? AppKitReactionEmoji }.first ?? { () -> AppKitReactionEmoji in
+                    let art = AppKitReactionEmoji(side: 18, textSize: 11)
+                    art.translatesAutoresizingMaskIntoConstraints = false
+                    button.addSubview(art)
+                    NSLayoutConstraint.activate([art.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 8),
+                                                 art.centerYAnchor.constraint(equalTo: button.centerYAnchor)])
+                    return art
+                }()
+                art.show(reaction.emoji, custom: reaction.custom)
+                button.image = nil
+                button.contentInset(art.intrinsicContentSize.width + 8, trailing: 0)
+                art.changed = { [weak self, weak button, weak art] in
+                    guard let button, let art else { return }
+                    button.contentInset(art.intrinsicContentSize.width + 8, trailing: 0)
+                    self?.needsLayout = true; self?.heightChanged?()
+                }
+            } else if let art = NativePresentation.emojiImage(reaction.emoji) {
                 button.image = NSImage(cgImage: art, size: NSSize(width: 18, height: 18))
                 button.imagePosition = .imageLeading
                 button.imageHugsTitle = true
             }
-            button.attributedTitle = NSAttributedString(string: button.image == nil ? "\(reaction.emoji) \(count)" : " \(count)", attributes: [
+            let custom = CustomEmojiRules.isCustom(reaction.emoji)
+            button.attributedTitle = NSAttributedString(string: button.image == nil && !custom ? "\(reaction.emoji) \(count)" : " \(count)", attributes: [
                 .font: NativeStyle.font(12, bold: true),
                 .foregroundColor: selected ? NativeStyle.accentBright : NativeStyle.muted,
             ])
-            button.setAccessibilityLabel("\(reaction.emoji) \(count)")
+            button.setAccessibilityLabel("\(label) \(count)")
             button.isEnabled = canInteract
             button.setAccessibilityIdentifier(id)
             button.hoverChanged = { [weak self, weak button] entered in

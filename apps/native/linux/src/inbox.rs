@@ -646,6 +646,7 @@ impl App {
                     button.upcast_ref(),
                     "Add a reaction",
                     Default::default(),
+                    Some(app.reaction_custom()),
                     move |emoji, _| {
                         if let Some(app) = weak.upgrade() {
                             app.react_to_inbox(target.clone(), emoji);

@@ -148,7 +148,11 @@ impl Original {
                 &m.reactions
                     .iter()
                     .filter(|r| !r.author_ids.is_empty())
-                    .map(|r| format!("{} {}", r.emoji, r.author_ids.len()))
+                    .map(|r| {
+                        let custom = caper_client::custom_emoji::of(r);
+                        let label = caper_client::custom_emoji::label(&r.emoji, custom.as_ref());
+                        format!("{label} {}", r.author_ids.len())
+                    })
                     .collect::<Vec<_>>()
                     .join("  "),
             );

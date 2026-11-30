@@ -21,7 +21,8 @@ internal fun projectReactionIntents(
             if (authorId !in authors) authors += authorId
         } else authors.removeAll { it == authorId }
         if (authors.isEmpty()) reactions.remove(intent.emoji)
-        else reactions[intent.emoji] = MessageReaction(intent.emoji, authors)
+        // A new group draws with the custom emoji's details from the catalog until the server answers.
+        else reactions[intent.emoji] = MessageReaction(intent.emoji, authors, reactions[intent.emoji]?.custom ?: intent.custom)
     }
     return message.copy(reactions = reactions.values.toList())
 }

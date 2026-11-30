@@ -18,6 +18,11 @@ struct ActivityItem: Decodable, Identifiable, Sendable {
     let messageId: String?
     let threadRootId: String?
     let emoji: String?
+    /// A custom reaction's emoji; a malformed value decodes as nil.
+    var customEmoji: Lossy<CustomEmoji>? = nil
+
+    /// The reaction as text: the glyph, or `:name:` for a custom emoji.
+    var reactionText: String { emoji.map { CustomEmojiRules.label($0, custom: customEmoji?.value) } ?? "" }
 
     var canReply: Bool {
         ["message", "mention", "reply", "reaction"].contains(kind)
@@ -34,7 +39,7 @@ struct ActivityItem: Decodable, Identifiable, Sendable {
 
     var description: String? {
         switch kind {
-        case "reaction": "Reacted \(emoji ?? "") to your message"
+        case "reaction": "Reacted \(reactionText) to your message"
         case "direct.request": "Wants to send you messages"
         case "space.invitation": "Invited you to a space"
         case "channel.invitation": "Invited you to a private channel"
@@ -90,7 +95,7 @@ struct ActivityGroup: Identifiable, Sendable {
         case "mention": return "Mentioned you \(items.count) times"
         default:
             var seen = Set<String>()
-            let emojis = items.map { $0.emoji ?? "" }.filter { seen.insert($0).inserted }
+            let emojis = items.map(\.reactionText).filter { seen.insert($0).inserted }
             return "Reacted \(emojis.joined(separator: " ")) to your message"
         }
     }

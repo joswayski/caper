@@ -47,6 +47,8 @@ mod call;
 mod context;
 #[path = "editor.rs"]
 mod editor;
+#[path = "emoji.rs"]
+mod emoji;
 #[path = "feedback.rs"]
 mod feedback;
 #[path = "forward.rs"]
@@ -716,6 +718,8 @@ pub struct App {
     thread_link_preview: RefCell<caper_client::embeds::ComposerPreview>,
     shown_thread_preview: RefCell<Option<String>>,
     admin_window: RefCell<Option<admin::AdminWindow>>,
+    /// Add emoji and Manage space's Emoji section (`emoji`).
+    emoji_ui: RefCell<emoji::EmojiUi>,
     confirm_window: RefCell<Option<admin::ConfirmWindow>>,
     official_window: RefCell<Option<official::OfficialWindow>>,
     images: Rc<Images>,
@@ -1056,6 +1060,7 @@ pub fn start(
         rail_action: RefCell::default(),
         rail_drag: RefCell::default(),
         chooser: RefCell::default(),
+        emoji_ui: RefCell::default(),
         channel_ids: RefCell::default(),
         link_preview: RefCell::default(),
         shown_preview: RefCell::default(),
@@ -1141,6 +1146,7 @@ pub fn start(
                 button.upcast_ref(),
                 "Insert emoji",
                 HashSet::new(),
+                None,
                 move |emoji, _| {
                     let buffer = view.buffer();
                     buffer.insert_at_cursor(&emoji);
@@ -1204,6 +1210,9 @@ pub fn start(
                             pending.set(false);
                             app.state.borrow_mut().layout += 1;
                             app.render();
+                            // Custom emoji pictures outside the message list.
+                            crate::picker::refresh();
+                            app.render_emoji_section();
                         });
                     }
                 }
@@ -1948,6 +1957,7 @@ impl App {
             };
         }
         self.images.clear_pictures();
+        self.forget_emoji();
         self.ui.code.set_text("");
         self.ui.composer.view.buffer().set_text("");
         self.ui.thread_composer.view.buffer().set_text("");
@@ -4890,6 +4900,7 @@ impl App {
             anchor,
             "Add a reaction",
             mine,
+            Some(self.reaction_custom()),
             move |emoji, active| {
                 app.react(id.clone(), emoji, active);
             },
@@ -5081,6 +5092,7 @@ impl App {
                     event @ (Event::Profiled { .. }
                     | Event::AvatarHistory { .. }
                     | Event::Picture { .. }
+                    | Event::Emoji { .. }
                     | Event::OpenNotification { .. }
                     | Event::ActivityRead { .. }
                     | Event::SwitcherSpace { .. }
@@ -5136,6 +5148,9 @@ impl App {
                     target,
                     result,
                 } if epoch == self.state.borrow().epoch => self.picture_changed(target, result),
+                Event::Emoji { epoch, outcome } if epoch == self.state.borrow().epoch => {
+                    self.emoji_outcome(outcome)
+                }
                 Event::OpenNotification { epoch, alert } if epoch == self.state.borrow().epoch => {
                     self.open_alert(alert)
                 }

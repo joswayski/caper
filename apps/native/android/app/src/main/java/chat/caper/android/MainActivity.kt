@@ -188,6 +188,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.platform.LocalView
+import chat.caper.android.data.customEmojiKey
+import chat.caper.android.data.customEmojiLabel
+import chat.caper.android.data.customEmojiMatches
 import chat.caper.android.data.WhatsNewSnapshot
 import chat.caper.android.data.AttachCapacity
 import chat.caper.android.data.AttachmentPolicy
@@ -3531,7 +3534,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     }
     pickerTarget?.let { target ->
         val canReact = state.canParticipate && (state.chatAuthorId ?: state.account?.id) != null
-        if (canReact) EmojiPicker(onDismiss = { pickerTarget = null }) { emoji ->
+        if (canReact) EmojiPicker(onDismiss = { pickerTarget = null }, reactions = viewModel) { emoji ->
             pickerTarget = null
             Haptics.tap(view)
             viewModel.setReaction(target.id, emoji, true)
@@ -4193,7 +4196,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
             onHistory = { actionTarget = null; historyTarget = current },
             onViewReactions = { current.reactions.firstOrNull()?.let { reactorsTarget = current.id to it.emoji }; actionTarget = null })
     }
-    pickerTarget?.let { target -> EmojiPicker({ pickerTarget = null }) { emoji -> pickerTarget = null; Haptics.tap(view); viewModel.setReaction(target.id, emoji, true) } }
+    pickerTarget?.let { target -> EmojiPicker({ pickerTarget = null }, reactions = viewModel) { emoji -> pickerTarget = null; Haptics.tap(view); viewModel.setReaction(target.id, emoji, true) } }
     forwardTarget?.let { target -> key(target.id) { ForwardPickerSheet(target, viewModel) { forwardTarget = null } } }
     reactorsTarget?.let { (id, emoji) ->
         state.pinnedMessages.find { it.id == id }?.let { current ->
@@ -4239,32 +4242,53 @@ internal val emojiPickerOrder: Comparator<EmojiEntry> = compareBy<EmojiEntry>(
     },
 )
 
-@Composable internal fun EmojiPicker(onDismiss: () -> Unit, title: String = "Add reaction", select: (String) -> Unit) {
+/** [reactions]: a reaction picker, which also offers your spaces' custom emoji and Add emoji. Message text stays standard. */
+@Composable internal fun EmojiPicker(onDismiss: () -> Unit, title: String = "Add reaction", reactions: CaperViewModel? = null, select: (String) -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = MaterialTheme.shapes.medium, color = SurfaceRaised, border = BorderStroke(1.dp, Border), modifier = Modifier.swipeCancelsPresses().fillMaxWidth().heightIn(min = 420.dp, max = 520.dp)) {
-            EmojiPickerContent(onDismiss, title, select)
+            EmojiPickerContent(onDismiss, title, reactions, select)
         }
     }
 }
 
-@Composable internal fun EmojiPickerContent(onDismiss: () -> Unit, title: String = "Insert emoji", select: (String) -> Unit) {
+/** One picker cell: a standard emoji, or a space's custom emoji. */
+private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: CustomEmoji?)
+
+@Composable internal fun EmojiPickerContent(onDismiss: () -> Unit, title: String = "Insert emoji", reactions: CaperViewModel? = null, select: (String) -> Unit) {
     val context = LocalContext.current
     // Picker order, as on web: smileys and people first, flags last.
     val catalog = remember { EmojiArtwork.catalog(context).filter { it.selectable }.sortedWith(emojiPickerOrder) }
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf(emojiPickerCategories.first().first) }
+    var adding by remember { mutableStateOf(false) }
+    // Show the last list at once and refresh it each time a reaction picker opens; a failure leaves none.
+    val emojiSpaces = reactions?.state?.collectAsState()?.value?.emojiSpaces
+    if (reactions != null) LaunchedEffect(Unit) { reactions.loadEmojiSpaces() }
+    val spaces = emojiSpaces.orEmpty().filter { it.emojis.isNotEmpty() }
+    val canAdd = reactions != null && emojiSpaces.orEmpty().any { it.canCreate }
+    val space = spaces.firstOrNull { "space:${it.id}" == category }
+    // A space whose emoji were all removed falls back to the first category.
+    val current = if (space != null || emojiPickerCategories.any { it.first == category }) category else emojiPickerCategories.first().first
     val grid = rememberLazyGridState()
-    LaunchedEffect(category, query) { grid.scrollToItem(0) }
-    val shown = remember(query, category, catalog) {
+    LaunchedEffect(current, query) { grid.scrollToItem(0) }
+    val shown = remember(query, current, catalog, spaces) {
         val needle = query.trim().lowercase(Locale.ROOT)
-        if (needle.isEmpty()) catalog.filter { it.category == category }
-        else catalog.filter { it.name.lowercase(Locale.ROOT).contains(needle) || it.keywords.lowercase(Locale.ROOT).contains(needle) || it.category.replace('_', ' ').contains(needle) }
+        val custom = spaces.flatMap { item -> item.emojis.map { item.id to it } }
+            .filter { (spaceId, emoji) -> if (needle.isEmpty()) "space:$spaceId" == current else customEmojiMatches(emoji.name, needle) }
+            .map { (_, emoji) -> PickerChoice(customEmojiKey(emoji.id), null, emoji) }
+            .distinctBy { it.key }
+        val standard = when {
+            needle.isNotEmpty() -> catalog.filter { it.name.lowercase(Locale.ROOT).contains(needle) || it.keywords.lowercase(Locale.ROOT).contains(needle) || it.category.replace('_', ' ').contains(needle) }
+            current.startsWith("space:") -> emptyList()
+            else -> catalog.filter { it.category == current }
+        }.map { PickerChoice(it.id, it, null) }
+        custom + standard
     }
     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) { Text(title, Modifier.weight(1f), fontWeight = FontWeight.Bold); TextButton(onDismiss, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Close") } }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             emojiPickerCategories.forEach { (id, name, icon) ->
-                val active = query.isBlank() && category == id
+                val active = query.isBlank() && current == id
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconButton({ category = id; query = "" }, Modifier.size(48.dp).semantics { contentDescription = name; selected = active }) {
                         EmojiImage(icon, null, Modifier.size(22.dp))
@@ -4272,16 +4296,42 @@ internal val emojiPickerOrder: Comparator<EmojiEntry> = compareBy<EmojiEntry>(
                     Box(Modifier.width(44.dp).height(2.dp).background(if (active) TerracottaBright else Color.Transparent))
                 }
             }
-        }
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search emoji") }, singleLine = true)
-        Text(if (query.isBlank()) emojiPickerCategories.first { it.first == category }.second else "Search results", color = TextMuted, fontWeight = FontWeight.Bold)
-        if (shown.isEmpty()) Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { Text("No emoji found.", color = TextMuted) }
-        else LazyVerticalGrid(GridCells.Adaptive(48.dp), state = grid, modifier = Modifier.weight(1f)) {
-            gridItems(shown, key = { it.id }) { entry ->
-                IconButton({ select(entry.emoji) }, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = entry.name }) { EmojiImage(entry.emoji, null, Modifier.size(30.dp)) }
+            // Each of your spaces with emoji, after the standard categories, by its icon or initial.
+            spaces.forEach { item ->
+                val active = query.isBlank() && current == "space:${item.id}"
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton({ category = "space:${item.id}"; query = "" }, Modifier.size(48.dp).semantics { contentDescription = item.name; selected = active }) {
+                        EmojiSpaceTab(item.name, item.iconAsset, item.iconUrl)
+                    }
+                    Box(Modifier.width(44.dp).height(2.dp).background(if (active) TerracottaBright else Color.Transparent))
+                }
             }
         }
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search emoji") }, singleLine = true)
+        Text(when {
+            query.isNotBlank() -> "Search results"
+            space != null -> space.name
+            else -> emojiPickerCategories.first { it.first == current }.second
+        }, color = TextMuted, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (shown.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f, fill = false).height(120.dp), contentAlignment = Alignment.Center) { Text("No emoji found.", color = TextMuted) }
+        else LazyVerticalGrid(GridCells.Adaptive(48.dp), state = grid, modifier = Modifier.weight(1f)) {
+            gridItems(shown, key = { it.key }) { choice ->
+                val custom = choice.custom
+                if (custom != null) IconButton({ select(choice.key) }, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = customEmojiLabel(custom) }) {
+                    ReactionEmoji(choice.key, custom, 30.dp)
+                } else {
+                    val entry = checkNotNull(choice.entry)
+                    IconButton({ select(entry.emoji) }, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = entry.name }) { EmojiImage(entry.emoji, null, Modifier.size(30.dp)) }
+                }
+            }
+        }
+        if (canAdd) OutlinedButton({ adding = true }, shape = MaterialTheme.shapes.small, colors = neutralOutlinedButtonColors(), border = BorderStroke(1.dp, Border)) {
+            Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Add emoji")
+        }
     }
+    if (adding && reactions != null) AddEmojiDialog(reactions, space?.takeIf { it.canCreate }?.id) { adding = false }
 }
 @Composable private fun ReplyContext(reference: MessageReply, state: MessageRowState, motionKey: String, onOpen: (() -> Unit)? = null) {
     val hidden = reference.author.id in state.blockedIds && reference.author.id != (state.chatAuthorId ?: state.account?.id)
@@ -5577,6 +5627,9 @@ internal fun counterTone(count: Int): Color {
     CaperDialog("Manage space", close, wide = true, description = "Only the owner can change this space and its membership.") {
         state.error?.let { Text(it, color = ErrorText, fontSize = 12.sp) }
         SpaceIconSection(state, detail, viewModel)
+        HorizontalDivider(color = Border)
+        SpaceEmojiSection(state, detail.space.id, viewModel)
+        HorizontalDivider(color = Border)
         val canRename = !state.busy && name.isNotBlank() && name.trim() != detail.space.name
         // Web validates on submit and says why (spaces/client.ts spaceNameError); Done saves too.
         fun rename() { spaceNameError(name)?.let { nameError = it } ?: viewModel.renameSpace(name) }

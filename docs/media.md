@@ -2623,9 +2623,83 @@ where the package's last name is slang or a category; regenerate it with
 `node scripts/emoji-labels.mjs`, then `node scripts/native-emoji.mjs
 --catalog-only`. Composer suggestions rank exact, prefix, keyword and substring
 matches, preferring shorter names. Names are labels, not stored identifiers.
-Message text does not convert `:name:` shortcodes. Custom emoji would need an
-authorized catalog, stable asset IDs, API support alongside Unicode, and rendering
-in every client; the API accepts only standard Unicode emoji.
+Message text does not convert `:name:` shortcodes, and custom emoji are
+reactions only (see below).
+
+### Custom emoji
+
+Members of a space add their own emoji: small still or animated images (GIF,
+animated WebP or APNG) with a name. Anyone in that space can react with them in
+any conversation, DMs included; anyone who can react may join a reaction that
+already uses one. Who may add them comes from [space permissions](#space-roles-and-permissions):
+`CREATE_EXPRESSIONS` (members by default) adds emoji and renames or removes your
+own, `MANAGE_EXPRESSIONS` (owner and administrators) renames or removes anyone's.
+There is no per-space limit. Message text and channel categories stay standard
+emoji.
+
+**Storage.** An emoji is a `space_emojis` row (`external_id`, `space_id`, `name`,
+`created_by`, `deleted_at`) over an `assets` row with purpose `emoji`, uploaded
+through the [picture flow](#custom-profile-pictures-and-space-icons). Its image
+never changes. Names are 2–32 lowercase letters, digits or underscores (input
+may include colons and capitals), unique among a space's current emoji.
+Removing one sets `deleted_at` and frees its name: reactions that used it keep
+showing it and can still be joined or left, but nothing can start a new reaction
+with it and pickers drop it. Emoji images are never purged; an uploaded image
+never named is purged after 24 hours.
+
+**Reactions.** A reaction's `emoji` is a Unicode emoji or `custom:{id}` (a
+12-character ID). Starting a reaction with `custom:{id}` needs an active emoji
+from a space you belong to (`409 emoji_unavailable` otherwise). Reaction groups in
+snapshots, `message.reactions` events and the who-reacted list add
+`custom: {id, name, emojiAsset, emojiUrl}`. The name is the one current when the
+group last changed; the who-reacted list always has the current name.
+`emojiAsset` is signed into `emojiUrl` as responses and socket frames leave,
+like profile pictures. Inbox reaction items add `customEmoji` (same shape, or
+null). Quick reactions count standard emoji only. Clients label a custom emoji
+`:name:` and, until its picture loads or when it fails, show that label.
+
+**Uploads.** Clients prepare the image before upload so it fits: stills scale to
+fit 128 × 128 on a transparent square and re-encode (WebP, else PNG); GIFs keep
+every frame, center-cropped square and shrinking to 128 px (then fewer frames)
+until the file is at most 256 KB; animated WebP or APNG upload unchanged only when already within 256 px
+and 256 KB. The server accepts at most 256 KB and 256 × 256, checked against the
+stored bytes like other pictures. Emoji uploads have their own daily limit (200
+per person), apart from picture changes.
+
+1. `POST /api/assets` with `purpose:"emoji"`, `spaceId`, `filename`,
+   `contentType`, `byteSize`, `width`, `height` (`404` without
+   `CREATE_EXPRESSIONS`); `PUT` the bytes; `POST /api/assets/{id}/complete`.
+   Completion applies nothing.
+2. `POST /api/spaces/{space}/emojis` with `{asset, name}` names it: `201` with
+   the emoji. Retrying with the same upload and name returns it with `200`.
+   `409 emoji_name_taken` keeps the upload, so another name can be tried.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/emojis` | `{spaces:[{id,name,iconAsset,iconUrl,canCreate,emojis:[{id,name,emojiAsset,emojiUrl}]}]}`: each of your spaces in your rail order, with its active emoji (oldest first) and whether you may add more, for pickers and the Add emoji form. |
+| `GET /api/spaces/{space}/emojis` | Members only: `{emojis:[{id,spaceId,name,emojiAsset,emojiUrl,createdAt,creator:{id,username,displayName}}],canCreate,canManage}`. |
+| `POST /api/spaces/{space}/emojis` | Name an uploaded image (above). |
+| `PATCH /api/spaces/{space}/emojis/{emoji}` | `{name}`: rename. |
+| `DELETE /api/spaces/{space}/emojis/{emoji}` | Remove (`204`). |
+
+An emoji you may not edit is `404`, like one that doesn't exist.
+
+**Clients.** Every client:
+
+- Draws custom reactions from `emojiUrl` in chips, hover tooltips, the
+  who-reacted list and inbox rows, cached by `emojiAsset`, animating like
+  profile pictures (reduced motion shows the first frame).
+- Loads `GET /api/emojis` when a reaction picker opens (showing the last list
+  meanwhile). Each space with emoji gets a category after the standard ones,
+  with the space's icon or initial as its tab; search also matches custom
+  names. Choosing one reacts with `custom:{id}`.
+- Offers **Add emoji** in the reaction picker when you may add emoji to any
+  space (`canCreate`). It opens a form: choose an image,
+  see it on light and dark backgrounds, name it (suggested from the file name),
+  pick the space when there is more than one, and Save.
+- Lists a space's emoji in its settings (**Emoji**), with who added each, Add
+  emoji, and rename and remove where the API allows them (`canCreate` for your
+  own, `canManage` for anyone's).
 
 ### Reaction API
 
@@ -5635,7 +5709,7 @@ initial.
 
 ### Storage, delivery and retention
 
-Pictures reuse the [upload pipeline](#uploads-and-attachments): an `assets` row
+Pictures, and [custom emoji](#custom-emoji), reuse the [upload pipeline](#uploads-and-attachments): an `assets` row
 (`purpose` `avatar` or `space_icon`), bytes `PUT` to the private R2 bucket at
 `original/{id}`, and delivery through the signed CDN Worker
 (`/assets/{id}?exp=&sig=`). Migration `202610140001_pictures.sql` adds the
@@ -5834,8 +5908,8 @@ The badge total is the inbox's unfiltered unread count, not a push count.
 ## Public stats
 
 `caper.chat/stats` shows all-time totals: accounts, spaces, channels and
-messages, with reactions, voice messages and other attachments as sub-lines
-under messages, the five most used reaction emoji (drawn with the app's Twemoji set),
+messages, with reactions (and how many use custom emoji), voice messages and other attachments as sub-lines
+under messages, the five most used standard reaction emoji (drawn with the app's Twemoji set),
 minutes in voice (voice history started in November 2026; the sum of every
 participant's stay) with the call count, average call length and (once more than
 one call exists) longest call underneath, and Caper squishes with dizzy flings
@@ -5860,7 +5934,10 @@ counted up to now). Clients batch Caper squishes and dizzy flings to
 network, never sent unless interacted with), updating aggregate per-client
 totals in `caper_squish_totals` and, when signed in, the caller's lifetime
 counters in `user_caper_squishes` (readable by that account via
-`GET /api/account/squishes`). The `/api/stats` response carries
+`GET /api/account/squishes`). `customReactions` counts the reactions using a
+[custom emoji](#custom-emoji) and `customEmojis` the emoji spaces currently
+have; custom emoji never appear in `topReactions`, since their names and images
+belong to their spaces. The `/api/stats` response carries
 counts and `updatedAt` only, never names or per-space figures.
 
 The page's `og:title`, `og:description` and `description` tags are rendered on

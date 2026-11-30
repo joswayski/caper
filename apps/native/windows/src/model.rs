@@ -54,6 +54,8 @@ pub struct Reaction {
     pub count: u32,
     /// The signed-in account reacted with it.
     pub mine: bool,
+    /// A custom emoji's name and picture.
+    pub custom: Option<caper_client::custom_emoji::CustomEmoji>,
 }
 
 /// The message a reply quotes, drawn in a panel above it.
@@ -694,6 +696,7 @@ impl Conversation {
                     emoji: REACTIONS[(i as usize * 2 + author) % REACTIONS.len()].into(),
                     count: 1 + rng.below(9) as u32,
                     mine: false,
+                    custom: None,
                 })
                 .collect()
         } else {

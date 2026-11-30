@@ -699,7 +699,18 @@ private final class AppKitPointerPassthroughView: NSView {
         setAccessibilityRole(.staticText)
         setAccessibilityIdentifier("reaction-tooltip")
         let art: NSView
-        if let entry = EmojiArtwork.entry(for: emoji), let image = EmojiArtwork.image(for: entry) {
+        if CustomEmojiRules.isCustom(emoji) {
+            // A space's custom emoji, large; `:name:` until its picture loads.
+            let chat = model.chat
+            let message = chat.displayedMessages.first { $0.id == messageID } ?? chat.displayedPins.first { $0.id == messageID }
+            let view = AppKitReactionEmoji(side: 32, textSize: 13)
+            view.show(emoji, custom: message.flatMap { chat.customEmoji(for: $0, emoji: emoji) })
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+            view.changed = { [weak self, weak view] in view?.invalidateIntrinsicContentSize(); self?.changed?() }
+            art = view
+        } else if let entry = EmojiArtwork.entry(for: emoji), let image = EmojiArtwork.image(for: entry) {
             // The artwork is 128 pixels, so 32 points stays crisp on Retina displays.
             let view = NSImageView(image: NSImage(cgImage: image, size: NSSize(width: 32, height: 32)))
             view.imageScaling = .scaleProportionallyDown
@@ -941,7 +952,7 @@ public enum AppKitComposerCounter {
         let chat = model.chat, context = model.chat.editingContext
         guard chat.canInteract, !message.isDeleted, chat.channelID == message.channelId else { return }
         showController(from: anchor, composer: composer, reactionMessageID: message.id) { close in
-            AppKitReactionPicker(close: close) { emoji in
+            AppKitReactionPicker(custom: true, close: close) { emoji in
                 close()
                 Task {
                     guard chat.editingContext == context, chat.canInteract,

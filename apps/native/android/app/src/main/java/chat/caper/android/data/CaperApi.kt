@@ -524,14 +524,16 @@ class CaperApi(
         post("/api/assets/${id.assetPathId()}/complete", token = token)
 
     /**
-     * Reserves your profile picture ([spaceId] null) or the icon of a space you own: the exact
-     * bytes, type and pixel size to upload. No channel, preview or source size.
+     * Reserves your profile picture ([spaceId] null), the icon of a space you own, or an emoji
+     * for a space ([purpose] `emoji`): the exact bytes, type and pixel size to upload. No
+     * channel, preview or source size.
      */
     suspend fun createPicture(
         token: String, spaceId: String?, filename: String, contentType: String, byteSize: Long, width: Int, height: Int,
+        purpose: String = if (spaceId == null) "avatar" else "spaceIcon",
     ): AssetReservation {
         val reservation: AssetReservation = post("/api/assets", buildJsonObject {
-            put("purpose", if (spaceId == null) "avatar" else "spaceIcon")
+            put("purpose", purpose)
             if (spaceId != null) put("spaceId", spaceId.pathId())
             put("filename", filename); put("contentType", contentType); put("byteSize", byteSize)
             put("width", width); put("height", height)
@@ -667,6 +669,36 @@ class CaperApi(
             buildJsonObject { put("active", active) }.toString(), mapOf("x-caper-chat-token" to chatToken),
         )
         return update.validated(channel, message)
+    }
+
+    /** Your spaces' custom emoji, in rail order, for reaction pickers and the Add emoji form. */
+    suspend fun emojiCatalog(token: String): List<EmojiSpace> =
+        emojiCatalogOf(get<kotlinx.serialization.json.JsonElement>("/api/emojis", token))
+
+    /** Members only: a space's emoji with who added each, and what you may change. */
+    suspend fun spaceEmojis(token: String, space: String): SpaceEmojiList =
+        spaceEmojiListOf(get<kotlinx.serialization.json.JsonElement>("/api/spaces/${space.pathId()}/emojis", token))
+
+    /** Names an uploaded emoji image ([asset]), adding it to the space. A retry with the same upload and name returns it again. */
+    suspend fun addEmoji(token: String, space: String, asset: String, name: String): CustomEmoji = customEmojiOf(
+        post<kotlinx.serialization.json.JsonElement>(
+            "/api/spaces/${space.pathId()}/emojis", buildJsonObject { put("asset", asset.assetPathId()); put("name", name) }, token,
+        ),
+    ) ?: throw IOException("Your emoji couldn’t be added. Try again.")
+
+    suspend fun renameEmoji(token: String, space: String, emoji: String, name: String): CustomEmoji = customEmojiOf(
+        request<kotlinx.serialization.json.JsonElement>(
+            "/api/spaces/${space.pathId()}/emojis/${emoji.pathId()}", "PATCH", token, buildJsonObject { put("name", name) }.toString(),
+        ),
+    ) ?: throw IOException("Your emoji couldn’t be renamed. Try again.")
+
+    /** Already removed (`404`) counts as removed. */
+    suspend fun removeEmoji(token: String, space: String, emoji: String) {
+        try {
+            request<Unit>("/api/spaces/${space.pathId()}/emojis/${emoji.pathId()}", "DELETE", token)
+        } catch (error: ApiException) {
+            if (error.status != 404) throw error
+        }
     }
 
     suspend fun createSpace(token: String, name: String): Space = post(

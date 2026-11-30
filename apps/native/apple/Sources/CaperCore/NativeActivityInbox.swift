@@ -166,7 +166,7 @@ import AppKit
         let popover = NSPopover(); popover.behavior = .transient
         let account = model.account?.id
         let close = { [weak popover] in popover?.animates = false; popover?.close() }
-        popover.contentViewController = AppKitReactionPicker(close: close) { [model, weak popover] emoji in
+        popover.contentViewController = AppKitReactionPicker(custom: true, close: close) { [model, weak popover] emoji in
             popover?.animates = false; popover?.close()
             Task { if model.account?.id == account { await model.reactToActivity(item, emoji: emoji) } }
         }

@@ -4,6 +4,7 @@ use crate::avatars::{self, Avatar};
 use crate::gfx::{Gfx, fill_round, rect, stroke_round};
 use crate::overlay::{Dialog, Kind, Part, Rect, height, layout, width};
 use crate::{App, EV_FOCUS, EV_SCREEN, theme::*};
+use caper_client::custom_emoji::{self, CustomEmoji};
 use caper_client::model::{self, Reaction, Reactor};
 use caper_client::reactions::{ReactorCache, ReactorState};
 use windows::Win32::Graphics::Direct2D::*;
@@ -13,7 +14,11 @@ use windows::core::Result;
 #[derive(PartialEq)]
 struct Shown {
     tabs: Vec<(String, usize)>,
+    /// Each tab's custom emoji, and whether its picture is ready.
+    customs: Vec<(Option<CustomEmoji>, bool)>,
     selected: String,
+    /// `:name:`, or the glyph for an emoji without a catalog name.
+    label: String,
     people: std::result::Result<Vec<Reactor>, bool>,
 }
 
@@ -50,12 +55,26 @@ impl Shown {
                 .collect()
         })
         .ok_or(failed);
+        let shown: Vec<&Reaction> = reactions
+            .iter()
+            .filter(|r| !r.author_ids.is_empty())
+            .collect();
+        let groups = cached.map_or(&[][..], |c| c.groups.as_slice());
         Some(Self {
-            tabs: reactions
+            tabs: shown
                 .iter()
-                .filter(|r| !r.author_ids.is_empty())
                 .map(|r| (r.emoji.clone(), r.author_ids.len()))
                 .collect(),
+            customs: shown
+                .iter()
+                .map(|r| {
+                    let custom = custom_emoji::of(r);
+                    let ready = custom.as_ref().is_some_and(crate::avatars::emoji_ready);
+                    (custom, ready)
+                })
+                .collect(),
+            label: custom_emoji::summary_name(current, groups)
+                .map_or_else(|| current.emoji.clone(), |name| format!(":{name}:")),
             selected: current.emoji.clone(),
             people,
         })
@@ -83,15 +102,16 @@ impl Dialog {
             Part::Retry => "Retry".into(),
             Part::Loading => "Loading reactions…".into(),
             Part::Error => "Couldn’t load reactions.".into(),
-            Part::Label => caper_client::emoji::name(&v.shown.selected)
-                .map_or_else(|| v.shown.selected.clone(), |n| format!(":{n}:")),
+            Part::Label => v.shown.label.clone(),
             Part::ReactorTab(k) => {
                 v.shown
                     .tabs
                     .get(k)
                     .map_or_else(String::new, |(emoji, count)| {
+                        let custom = v.shown.customs.get(k).and_then(|c| c.0.as_ref());
                         format!(
-                            "{emoji}, {count}{}",
+                            "{}, {count}{}",
+                            custom_emoji::label(emoji, custom),
                             if *emoji == v.shown.selected {
                                 ", selected"
                             } else {
@@ -155,13 +175,14 @@ impl Dialog {
         let mut parts = Vec::new();
         let (mut x, mut y) = (0.0, 0.0);
         for (k, (emoji, count)) in v.shown.tabs.iter().enumerate() {
-            let tw = (width(&layout(
-                g,
-                &format!("{emoji}  {count}"),
-                &g.formats.button,
-                inner,
-            )?) + 20.0)
-                .min(inner);
+            let custom = v.shown.customs.get(k).and_then(|c| c.0.clone());
+            let text = format!(
+                "{}  {count}",
+                crate::emoji::reaction_text(emoji, custom.as_ref())
+            );
+            let l = layout(g, &text, &g.formats.button, inner)?;
+            crate::emoji::apply_reactions(&l, &text, custom.as_slice(), 14.0, 1.0)?;
+            let tw = (width(&l) + 20.0).min(inner);
             if x > 0.0 && x + tw > inner {
                 x = 0.0;
                 y += 38.0;
@@ -280,11 +301,17 @@ impl Dialog {
                             },
                         );
                     }
+                    let custom = match p {
+                        Part::ReactorTab(k) => v.shown.customs.get(k).and_then(|c| c.0.clone()),
+                        _ => None,
+                    };
                     let label = match p {
                         Part::Close => "×".into(),
-                        Part::ReactorTab(k) => {
-                            format!("{}  {}", v.shown.tabs[k].0, v.shown.tabs[k].1)
-                        }
+                        Part::ReactorTab(k) => format!(
+                            "{}  {}",
+                            crate::emoji::reaction_text(&v.shown.tabs[k].0, custom.as_ref()),
+                            v.shown.tabs[k].1
+                        ),
                         _ => self.reactor_name(p),
                     };
                     let format = if p == Part::Title {
@@ -295,6 +322,7 @@ impl Dialog {
                         &g.formats.dialog_note
                     };
                     let l = layout(g, &label, format, if button(p) { w - 16.0 } else { w })?;
+                    crate::emoji::apply_reactions(&l, &label, custom.as_slice(), 14.0, 1.0)?;
                     crate::text::draw(
                         dc,
                         &l,
@@ -489,10 +517,12 @@ mod tests {
         let thumbs = Reaction {
             emoji: "👍".into(),
             author_ids: vec!["bob".into(), "me".into()],
+            custom: None,
         };
         let party = Reaction {
             emoji: "🎉".into(),
             author_ids: vec!["bob".into()],
+            custom: None,
         };
         let mut cache = ReactorCache {
             revision: "4".into(),
@@ -514,6 +544,7 @@ mod tests {
         cache.groups.push(ReactorGroup {
             emoji: "👍".into(),
             authors: vec![bob.clone()],
+            custom: None,
         });
         let view = Shown::new(&[thumbs.clone(), party], "🎉", Some(&cache), &me).unwrap();
         assert_eq!(view.selected, "🎉");
@@ -525,6 +556,7 @@ mod tests {
         let own = Reaction {
             emoji: "👍".into(),
             author_ids: vec!["me".into()],
+            custom: None,
         };
         assert_eq!(
             Shown::new(&[own], "👍", Some(&cache), &me)

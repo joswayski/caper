@@ -187,9 +187,11 @@ impl Reactions {
                     reaction.author_ids.push(author.to_owned());
                 }
             } else if intent.desired {
+                // A group this starts draws its custom emoji from the catalog.
                 projected.push(Reaction {
                     emoji: emoji.clone(),
                     author_ids: vec![author.to_owned()],
+                    custom: crate::custom_emoji::known(emoji),
                 });
             }
         }
@@ -287,8 +289,9 @@ pub fn reactor_summary(
     reaction: &Reaction,
     self_id: Option<&str>,
 ) -> String {
-    let name = crate::emoji::name(&reaction.emoji);
     let groups = cache.map_or(&[][..], |cached| cached.groups.as_slice());
+    let name = crate::custom_emoji::summary_name(reaction, groups);
+    let name = name.as_deref();
     match crate::model::reactor_list(groups, reaction, self_id) {
         Some(authors) => crate::model::reactor_summary(&authors, self_id, name, &reaction.emoji),
         None => {
@@ -342,10 +345,12 @@ mod tests {
             Reaction {
                 emoji: "👍".into(),
                 author_ids: vec!["me".into(), "other".into(), "gateway".into()],
+                custom: None,
             },
             Reaction {
                 emoji: "🎉".into(),
                 author_ids: vec!["other".into()],
+                custom: None,
             },
         ];
 
@@ -362,6 +367,7 @@ mod tests {
         let only_me = vec![Reaction {
             emoji: "👍".into(),
             author_ids: vec!["me".into()],
+            custom: None,
         }];
         assert!(
             state
@@ -376,6 +382,35 @@ mod tests {
     }
 
     #[test]
+    fn optimistic_reactions_keep_custom_emoji_details() {
+        let parrot = crate::custom_emoji::CustomEmoji {
+            id: "optimistic01".into(),
+            name: "parrot".into(),
+            emoji_asset: "AAAAAAAAAAAAAAAAAAAA".into(),
+            emoji_url: Some("https://cdn/parrot".into()),
+        };
+        let mut state = Reactions::default();
+        // Joining a group keeps the snapshot's details.
+        state.set("m", "custom:optimistic01", true);
+        let snapshot = vec![Reaction {
+            emoji: "custom:optimistic01".into(),
+            author_ids: vec!["other".into()],
+            custom: Some(parrot.clone()),
+        }];
+        let joined = state.projected(&snapshot, "m", Some("me"));
+        assert_eq!(joined[0].author_ids, ["other", "me"]);
+        assert_eq!(joined[0].custom.as_ref(), Some(&parrot));
+        // Starting one takes them from the picker's catalog.
+        crate::custom_emoji::remember(&parrot);
+        let started = state.projected(&[], "m", Some("me"));
+        assert_eq!(started[0].custom.as_ref(), Some(&parrot));
+        assert_eq!(
+            reactor_summary(None, &started[0], Some("me")),
+            "You reacted with :parrot:"
+        );
+    }
+
+    #[test]
     fn failed_reaction_overlay_rolls_back_without_hiding_other_authors() {
         let mut state = Reactions::default();
         state.pending.insert(
@@ -385,6 +420,7 @@ mod tests {
         let authoritative = vec![Reaction {
             emoji: "👍".into(),
             author_ids: vec!["me".into(), "other".into()],
+            custom: None,
         }];
         assert_eq!(
             state.projected(&authoritative, "message", Some("me")),

@@ -36,6 +36,8 @@ pub(crate) enum Purpose {
     Attachment,
     Avatar,
     SpaceIcon,
+    /// A space's custom emoji (see `emojis.rs`): uploaded, then named.
+    Emoji,
 }
 
 impl Purpose {
@@ -44,6 +46,7 @@ impl Purpose {
             None | Some("attachment") => Ok(Self::Attachment),
             Some("avatar") => Ok(Self::Avatar),
             Some("spaceIcon") => Ok(Self::SpaceIcon),
+            Some("emoji") => Ok(Self::Emoji),
             Some(_) => Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid purpose")),
         }
     }
@@ -52,6 +55,7 @@ impl Purpose {
         match value {
             "avatar" => Self::Avatar,
             "space_icon" => Self::SpaceIcon,
+            "emoji" => Self::Emoji,
             _ => Self::Attachment,
         }
     }
@@ -61,6 +65,7 @@ impl Purpose {
             Self::Attachment => "attachment",
             Self::Avatar => "avatar",
             Self::SpaceIcon => "space_icon",
+            Self::Emoji => "emoji",
         }
     }
 
@@ -91,6 +96,7 @@ pub(crate) fn max_bytes(content_type: &str) -> i64 {
 
 /// Validates a picture reservation before anything is stored.
 pub(crate) fn check_reservation(
+    purpose: Purpose,
     content_type: &str,
     byte_size: i64,
     width: Option<i32>,
@@ -103,9 +109,10 @@ pub(crate) fn check_reservation(
         )
         .with_code("picture_type"));
     }
+    let edge = max_edge(purpose);
     let fits = |side: Option<i32>| {
         side.and_then(|side| u32::try_from(side).ok())
-            .is_some_and(|side| (1..=MAX_DIMENSION).contains(&side))
+            .is_some_and(|side| (1..=edge).contains(&side))
     };
     if !fits(width) || !fits(height) {
         return Err(ApiError::new(
@@ -113,7 +120,12 @@ pub(crate) fn check_reservation(
             "invalid media dimensions",
         ));
     }
-    if byte_size > max_bytes(content_type) {
+    let limit = if purpose == Purpose::Emoji {
+        crate::emojis::MAX_BYTES
+    } else {
+        max_bytes(content_type)
+    };
+    if byte_size > limit {
         return Err(
             ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "picture is too large")
                 .with_code("picture_too_large"),
@@ -195,11 +207,20 @@ pub(crate) fn dimensions(content_type: &str, bytes: &[u8]) -> Option<(u32, u32)>
     }
 }
 
+/// The largest width or height a picture of this purpose may have.
+fn max_edge(purpose: Purpose) -> u32 {
+    if purpose == Purpose::Emoji {
+        crate::emojis::MAX_EDGE
+    } else {
+        MAX_DIMENSION
+    }
+}
+
 /// Whether stored picture bytes have an acceptable real size.
-pub(crate) fn fits(content_type: &str, head: &[u8]) -> bool {
-    dimensions(content_type, head).is_some_and(|(width, height)| {
-        (1..=MAX_DIMENSION).contains(&width) && (1..=MAX_DIMENSION).contains(&height)
-    })
+pub(crate) fn fits(purpose: Purpose, content_type: &str, head: &[u8]) -> bool {
+    let edge = max_edge(purpose);
+    dimensions(content_type, head)
+        .is_some_and(|(width, height)| (1..=edge).contains(&width) && (1..=edge).contains(&height))
 }
 
 /// An animated WebP (the extended header's animation flag) or APNG (an
@@ -227,14 +248,17 @@ pub(crate) fn animated(content_type: &str, head: &[u8]) -> bool {
 }
 
 /// Whether stored picture bytes, `size` in all, may be used: within 1024 px,
-/// and within the still limit unless they are a GIF or an animation.
-pub(crate) fn accepts(content_type: &str, head: &[u8], size: i64) -> bool {
-    let limit = if content_type == "image/gif" || animated(content_type, head) {
+/// and within the still limit unless they are a GIF or an animation. Emoji
+/// have one smaller limit for both.
+pub(crate) fn accepts(purpose: Purpose, content_type: &str, head: &[u8], size: i64) -> bool {
+    let limit = if purpose == Purpose::Emoji {
+        crate::emojis::MAX_BYTES
+    } else if content_type == "image/gif" || animated(content_type, head) {
         ANIMATED_MAX_BYTES
     } else {
         STILL_MAX_BYTES
     };
-    fits(content_type, head) && size <= limit
+    fits(purpose, content_type, head) && size <= limit
 }
 
 /// What completing a picture did.
@@ -748,16 +772,25 @@ fn set_pictures(value: &mut Value, pictures: &std::collections::HashMap<String, 
 
 /// Cheap check before parsing a response: does it mention a picture at all?
 pub(crate) fn mentioned(bytes: &[u8]) -> bool {
-    [b"\"avatarAsset\"".as_slice(), b"\"iconAsset\"".as_slice()]
-        .iter()
-        .any(|needle| bytes.windows(needle.len()).any(|window| window == *needle))
+    [
+        b"\"avatarAsset\"".as_slice(),
+        b"\"iconAsset\"".as_slice(),
+        b"\"emojiAsset\"".as_slice(),
+    ]
+    .iter()
+    .any(|needle| bytes.windows(needle.len()).any(|window| window == *needle))
 }
 
-/// Adds a signed `avatarUrl`/`iconUrl` beside every `avatarAsset`/`iconAsset`.
+/// Adds a signed `avatarUrl`/`iconUrl`/`emojiUrl` beside every
+/// `avatarAsset`/`iconAsset`/`emojiAsset`.
 pub(crate) fn sign(value: &mut Value, signer: &CdnSigner, now: i64) {
     match value {
         Value::Object(object) => {
-            for (asset, url) in [("avatarAsset", "avatarUrl"), ("iconAsset", "iconUrl")] {
+            for (asset, url) in [
+                ("avatarAsset", "avatarUrl"),
+                ("iconAsset", "iconUrl"),
+                ("emojiAsset", "emojiUrl"),
+            ] {
                 match object.get(asset).and_then(Value::as_str) {
                     Some(id) if valid_id(id) => {
                         let signed = signer.url(&original_key(id), now);

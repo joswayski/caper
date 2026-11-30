@@ -3786,6 +3786,13 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
                 .map(|&(message, user)| (message, emoji, user, false)),
         );
     }
+    // A custom emoji on all six pairs counts apart: it ties 🎉 and would sort
+    // first if the top list showed custom emoji.
+    reactions.extend(
+        pairs
+            .iter()
+            .map(|&(message, user)| (message, "custom:statsparrot1", user, false)),
+    );
     // Removed reactions and reactions on uncounted messages; counting them
     // would put 🔥 first.
     reactions.extend([
@@ -3880,6 +3887,16 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
     .await
     .unwrap();
 
+    // One live custom emoji; a removed one and one in a deleted space aren't counted.
+    for (external, removed) in [("statsparrot1", false), ("statsparrot2", true)] {
+        let asset = format!("{external}-asset");
+        sqlx::query("INSERT INTO public.assets(external_id,owner_id,purpose,space_id,kind,content_type,filename,byte_size,uploaded_at)
+                     VALUES ($1,$2,'emoji',$3,'image','image/png','e.png',10,now())")
+            .bind(&asset).bind(owner).bind(space).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO public.space_emojis(external_id,space_id,asset_id,name,created_by,deleted_at)
+                     VALUES ($1,$2,$3,$1,$4,CASE WHEN $5 THEN now() END)")
+            .bind(external).bind(space).bind(&asset).bind(owner).bind(removed).execute(&pool).await.unwrap();
+    }
     let (mut state, _) = state();
     state.database = Some(pool.clone());
     let response = app(state)
@@ -3904,7 +3921,9 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             "spaces": 1,
             "channels": 1,
             "messages": 3,
-            "reactions": 21,
+            "reactions": 27,
+            "customReactions": 6,
+            "customEmojis": 1,
             "voiceMessages": 1,
             "attachments": 2,
             "voiceMinutes": 60 + 45 + 10 + 11 + 10 + 10,

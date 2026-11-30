@@ -104,10 +104,35 @@ fn unreadable_or_mislabelled_pictures_have_no_dimensions() {
 
 #[test]
 fn stored_pictures_must_fit_1024_pixels() {
-    assert!(fits("image/gif", &gif(1024, 1024)));
-    assert!(!fits("image/gif", &gif(1025, 10)));
-    assert!(!fits("image/gif", &gif(0, 10)));
-    assert!(!fits("image/png", &png(10, 4000)));
+    assert!(fits(Purpose::Avatar, "image/gif", &gif(1024, 1024)));
+    assert!(!fits(Purpose::Avatar, "image/gif", &gif(1025, 10)));
+    assert!(!fits(Purpose::Avatar, "image/gif", &gif(0, 10)));
+    assert!(!fits(Purpose::Avatar, "image/png", &png(10, 4000)));
+}
+
+#[test]
+fn emoji_have_their_own_smaller_limits() {
+    let limit = crate::emojis::MAX_BYTES;
+    assert!(fits(Purpose::Emoji, "image/gif", &gif(256, 128)));
+    assert!(!fits(Purpose::Emoji, "image/gif", &gif(257, 128)));
+    // An animation big enough for a profile picture is too big for an emoji.
+    assert!(accepts(Purpose::Emoji, "image/gif", &gif(128, 128), limit));
+    assert!(!accepts(
+        Purpose::Emoji,
+        "image/gif",
+        &gif(128, 128),
+        limit + 1
+    ));
+    assert!(accepts(
+        Purpose::Avatar,
+        "image/gif",
+        &gif(128, 128),
+        limit + 1
+    ));
+    assert!(check_reservation(Purpose::Emoji, "image/png", limit, Some(128), Some(128)).is_ok());
+    let error = check_reservation(Purpose::Emoji, "image/png", limit + 1, Some(128), Some(128));
+    assert_eq!(error.unwrap_err().code, Some("picture_too_large"));
+    assert!(check_reservation(Purpose::Emoji, "image/png", 10, Some(512), Some(512)).is_err());
 }
 
 /// An APNG's leading chunks: IHDR, then `before` ahead of the first IDAT.
@@ -141,13 +166,29 @@ fn only_animations_use_the_animated_size_limit() {
     assert!(!animated("image/gif", &gif(64, 64)));
 
     let big = STILL_MAX_BYTES + 1;
-    assert!(accepts("image/webp", &animated_webp, ANIMATED_MAX_BYTES));
-    assert!(accepts("image/png", &apng(&[b"acTL"]), big));
-    assert!(accepts("image/gif", &gif(64, 64), big));
-    assert!(!accepts("image/webp", &still_webp, big));
-    assert!(!accepts("image/png", &png(64, 64), big));
-    assert!(accepts("image/png", &png(64, 64), STILL_MAX_BYTES));
+    assert!(accepts(
+        Purpose::Avatar,
+        "image/webp",
+        &animated_webp,
+        ANIMATED_MAX_BYTES
+    ));
+    assert!(accepts(
+        Purpose::Avatar,
+        "image/png",
+        &apng(&[b"acTL"]),
+        big
+    ));
+    assert!(accepts(Purpose::Avatar, "image/gif", &gif(64, 64), big));
+    assert!(!accepts(Purpose::Avatar, "image/webp", &still_webp, big));
+    assert!(!accepts(Purpose::Avatar, "image/png", &png(64, 64), big));
+    assert!(accepts(
+        Purpose::Avatar,
+        "image/png",
+        &png(64, 64),
+        STILL_MAX_BYTES
+    ));
     assert!(!accepts(
+        Purpose::Avatar,
         "image/webp",
         &animated_webp,
         ANIMATED_MAX_BYTES + 1
@@ -156,21 +197,61 @@ fn only_animations_use_the_animated_size_limit() {
 
 #[test]
 fn reservations_check_type_size_and_dimensions() {
-    assert!(check_reservation("image/webp", STILL_MAX_BYTES, Some(512), Some(512)).is_ok());
-    assert!(check_reservation("image/gif", ANIMATED_MAX_BYTES, Some(480), Some(480)).is_ok());
+    assert!(
+        check_reservation(
+            Purpose::Avatar,
+            "image/webp",
+            STILL_MAX_BYTES,
+            Some(512),
+            Some(512)
+        )
+        .is_ok()
+    );
+    assert!(
+        check_reservation(
+            Purpose::Avatar,
+            "image/gif",
+            ANIMATED_MAX_BYTES,
+            Some(480),
+            Some(480)
+        )
+        .is_ok()
+    );
     let code = |result: Result<(), ApiError>| result.unwrap_err().code;
     assert_eq!(
-        code(check_reservation("image/avif", 10, Some(1), Some(1))),
+        code(check_reservation(
+            Purpose::Avatar,
+            "image/avif",
+            10,
+            Some(1),
+            Some(1)
+        )),
         Some("picture_type")
     );
     assert_eq!(
-        code(check_reservation("image/svg+xml", 10, Some(1), Some(1))),
+        code(check_reservation(
+            Purpose::Avatar,
+            "image/svg+xml",
+            10,
+            Some(1),
+            Some(1)
+        )),
         Some("picture_type")
     );
     // WebP and PNG may be animated: completion applies the still limit.
-    assert!(check_reservation("image/png", ANIMATED_MAX_BYTES, Some(1), Some(1)).is_ok());
+    assert!(
+        check_reservation(
+            Purpose::Avatar,
+            "image/png",
+            ANIMATED_MAX_BYTES,
+            Some(1),
+            Some(1)
+        )
+        .is_ok()
+    );
     assert_eq!(
         code(check_reservation(
+            Purpose::Avatar,
             "image/jpeg",
             STILL_MAX_BYTES + 1,
             Some(1),
@@ -180,6 +261,7 @@ fn reservations_check_type_size_and_dimensions() {
     );
     assert_eq!(
         code(check_reservation(
+            Purpose::Avatar,
             "image/webp",
             ANIMATED_MAX_BYTES + 1,
             Some(1),
@@ -189,6 +271,7 @@ fn reservations_check_type_size_and_dimensions() {
     );
     assert_eq!(
         code(check_reservation(
+            Purpose::Avatar,
             "image/gif",
             ANIMATED_MAX_BYTES + 1,
             Some(1),
@@ -198,7 +281,7 @@ fn reservations_check_type_size_and_dimensions() {
     );
     for (width, height) in [(None, Some(1)), (Some(1025), Some(1)), (Some(0), Some(1))] {
         assert_eq!(
-            check_reservation("image/png", 10, width, height)
+            check_reservation(Purpose::Avatar, "image/png", 10, width, height)
                 .unwrap_err()
                 .status,
             StatusCode::BAD_REQUEST
@@ -233,6 +316,7 @@ fn signing_adds_urls_beside_picture_ids_everywhere_and_never_for_attachment_ids(
         ],
         "space": {"id": "s", "iconAsset": picture},
         "other": {"iconUrl": "https://stale"},
+        "reactions": [{"emoji": "custom:x", "custom": {"emojiAsset": picture}}],
     });
     sign(&mut value, &signer, 1_700_000_000);
     assert_eq!(
@@ -241,6 +325,10 @@ fn signing_adds_urls_beside_picture_ids_everywhere_and_never_for_attachment_ids(
     );
     assert_eq!(
         value["space"]["iconUrl"],
+        json!(signer.url(&original_key(&picture), 1_700_000_000))
+    );
+    assert_eq!(
+        value["reactions"][0]["custom"]["emojiUrl"],
         json!(signer.url(&original_key(&picture), 1_700_000_000))
     );
     assert!(value["members"][0].get("avatarUrl").is_none());
@@ -258,6 +346,7 @@ fn signing_adds_urls_beside_picture_ids_everywhere_and_never_for_attachment_ids(
 fn only_responses_mentioning_pictures_are_parsed() {
     assert!(mentioned(br#"{"avatarAsset":"x"}"#));
     assert!(mentioned(br#"[{"iconAsset":null}]"#));
+    assert!(mentioned(br#"{"custom":{"emojiAsset":"x"}}"#));
     assert!(!mentioned(br#"{"avatarId":4,"text":"my avatarAsset"}"#));
     // A prefilter: quoted look-alikes in text are parsed, then left alone.
     assert!(mentioned(br#"{"text":""avatarAsset""}"#));

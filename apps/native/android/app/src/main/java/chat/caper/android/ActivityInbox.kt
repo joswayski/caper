@@ -141,7 +141,17 @@ import kotlinx.coroutines.delay
                         Column(Modifier.fillMaxWidth().clickable(enabled = !inbox.stale && inbox.opening != group.id, role = Role.Button) {
                             viewModel.readActivity(group, open = true) { shown = false; onOpened() }
                         }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            group.summary?.let { Text(it, color = TextMuted, fontSize = 12.sp) }
+                            group.summary?.let { summary ->
+                                // Custom emoji draw their pictures in the line; the text reads the same.
+                                if (item.kind == "reaction" && group.reactions.any { it.second != null }) FlowRow(
+                                    Modifier.clearAndSetSemantics { contentDescription = summary },
+                                    verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text("Reacted", color = TextMuted, fontSize = 12.sp)
+                                    group.reactions.forEach { (emoji, custom) -> ReactionEmoji(emoji, custom, 16.dp) }
+                                    Text("to your message", color = TextMuted, fontSize = 12.sp)
+                                } else Text(summary, color = TextMuted, fontSize = 12.sp)
+                            }
                             Text(item.body, color = Text, fontSize = 13.sp, maxLines = 3)
                             Text(activityLocation(item), color = TextMuted, fontSize = 12.sp)
                         }
@@ -191,7 +201,7 @@ import kotlinx.coroutines.delay
         }
     }
     reacting?.let { item ->
-        EmojiPicker({ reacting = null }) { emoji ->
+        EmojiPicker({ reacting = null }, reactions = viewModel) { emoji ->
             reacting = null
             if (viewModel.accountEpoch == epoch) viewModel.reactToActivity(item, emoji)
         }

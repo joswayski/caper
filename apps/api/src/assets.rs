@@ -823,7 +823,7 @@ struct PreviewInput {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateInput {
-    /// `attachment` (default), `avatar` or `spaceIcon`.
+    /// `attachment` (default), `avatar`, `spaceIcon` or `emoji`.
     purpose: Option<String>,
     channel_id: Option<String>,
     space_id: Option<String>,
@@ -1069,7 +1069,7 @@ async fn create(
             let access = channel_access(&assets.pool, channel, Some(principal.user.id)).await?;
             (Some(access.id), None)
         }
-        Purpose::Avatar | Purpose::SpaceIcon => {
+        Purpose::Avatar | Purpose::SpaceIcon | Purpose::Emoji => {
             if input.channel_id.is_some()
                 || input.duration_ms.is_some()
                 || input.source_byte_size.is_some()
@@ -1077,9 +1077,12 @@ async fn create(
             {
                 return Err(invalid("invalid upload target"));
             }
-            pictures::check_reservation(&content_type, input.byte_size, width, height)?;
+            pictures::check_reservation(purpose, &content_type, input.byte_size, width, height)?;
             let space = match &input.space_id {
                 None => None,
+                Some(space) if purpose == Purpose::Emoji => Some(
+                    crate::emojis::creatable_space(&assets.pool, space, principal.user.id).await?,
+                ),
                 Some(space) => Some(
                     sqlx::query_scalar::<_, i64>(
                         "SELECT id FROM public.spaces WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo AND public.space_permissions(id,$2)&$3<>0",
@@ -1118,14 +1121,23 @@ async fn create(
         ));
     }
     if purpose.is_picture() {
+        // Emoji are counted apart from profile pictures and space icons, so
+        // uploading a set of emoji never blocks changing a picture.
         let today: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM public.assets WHERE owner_id=$1 AND purpose<>'attachment' AND created_at > now() - interval '1 day'",
+            "SELECT count(*) FROM public.assets WHERE owner_id=$1 AND purpose<>'attachment'
+               AND (purpose='emoji') = ($2='emoji') AND created_at > now() - interval '1 day'",
         )
         .bind(principal.user.id)
+        .bind(purpose.column())
         .fetch_one(&mut *tx)
         .await
         .map_err(database_error)?;
-        if today >= pictures::PER_DAY {
+        let limit = if purpose == Purpose::Emoji {
+            crate::emojis::PER_DAY
+        } else {
+            pictures::PER_DAY
+        };
+        if today >= limit {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too many picture changes today; try again tomorrow",
@@ -1406,7 +1418,9 @@ async fn complete_inner(
         if purpose.is_picture() {
             // Pictures also prove their real pixel size from the stored bytes.
             let head = assets.r2.head_bytes(&staged, pictures::HEAD_BYTES).await?;
-            if !sniff(content_type, &head) || !pictures::accepts(content_type, &head, *expected) {
+            if !sniff(content_type, &head)
+                || !pictures::accepts(purpose, content_type, &head, *expected)
+            {
                 tx.rollback().await.map_err(database_error)?;
                 return reject(assets, &asset, purpose).await;
             }
@@ -1459,7 +1473,7 @@ async fn complete_inner(
             // Recheck the published bytes, not a potentially replaced staging
             // object inspected before the full download.
             let head = assets.r2.head_bytes(key, pictures::HEAD_BYTES).await?;
-            if !pictures::accepts(content_type, &head, size) {
+            if !pictures::accepts(purpose, content_type, &head, size) {
                 tx.rollback().await.map_err(database_error)?;
                 return reject(assets, &asset, purpose).await;
             }
@@ -1512,7 +1526,11 @@ async fn complete_inner(
     // New profile editors upload only when Save is pressed, then commit the
     // verified asset together with names through /account/profile. Legacy
     // clients keep their immediate-apply behavior.
-    let applied = if first && purpose.is_picture() && !(options.draft && purpose == Purpose::Avatar)
+    // Emoji apply when they are named (`POST /api/spaces/{space}/emojis`).
+    let applied = if first
+        && purpose.is_picture()
+        && purpose != Purpose::Emoji
+        && !(options.draft && purpose == Purpose::Avatar)
     {
         Some(
             pictures::apply(&mut tx, purpose, &asset, principal.user.id, row.space_id)
@@ -2358,11 +2376,14 @@ impl PurgeSweep {
 pub(crate) async fn purge(assets: &Assets) -> Result<usize, ()> {
     sqlx::query(&format!(
         // Abandoned reservations of any kind; completed pictures were applied
-        // when they completed and are kept.
+        // when they completed and are kept, as are emoji once named (a
+        // removed emoji keeps its image for the reactions that used it).
         "UPDATE public.assets SET deleted_at=now()
          WHERE deleted_at IS NULL AND message_id IS NULL
            AND ((uploaded_at IS NULL AND COALESCE(upload_active_at, created_at) < now() - interval '1 hour')
-             OR (purpose='attachment' AND uploaded_at < now() - interval '24 hours' AND NOT {DRAFTED}))"
+             OR (purpose='attachment' AND uploaded_at < now() - interval '24 hours' AND NOT {DRAFTED})
+             OR (purpose='emoji' AND uploaded_at < now() - interval '24 hours'
+                 AND NOT EXISTS(SELECT 1 FROM public.space_emojis e WHERE e.asset_id=assets.external_id)))"
     ))
     .execute(&assets.pool)
     .await

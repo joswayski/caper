@@ -333,6 +333,8 @@ import Observation
     private let viewerID: String?
     private var selected: String
     private var requested: String?
+    /// Custom emoji pictures being loaded for the tabs, by asset.
+    private var loadingPictures: Set<String> = []
     init(chat: ChatModel, messageID: String, emoji: String, viewerID: String?, close: @escaping () -> Void) {
         self.chat = chat; self.messageID = messageID; self.viewerID = viewerID; selected = emoji
         super.init(title: "Reactions", close: close)
@@ -355,19 +357,23 @@ import Observation
             tabs.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor), tabs.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
             scroll.heightAnchor.constraint(equalToConstant: 44)])
         for reaction in reactions {
-            let tab = Self.button("\(reaction.emoji) \(reaction.authorIds.count)") { [weak self] in self?.selected = reaction.emoji; self?.render() }
-            if let artwork = NativePresentation.emojiImage(reaction.emoji) {
+            let custom = chat.customEmoji(for: message, emoji: reaction.emoji)
+            let label = CustomEmojiRules.label(reaction.emoji, custom: custom)
+            let tab = Self.button("\(label) \(reaction.authorIds.count)") { [weak self] in self?.selected = reaction.emoji; self?.render() }
+            if let artwork = NativePresentation.emojiImage(reaction.emoji) ?? customArtwork(custom) {
                 tab.configuration?.title = String(reaction.authorIds.count)
-                tab.configuration?.image = UIImage(cgImage: artwork, scale: CGFloat(artwork.width) / 18, orientation: .up).withRenderingMode(.alwaysOriginal)
+                tab.configuration?.image = UIImage(cgImage: artwork, scale: CGFloat(max(artwork.width, artwork.height)) / 18, orientation: .up)
+                    .withRenderingMode(.alwaysOriginal)
                 tab.configuration?.imagePadding = 6
             }
-            tab.accessibilityLabel = "\(reaction.emoji), \(reaction.authorIds.count) reactions"
+            tab.accessibilityLabel = "\(label), \(reaction.authorIds.count) reactions"
             tab.accessibilityIdentifier = "reactors-tab-\(reaction.emoji)"
             if selected == reaction.emoji { tab.accessibilityTraits.insert(.selected); tab.tintColor = UIColor(CaperTheme.terracottaBright) }
             tabs.addArrangedSubview(tab)
         }
         body.addArrangedSubview(scroll)
-        let name = Self.label(ReactionSummary.emojiLabel(emojiName: EmojiArtwork.name(for: selected), emoji: selected))
+        let emojiName = CustomEmojiRules.summaryName(selected, custom: chat.customEmoji(for: message, emoji: selected))
+        let name = Self.label(ReactionSummary.emojiLabel(emojiName: emojiName, emoji: selected))
         name.accessibilityIdentifier = "reactors-emoji-name"; body.addArrangedSubview(name)
         switch chat.reactorsState(for: message, emoji: selected, viewerID: viewerID) {
         case .loaded(let people):
@@ -386,6 +392,18 @@ import Observation
             let retry = Self.button("Retry") { [chat, messageID] in _ = chat.requestReactors(messageID: messageID, force: true) }
             retry.accessibilityIdentifier = "reactors-retry"; body.addArrangedSubview(retry)
         }
+    }
+
+    /// A custom emoji's still picture for a tab (`:name:` shows until it loads).
+    private func customArtwork(_ custom: CustomEmoji?) -> CGImage? {
+        guard let custom else { return nil }
+        let pixels = CustomEmojiPictures.pixelSize(points: 18, scale: view.window?.screen.scale ?? UIScreen.main.scale)
+        if let frames = CustomEmojiPictures.cached(custom, pixelSize: pixels) { return frames.images.first }
+        guard custom.picture != nil, loadingPictures.insert(custom.emojiAsset).inserted else { return nil }
+        Task { [weak self] in
+            if await CustomEmojiPictures.load(custom, pixelSize: pixels) != nil { self?.render() }
+        }
+        return nil
     }
 }
 

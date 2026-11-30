@@ -36,6 +36,16 @@ pub struct Chip {
     /// Who reacted, as every client words it: names once loaded, else a
     /// count. The chip's hover card.
     pub summary: String,
+    /// A custom emoji's name and picture, and whether the picture loaded.
+    pub custom: Option<caper_client::custom_emoji::CustomEmoji>,
+    pub ready: bool,
+}
+
+impl Chip {
+    /// `:name:` for a custom emoji, else the emoji.
+    pub fn label(&self) -> String {
+        caper_client::custom_emoji::label(&self.emoji, self.custom.as_ref())
+    }
 }
 
 /// What a row offers from its toolbar and menu.
@@ -270,8 +280,13 @@ pub struct Original {
     pub avatar: crate::images::Avatar,
     pub markup: crate::markup::Body,
     pub edited: bool,
-    /// "👍 2  🎉 1".
-    pub reactions: String,
+    /// Each reaction and its count.
+    pub reactions: Vec<(
+        String,
+        Option<caper_client::custom_emoji::CustomEmoji>,
+        usize,
+        bool,
+    )>,
     pub content: crate::content::Content,
     /// "2 replies · View conversation", on cards in the list.
     pub view: Option<String>,
@@ -303,14 +318,22 @@ impl Original {
             },
             edited: message.edited_at.is_some() && !deleted,
             reactions: if deleted {
-                String::new()
+                Vec::new()
             } else {
                 message
                     .reactions
                     .iter()
-                    .map(|reaction| format!("{} {}", reaction.emoji, reaction.author_ids.len()))
-                    .collect::<Vec<_>>()
-                    .join("  ")
+                    .map(|reaction| {
+                        let custom = caper_client::custom_emoji::of(reaction);
+                        let ready = images.custom_emoji_ready(custom.as_ref());
+                        (
+                            reaction.emoji.clone(),
+                            custom,
+                            reaction.author_ids.len(),
+                            ready,
+                        )
+                    })
+                    .collect()
             },
             content: if deleted {
                 crate::content::Content::default()
@@ -382,13 +405,25 @@ impl Original {
             root.append(&view);
         }
         if !self.reactions.is_empty() {
-            root.append(
-                &gtk::Label::builder()
-                    .label(&self.reactions)
-                    .xalign(0.0)
-                    .css_classes(["muted", "small"])
-                    .build(),
-            );
+            let line: gtk::Box = crate::app::named("GtkBox", "Original reactions");
+            line.set_spacing(10);
+            for (emoji, custom, count, _) in &self.reactions {
+                let chip = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+                chip.append(&images.reaction_emoji(emoji, custom.as_ref(), 16, "12pt"));
+                chip.append(
+                    &gtk::Label::builder()
+                        .label(count.to_string())
+                        .css_classes(["muted", "small"])
+                        .build(),
+                );
+                chip.set_tooltip_text(Some(&format!(
+                    "{}, {count} {}",
+                    caper_client::custom_emoji::label(emoji, custom.as_ref()),
+                    if *count == 1 { "reaction" } else { "reactions" }
+                )));
+                line.append(&chip);
+            }
+            root.append(&line);
         }
         if let (Some(label), Some(id)) = (&self.view, open) {
             let button = gtk::Button::with_label(label);
@@ -1196,6 +1231,10 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
                         &reaction,
                         viewer.reactor(),
                     ),
+                    ready: viewer
+                        .images
+                        .custom_emoji_ready(caper_client::custom_emoji::of(&reaction).as_ref()),
+                    custom: caper_client::custom_emoji::of(&reaction),
                     emoji: reaction.emoji,
                 })
                 .collect()
@@ -2635,11 +2674,10 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         shown.id == row.id
             && shown.offers.act == row.offers.act
             && shown.reactions.len() == row.reactions.len()
-            && shown
-                .reactions
-                .iter()
-                .zip(&row.reactions)
-                .all(|(a, b)| (&a.emoji, a.count, a.mine) == (&b.emoji, b.count, b.mine))
+            && shown.reactions.iter().zip(&row.reactions).all(|(a, b)| {
+                (&a.emoji, a.count, a.mine, &a.custom, a.ready)
+                    == (&b.emoji, b.count, b.mine, &b.custom, b.ready)
+            })
     });
     if same_chips {
         let mut child = widgets.reactions.first_child();
@@ -2659,7 +2697,7 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
             "GtkButton",
             &format!(
                 "{}, {} {}{}",
-                chip.emoji,
+                chip.label(),
                 chip.count,
                 if chip.count == 1 {
                     "reaction"
@@ -2670,13 +2708,10 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
             ),
         );
         // Web's 18px emoji beside a 12px count.
-        let text = gtk::Label::new(None);
-        text.set_markup(&format!(
-            "<span font_size=\"13.5pt\">{}</span> {}",
-            glib::markup_escape_text(&chip.emoji),
-            chip.count
-        ));
-        button.set_child(Some(&text));
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        content.append(&images.reaction_emoji(&chip.emoji, chip.custom.as_ref(), 18, "13.5pt"));
+        content.append(&gtk::Label::new(Some(&chip.count.to_string())));
+        button.set_child(Some(&content));
         button.add_css_class("reaction");
         if chip.mine {
             button.add_css_class("mine");
@@ -2685,12 +2720,18 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         button.set_tooltip_text(Some(&chip.summary));
         // Discord-style: the emoji large, then who reacted. Hovering is
         // what loads the names.
-        let (load, id, emoji) = (handler.clone(), row.id.clone(), chip.emoji.clone());
+        let (load, id, emoji, custom, pictures) = (
+            handler.clone(),
+            row.id.clone(),
+            chip.emoji.clone(),
+            chip.custom.clone(),
+            images.clone(),
+        );
         button.connect_query_tooltip(move |button, _, _, _, tooltip| {
             load(Action::LoadReactors(id.clone()));
             let card = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             card.add_css_class("reactor-card");
-            let big = gtk::Label::new(Some(&emoji));
+            let big = pictures.reaction_emoji(&emoji, custom.as_ref(), 36, "21pt");
             big.add_css_class("reactor-emoji");
             let summary = gtk::Label::new(button.tooltip_text().as_deref());
             summary.set_wrap(true);
@@ -3197,6 +3238,8 @@ mod tests {
             count: 1,
             mine: true,
             summary: "You reacted with :thumbs-up:".into(),
+            custom: None,
+            ready: false,
         });
         new[4].markup = crate::markup::Body::notice("edited");
         new[4].picture_ready = true;

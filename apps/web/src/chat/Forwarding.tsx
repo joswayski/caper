@@ -13,7 +13,8 @@ import Avatar from "../components/Avatar";
 import { MessageText } from "./MessageRow.tsx";
 import MentionTextarea from "./MentionTextarea.tsx";
 import { apiError, ChatHistoryError } from "./client.ts";
-import { emojiAsset, emojiCode } from "./emoji.ts";
+import ReactionEmoji from "./ReactionEmoji.tsx";
+import { reactionLabel } from "./custom-emoji.ts";
 import { fullTimestamp } from "./dates.ts";
 import { attachmentsOf, isChatMessage, sequence, type ChatMessage } from "./types.ts";
 import { MessageAttachments } from "./Attachments.tsx";
@@ -141,12 +142,12 @@ export function OriginalMessage({ message, onView }: { message: ChatMessage; onV
       <MessageAttachments attachments={attachmentsOf(message)} onView={onView} />
       {!!message.reactions?.length && (
         <div className="chat-forward-reactions" aria-label="Original reactions">
-          {message.reactions.map(({ emoji, authorIds }) => (
+          {message.reactions.map(({ emoji, authorIds, custom }) => (
             <span
               key={emoji}
-              aria-label={`${emoji}, ${authorIds.length} ${authorIds.length === 1 ? "reaction" : "reactions"}`}
+              aria-label={`${reactionLabel(emoji, custom)}, ${authorIds.length} ${authorIds.length === 1 ? "reaction" : "reactions"}`}
             >
-              <img src={emojiAsset(emojiCode(emoji))} width={18} height={18} alt={emoji} />
+              <ReactionEmoji emoji={emoji} custom={custom} size={18} />
               <span>{authorIds.length}</span>
             </span>
           ))}

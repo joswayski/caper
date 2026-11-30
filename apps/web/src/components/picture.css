@@ -46,3 +46,14 @@
     animation: none;
   }
 }
+/* A custom emoji: letterboxed whole, on whatever is behind it (see ReactionEmoji.tsx). */
+.caper-picture.caper-emoji {
+  border-radius: 0;
+}
+.caper-picture.caper-emoji:not([data-state="loading"]) {
+  background-color: transparent;
+}
+.caper-picture.caper-emoji > img,
+.caper-picture.caper-emoji > canvas {
+  object-fit: contain;
+}

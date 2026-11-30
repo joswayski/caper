@@ -1,9 +1,12 @@
-import { useState } from "react";
-import { Search, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Plus, Search, X } from "lucide-react";
 import { VirtuosoGrid } from "react-virtuoso";
 import english from "emoji-picker-react/dist/data/emojis-en";
 import { emojiAsset, emojiNames, preloadEmojiImages } from "./emoji.ts";
 import emojiLabels from "./emoji-labels.json";
+import SpaceIcon from "../components/SpaceIcon.tsx";
+import ReactionEmoji from "./ReactionEmoji.tsx";
+import { customKey, loadEmojiSpaces, requestAddEmoji, useEmojiSpaces, type CustomEmoji } from "./custom-emoji.ts";
 
 const categories = [
   { category: "smileys_people", name: "Smileys & people", icon: "1f600" },
@@ -30,22 +33,50 @@ const choices = Object.entries(english.emojis).flatMap(([category, entries]) =>
     }),
 );
 
+type Choice =
+  | (typeof choices)[number]
+  | { category: string; code?: undefined; emoji: string; name: string; keywords: string; custom: CustomEmoji };
+
 export default function ReactionPicker({
   onSelect,
   autoFocus = true,
+  custom = false,
 }: {
   onSelect: (emoji: string) => void;
   /** Touch drawers skip it: the keyboard would cover the half-height drawer. */
   autoFocus?: boolean;
+  /** Reactions: also offer your spaces' custom emoji, and Add emoji. Message text stays standard. */
+  custom?: boolean;
 }) {
-  const [category, setCategory] = useState(categories[0]);
+  const [category, setCategory] = useState(categories[0].category);
   const [query, setQuery] = useState("");
-  const term = query.trim().toLowerCase();
-  const shown = choices.filter((entry) =>
-    term
-      ? entry.keywords.includes(term) || entry.category.replaceAll("_", " ").includes(term)
-      : entry.category === category.category,
+  const spaces = useEmojiSpaces();
+  // Show the last list at once and refresh it each time a picker opens.
+  useEffect(() => {
+    if (custom) void loadEmojiSpaces().catch(() => {});
+  }, [custom]);
+  const withEmoji = custom ? (spaces ?? []).filter((space) => space.emojis.length) : [];
+  const canAdd = custom && !!spaces?.some((space) => space.canCreate);
+  const customChoices: Choice[] = withEmoji.flatMap((space) =>
+    space.emojis.map((emoji) => ({
+      category: `space:${space.id}`,
+      emoji: customKey(emoji.id),
+      name: emoji.name,
+      keywords: emoji.name.replaceAll("_", " ") + " " + emoji.name,
+      custom: emoji,
+    })),
   );
+  const term = query.trim().toLowerCase();
+  const space = withEmoji.find((item) => `space:${item.id}` === category);
+  // A space whose emoji were all removed falls back to the first category.
+  const current = space || categories.some((item) => item.category === category) ? category : categories[0].category;
+  const shown = (term ? [...customChoices, ...choices] : current.startsWith("space:") ? customChoices : choices).filter(
+    (entry: Choice) =>
+      term
+        ? entry.keywords.includes(term) || (!("custom" in entry) && entry.category.replaceAll("_", " ").includes(term))
+        : entry.category === current,
+  );
+  const label = term ? "Search results" : (space?.name ?? categories.find((item) => item.category === current)!.name);
   // A single grid owns visibility. Category jumps must not depend on a second
   // IntersectionObserver deciding whether an otherwise visible section exists.
   return (
@@ -57,17 +88,35 @@ export default function ReactionPicker({
             type="button"
             data-category={item.category}
             aria-label={item.name}
-            aria-pressed={!term && category === item}
+            aria-pressed={!term && current === item.category}
             title={item.name}
             onPointerEnter={() => void preloadEmojiImages(item.category)}
             onFocus={() => void preloadEmojiImages(item.category)}
             onClick={() => {
-              setCategory(item);
+              setCategory(item.category);
               setQuery("");
               void preloadEmojiImages(item.category);
             }}
           >
             <img src={emojiAsset(item.icon)} alt="" width={22} height={22} loading="eager" />
+          </button>
+        ))}
+        {withEmoji.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            data-space={item.id}
+            aria-label={item.name}
+            aria-pressed={!term && current === `space:${item.id}`}
+            title={item.name}
+            onClick={() => {
+              setCategory(`space:${item.id}`);
+              setQuery("");
+            }}
+          >
+            <span className="chat-emoji-space-tile">
+              <SpaceIcon space={item} />
+            </span>
           </button>
         ))}
       </div>
@@ -86,30 +135,50 @@ export default function ReactionPicker({
           </button>
         )}
       </div>
-      <strong className="chat-emoji-category-label">{term ? "Search results" : category.name}</strong>
+      <strong className="chat-emoji-category-label">{label}</strong>
       <span className={shown.length ? "sr-only" : "chat-emoji-empty"} role="status">
         {shown.length ? `${shown.length} emoji` : "No results. Try another search."}
       </span>
       {!!shown.length && (
         <VirtuosoGrid
-          key={`${category.category}:${term}`}
+          key={`${current}:${term}`}
           className="chat-emoji-grid"
           data={shown}
           increaseViewportBy={80}
           listClassName="chat-emoji-grid-list"
           itemClassName="chat-emoji-grid-item"
-          itemContent={(_, entry) => (
-            <button
-              type="button"
-              data-unified={entry.code}
-              aria-label={entry.name}
-              title={entry.name}
-              onClick={() => onSelect(entry.emoji)}
-            >
-              <img src={emojiAsset(entry.code)} alt={entry.name} width={26} height={26} loading="eager" />
-            </button>
-          )}
+          itemContent={(_, entry: Choice) =>
+            "custom" in entry ? (
+              <button
+                type="button"
+                data-custom={entry.custom.id}
+                aria-label={`:${entry.name}:`}
+                title={`:${entry.name}:`}
+                onClick={() => onSelect(entry.emoji)}
+              >
+                <ReactionEmoji emoji={entry.emoji} custom={entry.custom} size={26} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-unified={entry.code}
+                aria-label={entry.name}
+                title={entry.name}
+                onClick={() => onSelect(entry.emoji)}
+              >
+                <img src={emojiAsset(entry.code)} alt={entry.name} width={26} height={26} loading="eager" />
+              </button>
+            )
+          }
         />
+      )}
+      {canAdd && (
+        <div className="chat-emoji-footer">
+          <button type="button" onClick={() => requestAddEmoji(space?.canCreate ? space.id : undefined)}>
+            <Plus size={16} aria-hidden="true" />
+            Add emoji
+          </button>
+        </div>
       )}
     </div>
   );

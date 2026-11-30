@@ -2140,7 +2140,7 @@ async fn pictures_apply_on_completion_are_kept_outside_quota_and_sign_on_the_way
     let picture = |purpose: &str, content_type: &str, size: usize, side: i32| {
         let mut input = json!({"purpose": purpose, "filename": "picture", "contentType": content_type,
             "byteSize": size, "width": side, "height": side});
-        if purpose == "spaceIcon" {
+        if purpose == "spaceIcon" || purpose == "emoji" {
             input["spaceId"] = json!(space_external);
         }
         serde_json::from_value::<CreateInput>(input).unwrap()
@@ -2794,6 +2794,58 @@ async fn pictures_apply_on_completion_are_kept_outside_quota_and_sign_on_the_way
             .collect::<std::collections::HashSet<_>>()
             .len(),
         listed.len()
+    );
+
+    // Emoji: only for people who may add emoji to the space, at most 256 KB
+    // and 256 px, and completing one applies nothing until it is named.
+    let emoji =
+        |content_type: &str, size: usize, side: i32| picture("emoji", content_type, size, side);
+    assert_eq!(
+        create_as(&outsider, emoji("image/gif", 100, 100))
+            .await
+            .unwrap_err()
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let limit = crate::emojis::MAX_BYTES as usize;
+    assert_eq!(
+        code(
+            create_as(&owner, emoji("image/gif", limit + 1, 128))
+                .await
+                .unwrap_err()
+        ),
+        (StatusCode::PAYLOAD_TOO_LARGE, Some("picture_too_large"))
+    );
+    assert_eq!(
+        create_as(&owner, emoji("image/gif", 100, 257))
+            .await
+            .unwrap_err()
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    // Uploads beyond today's picture limit still go: emoji are counted apart.
+    let parrot = gif(128, 128, 2000);
+    let (_, Json(reserved)) = create_as(&owner, emoji("image/gif", parrot.len(), 128))
+        .await
+        .unwrap();
+    put(&reserved, "upload", &parrot).await;
+    let id = reserved["id"].as_str().unwrap();
+    assert_eq!(id.len(), crate::pictures::ID_LENGTH);
+    let done = complete_as(&owner, id).await.unwrap().0;
+    assert!(done.get("account").is_none() && done.get("space").is_none());
+    // Real pixels, not the reservation, decide: a 512 px GIF claimed as 128 is refused.
+    let wide = gif(512, 512, 2000);
+    let (_, Json(lying)) = create_as(&owner, emoji("image/gif", wide.len(), 128))
+        .await
+        .unwrap();
+    put(&lying, "upload", &wide).await;
+    assert_eq!(
+        code(
+            complete_as(&owner, lying["id"].as_str().unwrap())
+                .await
+                .unwrap_err()
+        ),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("picture_invalid"))
     );
 
     drop(pool);

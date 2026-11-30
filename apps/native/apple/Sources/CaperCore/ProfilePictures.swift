@@ -7,17 +7,25 @@ import UniformTypeIdentifiers
 // avatars"): preparation, upload and display decoding. Views live in
 // ProfilePictureViews.swift.
 
-/// What a picture upload replaces: the account's own picture or a space's icon.
+/// What a picture upload replaces: the account's own picture or a space's
+/// icon, or a space's new custom emoji (added when it is named).
 public enum PicturePurpose: String, Sendable {
     case avatar
     case spaceIcon
+    case emoji
 
-    /// `avatar.<ext>` / `space-icon.<ext>`.
-    var filenameStem: String { self == .avatar ? "avatar" : "space-icon" }
+    /// `avatar.<ext>` / `space-icon.<ext>` / `emoji.<ext>`.
+    var filenameStem: String {
+        switch self {
+        case .avatar: "avatar"
+        case .spaceIcon: "space-icon"
+        case .emoji: "emoji"
+        }
+    }
 }
 
 /// `POST /api/assets` for a picture. No channel, preview, duration or source
-/// size; `spaceId` only for a space icon (nil is omitted).
+/// size; `spaceId` only for a space icon or emoji (nil is omitted).
 public struct PictureCreateInput: Encodable, Equatable, Sendable {
     public let purpose: String
     public let spaceId: String?
@@ -29,7 +37,7 @@ public struct PictureCreateInput: Encodable, Equatable, Sendable {
 
     public init(picture: PreparedPicture, purpose: PicturePurpose, spaceID: String? = nil) {
         self.purpose = purpose.rawValue
-        spaceId = purpose == .spaceIcon ? spaceID : nil
+        spaceId = purpose == .avatar ? nil : spaceID
         filename = picture.filename(for: purpose)
         contentType = picture.contentType
         byteSize = picture.data.count
@@ -248,12 +256,17 @@ public enum ProfilePicturePolicy {
             }
             if error.code == "picture_type" { return "Use a PNG, JPEG, WebP or GIF picture." }
             if error.code == "picture_rate_limited" || error.status == 429 {
-                return "You’ve changed pictures too many times today. Try again tomorrow."
+                return purpose == .emoji ? "You’ve added a lot of emoji today. Try again tomorrow."
+                    : "You’ve changed pictures too many times today. Try again tomorrow."
             }
             switch error.status {
-            case 400: return "Pictures can be up to 1024 × 1024."
+            case 400: return purpose == .emoji ? "Emoji can be up to 256 KB and 256 × 256." : "Pictures can be up to 1024 × 1024."
             case 404:
-                return purpose == .spaceIcon ? "Only the space owner can change its icon." : "Your picture couldn’t be saved. Try again."
+                switch purpose {
+                case .spaceIcon: return "Only the space owner can change its icon."
+                case .emoji: return "You can’t add emoji to that space."
+                case .avatar: return "Your picture couldn’t be saved. Try again."
+                }
             case 409: return "The upload didn’t finish. Try again."
             case 503: return unavailableMessage
             default: return FriendlyError.message(for: error)
@@ -405,6 +418,17 @@ public enum ProfilePictureUploader {
                                        completeRetryDelays: [Duration] = AttachmentUploader.completeRetryDelays) async throws -> Space {
         try await upload(picture, input: PictureCreateInput(picture: picture, purpose: .spaceIcon, spaceID: spaceID), api: api,
                          completeRetryDelays: completeRetryDelays) { id in try await api.completeSpaceIcon(id: id) }
+    }
+
+    /// A new custom emoji's picture for `spaceID`. Completion applies
+    /// nothing; naming it (`APIClient.createEmoji`) adds it. Returns the asset ID.
+    public static func uploadEmoji(_ picture: PreparedPicture, spaceID: String, api: APIClient,
+                                   completeRetryDelays: [Duration] = AttachmentUploader.completeRetryDelays) async throws -> String {
+        try await upload(picture, input: PictureCreateInput(picture: picture, purpose: .emoji, spaceID: spaceID), api: api,
+                         completeRetryDelays: completeRetryDelays) { id in
+            try await api.completeEmojiUpload(id: id)
+            return id
+        }
     }
 
     private static func upload<Applied: Sendable>(_ picture: PreparedPicture, input: PictureCreateInput, api: APIClient,
@@ -560,18 +584,19 @@ public final class ProfilePictureLoader {
 /// `gif-shrink.ts` and Android's `GifShrink.kt` do, with ImageIO decoding,
 /// compositing and choosing each frame's palette: every frame centre-cropped
 /// square and scaled down with its timing. 512 px first, then smaller edges,
-/// then fewer frames (each lasting as long as the ones it replaces).
+/// then fewer frames (each lasting as long as the ones it replaces). Custom
+/// emoji pass `sizes: [128]`.
 enum GIFShrink {
     static let edges = [512, 384, 256, 192, 128]
 
-    static func shrink(_ data: Data, budget: Int) throws -> PreparedPicture {
+    static func shrink(_ data: Data, budget: Int, sizes: [Int] = GIFShrink.edges) throws -> PreparedPicture {
         guard let size = ProfilePicturePolicy.gifSize(data), size.width > 0, size.height > 0,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) > 0 else { throw PictureError.unreadable }
         let count = CGImageSourceGetCount(source)
         let delays = (0..<count).map { frameDelay(source, at: $0) }
         let short = min(size.width, size.height)
-        let fitting = edges.filter { $0 <= short }
+        let fitting = sizes.filter { $0 <= short }
         let candidates = fitting.isEmpty ? [short] : fitting
         var edge = candidates[0]
         var step = 1

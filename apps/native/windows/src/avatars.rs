@@ -94,6 +94,10 @@ struct Cache {
     /// Each loaded picture's two glow colours (`caper_client::space_glow`),
     /// `None` for one without a clear colour.
     glows: HashMap<String, Option<[caper_client::space_glow::Rgb; 2]>>,
+    /// Custom emoji: decoded whole on a transparent square, never cropped.
+    whole: HashSet<String>,
+    /// A custom emoji's picture arrived since `take_emoji_loaded`.
+    emoji_loaded: bool,
 }
 
 impl Default for Cache {
@@ -111,6 +115,8 @@ impl Default for Cache {
             loading: HashSet::new(),
             failed: HashMap::new(),
             glows: HashMap::new(),
+            whole: HashSet::new(),
+            emoji_loaded: false,
         }
     }
 }
@@ -146,6 +152,7 @@ pub fn clear() {
         c.pictures.clear();
         c.failed.clear();
         c.glows.clear();
+        c.whole.clear();
     });
 }
 
@@ -184,6 +191,7 @@ pub fn poll() -> bool {
             c.loading.remove(&asset);
             match image {
                 Some(image) => {
+                    c.emoji_loaded |= c.whole.contains(&asset);
                     c.failed.remove(&asset);
                     c.pictures.remove(&asset);
                     c.glows
@@ -316,31 +324,8 @@ fn picture_frame(
                     return Some((b.clone(), true, next));
                 }
             }
-            if let (Some(url), Some(api)) = (url, &c.api)
-                && !c.loading.contains(asset)
-                && c.failed.get(asset) != Some(url)
-                && c.loading.len() < MAX_FETCHES
-            {
-                c.loading.insert(asset.clone());
-                let (api, tx, hwnd) = (api.clone(), c.tx.clone(), c.hwnd);
-                let (asset, url) = (asset.clone(), url.clone());
-                std::thread::spawn(move || {
-                    let frames = api
-                        .fetch_media(&url)
-                        .ok()
-                        .and_then(|bytes| caper_client::pictures::decode(&bytes, true))
-                        .filter(|f| f.iter().all(|(i, _)| i.size[0] > 0 && i.size[1] > 0))
-                        .filter(|f| !f.is_empty());
-                    let _ = tx.send((asset, url, frames));
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd as _)),
-                            crate::live::WM_LIVE,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                });
+            if let Some(url) = url {
+                fetch(c, asset, url);
             }
         }
         let index = avatar.mascot?;
@@ -350,6 +335,123 @@ fn picture_frame(
             .clone()
             .map(|b| (b, false, None))
     })
+}
+
+/// Starts loading `asset` from `url` unless it is on its way, failed at
+/// this URL, or the fetches are busy (the next draw asks again).
+fn fetch(c: &mut Cache, asset: &str, url: &str) {
+    let Some(api) = &c.api else { return };
+    if c.loading.contains(asset)
+        || c.failed.get(asset).is_some_and(|failed| failed == url)
+        || c.loading.len() >= MAX_FETCHES
+    {
+        return;
+    }
+    c.loading.insert(asset.to_owned());
+    let (api, tx, hwnd) = (api.clone(), c.tx.clone(), c.hwnd);
+    let whole = c.whole.contains(asset);
+    let (asset, url) = (asset.to_owned(), url.to_owned());
+    std::thread::spawn(move || {
+        let frames = api
+            .fetch_media(&url)
+            .ok()
+            .and_then(|bytes| {
+                // Windows shows a custom emoji's first frame, like every picture's.
+                if whole {
+                    caper_client::pictures::decode_whole(&bytes, false)
+                } else {
+                    caper_client::pictures::decode(&bytes, true)
+                }
+            })
+            .filter(|f| f.iter().all(|(i, _)| i.size[0] > 0 && i.size[1] > 0))
+            .filter(|f| !f.is_empty());
+        let _ = tx.send((asset, url, frames));
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(hwnd as _)),
+                crate::live::WM_LIVE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    });
+}
+
+/// Whether a custom emoji's picture is ready to draw; starts loading it
+/// otherwise. Until it is (and when it fails) callers show its `:name:`.
+pub fn emoji_ready(emoji: &caper_client::custom_emoji::CustomEmoji) -> bool {
+    let Some(source) = emoji.source() else {
+        return false;
+    };
+    CACHE.with_borrow_mut(|c| {
+        c.whole.insert(source.asset.to_owned());
+        if c.pictures.contains_key(source.asset) || c.decoded.contains_key(source.asset) {
+            return true;
+        }
+        if let Some(url) = source.url {
+            fetch(c, source.asset, url);
+        }
+        false
+    })
+}
+
+/// True once after a custom emoji's picture arrived: rows that show one
+/// lay out again, swapping its `:name:` for the picture.
+pub fn take_emoji_loaded() -> bool {
+    CACHE.with_borrow_mut(|c| std::mem::take(&mut c.emoji_loaded))
+}
+
+/// Draws a custom emoji whole in the square `r` (DIPs): transparent
+/// around it, no rounded corners. False when its picture isn't ready.
+pub fn draw_emoji(
+    dc: &ID2D1DeviceContext,
+    emoji: &caper_client::custom_emoji::CustomEmoji,
+    r: D2D_RECT_F,
+) -> bool {
+    if !emoji_ready(emoji) {
+        return false;
+    }
+    let avatar = Avatar {
+        mascot: None,
+        picture: Some((emoji.emoji_asset.clone(), emoji.emoji_url.clone())),
+    };
+    let Some((bitmap, _)) = bitmap(dc, &avatar) else {
+        return false;
+    };
+    unsafe {
+        dc.DrawBitmap(
+            &bitmap,
+            Some(&r),
+            1.0,
+            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            None,
+            None,
+        );
+    }
+    true
+}
+
+/// Draws the local picture `key` (`local`) whole in `r`, as `draw_emoji`
+/// does: Add emoji's previews. False when it isn't there.
+pub fn draw_local(dc: &ID2D1DeviceContext, key: &str, r: D2D_RECT_F) -> bool {
+    let avatar = Avatar {
+        mascot: None,
+        picture: Some((key.to_owned(), None)),
+    };
+    let Some((bitmap, _)) = bitmap(dc, &avatar) else {
+        return false;
+    };
+    unsafe {
+        dc.DrawBitmap(
+            &bitmap,
+            Some(&r),
+            1.0,
+            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            None,
+            None,
+        );
+    }
+    true
 }
 
 /// Draws `avatar` in `r` (DIPs): a picture clipped to a rounded square of
@@ -480,6 +582,30 @@ pub fn circle(
 }
 
 impl crate::App {
+    /// A custom emoji's picture arrived: rows with custom reactions lay out
+    /// again, so their `:name:` gives way to the picture.
+    pub fn emoji_pictures_loaded(&mut self) {
+        let custom = |m: &crate::model::Message| m.reactions.iter().any(|r| r.custom.is_some());
+        for i in 0..self.c.messages.len() {
+            if custom(&self.c.messages[i])
+                && let Err(e) = self.rows.replace(&self.g, &self.c, i)
+            {
+                eprintln!("reaction layout failed: {e:?}");
+            }
+        }
+        let g = &self.g;
+        if let Some(t) = &mut self.thread {
+            for i in 0..t.c.messages.len() {
+                if custom(&t.c.messages[i])
+                    && let Err(e) = t.rows.replace(g, &t.c, i)
+                {
+                    eprintln!("reaction layout failed: {e:?}");
+                }
+            }
+            self.dirty.thread = true;
+        }
+    }
+
     /// A picture arrived: every panel that may show it redraws.
     pub fn avatars_changed(&mut self) {
         self.dirty = crate::Dirty::all();

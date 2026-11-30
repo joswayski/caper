@@ -139,7 +139,8 @@ struct MessageRowState: Equatable {
         self.call = call
         if !message.isDeleted, call == nil {
             reactions = (message.reactions ?? []).map { reaction in
-                .init(emoji: reaction.emoji, count: reaction.authorIds.count, own: viewerID.map(reaction.authorIds.contains) ?? false)
+                .init(emoji: reaction.emoji, count: reaction.authorIds.count, own: viewerID.map(reaction.authorIds.contains) ?? false,
+                      custom: reaction.custom)
             }
         }
         self.inThread = inThread

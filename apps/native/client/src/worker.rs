@@ -120,6 +120,13 @@ pub enum Command {
         edit: Option<crate::attachment_edit::Edit>,
         scratch: Option<Arc<crate::uploads::Scratch>>,
     },
+    /// Custom emoji: the picker's catalog, a space's list, preparing,
+    /// adding, renaming and removing one.
+    Emoji {
+        epoch: u64,
+        token: String,
+        operation: crate::custom_emoji::Operation,
+    },
     SendProfile {
         epoch: u64,
         person: String,
@@ -938,6 +945,10 @@ pub enum Event {
         epoch: u64,
         target: crate::pictures::Target,
         result: Result<crate::pictures::Changed, crate::pictures::Failure>,
+    },
+    Emoji {
+        epoch: u64,
+        outcome: crate::custom_emoji::Outcome,
     },
     ProfileStatus {
         epoch: u64,
@@ -2222,6 +2233,14 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             },
             epoch,
             target,
+        },
+        Command::Emoji {
+            epoch,
+            token,
+            operation,
+        } => Event::Emoji {
+            epoch,
+            outcome: crate::custom_emoji::run(api, &token, operation),
         },
         Command::WhatsNew => Event::WhatsNew(api.whats_new()),
         Command::Upload {

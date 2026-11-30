@@ -1,4 +1,5 @@
 import { CHAT_SESSION_KEY } from "../account/client.ts";
+import { customOf } from "./custom-emoji.ts";
 import { unreadChanged } from "../account/app-badge";
 import { getProfiles, withAuthorProfile, withMessageAuthors } from "../account/profiles.ts";
 import { ChatConnection } from "./connection.ts";
@@ -1826,7 +1827,9 @@ export class ChatClient {
           if (intent.generation !== this.generation || intent.authorId !== this.session?.author.id) continue;
           const authorIds = reactions.get(emoji)?.authorIds.filter((id) => id !== intent.authorId) ?? [];
           if (intent.active) authorIds.push(intent.authorId);
-          if (authorIds.length) reactions.set(emoji, { emoji, authorIds });
+          // Keep a custom emoji's picture; a group this choice starts takes it from the catalog.
+          const custom = customOf(reactions.get(emoji) ?? { emoji });
+          if (authorIds.length) reactions.set(emoji, { emoji, authorIds, ...(custom ? { custom } : {}) });
           else reactions.delete(emoji);
         }
         return { ...message, reactions: [...reactions.values()] };

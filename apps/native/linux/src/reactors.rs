@@ -7,6 +7,7 @@
 use super::{App, State, clear};
 use crate::images::{Avatar, AvatarView};
 use crate::ui::label;
+use caper_client::custom_emoji::{self, CustomEmoji};
 use caper_client::model::{self, Message, Reaction, Reactor};
 use caper_client::reactions::ReactorState;
 use caper_client::worker::Command;
@@ -25,8 +26,11 @@ pub(super) struct ReactorsWindow {
 /// What the window draws, so it redraws only when this changes.
 #[derive(PartialEq)]
 struct Shown {
-    tabs: Vec<(String, usize)>,
+    /// Each emoji, its count, its custom details and whether its picture loaded.
+    tabs: Vec<(String, usize, Option<CustomEmoji>, bool)>,
     selected: String,
+    /// `:name:`, or the glyph for an emoji without a catalog name.
+    heading: String,
     people: Result<Vec<Reactor>, bool>,
 }
 
@@ -228,6 +232,15 @@ impl App {
         if !failed_now {
             self.load_reactors(&id);
         }
+        let heading = {
+            let state = self.state.borrow();
+            let groups = state
+                .reactors
+                .get(&id)
+                .map_or(&[][..], |cached| cached.groups.as_slice());
+            custom_emoji::summary_name(&current, groups)
+                .map_or_else(|| current.emoji.clone(), |name| format!(":{name}:"))
+        };
         let people = {
             let mut state = self.state.borrow_mut();
             state.reactors_view = Some((id.clone(), current.emoji.clone()));
@@ -267,9 +280,19 @@ impl App {
         let next = Shown {
             tabs: reactions
                 .iter()
-                .map(|reaction| (reaction.emoji.clone(), reaction.author_ids.len()))
+                .map(|reaction| {
+                    let custom = custom_emoji::of(reaction);
+                    let ready = self.images.custom_emoji_ready(custom.as_ref());
+                    (
+                        reaction.emoji.clone(),
+                        reaction.author_ids.len(),
+                        custom,
+                        ready,
+                    )
+                })
                 .collect(),
             selected: current.emoji.clone(),
+            heading,
             people,
         };
         let mut open = self.reactors_window.borrow_mut();
@@ -280,14 +303,21 @@ impl App {
             return;
         }
         clear(&view.tabs);
-        for (emoji, count) in &next.tabs {
-            let tab: gtk::ToggleButton =
-                super::named("GtkToggleButton", &format!("{emoji}, {count}"));
+        for (emoji, count, custom, _) in &next.tabs {
+            let tab: gtk::ToggleButton = super::named(
+                "GtkToggleButton",
+                &format!("{}, {count}", custom_emoji::label(emoji, custom.as_ref())),
+            );
             tab.add_css_class("reactor-tab");
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             match caper_client::emoji::find(emoji) {
                 Some(entry) => line.append(&self.images.emoji_image(entry, 20)),
-                None => line.append(&gtk::Label::new(Some(emoji))),
+                None => line.append(&self.images.reaction_emoji(
+                    emoji,
+                    custom.as_ref(),
+                    20,
+                    "15pt",
+                )),
             }
             line.append(&label(&count.to_string(), &[]));
             tab.set_child(Some(&line));
@@ -303,10 +333,7 @@ impl App {
             });
             view.tabs.append(&tab);
         }
-        view.heading.set_label(
-            &caper_client::emoji::name(&next.selected)
-                .map_or_else(|| next.selected.clone(), |name| format!(":{name}:")),
-        );
+        view.heading.set_label(&next.heading);
         clear(&view.list);
         match &next.people {
             Ok(people) => {

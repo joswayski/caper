@@ -1134,6 +1134,9 @@ fn name(a: &App, id: Id) -> String {
                 }
                 DPart::CategoryLabel => "Category".into(),
                 DPart::CategoryChoice(k) => d.category_choice_name(k),
+                DPart::EmojiForm(k) => d.emoji_form_name(k),
+                DPart::SpaceEmoji(k) => d.space_emoji_name(k),
+                DPart::Field if d.kind == Kind::AddEmoji => "Emoji name".into(),
                 DPart::Field if d.kind == Kind::StartDirect => "Username".into(),
                 DPart::Field if d.shortcut_help() => "Search shortcuts".into(),
                 DPart::Field if d.switcher() => "Find a conversation".into(),
@@ -1296,7 +1299,10 @@ fn chip_name(c: &crate::model::Conversation, i: usize, k: usize) -> String {
             let n = r.count;
             let s = if n == 1 { "reaction" } else { "reactions" };
             let you = if r.mine { ", including you" } else { "" };
-            let name = crate::emoji::find(&r.emoji).map_or(r.emoji.as_str(), |e| &e.name);
+            let name = match crate::emoji::find(&r.emoji) {
+                Some(entry) => entry.name.clone(),
+                None => caper_client::custom_emoji::label(&r.emoji, r.custom.as_ref()),
+            };
             format!("{name}, {n} {s}{you}")
         })
 }
@@ -1425,6 +1431,10 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
             | DPart::CategoryLabel,
         ) => UIA_TextControlTypeId,
         Id::Dialog(DPart::Toggle) => UIA_CheckBoxControlTypeId,
+        // Add emoji's previews, the space's emoji rows and their texts.
+        Id::Dialog(p @ (DPart::EmojiForm(_) | DPart::SpaceEmoji(_))) if !p.emoji_button() => {
+            UIA_TextControlTypeId
+        }
         Id::Dialog(DPart::Release | DPart::Changes) => UIA_HyperlinkControlTypeId,
         Id::Dialog(_) => UIA_ButtonControlTypeId,
         Id::AttachmentEditor(EPart::Field) => UIA_EditControlTypeId,
@@ -1542,8 +1552,10 @@ fn runtime_id(id: Id) -> [i32; 3] {
             match part {
                 PPart::Close => 0,
                 PPart::Search => 1,
-                PPart::Category(k) => 2 + k,
-                PPart::Emoji(i) => 16 + i,
+                PPart::Add => 2,
+                // A space's custom emoji category follows the standard ones.
+                PPart::Category(k) => 3 + k,
+                PPart::Emoji(i) => 1_000 + i,
             },
         ),
         Id::Gifs => (32, 0),
@@ -2140,6 +2152,9 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 | DPart::Release
                 | DPart::Changes,
             ) => pattern == UIA_InvokePatternId,
+            Id::Dialog(p @ (DPart::EmojiForm(_) | DPart::SpaceEmoji(_))) => {
+                pattern == UIA_InvokePatternId && p.emoji_button()
+            }
             Id::Sign(Part::Primary | Part::OtherEmail | Part::Resend) => {
                 pattern == UIA_InvokePatternId
             }

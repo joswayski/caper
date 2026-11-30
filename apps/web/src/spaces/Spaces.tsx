@@ -82,6 +82,8 @@ import SpaceIcon from "../components/SpaceIcon";
 import { pictureSource, pictureUrl, withSpaceIcon } from "../account/pictures";
 import { usePeopleSuggestions } from "../components/PeopleSuggestions";
 import { Dialog } from "./Dialog";
+import AddEmojiDialogHost from "./AddEmojiDialog";
+import SpaceEmojiSettings from "./SpaceEmojiSettings";
 import Call, { type VoiceSlot } from "../pages/Call";
 import ChannelSidebar from "../pages/ChannelSidebar";
 import SidebarSections from "./SidebarSections";
@@ -1245,7 +1247,7 @@ function ManageSpaceDialog({
       description={
         inviteOnly
           ? "Share a link or invite someone by username."
-          : "Manage this space’s name, icon, invite links, and members."
+          : "Manage this space’s name, icon, emoji, invite links, and members."
       }
       onClose={onClose}
       width="wide"
@@ -1300,6 +1302,7 @@ function ManageSpaceDialog({
           </Suspense>
         </div>
       )}
+      {!inviteOnly && <SpaceEmojiSettings spaceId={detail.space.id} selfId={getRememberedAccount()?.id} />}
       <InviteLinkManager
         key={`${detail.space.id}-${inviteChannelId ?? "default"}`}
         spaceId={detail.space.id}
@@ -5817,6 +5820,7 @@ export default function Spaces({
         />
       )}
       {officialDialog}
+      <AddEmojiDialogHost />
       {dialog === "leave-space" && account && (
         <LeaveSpaceDialog
           space={detail.space}

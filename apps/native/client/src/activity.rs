@@ -20,9 +20,18 @@ pub struct Item {
     pub message_id: Option<String>,
     pub thread_root_id: Option<String>,
     pub emoji: Option<String>,
+    /// A reaction's custom emoji, when `emoji` is `custom:{id}`.
+    #[serde(default, deserialize_with = "crate::custom_emoji::lenient")]
+    pub custom_emoji: Option<crate::custom_emoji::CustomEmoji>,
 }
 
 impl Item {
+    /// A reaction's emoji as text: the glyph, or `:name:` for a custom one.
+    pub fn reaction_text(&self) -> String {
+        self.emoji.as_deref().map_or_else(String::new, |emoji| {
+            crate::custom_emoji::label(emoji, self.custom_emoji.as_ref())
+        })
+    }
     /// Where it happened. A direct message has no space, and its channel
     /// name is only the internal "direct".
     pub fn place(&self) -> String {
@@ -184,10 +193,7 @@ impl Group {
         let count = self.items.len();
         if count == 1 {
             return match item.kind.as_str() {
-                "reaction" => Some(format!(
-                    "Reacted {} to your message",
-                    item.emoji.as_deref().unwrap_or_default()
-                )),
+                "reaction" => Some(format!("Reacted {} to your message", item.reaction_text())),
                 "direct.request" => Some("Wants to send you messages".into()),
                 "space.invitation" => Some("Invited you to a space".into()),
                 "channel.invitation" => Some("Invited you to a private channel".into()),
@@ -199,8 +205,8 @@ impl Group {
             "reply" => Some(format!("{count} replies")),
             "mention" => Some(format!("Mentioned you {count} times")),
             "reaction" => {
-                let mut emojis: Vec<&str> = Vec::new();
-                for emoji in self.items.iter().filter_map(|item| item.emoji.as_deref()) {
+                let mut emojis: Vec<String> = Vec::new();
+                for emoji in self.items.iter().map(Item::reaction_text) {
                     if !emoji.is_empty() && !emojis.contains(&emoji) {
                         emojis.push(emoji);
                     }

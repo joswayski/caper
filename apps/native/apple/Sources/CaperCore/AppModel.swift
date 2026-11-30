@@ -15,7 +15,11 @@ public final class AppModel {
         didSet {
             MessageQuickReactions.emoji = account?.quickReactionList ?? Account.defaultQuickReactions
             if account == nil || (oldValue != nil && oldValue?.id != account?.id) { updateApplicationBadge(0) }
-            if oldValue?.id != account?.id { profileConnection = .disconnected }
+            if oldValue?.id != account?.id {
+                profileConnection = .disconnected
+                // Custom emoji belong to the account's spaces.
+                CustomEmojiCatalog.shared.reset(api: account == nil ? nil : api)
+            }
         }
     }
     private(set) var desiredBadgeCount = 0
@@ -5575,6 +5579,15 @@ public final class ChatModel {
         await setReaction(messageID: messageID, emoji: failed.emoji, active: failed.active)
     }
 
+    /// A custom reaction's details for drawing and labels: the who-reacted
+    /// list's (current name), else the snapshot's, else the picker catalog's.
+    public func customEmoji(for message: ChatMessage, emoji: String) -> CustomEmoji? {
+        guard CustomEmojiRules.isCustom(emoji) else { return nil }
+        return reactorCache[message.id]?.list.reactions.first(where: { $0.emoji == emoji })?.custom
+            ?? message.reactions?.first(where: { $0.emoji == emoji })?.custom
+            ?? CustomEmojiCatalog.shared.custom(forKey: emoji)
+    }
+
     /// What a chip's tooltip or the who-reacted sheet can show for `emoji`
     /// on `message` as currently displayed (including pending own changes).
     public func reactorsState(for message: ChatMessage, emoji: String, viewerID: String?) -> ReactorsState {
@@ -6659,10 +6672,13 @@ public final class ChatModel {
                 if let index = reactions.firstIndex(where: { $0.emoji == emoji }) {
                     var authors = reactions[index].authorIds.filter { $0 != authorID }
                     if intent.active { authors.append(authorID) }
+                    // Keep a custom emoji's picture from the snapshot.
                     if authors.isEmpty { reactions.remove(at: index) }
-                    else { reactions[index] = MessageReaction(emoji: emoji, authorIds: authors) }
+                    else { reactions[index] = MessageReaction(emoji: emoji, authorIds: authors, custom: reactions[index].custom) }
                 } else if intent.active {
-                    reactions.append(MessageReaction(emoji: emoji, authorIds: [authorID]))
+                    // A group this choice starts takes a custom emoji's picture from the picker's catalog.
+                    reactions.append(MessageReaction(emoji: emoji, authorIds: [authorID],
+                                                     custom: CustomEmojiCatalog.shared.custom(forKey: emoji)))
                 }
             }
             result.reactions = reactions
@@ -6701,7 +6717,8 @@ public final class ChatModel {
                 if pendingReactions[messageID]?[emoji] == desired {
                     pendingReactions[messageID]?[emoji] = nil
                     if pendingReactions[messageID]?.isEmpty == true { pendingReactions[messageID] = nil }
-                    reactionErrors[messageID] = DirectMessageErrors.message(code: apiError?.code) ?? "Couldn’t save reaction. Retry."
+                    reactionErrors[messageID] = DirectMessageErrors.message(code: apiError?.code)
+                        ?? (apiError?.code == "emoji_unavailable" ? CustomEmojiRules.unavailableMessage : nil) ?? "Couldn’t save reaction. Retry."
                     failedReactions[messageID] = (emoji, desired.active)
                     renderReactions()
                 }

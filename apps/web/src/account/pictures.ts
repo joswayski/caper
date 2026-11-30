@@ -11,7 +11,7 @@ export const MAX_PICTURE_EDGE = 1024;
 /** Re-encoded pictures are square, at most this many pixels on a side. */
 export const PICTURE_EDGE = 512;
 
-export type PicturePurpose = "avatar" | "spaceIcon";
+export type PicturePurpose = "avatar" | "spaceIcon" | "emoji";
 
 /** A person's mascot plus, optionally, their custom picture. */
 export interface PersonPicture {
@@ -41,6 +41,10 @@ export const pictureMessages = {
   signedOut: "You’re signed out. Sign in again to continue.",
   failed: "Your picture couldn’t be uploaded. Try again.",
   animationLimit: "Animated WebP and PNG pictures keep their animation up to 5 MB and 1024 × 1024.",
+  emojiNotAllowed: "You can’t add emoji to that space.",
+  emojiAnimationLimit: "Animated WebP and PNG emoji can be up to 256 KB and 256 × 256. Try a GIF or a still picture.",
+  emojiGifTooLarge: "That GIF couldn’t be made small enough for an emoji. Try a shorter one.",
+  emojiRateLimited: "You’ve added a lot of emoji today. Try again tomorrow.",
 } as const;
 
 /** `GIF87a`/`GIF89a` and the logical screen size (bytes 6–9, little-endian), whatever the file is called. */
@@ -79,7 +83,7 @@ export function pictureFilename(purpose: PicturePurpose, contentType: string) {
     ({ "image/webp": "webp", "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif" } as Record<string, string>)[
       contentType
     ] ?? "bin";
-  return `${purpose === "avatar" ? "avatar" : "space-icon"}.${extension}`;
+  return `${purpose === "avatar" ? "avatar" : purpose === "emoji" ? "emoji" : "space-icon"}.${extension}`;
 }
 
 /** Readable text for a failed picture request (`{error, code?}` from the API). */
@@ -91,11 +95,17 @@ export function pictureErrorMessage(
   const code = typeof body?.code === "string" ? body.code : undefined;
   if (code === "picture_type") return pictureMessages.type;
   if (code === "picture_too_large" || status === 413) return pictureMessages.serverTooLarge;
-  if (code === "picture_rate_limited" || status === 429) return pictureMessages.rateLimited;
+  if (code === "picture_rate_limited" || status === 429)
+    return purpose === "emoji" ? pictureMessages.emojiRateLimited : pictureMessages.rateLimited;
   if (code === "picture_invalid" || status === 422) return pictureMessages.invalid;
   if (status === 503) return pictureMessages.unavailable;
   if (status === 401) return pictureMessages.signedOut;
-  if (status === 404) return purpose === "spaceIcon" ? pictureMessages.notOwner : pictureMessages.unavailable;
+  if (status === 404)
+    return purpose === "spaceIcon"
+      ? pictureMessages.notOwner
+      : purpose === "emoji"
+        ? pictureMessages.emojiNotAllowed
+        : pictureMessages.unavailable;
   if (status === 400)
     return typeof body?.error === "string" && /width|height|dimension|pixel/i.test(body.error)
       ? pictureMessages.dimensions

@@ -1,4 +1,5 @@
 import type { PersonPicture, SpaceIcon } from "../account/pictures.ts";
+import type { CustomEmoji } from "../chat/custom-emoji.ts";
 import { serverDraft, type DraftSave, type ServerDraft } from "../chat/draft-sync.ts";
 import { conversationTimeZones, scheduledMessage, type ScheduledMessage } from "../chat/scheduled.ts";
 import { observeProfiles, profileRevision } from "../account/profiles.ts";
@@ -329,6 +330,8 @@ export interface InboxItem {
   messageId: string | null;
   threadRootId: string | null;
   emoji: string | null;
+  /** The reaction's custom emoji, when `emoji` is `custom:{id}`. */
+  customEmoji?: CustomEmoji | null;
 }
 
 export function listInbox(filter: InboxFilter, unread: boolean, cursor?: string) {

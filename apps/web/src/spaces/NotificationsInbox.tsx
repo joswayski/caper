@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isCustomEmoji, reactionLabel } from "../chat/custom-emoji.ts";
 import { Bell, Check } from "lucide-react";
 import SquishyCaper from "../components/SquishyCaper";
 import Avatar from "../components/Avatar";
@@ -45,6 +46,11 @@ function groupItems(items: InboxItem[]) {
   return groups;
 }
 
+/** A reaction's emoji as text: the glyph, or `:name:` for a custom emoji. */
+function reactionText(item: InboxItem) {
+  return item.emoji ? reactionLabel(item.emoji, isCustomEmoji(item.customEmoji) ? item.customEmoji : undefined) : "";
+}
+
 function actorNames(group: InboxItem[]) {
   const names = [...new Set(group.map((item) => item.actorName))];
   if (names.length === 1) return names[0];
@@ -63,14 +69,14 @@ function summary(group: InboxItem[]) {
     case "mention":
       return `Mentioned you ${group.length} times`;
     default:
-      return `Reacted ${[...new Set(group.map((row) => row.emoji ?? ""))].join(" ")} to your message`;
+      return `Reacted ${[...new Set(group.map(reactionText))].join(" ")} to your message`;
   }
 }
 
 function description(item: InboxItem) {
   switch (item.kind) {
     case "reaction":
-      return `Reacted ${item.emoji ?? ""} to your message`;
+      return `Reacted ${reactionText(item)} to your message`;
     case "direct.request":
       return "Wants to send you messages";
     case "space.invitation":

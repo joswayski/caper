@@ -489,13 +489,21 @@ object MentionListSerializer : JsonTransformingSerializer<List<MessageMention>>(
 @Serializable data class FeedbackReports(val reports: List<FeedbackReport>, val cursor: String? = null)
 @Serializable data class MessageVersion(val revision: Int, val content: ChatContent, val createdAt: String)
 @Serializable data class MessageVersions(val messageId: String, val versions: List<MessageVersion>, val hasMore: Boolean)
-@Serializable data class MessageReaction(val emoji: String, val authorIds: List<String>)
+/** [custom] draws a `custom:{id}` reaction; null for standard emoji and on older servers. */
+@Serializable data class MessageReaction(
+    val emoji: String, val authorIds: List<String>,
+    @Serializable(with = TolerantCustomEmojiSerializer::class) val custom: CustomEmoji? = null,
+)
 /** One person who reacted; `id` matches the snapshot's `authorIds`. */
 @Serializable data class Reactor(
     val id: String, val username: String? = null, val displayName: String? = null, val avatarId: Int? = null,
     val avatarAsset: String? = null, val avatarUrl: String? = null,
 )
-@Serializable data class ReactorGroup(val emoji: String, val authors: List<Reactor>)
+/** [custom] always has the emoji's current name. */
+@Serializable data class ReactorGroup(
+    val emoji: String, val authors: List<Reactor>,
+    @Serializable(with = TolerantCustomEmojiSerializer::class) val custom: CustomEmoji? = null,
+)
 /** Who reacted to a message, per emoji in snapshot order and people in reaction order. */
 @Serializable data class ReactorList(val messageId: String, val reactionSeq: String, val reactions: List<ReactorGroup>)
 @Serializable data class MessagePin(val author: ChatAuthor, val createdAt: String)
@@ -839,6 +847,8 @@ data class AppUiState(
     val editLastRequest: EditLastRequest? = null,
     val gateway: GatewayStatus = GatewayStatus.DISCONNECTED,
     val reactionSaves: Map<String, ReactionSaveUi> = emptyMap(),
+    /** Your spaces' custom emoji as last loaded (`GET /api/emojis`); null before the first load. */
+    val emojiSpaces: List<EmojiSpace>? = null,
     val pinnedMessages: List<ChatMessage> = emptyList(),
     val pinSaves: Map<String, PinSaveUi> = emptyMap(),
     val pinIntents: Map<String, PinIntentUi> = emptyMap(),
@@ -1058,7 +1068,8 @@ data class PictureSaveUi(val uploading: Boolean = false, val removing: Boolean =
     val busy: Boolean get() = uploading || removing || regenerating
 }
 
-data class ReactionSaveUi(val emoji: String, val active: Boolean, val saving: Boolean = true, val error: String? = null)
+/** [custom]: a custom emoji's details, so a reaction it starts draws before the server answers. */
+data class ReactionSaveUi(val emoji: String, val active: Boolean, val saving: Boolean = true, val error: String? = null, val custom: CustomEmoji? = null)
 data class PinSaveUi(val active: Boolean, val saving: Boolean = true, val error: String? = null)
 data class PinIntentUi(val message: ChatMessage, val pin: MessagePin?)
 data class EditIntentUi(val text: String, val expectedRevision: Int)

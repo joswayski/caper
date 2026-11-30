@@ -277,4 +277,39 @@ class PicturesTest {
         assertTrue(error is PictureException)
         assertEquals(0, server.requestCount)
     }
+
+    @Test fun `emoji names are suggested from the file name and validated like the API`() {
+        assertEquals("party_parrot", suggestedEmojiName("Party Parrot!.gif"))
+        assertEquals("a_b", suggestedEmojiName("__a--b__.png"))
+        assertEquals("", suggestedEmojiName("!!!.png"))
+        assertEquals(32, suggestedEmojiName("x".repeat(40) + ".png").length)
+        assertEquals("party_parrot", normalizedEmojiName(" :Party_Parrot: "))
+        assertTrue(validEmojiName("ok"))
+        assertTrue(validEmojiName("a_1".padEnd(32, 'z')))
+        assertFalse(validEmojiName("a"))
+        assertFalse(validEmojiName("a".repeat(33)))
+        assertFalse(validEmojiName("party parrot"))
+        assertTrue(customEmojiMatches("party_parrot", "party parrot"))
+        assertTrue(customEmojiMatches("party_parrot", "parrot"))
+        assertFalse(customEmojiMatches("party_parrot", "cat"))
+    }
+
+    @Test fun `emoji stills fit whole on a centered square, never enlarged`() {
+        assertEquals(EmojiFit(128, 0, 32, 128, 64), emojiFit(1000, 500))
+        assertEquals(EmojiFit(128, 32, 0, 64, 128), emojiFit(300, 600))
+        assertEquals(EmojiFit(40, 0, 10, 40, 20), emojiFit(40, 20))
+        assertEquals(EmojiFit(64, 0, 0, 64, 64), emojiFit(512, 512, 64))
+        assertEquals(EmojiFit(128, 0, 63, 128, 1), emojiFit(4000, 1))
+        assertTrue(emojiFitsUnchanged(EmojiPolicy.MAX_BYTES, 256, 256))
+        assertFalse(emojiFitsUnchanged(EmojiPolicy.MAX_BYTES + 1, 64, 64))
+        assertFalse(emojiFitsUnchanged(1000, 257, 64))
+        assertEquals("emoji.webp", pictureFilename(PictureTarget.Emoji("space0000001"), "image/webp"))
+    }
+
+    @Test fun `emoji errors use emoji wording`() {
+        assertEquals(EmojiPolicy.NAME_TAKEN, emojiError(ApiException(409, "taken", "emoji_name_taken"), "space0000001"))
+        assertEquals(EmojiPolicy.NAME_RULE, emojiError(ApiException(400, "bad name", "emoji_name_invalid"), "space0000001"))
+        assertEquals(EmojiPolicy.NOT_ALLOWED, emojiError(ApiException(404, "resource not found"), "space0000001"))
+        assertEquals(EmojiPolicy.RATE_LIMITED, emojiError(ApiException(429, "slow down", "picture_rate_limited"), "space0000001"))
+    }
 }

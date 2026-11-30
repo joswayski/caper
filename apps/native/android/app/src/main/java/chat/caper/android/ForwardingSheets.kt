@@ -67,7 +67,7 @@ import java.util.UUID
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 message.reactions.forEach { reaction -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    EmojiImage(reaction.emoji, reaction.emoji, Modifier.size(18.dp))
+                    ReactionEmoji(reaction.emoji, reaction.custom, 18.dp, contentDescription = chat.caper.android.data.reactionLabel(reaction.emoji, reaction.custom))
                     Text(reaction.authorIds.size.toString(), fontSize = 12.sp)
                 } }
             }

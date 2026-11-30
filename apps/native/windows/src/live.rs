@@ -100,6 +100,8 @@ pub enum Update {
     /// Scheduled messages changed (`Live::scheduled`): the list, a
     /// conversation's time zones or the bar.
     Scheduled,
+    /// A custom emoji request answered (`caper_client::custom_emoji`).
+    Emoji(caper_client::custom_emoji::Outcome),
     /// A schedule was accepted: the composer clears if it still holds its
     /// text (and its reply, if it was one), and `Scheduled for <when>.`
     /// shows.
@@ -3718,6 +3720,19 @@ impl Live {
         }
     }
 
+    /// Runs a custom emoji request for the signed-in account; its answer
+    /// arrives as `Update::Emoji`.
+    pub fn emoji(&self, operation: caper_client::custom_emoji::Operation) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.worker.send(Command::Emoji {
+            epoch: self.account_epoch,
+            token,
+            operation,
+        });
+    }
+
     pub fn retry_reactors(&mut self, id: &str) {
         if let Some(cached) = self.reactors.get_mut(id) {
             cached.revision.clear();
@@ -3753,11 +3768,12 @@ impl Live {
         let shown = self.shown(m);
         let reaction = shown.reactions.iter().find(|r| r.emoji == emoji)?;
         let me = self.me.as_deref();
-        let name = caper_client::emoji::name(emoji);
         let groups = self
             .reactors
             .get(id)
             .map_or(&[][..], |cached| cached.groups.as_slice());
+        let name = caper_client::custom_emoji::summary_name(reaction, groups);
+        let name = name.as_deref();
         Some(match core::reactor_list(groups, reaction, me) {
             Some(authors) => core::reactor_summary(&authors, me, name, emoji),
             None => core::reactor_fallback(&reaction.author_ids, me, name, emoji),
@@ -8048,6 +8064,12 @@ impl Live {
                     out.push(Update::Drafts);
                 }
             }
+            Event::Emoji { epoch, outcome } if epoch == self.account_epoch => {
+                if let caper_client::custom_emoji::Outcome::Catalog(Ok(spaces)) = &outcome {
+                    caper_client::custom_emoji::set_catalog(spaces.clone());
+                }
+                out.push(Update::Emoji(outcome));
+            }
             // Everything else (reactions, edits, threads, voice...) is not
             // shown by this client yet.
             _ => {}
@@ -8459,6 +8481,7 @@ pub fn message(
                     emoji: r.emoji.clone(),
                     count: r.author_ids.len() as u32,
                     mine: me.is_some_and(|me| r.author_ids.iter().any(|id| id == me)),
+                    custom: caper_client::custom_emoji::of(r),
                 })
                 .collect()
         },

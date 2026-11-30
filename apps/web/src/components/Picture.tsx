@@ -21,7 +21,21 @@ const reducedMotion = () => typeof matchMedia !== "undefined" && matchMedia(REDU
  * parent must be positioned). GIFs, animated WebP and APNG animate; with reduced motion a still frame
  * is shown instead.
  */
-export default function Picture({ asset, url, localPreview }: { asset?: string; url?: string; localPreview?: string }) {
+export default function Picture({
+  asset,
+  url,
+  localPreview,
+  className,
+  onFailed,
+}: {
+  asset?: string;
+  url?: string;
+  localPreview?: string;
+  /** Added to `caper-picture`, e.g. `caper-emoji` for a letterboxed, transparent emoji. */
+  className?: string;
+  /** Called when the picture can't load, after it has removed itself. */
+  onFailed?: () => void;
+}) {
   const [, setRevision] = useState(0);
   // Only editor-owned object URLs bypass the remote-picture URL policy. Use
   // the same renderer so animated drafts honor reduced motion too.
@@ -30,7 +44,18 @@ export default function Picture({ asset, url, localPreview }: { asset?: string; 
   asset = preview ?? asset;
   if (!asset || !source) return null;
   // A new URL (a re-signed or replaced picture) starts a fresh load.
-  return <PictureImage key={source} asset={asset} source={source} onFailed={() => setRevision((value) => value + 1)} />;
+  return (
+    <PictureImage
+      key={source}
+      asset={asset}
+      source={source}
+      className={className}
+      onFailed={() => {
+        setRevision((value) => value + 1);
+        onFailed?.();
+      }}
+    />
+  );
 }
 
 function drawStill(image: HTMLImageElement, canvas: HTMLCanvasElement) {
@@ -44,7 +69,17 @@ function drawStill(image: HTMLImageElement, canvas: HTMLCanvasElement) {
 
 const noSubscribe = () => () => {};
 
-function PictureImage({ asset, source, onFailed }: { asset: string; source: string; onFailed: () => void }) {
+function PictureImage({
+  asset,
+  source,
+  className,
+  onFailed,
+}: {
+  asset: string;
+  source: string;
+  className?: string;
+  onFailed: () => void;
+}) {
   // True while rendering on the server and hydrating that markup, false for a client-side mount.
   const serverMarkup = useSyncExternalStore(
     noSubscribe,
@@ -85,7 +120,11 @@ function PictureImage({ asset, source, onFailed }: { asset: string; source: stri
   };
   if (state === "failed") return null;
   return (
-    <span className="caper-picture" data-state={state} data-still={still && drawn ? "" : undefined}>
+    <span
+      className={className ? `caper-picture ${className}` : "caper-picture"}
+      data-state={state}
+      data-still={still && drawn ? "" : undefined}
+    >
       <img
         ref={(node) => {
           image.current = node;

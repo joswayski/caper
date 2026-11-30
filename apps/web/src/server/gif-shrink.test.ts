@@ -173,3 +173,17 @@ test("an oversized GIF picked for a profile picture is shrunk, not refused", asy
   assert.deepEqual([prepared.contentType, prepared.width, prepared.height], ["image/gif", 512, 512]);
   assert.ok(prepared.blob.size <= MAX_GIF_BYTES);
 });
+
+test("an emoji GIF shrinks to 128 px within 256 KB even when a bigger edge would fit", () => {
+  // 300 × 300 × 12 frames: far over 256 KB, though a 256 px version would fit.
+  const input = fixture(300, 300, palette, quadrants(300, 300, 12));
+  const budget = 256 * 1024;
+  assert.ok(input.length > budget);
+  const { bytes, edge } = shrinkGif(input, budget, 128);
+  assert.equal(edge, 128);
+  assert.ok(bytes.length <= budget);
+  assert.deepEqual([bytes[6] | (bytes[7] << 8), bytes[8] | (bytes[9] << 8)], [128, 128]);
+  const { decoded, at } = frames(bytes);
+  assert.equal(decoded.length, 12);
+  assert.ok(near(at(5, 120, 120), palette[(3 + 5) % 4]), "bottom right of frame 5");
+});

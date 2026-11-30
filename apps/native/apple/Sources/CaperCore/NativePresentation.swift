@@ -106,7 +106,7 @@ public enum NativePresentation {
 
     /// Both Mac hosts show the same names, self-first ordering and count fallback.
     @MainActor static func reactionSummary(_ message: ChatMessage, emoji: String, chat: ChatModel, viewerID: String?) -> String {
-        let name = EmojiArtwork.name(for: emoji)
+        let name = CustomEmojiRules.summaryName(emoji, custom: chat.customEmoji(for: message, emoji: emoji))
         if case .loaded(let people) = chat.reactorsState(for: message, emoji: emoji, viewerID: viewerID), !people.isEmpty {
             return ReactionSummary.text(authors: people, selfID: viewerID, emojiName: name, emoji: emoji)
         }

@@ -47,6 +47,7 @@ mod recording;
 mod ring;
 mod schedule;
 mod settings;
+mod space_emoji;
 mod space_order;
 mod space_settings;
 mod squishy;
@@ -1144,6 +1145,7 @@ impl App {
         self.poll_file_dialog();
         self.show_official();
         self.poll_profile_editor();
+        self.poll_add_emoji();
         self.poll_attachment_editor();
         self.poll_viewer();
         self.poll_menu_copy();
@@ -1151,6 +1153,9 @@ impl App {
         self.poll_updates();
         self.poll_app_links();
         if avatars::poll() {
+            if avatars::take_emoji_loaded() {
+                self.emoji_pictures_loaded();
+            }
             self.avatars_changed();
         }
         let showing =
@@ -1204,6 +1209,7 @@ impl App {
             match u {
                 // Draft sync, with the rules in `caper_client::saved_drafts`.
                 live::Update::Scheduled => self.scheduled_changed(),
+                live::Update::Emoji(outcome) => self.emoji_outcome(outcome),
                 live::Update::ScheduledDone {
                     channel,
                     text,
@@ -1255,6 +1261,7 @@ impl App {
                 }
                 live::Update::SignedOut(warning) => {
                     avatars::clear();
+                    caper_client::custom_emoji::clear();
                     self.close_viewer();
                     self.close_pins();
                     self.stop_web_player();

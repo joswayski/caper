@@ -74,4 +74,16 @@ class ActivityGroupingTest {
         val groups = groupActivity(List(ACTIVITY_GROUP_MAX + 1) { item("i$it") })
         assertEquals(listOf(ACTIVITY_GROUP_MAX, 1), groups.map { it.items.size })
     }
+
+    @Test fun `custom emoji reactions read as their name and old or malformed ones fall back`() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val parsed = json.decodeFromString<ActivityItem>("""{"id":"i1","kind":"reaction","actorId":"a","actorName":"Maya","body":"hi","createdAt":"2026-11-23T12:00:00Z",
+            "unread":true,"messageId":"m","emoji":"custom:abcdefghijkl","customEmoji":{"id":"abcdefghijkl","name":"party_parrot","emojiAsset":"asset000000000000001","emojiUrl":"https://cdn.example/e"}}""")
+        assertEquals("party_parrot", parsed.customEmoji?.name)
+        assertEquals("Reacted :party_parrot: to your message", groupActivity(listOf(parsed)).single().summary)
+        val old = item("i2", kind = "reaction", message = "m", emoji = "custom:abcdefghijkl")
+        assertEquals("Reacted :party_parrot: :custom emoji: 👍 to your message",
+            groupActivity(listOf(parsed, old.copy(emoji = "custom:mnopqrstuvwx"), item("i3", kind = "reaction", message = "m", emoji = "👍"))).single().summary)
+        assertNull(json.decodeFromString<ActivityItem>("""{"id":"i1","kind":"reaction","actorId":"a","actorName":"Maya","body":"hi","createdAt":"now","unread":true,"customEmoji":{"id":1}}""").customEmoji)
+    }
 }

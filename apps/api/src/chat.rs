@@ -694,7 +694,7 @@ async fn set_reaction(
         &channel,
         &message,
         sender_token(&headers)?,
-        normalized_emoji(&input.emoji)?,
+        &crate::emojis::reaction_key(&input.emoji)?,
         input.active,
     )
     .await?;
@@ -714,7 +714,8 @@ async fn reactors(
     ))
 }
 
-/// Emoji, then the reactor's public ID, username, display name and avatar.
+/// Emoji, then the reactor's public ID, username, display name and avatar,
+/// then the custom emoji's details.
 type ReactorRow = (
     String,
     String,
@@ -722,6 +723,7 @@ type ReactorRow = (
     Option<String>,
     i16,
     Option<String>,
+    Option<Value>,
 );
 
 /// Who reacted, for hover text and long-press sheets. Snapshots carry only
@@ -744,16 +746,17 @@ async fn reactor_list(
     .map_err(database_error)?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
     let rows: Vec<ReactorRow> = sqlx::query_as(
-        "SELECT r.emoji,u.external_id,u.username,u.display_name,u.avatar_id,u.avatar_asset
-         FROM public.message_reactions r JOIN public.users u ON u.id=r.user_id AND u.deleted_at IS NULL
+        &format!("SELECT r.emoji,u.external_id,u.username,u.display_name,u.avatar_id,u.avatar_asset,{}
+         FROM public.message_reactions r JOIN public.users u ON u.id=r.user_id AND u.deleted_at IS NULL {}
          WHERE r.message_id=$1 AND r.deleted_at IS NULL ORDER BY r.emoji,r.created_at,r.id",
+            crate::emojis::REACTION_DETAILS, crate::emojis::REACTION_JOIN),
     )
     .bind(message_id)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
     let mut reactions: Vec<Value> = Vec::new();
-    for (emoji, id, username, display_name, avatar_id, avatar_asset) in rows {
+    for (emoji, id, username, display_name, avatar_id, avatar_asset, custom) in rows {
         let mut author =
             json!({"id":id,"username":username,"displayName":display_name,"avatarId":avatar_id});
         if let Some(asset) = avatar_asset {
@@ -764,7 +767,13 @@ async fn reactor_list(
                 .as_array_mut()
                 .expect("authors")
                 .push(author),
-            _ => reactions.push(json!({"emoji":emoji,"authors":[author]})),
+            _ => {
+                let mut reaction = json!({"emoji":emoji,"authors":[author]});
+                if let Some(custom) = custom {
+                    reaction["custom"] = custom;
+                }
+                reactions.push(reaction);
+            }
         }
     }
     if let Some(order) = payload["reactions"].as_array() {
@@ -1696,6 +1705,9 @@ async fn persist_reaction(
                     "reaction limit reached",
                 ));
             }
+            if actors == 0 {
+                crate::emojis::require_usable(&mut tx, emoji, user_id).await?;
+            }
             sqlx::query(
                 "INSERT INTO public.message_reactions(message_id,emoji,user_id,seq) VALUES($1,$2,$3,$4)",
             )
@@ -1720,12 +1732,21 @@ async fn persist_reaction(
         .map_err(database_error)?;
     }
 
-    let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
-        "SELECT r.emoji,array_agg(u.external_id ORDER BY u.external_id) FROM public.message_reactions r JOIN public.users u ON u.id=r.user_id AND u.deleted_at IS NULL WHERE r.message_id=$1 AND r.deleted_at IS NULL GROUP BY r.emoji ORDER BY r.emoji")
+    let rows: Vec<(String, Vec<String>, Option<Value>)> = sqlx::query_as(&format!(
+        "SELECT r.emoji,array_agg(u.external_id ORDER BY u.external_id),{} FROM public.message_reactions r JOIN public.users u ON u.id=r.user_id AND u.deleted_at IS NULL {} WHERE r.message_id=$1 AND r.deleted_at IS NULL GROUP BY r.emoji,e.id ORDER BY r.emoji",
+        crate::emojis::REACTION_DETAILS, crate::emojis::REACTION_JOIN))
         .bind(message_id).fetch_all(&mut *tx).await.map_err(database_error)?;
+    // A custom emoji's name and image travel with the snapshot, so every
+    // reader can show it without knowing its space.
     let mut reactions: Vec<Value> = rows
         .into_iter()
-        .map(|(emoji, author_ids)| json!({"emoji":emoji,"authorIds":author_ids}))
+        .map(|(emoji, author_ids, custom)| {
+            let mut reaction = json!({"emoji":emoji,"authorIds":author_ids});
+            if let Some(custom) = custom {
+                reaction["custom"] = custom;
+            }
+            reaction
+        })
         .collect();
     // Keep surviving groups in place; a newly introduced emoji goes at the end.
     // Using the snapshot also avoids moving a group when its first reactor leaves.

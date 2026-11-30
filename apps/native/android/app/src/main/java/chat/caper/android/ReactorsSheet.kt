@@ -30,6 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.caper.android.data.fallbackReactionSummary
+import chat.caper.android.data.isCustomEmojiKey
+import chat.caper.android.data.reactionLabel
 import chat.caper.android.data.reactionEmojiLabel
 import chat.caper.android.data.reactionSummary
 import chat.caper.android.data.reactorName
@@ -67,14 +69,14 @@ internal const val ShowReactorsLabel = "Show who reacted"
             .then(gestures)
             .semantics(mergeDescendants = true) {
                 this.selected = selected
-                contentDescription = "${reaction.emoji} reaction, ${reaction.authorIds.size}"
+                contentDescription = "${reactionLabel(reaction.emoji, reaction.custom)} reaction, ${reaction.authorIds.size}"
                 customActions = listOf(CustomAccessibilityAction(ShowReactorsLabel) { show(); true })
             }
             .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        EmojiImage(reaction.emoji, null, Modifier.size(19.dp))
+        ReactionEmoji(reaction.emoji, reaction.custom, 19.dp)
         Spacer(Modifier.width(5.dp))
         // Web's chip: a muted count, light terracotta on your own reaction, in tabular figures.
         Text(
@@ -135,13 +137,16 @@ internal const val ShowReactorsLabel = "Show who reacted"
         try { list = load(message) } catch (error: CancellationException) { throw error } catch (_: Throwable) {}
     }
 
-    val authors = list?.reactions?.firstOrNull { it.emoji == current.emoji }?.authors?.map { author ->
+    val group = list?.reactions?.firstOrNull { it.emoji == current.emoji }
+    val authors = group?.authors?.map { author ->
         if (account != null && author.id == account.id) {
             val (asset, url) = ownPicture(account, author.avatarAsset, author.avatarUrl)
             author.copy(username = account.username, displayName = account.displayName, avatarAsset = asset, avatarUrl = url)
         } else author
     }
-    val name = remember(current.emoji) { EmojiArtwork.name(context, current.emoji) }
+    // A custom emoji's name: the who-reacted list's (always current), else the snapshot's.
+    val name = if (isCustomEmojiKey(current.emoji)) (group?.custom ?: current.custom)?.name
+    else remember(current.emoji) { EmojiArtwork.name(context, current.emoji) }
     val summary = authors?.let { reactionSummary(it, selfId, name, current.emoji) }
         ?: fallbackReactionSummary(current.authorIds, selfId, name, current.emoji)
 
@@ -197,7 +202,7 @@ internal const val ShowReactorsLabel = "Show who reacted"
                 Modifier
                     .clip(MaterialTheme.shapes.small)
                     .selectable(active, onClick = { select(reaction.emoji) }, role = Role.Tab)
-                    .semantics { contentDescription = "${reaction.emoji} ${reaction.authorIds.size}" }
+                    .semantics { contentDescription = "${reactionLabel(reaction.emoji, reaction.custom)} ${reaction.authorIds.size}" }
                     .height(48.dp)
                     .padding(horizontal = 12.dp)
                     // Terracotta marks the selected tab, as it marks selection elsewhere.
@@ -209,7 +214,7 @@ internal const val ShowReactorsLabel = "Show who reacted"
                 contentAlignment = Alignment.Center,
             ) {
                 Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
-                    EmojiImage(reaction.emoji, null, Modifier.size(20.dp))
+                    ReactionEmoji(reaction.emoji, reaction.custom, 20.dp)
                     Spacer(Modifier.width(6.dp))
                     Text(
                         reaction.authorIds.size.toString(), color = if (active) Text else TextMuted,

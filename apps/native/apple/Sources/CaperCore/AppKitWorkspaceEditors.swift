@@ -30,6 +30,9 @@ import AppKit
             if !inviteOnly, model.detail?.space.demo != true {
                 let icon = AppKitSpaceIcon(model: model); self.icon = icon; rows += [AppKitKit.divider(), icon]
             }
+            if !inviteOnly, let space = model.detail?.space, space.demo != true {
+                rows += [AppKitKit.divider(), AppKitSpaceEmoji(model: model, spaceID: space.id)]
+            }
             rows += [AppKitInviteLinks(state: NativeInviteLinks(model: model, showsDefault: inviteOnly, channelID: channelID)), AppKitKit.divider()]
             if !inviteOnly {
                 rows += [AppKitVanityLink(state: NativeVanityLink(model: model)), AppKitKit.divider(),

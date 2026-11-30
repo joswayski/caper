@@ -3,7 +3,8 @@ import { Reply } from "../../../../shared/message-icons";
 import { getAccount, getRememberedAccount } from "../account/client";
 import { apiError, forgetAccountSession, sharedAccountSession } from "../chat/client";
 import EmojiButton from "../chat/EmojiButton";
-import { emojiAsset, emojiCode } from "../chat/emoji";
+import ReactionEmoji from "../chat/ReactionEmoji.tsx";
+import { customOf, reactionLabel } from "../chat/custom-emoji.ts";
 import type { ComposerInput } from "../chat/MentionTextarea";
 import ProfileComposer, { type InboxReplyTarget } from "../chat/ProfileComposer";
 import { isChatReactionEvent, type ChatReaction } from "../chat/types";
@@ -100,16 +101,21 @@ export default function NotificationActions({
           <button
             type="button"
             key={reaction.emoji}
-            aria-label={`React ${reaction.emoji}`}
+            aria-label={`React ${reactionLabel(reaction.emoji, customOf(reaction))}`}
             aria-pressed={reaction.authorIds.includes(accountId)}
             disabled={disabled || saving}
             onClick={() => void react(reaction.emoji, !reaction.authorIds.includes(accountId))}
           >
-            <img src={emojiAsset(emojiCode(reaction.emoji))} width={16} height={16} alt="" />
+            <ReactionEmoji emoji={reaction.emoji} custom={customOf(reaction)} size={16} />
             {reaction.authorIds.length}
           </button>
         ))}
-        <EmojiButton label="Add reaction" disabled={disabled || saving} onSelect={(emoji) => void react(emoji, true)} />
+        <EmojiButton
+          label="Add reaction"
+          custom
+          disabled={disabled || saving}
+          onSelect={(emoji) => void react(emoji, true)}
+        />
       </div>
       {expanded && (
         <div className="inbox-inline-reply">

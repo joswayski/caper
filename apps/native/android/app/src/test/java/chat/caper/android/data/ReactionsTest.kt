@@ -134,4 +134,32 @@ class ReactionsTest {
         assertFalse(cacheUnseenReaction(unseen, update("257", listOf("a"), "overflow")))
         assertEquals(256, unseen.size)
     }
+
+    @Test fun `custom reactions parse their details and a malformed one keeps the message`() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val update = json.decodeFromString<ReactionUpdate>("""{"type":"message.reactions","schemaVersion":1,"channelId":"channel00001","seq":"9","messageId":"message00000001",
+            "reactions":[{"emoji":"custom:abcdefghijkl","authorIds":["a"],"custom":{"id":"abcdefghijkl","name":"party_parrot","emojiAsset":"asset000000000000001","emojiUrl":"https://cdn.example/e"}},
+            {"emoji":"custom:mnopqrstuvwx","authorIds":["b"],"custom":{"id":"mnopqrstuvwx","name":7}},
+            {"emoji":"custom:yzabcdefghij","authorIds":["c"],"custom":null},
+            {"emoji":"👍","authorIds":["d"]}]}""")
+        assertEquals(CustomEmoji("abcdefghijkl", "party_parrot", "asset000000000000001", "https://cdn.example/e"), update.reactions[0].custom)
+        assertEquals(listOf(null, null, null), update.reactions.drop(1).map { it.custom })
+        assertEquals(":party_parrot:", reactionLabel(update.reactions[0].emoji, update.reactions[0].custom))
+        assertEquals(":custom emoji:", reactionLabel(update.reactions[1].emoji, update.reactions[1].custom))
+        assertEquals("👍", reactionLabel("👍", null))
+    }
+
+    @Test fun `an optimistic custom reaction keeps its details, from the group or the catalog`() {
+        val parrot = CustomEmoji("abcdefghijkl", "party_parrot", "asset000000000000001", "https://cdn.example/e")
+        val started = projectReactionIntents(message, "me", listOf(ReactionSaveUi("custom:abcdefghijkl", true, custom = parrot)))
+        assertEquals(parrot, started.reactions.single().custom)
+        val snapshot = message.copy(reactions = listOf(MessageReaction("custom:abcdefghijkl", listOf("a"), parrot.copy(name = "older"))))
+        val joined = projectReactionIntents(snapshot, "me", listOf(ReactionSaveUi("custom:abcdefghijkl", true, custom = parrot)))
+        assertEquals(listOf("a", "me"), joined.reactions.single().authorIds)
+        assertEquals("older", joined.reactions.single().custom?.name)
+        val spaces = listOf(EmojiSpace("space0000001", "Space", null, null, true, listOf(parrot)))
+        assertEquals(parrot, catalogEmoji(spaces, "custom:abcdefghijkl"))
+        assertNull(catalogEmoji(spaces, "custom:zzzzzzzzzzzz"))
+        assertNull(catalogEmoji(spaces, "👍"))
+    }
 }

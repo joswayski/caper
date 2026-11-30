@@ -35,6 +35,7 @@ enum FriendlyError {
         "owner cannot be removed": "The space owner can’t be removed.",
         "public channels are self-joined": "Anyone in the space can join a public channel without an invitation.",
         "resource not found": "That’s no longer available.",
+        "that emoji is no longer available": CustomEmojiRules.unavailableMessage,
         "channel not found": "This channel is no longer available.",
         "conversation not found": "This conversation is no longer available.",
         "request not found": "This message request is no longer available.",

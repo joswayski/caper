@@ -23,7 +23,8 @@ import kotlinx.coroutines.withContext
  * 5 MiB and 1024 × 1024, else shrunk by [GifShrink] to a square that fits. Animated WebP and APNG
  * within those limits upload byte for byte too. Anything else the platform decodes is oriented,
  * center-cropped to a square of at most 512 px and encoded as lossy WebP, which also drops EXIF
- * and location metadata. AVIF and HEIC never upload as themselves.
+ * and location metadata. AVIF and HEIC never upload as themselves. [prepareEmoji] prepares a
+ * custom emoji instead.
  */
 object PicturePreparer {
     /** The editor and encoder decode identically, including EXIF mirroring and sampling. */
@@ -64,6 +65,66 @@ object PicturePreparer {
         } finally {
             square.recycle()
         }
+    }
+
+    /**
+     * A custom emoji's bytes, prepared so the file always fits the API's 256 KB and 256 × 256.
+     * Animated WebP and APNG upload unchanged only within those limits. GIFs keep every frame:
+     * unchanged when small enough, else center-cropped and shrunk to 128 px (then fewer frames).
+     * Stills fit whole (never cropped) within 128 px on a transparent square, encoded as WebP
+     * (PNG where it can't), stepping down to 96 and 64 px while the file is still too big.
+     */
+    suspend fun prepareEmoji(file: File): PreparedPicture = withContext(Dispatchers.Default) {
+        val header = header(file)
+        val size = file.length()
+        animatedPicture(header)?.let {
+            if (emojiFitsUnchanged(size, it.width, it.height)) return@withContext PreparedPicture(file.readBytes(), it.contentType, it.width, it.height)
+            throw PictureException(EmojiPolicy.ANIMATION_LIMIT)
+        }
+        gifSize(header)?.let { (width, height) ->
+            if (emojiFitsUnchanged(size, width, height)) return@withContext PreparedPicture(file.readBytes(), "image/gif", width, height)
+            val context = currentCoroutineContext()
+            val shrunk = try {
+                GifShrink.shrink(file.readBytes(), EmojiPolicy.MAX_BYTES, EmojiPolicy.EDGE) { !context.isActive }
+            } catch (failure: GifShrink.Failure) {
+                context.ensureActive()
+                throw PictureException(EmojiPolicy.GIF_TOO_LARGE)
+            }
+            return@withContext PreparedPicture(shrunk.bytes, "image/gif", shrunk.edge, shrunk.edge)
+        }
+        val decoded = decode(file) ?: throw PictureException(PicturePolicy.UNUSABLE)
+        try {
+            for (edge in listOf(EmojiPolicy.EDGE) + EmojiPolicy.SMALLER_EDGES) {
+                currentCoroutineContext().ensureActive()
+                val fit = emojiFit(decoded.width, decoded.height, edge)
+                val square = Bitmap.createBitmap(fit.side, fit.side, Bitmap.Config.ARGB_8888)
+                try {
+                    Canvas(square).drawBitmap(
+                        decoded, null,
+                        android.graphics.Rect(fit.x, fit.y, fit.x + fit.width, fit.y + fit.height),
+                        android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG),
+                    )
+                    @Suppress("DEPRECATION")
+                    val webp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
+                    val encoded = compress(square, webp, 90)?.let { it to "image/webp" }
+                        ?: compress(square, Bitmap.CompressFormat.PNG, 100)?.let { it to "image/png" }
+                        ?: throw PictureException(PicturePolicy.UNUSABLE)
+                    if (encoded.first.size <= EmojiPolicy.MAX_BYTES) return@withContext PreparedPicture(encoded.first, encoded.second, fit.side, fit.side)
+                } finally {
+                    square.recycle()
+                }
+            }
+            throw PictureException(EmojiPolicy.TOO_LARGE)
+        } finally {
+            decoded.recycle()
+        }
+    }
+
+    private fun header(file: File): ByteArray = file.inputStream().use { stream ->
+        val bytes = ByteArray(64 * 1024)
+        var read = 0
+        while (read < bytes.size) { val count = stream.read(bytes, read, bytes.size - read); if (count < 0) break; read += count }
+        bytes.copyOf(read)
     }
 
     /** Subsampled close to the target size, upright, in software memory so it can be cropped. */

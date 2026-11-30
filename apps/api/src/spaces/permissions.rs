@@ -61,10 +61,8 @@ pub(crate) const MANAGE_INVITES: i64 = 1 << 23;
 /// Remove a member ranked below you, which also bars them from rejoining by link.
 pub(crate) const REMOVE_MEMBERS: i64 = 1 << 24;
 /// Add custom emoji, and rename or remove the ones you added.
-#[allow(dead_code)] // Checked by the custom emoji endpoints.
 pub(crate) const CREATE_EXPRESSIONS: i64 = 1 << 25;
 /// Rename or remove anyone's custom emoji.
-#[allow(dead_code)] // Checked by the custom emoji endpoints.
 pub(crate) const MANAGE_EXPRESSIONS: i64 = 1 << 26;
 
 /// The bits a channel overwrite can allow or deny (bits 0-9).

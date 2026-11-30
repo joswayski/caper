@@ -197,7 +197,7 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
         format!(
             "GRANT SELECT, INSERT, UPDATE, DELETE ON public.message_reactions, public.message_reaction_activity, public.message_pin_activity TO {role}"
         ),
-        format!("GRANT SELECT, INSERT, UPDATE ON public.assets TO {role}"),
+        format!("GRANT SELECT, INSERT, UPDATE ON public.assets, public.space_emojis TO {role}"),
         format!(
             "GRANT SELECT, INSERT, UPDATE, DELETE ON public.space_members, public.channel_members, public.channel_joins TO {role}"
         ),
@@ -279,7 +279,7 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
             "GRANT SELECT, INSERT, UPDATE ON public.caper_squish_totals, public.user_caper_squishes TO {role}"
         ),
         format!(
-            "GRANT USAGE ON SEQUENCE public.spaces_id_seq, public.channels_id_seq, public.chat_sessions_id_seq, public.messages_id_seq, public.message_reaction_activity_id_seq, public.message_reactions_id_seq, public.space_members_id_seq, public.channel_members_id_seq, public.channel_joins_id_seq, public.message_pin_activity_id_seq, public.assets_id_seq, public.space_invite_links_id_seq, public.space_invite_link_uses_id_seq TO {role}"
+            "GRANT USAGE ON SEQUENCE public.spaces_id_seq, public.channels_id_seq, public.chat_sessions_id_seq, public.messages_id_seq, public.message_reaction_activity_id_seq, public.message_reactions_id_seq, public.space_members_id_seq, public.channel_members_id_seq, public.channel_joins_id_seq, public.message_pin_activity_id_seq, public.assets_id_seq, public.space_emojis_id_seq, public.space_invite_links_id_seq, public.space_invite_link_uses_id_seq TO {role}"
         ),
     ] {
         sqlx::query(&statement)

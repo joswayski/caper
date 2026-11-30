@@ -1,0 +1,195 @@
+/* Add emoji (AddEmojiDialog.tsx) and a space's Emoji settings. */
+.add-emoji fieldset {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.add-emoji-step {
+  display: grid;
+  gap: 6px;
+}
+.add-emoji-step > strong {
+  font-size: 0.85rem;
+}
+.add-emoji-step > p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+.add-emoji-picture {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+/* The same picture on a light and a dark backing, so a clear edge that
+   vanishes on one shows up before saving. */
+.add-emoji-preview {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.add-emoji-preview-light {
+  background: #f4f4f6;
+  color: #5a5d68;
+}
+.add-emoji-preview-dark {
+  background: #090a0c;
+  color: #a6a9b3;
+}
+.add-emoji-preview img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+}
+.add-emoji-picture > button {
+  margin-left: 6px;
+}
+.add-emoji-name {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-composer);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+.add-emoji-name:focus-within {
+  border-color: var(--terracotta);
+  outline: 2px solid rgb(var(--accent-rgb) / 0.22);
+}
+.space-field .add-emoji-name input {
+  flex: 1;
+  padding: 0 2px;
+  border: 0;
+  outline: none;
+  background: none;
+}
+.add-emoji-name > span:last-child {
+  padding-right: 12px;
+}
+.space-field select {
+  height: 42px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  background: var(--surface-composer);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+/* Manage space -> Emoji, framed like the dialog's other sections (.member-manager). */
+.space-emoji-settings {
+  display: grid;
+  gap: 10px;
+  margin: 0 22px;
+  padding: 20px 0;
+  border-top: 1px solid var(--border);
+}
+.space-emoji-settings > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.space-emoji-settings h3 {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.space-emoji-settings > p:not(.space-form-error) {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+.space-emoji-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+.space-emoji-list > li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 12px;
+}
+.space-emoji-list > li + li {
+  border-top: 1px solid var(--border);
+}
+.space-emoji-list .space-emoji-meta {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.space-emoji-list .space-emoji-meta > strong {
+  overflow: hidden;
+  font-size: 0.85rem;
+  text-overflow: ellipsis;
+}
+.space-emoji-list .space-emoji-meta > span {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+.space-emoji-list form {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+}
+.space-emoji-list input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  background: var(--surface-composer);
+  font: inherit;
+  font-size: 0.85rem;
+}
+.space-emoji-actions {
+  display: flex;
+  gap: 4px;
+}
+.space-emoji-actions > button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .space-emoji-actions > button:hover {
+    background: var(--surface-raised);
+    color: var(--text);
+  }
+}
+.space-emoji-actions > button.danger {
+  width: auto;
+  padding: 0 12px;
+}
+.space-emoji-settings > header > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

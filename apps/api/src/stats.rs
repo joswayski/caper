@@ -37,6 +37,10 @@ struct Totals {
     channels: i64,
     messages: i64,
     reactions: i64,
+    /// Reactions with a space's custom emoji, a subset of reactions.
+    custom_reactions: i64,
+    /// Custom emoji spaces have added (not removed).
+    custom_emojis: i64,
     /// Recorded voice messages, a subset of messages.
     voice_messages: i64,
     /// Other files on messages: photos, videos, audio and documents.
@@ -55,7 +59,8 @@ struct Totals {
     /// Triggered Caper emotions across all clients, most frequent first.
     #[sqlx(skip)]
     caper_moods: Vec<CaperMoodCount>,
-    /// The five most used emoji, most first.
+    /// The five most used standard emoji, most first. Custom emoji are only
+    /// counted: their names and images belong to their spaces.
     #[sqlx(skip)]
     top_reactions: Vec<TopReaction>,
     updated_at: chrono::DateTime<chrono::Utc>,
@@ -451,6 +456,10 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              (SELECT count(*) FROM live) AS messages,
              (SELECT count(*) FROM public.message_reactions r JOIN live ON live.id=r.message_id
               WHERE r.deleted_at IS NULL) AS reactions,
+             (SELECT count(*) FROM public.message_reactions r JOIN live ON live.id=r.message_id
+              WHERE r.deleted_at IS NULL AND r.emoji LIKE 'custom:%') AS custom_reactions,
+             (SELECT count(*) FROM public.space_emojis e JOIN public.spaces s ON s.id=e.space_id
+              WHERE e.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo) AS custom_emojis,
              files.voice_messages, files.attachments,
              (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(left_at, now()) - joined_at))/60), 0)::int8
               FROM public.voice_sessions) AS voice_minutes,
@@ -466,7 +475,7 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
         live_messages!(),
         " SELECT r.emoji, count(*) AS count
           FROM public.message_reactions r JOIN live ON live.id=r.message_id
-          WHERE r.deleted_at IS NULL
+          WHERE r.deleted_at IS NULL AND r.emoji NOT LIKE 'custom:%'
           GROUP BY r.emoji ORDER BY count DESC, r.emoji LIMIT 5"
     ))
     .fetch_all(pool)

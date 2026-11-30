@@ -1,0 +1,200 @@
+// Custom emoji: images a space's members uploaded and named, used as
+// reactions. A reaction stores `custom:{id}`; snapshots carry
+// `custom: {id, name, emojiAsset, emojiUrl}` so any reader can draw it.
+// The picker's catalog (`GET /api/emojis`) is kept here, shared by every
+// picker and by optimistic reactions that start a new group.
+import { useSyncExternalStore } from "react";
+import { pictureUrl } from "../account/pictures.ts";
+
+export interface CustomEmoji {
+  id: string;
+  name: string;
+  /** Stable image ID: the display cache key. */
+  emojiAsset: string;
+  /** Signed CDN URL for `emojiAsset`, re-signed daily. */
+  emojiUrl?: string;
+}
+
+/** One of your spaces in the picker: its emoji, and whether you may add more. */
+export interface EmojiSpace {
+  id: string;
+  name: string;
+  iconAsset?: string;
+  iconUrl?: string;
+  canCreate: boolean;
+  emojis: CustomEmoji[];
+}
+
+export const CUSTOM_PREFIX = "custom:";
+export const customKey = (id: string) => `${CUSTOM_PREFIX}${id}`;
+export const isCustomKey = (emoji: string) => emoji.startsWith(CUSTOM_PREFIX);
+/** Uploads are prepared to fit these (see emoji-upload.ts); the API refuses more. */
+export const EMOJI_MAX_BYTES = 256 * 1024;
+export const EMOJI_MAX_EDGE = 256;
+export const EMOJI_EDGE = 128;
+
+export function isCustomEmoji(value: unknown): value is CustomEmoji {
+  if (!value || typeof value !== "object") return false;
+  const emoji = value as Partial<CustomEmoji>;
+  return (
+    typeof emoji.id === "string" &&
+    !!emoji.id &&
+    typeof emoji.name === "string" &&
+    typeof emoji.emojiAsset === "string" &&
+    !!emoji.emojiAsset &&
+    (emoji.emojiUrl === undefined || typeof emoji.emojiUrl === "string")
+  );
+}
+
+function isEmojiSpace(value: unknown): value is EmojiSpace {
+  if (!value || typeof value !== "object") return false;
+  const space = value as Partial<EmojiSpace>;
+  return (
+    typeof space.id === "string" &&
+    typeof space.name === "string" &&
+    typeof space.canCreate === "boolean" &&
+    Array.isArray(space.emojis) &&
+    space.emojis.every(isCustomEmoji)
+  );
+}
+
+/** What a picker, label or screen reader calls a reaction: `:name:` for a custom emoji. */
+export function reactionLabel(emoji: string, custom?: CustomEmoji) {
+  if (!isCustomKey(emoji)) return emoji;
+  return `:${(custom ?? knownCustomEmoji(emoji))?.name ?? "custom emoji"}:`;
+}
+
+/** `party_parrot` from `Party Parrot!.gif`; empty when nothing usable is left. */
+export function suggestedEmojiName(filename: string) {
+  return filename
+    .replace(/\.[^.]*$/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32);
+}
+
+/** The API's rule for names, after trimming colons and lowercasing. */
+export function normalizedEmojiName(value: string) {
+  return value
+    .trim()
+    .replace(/^:+|:+$/g, "")
+    .toLowerCase();
+}
+export const validEmojiName = (name: string) => /^[a-z0-9_]{2,32}$/.test(name);
+
+// ---- Catalog ---------------------------------------------------------------
+
+let spaces: EmojiSpace[] | undefined;
+let loading: Promise<EmojiSpace[]> | undefined;
+const listeners = new Set<() => void>();
+/** `custom:{id}` -> the emoji, from the catalog and from snapshots seen. */
+const known = new Map<string, CustomEmoji>();
+
+function emit() {
+  for (const listener of listeners) listener();
+}
+
+/** Keeps an emoji's details so an optimistic reaction can draw it before the server answers. */
+export function rememberCustomEmoji(emoji: CustomEmoji) {
+  const previous = known.get(customKey(emoji.id));
+  // A snapshot's name may be older than the catalog's; keep a URL we have.
+  known.set(customKey(emoji.id), {
+    ...previous,
+    ...emoji,
+    emojiUrl: pictureUrl(emoji.emojiUrl) ?? previous?.emojiUrl,
+  });
+}
+
+export function knownCustomEmoji(key: string) {
+  return known.get(key);
+}
+
+/** The details to draw a reaction with: the snapshot's, or the catalog's for an optimistic one. */
+export function customOf(reaction: { emoji: string; custom?: CustomEmoji }) {
+  if (!isCustomKey(reaction.emoji)) return undefined;
+  return isCustomEmoji(reaction.custom) ? reaction.custom : known.get(reaction.emoji);
+}
+
+/** Loads (or refreshes) your spaces' emoji. Concurrent callers share one request. */
+export function loadEmojiSpaces(): Promise<EmojiSpace[]> {
+  loading ??= (async () => {
+    const response = await fetch("/api/emojis", {
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error("Custom emoji are unavailable.");
+    const body = (await response.json().catch(() => undefined)) as { spaces?: unknown } | undefined;
+    if (!Array.isArray(body?.spaces)) throw new Error("Custom emoji are unavailable.");
+    const loaded = body.spaces.filter(isEmojiSpace);
+    for (const space of loaded) for (const emoji of space.emojis) rememberCustomEmoji(emoji);
+    spaces = loaded;
+    emit();
+    return loaded;
+  })().finally(() => (loading = undefined));
+  return loading;
+}
+
+/** Puts a just-added emoji into the catalog at once, ahead of the next load. */
+export function addToCatalog(spaceId: string, emoji: CustomEmoji) {
+  rememberCustomEmoji(emoji);
+  if (!spaces) return;
+  spaces = spaces.map((space) =>
+    space.id === spaceId && !space.emojis.some((item) => item.id === emoji.id)
+      ? { ...space, emojis: [...space.emojis, emoji] }
+      : space,
+  );
+  emit();
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** Your spaces' emoji as last loaded; undefined before the first load. */
+export function useEmojiSpaces() {
+  return useSyncExternalStore(
+    subscribe,
+    () => spaces,
+    () => undefined,
+  );
+}
+
+/** For tests: forget the catalog. */
+export function resetCustomEmojiForTests() {
+  spaces = undefined;
+  loading = undefined;
+  known.clear();
+  emit();
+}
+
+// ---- Add emoji dialog --------------------------------------------------------
+// One dialog for the whole app (AddEmojiDialog.tsx, mounted once), so a picker
+// that closes on the outside press doesn't take the dialog with it.
+
+let addRequest: { spaceId?: string } | undefined;
+const addListeners = new Set<() => void>();
+
+/** Opens the Add emoji dialog, optionally with a space chosen. */
+export function requestAddEmoji(spaceId?: string) {
+  addRequest = { spaceId };
+  for (const listener of addListeners) listener();
+}
+
+export function closeAddEmoji() {
+  addRequest = undefined;
+  for (const listener of addListeners) listener();
+}
+
+export function useAddEmojiRequest() {
+  return useSyncExternalStore(
+    (listener) => {
+      addListeners.add(listener);
+      return () => addListeners.delete(listener);
+    },
+    () => addRequest,
+    () => undefined,
+  );
+}

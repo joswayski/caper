@@ -355,6 +355,61 @@ final class ProfilePictureTests: XCTestCase {
         XCTAssertEqual(input.byteSize, prepared.data.count)
     }
 
+    // MARK: Custom emoji
+
+    func testEmojiNamesAreSuggestedFromFilesAndValidatedAsTheAPIDoes() {
+        XCTAssertEqual(CustomEmojiRules.suggestedName("Party Parrot!.gif"), "party_parrot")
+        XCTAssertEqual(CustomEmojiRules.suggestedName("Héllo  wörld.final.PNG"), "h_llo_w_rld_final")
+        XCTAssertEqual(CustomEmojiRules.suggestedName("__cat__.gif"), "cat")
+        XCTAssertEqual(CustomEmojiRules.suggestedName("snake_case.webp"), "snake_case")
+        XCTAssertEqual(CustomEmojiRules.suggestedName("🎉.png"), "", "nothing usable is left")
+        XCTAssertEqual(CustomEmojiRules.suggestedName(String(repeating: "a", count: 40) + ".gif").count, 32)
+        XCTAssertEqual(CustomEmojiRules.normalizedName("  :Party_Parrot:: "), "party_parrot")
+        XCTAssertTrue(CustomEmojiRules.isValidName("ok"))
+        XCTAssertTrue(CustomEmojiRules.isValidName(String(repeating: "a", count: 32)))
+        XCTAssertFalse(CustomEmojiRules.isValidName("a"))
+        XCTAssertFalse(CustomEmojiRules.isValidName(String(repeating: "a", count: 33)))
+        XCTAssertFalse(CustomEmojiRules.isValidName("party-parrot"))
+        XCTAssertFalse(CustomEmojiRules.isValidName("Party"), "names are checked after lowercasing")
+        XCTAssertFalse(CustomEmojiRules.isValidName("café"))
+    }
+
+    func testEmojiStillsFitWholeOnASquareAndAnimationsKeepTheirLimits() throws {
+        XCTAssertTrue(CustomEmojiRules.fit(width: 300, height: 150, edge: 128) == (128, 0, 32, 128, 64))
+        XCTAssertTrue(CustomEmojiRules.fit(width: 50, height: 100, edge: 128) == (100, 25, 0, 50, 100), "never enlarged")
+        XCTAssertTrue(CustomEmojiRules.fit(width: 1000, height: 3, edge: 64) == (64, 0, 31, 64, 1), "a sliver keeps a pixel")
+        XCTAssertTrue(CustomEmojiRules.fitsUnchanged(byteSize: 256 * 1_024, width: 256, height: 1))
+        XCTAssertFalse(CustomEmojiRules.fitsUnchanged(byteSize: 256 * 1_024 + 1, width: 64, height: 64))
+        XCTAssertFalse(CustomEmojiRules.fitsUnchanged(byteSize: 100, width: 257, height: 64))
+
+        // A wide still is fitted whole, not cropped: transparent above and below.
+        let wide = image(width: 300, height: 150) { _, _ in [200, 30, 30] }
+        let prepared = try CustomEmojiPreparer.prepare(try encoded(wide, type: .png))
+        XCTAssertEqual(prepared.width, 128); XCTAssertEqual(prepared.height, 128)
+        XCTAssertTrue(["image/webp", "image/png"].contains(prepared.contentType))
+        XCTAssertLessThanOrEqual(prepared.data.count, CustomEmojiRules.maxBytes)
+        XCTAssertEqual(PictureCreateInput(picture: prepared, purpose: .emoji, spaceID: spaceID).spaceId, spaceID)
+        XCTAssertEqual(prepared.filename(for: .emoji), "emoji.\(ProfilePicturePolicy.fileExtension(prepared.contentType))")
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(prepared.data as CFData, nil))
+        let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let pixels = try XCTUnwrap(AttachmentPreparer.rgbaPixels(decoded)).straight
+        func alpha(x: Int, y: Int) -> UInt8 { pixels[(y * 128 + x) * 4 + 3] }
+        XCTAssertEqual(alpha(x: 64, y: 4), 0, "letterboxed above")
+        XCTAssertEqual(alpha(x: 64, y: 123), 0, "and below")
+        XCTAssertGreaterThan(alpha(x: 4, y: 64), 200, "the whole width is kept")
+
+        // A small animated WebP or APNG uploads byte for byte.
+        for name in ["two-frames.webp", "two-frames.png"] {
+            let animated = try sharedPicture(name)
+            XCTAssertEqual(try CustomEmojiPreparer.prepare(animated).data, animated, "\(name) keeps its animation")
+        }
+        XCTAssertEqual(CustomEmojiRules.message(for: CustomEmojiError.animationLimit),
+                       "Animated WebP and PNG emoji can be up to 256 KB and 256 × 256. Try a GIF or a still picture.")
+        XCTAssertEqual(CustomEmojiRules.message(for: APIError(status: 409, message: "x", code: "emoji_name_taken")),
+                       "This space already has an emoji with that name.")
+        XCTAssertEqual(CustomEmojiRules.message(for: APIError(status: 404, message: "x")), "You can’t add emoji to that space.")
+    }
+
     // MARK: Display decoding
 
     func testDisplayDecodingAnimatesWithinBudgetAndFallsBackToOneStill() throws {

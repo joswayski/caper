@@ -74,13 +74,14 @@ internal val PictureShape = RoundedCornerShape(percent = 30)
  * ID, never its URL, which re-signs daily. The memory entry is per display size (decoded near
  * [px], so long member lists stay small) and per animated or still; the disk entry holds the
  * downloaded original once. GIFs, APNG and animated WebP (Android 9+) animate unless [animate] is false.
+ * A custom emoji ([fit]) is decoded to fit whole inside [px] instead of filling it.
  */
-internal fun pictureRequest(context: Context, picture: Picture, px: Int, animate: Boolean): ImageRequest =
+internal fun pictureRequest(context: Context, picture: Picture, px: Int, animate: Boolean, fit: Boolean = false): ImageRequest =
     ImageRequest.Builder(context).data(picture.url)
-        .memoryCacheKey("picture:${picture.asset}:$px" + if (animate) ":animated" else "")
+        .memoryCacheKey("picture:${picture.asset}:$px" + (if (fit) ":fit" else "") + if (animate) ":animated" else "")
         .diskCacheKey("picture:${picture.asset}")
         // Fill the square, so a non-square GIF still covers the circle once cropped.
-        .size(px).scale(Scale.FILL)
+        .size(px).scale(if (fit) Scale.FIT else Scale.FILL)
         .apply { if (animate) decoderFactory(animatedDecoderFactory()) }
         .build()
 
@@ -230,7 +231,7 @@ private val FrameSide = 112.dp
  * photo, a new photo from the camera, or an image from Files, with the system photo picker when
  * library access is denied. Each hands its Uri to [picked] once and closes the drawer.
  */
-@Composable private fun rememberPictureDrawer(noun: String, picked: (Uri) -> Unit): () -> Unit {
+@Composable internal fun rememberPictureDrawer(noun: String, picked: (Uri) -> Unit): () -> Unit {
     val context = LocalContext.current
     val purpose = remember(noun) { AttachDrawerPurpose.picture(noun) }
     var open by remember { mutableStateOf(false) }

@@ -14,7 +14,8 @@ import {
   useRole,
 } from "@floating-ui/react";
 import type { ChatMessage, ChatReaction } from "./types.ts";
-import { emojiAsset, emojiCode } from "./emoji.ts";
+import ReactionEmoji from "./ReactionEmoji.tsx";
+import { customOf, reactionLabel } from "./custom-emoji.ts";
 import {
   cachedReactors,
   emojiLabel,
@@ -61,7 +62,9 @@ function ReactionChip({
     authorId,
     (channelId ? cachedReactors(channelId, message.id, message.reactionSeq) : undefined) ?? list,
   );
-  const label = emojiLabel(emoji, name);
+  const custom = customOf(reaction);
+  // A custom emoji's name comes with it; a standard one's loads from the catalog.
+  const label = custom ? reactionLabel(emoji, custom) : emojiLabel(emoji, name);
   const summary = people ? reactionSummary(people, authorId, label) : fallbackSummary(reaction, authorId, label);
   const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number }>(undefined);
   const held = useRef(false);
@@ -84,9 +87,10 @@ function ReactionChip({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    void emojiName(emoji).then((found) => {
-      if (active) setName(found);
-    });
+    if (!custom)
+      void emojiName(emoji).then((found) => {
+        if (active) setName(found);
+      });
     if (channelId) {
       loadReactors(channelId, message.id, message.reactionSeq).then(
         (loaded) => {
@@ -98,7 +102,7 @@ function ReactionChip({
     return () => {
       active = false;
     };
-  }, [open, emoji, channelId, message.id, message.reactionSeq]);
+  }, [open, emoji, custom, channelId, message.id, message.reactionSeq]);
 
   const cancelHold = () => {
     clearTimeout(hold.current?.timer);
@@ -119,7 +123,7 @@ function ReactionChip({
         className="chat-reaction"
         aria-pressed={mine}
         aria-disabled={!canReact}
-        aria-label={`${emoji}, ${authorIds.length} ${authorIds.length === 1 ? "reaction" : "reactions"}${mine ? ", including you" : ""}`}
+        aria-label={`${reactionLabel(emoji, custom)}, ${authorIds.length} ${authorIds.length === 1 ? "reaction" : "reactions"}${mine ? ", including you" : ""}`}
         aria-description="Press and hold, or right-click, to see who reacted"
         {...getReferenceProps({
           onClick: () => {
@@ -158,13 +162,13 @@ function ReactionChip({
           },
         })}
       >
-        <img src={emojiAsset(emojiCode(emoji))} width={18} height={18} alt={emoji} loading="lazy" />
+        <ReactionEmoji emoji={emoji} custom={custom} size={18} lazy />
         <span>{authorIds.length}</span>
       </button>
       {open && summary && (
         <FloatingPortal>
           <div className="chat-reaction-tooltip" ref={refs.setFloating} style={floatingStyles} {...getFloatingProps()}>
-            <img src={emojiAsset(emojiCode(emoji))} width={36} height={36} alt="" />
+            <ReactionEmoji emoji={emoji} custom={custom} size={36} />
             <span>{summary}</span>
           </div>
         </FloatingPortal>

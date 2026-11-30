@@ -20,13 +20,13 @@ object GifShrink {
     class Shrunk(val bytes: ByteArray, val edge: Int)
 
     /**
-     * The largest square re-encoding of [bytes] within [budget] bytes: 512 px, then smaller
-     * edges, then fewer frames (each lasting as long as the ones it replaces).
+     * The largest square re-encoding of [bytes] within [budget] bytes: 512 px (or [maxEdge]),
+     * then smaller edges, then fewer frames (each lasting as long as the ones it replaces).
      */
-    fun shrink(bytes: ByteArray, budget: Long, cancelled: () -> Boolean = { false }): Shrunk {
+    fun shrink(bytes: ByteArray, budget: Long, maxEdge: Int = EDGES.first(), cancelled: () -> Boolean = { false }): Shrunk {
         val header = header(bytes)
         val short = min(header.width, header.height)
-        val edges = EDGES.filter { it <= short }.ifEmpty { listOf(short) }
+        val edges = EDGES.filter { it <= short && it <= maxEdge }.ifEmpty { listOf(min(short, maxEdge)) }
         var edge = edges.first()
         var stride = 1
         var frames = -1

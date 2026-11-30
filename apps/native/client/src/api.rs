@@ -265,6 +265,79 @@ impl Api {
         )
     }
 
+    /// `GET /api/emojis`: your spaces' custom emoji, in rail order.
+    pub fn emoji_spaces(
+        &self,
+        token: &str,
+    ) -> Result<Vec<crate::custom_emoji::EmojiSpace>, ApiError> {
+        let body: Value = self.request(Method::GET, "api/emojis", Some(token), None, None)?;
+        crate::custom_emoji::parse_spaces(&body)
+            .ok_or_else(|| invalid("Caper returned an invalid response."))
+    }
+
+    /// `GET /api/spaces/{space}/emojis`: its emoji, who added each, and
+    /// what you may do.
+    pub fn space_emojis(
+        &self,
+        token: &str,
+        space: &str,
+    ) -> Result<crate::custom_emoji::SpaceEmojiList, ApiError> {
+        self.request(
+            Method::GET,
+            &format!("api/spaces/{space}/emojis"),
+            Some(token),
+            None,
+            None,
+        )
+    }
+
+    /// `POST /api/spaces/{space}/emojis`: names an uploaded picture.
+    pub fn create_emoji(
+        &self,
+        token: &str,
+        space: &str,
+        asset: &str,
+        name: &str,
+    ) -> Result<crate::custom_emoji::CustomEmoji, ApiError> {
+        self.request(
+            Method::POST,
+            &format!("api/spaces/{space}/emojis"),
+            Some(token),
+            None,
+            Some(json!({"asset": asset, "name": name})),
+        )
+    }
+
+    pub fn rename_emoji(
+        &self,
+        token: &str,
+        space: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<crate::custom_emoji::CustomEmoji, ApiError> {
+        self.request(
+            Method::PATCH,
+            &format!("api/spaces/{space}/emojis/{id}"),
+            Some(token),
+            None,
+            Some(json!({"name": name})),
+        )
+    }
+
+    /// `DELETE`; one already gone counts as removed.
+    pub fn remove_emoji(&self, token: &str, space: &str, id: &str) -> Result<(), ApiError> {
+        match checked(self.raw(
+            Method::DELETE,
+            &format!("api/spaces/{space}/emojis/{id}"),
+            Some(token),
+            None,
+            None,
+        )?) {
+            Err(error) if error.status == Some(StatusCode::NOT_FOUND) => Ok(()),
+            result => result.map(|_| ()),
+        }
+    }
+
     /// The next conversation mints a session carrying the account's current
     /// name and picture.
     pub fn reset_chat_session(&self) {

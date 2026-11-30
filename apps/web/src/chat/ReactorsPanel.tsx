@@ -17,7 +17,8 @@ import Avatar from "../components/Avatar";
 import { getRememberedAccount, subscribeAccount, withLatestProfile } from "../account/client";
 import { getProfiles, getServerProfiles, subscribeProfiles } from "../account/profiles";
 import type { ChatMessage } from "./types.ts";
-import { emojiAsset, emojiCode } from "./emoji.ts";
+import ReactionEmoji from "./ReactionEmoji.tsx";
+import { customOf, isCustomKey, reactionLabel } from "./custom-emoji.ts";
 import { cachedReactors, emojiLabel, emojiName, loadReactors, reactorName, type ReactionList } from "./reactors.ts";
 
 export interface ReactorsTarget {
@@ -104,7 +105,7 @@ export default function ReactorsPanel({
   useEffect(() => {
     let active = true;
     setName(undefined);
-    if (current)
+    if (current && !isCustomKey(current))
       void emojiName(current).then((found) => {
         if (active) setName(found);
       });
@@ -143,7 +144,7 @@ export default function ReactorsPanel({
               aria-controls={`${id}-panel`}
               aria-selected={reaction.emoji === current}
               tabIndex={reaction.emoji === current ? 0 : -1}
-              aria-label={`${reaction.emoji}, ${reaction.authorIds.length}`}
+              aria-label={`${reactionLabel(reaction.emoji, customOf(reaction))}, ${reaction.authorIds.length}`}
               onClick={() => setSelected(reaction.emoji)}
               onKeyDown={(event) => {
                 let next: number;
@@ -157,12 +158,20 @@ export default function ReactorsPanel({
                 event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
               }}
             >
-              <img src={emojiAsset(emojiCode(reaction.emoji))} width={20} height={20} alt="" />
+              <ReactionEmoji emoji={reaction.emoji} custom={customOf(reaction)} size={20} />
               <span>{reaction.authorIds.length}</span>
             </button>
           ))}
         </div>
-        <div className="chat-reactors-label">{emojiLabel(current, name)}</div>
+        <div className="chat-reactors-label">
+          {isCustomKey(current)
+            ? reactionLabel(
+                current,
+                list?.reactions.find((reaction) => reaction.emoji === current)?.custom ??
+                  customOf(reactions.find((reaction) => reaction.emoji === current) ?? { emoji: current }),
+              )
+            : emojiLabel(current, name)}
+        </div>
         <div
           id={`${id}-panel`}
           className="chat-reactors-panel"

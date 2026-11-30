@@ -19,6 +19,8 @@ pub struct Card {
     /// The chip: its message and emoji.
     pub id: String,
     pub emoji: String,
+    /// A custom emoji's name and picture.
+    pub custom: Option<caper_client::custom_emoji::CustomEmoji>,
     pub text: String,
     layout: IDWriteTextLayout,
     pub w: f32,
@@ -107,6 +109,13 @@ impl App {
         let Some(text) = live.reactor_summary(&id, &emoji) else {
             return self.hide_card();
         };
+        let custom = self
+            .c
+            .messages
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
+            .and_then(|r| r.custom.clone());
         if self
             .card
             .as_ref()
@@ -125,6 +134,7 @@ impl App {
         self.card = Some(Card {
             id,
             emoji,
+            custom,
             text,
             layout,
             w: CARD_W,
@@ -199,6 +209,16 @@ impl App {
             let e = rect(PAD, PAD, PAD + EMOJI, PAD + EMOJI);
             match emoji::find(&card.emoji) {
                 Some(entry) => emoji::draw(dc, entry, e),
+                // A custom emoji's picture, else its `:name:`.
+                None if card
+                    .custom
+                    .as_ref()
+                    .is_some_and(|custom| crate::avatars::draw_emoji(dc, custom, e)) => {}
+                None if caper_client::custom_emoji::is_custom(&card.emoji) => {
+                    let name = caper_client::custom_emoji::label(&card.emoji, card.custom.as_ref());
+                    let l = g.layout(&gfx::wide(&name), &g.formats.card, EMOJI + PAD)?;
+                    crate::text::draw(dc, &l, e.left, e.top + 8.0, &g.brushes.muted);
+                }
                 None => {
                     let l = g.layout(&gfx::wide(&card.emoji), &g.formats.title, 100.0)?;
                     crate::text::draw(dc, &l, e.left, e.top - 6.0, &g.brushes.text);
