@@ -430,7 +430,7 @@ import AppKit
         }
         // Date takes three fifths of the row and Time two, as web's grid.
         let fields = NSStackView(views: [dateField, timeField])
-        fields.orientation = .horizontal; fields.alignment = .top; fields.spacing = 10
+        fields.orientation = .horizontal; fields.alignment = .top; fields.spacing = 10; fields.distribution = .fill
         fields.translatesAutoresizingMaskIntoConstraints = false
         dateField.widthAnchor.constraint(equalTo: timeField.widthAnchor, multiplier: 1.5).isActive = true
         error.isHidden = true
