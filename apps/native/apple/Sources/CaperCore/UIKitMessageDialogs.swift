@@ -245,6 +245,8 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
     private let error = UIKitMessageDialog.label("", error: true)
     private var retry: UIButton!
     private var send: UIButton!
+    /// Schedule message, beside Forward once a destination is chosen.
+    private var schedule: UIButton!
     private var composer: NativeDialogComposer!
 
     init(chat: ChatModel, message: ChatMessage, close: @escaping () -> Void) {
@@ -264,14 +266,38 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
             placeholder: "Add a note (optional)", identifier: "forward-note", height: 64)
         retry = Self.button("Retry loading") { [state] in state.load() }
         send = Self.button("Forward (0)", primary: true) { [state] in state.send() }
+        // The composer's clock: presets and Custom time…, in the one chosen
+        // destination's time zones (none with several).
+        schedule = Self.button("", icon: "clock") {}
+        schedule.accessibilityLabel = "Schedule message"
+        schedule.accessibilityIdentifier = "forward-schedule"
+        schedule.showsMenuAsPrimaryAction = true
+        schedule.menu = UIMenu(title: "Schedule message", children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self else { completion([]); return }
+            Task { @MainActor in
+                await self.state.loadScheduleZones()
+                completion(self.scheduleElements())
+            }
+        }])
+        schedule.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        let actions = UIStackView(arrangedSubviews: [schedule, send]); actions.spacing = 8
         let preview = UIStackView(); preview.axis = .vertical
         let rows: [UIView] = [Self.label("Shares this conversation, including future edits, reactions and replies. People in the destination can read and forward it."),
-                             preview, search, destinations, status, composer, error, retry, send]
+                             preview, search, destinations, status, composer, error, retry, actions]
         rows.forEach { body.addArrangedSubview($0) }
         setOriginals([state.message.forward?.message ?? state.message], in: preview)
         observe(); state.load()
     }
     @objc private func searchChanged() { state.search = search.text ?? "" }
+    private func scheduleElements() -> [UIMenuElement] {
+        UIKitSchedule.scheduleMenu(target: state.scheduleTarget, toggled: { [weak self] in
+            guard let self else { return }
+            self.schedule.contextMenuInteraction?.updateVisibleMenu { menu in menu.replacingChildren(self.scheduleElements()) }
+        }, custom: { [weak self] in
+            guard let self else { return }
+            UIKitSchedule.presentCustomTime(target: self.state.scheduleTarget, from: self)
+        })
+    }
     override func render() {
         if state.chat.editingContext != context { stop(); close(); return }
         search.isEnabled = state.editable
@@ -304,6 +330,7 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
         error.text = state.error; error.isHidden = state.error == nil
         retry.isHidden = state.destinations != nil || state.error == nil
         send.configuration?.title = state.action; send.isEnabled = state.canSend
+        schedule.isEnabled = state.canSchedule
     }
     override func stop() { super.stop(); state.stop() }
 }

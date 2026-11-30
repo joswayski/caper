@@ -8,6 +8,18 @@ import Foundation
 /// A message written now and sent later by the API: `GET /api/scheduled-messages`,
 /// what scheduling, moving and cancelling return, and `scheduled.updated`.
 public struct ScheduledMessage: Decodable, Equatable, Sendable, Identifiable {
+    /// The message it replies to; `authorName` is nil once that is deleted.
+    public struct ReplyTo: Decodable, Equatable, Sendable {
+        public let id: String
+        public let authorName: String?
+    }
+    /// The message it forwards; `authorName` is nil once that is deleted.
+    public struct Forward: Decodable, Equatable, Sendable {
+        public let channelId: String
+        public let messageId: String
+        public let authorName: String?
+    }
+
     public let id: String
     public let channelId: String
     public let spaceId: String?
@@ -26,9 +38,14 @@ public struct ScheduledMessage: Decodable, Equatable, Sendable, Identifiable {
     /// Why a failed one was not sent.
     public let failure: String?
     public let messageId: String?
+    /// A reply to a message in the same conversation.
+    public let replyTo: ReplyTo?
+    /// A forward of another message; `text` is its note.
+    public let forward: Forward?
 
     private enum CodingKeys: String, CodingKey {
         case id, channelId, spaceId, conversationName, text, attachments, suppressEmbeds, sendAt, timeZone, status, failure, messageId
+        case replyTo, forward
     }
 
     /// A malformed file is skipped, never the message.
@@ -46,6 +63,8 @@ public struct ScheduledMessage: Decodable, Equatable, Sendable, Identifiable {
         status = try values.decode(String.self, forKey: .status)
         failure = try values.decodeIfPresent(String.self, forKey: .failure)
         messageId = try values.decodeIfPresent(String.self, forKey: .messageId)
+        replyTo = try values.decodeIfPresent(ReplyTo.self, forKey: .replyTo)
+        forward = try values.decodeIfPresent(Forward.self, forKey: .forward)
     }
 
     public var isFailed: Bool { status == "failed" }
@@ -294,14 +313,35 @@ public enum ScheduleTime {
         return "\(list.count) scheduled messages" + (failed ? " · Not sent" : "")
     }
 
-    /// A row's first line: its text, or its file count without any.
+    /// A row's one-line preview: its text, or its file count without any
+    /// ("Forwarded message" for a forward without a note).
     public static func rowTitle(_ message: ScheduledMessage) -> String {
         let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.isEmpty else {
             let line = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text
             return line.count > 80 ? String(line.prefix(79)) + "…" : line
         }
+        if message.forward != nil, message.attachments.isEmpty { return "Forwarded message" }
         return message.attachments.count == 1 ? "1 file" : "\(message.attachments.count) files"
+    }
+
+    /// What a reply or forward is, shown above its text: "Reply to Bob" or
+    /// "Forward of Bob's message" ("Reply" / "Forward" once that message is
+    /// deleted). Nil for a plain message.
+    public static func rowContext(_ message: ScheduledMessage) -> String? {
+        if let forward = message.forward { return forward.authorName.map { "Forward of \($0)'s message" } ?? "Forward" }
+        if let reply = message.replyTo { return reply.authorName.map { "Reply to \($0)" } ?? "Reply" }
+        return nil
+    }
+
+    /// A list row's heading and the line under it: a reply or forward's
+    /// context over its text (none for a forward without a note), or a plain
+    /// message's text alone.
+    public static func rowHeading(_ message: ScheduledMessage) -> (title: String, preview: String?) {
+        guard let context = rowContext(message) else { return (rowTitle(message), nil) }
+        let note = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let empty = message.forward != nil && note.isEmpty && message.attachments.isEmpty
+        return (context, empty ? nil : rowTitle(message))
     }
 
     /// A row's second line: when it sends in your time, with the picked

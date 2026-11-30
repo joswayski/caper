@@ -70,6 +70,8 @@ import SwiftUI
     private let error = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private var retry: AppKitKitButton!
     private var send: AppKitKitButton!
+    /// Schedule message, beside Forward once a destination is chosen.
+    private var schedule: AppKitKitButton!
     private var composer: NativeDialogComposer!
     private var attached = false
 
@@ -84,13 +86,43 @@ import SwiftUI
             placeholder: "Add a note (optional)", identifier: "forward-note", height: 64)
         retry = AppKitKitButton("Retry loading") { state.load() }
         send = AppKitKitButton("Forward (0)", kind: .primary) { state.send() }
+        send.setContentHuggingPriority(.init(1), for: .horizontal)
+        // The composer's clock: presets and Custom time…, in the one chosen
+        // destination's time zones (none with several).
+        schedule = AppKitKitButton("", icon: "clock") { [weak self] in self?.showScheduleMenu() }
+        schedule.imagePosition = .imageOnly
+        schedule.setAccessibilityLabel("Schedule message"); schedule.toolTip = "Schedule message"
+        schedule.setAccessibilityIdentifier("forward-schedule")
+        NSLayoutConstraint.activate([schedule.widthAnchor.constraint(equalToConstant: 42),
+                                     schedule.heightAnchor.constraint(equalToConstant: 42)])
+        let actions = NSStackView(views: [schedule, send]); actions.orientation = .horizontal; actions.spacing = 8
         let preview = AppKitOriginalMessage(message.forward?.message ?? message, show: showMedia)
         setRows([preview, search, destinations, status,
-                 composer, error, retry, send])
+                 composer, error, retry, actions])
         preferHeight(560)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func controlTextDidChange(_ notification: Notification) { state.search = search.stringValue }
+
+    /// Who the one chosen destination reaches loads before the menu shows.
+    private func showScheduleMenu() {
+        Task { [weak self] in
+            guard let self else { return }
+            await self.state.loadScheduleZones()
+            guard self.window != nil, self.state.canSchedule else { return }
+            CaperMenu.show(self.scheduleItems(), below: self.schedule)
+        }
+    }
+
+    private func scheduleItems() -> [CaperMenuItem] {
+        AppKitSchedule.menuItems(target: state.scheduleTarget, reopen: { [weak self] in
+            guard let self, self.window != nil else { return }
+            CaperMenu.show(self.scheduleItems(), below: self.schedule)
+        }, custom: { [weak self] in
+            guard let self else { return }
+            AppKitSchedule.presentCustomTime(target: self.state.scheduleTarget, in: self)
+        })
+    }
 
     private func render() {
         search.isEnabled = state.editable
@@ -121,6 +153,7 @@ import SwiftUI
         error.stringValue = state.error ?? ""; error.isHidden = state.error == nil
         retry.isHidden = state.destinations != nil || state.error == nil
         send.title = state.action; send.isEnabled = state.canSend
+        schedule.isEnabled = state.canSchedule
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

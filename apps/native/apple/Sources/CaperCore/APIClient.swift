@@ -467,18 +467,23 @@ public actor APIClient {
         return response.scheduled
     }
 
-    /// Schedules the composer's message with the conversation's chat token,
-    /// like a send. Retrying with the same `clientMessageID` returns the first.
+    /// Schedules the composer's message (or, with `source`, a forward of it
+    /// with `text` as its note) with the conversation's chat token, like a
+    /// send. Retrying with the same `clientMessageID` returns the first.
     func scheduleMessage(channelID: String, sessionToken: String, clientMessageID: String, text: String, attachmentIDs: [String],
-                         spoilerAttachmentIDs: [String], suppressEmbeds: Bool, sendAt: Date, timeZone: String) async throws -> ScheduledMessage {
+                         spoilerAttachmentIDs: [String], suppressEmbeds: Bool, replyToID: String? = nil, forwarding source: ChatMessage? = nil,
+                         sendAt: Date, timeZone: String) async throws -> ScheduledMessage {
+        struct Forward: Encodable { let sourceChannelId: String; let sourceMessageId: String }
         struct Input: Encodable {
             let clientMessageId: String; let text: String
             let attachmentIds: [String]?; let spoilerAttachmentIds: [String]?; let suppressEmbeds: Bool?
+            let replyToId: String?; let forward: Forward?
             let sendAt: String; let timeZone: String
         }
         let spoilers = attachmentIDs.filter { spoilerAttachmentIDs.contains($0) }
         let body = Input(clientMessageId: clientMessageID, text: text, attachmentIds: attachmentIDs.isEmpty ? nil : attachmentIDs,
                          spoilerAttachmentIds: spoilers.isEmpty ? nil : spoilers, suppressEmbeds: suppressEmbeds ? true : nil,
+                         replyToId: replyToID, forward: source.map { Forward(sourceChannelId: $0.channelId, sourceMessageId: $0.id) },
                          sendAt: ScheduleTime.format(sendAt), timeZone: timeZone)
         return try await request("api/chat/channels/\(try pathID(channelID))/scheduled", method: "POST", body: body,
                                  extraHeaders: ["x-caper-chat-token": sessionToken])

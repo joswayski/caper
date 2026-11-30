@@ -20,9 +20,9 @@ import AppKit
     }
 
     /// Whether a rescheduled message was picked in the DM recipient's zone, so the dialog starts there.
-    static func recipientTime(chat: ChatModel, rescheduling message: ScheduledMessage?) -> Bool {
-        guard let message else { return chat.scheduleInRecipientZone }
-        let zones = ScheduleMenu.build(now: Date(), viewer: .current, zones: chat.conversationTimeZones, recipientTime: true)
+    static func recipientTime(target: ScheduleTarget, rescheduling message: ScheduledMessage?) -> Bool {
+        guard let message else { return target.recipientTime() }
+        let zones = ScheduleMenu.build(now: Date(), viewer: .current, zones: target.zones(), recipientTime: true)
         return zones.recipientZone?.identifier == message.timeZone
     }
 
@@ -35,6 +35,50 @@ import AppKit
     }
 }
 
+/// What a Schedule message menu and its custom time dialog act on: the
+/// conversation composer's message, a listed message being rescheduled, or
+/// the forward picker's forward. Each brings who it reaches by time zone,
+/// its Your time / their time switch and what picking a time does.
+@MainActor struct ScheduleTarget {
+    /// Who it reaches by time zone, once loaded.
+    let zones: @MainActor @Sendable () -> ConversationTimeZones?
+    /// The switch's choice: true picks the DM recipient's zone.
+    let recipientTime: @MainActor @Sendable () -> Bool
+    let setRecipientTime: @MainActor @Sendable (Bool) -> Void
+    /// Schedules (or moves) it for a time picked in a zone; errors show in place.
+    let schedule: @MainActor @Sendable (Date, TimeZone) async throws -> Void
+    /// A preset's refusal, shown where this target's errors show.
+    let failed: @MainActor @Sendable (Error) -> Void
+
+    /// The conversation composer's message; refusals show where the conversation's errors do.
+    static func composer(_ chat: ChatModel) -> ScheduleTarget {
+        ScheduleTarget(zones: { chat.conversationTimeZones }, recipientTime: { chat.scheduleInRecipientZone },
+                       setRecipientTime: { chat.scheduleInRecipientZone = $0 },
+                       schedule: { date, zone in try await chat.schedule(at: date, zone: zone) },
+                       failed: { chat.error = FriendlyError.message(for: $0) })
+    }
+
+    /// A listed message, moved to the picked time.
+    static func rescheduling(_ message: ScheduledMessage, chat: ChatModel) -> ScheduleTarget {
+        ScheduleTarget(zones: { chat.conversationTimeZones }, recipientTime: { chat.scheduleInRecipientZone },
+                       setRecipientTime: { chat.scheduleInRecipientZone = $0 },
+                       schedule: { date, zone in try await chat.reschedule(message, to: date, zone: zone) },
+                       failed: { chat.error = FriendlyError.message(for: $0) })
+    }
+
+    /// The menu (and dialog) for this target, now.
+    func menu() -> ScheduleMenu {
+        ScheduleMenu.build(now: Date(), viewer: .current, zones: zones(), recipientTime: recipientTime())
+    }
+
+    /// A preset picked: schedules it, a refusal shown by `failed`.
+    func run(_ date: Date, zone: TimeZone) {
+        Task { @MainActor in
+            do { try await self.schedule(date, zone) } catch { self.failed(error) }
+        }
+    }
+}
+
 #if os(iOS)
 /// The iPhone's Schedule message menu, list, dialog and confirmation.
 @MainActor public enum UIKitSchedule {
@@ -42,7 +86,12 @@ import AppKit
     /// zones and the Your time / their time switch, the spread notice, the
     /// presets and Custom time…. `toggled` refreshes the open menu after the switch.
     public static func scheduleMenu(chat: ChatModel, toggled: @escaping () -> Void, custom: @escaping () -> Void) -> [UIMenuElement] {
-        let menu = chat.scheduleMenu()
+        scheduleMenu(target: .composer(chat), toggled: toggled, custom: custom)
+    }
+
+    /// The menu for any target, such as the forward picker's forward.
+    static func scheduleMenu(target: ScheduleTarget, toggled: @escaping () -> Void, custom: @escaping () -> Void) -> [UIMenuElement] {
+        let menu = target.menu()
         var elements: [UIMenuElement] = []
         let notes: [UIMenuElement] = [menu.heading, menu.notice].compactMap { $0 }.map { note -> UIMenuElement in
             UIAction(title: note, attributes: .disabled) { _ in }
@@ -50,23 +99,24 @@ import AppKit
         if !notes.isEmpty { elements.append(UIMenu(options: .displayInline, children: notes)) }
         if let theirs = menu.recipientTimeLabel {
             let mine = UIAction(title: menu.yourTimeLabel, attributes: .keepsMenuPresented, state: menu.usesRecipientZone ? .off : .on) { _ in
-                chat.scheduleInRecipientZone = false; toggled()
+                target.setRecipientTime(false); toggled()
             }
             let other = UIAction(title: theirs, attributes: .keepsMenuPresented, state: menu.usesRecipientZone ? .on : .off) { _ in
-                chat.scheduleInRecipientZone = true; toggled()
+                target.setRecipientTime(true); toggled()
             }
             elements.append(UIMenu(options: [.displayInline, .singleSelection], children: [mine, other]))
         }
         var choices: [UIMenuElement] = menu.choices.map { choice -> UIMenuElement in
-            UIAction(title: choice.title, subtitle: choice.detail) { _ in ScheduleActions.run(chat) { try await chat.schedule(at: choice.date, zone: menu.zone) } }
+            UIAction(title: choice.title, subtitle: choice.detail) { _ in target.run(choice.date, zone: menu.zone) }
         }
         choices.append(UIAction(title: "Custom time…", image: UIImage(systemName: "calendar")) { _ in custom() })
         elements.append(UIMenu(options: .displayInline, children: choices))
         return elements
     }
 
-    /// The bar's list: a row per message (its text or file count, then when
-    /// it sends or why it was not sent) with Send now, Reschedule, Edit and Delete.
+    /// The bar's list: a row per message (a reply or forward's context, its
+    /// text or file count, then when it sends or why it was not sent) with
+    /// Send now, Reschedule, Edit and Delete.
     public static func listMenu(chat: ChatModel, reschedule: @escaping (ScheduledMessage) -> Void,
                                 delete: @escaping (ScheduledMessage) -> Void) -> [UIMenuElement] {
         let now = Date(), zone = TimeZone.current
@@ -83,16 +133,25 @@ import AppKit
                 })
             }
             actions.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in delete(message) })
-            let row = UIMenu(title: ScheduleTime.rowTitle(message), children: actions)
-            row.subtitle = ScheduleTime.rowDetail(message, now: now, in: zone)
+            // A reply or forward's context heads the row, its text under it.
+            let heading = ScheduleTime.rowHeading(message)
+            let row = UIMenu(title: heading.title, children: actions)
+            let detail = ScheduleTime.rowDetail(message, now: now, in: zone)
+            row.subtitle = heading.preview.map { "\($0)\n\(detail)" } ?? detail
             return row
         }
     }
 
     /// Custom time… (or Reschedule for `message`) as a sheet over `presenter`.
     public static func presentCustomTime(chat: ChatModel, rescheduling message: ScheduledMessage? = nil, from presenter: UIViewController) {
+        let target: ScheduleTarget = if let message { .rescheduling(message, chat: chat) } else { .composer(chat) }
+        presentCustomTime(target: target, rescheduling: message, from: presenter)
+    }
+
+    /// Custom time… for any target, such as the forward picker's forward.
+    static func presentCustomTime(target: ScheduleTarget, rescheduling message: ScheduledMessage? = nil, from presenter: UIViewController) {
         guard presenter.presentedViewController == nil else { return }
-        let dialog = UIKitScheduleDialog(chat: chat, message: message, close: { [weak presenter] in
+        let dialog = UIKitScheduleDialog(target: target, message: message, close: { [weak presenter] in
             presenter?.presentedViewController?.dismiss(animated: true)
         })
         UIKitHosting.sheet(dialog, background: CaperTheme.raised)
@@ -117,7 +176,7 @@ import AppKit
 /// Your time / their time switch, the spread notice, a date and time, then
 /// Cancel and Schedule message. A past time is refused in place.
 @MainActor final class UIKitScheduleDialog: UIKitMessageDialog {
-    private let chat: ChatModel
+    private let target: ScheduleTarget
     private let message: ScheduledMessage?
     private var recipientTime: Bool
     private let picker = UIDatePicker()
@@ -131,15 +190,15 @@ import AppKit
     override var dismissDisabled: Bool { pending }
     private var actionTitle: String { message == nil ? "Schedule message" : "Reschedule" }
 
-    init(chat: ChatModel, message: ScheduledMessage?, close: @escaping () -> Void) {
-        self.chat = chat; self.message = message
-        recipientTime = ScheduleActions.recipientTime(chat: chat, rescheduling: message)
+    init(target: ScheduleTarget, message: ScheduledMessage?, close: @escaping () -> Void) {
+        self.target = target; self.message = message
+        recipientTime = ScheduleActions.recipientTime(target: target, rescheduling: message)
         super.init(title: message == nil ? "Schedule message" : "Reschedule message", close: close)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func menu() -> ScheduleMenu {
-        ScheduleMenu.build(now: Date(), viewer: .current, zones: chat.conversationTimeZones, recipientTime: recipientTime)
+        ScheduleMenu.build(now: Date(), viewer: .current, zones: target.zones(), recipientTime: recipientTime)
     }
 
     override func viewDidLoad() {
@@ -158,7 +217,7 @@ import AppKit
             control.addAction(UIAction { [weak self, weak control] _ in
                 guard let self, let control else { return }
                 self.recipientTime = control.selectedSegmentIndex == 1
-                self.chat.scheduleInRecipientZone = self.recipientTime
+                self.target.setRecipientTime(self.recipientTime)
                 self.zoneChanged()
             }, for: .valueChanged)
             body.addArrangedSubview(control)
@@ -216,9 +275,9 @@ import AppKit
         let date = ScheduleActions.minute(picker.date), zone = menu().zone
         if let problem = ScheduleTime.problem(date, now: Date()) { status.text = problem; render(); return }
         pending = true; status.text = nil; render()
-        Task { [weak self, chat, message] in
+        Task { [weak self, target] in
             do {
-                if let message { try await chat.reschedule(message, to: date, zone: zone) } else { try await chat.schedule(at: date, zone: zone) }
+                try await target.schedule(date, zone)
                 self?.pending = false
                 self?.close()
             } catch {
@@ -237,22 +296,27 @@ import AppKit
     /// The clock button's menu (see `UIKitSchedule.scheduleMenu`). `reopen`
     /// shows it again after the Your time / their time switch.
     public static func menuItems(chat: ChatModel, reopen: @escaping () -> Void, custom: @escaping () -> Void) -> [CaperMenuItem] {
-        let menu = chat.scheduleMenu()
+        menuItems(target: .composer(chat), reopen: reopen, custom: custom)
+    }
+
+    /// The menu for any target, such as the forward picker's forward.
+    static func menuItems(target: ScheduleTarget, reopen: @escaping () -> Void, custom: @escaping () -> Void) -> [CaperMenuItem] {
+        let menu = target.menu()
         var items: [CaperMenuItem] = [.note("Schedule message")]
         if let heading = menu.heading { items.append(.note(heading)) }
         if let notice = menu.notice { items.append(.note(notice)) }
         if let theirs = menu.recipientTimeLabel {
             items.append(.separator)
             items.append(.action(menu.yourTimeLabel, selected: !menu.usesRecipientZone, identifier: "schedule-your-time") {
-                chat.scheduleInRecipientZone = false; reopen()
+                target.setRecipientTime(false); reopen()
             })
             items.append(.action(theirs, selected: menu.usesRecipientZone, identifier: "schedule-their-time") {
-                chat.scheduleInRecipientZone = true; reopen()
+                target.setRecipientTime(true); reopen()
             })
         }
         items.append(.separator)
         for choice in menu.choices {
-            items.append(.action(choice.title, detail: choice.detail) { ScheduleActions.run(chat) { try await chat.schedule(at: choice.date, zone: menu.zone) } })
+            items.append(.action(choice.title, detail: choice.detail) { target.run(choice.date, zone: menu.zone) })
         }
         items.append(.action("Custom time…", identifier: "schedule-custom-time", custom))
         return items
@@ -270,13 +334,21 @@ import AppKit
                 actions.append(.action("Edit") { ScheduleActions.run(chat) { try await chat.editScheduled(message) } })
             }
             actions.append(.action("Delete", destructive: true) { delete(message) })
-            return .submenu(ScheduleTime.rowTitle(message), actions)
+            // A reply or forward's context heads the row, its text under it.
+            let heading = ScheduleTime.rowHeading(message)
+            return CaperMenuItem(title: heading.title, detail: heading.preview, kind: .submenu(actions))
         }
     }
 
     /// Custom time… (or Reschedule for `message`) as a sheet on `parent`'s window.
     public static func presentCustomTime(chat: ChatModel, rescheduling message: ScheduledMessage? = nil, in parent: NSView) {
-        present(in: parent, width: 420) { close in AppKitScheduleDialog(chat: chat, message: message, close: close) }
+        let target: ScheduleTarget = if let message { .rescheduling(message, chat: chat) } else { .composer(chat) }
+        presentCustomTime(target: target, rescheduling: message, in: parent)
+    }
+
+    /// Custom time… for any target, such as the forward picker's forward.
+    static func presentCustomTime(target: ScheduleTarget, rescheduling message: ScheduledMessage? = nil, in parent: NSView) {
+        present(in: parent, width: 420) { close in AppKitScheduleDialog(target: target, message: message, close: close) }
     }
 
     /// Delete asks first.
@@ -373,7 +445,7 @@ import AppKit
 /// fields side by side as on web, in the picked zone, with a month calendar
 /// in a popover from the date field.
 @MainActor final class AppKitScheduleDialog: NSView, AppKitDialogContent {
-    private let chat: ChatModel
+    private let target: ScheduleTarget
     private let message: ScheduledMessage?
     private let close: () -> Void
     private let header: AppKitDialogHeader
@@ -392,9 +464,9 @@ import AppKit
     var initialFocus: NSView? { clock }
     private var actionTitle: String { message == nil ? "Schedule message" : "Reschedule" }
 
-    init(chat: ChatModel, message: ScheduledMessage?, close: @escaping () -> Void) {
-        self.chat = chat; self.message = message; self.close = close
-        recipientTime = ScheduleActions.recipientTime(chat: chat, rescheduling: message)
+    init(target: ScheduleTarget, message: ScheduledMessage?, close: @escaping () -> Void) {
+        self.target = target; self.message = message; self.close = close
+        recipientTime = ScheduleActions.recipientTime(target: target, rescheduling: message)
         var dismiss: () -> Void = {}
         header = AppKitDialogHeader(title: message == nil ? "Schedule message" : "Reschedule message", detail: " ") { dismiss() }
         super.init(frame: .zero)
@@ -462,7 +534,7 @@ import AppKit
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func menu() -> ScheduleMenu {
-        ScheduleMenu.build(now: Date(), viewer: .current, zones: chat.conversationTimeZones, recipientTime: recipientTime)
+        ScheduleMenu.build(now: Date(), viewer: .current, zones: target.zones(), recipientTime: recipientTime)
     }
 
     /// The date from the calendar and the time from the field, in the picked zone.
@@ -474,7 +546,7 @@ import AppKit
         // The same moment, shown in the other zone.
         let date = picked
         recipientTime = sender.selectedSegment == 1
-        chat.scheduleInRecipientZone = recipientTime
+        target.setRecipientTime(recipientTime)
         zoneChanged()
         day.dateValue = date; clock.dateValue = date
         render()
@@ -539,9 +611,9 @@ import AppKit
         let date = picked, zone = menu().zone
         if let problem = ScheduleTime.problem(date, now: Date()) { show(problem); return }
         dismissDisabled = true; error.isHidden = true; render()
-        Task { [weak self, chat, message, close] in
+        Task { [weak self, target, close] in
             do {
-                if let message { try await chat.reschedule(message, to: date, zone: zone) } else { try await chat.schedule(at: date, zone: zone) }
+                try await target.schedule(date, zone)
                 self?.dismissDisabled = false
                 close()
             } catch {

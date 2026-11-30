@@ -56,6 +56,13 @@ import Observation
     private(set) var confirmed = 0
     private(set) var sending = false
     private(set) var error: String?
+    /// The one chosen destination's readers by time zone, for the Schedule
+    /// message menu (`scheduleZones`); with several, none are shown.
+    private var zones: (channelID: String, value: ConversationTimeZones?)?
+    /// The Your time / their time switch, for this picker only.
+    var scheduleInRecipientZone = false
+    /// Each destination's scheduled forward keeps one retry key.
+    @ObservationIgnored private var scheduleKeys: [String: String] = [:]
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let close: () -> Void
 
@@ -74,6 +81,61 @@ import Observation
     func toggle(_ id: String) {
         guard editable else { return }
         if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
+    }
+
+    // MARK: Scheduling (docs/media.md, "Scheduled messages > Clients" 6)
+
+    /// The clock beside Forward: once a destination is chosen, before any forward was tried.
+    var canSchedule: Bool { canSend && pending == nil }
+
+    /// The one chosen destination's readers by time zone, once loaded; none with several.
+    var scheduleZones: ConversationTimeZones? {
+        guard selected.count == 1, let zones, zones.channelID == selected.first else { return nil }
+        return zones.value
+    }
+
+    /// Loads who the one chosen destination reaches by time zone before the menu shows.
+    func loadScheduleZones() async {
+        guard selected.count == 1, let id = selected.first, zones?.channelID != id else { return }
+        let loaded = await chat.timeZones(of: id)
+        guard selected == [id] else { return }
+        // Each destination starts on your own time.
+        scheduleInRecipientZone = false
+        zones = (id, loaded)
+    }
+
+    /// Schedules the forward, with its note, to each chosen destination (one
+    /// scheduled message each, with its own retry key), then closes and shows
+    /// "Scheduled for <when>.". Errors show in place.
+    func schedule(at date: Date, zone: TimeZone) async throws {
+        guard canSchedule else { return }
+        if let problem = ScheduleTime.problem(date, now: Date()) { throw UserFacingError(message: problem) }
+        let ids = (destinations ?? []).filter { selected.contains($0.id) }.map(\.id)
+        let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        sending = true; error = nil
+        defer { sending = false }
+        for id in ids {
+            let key = scheduleKeys[id] ?? UUID().uuidString.lowercased()
+            scheduleKeys[id] = key
+            try await chat.scheduleForward(message: message, destinationID: id, key: key, text: text, at: date, zone: zone)
+            // Scheduled destinations are not scheduled again by a retry.
+            selected.remove(id)
+        }
+        chat.showScheduleNotice(ScheduleTime.scheduledNotice(date, now: Date(), in: .current))
+        close()
+    }
+
+    /// A preset's refusal, shown where the picker's errors show.
+    func scheduleFailed(_ error: Error) {
+        self.error = FriendlyError.message(for: error)
+    }
+
+    /// What the picker's Schedule message menu and dialog act on.
+    var scheduleTarget: ScheduleTarget {
+        ScheduleTarget(zones: { [weak self] in self?.scheduleZones }, recipientTime: { [weak self] in self?.scheduleInRecipientZone ?? false },
+                       setRecipientTime: { [weak self] in self?.scheduleInRecipientZone = $0 },
+                       schedule: { [weak self] date, zone in try await self?.schedule(at: date, zone: zone) },
+                       failed: { [weak self] in self?.scheduleFailed($0) })
     }
     func load() {
         task?.cancel(); error = nil
