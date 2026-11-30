@@ -134,7 +134,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         model.refreshNotificationSettingsIfStale()
         let ready = model.notificationSettings != nil
         let presets: [UIMenuElement] = DoNotDisturbPreset.allCases.map { preset in
-            let action = UIAction(title: preset.title, attributes: ready ? [] : .disabled) { _ in
+            let action = UIAction(title: preset.title, image: UIImage(systemName: "moon"), attributes: ready ? [] : .disabled) { _ in
                 Task { await model.setDoNotDisturb(preset.until(from: Date())) }
             }
             action.accessibilityIdentifier = "do-not-disturb-\(preset.key)"
@@ -143,7 +143,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         guard let pause = model.doNotDisturb else {
             return [UIMenu(title: DoNotDisturbLabels.pause, options: .displayInline, children: presets)]
         }
-        let off = UIAction(title: DoNotDisturbLabels.turnOff, attributes: ready ? [] : .disabled) { _ in
+        let off = UIAction(title: DoNotDisturbLabels.turnOff, image: UIImage(systemName: "bell"), attributes: ready ? [] : .disabled) { _ in
             Task { await model.setDoNotDisturb(nil) }
         }
         off.accessibilityIdentifier = "do-not-disturb-off"
@@ -463,13 +463,14 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         cell.create = { [weak self] in self?.dialog(.createChannel) }
         cell.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
             guard let self else { return completion([]) }
-            let create = UIAction(title: "Create channel", attributes: self.model.canCreateChannel ? [] : .disabled) { [weak self] _ in
+            let create = UIAction(title: "Create channel", image: UIImage(systemName: "plus"), attributes: self.model.canCreateChannel ? [] : .disabled) { [weak self] _ in
                 self?.dialog(.createChannel)
             }
-            let category = UIAction(title: "Create category", attributes: self.model.canCreateCategory ? [] : .disabled) { [weak self] _ in
+            let category = UIAction(title: "Create category", image: UIImage(systemName: "folder.badge.plus"), attributes: self.model.canCreateCategory ? [] : .disabled) { [weak self] _ in
                 self?.dialog(.createCategory)
             }
-            let fold = UIAction(title: "\(self.channelsExpanded ? "Collapse" : "Expand") channels") { [weak self] _ in
+            let fold = UIAction(title: "\(self.channelsExpanded ? "Collapse" : "Expand") channels",
+                                image: UIImage(systemName: self.channelsExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")) { [weak self] _ in
                 guard let self else { return }
                 self.channelsExpanded.toggle()
                 self.render()
@@ -497,10 +498,10 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         }
         cell.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
             guard let self, let category = self.model.detail?.categories.first(where: { $0.id == id }) else { return completion([]) }
-            let create = UIAction(title: "Create channel in \(category.name)", attributes: self.model.canCreateChannel ? [] : .disabled) { [weak self] _ in
+            let create = UIAction(title: "Create channel in \(category.name)", image: UIImage(systemName: "plus"), attributes: self.model.canCreateChannel ? [] : .disabled) { [weak self] _ in
                 self?.dialog(.createChannelIn(category))
             }
-            let edit = UIAction(title: "Edit category") { [weak self] _ in self?.dialog(.editCategory(category)) }
+            let edit = UIAction(title: "Edit category", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.dialog(.editCategory(category)) }
             completion([create, edit])
         }])
     }
@@ -1079,7 +1080,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             var items = NotificationMenus.direct(model, conversationID: id)
             // A group's row also leaves it; groups have no Block.
             if model.directMessages.first(where: { $0.id == id })?.group != nil {
-                let leave = UIAction(title: "Leave group", attributes: .destructive) { [weak self] _ in self?.dialog(.leaveGroup(id)) }
+                let leave = UIAction(title: "Leave group", image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), attributes: .destructive) { [weak self] _ in self?.dialog(.leaveGroup(id)) }
                 leave.accessibilityIdentifier = "dm-leave-group-\(id)"
                 items.append(UIMenu(options: .displayInline, children: [leave]))
             }
@@ -1104,7 +1105,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
                 action()
             }
         }
-        let browse = UIAction(title: browsingChannels && target == nil ? "Exit Browse channels" : "Browse channels") { [weak self] _ in
+        let browse = UIAction(title: browsingChannels && target == nil ? "Exit Browse channels" : "Browse channels",
+                              image: UIImage(systemName: browsingChannels && target == nil ? "xmark" : "magnifyingglass")) { [weak self] _ in
             run {
                 guard let self else { return }
                 self.browsingChannels = target == nil ? !self.browsingChannels : true
@@ -1126,13 +1128,13 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         }
         if space.ownerId == account.id {
             items.append(UIMenu(options: .displayInline, children: [
-                UIAction(title: "Invite people…") { [weak self] _ in
+                UIAction(title: "Invite people…", image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in
                     run { self?.dialog(.invitePeople(spaceID: space.id, channelID: nil)) }
                 },
-                UIAction(title: "Space settings") { [weak self] _ in run { self?.dialog(.manageSpace) } },
+                UIAction(title: "Space settings", image: UIImage(systemName: "gearshape")) { [weak self] _ in run { self?.dialog(.manageSpace) } },
             ]))
         } else {
-            items.append(UIAction(title: "Leave space", attributes: .destructive) { [weak self] _ in run { self?.dialog(.leaveSpace) } })
+            items.append(UIAction(title: "Leave space", image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), attributes: .destructive) { [weak self] _ in run { self?.dialog(.leaveSpace) } })
         }
         return items
     }

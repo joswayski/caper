@@ -1317,7 +1317,7 @@ enum PendingAction { case retry, edit, dismiss }
                 guard let self, let button, let message = self.message else { return }
                 self.messageAction?(message, .reactors(reaction.emoji), button)
             }
-            button.menu = NavigationMenus.menu([NavigationMenuItem("Show who reacted", action: showPeople)])
+            button.menu = NavigationMenus.menu([NavigationMenuItem("Show who reacted", symbol: "person.2", action: showPeople)])
             button.setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Show who reacted") { showPeople(); return true }])
             button.state = selected ? .on : .off
             button.layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : NativeStyle.surface).cgColor
@@ -1858,7 +1858,7 @@ enum PendingAction { case retry, edit, dismiss }
         let selected = selectedRanges.map(\.rangeValue).filter { $0.length > 0 }
             .map { (string as NSString).substring(with: $0) }.joined(separator: "\n")
         if !selected.isEmpty {
-            items += [.action("Copy") {
+            items += [.action("Copy", symbol: "doc.on.doc") {
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(selected, forType: .string)
             }, .separator]
         }
@@ -2002,7 +2002,11 @@ enum PendingAction { case retry, edit, dismiss }
     private lazy var reply: NativeButton = NativeButton.icon("Reply", symbol: "arrowshape.turn.up.left") { [weak self] in
         guard let self else { return }; self.action?(.reply, self.reply)
     }
-    private lazy var more: NativeButton = NativeButton.icon("Message options", symbol: "ellipsis") { [weak self] in self?.showMenu() }
+    private lazy var more: NativeButton = {
+        let button = NativeButton.icon("Message options", symbol: "ellipsis") { [weak self] in self?.showMenu() }
+        button.toolTip = "More"
+        return button
+    }()
     var hasFocus: Bool { subviews.contains { $0 === window?.firstResponder } }
     // AppKit exposes a one-point focus/AX outset around these 24-point buttons.
     // Leave room between their hit regions, not only between their artwork.

@@ -2572,17 +2572,17 @@ test("notification settings and overrides validate, persist in memory and reset"
     assert.deepEqual(await put(space, body), [400, { error }], JSON.stringify(body));
   assert.deepEqual(await put(space, { level: "mentions" }), [
     200,
-    { spaceId: ids.space, level: "mentions", mutedUntil: null, voiceStarted: null },
+    { spaceId: ids.space, level: "mentions", mutedUntil: null, voiceStarted: null, hideMutedChannels: null },
   ]);
   assert.deepEqual(
     await put(space, { mutedUntil: inHalfAnHour.toISOString() }),
-    [200, { spaceId: ids.space, level: "mentions", mutedUntil: muted, voiceStarted: null }],
+    [200, { spaceId: ids.space, level: "mentions", mutedUntil: muted, voiceStarted: null, hideMutedChannels: null }],
     "a missing key leaves that field unchanged",
   );
   // Like push::settings::update_space: only spaces choose whether voice starting notifies.
   assert.deepEqual(await put(space, { voiceStarted: false }), [
     200,
-    { spaceId: ids.space, level: "mentions", mutedUntil: muted, voiceStarted: false },
+    { spaceId: ids.space, level: "mentions", mutedUntil: muted, voiceStarted: false, hideMutedChannels: null },
   ]);
   assert.deepEqual(await put(channel, { voiceStarted: false }), [400, { error: "invalid notification settings" }]);
   assert.deepEqual(await put(direct, { voiceStarted: true }), [400, { error: "invalid notification settings" }]);
@@ -2603,7 +2603,7 @@ test("notification settings and overrides validate, persist in memory and reset"
     voiceStarted: false,
     pausedUntil: null,
     overrides: [
-      { spaceId: ids.space, level: "mentions", mutedUntil: muted, voiceStarted: false },
+      { spaceId: ids.space, level: "mentions", mutedUntil: muted, voiceStarted: false, hideMutedChannels: null },
       { spaceId: ids.space, channelId: ids.design, level: null, mutedUntil: "forever" },
       { conversationId: ids.direct, level: "nothing", mutedUntil: "forever" },
     ],
@@ -2646,8 +2646,16 @@ test("notification settings and overrides validate, persist in memory and reset"
     level: null,
     mutedUntil: null,
     voiceStarted: false,
+    hideMutedChannels: null,
   });
-  await put(space, { voiceStarted: null });
+  // Like voiceStarted, hideMutedChannels is space-only and keeps an override listed.
+  assert.deepEqual(await put(channel, { hideMutedChannels: true }), [400, { error: "invalid notification settings" }]);
+  await put(space, { voiceStarted: null, hideMutedChannels: true });
+  assert.equal(
+    (await request("/api/notifications/settings", { auth: true })).value.overrides.at(0).hideMutedChannels,
+    true,
+  );
+  await put(space, { hideMutedChannels: null });
   assert.ok(
     !(await request("/api/notifications/settings", { auth: true })).value.overrides.some(
       (entry) => entry.spaceId === ids.space && !entry.channelId,

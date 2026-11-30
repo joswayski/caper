@@ -75,6 +75,19 @@ fn level_value(level: Option<NotificationLevel>) -> &'static str {
     }
 }
 
+/// Whether the channel list leaves `channel` out: its space hides muted
+/// channels and its own mute is on (not just its space's). The open channel
+/// and your voice channel (`kept`) always show.
+pub(super) fn hidden_channel(
+    notifications: &notifications::Notifications,
+    space: &str,
+    channel: &str,
+    kept: bool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    !kept && notifications.hidden_channel(space, channel, now)
+}
+
 impl State {
     /// The bell-slash tooltip for a muted scope: its own mute, or "Muted
     /// with the space" for a channel in a muted space.
@@ -161,7 +174,44 @@ impl App {
             }
             menu
         };
-        popup(&gtk::PopoverMenu::from_model(Some(&menu)), anchor);
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        self.space_menu_actions(&popover, scope);
+        popup(&popover, anchor);
+    }
+
+    /// A space menu's `space.hide-muted`, checked while the space hides its
+    /// muted channels; choosing it saves the opposite, as its other
+    /// notification overrides.
+    pub(super) fn space_menu_actions(self: &Rc<Self>, popover: &gtk::PopoverMenu, scope: &Scope) {
+        let Scope::Space(space) = scope else {
+            return;
+        };
+        let hidden = self
+            .state
+            .borrow()
+            .settings
+            .notifications
+            .hide_muted_channels(space);
+        let action = gio::SimpleAction::new_stateful("hide-muted", None, &hidden.to_variant());
+        let (weak, space) = (Rc::downgrade(self), space.clone());
+        action.connect_activate(move |action, _| {
+            let hide = !action
+                .state()
+                .and_then(|state| state.get::<bool>())
+                .unwrap_or(false);
+            action.set_state(&hide.to_variant());
+            if let Some(app) = weak.upgrade() {
+                app.change_notifications(
+                    Scope::Space(space.clone()),
+                    Change::HideMutedChannels(hide.then_some(true)),
+                );
+                app.state.borrow_mut().layout += 1;
+                app.render();
+            }
+        });
+        let group = gio::SimpleActionGroup::new();
+        group.add_action(&action);
+        popover.insert_action_group("space", Some(&group));
     }
 
     /// `scope`'s Notifications (and a space's When voice starts) and Mute
@@ -183,6 +233,11 @@ impl App {
                 Some("notify.choose"),
                 Some(&format!("{kind}|{value}|{key}").to_variant()),
             );
+            item
+        };
+        let submenu = |label: &str, items: &gio::Menu, icon: Icon| {
+            let item = gio::MenuItem::new_submenu(Some(label), items);
+            crate::images::set_menu_icon(&item, icon);
             item
         };
         if !settings.ready() || settings.saving(scope) {
@@ -217,11 +272,11 @@ impl App {
             ] {
                 voice.append_item(&item(label, "voice", value, current == choice));
             }
-            top.append_submenu(Some("When voice starts"), &voice);
+            top.append_item(&submenu("When voice starts", &voice, Icon::BellRing));
         }
         if let Scope::Direct(_) = scope {
             let off = level == Some(NotificationLevel::Nothing);
-            top.append_item(&item(
+            let toggle = item(
                 if off {
                     "Turn on notifications"
                 } else {
@@ -230,7 +285,9 @@ impl App {
                 "level",
                 if off { "default" } else { "nothing" },
                 false,
-            ));
+            );
+            crate::images::set_menu_icon(&toggle, if off { Icon::Bell } else { Icon::BellOff });
+            top.append_item(&toggle);
         } else {
             let levels = gio::Menu::new();
             let inherited = settings.inherited(scope);
@@ -246,12 +303,14 @@ impl App {
                 );
                 levels.append_item(&item(&label, "level", level_value(choice), level == choice));
             }
-            top.append_submenu(Some("Notifications"), &levels);
+            top.append_item(&submenu("Notifications", &levels, Icon::Bell));
         }
         menu.append_section(None, &top);
         let mutes = gio::Menu::new();
         if let Some(mute) = settings.mute(scope, now) {
-            mutes.append_item(&item(&format!("Unmute {noun}"), "mute", "off", false));
+            let unmute = item(&format!("Unmute {noun}"), "mute", "off", false);
+            crate::images::set_menu_icon(&unmute, Icon::Bell);
+            mutes.append_item(&unmute);
             mutes.append_item(&gio::MenuItem::new(
                 Some(&notifications::mute_label(mute, &now.with_timezone(&Local))),
                 Some("notify.none"),
@@ -262,7 +321,7 @@ impl App {
                 let value = minutes.map_or_else(|| "forever".to_owned(), |m| m.to_string());
                 presets.append_item(&item(label, "mute", &value, false));
             }
-            mutes.append_submenu(Some(&format!("Mute {noun}")), &presets);
+            mutes.append_item(&submenu(&format!("Mute {noun}"), &presets, Icon::BellOff));
         }
         if let Scope::Channel { space, .. } = scope
             && settings.mute(&Scope::Space(space.clone()), now).is_some()
@@ -271,6 +330,12 @@ impl App {
                 Some("Muted with the space"),
                 Some("notify.none"),
             ));
+        }
+        // Checked by the `space.hide-muted` action (`space_menu_actions`).
+        if let Scope::Space(_) = scope {
+            let hide = gio::MenuItem::new(Some("Hide muted channels"), Some("space.hide-muted"));
+            crate::images::set_menu_icon(&hide, Icon::EyeOff);
+            mutes.append_item(&hide);
         }
         menu.append_section(None, &mutes);
         if let Some(error) = settings.error(scope) {
@@ -435,5 +500,41 @@ mod tests {
         );
         assert!(change("mute|soon|d:x").is_none());
         assert!(change("level|all|x:y").is_none());
+    }
+
+    #[test]
+    fn hide_muted_channels_leaves_out_only_channels_muted_on_their_own() {
+        let settings = |hide: serde_json::Value| {
+            notifications::Notifications::with_settings(
+                serde_json::from_value(serde_json::json!({
+                    "level": "all",
+                    "mobile": "all",
+                    "overrides": [
+                        {"spaceId": "s1", "mutedUntil": "forever", "hideMutedChannels": hide},
+                        {"spaceId": "s1", "channelId": "forever", "mutedUntil": "forever"},
+                        {"spaceId": "s1", "channelId": "timed", "mutedUntil": "2026-11-30T13:00:00Z"},
+                        {"spaceId": "s2", "channelId": "other", "mutedUntil": "forever"},
+                    ],
+                }))
+                .unwrap(),
+            )
+        };
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-30T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        let on = settings(true.into());
+        assert!(hidden_channel(&on, "s1", "forever", false, now));
+        assert!(hidden_channel(&on, "s1", "timed", false, now));
+        // Muted only with its space, kept open or in voice, another space's,
+        // or after its mute ends: shown.
+        assert!(!hidden_channel(&on, "s1", "plain", false, now));
+        assert!(!hidden_channel(&on, "s1", "forever", true, now));
+        assert!(!hidden_channel(&on, "s2", "other", false, now));
+        let later = now + chrono::Duration::hours(2);
+        assert!(!hidden_channel(&on, "s1", "timed", false, later));
+        // Off, or left out by an older server: everything shows.
+        for off in [serde_json::Value::Null, false.into()] {
+            assert!(!hidden_channel(&settings(off), "s1", "forever", false, now));
+        }
     }
 }

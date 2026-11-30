@@ -9,11 +9,13 @@ struct NotificationLevelMenu: View {
     let scope: NotificationScope
 
     var body: some View {
-        Menu(NotificationLabels.notifications) {
+        Menu {
             choice(nil)
             choice(.all)
             choice(.mentions)
             choice(.nothing)
+        } label: {
+            Label(NotificationLabels.notifications, systemImage: "bell")
         }
         .disabled(model.notificationSettings == nil || model.notificationScopesSaving.contains(scope))
         .onAppear { model.refreshNotificationSettingsIfStale() }
@@ -45,16 +47,18 @@ struct NotificationMuteMenu: View {
 
     var body: some View {
         if let mute = model.notificationMute(scope) {
-            Button(NotificationLabels.mutedStatus(mute)) {}.disabled(true)
-            Button(NotificationLabels.muteTitle(for: scope, muted: true)) { save(nil) }
+            Button {} label: { Label(NotificationLabels.mutedStatus(mute), systemImage: "clock") }.disabled(true)
+            Button { save(nil) } label: { Label(NotificationLabels.muteTitle(for: scope, muted: true), systemImage: "bell") }
                 .disabled(model.notificationScopesSaving.contains(scope))
         } else {
-            Menu(NotificationLabels.muteTitle(for: scope, muted: false)) {
+            Menu {
                 preset(.fifteenMinutes)
                 preset(.oneHour)
                 preset(.eightHours)
                 preset(.twentyFourHours)
                 preset(.forever)
+            } label: {
+                Label(NotificationLabels.muteTitle(for: scope, muted: false), systemImage: "bell.slash")
             }
             .disabled(model.notificationSettings == nil || model.notificationScopesSaving.contains(scope))
         }
@@ -76,13 +80,20 @@ struct SpaceNotificationItems: View {
 
     var body: some View {
         NotificationLevelMenu(model: model, scope: .space(spaceID))
-        Menu("When voice starts") {
+        Menu {
             voiceChoice(nil, "Default (account)")
             voiceChoice(true, "On")
             voiceChoice(false, "Off")
+        } label: {
+            Label("When voice starts", systemImage: "bell.badge")
         }
         .disabled(model.notificationSettings == nil || model.notificationScopesSaving.contains(.space(spaceID)))
         NotificationMuteMenu(model: model, scope: .space(spaceID))
+        Toggle(isOn: Binding(get: { model.hidesMutedChannels(spaceID: spaceID) },
+                             set: { hide in Task { await model.setHideMutedChannels(hide, spaceID: spaceID) } })) {
+            Label("Hide muted channels", systemImage: "eye.slash")
+        }
+        .disabled(model.notificationSettings == nil || model.notificationScopesSaving.contains(.space(spaceID)))
     }
 
     private func voiceChoice(_ value: Bool?, _ title: String) -> some View {
@@ -102,7 +113,7 @@ struct ChannelNotificationItems: View {
     var body: some View {
         NotificationLevelMenu(model: model, scope: scope)
         if model.notificationsMutedWithSpace(scope) {
-            Button(NotificationLabels.mutedWithSpace) {}.disabled(true)
+            Button {} label: { Label(NotificationLabels.mutedWithSpace, systemImage: "bell.slash") }.disabled(true)
         }
         NotificationMuteMenu(model: model, scope: scope)
     }
@@ -117,9 +128,11 @@ struct DirectMessageNotificationItems: View {
     private var off: Bool { model.notificationSettings?.notificationsOff(scope) ?? false }
 
     var body: some View {
-        Button(NotificationLabels.directNotificationsTitle(off: off)) {
+        Button {
             let level: NotificationLevel? = off ? nil : .nothing
             Task { await model.setNotificationLevel(level, for: scope) }
+        } label: {
+            Label(NotificationLabels.directNotificationsTitle(off: off), systemImage: off ? "bell" : "bell.slash")
         }
         .disabled(model.notificationSettings == nil || model.notificationScopesSaving.contains(scope))
         .onAppear { model.refreshNotificationSettingsIfStale() }

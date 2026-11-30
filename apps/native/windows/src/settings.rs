@@ -3356,7 +3356,27 @@ impl App {
                         } else {
                             &g.brushes.text
                         };
-                        let l = g.layout(&gfx::wide(label), &g.formats.dialog_note, w - 40.0)?;
+                        // Each item's icon leads: Edit profile, Do Not
+                        // Disturb's end and its lengths, or the device kind.
+                        let icon = match m.kind {
+                            MenuKind::Account if *k == MENU_EDIT_PROFILE => Icon::User,
+                            MenuKind::Account if *k == MENU_TURN_OFF => Icon::Bell,
+                            MenuKind::Account => Icon::Moon,
+                            MenuKind::Input => Icon::Mic,
+                            MenuKind::Output => Icon::Volume,
+                        };
+                        icons::draw(
+                            dc,
+                            icon,
+                            rect(x + 8.0, y + h / 2.0 - 8.0, x + 24.0, y + h / 2.0 + 8.0),
+                            if dnd && !can_pause {
+                                crate::theme::text_muted()
+                            } else {
+                                crate::theme::text()
+                            },
+                            1.0,
+                        );
+                        let l = g.layout(&gfx::wide(label), &g.formats.dialog_note, w - 62.0)?;
                         // A long device name ends in an ellipsis before the check.
                         unsafe {
                             l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -3371,7 +3391,7 @@ impl App {
                             l.SetTrimming(&sign, &ellipsis)?;
                         }
                         let lm = gfx::metrics(&l);
-                        text::draw(dc, &l, x + 10.0, y + (h - lm.height) / 2.0, brush);
+                        text::draw(dc, &l, x + 32.0, y + (h - lm.height) / 2.0, brush);
                         if *checked {
                             icons::draw(
                                 dc,

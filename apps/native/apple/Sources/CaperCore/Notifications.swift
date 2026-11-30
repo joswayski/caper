@@ -140,15 +140,17 @@ public struct NotificationOverride: Decodable, Hashable, Sendable {
     public var level: NotificationLevel?
     public var mutedUntil: MuteUntil?
     public var voiceStarted: Bool? = nil
+    /// A space's "Hide muted channels"; nil (or an older server's missing field) is off.
+    public var hideMutedChannels: Bool? = nil
 
     /// Neither a level nor a mute: the server omits these.
-    public var isEmpty: Bool { level == nil && mutedUntil == nil && voiceStarted == nil }
+    public var isEmpty: Bool { level == nil && mutedUntil == nil && voiceStarted == nil && hideMutedChannels == nil }
 
     public init(scope: NotificationScope, level: NotificationLevel? = nil, mutedUntil: MuteUntil? = nil) {
         self.scope = scope; self.level = level; self.mutedUntil = mutedUntil
     }
 
-    private enum CodingKeys: String, CodingKey { case spaceId, channelId, conversationId, level, mutedUntil, voiceStarted }
+    private enum CodingKeys: String, CodingKey { case spaceId, channelId, conversationId, level, mutedUntil, voiceStarted, hideMutedChannels }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -168,6 +170,7 @@ public struct NotificationOverride: Decodable, Hashable, Sendable {
         let rawLevel: NotificationLevel? = try? values.decodeIfPresent(NotificationLevel.self, forKey: .level)
         level = rawLevel
         voiceStarted = try values.decodeIfPresent(Bool.self, forKey: .voiceStarted)
+        hideMutedChannels = try? values.decodeIfPresent(Bool.self, forKey: .hideMutedChannels)
         let rawMute: String? = try? values.decodeIfPresent(String.self, forKey: .mutedUntil)
         mutedUntil = rawMute.flatMap { MuteUntil(serverValue: $0) }
     }
@@ -178,6 +181,8 @@ public struct NotificationOverrideChange: Encodable, Equatable, Sendable {
     public var level: NotificationLevel??
     public var mutedUntil: MuteUntil??
     public var voiceStarted: Bool?? = .none
+    /// `true` turns a space's "Hide muted channels" on; `.some(nil)` resets it (off).
+    public var hideMutedChannels: Bool?? = .none
 
     public init(level: NotificationLevel?? = .none, mutedUntil: MuteUntil?? = .none) {
         self.level = level; self.mutedUntil = mutedUntil
@@ -191,13 +196,17 @@ public struct NotificationOverrideChange: Encodable, Equatable, Sendable {
         NotificationOverrideChange(mutedUntil: .some(until))
     }
 
-    private enum CodingKeys: String, CodingKey { case level, mutedUntil, voiceStarted }
+    private enum CodingKeys: String, CodingKey { case level, mutedUntil, voiceStarted, hideMutedChannels }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         if let voiceStarted {
             if let value = voiceStarted { try container.encode(value, forKey: .voiceStarted) }
             else { try container.encodeNil(forKey: .voiceStarted) }
+        }
+        if let hideMutedChannels {
+            if let value = hideMutedChannels { try container.encode(value, forKey: .hideMutedChannels) }
+            else { try container.encodeNil(forKey: .hideMutedChannels) }
         }
         if let level {
             if let value = level { try container.encode(value.rawValue, forKey: .level) }
@@ -319,6 +328,24 @@ public struct NotificationSettings: Decodable, Equatable, Sendable {
         ownMute(for: scope, now: now) != nil || isMutedWithSpace(scope, now: now)
     }
 
+    /// A space's "Hide muted channels".
+    public func hidesMutedChannels(spaceID: String) -> Bool {
+        override(for: .space(spaceID))?.hideMutedChannels == true
+    }
+
+    /// The channels a space's sidebar lists. With "Hide muted channels" on,
+    /// a channel muted on its own (not only through its space) is left out,
+    /// unless it is open or the voice channel this device is in. An expired
+    /// timed mute no longer hides.
+    public func visibleChannels<Item>(_ channels: [Item], spaceID: String, keeping kept: Set<String> = [], now: Date,
+                                      id: (Item) -> String) -> [Item] {
+        guard hidesMutedChannels(spaceID: spaceID) else { return channels }
+        return channels.filter { channel in
+            let channelID = id(channel)
+            return kept.contains(channelID) || ownMute(for: .channel(spaceID: spaceID, channelID: channelID), now: now) == nil
+        }
+    }
+
     /// A DM's "Turn off notifications" (its level `nothing`).
     public func notificationsOff(_ scope: NotificationScope) -> Bool {
         overrideLevel(for: scope) == .nothing
@@ -355,6 +382,7 @@ public struct NotificationSettings: Decodable, Equatable, Sendable {
         if let level = change.level { next.level = level }
         if let mute = change.mutedUntil { next.mutedUntil = mute }
         if let voice = change.voiceStarted { next.voiceStarted = voice }
+        if let hide = change.hideMutedChannels { next.hideMutedChannels = hide }
         return replacing(next, for: scope)
     }
 

@@ -542,13 +542,14 @@ const untilValue = (value) => {
   return new Date(Math.floor(at / 1000) * 1000).toISOString().replace(".000Z", "Z");
 };
 // Same rules and messages as push::settings::OverrideInput. Missing keys keep the field.
-// Only spaces take voiceStarted (a boolean, or null to reset); channels and DMs refuse it.
+// Only spaces take voiceStarted and hideMutedChannels (a boolean, or null to reset); channels and DMs refuse them.
 function overrideChanges(body, direct, space) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "invalid notification settings" };
-  if (Object.keys(body).some((key) => !["level", "mutedUntil", "voiceStarted"].includes(key)))
+  if (Object.keys(body).some((key) => !["level", "mutedUntil", "voiceStarted", "hideMutedChannels"].includes(key)))
     return { error: "invalid notification settings" };
-  if ("voiceStarted" in body && body.voiceStarted !== null && typeof body.voiceStarted !== "boolean")
-    return { error: "invalid notification settings" };
+  for (const key of ["voiceStarted", "hideMutedChannels"])
+    if (key in body && body[key] !== null && typeof body[key] !== "boolean")
+      return { error: "invalid notification settings" };
   const changes = {};
   if ("level" in body) {
     if (!(direct ? [null, "nothing"] : [null, ...notificationLevels]).includes(body.level))
@@ -560,10 +561,11 @@ function overrideChanges(body, direct, space) {
     if (value === undefined) return { error: "mutedUntil must be forever or a time within the next year" };
     changes.mutedUntil = value;
   }
-  if ("voiceStarted" in body) {
-    if (!space) return { error: "invalid notification settings" };
-    changes.voiceStarted = body.voiceStarted;
-  }
+  for (const key of ["voiceStarted", "hideMutedChannels"])
+    if (key in body) {
+      if (!space) return { error: "invalid notification settings" };
+      changes[key] = body[key];
+    }
   return { changes };
 }
 
@@ -2235,7 +2237,10 @@ export async function startFixture({
           .map((entry) => ({ ...entry, mutedUntil: activeMute(entry.mutedUntil) }))
           .filter(
             (entry) =>
-              (entry.level !== null || entry.mutedUntil !== null || (entry.voiceStarted ?? null) !== null) &&
+              (entry.level !== null ||
+                entry.mutedUntil !== null ||
+                (entry.voiceStarted ?? null) !== null ||
+                (entry.hideMutedChannels ?? null) !== null) &&
               overrideTarget(user, entry),
           ),
       });
@@ -2489,7 +2494,8 @@ export async function startFixture({
         let entry = overrides.find((candidate) => key(candidate) === key(target));
         if (!entry) {
           entry = { ...target, level: null, mutedUntil: null };
-          if (!target.channelId && !target.conversationId) entry.voiceStarted = null;
+          if (!target.channelId && !target.conversationId)
+            Object.assign(entry, { voiceStarted: null, hideMutedChannels: null });
           overrides.push(entry);
         }
         Object.assign(entry, changes);

@@ -334,16 +334,18 @@ private val FrameSide = 112.dp
                 }
             }
             DropdownMenu(menu, { menu = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
-                if (hasPicture) DropdownMenuItem({ Text("Edit $noun") }, { menu = false; edit?.invoke() }, enabled = !busy && !unavailable && edit != null)
+                if (hasPicture) DropdownMenuItem({ Text("Edit $noun") }, { menu = false; edit?.invoke() }, enabled = !busy && !unavailable && edit != null,
+                    leadingIcon = { MenuItemIcon(R.drawable.lucide_pencil) })
                 DropdownMenuItem(
                     { Text("Choose a new $noun") }, { menu = false; change() }, enabled = !busy && !unavailable,
-                    leadingIcon = { Icon(painterResource(R.drawable.lucide_image), null, Modifier.size(16.dp)) },
+                    leadingIcon = { MenuItemIcon(R.drawable.lucide_image) },
                 )
-                if (history != null) DropdownMenuItem({ Text("Previous pictures") }, { menu = false; history() }, enabled = !busy)
+                if (history != null) DropdownMenuItem({ Text("Previous pictures") }, { menu = false; history() }, enabled = !busy,
+                    leadingIcon = { MenuItemIcon(R.drawable.lucide_history) })
                 if (hasPicture) DropdownMenuItem(
                     { Text("Remove $noun") }, { menu = false; remove() },
                     enabled = !busy,
-                    leadingIcon = { Icon(painterResource(R.drawable.lucide_trash_2), null, Modifier.size(16.dp)) },
+                    leadingIcon = { MenuItemIcon(R.drawable.lucide_trash_2) },
                 )
             }
         }

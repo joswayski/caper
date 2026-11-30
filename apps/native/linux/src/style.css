@@ -2193,6 +2193,17 @@ popover.menu button.menu-item label {
   margin-right: 24px;
 }
 
+/* Menu items' icons (`ui::menu_icons`), and the indent that lines up an
+   item without one. */
+popover.menu modelbutton image.menu-icon {
+  -gtk-icon-size: 16px;
+  margin-right: 8px;
+}
+
+popover.menu modelbutton label.menu-indent {
+  margin-left: 24px;
+}
+
 .audio-panel {
   background: @caper_blackout;
   border: 1px solid @caper_border;

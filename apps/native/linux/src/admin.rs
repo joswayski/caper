@@ -675,9 +675,10 @@ impl App {
 
     /// `scope`'s management items for its right-click menu.
     pub(super) fn admin_menu(state: &State, scope: &Scope) -> Option<gio::Menu> {
-        let item = |text: &str, action: &str, target: &str| {
+        let item = |text: &str, action: &str, target: &str, icon: Icon| {
             let item = gio::MenuItem::new(Some(text), None);
             item.set_action_and_target_value(Some(action), Some(&target.to_variant()));
+            crate::images::set_menu_icon(&item, icon);
             item
         };
         let detail = state.detail.as_ref()?;
@@ -686,15 +687,25 @@ impl App {
         match scope {
             Scope::Space(space) if *space == detail.space.id => {
                 if owner {
-                    menu.append_item(&item("Invite people…", "admin.invite", ""));
+                    menu.append_item(&item("Invite people…", "admin.invite", "", Icon::UserPlus));
                 }
                 if detail.space.icon().is_some_and(|icon| icon.url.is_some()) {
-                    menu.append_item(&item("Copy space icon link", "admin.copy-icon-link", ""));
+                    menu.append_item(&item(
+                        "Copy space icon link",
+                        "admin.copy-icon-link",
+                        "",
+                        Icon::Link,
+                    ));
                 }
                 if owner {
-                    menu.append_item(&item("Space settings", "admin.manage-space", ""));
+                    menu.append_item(&item(
+                        "Space settings",
+                        "admin.manage-space",
+                        "",
+                        Icon::Settings,
+                    ));
                 } else if state.can_leave_space() {
-                    menu.append_item(&item("Leave space", "admin.leave-space", ""));
+                    menu.append_item(&item("Leave space", "admin.leave-space", "", Icon::LogOut));
                 }
             }
             Scope::Channel { space, channel } if *space == detail.space.id => {
@@ -704,12 +715,27 @@ impl App {
                     .find(|item| item.id == *channel)?
                     .private;
                 if owner && !private {
-                    menu.append_item(&item("Invite people…", "admin.invite", channel));
+                    menu.append_item(&item(
+                        "Invite people…",
+                        "admin.invite",
+                        channel,
+                        Icon::UserPlus,
+                    ));
                 }
                 if owner {
-                    menu.append_item(&item("Channel settings", "admin.manage-channel", channel));
+                    menu.append_item(&item(
+                        "Channel settings",
+                        "admin.manage-channel",
+                        channel,
+                        Icon::Settings,
+                    ));
                 }
-                menu.append_item(&item("Leave channel", "admin.leave-channel", channel));
+                menu.append_item(&item(
+                    "Leave channel",
+                    "admin.leave-channel",
+                    channel,
+                    Icon::LogOut,
+                ));
             }
             _ => return None,
         }
@@ -725,32 +751,51 @@ impl App {
             let Some(detail) = state.detail.as_ref() else {
                 return;
             };
-            let item = |text: &str, action: &str| {
+            let item = |text: &str, action: &str, icon: Icon| {
                 let item = gio::MenuItem::new(Some(text), None);
                 item.set_action_and_target_value(Some(action), Some(&"".to_variant()));
+                crate::images::set_menu_icon(&item, icon);
                 item
             };
             let menu = gio::Menu::new();
             let top = gio::Menu::new();
-            top.append_item(&item("Browse channels", "admin.browse"));
+            top.append_item(&item("Browse channels", "admin.browse", Icon::Search));
             if state.owner() {
-                top.append_item(&item("Invite people…", "admin.invite"));
+                top.append_item(&item("Invite people…", "admin.invite", Icon::UserPlus));
             }
             if detail.space.icon().is_some_and(|icon| icon.url.is_some()) {
-                top.append_item(&item("Copy space icon link", "admin.copy-icon-link"));
+                top.append_item(&item(
+                    "Copy space icon link",
+                    "admin.copy-icon-link",
+                    Icon::Link,
+                ));
             }
             menu.append_section(None, &top);
             Self::notification_sections(&state, &Scope::Space(detail.space.id.clone()), &menu);
             let last = gio::Menu::new();
             if state.can_leave_space() {
-                last.append_item(&item("Leave space", "admin.leave-space"));
+                last.append_item(&item("Leave space", "admin.leave-space", Icon::LogOut));
             } else if state.owner() {
-                last.append_item(&item("Space settings", "admin.manage-space"));
+                last.append_item(&item(
+                    "Space settings",
+                    "admin.manage-space",
+                    Icon::Settings,
+                ));
             }
             menu.append_section(None, &last);
             menu
         };
-        popup(&gtk::PopoverMenu::from_model(Some(&menu)), anchor);
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        if let Some(space) = self
+            .state
+            .borrow()
+            .detail
+            .as_ref()
+            .map(|detail| detail.space.id.clone())
+        {
+            self.space_menu_actions(&popover, &Scope::Space(space));
+        }
+        popup(&popover, anchor);
     }
 
     /// Press and hold (or right-click) a rail tile: the space name's menu for
@@ -761,33 +806,35 @@ impl App {
             let Some(account) = state.account.as_ref().filter(|_| !space.demo) else {
                 return;
             };
-            let item = |text: &str, action: &str| {
+            let item = |text: &str, action: &str, icon: Icon| {
                 let item = gio::MenuItem::new(Some(text), None);
                 item.set_action_and_target_value(
                     Some("admin.rail"),
                     Some(&format!("{action}|{}", space.id).to_variant()),
                 );
+                crate::images::set_menu_icon(&item, icon);
                 item
             };
             let owner = account.id == space.owner_id;
             let menu = gio::Menu::new();
             let top = gio::Menu::new();
-            top.append_item(&item("Browse channels", "browse"));
+            top.append_item(&item("Browse channels", "browse", Icon::Search));
             if owner {
-                top.append_item(&item("Invite people…", "invite"));
+                top.append_item(&item("Invite people…", "invite", Icon::UserPlus));
             }
             menu.append_section(None, &top);
             Self::notification_sections(&state, &Scope::Space(space.id.clone()), &menu);
             let last = gio::Menu::new();
             last.append_item(&if owner {
-                item("Space settings", "manage-space")
+                item("Space settings", "manage-space", Icon::Settings)
             } else {
-                item("Leave space", "leave-space")
+                item("Leave space", "leave-space", Icon::LogOut)
             });
             menu.append_section(None, &last);
             menu
         };
         let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        self.space_menu_actions(&popover, &Scope::Space(space.id.clone()));
         popup(&popover, anchor);
         popover.set_position(gtk::PositionType::Right);
     }
@@ -947,10 +994,7 @@ impl App {
             let button: gtk::Button = crate::app::named("GtkButton", text);
             button.add_css_class("flat");
             button.add_css_class("menu-item");
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            line.append(&self.images.icon_image(icon, "#b9bcbe", 16));
-            line.append(&label(text, &[]));
-            button.set_child(Some(&line));
+            button.set_child(Some(&crate::ui::menu_line(&self.images, icon, text)));
             button.set_sensitive(match index {
                 0 => can_create,
                 1 => can_categorize,
@@ -2001,6 +2045,7 @@ impl App {
         heading.set_hexpand(true);
         header.append(&heading);
         let close = crate::app::named::<gtk::Button>("GtkButton", &format!("Close {title}"));
+        close.set_tooltip_text(Some("Close"));
         close.set_child(Some(&self.images.icon_image(
             crate::images::Icon::Close,
             "#b9bcbe",
@@ -2295,6 +2340,7 @@ impl App {
                     saved.as_ref().and_then(|(_, emoji)| emoji.clone()),
                 ));
                 let pick: gtk::Button = crate::app::named("GtkButton", "Add emoji");
+                pick.set_tooltip_text(Some("Add emoji"));
                 pick.set_child(Some(&self.images.icon_image(
                     Icon::SmilePlus,
                     "#b9bcbe",
@@ -3613,17 +3659,15 @@ impl App {
             popover.add_css_class("menu");
             popover.set_has_arrow(false);
             let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            for (text, action) in [
-                ("Regenerate link", Some(true)),
-                ("Custom links", None),
-                ("Deactivate link", Some(false)),
+            for (text, icon, action) in [
+                ("Regenerate link", Icon::RotateCcw, Some(true)),
+                ("Custom links", Icon::Link, None),
+                ("Deactivate link", Icon::Ban, Some(false)),
             ] {
-                let item = gtk::Button::with_label(text);
+                let item: gtk::Button = crate::app::named("GtkButton", text);
+                item.set_child(Some(&crate::ui::menu_line(&self.images, icon, text)));
                 item.add_css_class("flat");
                 item.add_css_class("menu-item");
-                if let Some(label) = item.child().and_downcast::<gtk::Label>() {
-                    label.set_xalign(0.0);
-                }
                 let (weak, code, menu) = (Rc::downgrade(self), link.code.clone(), popover.clone());
                 item.connect_clicked(move |_| {
                     menu.popdown();

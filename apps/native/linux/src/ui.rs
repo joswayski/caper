@@ -75,6 +75,94 @@ pub fn quiet_tooltip(popover: &impl IsA<gtk::Popover>, anchor: &impl IsA<gtk::Wi
     })));
 }
 
+/// GTK 4 menus draw an item's icon only when it has no label. Shows each
+/// item's icon (`images::set_menu_icon`) before its label instead, and
+/// indents the items without one (notes) so the labels line up. Each
+/// submenu (a page of the menu's stack) lines up on its own.
+pub fn menu_icons(popover: &gtk::PopoverMenu) {
+    fn children(widget: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> {
+        std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
+    }
+    fn collect(
+        widget: &gtk::Widget,
+        menu: &mut Vec<gtk::Widget>,
+        menus: &mut Vec<Vec<gtk::Widget>>,
+    ) {
+        for child in children(widget) {
+            if child.css_name() == "modelbutton" {
+                menu.push(child);
+            } else if child.is::<gtk::Stack>() {
+                for page in children(&child) {
+                    let mut submenu = Vec::new();
+                    collect(&page, &mut submenu, menus);
+                    menus.push(submenu);
+                }
+            } else {
+                collect(&child, menu, menus);
+            }
+        }
+    }
+    let (mut menu, mut menus) = (Vec::new(), Vec::new());
+    collect(popover.upcast_ref(), &mut menu, &mut menus);
+    menus.push(menu);
+    for menu in &menus {
+        line_up(menu);
+    }
+}
+
+fn line_up(menu: &[gtk::Widget]) {
+    let parts = |item: &gtk::Widget| {
+        let mut children = std::iter::successors(item.first_child(), gtk::Widget::next_sibling);
+        let image = children
+            .clone()
+            .find_map(|child| child.downcast::<gtk::Image>().ok())
+            .filter(|image| image.storage_type() != gtk::ImageType::Empty);
+        (
+            image,
+            children.find_map(|child| child.downcast::<gtk::Label>().ok()),
+        )
+    };
+    if !menu.iter().any(|item| parts(item).0.is_some()) {
+        return;
+    }
+    // A submenu's title row, with its back arrow, keeps its place.
+    for item in menu.iter().filter(|item| !item.has_css_class("title")) {
+        match parts(item) {
+            // GTK hides the icon and stops the label expanding again
+            // whenever the item updates (its accelerator, once the menu has
+            // a window), so they're kept so.
+            (Some(image), label) => {
+                image.add_css_class("menu-icon");
+                image.set_visible(true);
+                image.connect_visible_notify(|image| {
+                    if !image.get_visible() {
+                        image.set_visible(true);
+                    }
+                });
+                if let Some(label) = label {
+                    label.set_hexpand(true);
+                    label.connect_hexpand_notify(|label| {
+                        if !label.hexpands() {
+                            label.set_hexpand(true);
+                        }
+                    });
+                }
+            }
+            (None, Some(label)) => label.add_css_class("menu-indent"),
+            (None, None) => {}
+        }
+    }
+}
+
+/// A hand-built menu item's content, as `menu_icons` shows GTK's: its 16px
+/// `icon` in the menu grey, then `text`.
+pub fn menu_line(images: &Images, icon: Icon, text: &str) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    line.append(&images.icon_image(icon, crate::images::MENU_ICON_COLOR, 16));
+    line.append(&label(text, &[]));
+    line
+}
+
 /// As desktop, a hand over anything clickable inside `native` (a window or
 /// popover): buttons, switches, check boxes, rail tiles, channel rows and
 /// single-click grid cells. GTK has no CSS cursor, so the control under the
@@ -1753,6 +1841,7 @@ impl Ui {
         compose_bar.add_css_class("compose-bar");
         let (compose_column, compose_label, compose_excerpt) = compose_text();
         let compose_cancel: gtk::Button = crate::app::named("GtkButton", "Cancel");
+        compose_cancel.set_tooltip_text(Some("Cancel"));
         compose_cancel.set_child(Some(&images.icon_image(Icon::Close, "#b9bcbe", 14)));
         compose_cancel.add_css_class("flat");
         compose_cancel.add_css_class("compose-cancel");
@@ -1870,6 +1959,7 @@ impl Ui {
         thread_heading.append(&thread_title);
         thread_heading.append(&thread_place);
         let thread_close: gtk::Button = crate::app::named("GtkButton", "Close thread");
+        thread_close.set_tooltip_text(Some("Close thread"));
         thread_close.set_child(Some(&images.icon_image(Icon::Close, "#b9bcbe", 18)));
         thread_close.set_valign(gtk::Align::Center);
         thread_close.add_css_class("flat");
@@ -1901,6 +1991,7 @@ impl Ui {
         thread_reply_bar.add_css_class("compose-bar");
         let (thread_reply_column, thread_reply_label, thread_reply_excerpt) = compose_text();
         let thread_reply_cancel: gtk::Button = crate::app::named("GtkButton", "Cancel reply");
+        thread_reply_cancel.set_tooltip_text(Some("Cancel reply"));
         thread_reply_cancel.set_child(Some(&images.icon_image(Icon::Close, "#b9bcbe", 14)));
         thread_reply_cancel.add_css_class("flat");
         thread_reply_cancel.add_css_class("compose-cancel");

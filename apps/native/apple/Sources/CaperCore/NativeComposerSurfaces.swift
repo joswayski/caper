@@ -70,7 +70,7 @@ import AppKit
         }
         cancel.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
-        cancel.imagePosition = .imageOnly; cancel.contentTintColor = AppKitKit.muted; cancel.setAccessibilityLabel("Cancel reply")
+        cancel.imagePosition = .imageOnly; cancel.contentTintColor = AppKitKit.muted; cancel.setAccessibilityLabel("Cancel reply"); cancel.toolTip = "Cancel reply"
         NSLayoutConstraint.activate([cancel.widthAnchor.constraint(equalToConstant: 28), cancel.heightAnchor.constraint(equalToConstant: 28)])
         // The × is centred against the text and sits as far from the bar's
         // trailing edge as the text does from its leading edge.
@@ -155,7 +155,7 @@ import AppKit
         image.heightAnchor.constraint(equalToConstant: 56).isActive = true
         let remove = AppKitKitButton("", kind: .plain) { chat.removeComposerLinkPreview(inThread: inThread) }
         remove.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil); remove.imagePosition = .imageOnly
-        remove.setAccessibilityLabel("Remove link preview")
+        remove.setAccessibilityLabel("Remove link preview"); remove.toolTip = "Remove link preview"
         card.orientation = .horizontal; card.alignment = .top; card.spacing = 10
         card.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         [image, text, remove].forEach(card.addArrangedSubview)

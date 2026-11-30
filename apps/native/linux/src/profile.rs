@@ -42,7 +42,9 @@ pub(super) struct Card {
     /// open (or closing) popover leaves its pointer grab behind on GTK 4.8.
     more: gtk::ToggleButton,
     invite: gtk::Button,
+    /// Block or Unblock, whichever applies.
     block: gtk::Button,
+    unblock: gtk::Button,
     open: gtk::Button,
     close: gtk::Button,
     details: gtk::Box,
@@ -93,19 +95,23 @@ impl App {
         // More reveals its actions inside the card: a popover nested in
         // this one loses the pointer grab on GTK 4.8 once an item is clicked.
         let more: gtk::ToggleButton = crate::app::named("GtkToggleButton", "More profile actions");
+        more.set_tooltip_text(Some("More"));
         more.set_child(Some(&self.images.icon_image(Icon::More, "#b9bcbe", 18)));
         more.add_css_class("flat");
         let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
         items.add_css_class("profile-actions");
-        let invite = gtk::Button::with_label("Invite to space");
-        let block = gtk::Button::with_label("Block");
-        for item in [&invite, &block] {
+        let [invite, block, unblock] = [
+            ("Invite to space", Icon::UserPlus),
+            ("Block", Icon::Ban),
+            ("Unblock", Icon::Ban),
+        ]
+        .map(|(text, icon)| {
+            let item: gtk::Button = crate::app::named("GtkButton", text);
+            item.set_child(Some(&crate::ui::menu_line(&self.images, icon, text)));
             item.add_css_class("flat");
-            if let Some(text) = item.child().and_downcast::<gtk::Label>() {
-                text.set_xalign(0.0);
-            }
-            items.append(item);
-        }
+            items.append(&item);
+            item
+        });
         more.bind_property("active", &items, "visible")
             .sync_create()
             .build();
@@ -117,12 +123,14 @@ impl App {
             }
             app.render_profile();
         });
-        let (app, toggle) = (self.clone(), more.clone());
-        block.connect_clicked(move |_| {
-            toggle.set_active(false);
-            let app = app.clone();
-            glib::idle_add_local_once(move || app.profile_block());
-        });
+        for button in [&block, &unblock] {
+            let (app, toggle) = (self.clone(), more.clone());
+            button.connect_clicked(move |_| {
+                toggle.set_active(false);
+                let app = app.clone();
+                glib::idle_add_local_once(move || app.profile_block());
+            });
+        }
         let open: gtk::Button = crate::app::named("GtkButton", "Open conversation");
         open.set_child(Some(&self.images.icon_image(
             Icon::MessageCircle,
@@ -134,6 +142,7 @@ impl App {
         let app = self.clone();
         open.connect_clicked(move |_| app.profile_send(true));
         let close: gtk::Button = crate::app::named("GtkButton", "Close profile");
+        close.set_tooltip_text(Some("Close"));
         close.set_child(Some(&self.images.icon_image(Icon::Close, "#b9bcbe", 18)));
         close.add_css_class("flat");
         let app = self.clone();
@@ -211,6 +220,7 @@ impl App {
             self.warm_gifs_on_hover(&gif);
             line.append(&gif);
             let send: gtk::Button = crate::app::named("GtkButton", "Send message");
+            send.set_tooltip_text(Some("Send message"));
             send.set_child(Some(&self.images.icon_image(Icon::Send, "#b9bcbe", 18)));
             send.set_valign(gtk::Align::End);
             send.add_css_class("flat");
@@ -285,6 +295,7 @@ impl App {
             more,
             invite,
             block,
+            unblock,
             open,
             close,
             details,
@@ -354,9 +365,8 @@ impl App {
         card.more.set_visible(can_block);
         card.more.set_sensitive(!busy);
         card.invite.set_visible(can_invite);
-        card.block.set_visible(blocked || !protected);
-        card.block
-            .set_label(if blocked { "Unblock" } else { "Block" });
+        card.block.set_visible(!blocked && !protected);
+        card.unblock.set_visible(blocked);
         card.open.set_visible(can_message);
         card.open.set_sensitive(!busy && state.token.is_some());
         card.close.set_sensitive(!busy);

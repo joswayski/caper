@@ -741,6 +741,13 @@ internal fun draftPreviewMedia(draft: DraftAttachmentUi): DraftPreviewMedia? {
                                     menu.forEach { action ->
                                         DropdownMenuItem(
                                             text = { Text(draftMenuLabel(action, draft.spoiler), fontSize = 13.sp, color = if (action == DraftAction.REMOVE) ErrorText else Text) },
+                                            leadingIcon = {
+                                                when (action) {
+                                                    DraftAction.EDIT -> MenuItemIcon(R.drawable.lucide_pencil)
+                                                    DraftAction.SPOILER -> MenuItemIcon(if (draft.spoiler) R.drawable.lucide_eye else R.drawable.lucide_eye_off)
+                                                    DraftAction.REMOVE -> MenuItemIcon(R.drawable.lucide_trash_2, ErrorText)
+                                                }
+                                            },
                                             onClick = {
                                                 menu = emptyList()
                                                 if (enabled) {

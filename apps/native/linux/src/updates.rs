@@ -600,6 +600,7 @@ impl App {
         face.set_hexpand(true);
         top.append(&face);
         let close: gtk::Button = super::named("GtkButton", "Close update review");
+        close.set_tooltip_text(Some("Close"));
         close.set_child(Some(&self.images.icon_image(Icon::Close, "#b9bcbe", 14)));
         close.add_css_class("flat");
         close.set_valign(gtk::Align::Start);

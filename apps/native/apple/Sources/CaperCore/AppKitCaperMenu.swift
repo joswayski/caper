@@ -4,11 +4,34 @@ import AppKit
 /// What an NSMenuItem means to a Caper menu beyond its title and state.
 public enum CaperMenuRole { case destructive, note }
 
+/// A Caper menu item's role and icon, kept in `representedObject`.
+private final class CaperMenuTraits: NSObject {
+    var role: CaperMenuRole?
+    var symbol: String?
+}
+
 public extension NSMenuItem {
+    private var caperTraits: CaperMenuTraits {
+        if let traits = representedObject as? CaperMenuTraits { return traits }
+        let traits = CaperMenuTraits()
+        representedObject = traits
+        return traits
+    }
+
     /// Delete, Block and Leave draw error-coloured; notes draw muted.
     var caperRole: CaperMenuRole? {
-        get { representedObject as? CaperMenuRole }
-        set { representedObject = newValue }
+        get { (representedObject as? CaperMenuTraits)?.role }
+        set { caperTraits.role = newValue }
+    }
+
+    /// The row's small leading SF Symbol. Also sets `image`, for a system menu.
+    var caperSymbol: String? {
+        get { (representedObject as? CaperMenuTraits)?.symbol }
+        set {
+            caperTraits.symbol = newValue
+            image = newValue.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+        }
     }
 }
 
@@ -33,6 +56,7 @@ public extension CaperMenuItem {
             }
             let identifier = item.accessibilityIdentifier()
             if !identifier.isEmpty { result.identifier = identifier }
+            result.symbol = item.caperSymbol
             return result
         })
     }
@@ -270,19 +294,29 @@ private final class CaperMenuView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// Wide enough for every row, expanded or not, so expanding never reflows.
-    private static func width(for items: [CaperMenuItem], depth: Int = 0) -> CGFloat {
-        let checks = items.contains(where: \.isSelected) ? CaperMenuMetrics.checkWidth + CaperMenuMetrics.gap : 0
+    private static func width(for items: [CaperMenuItem], indent: CGFloat = 0) -> CGFloat {
+        let hasIcons = items.contains { $0.symbol != nil }
+        let icons = hasIcons ? CaperMenuMetrics.iconWidth + CaperMenuMetrics.gap : 0
+        // With icons, a toggle's check sits at the trailing edge instead.
+        let checks = !hasIcons && items.contains(where: \.isSelected) ? CaperMenuMetrics.checkWidth + CaperMenuMetrics.gap : 0
         var widest: CGFloat = 0
         for item in items {
             let title = (item.title as NSString).size(withAttributes: [.font: CaperMenuRow.font(for: item)]).width
-            var row = 2 * CaperMenuMetrics.itemInset + checks + CGFloat(depth) * CaperMenuMetrics.childIndent + ceil(title)
+            var row = 2 * CaperMenuMetrics.itemInset + checks + icons + indent + ceil(title)
+            if hasIcons, item.isSelected { row += CaperMenuMetrics.gap + CaperMenuMetrics.checkWidth }
             if let children = item.children {
                 row += CaperMenuMetrics.gap + 12
-                widest = max(widest, width(for: children, depth: depth + 1) - 2 * CaperMenuMetrics.padding)
+                widest = max(widest, width(for: children, indent: indent + childIndent(icons: icons > 0)) - 2 * CaperMenuMetrics.padding)
             }
             widest = max(widest, row)
         }
         return min(max(widest, 196), 340) + 2 * CaperMenuMetrics.padding
+    }
+
+    /// Expanded choices step in under their submenu's title: past its icon
+    /// column when the parent level has one.
+    private static func childIndent(icons: Bool) -> CGFloat {
+        icons ? CaperMenuMetrics.iconWidth + CaperMenuMetrics.gap : CaperMenuMetrics.childIndent
     }
 
     private func rebuild() {
@@ -290,8 +324,9 @@ private final class CaperMenuView: NSView {
         subviews.forEach { $0.removeFromSuperview() }
         rows.removeAll()
         var y = CaperMenuMetrics.padding
-        func add(_ items: [CaperMenuItem], depth: Int, path: [Int]) {
-            let checks = items.contains(where: \.isSelected)
+        func add(_ items: [CaperMenuItem], indent: CGFloat, path: [Int]) {
+            let icons = items.contains { $0.symbol != nil }
+            let checks = !icons && items.contains(where: \.isSelected)
             for (index, item) in items.enumerated() {
                 let itemPath = path + [index]
                 if item.isSeparator {
@@ -303,15 +338,15 @@ private final class CaperMenuView: NSView {
                     continue
                 }
                 let open = expanded.contains(itemPath)
-                let row = CaperMenuRow(item: item, path: itemPath, depth: depth, checks: checks, expanded: open)
+                let row = CaperMenuRow(item: item, path: itemPath, indent: indent, checks: checks, icons: icons, expanded: open)
                 row.frame = NSRect(x: CaperMenuMetrics.padding, y: y, width: width - 2 * CaperMenuMetrics.padding, height: row.height)
                 addSubview(row)
                 rows.append(row)
                 y += row.height
-                if open, let children = item.children { add(children, depth: depth + 1, path: itemPath) }
+                if open, let children = item.children { add(children, indent: indent + Self.childIndent(icons: icons), path: itemPath) }
             }
         }
-        add(items, depth: 0, path: [])
+        add(items, indent: 0, path: [])
         y += CaperMenuMetrics.padding
         menuSize = NSSize(width: width, height: y)
         setFrameSize(menuSize)
@@ -401,12 +436,14 @@ private final class CaperMenuView: NSView {
     }
 }
 
-/// One row: an optional check, the title, and a chevron for a submenu.
+/// One row: an optional check, an optional icon, the title, and a chevron for a submenu.
 private final class CaperMenuRow: NSView {
     let item: CaperMenuItem
     let path: [Int]
-    private let depth: Int
+    private let indent: CGFloat
     private let checks: Bool
+    /// Whether this level of the menu keeps an icon column.
+    private let icons: Bool
     private let expanded: Bool
     var highlighted = false { didSet { if highlighted != oldValue { needsDisplay = true } } }
 
@@ -418,8 +455,8 @@ private final class CaperMenuRow: NSView {
         return AppKitKit.font(13, weight: .medium)
     }
 
-    init(item: CaperMenuItem, path: [Int], depth: Int, checks: Bool, expanded: Bool) {
-        self.item = item; self.path = path; self.depth = depth; self.checks = checks; self.expanded = expanded
+    init(item: CaperMenuItem, path: [Int], indent: CGFloat, checks: Bool, icons: Bool, expanded: Bool) {
+        self.item = item; self.path = path; self.indent = indent; self.checks = checks; self.icons = icons; self.expanded = expanded
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.menuItem)
@@ -448,12 +485,28 @@ private final class CaperMenuRow: NSView {
         default: color = item.isDestructive ? AppKitKit.error : AppKitKit.text
         }
         let alpha: CGFloat = item.isEnabled || isNote ? 1 : 0.45
-        var x = CaperMenuMetrics.itemInset + CGFloat(depth) * CaperMenuMetrics.childIndent
+        var x = CaperMenuMetrics.itemInset + indent
         if checks {
             if item.isSelected { symbol("checkmark", at: x, tint: AppKitKit.terracottaBright.withAlphaComponent(alpha)) }
             x += CaperMenuMetrics.checkWidth + CaperMenuMetrics.gap
         }
-        let chevron: CGFloat = item.children == nil ? 0 : 12 + CaperMenuMetrics.gap
+        if icons {
+            if let symbol = item.symbol {
+                // Muted like web's menu icons; destructive rows keep their red.
+                let tint = item.isDestructive ? AppKitKit.error : AppKitKit.muted
+                self.symbol(symbol, at: x, tint: tint.withAlphaComponent(alpha), size: 13, weight: .regular,
+                            width: CaperMenuMetrics.iconWidth)
+            }
+            x += CaperMenuMetrics.iconWidth + CaperMenuMetrics.gap
+        }
+        var trailing: CGFloat = item.children == nil ? 0 : 12 + CaperMenuMetrics.gap
+        if !checks, item.isSelected {
+            // A toggle among icon rows ("Hide muted channels"): its check trails.
+            symbol("checkmark", at: bounds.width - CaperMenuMetrics.itemInset - CaperMenuMetrics.checkWidth,
+                   tint: AppKitKit.terracottaBright.withAlphaComponent(alpha))
+            trailing += CaperMenuMetrics.checkWidth + CaperMenuMetrics.gap
+        }
+        let chevron = trailing
         let font = Self.font(for: item)
         let title = NSAttributedString(string: item.title, attributes: [
             .font: font, .foregroundColor: color.withAlphaComponent(alpha),
@@ -470,10 +523,11 @@ private final class CaperMenuRow: NSView {
 
     private var isNote: Bool { if case .note = item.kind { true } else { false } }
 
-    private func symbol(_ name: String, at x: CGFloat, tint: NSColor, size: CGFloat = 11) {
-        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .bold).applying(.init(paletteColors: [tint]))
+    private func symbol(_ name: String, at x: CGFloat, tint: NSColor, size: CGFloat = 11, weight: NSFont.Weight = .bold,
+                        width: CGFloat? = nil) {
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: weight).applying(.init(paletteColors: [tint]))
         guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { return }
-        let width = name == "checkmark" ? CaperMenuMetrics.checkWidth : 12
+        let width = width ?? (name == "checkmark" ? CaperMenuMetrics.checkWidth : 12)
         let rect = NSRect(x: x + (width - image.size.width) / 2, y: (bounds.height - image.size.height) / 2,
                           width: image.size.width, height: image.size.height)
         image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)

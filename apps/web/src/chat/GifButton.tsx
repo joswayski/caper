@@ -101,7 +101,7 @@ export default function GifButton({
         {drawer && <div className="chat-drawer-handle" aria-hidden="true" />}
         <div className="chat-reaction-picker-heading">
           <strong>GIFs and stickers</strong>
-          <button type="button" aria-label="Close GIF picker" onClick={() => setOpen(false)}>
+          <button type="button" aria-label="Close GIF picker" title="Close" onClick={() => setOpen(false)}>
             <X size={16} />
           </button>
         </div>

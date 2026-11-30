@@ -7,7 +7,9 @@ import CaperCore
 final class NavigationMenuItem: NSMenuItem, NSMenuItemValidation {
     private let perform: () -> Void
     private let available: Bool
-    init(_ title: String, enabled: Bool = true, selected: Bool = false, role: CaperMenuRole? = nil, action: @escaping () -> Void) {
+    /// `symbol` is the row's small leading SF Symbol (web's Lucide icon).
+    init(_ title: String, symbol: String? = nil, enabled: Bool = true, selected: Bool = false, role: CaperMenuRole? = nil,
+         action: @escaping () -> Void) {
         perform = action
         available = enabled
         super.init(title: title, action: #selector(invoke), keyEquivalent: "")
@@ -15,6 +17,7 @@ final class NavigationMenuItem: NSMenuItem, NSMenuItemValidation {
         isEnabled = enabled
         state = selected ? .on : .off
         caperRole = role
+        caperSymbol = symbol
         // The visible title alone can leave the custom action's AX label empty.
         setAccessibilityLabel(title)
     }
@@ -32,9 +35,10 @@ final class NavigationMenuItem: NSMenuItem, NSMenuItemValidation {
         return menu
     }
 
-    static func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+    static func submenu(_ title: String, symbol: String? = nil, _ items: [NSMenuItem]) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.submenu = menu(items)
+        item.caperSymbol = symbol
         return item
     }
 
@@ -47,20 +51,28 @@ final class NavigationMenuItem: NSMenuItem, NSMenuItemValidation {
                 Task { await model.setVoiceStartedOverride(value, spaceID: id) }
             }
         }
-        return [level(model, scope), submenu("When voice starts", voice)] + mute(model, scope)
+        let hiding = model.hidesMutedChannels(spaceID: id)
+        let hide = NavigationMenuItem("Hide muted channels", symbol: "eye.slash", enabled: !saving(model, scope), selected: hiding) {
+            Task { await model.setHideMutedChannels(!hiding, spaceID: id) }
+        }
+        hide.setAccessibilityIdentifier("space-hide-muted-channels")
+        return [level(model, scope), submenu("When voice starts", symbol: "bell.badge", voice)] + mute(model, scope) + [hide]
     }
 
     static func channel(_ model: AppModel, channel: Channel) -> [NSMenuItem] {
         let scope = NotificationScope.channel(spaceID: channel.spaceId, channelID: channel.id)
         var items = [level(model, scope)]
-        if model.notificationsMutedWithSpace(scope) { items.append(NavigationMenuItem(NotificationLabels.mutedWithSpace, enabled: false, role: .note) {}) }
+        if model.notificationsMutedWithSpace(scope) {
+            items.append(NavigationMenuItem(NotificationLabels.mutedWithSpace, symbol: "bell.slash", enabled: false, role: .note) {})
+        }
         return items + mute(model, scope)
     }
 
     static func direct(_ model: AppModel, id: String) -> [NSMenuItem] {
         let scope = NotificationScope.direct(id)
         let off = model.notificationSettings?.notificationsOff(scope) ?? false
-        return [NavigationMenuItem(NotificationLabels.directNotificationsTitle(off: off), enabled: !saving(model, scope)) {
+        return [NavigationMenuItem(NotificationLabels.directNotificationsTitle(off: off), symbol: off ? "bell" : "bell.slash",
+                                   enabled: !saving(model, scope)) {
             Task { await model.setNotificationLevel(off ? nil : .nothing, for: scope) }
         }] + mute(model, scope)
     }
@@ -73,7 +85,7 @@ final class NavigationMenuItem: NSMenuItem, NSMenuItemValidation {
         let inherited = model.notificationSettings?.inheritedLevel(for: scope) ?? .all
         let current = model.notificationSettings?.overrideLevel(for: scope)
         let choices: [NotificationLevel?] = [nil, .all, .mentions, .nothing]
-        return submenu(NotificationLabels.notifications, choices.map { value in
+        return submenu(NotificationLabels.notifications, symbol: "bell", choices.map { value in
             NavigationMenuItem(value?.overrideTitle ?? NotificationLevel.defaultTitle(inheriting: inherited),
                 enabled: !saving(model, scope), selected: current == value) {
                 Task { await model.setNotificationLevel(value, for: scope) }
@@ -83,12 +95,12 @@ final class NavigationMenuItem: NSMenuItem, NSMenuItemValidation {
 
     private static func mute(_ model: AppModel, _ scope: NotificationScope) -> [NSMenuItem] {
         if let mute = model.notificationMute(scope) {
-            return [NavigationMenuItem(NotificationLabels.mutedStatus(mute), enabled: false, role: .note) {},
-                NavigationMenuItem(NotificationLabels.muteTitle(for: scope, muted: true), enabled: !saving(model, scope)) {
+            return [NavigationMenuItem(NotificationLabels.mutedStatus(mute), symbol: "clock", enabled: false, role: .note) {},
+                NavigationMenuItem(NotificationLabels.muteTitle(for: scope, muted: true), symbol: "bell", enabled: !saving(model, scope)) {
                     Task { await model.setMute(nil, for: scope) }
                 }]
         }
-        return [submenu(NotificationLabels.muteTitle(for: scope, muted: false), MutePreset.allCases.map { preset in
+        return [submenu(NotificationLabels.muteTitle(for: scope, muted: false), symbol: "bell.slash", MutePreset.allCases.map { preset in
             NavigationMenuItem(preset.title, enabled: !saving(model, scope)) {
                 Task { await model.setMute(preset.until(from: Date()), for: scope) }
             }

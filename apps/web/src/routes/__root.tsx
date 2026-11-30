@@ -1,6 +1,7 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 import DailyIconProvider from "../components/DailyIconProvider";
+import HoverTips from "../components/HoverTips";
 import StatusPage from "../components/StatusPage";
 import { sidebarWidthScript } from "../pages/ChannelSidebar";
 import { applyTheme, loadSavedTheme, themeInitScript } from "../theme/themes";
@@ -111,6 +112,7 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
       </head>
       <body>
         <DailyIconProvider>{children}</DailyIconProvider>
+        <HoverTips />
         <Scripts />
       </body>
     </html>

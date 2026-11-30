@@ -105,6 +105,14 @@ export function overrideFor(state: NotificationState, scope: NotificationScope) 
   return state.overrides.get(scopeKey(scope));
 }
 
+/** Whether the channel list leaves a channel out: its space hides muted channels and the channel's own mute is on. */
+export function hidesMutedChannel(state: NotificationState, spaceId: string, channelId: string, now = Date.now()) {
+  return (
+    !!overrideFor(state, { spaceId })?.hideMutedChannels &&
+    isMuted(overrideFor(state, { spaceId, channelId })?.mutedUntil, now)
+  );
+}
+
 /** What "Default" means in a menu: a channel inherits its space's level, a space the account level. */
 export function inheritedLevel(state: NotificationState, scope: NotificationScope) {
   if ("channelId" in scope && scope.channelId)
@@ -152,7 +160,13 @@ function subscribe(listener: () => void) {
 }
 
 function put(overrides: Map<string, NotificationOverride>, key: string, override: NotificationOverride) {
-  if (override.level === null && override.mutedUntil === null && override.voiceStarted == null) overrides.delete(key);
+  if (
+    override.level === null &&
+    override.mutedUntil === null &&
+    override.voiceStarted == null &&
+    override.hideMutedChannels == null
+  )
+    overrides.delete(key);
   else overrides.set(key, override);
 }
 
@@ -295,6 +309,8 @@ async function changeOverride(
       reverted.mutedUntil = before.mutedUntil;
     if ("voiceStarted" in change && reverted.voiceStarted === optimistic.voiceStarted)
       reverted.voiceStarted = before.voiceStarted;
+    if ("hideMutedChannels" in change && reverted.hideMutedChannels === optimistic.hideMutedChannels)
+      reverted.hideMutedChannels = before.hideMutedChannels;
     publish(withOverride(key, reverted));
     throw error;
   } finally {

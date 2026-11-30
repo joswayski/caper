@@ -632,13 +632,15 @@ private class VoiceListRequest(val openId: String?)
                     if (voice.deafened) "Undeafen audio" else "Deafen audio", voice.monitoring, "Stop mic test to change deafen",
                 ) { VoiceCallService.toggleDeafen(context) }
                 val leaveShape = RoundedCornerShape(10.dp)
-                IconButton(
-                    leave,
-                    Modifier.size(44.dp)
-                        .background(LeaveRed.copy(alpha = 0.14f), leaveShape)
-                        .border(1.dp, LeaveRed.copy(alpha = 0.22f), leaveShape),
-                ) {
-                    Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(18.dp), tint = LeaveRed)
+                LabelTooltip("Disconnect") {
+                    IconButton(
+                        leave,
+                        Modifier.size(44.dp)
+                            .background(LeaveRed.copy(alpha = 0.14f), leaveShape)
+                            .border(1.dp, LeaveRed.copy(alpha = 0.22f), leaveShape),
+                    ) {
+                        Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(18.dp), tint = LeaveRed)
+                    }
                 }
             }
         }
@@ -779,7 +781,7 @@ private class VoiceListRequest(val openId: String?)
 @Composable internal fun CallToggle(pressed: Boolean, icon: Int, label: String, monitoring: Boolean, monitoringLabel: String, onToggle: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     val view = LocalView.current
-    IconButton(
+    LabelTooltip(label) { IconButton(
         { Haptics.toggle(view, on = !pressed); onToggle() },
         Modifier.keepsTaps().size(44.dp)
             .background(if (pressed) LeaveRed.copy(alpha = 0.16f) else LiveCallControlFill, shape)
@@ -788,7 +790,7 @@ private class VoiceListRequest(val openId: String?)
         enabled = !monitoring,
     ) {
         Icon(painterResource(icon), label, Modifier.size(18.dp), tint = (if (pressed) LeaveRed else Text).copy(alpha = if (monitoring) 0.4f else 1f))
-    }
+    } }
 }
 
 /** Phones: the full list as a bottom sheet. */
@@ -1010,19 +1012,21 @@ private val StripFaceSize = 22.dp
         action.enabled -> "Call $name"
         else -> action.unavailableLabel ?: "Call $name"
     }
-    IconButton(
-        call,
-        Modifier.size(48.dp).semantics {
-            contentDescription = label
-            if (action.joining) stateDescription = "Busy"
-        },
-        enabled = !inCall && action.enabled,
-    ) {
-        Icon(painterResource(R.drawable.lucide_phone), null, Modifier.size(20.dp), tint = when {
-            inCall || action.joining -> VoiceSessionGreen
-            action.enabled -> TextMuted
-            else -> TextMuted.copy(alpha = 0.5f)
-        })
+    LabelTooltip(label) {
+        IconButton(
+            call,
+            Modifier.size(48.dp).semantics {
+                contentDescription = label
+                if (action.joining) stateDescription = "Busy"
+            },
+            enabled = !inCall && action.enabled,
+        ) {
+            Icon(painterResource(R.drawable.lucide_phone), null, Modifier.size(20.dp), tint = when {
+                inCall || action.joining -> VoiceSessionGreen
+                action.enabled -> TextMuted
+                else -> TextMuted.copy(alpha = 0.5f)
+            })
+        }
     }
 }
 

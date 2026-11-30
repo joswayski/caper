@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -26,6 +27,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -75,14 +78,40 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
 
 @Composable private fun MenuIcon(icon: Int, modifier: Modifier = Modifier) = Icon(painterResource(icon), null, modifier.size(16.dp))
 
+/**
+ * A menu item's leading (or trailing) icon, small and in the menu's muted icon color (which dims
+ * with a disabled item); [tint] is ErrorText for destructive items.
+ */
+@Composable internal fun MenuItemIcon(icon: Int, tint: Color? = null) = Icon(painterResource(icon), null, Modifier.size(18.dp), tint = tint ?: LocalContentColor.current)
+
+/**
+ * [label] above an icon-only button on long press (or mouse hover), Material's plain tooltip. The
+ * button keeps its own content description; the tooltip never takes focus, so the keyboard stays up.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun LabelTooltip(label: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) = TooltipBox(
+    TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+    tooltip = { PlainTooltip { Text(label) } },
+    state = rememberTooltipState(),
+    modifier = modifier,
+    focusable = false,
+    content = content,
+)
+
+/** A checkable menu item's mark: a check when on, an empty slot when off, so labels stay aligned. */
+@Composable internal fun MenuCheck(checked: Boolean) = if (checked) MenuItemIcon(R.drawable.lucide_check, Text) else Spacer(Modifier.size(18.dp))
+
 @Composable private fun MenuBack(title: String, fontSize: TextUnit, back: () -> Unit) = DropdownMenuItem(
     text = { Text(title, fontSize = fontSize, fontWeight = FontWeight.Bold) }, onClick = back,
-    leadingIcon = { Icon(painterResource(R.drawable.lucide_arrow_right), "Back", Modifier.size(16.dp).graphicsLayer { rotationZ = 180f }) },
+    leadingIcon = { Icon(painterResource(R.drawable.lucide_arrow_right), "Back", Modifier.size(18.dp).graphicsLayer { rotationZ = 180f }) },
 )
 
 @Composable private fun MutePage(title: String, fontSize: TextUnit, choose: (MutePreset) -> Unit, enabled: Boolean = true, back: () -> Unit) {
     MenuBack(title, fontSize, back)
-    MutePreset.entries.forEach { preset -> DropdownMenuItem(text = { Text(preset.label, fontSize = fontSize) }, onClick = { choose(preset) }, enabled = enabled) }
+    MutePreset.entries.forEach { preset ->
+        DropdownMenuItem(text = { Text(preset.label, fontSize = fontSize) }, onClick = { choose(preset) }, enabled = enabled,
+            leadingIcon = { MenuItemIcon(if (preset == MutePreset.Forever) R.drawable.lucide_bell_off else R.drawable.lucide_clock) })
+    }
 }
 
 /**
@@ -112,26 +141,38 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
             val enabled = inherited != null && !saving
             if (noun == "space") {
                 listOf(null to "Default (account)", true to "On", false to "Off").forEach { (value, label) ->
+                    val current = override?.voiceStarted == value
                     DropdownMenuItem(text = { Text("When voice starts: $label", fontSize = fontSize) },
                         onClick = { choose(OverrideChange.VoiceStarted(value)) }, enabled = enabled,
-                        leadingIcon = { RadioButton(override?.voiceStarted == value, null) })
+                        modifier = Modifier.semantics { selected = current },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_bell_ring) }, trailingIcon = { MenuCheck(current) })
                 }
             }
             DropdownMenuItem(
                 text = { MenuLabel("Notifications", inherited?.let { override?.level?.let(::overrideLevelLabel) ?: defaultLevelLabel(it) }, fontSize) },
                 onClick = { showPage(NotificationMenuPage.Level) }, enabled = enabled,
-                leadingIcon = { MenuIcon(R.drawable.lucide_bell) }, trailingIcon = { MenuIcon(R.drawable.lucide_chevron_right) },
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_bell) }, trailingIcon = { MenuItemIcon(R.drawable.lucide_chevron_right) },
             )
             val muted = muteLabel(override?.mutedUntil, Instant.now())
             if (muted != null) DropdownMenuItem(
                 text = { MenuLabel("Unmute $noun", muted, fontSize) }, onClick = { choose(OverrideChange.Mute(null)) }, enabled = enabled,
-                leadingIcon = { MenuIcon(R.drawable.lucide_bell) },
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_bell) },
             ) else DropdownMenuItem(
                 text = { Text("Mute $noun", fontSize = fontSize) }, onClick = { showPage(NotificationMenuPage.Mute) }, enabled = enabled,
-                leadingIcon = { MenuIcon(R.drawable.lucide_bell_off) }, trailingIcon = { MenuIcon(R.drawable.lucide_chevron_right) },
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_bell_off) }, trailingIcon = { MenuItemIcon(R.drawable.lucide_chevron_right) },
             )
             if (spaceMuted) DropdownMenuItem(text = { Text("Muted with the space", fontSize = fontSize) }, onClick = {}, enabled = false,
-                leadingIcon = { MenuIcon(R.drawable.lucide_bell_off) })
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_bell_off) })
+            if (noun == "space") {
+                // Synced like voice starts; turning it off resets the field (null).
+                val hiding = override?.hideMutedChannels == true
+                DropdownMenuItem(
+                    text = { Text("Hide muted channels", fontSize = fontSize) },
+                    onClick = { choose(OverrideChange.HideMutedChannels(if (hiding) null else true)) }, enabled = enabled,
+                    modifier = Modifier.semantics { toggleableState = ToggleableState(hiding) },
+                    leadingIcon = { MenuItemIcon(R.drawable.lucide_eye_off) }, trailingIcon = { MenuCheck(hiding) },
+                )
+            }
             after()
         }
         NotificationMenuPage.Level -> {
@@ -175,19 +216,19 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
             DropdownMenuItem(
                 text = { Text(if (off) "Turn on notifications" else "Turn off notifications", fontSize = 13.sp) },
                 onClick = { choose(OverrideChange.Level(if (off) null else LEVEL_NOTHING)) }, enabled = loaded,
-                leadingIcon = { MenuIcon(if (off) R.drawable.lucide_bell else R.drawable.lucide_bell_off) },
+                leadingIcon = { MenuItemIcon(if (off) R.drawable.lucide_bell else R.drawable.lucide_bell_off) },
             )
             val muted = muteLabel(override?.mutedUntil, Instant.now())
             if (muted != null) DropdownMenuItem(
                 text = { MenuLabel("Unmute conversation", muted, 13.sp) }, onClick = { choose(OverrideChange.Mute(null)) }, enabled = loaded,
-                leadingIcon = { MenuIcon(R.drawable.lucide_bell) },
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_bell) },
             ) else DropdownMenuItem(
                 text = { Text("Mute conversation", fontSize = 13.sp) }, onClick = { page = NotificationMenuPage.Mute }, enabled = loaded,
-                leadingIcon = { MenuIcon(R.drawable.lucide_bell_off) }, trailingIcon = { MenuIcon(R.drawable.lucide_chevron_right) },
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_bell_off) }, trailingIcon = { MenuItemIcon(R.drawable.lucide_chevron_right) },
             )
             if (leaveGroup != null) DropdownMenuItem(
                 text = { Text("Leave group", fontSize = 13.sp) }, onClick = { close(); leaveGroup() },
-                leadingIcon = { MenuIcon(R.drawable.lucide_log_out) },
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out) },
             )
         }
     }
@@ -350,18 +391,21 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     val enabled = settings != null
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton({ open = true; viewModel.refreshNotificationSettings() },
-            Modifier.size(40.dp).semantics { stateDescription = label?.let { "On, $it" } ?: "Off" }) {
-            Icon(painterResource(R.drawable.lucide_moon), "Do Not Disturb", Modifier.size(18.dp), tint = if (label != null) Text else TextMuted)
+        LabelTooltip("Do Not Disturb") {
+            IconButton({ open = true; viewModel.refreshNotificationSettings() },
+                Modifier.size(40.dp).semantics { stateDescription = label?.let { "On, $it" } ?: "Off" }) {
+                Icon(painterResource(R.drawable.lucide_moon), "Do Not Disturb", Modifier.size(18.dp), tint = if (label != null) Text else TextMuted)
+            }
         }
         DropdownMenu(open, { open = false }, Modifier.widthIn(min = 220.dp), containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
             val choose = { pausedUntil: String? -> open = false; viewModel.setDoNotDisturb(pausedUntil) }
             Text(if (label == null) "Pause notifications" else "Do Not Disturb · $label",
                 Modifier.padding(horizontal = 12.dp, vertical = 10.dp).semantics { heading() }, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             if (label != null) DropdownMenuItem(text = { Text("Turn off", fontSize = 13.sp) }, onClick = { choose(null) }, enabled = enabled,
-                leadingIcon = { MenuIcon(R.drawable.lucide_bell) })
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_bell) })
             DndPreset.entries.forEach { preset ->
-                DropdownMenuItem(text = { Text(preset.label, fontSize = 13.sp) }, onClick = { choose(preset.pausedUntil(Instant.now())) }, enabled = enabled)
+                DropdownMenuItem(text = { Text(preset.label, fontSize = 13.sp) }, onClick = { choose(preset.pausedUntil(Instant.now())) }, enabled = enabled,
+                    leadingIcon = { MenuItemIcon(R.drawable.lucide_moon) })
             }
         }
     }

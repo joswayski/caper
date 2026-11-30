@@ -7,6 +7,7 @@
 
 use super::App;
 use super::editor::Target as EditorTarget;
+use crate::images::Icon;
 use crate::ui::label;
 use caper_client::attachment_edit::{Edit, Kind};
 use caper_client::compress;
@@ -495,21 +496,24 @@ impl App {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         menu.add_css_class("attach-menu");
         type Run = fn(&Rc<App>, String);
-        let entries: [(&str, bool, Run); 3] = [
-            ("Edit icon…", !unavailable, |app, id| {
+        let entries: [(&str, Icon, bool, Run); 3] = [
+            ("Edit icon…", Icon::Pencil, !unavailable, |app, id| {
                 app.edit_picture(Target::SpaceIcon(id))
             }),
-            ("Choose a new icon…", !unavailable, |app, id| {
-                app.pick_picture(Target::SpaceIcon(id))
+            (
+                "Choose a new icon…",
+                Icon::Images,
+                !unavailable,
+                |app, id| app.pick_picture(Target::SpaceIcon(id)),
+            ),
+            ("Remove icon", Icon::Trash, true, |app, id| {
+                app.remove_space_icon(id)
             }),
-            ("Remove icon", true, |app, id| app.remove_space_icon(id)),
         ];
-        for (name, enabled, run) in entries {
-            let item = gtk::Button::with_label(name);
+        for (name, icon, enabled, run) in entries {
+            let item: gtk::Button = crate::app::named("GtkButton", name);
+            item.set_child(Some(&crate::ui::menu_line(&self.images, icon, name)));
             item.add_css_class("flat");
-            if let Some(text) = item.child().and_downcast::<gtk::Label>() {
-                text.set_xalign(0.0);
-            }
             item.set_sensitive(enabled);
             let (weak, popover, id) = (Rc::downgrade(self), popover.downgrade(), space.to_owned());
             item.connect_clicked(move |_| {

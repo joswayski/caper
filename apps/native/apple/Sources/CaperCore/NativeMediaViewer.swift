@@ -123,9 +123,9 @@ import Observation
     private func actions() {
         let menu = NSMenu()
         if state.item?.kind == .image {
-            let copy = NSMenuItem(title: "Copy image", action: #selector(copyImage), keyEquivalent: ""); copy.target = self; menu.addItem(copy)
+            let copy = NSMenuItem(title: "Copy image", action: #selector(copyImage), keyEquivalent: ""); copy.target = self; copy.caperSymbol = "doc.on.doc"; menu.addItem(copy)
         }
-        let link = NSMenuItem(title: "Copy media link", action: #selector(copyLink), keyEquivalent: ""); link.target = self; menu.addItem(link)
+        let link = NSMenuItem(title: "Copy media link", action: #selector(copyLink), keyEquivalent: ""); link.target = self; link.caperSymbol = "link"; menu.addItem(link)
         CaperMenu.show(menu, below: more)
     }
     @objc private func copyImage() { state.copyImage() }

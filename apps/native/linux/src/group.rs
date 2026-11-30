@@ -109,13 +109,22 @@ impl App {
         };
         state.group(id)?;
         let menu = gio::Menu::new();
-        let item = |text: &str, action: &str| {
+        let item = |text: &str, action: &str, icon: crate::images::Icon| {
             let item = gio::MenuItem::new(Some(text), None);
             item.set_action_and_target_value(Some(action), Some(&id.to_variant()));
+            crate::images::set_menu_icon(&item, icon);
             item
         };
-        menu.append_item(&item("Group settings", "group.settings"));
-        menu.append_item(&item("Leave group", "group.leave"));
+        menu.append_item(&item(
+            "Group settings",
+            "group.settings",
+            crate::images::Icon::Settings,
+        ));
+        menu.append_item(&item(
+            "Leave group",
+            "group.leave",
+            crate::images::Icon::LogOut,
+        ));
         Some(menu)
     }
 

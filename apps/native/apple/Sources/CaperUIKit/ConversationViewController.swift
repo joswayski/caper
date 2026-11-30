@@ -399,21 +399,21 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                 self?.showWorkspaceDialog(.groupSettings(conversation.id))
             }
             settings.accessibilityIdentifier = "group-settings"
-            let leave = UIAction(title: "Leave group", attributes: .destructive) { [weak self] _ in
+            let leave = UIAction(title: "Leave group", image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), attributes: .destructive) { [weak self] _ in
                 self?.showWorkspaceDialog(.leaveGroup(conversation.id))
             }
             leave.accessibilityIdentifier = "group-leave"
             items.append(UIMenu(options: .displayInline, children: [settings, leave]))
         } else if let conversation = peerConversation, let peer = conversation.peer {
             if conversation.blocked || model.blockedIDs.contains(peer.id) {
-                let unblock = UIAction(title: "Unblock @\(peer.username)") { [weak self] _ in
+                let unblock = UIAction(title: "Unblock @\(peer.username)", image: UIImage(systemName: "nosign")) { [weak self] _ in
                     guard let model = self?.model else { return }
                     UIKitDirectBar.unblock(model: model, accountID: peer.id)
                 }
                 unblock.accessibilityIdentifier = "dm-unblock"
                 items.append(UIMenu(options: .displayInline, children: [unblock]))
             } else if peer.canBlock {
-                let block = UIAction(title: "Block @\(peer.username)…", attributes: .destructive) { [weak self] _ in
+                let block = UIAction(title: "Block @\(peer.username)…", image: UIImage(systemName: "nosign"), attributes: .destructive) { [weak self] _ in
                     self?.presentations.block = BlockTarget(peer: peer)
                 }
                 block.accessibilityIdentifier = "dm-block"

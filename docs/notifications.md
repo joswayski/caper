@@ -69,6 +69,7 @@ Reactions appear in the inbox and badge but never send an OS push.
 | `mutedUntil` | space, channel, DM | `"forever"`, a time at most 365 days ahead, or `null` |
 | `mobile` | account | `whenInactive` (default) or `always` |
 | `voiceStarted` | account (default `true`); space override `true`/`false`/`null` | voice-start alerts only |
+| `hideMutedChannels` | space override `true`/`null` | the space's channel list leaves out its own-muted channels |
 | `pausedUntil` | account | Do Not Disturb: `"forever"`, a time at most 365 days ahead, or `null` (off) |
 
 A muted space mutes all its channels; a channel override cannot unmute it. Only
@@ -76,6 +77,12 @@ direct @mentions and `feedback` break through a mute. Clients treat an unknown
 future level as `mentions`. Every client offers Notifications and Mute in the
 space, channel and DM menus, plus the account settings and the per-space
 voice-start Default/On/Off choice.
+
+The space menu's **Hide muted channels** checkbox (`hideMutedChannels`, synced
+across devices) leaves channels with their own active mute out of that space's
+channel list. A channel muted only with its space stays listed, as do the open
+channel and the voice channel you are connected to; a channel reappears when its
+mute ends.
 
 ### Do Not Disturb
 
@@ -465,7 +472,7 @@ external IDs, and return errors as `{"error": "..."}`.
 - `PUT /api/spaces/{spaceId}/notifications`,
   `PUT /api/spaces/{spaceId}/channels/{channelId}/notifications` and
   `PUT /api/dms/{conversationId}/notifications` take `{"level"?,"mutedUntil"?}`
-  (spaces also `voiceStarted`) and return the scope's IDs with its values. A
+  (spaces also `voiceStarted` and `hideMutedChannels`) and return the scope's IDs with its values. A
   missing key leaves the field unchanged and `null` resets it. `mutedUntil` is
   returned as whole-second UTC (`2026-10-08T05:00:00Z`). 400s: `level must be
   all, mentions, nothing or null`, `level must be nothing or null` (DMs),

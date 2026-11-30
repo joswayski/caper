@@ -104,6 +104,7 @@ function InviteLinkActions({
               type="button"
               disabled={disabled}
               aria-label="Regenerate link"
+              title="Regenerate link"
               aria-describedby={warningId}
               onClick={() => choose(regenerate)}
             >

@@ -849,7 +849,7 @@ impl App {
                     Icon::Settings,
                     Some("Group settings"),
                 )?;
-                self.narrow_button(dc, Part::LeaveGroup, Icon::ArrowRight, Some("Leave group"))?;
+                self.narrow_button(dc, Part::LeaveGroup, Icon::LogOut, Some("Leave group"))?;
             }
             Ok(())
         })

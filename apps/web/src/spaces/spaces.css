@@ -4123,3 +4123,27 @@ html[data-resizing-sections] * {
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
 }
+/* A checkbox item, such as Hide muted channels: the box sits at the trailing edge. */
+.space-actions .menu-checkbox {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 4px;
+}
+.space-actions .menu-checkbox svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 3;
+  visibility: hidden;
+}
+.space-actions .menu-toggle[aria-pressed="true"] .menu-checkbox {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--text);
+}
+.space-actions .menu-toggle[aria-pressed="true"] .menu-checkbox svg {
+  visibility: visible;
+}

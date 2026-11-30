@@ -336,7 +336,7 @@ export function ReplyDraft({
           </span>
         )}
       </div>
-      <button type="button" aria-label="Cancel reply" onClick={onCancel}>
+      <button type="button" aria-label="Cancel reply" title="Cancel reply" onClick={onCancel}>
         <X size={16} />
       </button>
     </div>

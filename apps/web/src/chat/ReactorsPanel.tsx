@@ -129,7 +129,7 @@ export default function ReactorsPanel({
         {target.drawer && <div className="chat-drawer-handle" aria-hidden="true" />}
         <div className="chat-reaction-picker-heading">
           <strong>Reactions</strong>
-          <button type="button" aria-label="Close reactions" onClick={onClose}>
+          <button type="button" aria-label="Close reactions" title="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>

@@ -149,7 +149,13 @@ export default function AttachmentPicker({
               </p>
             )}
             {drawer && (
-              <button type="button" className="chat-attach-close" aria-label="Close" onClick={() => setOpen(false)}>
+              <button
+                type="button"
+                className="chat-attach-close"
+                aria-label="Close"
+                title="Close"
+                onClick={() => setOpen(false)}
+              >
                 <X size={16} aria-hidden="true" />
               </button>
             )}

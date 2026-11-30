@@ -205,7 +205,8 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
 )
 /**
  * One space, channel (with its space) or DM override. [level] is null to inherit; a DM only
- * uses `nothing`. [mutedUntil] is an RFC 3339 UTC time, `forever`, or null.
+ * uses `nothing`. [mutedUntil] is an RFC 3339 UTC time, `forever`, or null. Spaces alone set
+ * [voiceStarted] and [hideMutedChannels] (null or missing, as from older servers, is off).
  */
 @Serializable data class NotificationOverride(
     val spaceId: String? = null,
@@ -214,6 +215,7 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
     val level: String? = null,
     val mutedUntil: String? = null,
     val voiceStarted: Boolean? = null,
+    val hideMutedChannels: Boolean? = null,
 )
 @Serializable data class ChannelInvitation(val channel: Channel, val inviter: Inviter)
 /** An invite link's inviter or creator: public identity only. */

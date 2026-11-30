@@ -72,6 +72,7 @@ import AppKit
         play.imagePosition = .imageOnly
         play.contentTintColor = AppKitKit.onAction
         play.setAccessibilityLabel(player.isPlaying(file) ? "Pause voice message" : "Play voice message")
+        play.toolTip = player.isPlaying(file) ? "Pause" : "Play"
         time.stringValue = VoiceDuration.playerLabel(durationMs: file.durationMs, elapsedMs: elapsed)
         time.setAccessibilityLabel(elapsed == nil ? "Duration \(time.stringValue)" : "\(time.stringValue) remaining")
         waveform.file = file; waveform.needsLayout = true

@@ -191,6 +191,8 @@ internal fun dndEndLabel(
 /** One override change. The API leaves the other field as it is, and null resets this one. */
 sealed interface OverrideChange {
     data class VoiceStarted(val enabled: Boolean?) : OverrideChange
+    /** A space's "Hide muted channels": true turns it on, null turns it off. */
+    data class HideMutedChannels(val enabled: Boolean?) : OverrideChange
     data class Level(val level: String?) : OverrideChange
     data class Mute(val mutedUntil: String?) : OverrideChange
 }
@@ -198,6 +200,7 @@ sealed interface OverrideChange {
 internal fun OverrideChange.body(): JsonObject = buildJsonObject {
     when (val change = this@body) {
         is OverrideChange.VoiceStarted -> put("voiceStarted", change.enabled)
+        is OverrideChange.HideMutedChannels -> put("hideMutedChannels", change.enabled)
         is OverrideChange.Level -> put("level", change.level)
         is OverrideChange.Mute -> put("mutedUntil", change.mutedUntil)
     }
@@ -205,13 +208,25 @@ internal fun OverrideChange.body(): JsonObject = buildJsonObject {
 
 internal fun NotificationOverride.applying(change: OverrideChange) = when (change) {
     is OverrideChange.VoiceStarted -> copy(voiceStarted = change.enabled)
+    is OverrideChange.HideMutedChannels -> copy(hideMutedChannels = change.enabled)
     is OverrideChange.Level -> copy(level = change.level)
     is OverrideChange.Mute -> copy(mutedUntil = change.mutedUntil)
 }
 
-/** [key]'s override replaced by [value]. Like the server, an override with no level and no mute is dropped. */
+/** Whether [spaceId]'s menu has "Hide muted channels" on. */
+internal fun NotificationSettings.hidesMutedChannels(spaceId: String) = override(spaceKey(spaceId))?.hideMutedChannels == true
+
+/**
+ * Whether the channel list leaves [channelId] out: its space hides muted channels and the
+ * channel's own mute is on. A channel muted only with its space stays, and one whose timed mute
+ * has ended comes back. [kept] (the open channel, your call's) always stays.
+ */
+internal fun NotificationSettings?.hidesChannel(spaceId: String, channelId: String, now: Instant, kept: Set<String?> = emptySet()): Boolean =
+    this != null && channelId !in kept && hidesMutedChannels(spaceId) && muteActive(override(channelKey(channelId))?.mutedUntil, now)
+
+/** [key]'s override replaced by [value]. Like the server, an override that sets nothing is dropped. */
 internal fun NotificationSettings.withOverride(key: String, value: NotificationOverride?): NotificationSettings {
-    val kept = value?.takeIf { it.level != null || it.mutedUntil != null || it.voiceStarted != null }
+    val kept = value?.takeIf { it.level != null || it.mutedUntil != null || it.voiceStarted != null || it.hideMutedChannels != null }
     val index = overrides.indexOfFirst { it.key == key }
     val next = overrides.toMutableList()
     if (index < 0) { if (kept != null) next.add(kept) }

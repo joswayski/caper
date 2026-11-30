@@ -267,6 +267,7 @@ private const val DOUBLE_TAP_ZOOM = 2f
                     DropdownMenu(actionsOpen, { actionsOpen = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small) {
                         if (profilePicture) DropdownMenuItem(
                             text = { Text("Copy image", color = Text) },
+                            leadingIcon = { MenuItemIcon(R.drawable.lucide_copy) },
                             onClick = {
                                 actionsOpen = false
                                 if (current != null) scope.launch {
@@ -277,7 +278,7 @@ private const val DOUBLE_TAP_ZOOM = 2f
                         )
                         if (!profilePicture) DropdownMenuItem(
                             text = { Text("Download", color = Text) },
-                            leadingIcon = { Icon(painterResource(R.drawable.lucide_download), null, tint = Text) },
+                            leadingIcon = { MenuItemIcon(R.drawable.lucide_download) },
                             onClick = {
                                 actionsOpen = false
                                 if (current != null && url != null) notice = if (download(context, current, url)) "Downloading ${current.name}…" else "Couldn’t start the download."
@@ -285,7 +286,7 @@ private const val DOUBLE_TAP_ZOOM = 2f
                         )
                         DropdownMenuItem(
                             text = { Text("Copy media link", color = Text) },
-                            leadingIcon = { Icon(painterResource(R.drawable.lucide_link), null, tint = Text) },
+                            leadingIcon = { MenuItemIcon(R.drawable.lucide_link) },
                             onClick = {
                                 actionsOpen = false
                                 if (url != null) notice = if (runCatching {
@@ -295,7 +296,7 @@ private const val DOUBLE_TAP_ZOOM = 2f
                         )
                         DropdownMenuItem(
                             text = { Text("Open in browser", color = Text) },
-                            leadingIcon = { Icon(painterResource(R.drawable.lucide_external_link), null, tint = Text) },
+                            leadingIcon = { MenuItemIcon(R.drawable.lucide_external_link) },
                             onClick = { actionsOpen = false; url?.let(open) },
                         )
                     }

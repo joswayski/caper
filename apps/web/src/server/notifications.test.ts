@@ -161,6 +161,44 @@ test("voice preferences save independently and survive message preference change
   assert.deepEqual(calls, [{ mutedUntil: null }, { voiceStarted: true }, { voiceStarted: null }]);
 });
 
+test("hide muted channels hides only that space's own-muted channels and reverts a failed save", async () => {
+  const store = await freshStore();
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  const overrides = [
+    { spaceId: "space0000001", channelId: "chan00000001", level: null, mutedUntil: later },
+    { spaceId: "space0000002", channelId: "chan00000003", level: null, mutedUntil: "forever" },
+    // Notifications off is not a mute.
+    { spaceId: "space0000001", channelId: "chan00000002", level: "nothing", mutedUntil: null },
+  ];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    if (!init?.method) return Response.json({ ...settings, overrides });
+    return Response.json({
+      spaceId: "space0000001",
+      level: null,
+      mutedUntil: "forever",
+      ...JSON.parse(String(init.body)),
+    });
+  });
+  await store.refreshNotificationSettings();
+  const hidden = (spaceId: string, channelId: string) =>
+    store.hidesMutedChannel(store.useNotificationSettings(), spaceId, channelId);
+  assert.equal(hidden("space0000001", "chan00000001"), false);
+  await store.changeSpaceNotifications("space0000001", { hideMutedChannels: true });
+  assert.equal(hidden("space0000001", "chan00000001"), true);
+  // The saved space is muted (forever), which alone hides nothing.
+  assert.equal(hidden("space0000001", "chan00000002"), false);
+  // Another space's setting is its own.
+  assert.equal(hidden("space0000002", "chan00000003"), false);
+  // A timed mute that has ended shows the channel again.
+  assert.equal(
+    store.hidesMutedChannel(store.useNotificationSettings(), "space0000001", "chan00000001", Date.parse(later) + 1),
+    false,
+  );
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ error: "not saved" }, { status: 500 }));
+  await assert.rejects(store.changeSpaceNotifications("space0000001", { hideMutedChannels: null }), /not saved/);
+  assert.equal(hidden("space0000001", "chan00000001"), true);
+});
+
 test("notification route errors keep the server's message and IDs are checked before sending", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
     Response.json({ error: "mutedUntil must be forever or a time within the next year" }, { status: 400 }),

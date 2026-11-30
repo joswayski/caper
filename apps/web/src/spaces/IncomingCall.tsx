@@ -119,10 +119,22 @@ export default function IncomingCall({
         <span id="incoming-call-body">{call.body}</span>
       </div>
       <div className="incoming-call-actions">
-        <button type="button" className="incoming-call-decline" aria-label="Decline call" onClick={onDecline}>
+        <button
+          type="button"
+          className="incoming-call-decline"
+          aria-label="Decline call"
+          title="Decline"
+          onClick={onDecline}
+        >
           <PhoneOff aria-hidden="true" />
         </button>
-        <button type="button" className="incoming-call-accept" aria-label="Accept call" onClick={onAccept}>
+        <button
+          type="button"
+          className="incoming-call-accept"
+          aria-label="Accept call"
+          title="Accept"
+          onClick={onAccept}
+        >
           <Phone aria-hidden="true" />
         </button>
       </div>

@@ -116,9 +116,10 @@ import CaperCore
     private lazy var create = NativeButton.icon("Create channel", symbol: "plus") { [weak self] in self?.show?(.createChannel) }
     private lazy var options: NativeButton = NativeButton.icon("Channel options", symbol: "ellipsis") { [weak self] in
         guard let self else { return }
-        self.popup([NavigationMenuItem("Create channel", enabled: self.model.canCreateChannel) { [weak self] in self?.show?(.createChannel) },
-            NavigationMenuItem("Create category", enabled: self.model.canCreateCategory) { [weak self] in self?.show?(.createCategory) },
-            NavigationMenuItem(self.expanded ? "Collapse channels" : "Expand channels") { [weak self] in
+        self.popup([NavigationMenuItem("Create channel", symbol: "plus", enabled: self.model.canCreateChannel) { [weak self] in self?.show?(.createChannel) },
+            NavigationMenuItem("Create category", symbol: "folder.badge.plus", enabled: self.model.canCreateCategory) { [weak self] in self?.show?(.createCategory) },
+            NavigationMenuItem(self.expanded ? "Collapse channels" : "Expand channels",
+                               symbol: self.expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") { [weak self] in
                 guard let self else { return }; self.expanded.toggle(); self.render()
             }], at: self.options)
     }
@@ -559,9 +560,9 @@ import CaperCore
                 // Right-click: the owner's category actions, as the hover buttons.
                 heading.toggle.contextMenu = { [weak self, weak heading, id = category.id] in
                     guard let self, let heading, let category = self.model.detail?.categories.first(where: { $0.id == id }) else { return }
-                    self.popup([NavigationMenuItem("Create channel in \(category.name)", enabled: self.model.canCreateChannel) { [weak self] in
+                    self.popup([NavigationMenuItem("Create channel in \(category.name)", symbol: "plus", enabled: self.model.canCreateChannel) { [weak self] in
                         self?.show?(.createChannelIn(category))
-                    }, NavigationMenuItem("Edit category") { [weak self] in self?.show?(.editCategory(category)) }], at: heading.toggle)
+                    }, NavigationMenuItem("Edit category", symbol: "pencil") { [weak self] in self?.show?(.editCategory(category)) }], at: heading.toggle)
                 }
             } else { heading.toggle.contextMenu = nil }
             heading.update(category, count: group.channels.count, expanded: open, owner: model.isOwner, canCreate: model.canCreateChannel,
@@ -648,11 +649,11 @@ import CaperCore
                 var items = NavigationMenus.direct(self.model, id: conversation.id)
                 if conversation.group != nil {
                     // Groups have no Block; their row leaves them instead.
-                    items += [.separator(), NavigationMenuItem("Leave group", role: .destructive) { [weak self] in
+                    items += [.separator(), NavigationMenuItem("Leave group", symbol: "rectangle.portrait.and.arrow.right", role: .destructive) { [weak self] in
                         self?.show?(.leaveGroup(conversation.id))
                     }]
                 } else if let peer = conversation.peer, conversation.blocked {
-                    items += [.separator(), NavigationMenuItem("Unblock @\(peer.username)") { [weak self] in
+                    items += [.separator(), NavigationMenuItem("Unblock @\(peer.username)", symbol: "nosign") { [weak self] in
                         guard let self else { return }
                         Task {
                             do { try await self.model.unblock(accountID: peer.id) }
@@ -660,7 +661,7 @@ import CaperCore
                         }
                     }]
                 } else if let peer = conversation.peer, peer.canBlock {
-                    items += [.separator(), NavigationMenuItem("Block @\(peer.username)…", role: .destructive) { [weak self] in
+                    items += [.separator(), NavigationMenuItem("Block @\(peer.username)…", symbol: "nosign", role: .destructive) { [weak self] in
                         self?.block?(BlockTarget(peer: peer))
                     }]
                 }
@@ -754,15 +755,15 @@ import CaperCore
             var items: [NSMenuItem] = []
             if self.model.isOwner {
                 if !channel.private {
-                    items.append(NavigationMenuItem("Invite people…") { [weak self] in self?.show?(.invitePeople(spaceID: channel.spaceId, channelID: channel.id)) })
+                    items.append(NavigationMenuItem("Invite people…", symbol: "person.badge.plus") { [weak self] in self?.show?(.invitePeople(spaceID: channel.spaceId, channelID: channel.id)) })
                 }
-                items.append(NavigationMenuItem("Channel settings") { [weak self] in self?.show?(.manageChannel(channel)) })
+                items.append(NavigationMenuItem("Channel settings", symbol: "gearshape") { [weak self] in self?.show?(.manageChannel(channel)) })
                 items.append(.separator())
             }
             items += NavigationMenus.channel(self.model, channel: channel)
             if channel.joined {
                 items.append(.separator())
-                items.append(NavigationMenuItem("Leave channel", role: .destructive) { [weak self] in self?.leaveChannel?(channel) })
+                items.append(NavigationMenuItem("Leave channel", symbol: "rectangle.portrait.and.arrow.right", role: .destructive) { [weak self] in self?.leaveChannel?(channel) })
             }
             self.popup(items, at: row.options)
         }
@@ -879,7 +880,8 @@ import CaperCore
                 action()
             }
         }
-        var items: [NSMenuItem] = [NavigationMenuItem(browsing && target == nil ? "Exit Browse channels" : "Browse channels") { [weak self] in
+        var items: [NSMenuItem] = [NavigationMenuItem(browsing && target == nil ? "Exit Browse channels" : "Browse channels",
+                                                       symbol: browsing && target == nil ? "xmark" : "magnifyingglass") { [weak self] in
             run {
                 guard let self else { return }; self.browsing = target == nil ? !self.browsing : true; self.search.stringValue = ""; self.render()
                 if self.browsing { self.window?.makeFirstResponder(self.search) }
@@ -888,16 +890,16 @@ import CaperCore
         if space.demo != true, let account = model.account {
             items += [.separator()] + NavigationMenus.space(model, id: space.id) + [.separator()]
             if space.ownerId == account.id {
-                items.append(NavigationMenuItem("Invite people…") { [weak self] in run { self?.show?(.invitePeople(spaceID: space.id, channelID: nil)) } })
+                items.append(NavigationMenuItem("Invite people…", symbol: "person.badge.plus") { [weak self] in run { self?.show?(.invitePeople(spaceID: space.id, channelID: nil)) } })
             }
             if let icon = space.iconPicture {
-                items.append(NavigationMenuItem("Copy space icon link") {
+                items.append(NavigationMenuItem("Copy space icon link", symbol: "link") {
                     NSPasteboard.general.clearContents(); NSPasteboard.general.setString(icon.url.absoluteString, forType: .string)
                 })
             }
             if space.ownerId == account.id {
-                items.append(NavigationMenuItem("Space settings") { [weak self] in run { self?.show?(.manageSpace) } })
-            } else { items.append(NavigationMenuItem("Leave space", role: .destructive) { [weak self] in run { self?.show?(.leaveSpace) } }) }
+                items.append(NavigationMenuItem("Space settings", symbol: "gearshape") { [weak self] in run { self?.show?(.manageSpace) } })
+            } else { items.append(NavigationMenuItem("Leave space", symbol: "rectangle.portrait.and.arrow.right", role: .destructive) { [weak self] in run { self?.show?(.leaveSpace) } }) }
         }
         if let tile {
             let top = tile.isFlipped ? tile.bounds.minY : tile.bounds.maxY
@@ -912,7 +914,7 @@ import CaperCore
         model.refreshNotificationSettingsIfStale()
         let ready = model.notificationSettings != nil
         let presets: [NSMenuItem] = DoNotDisturbPreset.allCases.map { preset in
-            let item = NavigationMenuItem(preset.title, enabled: ready) { Task { await model.setDoNotDisturb(preset.until(from: Date())) } }
+            let item = NavigationMenuItem(preset.title, symbol: "moon", enabled: ready) { Task { await model.setDoNotDisturb(preset.until(from: Date())) } }
             item.setAccessibilityIdentifier("do-not-disturb-\(preset.key)")
             return item
         }
@@ -920,12 +922,14 @@ import CaperCore
         if let pause = model.doNotDisturb {
             let heading = NSMenuItem(title: DoNotDisturbLabels.menuTitle(pause), action: nil, keyEquivalent: "")
             heading.caperRole = .note
-            let off = NavigationMenuItem(DoNotDisturbLabels.turnOff, enabled: ready) { Task { await model.setDoNotDisturb(nil) } }
+            heading.caperSymbol = "moon.fill"
+            let off = NavigationMenuItem(DoNotDisturbLabels.turnOff, symbol: "bell", enabled: ready) { Task { await model.setDoNotDisturb(nil) } }
             off.setAccessibilityIdentifier("do-not-disturb-off")
             items = [heading, off, .separator()] + presets
         } else {
             let heading = NSMenuItem(title: DoNotDisturbLabels.pause, action: nil, keyEquivalent: "")
             heading.caperRole = .note
+            heading.caperSymbol = "moon"
             items = [heading] + presets
         }
         popup(items, at: doNotDisturb)
@@ -1534,6 +1538,8 @@ private final class NativeFeedbackRow: NativeView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private var archivedRow = false
+
     func update(_ report: FeedbackReport, archived: Bool, now: Date, selected: Bool) {
         self.selected = selected
         avatar.update(name: report.reporter.displayName, avatarId: report.reporter.avatarId, picture: report.reporter.avatarPicture)
@@ -1546,6 +1552,7 @@ private final class NativeFeedbackRow: NativeView {
         button.setAccessibilityLabel(FeedbackInbox.accessibilityLabel(report, now: now, archived: archived))
         button.setAccessibilityValue(selected ? "Selected" : "")
         button.setAccessibilityIdentifier("feedback-report-\(report.id)")
+        archivedRow = archived
         let label = archived ? FeedbackInbox.restore : FeedbackInbox.archiveLabel(report)
         archiveButton.image = NSImage(systemSymbolName: archived ? "tray.and.arrow.up" : "archivebox", accessibilityDescription: nil)
         archiveButton.setAccessibilityLabel(label)
@@ -1566,7 +1573,7 @@ private final class NativeFeedbackRow: NativeView {
     }
     override func rightMouseDown(with event: NSEvent) {
         let label = archiveButton.accessibilityLabel() ?? "Archive"
-        CaperMenu.show([.action(label) { [weak self] in self?.archive?() }], at: convert(event.locationInWindow, from: nil), in: self)
+        CaperMenu.show([.action(label, symbol: archivedRow ? "tray.and.arrow.up" : "archivebox") { [weak self] in self?.archive?() }], at: convert(event.locationInWindow, from: nil), in: self)
     }
     override func hoverChanged() { updateHover() }
     private func updateHover() {

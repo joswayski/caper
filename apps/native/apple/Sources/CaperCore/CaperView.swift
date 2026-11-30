@@ -1353,15 +1353,15 @@ private struct SpaceRail: View {
 
     /// The space name's menu for `space`; Browse and the dialogs open it first.
     @ViewBuilder private func menu(for space: Space) -> some View {
-        Button("Browse channels") { open(space) { browseRequest = BrowseRequest(spaceID: space.id) } }
+        Button { open(space) { browseRequest = BrowseRequest(spaceID: space.id) } } label: { Label("Browse channels", systemImage: "magnifyingglass") }
         Divider()
         SpaceNotificationItems(model: model, spaceID: space.id)
         Divider()
         if space.ownerId == model.account?.id {
-            Button("Invite people…") { open(space) { sheet = .invitePeople(spaceID: space.id, channelID: nil) } }
-            Button("Space settings") { open(space) { sheet = .manageSpace } }
+            Button { open(space) { sheet = .invitePeople(spaceID: space.id, channelID: nil) } } label: { Label("Invite people…", systemImage: "person.badge.plus") }
+            Button { open(space) { sheet = .manageSpace } } label: { Label("Space settings", systemImage: "gearshape") }
         } else {
-            Button("Leave space", role: .destructive) { open(space) { sheet = .leaveSpace } }
+            Button(role: .destructive) { open(space) { sheet = .leaveSpace } } label: { Label("Leave space", systemImage: "rectangle.portrait.and.arrow.right") }
         }
     }
 
@@ -1517,25 +1517,29 @@ private struct ChannelSidebar: View {
     }
     /// The space menu: Browse, notifications and mute, then settings or leave.
     @ViewBuilder private var spaceMenuItems: some View {
-        Button(browsing ? "Exit Browse channels" : "Browse channels") {
+        Button {
             browsing.toggle()
             channelSearch = ""
+        } label: {
+            Label(browsing ? "Exit Browse channels" : "Browse channels", systemImage: browsing ? "xmark" : "magnifyingglass")
         }
         if let space = model.detail?.space, space.demo != true, model.account != nil {
             Divider()
             SpaceNotificationItems(model: model, spaceID: space.id)
             Divider()
             if let icon = space.iconPicture {
-                Button("Copy space icon link") { UIPasteboard.general.url = icon.url }
+                Button { UIPasteboard.general.url = icon.url } label: { Label("Copy space icon link", systemImage: "link") }
             }
         }
         if model.isOwner {
             if let space = model.detail?.space, space.demo != true {
-                Button("Invite people…") { sheet = .invitePeople(spaceID: space.id, channelID: nil) }
+                Button { sheet = .invitePeople(spaceID: space.id, channelID: nil) } label: { Label("Invite people…", systemImage: "person.badge.plus") }
             }
-            Button("Space settings") { sheet = .manageSpace }
+            Button { sheet = .manageSpace } label: { Label("Space settings", systemImage: "gearshape") }
         }
-        else if model.account != nil && model.detail?.space.demo != true { Button("Leave space", role: .destructive) { sheet = .leaveSpace } }
+        else if model.account != nil && model.detail?.space.demo != true {
+            Button(role: .destructive) { sheet = .leaveSpace } label: { Label("Leave space", systemImage: "rectangle.portrait.and.arrow.right") }
+        }
     }
     /// The Channels pane: live voice, joined channels, Browse and invitations.
     /// Kept out of `body` so the compiler type-checks each pane on its own.
@@ -1578,7 +1582,9 @@ private struct ChannelSidebar: View {
 
             // Collapsed, Channels still lists its live rows (your call's
             // card and rooms with people in voice), so voice never hides.
-            let rows = LiveNow.listed(model.detail?.channels.filter(\.joined) ?? [], expanded: channelsExpanded) {
+            // "Hide muted channels" leaves rows out through channelGroups; keep the space's order.
+            let shown = Set(model.channelGroups.flatMap(\.channels).map(\.id))
+            let rows = LiveNow.listed(model.detail?.channels.filter { $0.joined && shown.contains($0.id) } ?? [], expanded: channelsExpanded) {
                 channelIsLive(model, $0)
             }
             if !rows.isEmpty {
@@ -1924,15 +1930,15 @@ struct ChannelSidebarItem: View {
     @ViewBuilder private var optionsMenuItems: some View {
         if model.isOwner {
             if !channel.private, model.detail?.space.demo != true {
-                Button("Invite people…") { sheet = .invitePeople(spaceID: channel.spaceId, channelID: channel.id) }
+                Button { sheet = .invitePeople(spaceID: channel.spaceId, channelID: channel.id) } label: { Label("Invite people…", systemImage: "person.badge.plus") }
             }
-            Button("Channel settings") { sheet = .manageChannel(channel) }
+            Button { sheet = .manageChannel(channel) } label: { Label("Channel settings", systemImage: "gearshape") }
             Divider()
         }
         if model.account != nil { ChannelNotificationItems(model: model, channel: channel) }
         if channel.joined {
             Divider()
-            Button("Leave channel") { confirmLeave = true }
+            Button(role: .destructive) { confirmLeave = true } label: { Label("Leave channel", systemImage: "rectangle.portrait.and.arrow.right") }
         }
     }
 

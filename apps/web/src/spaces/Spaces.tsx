@@ -20,10 +20,12 @@ import {
   Bell,
   BadgeCheck,
   BellOff,
+  Check,
   ChevronDown,
   ChevronsDownUp,
   ChevronsUpDown,
   FolderPlus,
+  EyeOff,
   Hash,
   Link,
   LockKeyhole,
@@ -34,6 +36,7 @@ import {
   Search,
   Settings,
   Trash2,
+  UserPlus,
   Users,
   Volume2,
   X,
@@ -96,6 +99,7 @@ import {
   changeChannelNotifications,
   changeDirectNotifications,
   changeSpaceNotifications,
+  hidesMutedChannel,
   inheritedLevel,
   isMuted,
   overrideFor,
@@ -2246,6 +2250,7 @@ function BrowseChannelsDialog({
                   className="directory-manage"
                   type="button"
                   aria-label={`Manage ${item.name}`}
+                  title="Channel settings"
                   onClick={() => onManage(item)}
                 >
                   <Settings aria-hidden="true" />
@@ -4951,7 +4956,7 @@ export default function Spaces({
         </button>
         {isOwner && (
           <button type="button" onClick={() => run("invite")}>
-            <Plus aria-hidden="true" />
+            <UserPlus aria-hidden="true" />
             Invite people…
           </button>
         )}
@@ -4984,6 +4989,24 @@ export default function Spaces({
             saveNotifications(`space:${space.id}`, () => changeSpaceNotifications(space.id, change))
           }
         />
+        {/* Stays open, like a checkbox, so the list can be watched changing. */}
+        <button
+          type="button"
+          className="menu-toggle"
+          aria-pressed={!!override?.hideMutedChannels}
+          disabled={!notifications.loaded}
+          onClick={() =>
+            saveNotifications(`space:${space.id}`, () =>
+              changeSpaceNotifications(space.id, { hideMutedChannels: override?.hideMutedChannels ? null : true }),
+            )
+          }
+        >
+          <EyeOff aria-hidden="true" />
+          <span className="notification-item">Hide muted channels</span>
+          <span className="menu-checkbox" aria-hidden="true">
+            <Check />
+          </span>
+        </button>
         {isOwner ? (
           <button type="button" onClick={() => run("settings")}>
             <Settings aria-hidden="true" />
@@ -5065,12 +5088,17 @@ export default function Spaces({
   const accessNotice = notice && (
     <p className="space-access-notice" role="status">
       {notice}
-      <button type="button" aria-label="Dismiss notice" onClick={() => setNotice(undefined)}>
+      <button type="button" aria-label="Dismiss notice" title="Dismiss" onClick={() => setNotice(undefined)}>
         <X aria-hidden="true" />
       </button>
     </p>
   );
   const channelNavigation = (voiceFor: (channelId: string) => VoiceSlot | null, liveNow: ReactNode) => {
+    // "Hide muted channels" leaves out muted rows, except the open channel and your call's.
+    const listed = (item: Channel) =>
+      item.id === channel?.id ||
+      !hidesMutedChannel(notifications, detail.space.id, item.id) ||
+      voiceFor(item.id)?.card === "call";
     const channelRow = (item: Channel) => {
       const voice = voiceFor(item.id);
       const itemNotifications = overrideFor(notifications, { spaceId: detail.space.id, channelId: item.id });
@@ -5131,7 +5159,7 @@ export default function Spaces({
                       setDialog("invite-people");
                     }}
                   >
-                    <Plus aria-hidden="true" />
+                    <UserPlus aria-hidden="true" />
                     Invite people…
                   </button>
                 )}
@@ -5233,7 +5261,12 @@ export default function Spaces({
               </details>
             )}
             {navigationOpen && (
-              <button type="button" aria-label="Close navigation" onClick={() => setNavigationOpen(false)}>
+              <button
+                type="button"
+                aria-label="Close navigation"
+                title="Close"
+                onClick={() => setNavigationOpen(false)}
+              >
                 <X aria-hidden="true" />
               </button>
             )}
@@ -5253,7 +5286,7 @@ export default function Spaces({
                 onClick={() => setChannelsExpanded(!channelsExpanded)}
               >
                 <ChevronDown aria-hidden="true" />
-                Channels<span className="section-count">{joinedChannels.length}</span>
+                Channels<span className="section-count">{joinedChannels.filter(listed).length}</span>
               </button>
               {owner && (
                 <div className="channel-section-actions">
@@ -5330,10 +5363,10 @@ export default function Spaces({
             </div>
           )}
           <ul id="space-channel-list" data-collapsed={detail.space.demo || channelsExpanded ? undefined : ""}>
-            {uncategorized.map(channelRow)}
+            {uncategorized.filter(listed).map(channelRow)}
           </ul>
           {(detail.categories ?? []).map((category) => {
-            const items = joinedChannels.filter((item) => item.categoryId === category.id);
+            const items = joinedChannels.filter((item) => item.categoryId === category.id && listed(item));
             // Members see the categories that hold their channels; owners also see empty ones to fill.
             if (!items.length && !owner) return null;
             const open = channelsExpanded && !collapsedCategories.includes(category.id);

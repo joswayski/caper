@@ -1946,6 +1946,17 @@ pub fn node(id: Id) -> IRawElementProviderSimple {
     Node { id }.into()
 }
 
+/// Whether the open menu's item `k` is Hide muted channels.
+fn hide_muted_item(k: usize) -> bool {
+    crate::with_app(|a| {
+        matches!(
+            a.dm_menu_items().1.get(k),
+            Some(crate::directs::MenuItem::HideMuted(_))
+        )
+    })
+    .unwrap_or(false)
+}
+
 fn fragment(id: Id) -> IRawElementProviderFragment {
     Node { id }.into()
 }
@@ -1979,6 +1990,10 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             },
             Id::Voice(crate::call::VPart::Volume) => pattern == UIA_RangeValuePatternId,
             Id::Voice(crate::call::VPart::LocalMute) => pattern == UIA_TogglePatternId,
+            // The space menu's Hide muted channels is a checkbox item.
+            Id::DmItem(k) if hide_muted_item(k) => {
+                pattern == UIA_InvokePatternId || pattern == UIA_TogglePatternId
+            }
             // A formatting button is pressed while the selection has its style.
             Id::BoxPart(crate::uploads::Part::Format(_)) | Id::ThreadPart(TPart::Format(_)) => {
                 pattern == UIA_InvokePatternId || pattern == UIA_TogglePatternId
@@ -2842,6 +2857,7 @@ impl IToggleProvider_Impl for Node_Impl {
                 return Err(na());
             }
             match id {
+                Id::DmItem(k) => a.dm_menu_activate(k),
                 Id::ThreadPart(p) => a.thread_activate(p),
                 Id::Voice(p) => a.voice_activate(p),
                 Id::BoxPart(p) => a.box_activate(p),
@@ -2861,6 +2877,10 @@ impl IToggleProvider_Impl for Node_Impl {
                     a.call_playback().is_some_and(|p| p.muted)
                 }
                 Id::Settings(p) => a.settings.as_ref().is_some_and(|s| s.checked(p)),
+                Id::DmItem(k) => matches!(
+                    a.dm_menu_items().1.get(k),
+                    Some(crate::directs::MenuItem::HideMuted(true))
+                ),
                 Id::ForwardDialog(p) => a.dialog.as_ref().is_some_and(|d| d.forward_checked(p)),
                 Id::Dialog(_) => a.dialog.as_ref().is_some_and(|d| d.private),
                 Id::BoxPart(crate::uploads::Part::Format(style)) => a.composer.pressed(style),
@@ -3714,6 +3734,23 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
         Id::Settings(SPart::CopyVersion) => {
             caper_client::updates::InstalledVersion::current().details?
         }
+        // A dialog's ×; Message history's Close is a labelled button.
+        Id::Dialog(DPart::Close) if a.dialog.as_ref().is_some_and(|d| d.kind != Kind::History) => {
+            name(a, id)
+        }
+        // An inline video's icon buttons; its seek bar, time and volume
+        // say what they are.
+        Id::Video(c)
+            if matches!(
+                c.part,
+                crate::video::Part::Play
+                    | crate::video::Part::Mute
+                    | crate::video::Part::Expand
+                    | crate::video::Part::Link
+            ) =>
+        {
+            name(a, id)
+        }
         Id::Invite(
             crate::invites::Spot::Space(_)
             | crate::invites::Spot::Create
@@ -3746,9 +3783,13 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
             | crate::call::VPart::Leave
             | crate::call::VPart::Dismiss,
         )
-        | Id::Rec(crate::recording::RPart::Discard)
+        | Id::Rec(crate::recording::RPart::Discard | crate::recording::RPart::Done)
+        | Id::Settings(SPart::Close)
+        | Id::ProfileEdit(DPart::Close)
+        | Id::ForwardDialog(DPart::Close)
         | Id::BoxPart(
-            crate::uploads::Part::Format(_)
+            crate::uploads::Part::Play(_)
+            | crate::uploads::Part::Format(_)
             | crate::uploads::Part::Attach
             | crate::uploads::Part::Gif
             | crate::uploads::Part::Emoji

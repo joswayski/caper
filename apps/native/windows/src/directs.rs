@@ -16,6 +16,7 @@
 //! (`settings`) places and draws them.
 use crate::avatars::Face;
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
+use crate::icons::Icon;
 use crate::live::Live;
 use crate::overlay::{Rect, Tone};
 use crate::theme::*;
@@ -79,6 +80,8 @@ pub enum MenuItem {
     /// `caper_client::notifications::MUTE_PRESETS` entry `k`.
     Mute(usize),
     Unmute(&'static str),
+    /// The space's "Hide muted channels", ticked while it is on.
+    HideMuted(bool),
     /// Text only: when the mute ends, "Loading…", or an error (true).
     Note(String, bool),
     /// The menu's last item: "Leave space" (true, in red) or "Leave
@@ -116,6 +119,7 @@ impl MenuItem {
                 .map_or("", |p| p.0)
                 .into(),
             Self::Unmute(noun) => format!("Unmute {noun}"),
+            Self::HideMuted(_) => "Hide muted channels".into(),
             Self::Note(text, _) => text.clone(),
             Self::Leave(true) => "Leave space".into(),
             Self::Leave(false) => "Leave channel".into(),
@@ -136,6 +140,7 @@ impl MenuItem {
             Self::Toggle(_)
                 | Self::Mute(_)
                 | Self::Unmute(_)
+                | Self::HideMuted(_)
                 | Self::Voice(..)
                 | Self::Level(..)
                 | Self::Leave(_)
@@ -175,6 +180,23 @@ impl MenuItem {
     /// Whether it is the current choice (ticked).
     pub fn chosen(&self) -> bool {
         matches!(self, Self::Voice(_, true) | Self::Level(_, _, true))
+    }
+
+    /// Its leading icon, as web's menus (Lucide): every item but a
+    /// heading's choices and the text-only notes, which sit indented.
+    pub fn icon(&self) -> Option<Icon> {
+        Some(match self {
+            Self::VoiceHeading => Icon::BellRing,
+            Self::LevelHeading | Self::Unmute(_) | Self::Toggle(false) => Icon::Bell,
+            Self::MuteHeading(_) | Self::Toggle(true) => Icon::BellOff,
+            Self::HideMuted(_) => Icon::EyeOff,
+            Self::Leave(_) | Self::LeaveGroup => Icon::LogOut,
+            Self::Browse => Icon::Search,
+            Self::Invite => Icon::UserPlus,
+            Self::CopyIconLink => Icon::Link,
+            Self::SpaceSettings | Self::ChannelSettings | Self::GroupSettings => Icon::Settings,
+            Self::Voice(..) | Self::Level(..) | Self::Mute(_) | Self::Note(..) => return None,
+        })
     }
 }
 
@@ -1585,11 +1607,17 @@ impl App {
             }
             return;
         }
+        // Hide muted channels stays open, as web's checkbox, so the list
+        // can be watched changing under it.
+        let keep = matches!(item, MenuItem::HideMuted(_));
         if let Some(live) = &mut self.live {
             live.menu_choose(&scope, item);
         }
-        self.dm_menu = None;
+        if !keep {
+            self.dm_menu = None;
+        }
         self.dm_menu_changed();
+        self.mutes_changed();
     }
 
     /// Input while a conversation's options menu is open.
@@ -1695,27 +1723,59 @@ impl App {
                 if live && hover == Some(k) {
                     fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
                 }
-                // Choices sit under their heading; the current one is ticked.
-                let indent = if item.choice() { 26.0 } else { 10.0 };
+                // Each item's icon leads, labels line up after it; choices
+                // sit under their heading, the current one ticked.
+                let cy = y + h / 2.0;
+                let indent = if item.choice() { 48.0 } else { 32.0 };
+                let danger = matches!(
+                    item,
+                    MenuItem::Note(_, true) | MenuItem::Leave(true) | MenuItem::LeaveGroup
+                );
+                let color = if danger {
+                    crate::theme::error()
+                } else if live {
+                    crate::theme::text()
+                } else {
+                    crate::theme::text_muted()
+                };
+                if let Some(icon) = item.icon() {
+                    crate::icons::draw(
+                        dc,
+                        icon,
+                        rect(x + 8.0, cy - 8.0, x + 24.0, cy + 8.0),
+                        color,
+                        1.0,
+                    );
+                }
                 if item.chosen() {
                     crate::icons::draw(
                         dc,
-                        crate::icons::Icon::Check,
-                        rect(x + 8.0, y + h / 2.0 - 7.0, x + 22.0, y + h / 2.0 + 7.0),
+                        Icon::Check,
+                        rect(x + 30.0, cy - 7.0, x + 44.0, cy + 7.0),
                         crate::theme::text(),
                         if live { 1.0 } else { 0.5 },
                     );
                 }
+                // A checkbox item's tick at the end, as web's.
+                let check = matches!(item, MenuItem::HideMuted(_));
+                if let MenuItem::HideMuted(true) = item {
+                    crate::icons::draw(
+                        dc,
+                        Icon::Check,
+                        rect(x + w - 24.0, cy - 8.0, x + w - 8.0, cy + 8.0),
+                        crate::theme::text(),
+                        if live { 1.0 } else { 0.5 },
+                    );
+                }
+                let room = w - indent - if check { 30.0 } else { 6.0 };
                 let l = g.layout(
                     &gfx::wide(&item.label()),
                     &g.formats.dialog_note,
-                    (w - indent - 6.0).max(1.0),
+                    room.max(1.0),
                 )?;
                 let lm = gfx::metrics(&l);
                 let brush = match item {
-                    MenuItem::Note(_, true) | MenuItem::Leave(true) | MenuItem::LeaveGroup => {
-                        &g.brushes.error
-                    }
+                    _ if danger => &g.brushes.error,
                     _ if !live => &g.brushes.muted,
                     _ => &g.brushes.text,
                 };

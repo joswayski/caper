@@ -88,7 +88,7 @@ export default function EmojiButton({
         {drawer && <div className="chat-drawer-handle" aria-hidden="true" />}
         <div className="chat-reaction-picker-heading">
           <strong>{label ?? (drawer ? "Emojis, GIFs & stickers" : "Insert emoji")}</strong>
-          <button type="button" aria-label="Close emoji picker" onClick={() => setOpen(false)}>
+          <button type="button" aria-label="Close emoji picker" title="Close" onClick={() => setOpen(false)}>
             <X size={16} />
           </button>
         </div>

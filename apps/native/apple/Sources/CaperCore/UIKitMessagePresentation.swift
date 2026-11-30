@@ -204,10 +204,10 @@ import Observation
                 let control = Self.actionRow("Links", icon: "external-link") {}; control.showsMenuAsPrimaryAction = true
                 control.menu = UIMenu(children: links.compactMap { link in
                     guard let url = LinkEmbeds.openableURL(link) else { return nil }
-                    return UIMenu(title: link, children: [UIAction(title: "Open link") { [model] _ in
+                    return UIMenu(title: link, children: [UIAction(title: "Open link", image: UIImage(systemName: "arrow.up.right.square")) { [model] _ in
                             if !model.openMessageLink(url) { UIApplication.shared.open(url) }
                         },
-                        UIAction(title: "Copy link address") { _ in UIPasteboard.general.string = link; CaperHaptics.tap() }])
+                        UIAction(title: "Copy link address", image: UIImage(systemName: "doc.on.doc")) { _ in UIPasteboard.general.string = link; CaperHaptics.tap() }])
                 }); rows.append(control)
             }
             button("Copy text", icon: "copy") { [weak self] in UIPasteboard.general.string = message.content.text; CaperHaptics.tap(); self?.finish(nil) }

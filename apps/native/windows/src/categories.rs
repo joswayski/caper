@@ -271,22 +271,7 @@ impl App {
     /// new order; Create a category or Edit category closes, and Channel
     /// settings finishes its save.
     pub fn categories_changed(&mut self, c: crate::model::Conversation, ids: crate::live::Ids) {
-        if self.c.direct.is_none() && self.c.preview.is_none() {
-            let open = self.ids.channels.get(self.c.channel).cloned();
-            self.c.channel = open
-                .and_then(|id| ids.channels.iter().position(|c| *c == id))
-                .unwrap_or(c.channels.len());
-        }
-        self.ids.channels = ids.channels;
-        self.c.channels = c.channels;
-        self.c.categories = c.categories;
-        if let Ok((channels, _)) = crate::side_layouts(&self.g, &self.c) {
-            self.channel_layouts = channels;
-        }
-        self.dirty.sidebar = true;
-        self.events |= EV_SCREEN;
-        self.need = true;
-        self.update_hover();
+        self.channels_changed(c, ids);
         let categories = self.live.as_ref().map(|l| l.categories());
         match self.dialog.as_mut() {
             Some(d) if d.kind == Kind::Category && d.busy => self.close_dialog(),
@@ -303,6 +288,28 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The sidebar lists the open space's channels as `sidebar` built
+    /// them (a category change, or what Hide muted channels leaves out),
+    /// keeping the open one selected.
+    pub fn channels_changed(&mut self, c: crate::model::Conversation, ids: crate::live::Ids) {
+        if self.c.direct.is_none() && self.c.preview.is_none() {
+            let open = self.ids.channels.get(self.c.channel).cloned();
+            self.c.channel = open
+                .and_then(|id| ids.channels.iter().position(|c| *c == id))
+                .unwrap_or(c.channels.len());
+        }
+        self.ids.channels = ids.channels;
+        self.c.channels = c.channels;
+        self.c.categories = c.categories;
+        if let Ok((channels, _)) = crate::side_layouts(&self.g, &self.c) {
+            self.channel_layouts = channels;
+        }
+        self.dirty.sidebar = true;
+        self.events |= EV_SCREEN;
+        self.need = true;
+        self.update_hover();
     }
 
     /// Whether the category dialog's emoji picker is open.

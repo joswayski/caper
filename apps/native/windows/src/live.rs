@@ -1193,6 +1193,43 @@ impl Live {
         self.notifications.next_expiry(chrono::Utc::now())
     }
 
+    /// The channels of `detail`'s space that its "Hide muted channels"
+    /// leaves out of the sidebar now: each muted on its own, except the
+    /// voice channel you're in (`conversation` keeps the open one).
+    pub fn hidden_channels(&self, detail: Option<&core::SpaceDetail>) -> HashSet<String> {
+        let Some(detail) = detail else {
+            return HashSet::new();
+        };
+        let space = detail.space.id.as_str();
+        let call = caper_client::background::ongoing(&self.voice.state.phase)
+            .map(|c| c.channel_id.as_str());
+        let now = chrono::Utc::now();
+        detail
+            .channels
+            .iter()
+            .filter(|c| {
+                Some(c.id.as_str()) != call && self.notifications.hidden_channel(space, &c.id, now)
+            })
+            .map(|c| c.id.clone())
+            .collect()
+    }
+
+    /// The open space's channel list (`sidebar`) when it no longer lists
+    /// `shown`: Hide muted channels, a channel's mute or the call changed
+    /// what it leaves out.
+    pub fn relisted(&self, shown: &[String]) -> Option<Box<(Conversation, Ids)>> {
+        let detail = self.detail.as_ref()?;
+        let hidden = self.hidden_channels(Some(detail));
+        let open = self.channel.as_deref();
+        let listed = detail
+            .channel_groups(true)
+            .into_iter()
+            .flat_map(|(_, channels)| channels)
+            .filter(|c| Some(c.id.as_str()) == open || !hidden.contains(&c.id))
+            .map(|c| c.id.as_str());
+        (!listed.eq(shown.iter().map(String::as_str))).then(|| self.sidebar())
+    }
+
     /// A DM's bell-slash label while it is muted.
     pub fn direct_muted(&self, id: &str) -> Option<String> {
         self.notifications
@@ -1273,6 +1310,9 @@ impl Live {
         {
             items.push(MenuItem::Note("Muted with the space".into(), false));
         }
+        if let Scope::Space(space) = scope {
+            items.push(MenuItem::HideMuted(n.hide_muted_channels(space)));
+        }
         if !n.ready() {
             items.push(match n.load_error() {
                 Some(e) => MenuItem::Note(e.to_owned(), true),
@@ -1293,6 +1333,8 @@ impl Live {
             MenuItem::Toggle(on) => Change::Level(on.then_some(core::NotificationLevel::Nothing)),
             MenuItem::Level(choice, ..) => Change::Level(*choice),
             MenuItem::Voice(value, _) => Change::VoiceStarted(*value),
+            // On saves true, off resets the override (web's null).
+            MenuItem::HideMuted(on) => Change::HideMutedChannels((!on).then_some(true)),
             MenuItem::Mute(k) => {
                 Change::Mute(Some(mute_value(MUTE_PRESETS[*k].1, chrono::Utc::now())))
             }
@@ -1897,6 +1939,7 @@ impl Live {
                 None,
                 None,
                 &[],
+                &HashSet::new(),
             ))));
         }
         self.spaces = Some(spaces);
@@ -3471,6 +3514,7 @@ impl Live {
             None,
             self.direct_head(),
             &[],
+            &self.hidden_channels(self.detail.as_ref()),
         );
         let mut about = vec![(false, None); c.messages.len()];
         for m in &pins {
@@ -4061,6 +4105,7 @@ impl Live {
             self.unread_row().as_deref(),
             self.direct_head(),
             &self.extra_members(),
+            &self.hidden_channels(self.detail.as_ref()),
         ))
     }
 
@@ -4188,6 +4233,7 @@ impl Live {
             None,
             self.direct_head(),
             &[],
+            &self.hidden_channels(self.detail.as_ref()),
         );
         Some((c, ids, count))
     }
@@ -5365,7 +5411,7 @@ impl Live {
 
     /// The open space's sidebar as `conversation` builds it, without
     /// messages: its channels in order, categories and channel ids.
-    fn sidebar(&self) -> Box<(Conversation, Ids)> {
+    pub fn sidebar(&self) -> Box<(Conversation, Ids)> {
         let spaces = self.spaces.clone().unwrap_or_else(|| core::Spaces {
             spaces: Vec::new(),
             invitations: Vec::new(),
@@ -5381,6 +5427,7 @@ impl Live {
             None,
             self.direct_head(),
             &[],
+            &self.hidden_channels(self.detail.as_ref()),
         ))
     }
 
@@ -5715,6 +5762,7 @@ impl Live {
                         None,
                         None,
                         &[],
+                        &HashSet::new(),
                     ))));
                 }
                 let next = self
@@ -6600,6 +6648,7 @@ impl Live {
                         unread.as_deref(),
                         self.direct_head(),
                         &self.extra_members(),
+                        &self.hidden_channels(detail.as_ref()),
                     );
                     // Whether each joined channel's voice can be joined,
                     // once per account (egui's `refresh_media_status`).
@@ -8041,6 +8090,7 @@ pub fn conversation(
     unread: Option<&str>,
     direct: Option<model::Direct>,
     extra: &[core::Member],
+    hidden: &HashSet<String>,
 ) -> (Conversation, Ids) {
     // A DM lists no members: its authors are known from its messages.
     let mut order = if direct.is_some() {
@@ -8099,9 +8149,11 @@ pub fn conversation(
     }
     // The sidebar's order: channels outside any category, then each
     // category's. Empty categories are kept; only owners see them.
+    // `hidden` (Hide muted channels) leaves channels out, never the open one.
     let mut joined: Vec<&core::Channel> = Vec::new();
     let mut categories = Vec::new();
-    for (category, channels) in detail.map_or_else(Vec::new, |d| d.channel_groups(true)) {
+    for (category, mut channels) in detail.map_or_else(Vec::new, |d| d.channel_groups(true)) {
+        channels.retain(|c| Some(c.id.as_str()) == channel || !hidden.contains(&c.id));
         if let Some(category) = category {
             categories.push(model::Category {
                 id: category.id.clone(),
@@ -9261,13 +9313,89 @@ mod tests {
     }
 
     #[test]
+    fn hidden_channels_leave_the_list_and_their_category_counts_but_the_open_one_stays() {
+        let spaces = core::Spaces {
+            spaces: Vec::new(),
+            invitations: Vec::new(),
+            limits: None,
+        };
+        let channel = |id: &str, category: Option<&str>| {
+            serde_json::json!({
+                "id": id, "spaceId": "s", "name": id, "private": false, "categoryId": category
+            })
+        };
+        let detail: core::SpaceDetail = serde_json::from_value(serde_json::json!({
+            "space": {"id": "s", "name": "Studio", "ownerId": "owner"},
+            "channels": [
+                channel("general", None),
+                channel("random", None),
+                channel("clips", Some("media")),
+                channel("music", Some("media")),
+            ],
+            "categories": [{"id": "media", "name": "Media"}],
+            "members": []
+        }))
+        .unwrap();
+        let hidden: HashSet<String> = ["random", "clips", "music"].map(String::from).into();
+        let list = |open: &str| {
+            let (c, ids) = conversation(
+                &spaces,
+                Some(&detail),
+                Some(open),
+                &[],
+                None,
+                false,
+                None,
+                None,
+                &[],
+                &hidden,
+            );
+            let names: Vec<String> = c.channels.iter().map(|c| c.name.clone()).collect();
+            assert_eq!(names, ids.channels);
+            let counts: Vec<usize> = c.categories.iter().map(|k| k.count).collect();
+            (ids.channels, counts, c.channel)
+        };
+        // An emptied category stays, with none in it.
+        assert_eq!(list("general"), (vec!["general".to_owned()], vec![0], 0));
+        // The open channel shows though muted, in its place.
+        assert_eq!(
+            list("music"),
+            (vec!["general".to_owned(), "music".to_owned()], vec![1], 1)
+        );
+        let (all, ..) = conversation(
+            &spaces,
+            Some(&detail),
+            Some("general"),
+            &[],
+            None,
+            false,
+            None,
+            None,
+            &[],
+            &HashSet::new(),
+        );
+        assert_eq!(all.channels.len(), 4);
+    }
+
+    #[test]
     fn no_space_can_show_an_empty_account_or_a_direct_without_stale_channels() {
         let spaces = core::Spaces {
             spaces: Vec::new(),
             invitations: Vec::new(),
             limits: None,
         };
-        let (empty, ids) = conversation(&spaces, None, None, &[], None, false, None, None, &[]);
+        let (empty, ids) = conversation(
+            &spaces,
+            None,
+            None,
+            &[],
+            None,
+            false,
+            None,
+            None,
+            &[],
+            &HashSet::new(),
+        );
         assert!(empty.spaces.is_empty() && empty.channels.is_empty() && empty.members.is_empty());
         assert!(!empty.has_conversation());
         assert_eq!(ids.open, None);
@@ -9288,6 +9416,7 @@ mod tests {
                 note: "".into(),
             }),
             &[],
+            &HashSet::new(),
         );
         assert!(direct.has_conversation());
         assert!(direct.spaces.is_empty() && direct.channels.is_empty());

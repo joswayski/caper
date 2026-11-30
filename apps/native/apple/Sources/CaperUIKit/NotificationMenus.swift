@@ -6,7 +6,7 @@ import UIKit
 @MainActor enum NotificationMenus {
     static func space(_ model: AppModel, spaceID: String) -> [UIMenuElement] {
         let scope = NotificationScope.space(spaceID)
-        let voice = UIMenu(title: "When voice starts", options: saving(model, scope) ? .init() : [], children: [
+        let voice = UIMenu(title: "When voice starts", image: UIImage(systemName: "bell.badge"), options: saving(model, scope) ? .init() : [], children: [
             (nil, "Default (account)"), (true, "On"), (false, "Off"),
         ].map { (value: Bool?, title: String) in
             let current = model.notificationSettings?.override(for: scope)?.voiceStarted == value
@@ -14,14 +14,20 @@ import UIKit
                 Task { await model.setVoiceStartedOverride(value, spaceID: spaceID) }
             }
         })
-        return [level(model, scope), voice, mute(model, scope)]
+        let hiding = model.hidesMutedChannels(spaceID: spaceID)
+        let hide = UIAction(title: "Hide muted channels", image: UIImage(systemName: "eye.slash"),
+                            identifier: UIAction.Identifier("space-hide-muted-channels"),
+                            attributes: saving(model, scope) ? .disabled : [], state: hiding ? .on : .off) { _ in
+            Task { await model.setHideMutedChannels(!hiding, spaceID: spaceID) }
+        }
+        return [level(model, scope), voice, mute(model, scope), hide]
     }
 
     static func channel(_ model: AppModel, channel: Channel) -> [UIMenuElement] {
         let scope = NotificationScope.channel(spaceID: channel.spaceId, channelID: channel.id)
         var items: [UIMenuElement] = [level(model, scope)]
         if model.notificationsMutedWithSpace(scope) {
-            items.append(UIAction(title: NotificationLabels.mutedWithSpace, attributes: .disabled) { _ in })
+            items.append(UIAction(title: NotificationLabels.mutedWithSpace, image: UIImage(systemName: "bell.slash"), attributes: .disabled) { _ in })
         }
         items.append(mute(model, scope))
         return items
@@ -30,7 +36,7 @@ import UIKit
     static func direct(_ model: AppModel, conversationID: String) -> [UIMenuElement] {
         let scope = NotificationScope.direct(conversationID)
         let off = model.notificationSettings?.notificationsOff(scope) ?? false
-        return [UIAction(title: NotificationLabels.directNotificationsTitle(off: off),
+        return [UIAction(title: NotificationLabels.directNotificationsTitle(off: off), image: UIImage(systemName: off ? "bell" : "bell.slash"),
                          attributes: saving(model, scope) ? .disabled : []) { _ in
             Task { await model.setNotificationLevel(off ? nil : .nothing, for: scope) }
         }, mute(model, scope)]
@@ -44,7 +50,7 @@ import UIKit
         let inherited = model.notificationSettings?.inheritedLevel(for: scope) ?? .all
         let current = model.notificationSettings?.overrideLevel(for: scope)
         let choices: [NotificationLevel?] = [nil, .all, .mentions, .nothing]
-        return UIMenu(title: NotificationLabels.notifications, children: choices.map { level in
+        return UIMenu(title: NotificationLabels.notifications, image: UIImage(systemName: "bell"), children: choices.map { level in
             UIAction(title: level?.overrideTitle ?? NotificationLevel.defaultTitle(inheriting: inherited),
                      attributes: saving(model, scope) ? .disabled : [], state: current == level ? .on : .off) { _ in
                 Task { await model.setNotificationLevel(level, for: scope) }
@@ -55,14 +61,14 @@ import UIKit
     private static func mute(_ model: AppModel, _ scope: NotificationScope) -> UIMenuElement {
         if let current = model.notificationMute(scope) {
             return UIMenu(options: .displayInline, children: [
-                UIAction(title: NotificationLabels.mutedStatus(current), attributes: .disabled) { _ in },
-                UIAction(title: NotificationLabels.muteTitle(for: scope, muted: true),
+                UIAction(title: NotificationLabels.mutedStatus(current), image: UIImage(systemName: "clock"), attributes: .disabled) { _ in },
+                UIAction(title: NotificationLabels.muteTitle(for: scope, muted: true), image: UIImage(systemName: "bell"),
                          attributes: model.notificationScopesSaving.contains(scope) ? .disabled : []) { _ in
                     Task { await model.setMute(nil, for: scope) }
                 },
             ])
         }
-        return UIMenu(title: NotificationLabels.muteTitle(for: scope, muted: false), children: MutePreset.allCases.map { preset in
+        return UIMenu(title: NotificationLabels.muteTitle(for: scope, muted: false), image: UIImage(systemName: "bell.slash"), children: MutePreset.allCases.map { preset in
             UIAction(title: preset.title, attributes: saving(model, scope) ? .disabled : []) { _ in
                 Task { await model.setMute(preset.until(from: Date()), for: scope) }
             }

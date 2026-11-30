@@ -193,6 +193,8 @@ final class IconButton: UIButton {
         setImage(UIKitStyle.icon(icon)?.resized(to: size), for: .normal)
         tintColor = UIKitStyle.text
         accessibilityLabel = label
+        // Shows on pointer hover (iPad trackpad, Mac); phones never show it.
+        toolTip = label
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side)])
         addAction(UIAction { [weak self] _ in self?.handler() }, for: .primaryActionTriggered)

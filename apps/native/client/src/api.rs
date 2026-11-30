@@ -747,6 +747,7 @@ impl Api {
         };
         let body = match change {
             Change::VoiceStarted(enabled) => json!({"voiceStarted": enabled}),
+            Change::HideMutedChannels(hide) => json!({"hideMutedChannels": hide}),
             Change::Level(level) => json!({"level": level.map(NotificationLevel::as_str)}),
             Change::Mute(until) => json!({"mutedUntil": until}),
             Change::Pause(_) => return Err(invalid("Invalid Caper endpoint.")),

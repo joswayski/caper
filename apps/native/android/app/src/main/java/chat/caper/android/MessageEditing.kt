@@ -177,8 +177,10 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
                     Box {
                         OutlinedButton({ menu = true }, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) { Text(selected?.let { "Version $it" } ?: "Choose an earlier version…") }
                         DropdownMenu(menu, { menu = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
-                            DropdownMenuItem(text = { Text("Choose an earlier version…") }, onClick = { selected = null; menu = false })
-                            versions.drop(1).forEach { item -> DropdownMenuItem(text = { Text(versionLabel(item)) }, onClick = { selected = item.revision; menu = false }) }
+                            DropdownMenuItem(text = { Text("Choose an earlier version…") }, onClick = { selected = null; menu = false }, leadingIcon = { MenuItemIcon(R.drawable.lucide_history) })
+                            versions.drop(1).forEach { item ->
+                                DropdownMenuItem(text = { Text(versionLabel(item)) }, onClick = { selected = item.revision; menu = false }, leadingIcon = { MenuItemIcon(R.drawable.lucide_history) })
+                            }
                         }
                     }
                     versions.find { it.revision == selected }?.let { version ->

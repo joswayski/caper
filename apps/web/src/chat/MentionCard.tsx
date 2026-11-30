@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Ellipsis, MessageCircle, X } from "lucide-react";
+import { Ban, Ellipsis, MessageCircle, UserPlus, X } from "lucide-react";
 import {
   autoUpdate,
   flip,
@@ -391,6 +391,7 @@ function ProfileMenu({
                     },
                   })}
                 >
+                  <UserPlus size={16} aria-hidden="true" />
                   Invite to space
                 </button>
               )}
@@ -405,6 +406,7 @@ function ProfileMenu({
                     },
                   })}
                 >
+                  <Ban size={16} aria-hidden="true" />
                   {label}
                 </button>
               )}

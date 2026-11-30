@@ -790,6 +790,9 @@ pub struct NotificationOverride {
     pub muted_until: Option<String>,
     #[serde(default)]
     pub voice_started: Option<bool>,
+    /// Spaces only: hide its muted channels from the channel list.
+    #[serde(default)]
+    pub hide_muted_channels: Option<bool>,
 }
 
 fn voice_started_default() -> bool {

@@ -31,6 +31,7 @@ icons! {
     Ban => "ban.svg",
     Bell => "bell.svg",
     BellOff => "bell-off.svg",
+    BellRing => "bell-ring.svg",
     Check => "check.svg",
     ChevronDown => "chevron-down.svg",
     ChevronLeft => "chevron-left.svg",
@@ -42,12 +43,14 @@ icons! {
     ExternalLink => "external-link.svg",
     EyeOff => "eye-off.svg",
     FileText => "file-text.svg",
+    Forward => "forward.svg",
     Gif => "gif.svg",
     Hash => "hash.svg",
     Headphones => "headphones.svg",
     History => "history.svg",
     Link => "link.svg",
     Lock => "lock.svg",
+    LogOut => "log-out.svg",
     MessageCircle => "message-circle.svg",
     Menu => "menu.svg",
     Mic => "mic.svg",
@@ -97,6 +100,8 @@ icons! {
     BadgeCheck => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z"/><path d="m9 12 2 2 4-4"/></svg>"##,
     // Lucide's user-plus, beside "joined the space." lines.
     UserPlus => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/></svg>"##,
+    // Lucide's user, beside Edit profile.
+    User => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>"##,
     TextQuote => r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 6H3"/><path d="M21 12H8"/><path d="M21 18H8"/><path d="M3 12v6"/></svg>"##,
 }
 

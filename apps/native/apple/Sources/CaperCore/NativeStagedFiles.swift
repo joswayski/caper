@@ -279,10 +279,10 @@ import AppKit
         preview.title = file.voice != nil ? (playing ? "Ⅱ" : "▶") : file.busy != nil ? "" : file.spoiler ? "Spoiler" : (file.kind == .file ? "File" : file.kind == .audio ? "Audio" : "")
         preview.setAccessibilityLabel(file.voice != nil ? (playing ? "Pause voice message" : "Play voice message") : "Preview \(file.safeName)")
         preview.setAccessibilityValue(file.accessibilityStatus); preview.toolTip = file.safeName
-        remove.setAccessibilityLabel("Remove \(file.safeName)"); remove.setAccessibilityValue(file.accessibilityStatus)
+        remove.setAccessibilityLabel("Remove \(file.safeName)"); remove.toolTip = "Remove"; remove.setAccessibilityValue(file.accessibilityStatus)
         remove.setAccessibilityIdentifier(file.voice == nil ? "staged-file-remove" : "voice-draft-remove")
         edit.setAccessibilityLabel("Edit \(file.safeName)"); edit.setAccessibilityIdentifier("staged-file-edit")
-        retry.setAccessibilityLabel("Retry uploading \(file.safeName)"); retry.setAccessibilityIdentifier("staged-file-retry")
+        retry.setAccessibilityLabel("Retry uploading \(file.safeName)"); retry.toolTip = "Retry upload"; retry.setAccessibilityIdentifier("staged-file-retry")
         remove.isHidden = !file.removable; edit.isHidden = !file.removable || file.voice != nil; retry.isHidden = file.retry == nil
         time.stringValue = file.voice.map { file.failed ? file.status : file.busy ?? VoiceDuration.playerLabel(durationMs: $0.durationMs, elapsedMs: VoiceMessagePlayer.shared.elapsed(for: $0)) } ?? ""
         time.isHidden = file.voice == nil
@@ -306,9 +306,9 @@ import AppKit
     override func rightMouseDown(with event: NSEvent) { showMenu() }
     private func showMenu() {
         guard file.removable else { return }; let menu = NSMenu()
-        if file.editable { let item = NSMenuItem(title: "Edit", action: #selector(editFile), keyEquivalent: ""); item.target = self; menu.addItem(item) }
-        if file.toggleSpoiler != nil, file.voice == nil { let item = NSMenuItem(title: file.spoiler ? "Remove spoiler" : "Mark as spoiler", action: #selector(spoiler), keyEquivalent: ""); item.target = self; menu.addItem(item) }
-        let item = NSMenuItem(title: "Remove attachment", action: #selector(removeFile), keyEquivalent: ""); item.target = self; item.caperRole = .destructive; menu.addItem(item)
+        if file.editable { let item = NSMenuItem(title: "Edit", action: #selector(editFile), keyEquivalent: ""); item.target = self; item.caperSymbol = "pencil"; menu.addItem(item) }
+        if file.toggleSpoiler != nil, file.voice == nil { let item = NSMenuItem(title: file.spoiler ? "Remove spoiler" : "Mark as spoiler", action: #selector(spoiler), keyEquivalent: ""); item.target = self; item.caperSymbol = file.spoiler ? "eye" : "eye.slash"; menu.addItem(item) }
+        let item = NSMenuItem(title: "Remove attachment", action: #selector(removeFile), keyEquivalent: ""); item.target = self; item.caperRole = .destructive; item.caperSymbol = "trash"; menu.addItem(item)
         CaperMenu.show(menu, below: self)
     }
     @objc private func editFile() { if file.removable { file.preview() } }
@@ -533,9 +533,9 @@ import UIKit
     }
     private func menu() -> UIMenu {
         guard file.removable else { return UIMenu() }; var actions: [UIAction] = []
-        if file.editable { actions.append(UIAction(title: "Edit") { [weak self] _ in if self?.file.removable == true { self?.file.preview() } }) }
-        if file.toggleSpoiler != nil, file.voice == nil { actions.append(UIAction(title: file.spoiler ? "Remove spoiler" : "Mark as spoiler") { [weak self] _ in if self?.file.removable == true { self?.file.toggleSpoiler?() } }) }
-        actions.append(UIAction(title: "Remove attachment", attributes: .destructive) { [weak self] _ in if self?.file.removable == true { self?.file.remove() } })
+        if file.editable { actions.append(UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { [weak self] _ in if self?.file.removable == true { self?.file.preview() } }) }
+        if file.toggleSpoiler != nil, file.voice == nil { actions.append(UIAction(title: file.spoiler ? "Remove spoiler" : "Mark as spoiler", image: UIImage(systemName: file.spoiler ? "eye" : "eye.slash")) { [weak self] _ in if self?.file.removable == true { self?.file.toggleSpoiler?() } }) }
+        actions.append(UIAction(title: "Remove attachment", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in if self?.file.removable == true { self?.file.remove() } })
         return UIMenu(children: actions)
     }
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {

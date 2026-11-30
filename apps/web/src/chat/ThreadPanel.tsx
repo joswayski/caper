@@ -703,6 +703,7 @@ export default function ThreadPanel({
           className="chat-thread-back"
           onClick={onClose}
           aria-label={direct ? "Back to conversation" : "Back to channel"}
+          title="Back"
         >
           <ArrowLeft size={20} />
         </button>
@@ -710,7 +711,13 @@ export default function ThreadPanel({
           <h2 id="chat-thread-heading">Thread</h2>
           <span>{direct ? `with ${channelName}` : `in #${channelName}`}</span>
         </div>
-        <button type="button" className="chat-thread-close" onClick={onClose} aria-label="Close thread">
+        <button
+          type="button"
+          className="chat-thread-close"
+          onClick={onClose}
+          aria-label="Close thread"
+          title="Close thread"
+        >
           <X size={20} />
         </button>
       </header>

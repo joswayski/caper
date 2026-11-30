@@ -42,6 +42,47 @@ final class NotificationSettingsTests: XCTestCase {
                        .channel(spaceID: "space0000001", channelID: "chan00000001"))
     }
 
+    func testHideMutedChannelsDecodesSavesAndFilters() throws {
+        // Older servers omit the field: off.
+        XCTAssertFalse(try decode(sampleSettings).hidesMutedChannels(spaceID: "space0000001"))
+        var change = NotificationOverrideChange()
+        change.hideMutedChannels = .some(true)
+        XCTAssertEqual(try object(change), ["hideMutedChannels": true])
+        change.hideMutedChannels = .some(nil)
+        XCTAssertEqual(try object(change), ["hideMutedChannels": NSNull()] as NSDictionary)
+
+        let json = #"""
+        {"overrides":[
+          {"spaceId":"space0000001","level":null,"mutedUntil":"forever","voiceStarted":null,"hideMutedChannels":true},
+          {"spaceId":"space0000001","channelId":"chan00000002","mutedUntil":"2026-10-08T05:00:00Z"},
+          {"spaceId":"space0000001","channelId":"chan00000003","mutedUntil":"forever"},
+          {"spaceId":"space0000001","channelId":"chan00000004","level":"nothing"}
+        ]}
+        """#
+        let settings = try decode(json)
+        XCTAssertTrue(settings.hidesMutedChannels(spaceID: "space0000001"))
+        XCTAssertFalse(settings.hidesMutedChannels(spaceID: "space0000009"))
+        let ids = ["chan00000001", "chan00000002", "chan00000003", "chan00000004"]
+        // Only channels muted on their own hide; the space's own mute hides nothing.
+        XCTAssertEqual(settings.visibleChannels(ids, spaceID: "space0000001", now: beforeMute) { $0 },
+                       ["chan00000001", "chan00000004"])
+        // An expired timed mute shows again.
+        XCTAssertEqual(settings.visibleChannels(ids, spaceID: "space0000001", now: afterMute) { $0 },
+                       ["chan00000001", "chan00000002", "chan00000004"])
+        // The open channel and your voice channel stay.
+        XCTAssertEqual(settings.visibleChannels(ids, spaceID: "space0000001", keeping: ["chan00000002", "chan00000003"],
+                                                now: beforeMute) { $0 }, ids)
+        // Off (reset to null) lists every channel, and the override keeps its mute.
+        var reset = NotificationOverrideChange()
+        reset.hideMutedChannels = .some(nil)
+        let off = settings.applying(reset, to: space)
+        XCTAssertEqual(off.visibleChannels(ids, spaceID: "space0000001", now: beforeMute) { $0 }, ids)
+        XCTAssertNotNil(off.override(for: space))
+        var on = NotificationOverrideChange()
+        on.hideMutedChannels = .some(true)
+        XCTAssertTrue(NotificationSettings().applying(on, to: space).hidesMutedChannels(spaceID: "space0000001"))
+    }
+
     // MARK: Calls in DMs
 
     private let directCall: [AnyHashable: Any] = [

@@ -297,7 +297,13 @@ export default function MemberPresence({
       <h2 className="member-presence-heading">
         <span>Members</span>
         {!demo && <span className="section-count">{memberCount ?? members.length}</span>}
-        <button className="member-list-close" type="button" aria-label="Close member list" onClick={onClose}>
+        <button
+          className="member-list-close"
+          type="button"
+          aria-label="Close member list"
+          title="Close"
+          onClick={onClose}
+        >
           <X aria-hidden="true" />
         </button>
       </h2>
@@ -327,6 +333,7 @@ export default function MemberPresence({
                 type="button"
                 className="member-search-button"
                 aria-label="Clear and close member search"
+                title="Close search"
                 onClick={closeSearch}
               >
                 <X aria-hidden="true" />
@@ -338,6 +345,7 @@ export default function MemberPresence({
               type="button"
               className="member-search-button member-search-open"
               aria-label="Search members"
+              title="Search members"
               onClick={() => setSearching(true)}
             >
               <Search aria-hidden="true" />

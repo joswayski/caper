@@ -232,13 +232,18 @@ impl App {
                     .is_some()
             });
             let menu = gio::Menu::new();
+            let item = |text: &str, action: &str, icon: Icon| {
+                let item = gio::MenuItem::new(Some(text), Some(action));
+                crate::images::set_menu_icon(&item, icon);
+                menu.append_item(&item);
+            };
             if custom {
-                menu.append(Some("Edit picture…"), Some("picture.edit"));
+                item("Edit picture…", "picture.edit", Icon::Pencil);
             }
-            menu.append(Some("Choose a new picture…"), Some("picture.choose"));
-            menu.append(Some("Previous pictures"), Some("picture.previous"));
+            item("Choose a new picture…", "picture.choose", Icon::Images);
+            item("Previous pictures", "picture.previous", Icon::History);
             if custom {
-                menu.append(Some("Remove picture"), Some("picture.remove"));
+                item("Remove picture", "picture.remove", Icon::Trash);
             }
             // Parented to the dialog window, which sizes itself by its
             // child alone: under a box or button the open menu would be
@@ -266,6 +271,7 @@ impl App {
             crate::ui::hands(&popover);
             crate::ui::arrive(&popover);
             crate::ui::quiet_tooltip(&popover, button);
+            crate::ui::menu_icons(&popover);
             popover.popup();
         });
         let weak = Rc::downgrade(self);

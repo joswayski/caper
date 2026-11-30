@@ -41,7 +41,7 @@ const FIELD_PAD_X: f32 = 12.0;
 const FIELD_PAD_Y: f32 = 10.0;
 const SEND: f32 = 32.0;
 const FIELD_LINES: f32 = 5.0;
-const MENU_W: f32 = 144.0;
+const MENU_W: f32 = 176.0;
 const MENU_ITEM: f32 = 32.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1435,10 +1435,29 @@ impl App {
                     if card.hover == Some(part) && on {
                         fill_round(dc, rect(x, y, x + pw, y + ph), 4.0, &g.brushes.border);
                     }
-                    let l = layout(g, &v.part_name(part), &g.formats.menu_item, pw - 16.0)?;
-                    let brush = g.solid(crate::theme::text())?;
-                    brush.SetOpacity(if on { 1.0 } else { 0.5 });
-                    crate::text::draw(dc, &l, x + 8.0, y + (ph - height(&l)) / 2.0, &brush);
+                    // Block in red, as the message menu's Delete.
+                    let color = if part == PPart::Block && !v.blocked {
+                        crate::theme::error()
+                    } else {
+                        crate::theme::text()
+                    };
+                    let alpha = if on { 1.0 } else { 0.5 };
+                    let cy = y + ph / 2.0;
+                    icons::draw(
+                        dc,
+                        if part == PPart::Invite {
+                            Icon::UserPlus
+                        } else {
+                            Icon::Ban
+                        },
+                        rect(x + 8.0, cy - 8.0, x + 24.0, cy + 8.0),
+                        color,
+                        alpha,
+                    );
+                    let l = layout(g, &v.part_name(part), &g.formats.menu_item, pw - 40.0)?;
+                    let brush = g.solid(color)?;
+                    brush.SetOpacity(alpha);
+                    crate::text::draw(dc, &l, x + 32.0, cy - height(&l) / 2.0, &brush);
                 }
             }
             Ok(())

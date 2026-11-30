@@ -680,6 +680,7 @@ impl App {
             line.append(&overlay);
             view.set_editable(editable);
             let send: gtk::Button = super::named("GtkButton", "Send message");
+            send.set_tooltip_text(Some("Send message"));
             send.set_child(Some(&self.images.icon_image(Icon::Send, "#b9bcbe", 18)));
             send.set_valign(gtk::Align::End);
             send.add_css_class("flat");

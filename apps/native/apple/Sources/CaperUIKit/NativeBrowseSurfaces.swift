@@ -177,11 +177,11 @@ final class NativeChannelView: UIStackView {
         guard let channel else { return [] }
         var items: [UIMenuElement] = []
         if model.isOwner {
-            if !channel.private, model.detail?.space.demo != true { items.append(UIAction(title: "Invite people…") { [show] _ in show(.invitePeople(spaceID: channel.spaceId, channelID: channel.id)) }) }
-            items.append(UIAction(title: "Channel settings") { [show] _ in show(.manageChannel(channel)) })
+            if !channel.private, model.detail?.space.demo != true { items.append(UIAction(title: "Invite people…", image: UIImage(systemName: "person.badge.plus")) { [show] _ in show(.invitePeople(spaceID: channel.spaceId, channelID: channel.id)) }) }
+            items.append(UIAction(title: "Channel settings", image: UIImage(systemName: "gearshape")) { [show] _ in show(.manageChannel(channel)) })
         }
         if model.account != nil { items.append(UIMenu(options: .displayInline, children: NotificationMenus.channel(model, channel: channel))) }
-        if channel.joined { items.append(UIAction(title: "Leave channel") { [model, present] _ in present(UIKitHosting.leaveChannel(model: model, channel: channel)) }) }
+        if channel.joined { items.append(UIAction(title: "Leave channel", image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), attributes: .destructive) { [model, present] _ in present(UIKitHosting.leaveChannel(model: model, channel: channel)) }) }
         return items
     }
     private func render() {

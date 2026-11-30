@@ -122,9 +122,10 @@ import kotlinx.coroutines.delay
             DropdownMenuItem(text = { Column {
                 Text("Regenerate link", fontSize = 13.sp)
                 Text("Previous link stops working. Resets to 30 days / 100 joins.", color = TextMuted, fontSize = 11.sp)
-            } }, onClick = { open = false; confirmation = "Regenerate link" })
-            DropdownMenuItem(text = { Text("Custom links", fontSize = 13.sp) }, onClick = { open = false; settings() })
-            DropdownMenuItem(text = { Text("Deactivate link", color = ErrorText, fontSize = 13.sp) }, onClick = { open = false; confirmation = "Deactivate link" })
+            } }, onClick = { open = false; confirmation = "Regenerate link" }, leadingIcon = { MenuItemIcon(R.drawable.lucide_rotate_cw) })
+            DropdownMenuItem(text = { Text("Custom links", fontSize = 13.sp) }, onClick = { open = false; settings() }, leadingIcon = { MenuItemIcon(R.drawable.lucide_link) })
+            DropdownMenuItem(text = { Text("Deactivate link", color = ErrorText, fontSize = 13.sp) }, onClick = { open = false; confirmation = "Deactivate link" },
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_ban, ErrorText) })
         }
     }
 }

@@ -29,6 +29,52 @@ class NotificationsTest {
         assertEquals(true, edits.shown.override(key)?.voiceStarted)
     }
 
+    @Test fun `hide muted channels decodes, saves and reverts like voice starts`() {
+        val key = spaceKey("space0000001")
+        assertNull(decode("""{"overrides":[{"spaceId":"space0000001","level":"all"}]}""").override(key)?.hideMutedChannels)
+        val settings = decode("""{"overrides":[{"spaceId":"space0000001","hideMutedChannels":true,"voiceStarted":null}]}""")
+        assertTrue(settings.hidesMutedChannels("space0000001"))
+        assertFalse(settings.hidesMutedChannels("space0000002"))
+        assertEquals("""{"hideMutedChannels":true}""", OverrideChange.HideMutedChannels(true).body().toString())
+        assertEquals("""{"hideMutedChannels":null}""", OverrideChange.HideMutedChannels(null).body().toString())
+        // A hide-only override survives; turning it off drops the now empty override.
+        assertEquals(true, settings.withOverride(key, settings.override(key)).override(key)?.hideMutedChannels)
+        val off = settings.override(key)!!.applying(OverrideChange.HideMutedChannels(null))
+        assertNull(settings.withOverride(key, off).override(key))
+        val edits = NotificationEdits(settings)
+        val ticket = edits.begin(key) { it.withOverride(key, off) }
+        assertFalse(edits.shown.hidesMutedChannels("space0000001"))
+        edits.failed(key, ticket)
+        assertTrue("a failed save shows it on again", edits.shown.hidesMutedChannels("space0000001"))
+    }
+
+    @Test fun `hide muted channels leaves out only channels with their own active mute`() {
+        val space = "space0000001"
+        fun muted(channel: String, mutedUntil: String) = NotificationOverride(spaceId = space, channelId = channel, mutedUntil = mutedUntil)
+        val settings = NotificationSettings(overrides = listOf(
+            NotificationOverride(spaceId = space, hideMutedChannels = true),
+            muted("channel00001", "forever"),
+            muted("channel00002", "2026-10-08T05:00:00Z"),
+            muted("channel00003", "2026-10-08T02:00:00Z"),
+            NotificationOverride(spaceId = space, channelId = "channel00004", level = LEVEL_NOTHING),
+        ))
+        assertTrue(settings.hidesChannel(space, "channel00001", now))
+        assertTrue(settings.hidesChannel(space, "channel00002", now))
+        assertFalse("an ended mute shows the channel again", settings.hidesChannel(space, "channel00002", Instant.parse("2026-10-08T05:00:00Z")))
+        assertFalse("an expired mute is not a mute", settings.hidesChannel(space, "channel00003", now))
+        assertFalse("a level is not a mute", settings.hidesChannel(space, "channel00004", now))
+        assertFalse(settings.hidesChannel(space, "channel00005", now))
+        assertFalse("the open channel and your call stay", settings.hidesChannel(space, "channel00001", now, setOf("channel00001", null)))
+        // Muted only with the space: still listed.
+        val spaceMuted = NotificationSettings(overrides = listOf(NotificationOverride(spaceId = space, mutedUntil = "forever", hideMutedChannels = true)))
+        assertFalse(spaceMuted.hidesChannel(space, "channel00005", now))
+        // Off (or another space's switch), or settings not loaded yet: nothing is hidden.
+        val off = settings.withOverride(spaceKey(space), null)
+        assertFalse(off.hidesChannel(space, "channel00001", now))
+        assertFalse(settings.hidesChannel("space0000002", "channel00001", now))
+        assertFalse((null as NotificationSettings?).hidesChannel(space, "channel00001", now))
+    }
+
     @Test fun `settings decode with every scope`() {
         val settings = decode("""{"level":"all","mobile":"whenInactive","overrides":[
             {"spaceId":"space0000001","level":"mentions","mutedUntil":null},

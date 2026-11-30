@@ -192,10 +192,14 @@ private final class NonInteractiveLabel: NSTextField {
     private func showPictureMenu() {
         guard !state.busy else { return }
         let menu = NSMenu()
-        var actions: [(String, Selector)] = [("Choose a new picture…", #selector(pick)), ("Previous pictures", #selector(history))]
-        if state.hasPicture { actions.insert(("Edit current picture", #selector(edit)), at: 0); actions.append(("Remove picture", #selector(remove))) }
-        for (title, selector) in actions {
-            let item = NSMenuItem(title: title, action: selector, keyEquivalent: ""); item.target = self
+        var actions: [(String, String, Selector)] = [("Choose a new picture…", "photo", #selector(pick)),
+                                                     ("Previous pictures", "clock.arrow.circlepath", #selector(history))]
+        if state.hasPicture {
+            actions.insert(("Edit current picture", "pencil", #selector(edit)), at: 0)
+            actions.append(("Remove picture", "trash", #selector(remove)))
+        }
+        for (title, symbol, selector) in actions {
+            let item = NSMenuItem(title: title, action: selector, keyEquivalent: ""); item.target = self; item.caperSymbol = symbol
             if selector == #selector(remove) { item.caperRole = .destructive }
             menu.addItem(item)
         }
@@ -205,8 +209,9 @@ private final class NonInteractiveLabel: NSTextField {
     private func imageMenu() -> NSMenu? {
         guard let draft = state.draft, draft.preparedPicture == nil, draft.avatarPicture != nil else { return nil }
         let menu = NSMenu()
-        for (title, selector) in [("Copy image", #selector(copyImage)), ("Copy image link", #selector(copyImageLink)), ("Open in browser", #selector(openImage))] {
-            let item = NSMenuItem(title: title, action: selector, keyEquivalent: ""); item.target = self; menu.addItem(item)
+        for (title, symbol, selector) in [("Copy image", "doc.on.doc", #selector(copyImage)), ("Copy image link", "link", #selector(copyImageLink)),
+                                          ("Open in browser", "arrow.up.right.square", #selector(openImage))] {
+            let item = NSMenuItem(title: title, action: selector, keyEquivalent: ""); item.target = self; item.caperSymbol = symbol; menu.addItem(item)
         }
         return menu
     }
@@ -550,10 +555,11 @@ struct NativeProfileForm: UIViewControllerRepresentable {
                     ? UIImage.animatedImage(with: frames.images.map { UIImage(cgImage: $0) }, duration: frames.durations.reduce(0, +)) : UIImage(cgImage: first)
             } }
         }
-        var actions = [UIAction(title: "Choose a new picture…") { [choose] _ in choose() }, UIAction(title: "Previous pictures") { [state] _ in state.openHistory() }]
+        var actions = [UIAction(title: "Choose a new picture…", image: UIImage(systemName: "photo")) { [choose] _ in choose() },
+                       UIAction(title: "Previous pictures", image: UIImage(systemName: "clock.arrow.circlepath")) { [state] _ in state.openHistory() }]
         if state.hasPicture {
-            actions.insert(UIAction(title: "Edit current picture") { [state] _ in state.editCurrent() }, at: 0)
-            actions.append(UIAction(title: "Remove picture", attributes: .destructive) { [state] _ in state.draft?.removePicture() })
+            actions.insert(UIAction(title: "Edit current picture", image: UIImage(systemName: "pencil")) { [state] _ in state.editCurrent() }, at: 0)
+            actions.append(UIAction(title: "Remove picture", image: UIImage(systemName: "trash"), attributes: .destructive) { [state] _ in state.draft?.removePicture() })
         }
         picture.menu = UIMenu(children: actions)
     }

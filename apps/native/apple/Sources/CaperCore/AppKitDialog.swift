@@ -110,7 +110,7 @@ extension AppKitDialogContent { var initialFocus: NSView? { nil } }
         // Dialog text can be selected and copied, as on web.
         titleLabel.isSelectable = true; detailLabel?.isSelectable = true
         translatesAutoresizingMaskIntoConstraints = false
-        close.setAccessibilityLabel(closeLabel)
+        close.setAccessibilityLabel(closeLabel); close.toolTip = closeLabel
         for row in rows { AppKitKit.fillWidth(row, of: text) }
         let line = AppKitKit.divider()
         addSubview(text); addSubview(close); addSubview(line)

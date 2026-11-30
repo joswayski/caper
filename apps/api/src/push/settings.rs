@@ -76,16 +76,13 @@ struct OverrideInput {
     level: Option<Option<Level>>,
     muted_until: Option<Option<Mute>>,
     voice_started: Option<Option<bool>>,
+    hide_muted_channels: Option<Option<bool>>,
 }
 
-fn override_input(
-    body: &Value,
-    direct: bool,
-    now: DateTime<Utc>,
-) -> Result<OverrideInput, ApiError> {
-    let object = object(body, &["level", "mutedUntil", "voiceStarted"])?;
-    let voice_started = object
-        .get("voiceStarted")
+/// An optional boolean: `None` leaves it, `Some(None)` resets it.
+fn flag(object: &Map<String, Value>, key: &str) -> Result<Option<Option<bool>>, ApiError> {
+    object
+        .get(key)
         .map(|value| {
             if value.is_null() {
                 Ok(None)
@@ -93,7 +90,20 @@ fn override_input(
                 value.as_bool().map(Some).ok_or_else(invalid)
             }
         })
-        .transpose()?;
+        .transpose()
+}
+
+fn override_input(
+    body: &Value,
+    direct: bool,
+    now: DateTime<Utc>,
+) -> Result<OverrideInput, ApiError> {
+    let object = object(
+        body,
+        &["level", "mutedUntil", "voiceStarted", "hideMutedChannels"],
+    )?;
+    let voice_started = flag(object, "voiceStarted")?;
+    let hide_muted_channels = flag(object, "hideMutedChannels")?;
     let level = match object.get("level") {
         None => None,
         Some(Value::Null) => Some(None),
@@ -120,6 +130,7 @@ fn override_input(
         level,
         muted_until,
         voice_started,
+        hide_muted_channels,
     })
 }
 
@@ -130,6 +141,7 @@ struct Stored {
     forever: bool,
     muted_until: Option<DateTime<Utc>>,
     voice_started: Option<bool>,
+    hide_muted_channels: Option<bool>,
 }
 
 impl Stored {
@@ -167,14 +179,15 @@ async fn save(
         None => (false, None),
     };
     sqlx::query_as(&format!(
-        "INSERT INTO public.notification_overrides (user_id, {scope}, level, muted_until, voice_started)
-         VALUES ($1, $2, $4, CASE WHEN $6 THEN 'infinity'::timestamptz ELSE $7 END, $9)
+        "INSERT INTO public.notification_overrides (user_id, {scope}, level, muted_until, voice_started, hide_muted_channels)
+         VALUES ($1, $2, $4, CASE WHEN $6 THEN 'infinity'::timestamptz ELSE $7 END, $9, $11)
          ON CONFLICT (user_id, {scope}) WHERE {scope} IS NOT NULL DO UPDATE SET
              level = CASE WHEN $3 THEN EXCLUDED.level ELSE notification_overrides.level END,
              muted_until = CASE WHEN $5 THEN EXCLUDED.muted_until ELSE notification_overrides.muted_until END,
              voice_started = CASE WHEN $8 THEN EXCLUDED.voice_started ELSE notification_overrides.voice_started END,
+             hide_muted_channels = CASE WHEN $10 THEN EXCLUDED.hide_muted_channels ELSE notification_overrides.hide_muted_channels END,
              updated_at = now()
-         RETURNING {STORED}, voice_started"
+         RETURNING {STORED}, voice_started, hide_muted_channels"
     ))
     .bind(user)
     .bind(id)
@@ -185,6 +198,8 @@ async fn save(
     .bind(until)
     .bind(input.voice_started.is_some())
     .bind(input.voice_started.flatten())
+    .bind(input.hide_muted_channels.is_some())
+    .bind(input.hide_muted_channels.flatten())
     .fetch_one(pool)
     .await
     .map_err(database_error)
@@ -211,7 +226,7 @@ async fn update_space(
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "space not found"))?;
     let stored = save(pool, principal.user.id, "space_id", id, &input).await?;
     Ok(Json(
-        json!({"spaceId": space, "level": stored.level(), "mutedUntil": stored.muted_until(), "voiceStarted": stored.voice_started}),
+        json!({"spaceId": space, "level": stored.level(), "mutedUntil": stored.muted_until(), "voiceStarted": stored.voice_started, "hideMutedChannels": stored.hide_muted_channels}),
     ))
 }
 
@@ -222,7 +237,7 @@ async fn update_channel(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let input = override_input(&body, false, Utc::now())?;
-    if input.voice_started.is_some() {
+    if input.voice_started.is_some() || input.hide_muted_channels.is_some() {
         return Err(invalid());
     }
     let pool = pool(&state)?;
@@ -264,7 +279,7 @@ async fn update_direct(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let input = override_input(&body, true, Utc::now())?;
-    if input.voice_started.is_some() {
+    if input.voice_started.is_some() || input.hide_muted_channels.is_some() {
         return Err(invalid());
     }
     let pool = pool(&state)?;
@@ -317,12 +332,12 @@ async fn settings(pool: &PgPool, user: i64) -> Result<Value, ApiError> {
         account.unwrap_or((None, "whenInactive".into(), true, false, None));
     let rows: Vec<Listed> = sqlx::query_as(
         "SELECT s.external_id AS space_id, c.external_id AS channel_id, c.id IS NOT NULL AND c.space_id IS NULL AS direct,
-                o.level, o.voice_started, COALESCE(o.muted_until = 'infinity', false) AS forever,
+                o.level, o.voice_started, o.hide_muted_channels, COALESCE(o.muted_until = 'infinity', false) AS forever,
                 CASE WHEN o.muted_until > now() AND o.muted_until <> 'infinity' THEN o.muted_until END AS muted_until
          FROM public.notification_overrides o
          LEFT JOIN public.channels c ON c.id=o.channel_id
          LEFT JOIN public.spaces s ON s.id=COALESCE(o.space_id, c.space_id)
-         WHERE o.user_id=$1 AND (o.level IS NOT NULL OR o.muted_until > now() OR o.voice_started IS NOT NULL)
+         WHERE o.user_id=$1 AND (o.level IS NOT NULL OR o.muted_until > now() OR o.voice_started IS NOT NULL OR o.hide_muted_channels IS NOT NULL)
            AND ((s.id IS NOT NULL AND s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members m WHERE m.space_id=s.id AND m.user_id=$1 AND m.deleted_at IS NULL)
                  AND (o.space_id IS NOT NULL
@@ -355,6 +370,7 @@ async fn settings(pool: &PgPool, user: i64) -> Result<Value, ApiError> {
             entry["mutedUntil"] = row.stored.muted_until();
             if !row.direct && entry.get("channelId").is_none() {
                 entry["voiceStarted"] = json!(row.stored.voice_started);
+                entry["hideMutedChannels"] = json!(row.stored.hide_muted_channels);
             }
             entry
         })
@@ -364,6 +380,7 @@ async fn settings(pool: &PgPool, user: i64) -> Result<Value, ApiError> {
         forever: paused_forever,
         muted_until: paused_until,
         voice_started: None,
+        hide_muted_channels: None,
     };
     Ok(json!({
         "level": level.as_deref().and_then(Level::parse).unwrap_or(Level::All).name(),
@@ -476,7 +493,7 @@ mod tests {
             OverrideInput {
                 level: Some(None),
                 muted_until: Some(Some(Mute::Forever)),
-                voice_started: None,
+                ..OverrideInput::default()
             }
         );
         let soon = now + TimeDelta::minutes(15);

@@ -49,6 +49,8 @@ impl Scope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     VoiceStarted(Option<bool>),
+    /// Spaces only: hide the space's muted channels; `None` shows them.
+    HideMutedChannels(Option<bool>),
     /// The account level, or an override where `None` inherits. DMs use
     /// `Nothing` (off) or `None` (on).
     Level(Option<NotificationLevel>),
@@ -441,6 +443,28 @@ impl Notifications {
         self.entry(scope)?.voice_started
     }
 
+    /// Whether the space's menu hides its muted channels from the list.
+    pub fn hide_muted_channels(&self, space: &str) -> bool {
+        self.entry(&Scope::Space(space.into()))
+            .and_then(|entry| entry.hide_muted_channels)
+            .unwrap_or(false)
+    }
+
+    /// Whether the channel list leaves this channel out: its own mute is on
+    /// and its space hides muted channels. The open channel always shows.
+    pub fn hidden_channel(&self, space: &str, channel: &str, now: DateTime<Utc>) -> bool {
+        self.hide_muted_channels(space)
+            && self
+                .mute(
+                    &Scope::Channel {
+                        space: space.into(),
+                        channel: channel.into(),
+                    },
+                    now,
+                )
+                .is_some()
+    }
+
     fn entry(&self, scope: &Scope) -> Option<&NotificationOverride> {
         self.settings
             .as_ref()?
@@ -543,6 +567,7 @@ fn apply(settings: &mut NotificationSettings, scope: &Scope, change: &Change) ->
             let mut entry = previous.clone().unwrap_or_else(|| scope.empty());
             match change {
                 Change::VoiceStarted(enabled) => entry.voice_started = *enabled,
+                Change::HideMutedChannels(hide) => entry.hide_muted_channels = *hide,
                 Change::Level(level) => entry.level = *level,
                 Change::Mute(until) => entry.muted_until = until.clone(),
                 Change::Pause(_) => return None,
@@ -573,7 +598,10 @@ fn set_entry(
 ) {
     overrides.retain(|existing| Scope::of(existing).as_ref() != Some(scope));
     if let Some(entry) = entry.filter(|entry| {
-        entry.level.is_some() || entry.muted_until.is_some() || entry.voice_started.is_some()
+        entry.level.is_some()
+            || entry.muted_until.is_some()
+            || entry.voice_started.is_some()
+            || entry.hide_muted_channels.is_some()
     }) {
         overrides.push(entry);
     }
@@ -694,6 +722,24 @@ mod tests {
         assert!(!notifications.account_voice_started());
         notifications.finish_save(&Scope::Account, Err("offline".into()));
         assert!(notifications.account_voice_started());
+    }
+
+    #[test]
+    fn hide_muted_channels_hides_only_muted_channels_of_that_space() {
+        let mut notifications = loaded();
+        let now = at("2026-10-08T16:00:00Z");
+        // chn1 is muted until 17:00 in spc1; nothing hides until spc1 asks.
+        assert!(!notifications.hidden_channel("spc1", "chn1", now));
+        let space = Scope::Space("spc1".into());
+        assert!(notifications.begin(&space, &Change::HideMutedChannels(Some(true))));
+        assert!(notifications.hide_muted_channels("spc1"));
+        assert!(notifications.hidden_channel("spc1", "chn1", now));
+        assert!(!notifications.hidden_channel("spc1", "chn2", now));
+        assert!(!notifications.hidden_channel("spc2", "chn1", now));
+        // Once the mute ends, the channel shows again.
+        assert!(!notifications.hidden_channel("spc1", "chn1", at("2026-10-08T17:00:01Z")));
+        notifications.finish_save(&space, Err("offline".into()));
+        assert!(!notifications.hide_muted_channels("spc1"));
     }
 
     fn channel() -> Scope {

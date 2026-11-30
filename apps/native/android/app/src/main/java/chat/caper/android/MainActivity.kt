@@ -202,6 +202,7 @@ import chat.caper.android.data.RESENT_CODE_STATUS
 import chat.caper.android.data.TimelineEntry
 import chat.caper.android.data.channelKey
 import chat.caper.android.data.channelMuted
+import chat.caper.android.data.hidesChannel
 import chat.caper.android.data.directKey
 import chat.caper.android.data.directMuted
 import chat.caper.android.data.inheritedLevel
@@ -905,7 +906,7 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
     if (!visible) return
     val shape = MaterialTheme.shapes.small
     val shown = Modifier.entrance(MOTION_FAST, scale = 0.85f).then(modifier)
-    FilledIconButton(
+    LabelTooltip("Send") { FilledIconButton(
         onClick,
         if (enabled) shown.shadow(8.dp, shape, clip = false, ambientColor = Text, spotColor = Text).border(1.dp, Text.copy(alpha = 0.24f), shape) else shown,
         enabled = enabled, shape = shape,
@@ -914,7 +915,7 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
             disabledContainerColor = SurfaceRaised, disabledContentColor = TextMuted,
         ),
     // The paper plane's weight sits up and right of its box: nudge it to look centred.
-    ) { Icon(painterResource(R.drawable.lucide_send), null, Modifier.offset(x = (-1).dp, y = 1.dp).size(20.dp)) }
+    ) { Icon(painterResource(R.drawable.lucide_send), null, Modifier.offset(x = (-1).dp, y = 1.dp).size(20.dp)) } }
 }
 
 /** A space tile lifted in the rail: its place and every tile's centre when it lifted, and where it is now. */
@@ -1122,15 +1123,16 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                                 DropdownMenuItem(
                                     text = { Text("Browse channels") },
                                     onClick = { openThen(space.id) { browse() } },
-                                    leadingIcon = { Icon(painterResource(R.drawable.lucide_hash), null, Modifier.size(16.dp)) },
+                                    leadingIcon = { MenuItemIcon(R.drawable.lucide_search) },
                                 )
                             },
                             after = {
-                                if (owner) DropdownMenuItem({ Text("Invite people…") }, { openThen(space.id) { show(Overlay.InvitePeople()) } })
+                                if (owner) DropdownMenuItem({ Text("Invite people…") }, { openThen(space.id) { show(Overlay.InvitePeople()) } },
+                                    leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
                                 if (owner) DropdownMenuItem({ Text("Space settings") }, { openThen(space.id) { show(Overlay.ManageSpace) } },
-                                    leadingIcon = { Icon(painterResource(R.drawable.lucide_settings), null, Modifier.size(16.dp)) })
+                                    leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
                                 else DropdownMenuItem({ Text("Leave space", color = ErrorText) }, { openThen(space.id) { show(Overlay.LeaveSpace) } },
-                                    leadingIcon = { Icon(painterResource(R.drawable.lucide_log_out), null, Modifier.size(16.dp), tint = ErrorText) })
+                                    leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out, ErrorText) })
                             },
                         )
                     }
@@ -1257,14 +1259,19 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             if (channelVoice && kind == RowVoice.QUIET) RowVoiceJoin(channel.name, joinAction,
                 { joinVoice(channel) }) { viewModel.prepareVoiceJoin(channel) }
             if (owner || notifiable || (channel.joined && !demo)) Box {
-                IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp), tint = TextMuted) }
+                LabelTooltip("Channel options") {
+                    IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp), tint = TextMuted) }
+                }
                 DropdownMenu(channelMenuOpen, closeChannelMenu, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
                     val settingsItem: @Composable () -> Unit = {
-                        if (owner && !channel.private && !channel.direct) DropdownMenuItem(text = { Text("Invite people…", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.InvitePeople(channel.id)) })
-                        if (owner) DropdownMenuItem(text = { Text("Channel settings", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.ManageChannel(channel)) })
+                        if (owner && !channel.private && !channel.direct) DropdownMenuItem(text = { Text("Invite people…", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.InvitePeople(channel.id)) },
+                            leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
+                        if (owner) DropdownMenuItem(text = { Text("Channel settings", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.ManageChannel(channel)) },
+                            leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
                     }
                     val leaveItem: @Composable () -> Unit = {
-                        if (channel.joined && !demo) DropdownMenuItem(text = { Text("Leave channel", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.LeaveChannel(channel)) }, modifier = Modifier.semantics { contentDescription = "Leave ${channel.name}" })
+                        if (channel.joined && !demo) DropdownMenuItem(text = { Text("Leave channel", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.LeaveChannel(channel)) }, modifier = Modifier.semantics { contentDescription = "Leave ${channel.name}" },
+                            leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out) })
                     }
                     if (notifiable) ScopeMenuContent(
                         channelMenuPage, { channelMenuPage = it }, "channel", settings?.override(channelKey(channel.id)), settings?.inheritedLevel(spaceId),
@@ -1370,11 +1377,12 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                                         channelQuery = ""
                                         closeSpaceMenu()
                                     },
-                                    leadingIcon = { Icon(painterResource(R.drawable.lucide_hash), null, Modifier.size(16.dp)) },
+                                    leadingIcon = { MenuItemIcon(if (browsing) R.drawable.lucide_hash else R.drawable.lucide_search) },
                                 )
                             },
                             after = {
-                                if (owner) DropdownMenuItem({ Text("Invite people…") }, { closeSpaceMenu(); show(Overlay.InvitePeople()) })
+                                if (owner) DropdownMenuItem({ Text("Invite people…") }, { closeSpaceMenu(); show(Overlay.InvitePeople()) },
+                                    leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
                                 pictureOf(detail.space.iconAsset, detail.space.iconUrl)?.let { icon ->
                                     DropdownMenuItem({ Text("Copy space icon link") }, {
                                         closeSpaceMenu()
@@ -1384,17 +1392,17 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                                         }.isSuccess
                                         if (!copied) android.widget.Toast.makeText(context, "Couldn’t copy. Try again.", android.widget.Toast.LENGTH_SHORT).show()
                                         else if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) android.widget.Toast.makeText(context, "Space icon link copied.", android.widget.Toast.LENGTH_SHORT).show()
-                                    }, leadingIcon = { Icon(painterResource(R.drawable.lucide_link), null, Modifier.size(16.dp)) })
+                                    }, leadingIcon = { MenuItemIcon(R.drawable.lucide_link) })
                                 }
                                 if (owner) DropdownMenuItem({ Text("Space settings") }, { closeSpaceMenu(); show(Overlay.ManageSpace) },
-                                    leadingIcon = { Icon(painterResource(R.drawable.lucide_settings), null, Modifier.size(16.dp)) })
+                                    leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
                                 else DropdownMenuItem({ Text("Leave space", color = ErrorText) }, { closeSpaceMenu(); show(Overlay.LeaveSpace) },
-                                    leadingIcon = { Icon(painterResource(R.drawable.lucide_log_out), null, Modifier.size(16.dp), tint = ErrorText) })
+                                    leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out, ErrorText) })
                             },
                         )
                     }
                 } else Text("Caper", Modifier.weight(1f), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (closeNavigation != null) IconButton(closeNavigation) { Icon(painterResource(R.drawable.lucide_x), "Close navigation", tint = TextMuted) }
+                if (closeNavigation != null) LabelTooltip("Close") { IconButton(closeNavigation) { Icon(painterResource(R.drawable.lucide_x), "Close navigation", tint = TextMuted) } }
             }
             if (detail != null) NotificationSaveError(state.notificationErrors[spaceKey(detail.space.id)]) { viewModel.dismissNotificationError(spaceKey(detail.space.id)) }
             HorizontalDivider(color = Border)
@@ -1445,28 +1453,30 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     Text((detail?.channels?.count { it.joined } ?: 0).toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
                 }
                 if (owner) {
-                    IconButton({ show(Overlay.CreateChannel()) }, enabled = canCreateChannel, modifier = Modifier.semantics {
-                        if (!canCreateChannel) stateDescription = "Channel limit reached (${state.limits?.channelsPerSpace ?: 100})"
-                    }) { Icon(painterResource(R.drawable.lucide_plus), "Create channel", tint = if (canCreateChannel) TextMuted else TextMuted.copy(alpha = 0.4f)) }
+                    LabelTooltip("Create channel") {
+                        IconButton({ show(Overlay.CreateChannel()) }, enabled = canCreateChannel, modifier = Modifier.semantics {
+                            if (!canCreateChannel) stateDescription = "Channel limit reached (${state.limits?.channelsPerSpace ?: 100})"
+                        }) { Icon(painterResource(R.drawable.lucide_plus), "Create channel", tint = if (canCreateChannel) TextMuted else TextMuted.copy(alpha = 0.4f)) }
+                    }
                     Box {
-                        IconButton({ channelMenuOpen = true }) { Icon(painterResource(R.drawable.lucide_ellipsis), "Channel options", tint = TextMuted) }
+                        LabelTooltip("Channel options") { IconButton({ channelMenuOpen = true }) { Icon(painterResource(R.drawable.lucide_ellipsis), "Channel options", tint = TextMuted) } }
                         DropdownMenu(channelMenuOpen, { channelMenuOpen = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
                             DropdownMenuItem(
                                 text = { Text("Create channel", fontSize = 13.sp) },
-                                leadingIcon = { Icon(painterResource(R.drawable.lucide_plus), null) },
+                                leadingIcon = { MenuItemIcon(R.drawable.lucide_plus) },
                                 enabled = canCreateChannel,
                                 onClick = { channelMenuOpen = false; show(Overlay.CreateChannel()) },
                             )
                             DropdownMenuItem(
                                 text = { Text("Create category", fontSize = 13.sp) },
-                                leadingIcon = { Icon(painterResource(R.drawable.lucide_folder_plus), null) },
+                                leadingIcon = { MenuItemIcon(R.drawable.lucide_folder_plus) },
                                 enabled = (detail?.categories?.size ?: 0) < CATEGORY_LIMIT,
                                 onClick = { channelMenuOpen = false; show(Overlay.EditCategory()) },
                             )
                             // Every item has an icon, so the labels line up (web).
                             DropdownMenuItem(
                                 text = { Text(if (channelsExpanded) "Collapse channels" else "Expand channels", fontSize = 13.sp) },
-                                leadingIcon = { Icon(painterResource(if (channelsExpanded) R.drawable.lucide_chevrons_down_up else R.drawable.lucide_chevrons_up_down), null) },
+                                leadingIcon = { MenuItemIcon(if (channelsExpanded) R.drawable.lucide_chevrons_down_up else R.drawable.lucide_chevrons_up_down) },
                                 onClick = { channelMenuOpen = false; setChannelsExpanded(!channelsExpanded) },
                             )
                         }
@@ -1491,13 +1501,17 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             )
             // One pass over the unread spaces, instead of one per row.
             val unreadChannelIds = remember(state.unreadSpaces) { state.unreadSpaces.flatMapTo(HashSet()) { space -> space.channels.map { it.id } } }
+            // "Hide muted channels" leaves channels with their own mute out of the joined list, except the open
+            // channel and your call's; Browse still lists every channel.
+            val keptChannels = setOf(state.selectedChannel?.id, callRowId)
             if (detail != null) sections.forEach { section ->
                 val category = section.category
                 val open = channelsExpanded && (category == null || category.id !in collapsedCategories)
+                val visible = if (browsing) section.channels else section.channels.filterNot { settings.hidesChannel(detail.space.id, it.id, now, keptChannels) }
                 val rows = if (category == null && browsing) section.channels
-                    else listedChannels(section.channels, { open && it.joined }, voiceOf)
-                // Members see the categories that hold their channels; owners also see empty ones to fill.
-                if (category != null && (owner || rows.isNotEmpty() || section.channels.any { it.joined })) key("category:${category.id}") {
+                    else listedChannels(visible, { open && it.joined }, voiceOf)
+                // Members see the categories that hold their (shown) channels; owners also see empty ones to fill.
+                if (category != null && (owner || rows.isNotEmpty() || visible.any { it.joined })) key("category:${category.id}") {
                     CategoryHeading(
                         category, section.channels.count { it.joined }, open, owner, canCreateChannel, state.limits?.channelsPerSpace ?: 100,
                         toggle = {
@@ -1586,7 +1600,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 // The heading starts on the avatars' left edge (row 16dp + inset 9dp + avatar margin 3dp).
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 28.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Direct messages", Modifier.weight(1f), color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    IconButton({ show(Overlay.StartDirect) }) { Icon(painterResource(R.drawable.lucide_plus), "New direct message", tint = TextMuted) }
+                    LabelTooltip("New message") { IconButton({ show(Overlay.StartDirect) }) { Icon(painterResource(R.drawable.lucide_plus), "New direct message", tint = TextMuted) } }
                 }
                 // Requests sit at the top of the section and never add to unread dots.
                 val requests = messageRequests(state.directConversations)
@@ -1649,7 +1663,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                             }
                             if (unread) DirectUnreadBadge(direct.unreadCount)
                             Box {
-                                IconButton(openOptions, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "$title options", Modifier.size(18.dp), tint = TextMuted) }
+                                LabelTooltip("Options") { IconButton(openOptions, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "$title options", Modifier.size(18.dp), tint = TextMuted) } }
                                 DirectOptionsMenu(optionsOpen, { optionsOpen = false }, settings?.override(directKey(direct.id)), settings != null && directKey(direct.id) !in state.notificationSaving,
                                     leaveGroup = if (group != null) { { show(Overlay.LeaveGroup(direct.id)) } } else null) {
                                     viewModel.setDirectNotifications(direct.id, it)
@@ -1816,11 +1830,11 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             Text("Members", Modifier.padding(end = 6.dp), color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             if (!detail.space.demo) Text((detail.memberCount ?: members.size).toString(), color = TextMuted, fontSize = 10.sp, style = TabularNumbers)
             Spacer(Modifier.weight(1f))
-            if (!detail.space.demo && !searching) IconButton({ searching = true }, Modifier.size(48.dp)) {
-                Icon(painterResource(R.drawable.lucide_search), "Search members", tint = TextMuted)
+            if (!detail.space.demo && !searching) LabelTooltip("Search members") {
+                IconButton({ searching = true }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_search), "Search members", tint = TextMuted) }
             }
-            if (close != null) IconButton({ close(); viewModel.returnFocusToComposer(null) }, Modifier.size(48.dp)) {
-                Icon(painterResource(R.drawable.lucide_x), "Close member list", tint = TextMuted)
+            if (close != null) LabelTooltip("Close") {
+                IconButton({ close(); viewModel.returnFocusToComposer(null) }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_x), "Close member list", tint = TextMuted) }
             }
         }
         HorizontalDivider(color = Border)
@@ -1997,14 +2011,16 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             if (!narrow && BuildConfig.ENABLE_NATIVE_VOICE) {
                 // Web: mute and deafen wait while the Audio test holds the microphone.
                 val monitoring = Modifier.semantics { if (voice.monitoring) stateDescription = "Stop mic test to change mute" }
-                IconButton({ Haptics.toggle(view, on = !voice.muted); VoiceCallService.toggleMute(context) }, Modifier.size(40.dp).then(monitoring).then(if (voice.muted) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.muted) painterResource(R.drawable.lucide_mic_off) else painterResource(R.drawable.lucide_mic), if (voice.muted) "Unmute microphone" else "Mute microphone", Modifier.size(18.dp), tint = if (voice.muted) VoiceOff else TextMuted) }
+                LabelTooltip(if (voice.muted) "Unmute" else "Mute") { IconButton({ Haptics.toggle(view, on = !voice.muted); VoiceCallService.toggleMute(context) }, Modifier.size(40.dp).then(monitoring).then(if (voice.muted) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.muted) painterResource(R.drawable.lucide_mic_off) else painterResource(R.drawable.lucide_mic), if (voice.muted) "Unmute microphone" else "Mute microphone", Modifier.size(18.dp), tint = if (voice.muted) VoiceOff else TextMuted) } }
                 AudioOptionsMenu(input = true, voice = voice)
-                IconButton({ Haptics.toggle(view, on = !voice.deafened); VoiceCallService.toggleDeafen(context) }, Modifier.size(40.dp).semantics { if (voice.monitoring) stateDescription = "Stop mic test to change deafen" }.then(if (voice.deafened) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.deafened) painterResource(R.drawable.lucide_volume_x) else painterResource(R.drawable.lucide_headphones), if (voice.deafened) "Undeafen audio" else "Deafen audio", Modifier.size(18.dp), tint = if (voice.deafened) VoiceOff else TextMuted) }
+                LabelTooltip(if (voice.deafened) "Undeafen" else "Deafen") { IconButton({ Haptics.toggle(view, on = !voice.deafened); VoiceCallService.toggleDeafen(context) }, Modifier.size(40.dp).semantics { if (voice.monitoring) stateDescription = "Stop mic test to change deafen" }.then(if (voice.deafened) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.deafened) painterResource(R.drawable.lucide_volume_x) else painterResource(R.drawable.lucide_headphones), if (voice.deafened) "Undeafen audio" else "Deafen audio", Modifier.size(18.dp), tint = if (voice.deafened) VoiceOff else TextMuted) } }
                 AudioOptionsMenu(input = false, voice = voice)
             }
             if (state.account != null) DoNotDisturbButton(state, viewModel)
-            IconButton({ show(Overlay.Settings) }, Modifier.size(40.dp).then(LocalSettingsFocus.current?.let { Modifier.focusRequester(it) } ?: Modifier)) {
-                Icon(painterResource(R.drawable.lucide_settings), "User Settings", Modifier.size(18.dp), tint = TextMuted)
+            LabelTooltip("User Settings") {
+                IconButton({ show(Overlay.Settings) }, Modifier.size(40.dp).then(LocalSettingsFocus.current?.let { Modifier.focusRequester(it) } ?: Modifier)) {
+                    Icon(painterResource(R.drawable.lucide_settings), "User Settings", Modifier.size(18.dp), tint = TextMuted)
+                }
             }
         }
       }
@@ -2231,8 +2247,10 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             Box(Modifier.weight(1f)) {
                 Column(Modifier.fillMaxSize().threadBackSwipe(swipeToClose, dragThread, settleThread)) {
                     Row(Modifier.fillMaxWidth().height(53.dp).padding(start = 4.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(viewModel::closeThread, Modifier.size(48.dp)) {
-                            Icon(painterResource(R.drawable.lucide_chevron_left), if (direct) "Back to conversation" else "Back to channel", Modifier.size(20.dp), tint = TextMuted)
+                        LabelTooltip("Back") {
+                            IconButton(viewModel::closeThread, Modifier.size(48.dp)) {
+                                Icon(painterResource(R.drawable.lucide_chevron_left), if (direct) "Back to conversation" else "Back to channel", Modifier.size(20.dp), tint = TextMuted)
+                            }
                         }
                         Text("Thread · $conversation", Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -2458,10 +2476,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     .browseSwipeRegion(LocalBrowseDrawer.current, enabled = narrow && !membersVisible && !channelMenuOpen)
                     .browseSwipeRegion(LocalMembersDrawer.current, enabled = narrow && !channelMenuOpen && !channel.direct && joined && visit == null),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (visit != null) IconButton(viewModel::closeVisit, Modifier.size(48.dp)) {
-                        Icon(painterResource(R.drawable.lucide_arrow_right), "Back to Feedback", Modifier.size(20.dp).graphicsLayer { rotationZ = 180f }, tint = TextMuted)
-                    } else if (narrow) IconButton(openNavigation, Modifier.size(48.dp)) {
-                        Icon(painterResource(R.drawable.lucide_arrow_right), "Back to Browse", Modifier.size(20.dp).graphicsLayer { rotationZ = 180f }, tint = TextMuted)
+                    if (visit != null) LabelTooltip("Back") {
+                        IconButton(viewModel::closeVisit, Modifier.size(48.dp)) {
+                            Icon(painterResource(R.drawable.lucide_arrow_right), "Back to Feedback", Modifier.size(20.dp).graphicsLayer { rotationZ = 180f }, tint = TextMuted)
+                        }
+                    } else if (narrow) LabelTooltip("Back") {
+                        IconButton(openNavigation, Modifier.size(48.dp)) {
+                            Icon(painterResource(R.drawable.lucide_arrow_right), "Back to Browse", Modifier.size(20.dp).graphicsLayer { rotationZ = 180f }, tint = TextMuted)
+                        }
                     }
                     if (group != null) GroupAvatar(group, state.account?.id, 28.dp, ring = SurfaceConversation)
                     else if (visit == null && channel.direct) state.selectedDirect?.peer?.let { peer ->
@@ -2481,17 +2503,19 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     } else Text(title, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (callable != null && channelVoice) DirectCallButton(channel.name, activeHere,
                         voiceJoinAction(state, voice, pendingVoiceJoin, channel), othersInCall = voicePeople.isNotEmpty() && !activeHere) { joinVoice(channel) }
-                    if (!narrow) IconButton({ showingPins = !showingPins }, Modifier.size(48.dp)) {
-                        Icon(painterResource(R.drawable.lucide_pin), "Pins", Modifier.size(20.dp), tint = TextMuted)
+                    if (!narrow) LabelTooltip("Pins") {
+                        IconButton({ showingPins = !showingPins }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_pin), "Pins", Modifier.size(20.dp), tint = TextMuted) }
                     }
                     // Web's wide header: Group settings right of Pins (Leave group is in the settings and the row's options).
-                    if (!narrow && group != null) IconButton({ show(Overlay.GroupSettings(channel.id)) }, Modifier.size(48.dp)) {
-                        Icon(painterResource(R.drawable.lucide_users), "Group settings", Modifier.size(20.dp), tint = TextMuted)
+                    if (!narrow && group != null) LabelTooltip("Group settings") {
+                        IconButton({ show(Overlay.GroupSettings(channel.id)) }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_users), "Group settings", Modifier.size(20.dp), tint = TextMuted) }
                     }
                     // Right of Pins and the same size, as on web.
-                    if (!narrow && !channel.direct && joined && visit == null) IconButton(toggleMembers, Modifier.size(48.dp)) {
-                        Icon(painterResource(R.drawable.lucide_users), if (membersVisible) "Hide member list" else "Show member list",
-                            Modifier.size(20.dp), tint = if (membersVisible) Text else TextMuted)
+                    if (!narrow && !channel.direct && joined && visit == null) LabelTooltip(if (membersVisible) "Hide member list" else "Show member list") {
+                        IconButton(toggleMembers, Modifier.size(48.dp)) {
+                            Icon(painterResource(R.drawable.lucide_users), if (membersVisible) "Hide member list" else "Show member list",
+                                Modifier.size(20.dp), tint = if (membersVisible) Text else TextMuted)
+                        }
                     }
                     if (!channel.direct && !joined) Button({ viewModel.joinChannel(channel) }, enabled = !state.busy, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { Text("Join channel") }
                     if (!live && showConnection) Text(if (state.gateway == GatewayStatus.ERROR || state.messagesError != null) "Offline" else "Connecting…", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -2501,12 +2525,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
                     DropdownMenuItem(
                         text = { Text("Pins", fontSize = 14.sp) },
-                        leadingIcon = { Icon(painterResource(R.drawable.lucide_pin), null, Modifier.size(18.dp), tint = TextMuted) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_pin) },
                         onClick = { channelMenuOpen = false; showingPins = true },
                     )
                     if (!channel.direct && joined && visit == null) DropdownMenuItem(
                         text = { Text(if (membersVisible) "Hide members" else "Members", fontSize = 14.sp) },
-                        leadingIcon = { Icon(painterResource(R.drawable.lucide_users), null, Modifier.size(18.dp), tint = TextMuted) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_users) },
                         trailingIcon = if (memberCount != null) { { Text("$memberCount", color = TextMuted, fontSize = 13.sp, style = TabularNumbers) } } else null,
                         onClick = { channelMenuOpen = false; toggleMembers() },
                     )
@@ -2514,18 +2538,18 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     if (group != null) {
                         DropdownMenuItem(
                             text = { Text("Group settings", fontSize = 14.sp) },
-                            leadingIcon = { Icon(painterResource(R.drawable.lucide_users), null, Modifier.size(18.dp), tint = TextMuted) },
+                            leadingIcon = { MenuItemIcon(R.drawable.lucide_users) },
                             onClick = { channelMenuOpen = false; show(Overlay.GroupSettings(channel.id)) },
                         )
                         DropdownMenuItem(
                             text = { Text("Leave group", fontSize = 14.sp) },
-                            leadingIcon = { Icon(painterResource(R.drawable.lucide_log_out), null, Modifier.size(18.dp), tint = TextMuted) },
+                            leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out) },
                             onClick = { channelMenuOpen = false; show(Overlay.LeaveGroup(channel.id)) },
                         )
                     }
                     if (direct != null && directPeer != null && (direct.blocked || directPeer.canBlock)) DropdownMenuItem(
                         text = { Text(if (direct.blocked) "Unblock" else "Block", fontSize = 14.sp, color = if (direct.blocked) Text else ErrorText) },
-                        leadingIcon = { Spacer(Modifier.size(18.dp)) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_ban, if (direct.blocked) null else ErrorText) },
                         onClick = { channelMenuOpen = false; toggleBlock() },
                     )
                 }
@@ -3900,8 +3924,10 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                 )
             }
             if (message.reactions.isNotEmpty() && canReact) {
-                IconButton({ openPicker(message) }, modifier = Modifier.size(48.dp)) {
-                    Icon(painterResource(R.drawable.lucide_smile), "Add reaction", Modifier.size(18.dp), tint = TextMuted)
+                LabelTooltip("Add reaction") {
+                    IconButton({ openPicker(message) }, modifier = Modifier.size(48.dp)) {
+                        Icon(painterResource(R.drawable.lucide_smile_plus), "Add reaction", Modifier.size(18.dp), tint = TextMuted)
+                    }
                 }
             }
         }
@@ -4024,8 +4050,10 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                             },
                         ) { EmojiImage(emoji, null, Modifier.size(24.dp)) }
                     }
-                    IconButton(openPicker, enabled = canReact, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                        Icon(painterResource(R.drawable.lucide_plus), "Add reaction", Modifier.size(18.dp), tint = TextMuted)
+                    LabelTooltip("Add reaction", Modifier.weight(1f)) {
+                        IconButton(openPicker, enabled = canReact, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Icon(painterResource(R.drawable.lucide_smile_plus), "Add reaction", Modifier.size(18.dp), tint = TextMuted)
+                        }
                     }
                 }
             }
@@ -4037,33 +4065,34 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                         onReply?.let { SheetAction("Reply in thread", icon = R.drawable.lucide_thread, onClick = it); HorizontalDivider(color = Border) }
                     }
                     if (!deleted && state.account != null && (message.forward == null || message.forward.message != null)) {
-                        SheetAction("Forward message", onClick = forward)
+                        SheetAction("Forward message", icon = R.drawable.lucide_forward, onClick = forward)
                         HorizontalDivider(color = Border)
                     }
-                    if (!deleted) onEdit?.let { SheetAction("Edit message", onClick = it); HorizontalDivider(color = Border) }
-                    if (!deleted && message.forward == null && message.revision > 1) onHistory?.let { SheetAction("Message history", onClick = it); HorizontalDivider(color = Border) }
+                    if (!deleted) onEdit?.let { SheetAction("Edit message", icon = R.drawable.lucide_pencil, onClick = it); HorizontalDivider(color = Border) }
+                    if (!deleted && message.forward == null && message.revision > 1) onHistory?.let { SheetAction("Message history", icon = R.drawable.lucide_history, onClick = it); HorizontalDivider(color = Border) }
                     // Web, Apple and desktop: who reacted, from the first reaction's tab.
-                    if (!deleted && message.reactions.isNotEmpty()) onViewReactions?.let { SheetAction("View reactions", onClick = it); HorizontalDivider(color = Border) }
+                    if (!deleted && message.reactions.isNotEmpty()) onViewReactions?.let { SheetAction("View reactions", icon = R.drawable.lucide_users, onClick = it); HorizontalDivider(color = Border) }
                     if (canReact) {
                         val saving = state.pinSaves[message.id]?.saving == true
-                        SheetAction(if (saving) "Saving…" else if (message.pin == null) "Pin message" else "Unpin message", enabled = !saving) { setPin(message.id, message.pin == null) }
+                        SheetAction(if (saving) "Saving…" else if (message.pin == null) "Pin message" else "Unpin message", enabled = !saving,
+                            icon = if (message.pin == null) R.drawable.lucide_pin else R.drawable.lucide_pin_off) { setPin(message.id, message.pin == null) }
                         HorizontalDivider(color = Border)
                     }
                     // An attachment-only message has no text to copy.
                     links.forEach { (label, href) ->
-                        SheetAction("Open link: $label") { openExternalLink(uriHandler, href); onDismiss() }
-                        SheetAction("Copy link: $label") { copy("Link", href, "Link copied.") }
+                        SheetAction("Open link: $label", icon = R.drawable.lucide_external_link) { openExternalLink(uriHandler, href); onDismiss() }
+                        SheetAction("Copy link: $label", icon = R.drawable.lucide_link) { copy("Link", href, "Link copied.") }
                         HorizontalDivider(color = Border)
                     }
                     if (message.content.text.isNotBlank()) {
-                        SheetAction("Copy text") { copy("Message text", message.content.text, "Text copied.") }
+                        SheetAction("Copy text", icon = R.drawable.lucide_copy) { copy("Message text", message.content.text, "Text copied.") }
                         HorizontalDivider(color = Border)
                     }
-                    SheetAction("Copy link") { copy("Message link", chat.caper.android.data.messageLinkUrl(message.channelId, message.id), "Link copied.") }
-                    if (!deleted) onMarkUnread?.let { HorizontalDivider(color = Border); SheetAction("Mark unread") { onDismiss(); it() } }
+                    SheetAction("Copy link", icon = R.drawable.lucide_link) { copy("Message link", chat.caper.android.data.messageLinkUrl(message.channelId, message.id), "Link copied.") }
+                    if (!deleted) onMarkUnread?.let { HorizontalDivider(color = Border); SheetAction("Mark unread", icon = R.drawable.lucide_eye_off) { onDismiss(); it() } }
                     blockLabel?.let { label ->
                         HorizontalDivider(color = Border)
-                        SheetAction(label, if (label.startsWith("Block")) ErrorText else Text, onClick = onBlock)
+                        SheetAction(label, if (label.startsWith("Block")) ErrorText else Text, icon = R.drawable.lucide_ban, onClick = onBlock)
                     }
                     if (!deleted) onDelete?.let {
                         HorizontalDivider(color = Border)
@@ -4079,11 +4108,13 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
  * One item of the message actions list: neutral like its siblings, and pressed edge to edge (the
  * list's rounded corners clip it) rather than as a pill inside the row.
  */
-@Composable private fun SheetAction(label: String, color: Color = Text, enabled: Boolean = true, icon: Int? = null, onClick: () -> Unit) = TextButton(
+@Composable private fun SheetAction(label: String, color: Color = Text, enabled: Boolean = true, icon: Int, onClick: () -> Unit) = TextButton(
     onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled, shape = RectangleShape,
     colors = ButtonDefaults.textButtonColors(contentColor = color),
 ) {
-    icon?.let { Icon(painterResource(it), contentDescription = null, Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)) }
+    // Muted like menu icons; a destructive action's icon takes its red. Every action has one, so labels line up.
+    Icon(painterResource(icon), contentDescription = null, Modifier.size(18.dp), tint = if (color == Text) TextMuted else LocalContentColor.current)
+    Spacer(Modifier.width(12.dp))
     Text(label, Modifier.fillMaxWidth())
 }
 
@@ -4127,7 +4158,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                     retryPin = viewModel::retryPin, dismissPinError = viewModel::dismissPinError,
                     onAttachmentFailed = viewModel::reportAttachmentFailure)
                 Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 18.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ actionTarget = message }) { Icon(painterResource(R.drawable.lucide_ellipsis), "Message actions for ${message.author.name}", tint = TextMuted) }
+                    LabelTooltip("More") { IconButton({ actionTarget = message }) { Icon(painterResource(R.drawable.lucide_ellipsis), "Message actions for ${message.author.name}", tint = TextMuted) } }
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(goToMessage, Modifier.heightIn(min = 44.dp), enabled = !state.loadingMessageContext, shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors()) {
@@ -4661,8 +4692,10 @@ internal fun insertEmojiAtSelection(value: TextFieldValue, emoji: String): TextF
     insert: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    IconButton({ open = true; interaction(true) }, Modifier.size(48.dp).semantics { contentDescription = "Emojis, GIFs and stickers" }, enabled = enabled) {
-        Icon(painterResource(R.drawable.lucide_smile), null, Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
+    LabelTooltip("Emoji") {
+        IconButton({ open = true; interaction(true) }, Modifier.size(48.dp).semantics { contentDescription = "Emojis, GIFs and stickers" }, enabled = enabled) {
+            Icon(painterResource(R.drawable.lucide_smile), null, Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
+        }
     }
     if (open) ComposerMediaPicker(load, mediaAvailable, { open = false; interaction(false) }, { gif, kind, query -> enabled && sendMedia(gif, kind, query) }) { emoji ->
         open = false; interaction(false)
@@ -4729,7 +4762,7 @@ internal fun insertEmojiAtSelection(value: TextFieldValue, emoji: String): TextF
             }
         }
         val docked = dock?.open == true
-        IconButton({
+        LabelTooltip(if (docked) "Close attachments" else "Attach") { IconButton({
             when {
                 dock == null -> { open = true; interaction(true) }
                 // The ✕ goes back to typing.
@@ -4742,7 +4775,7 @@ internal fun insertEmojiAtSelection(value: TextFieldValue, emoji: String): TextF
         }, enabled = enabled, interactionSource = attachInteractions) {
             Icon(painterResource(if (docked) R.drawable.lucide_x else R.drawable.lucide_plus), null, Modifier.size(20.dp),
                 tint = if (!enabled) TextMuted.copy(alpha = 0.4f) else if (open || docked) Text else TextMuted)
-        }
+        } }
         val camera: (Boolean) -> Unit = { video ->
             val uri = cameraCaptureUri(context, video)
             if (uri != null) {
@@ -4766,27 +4799,29 @@ internal fun insertEmojiAtSelection(value: TextFieldValue, emoji: String): TextF
         return
     }
     Box {
-        IconButton({ open = true; interaction(true) }, Modifier.size(48.dp).semantics {
-            contentDescription = "Attach files"
-            if (disabledReason != null) stateDescription = disabledReason
-        }, enabled = enabled) {
-            Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
+        LabelTooltip("Attach") {
+            IconButton({ open = true; interaction(true) }, Modifier.size(48.dp).semantics {
+                contentDescription = "Attach files"
+                if (disabledReason != null) stateDescription = disabledReason
+            }, enabled = enabled) {
+                Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
+            }
         }
         DropdownMenu(open, { open = false; interaction(picking) }, containerColor = SurfaceRaised, border = BorderStroke(1.dp, Border)) {
-            DropdownMenuItem(text = { Text("Photos and videos", fontSize = 13.sp) }, onClick = {
+            DropdownMenuItem(text = { Text("Photos and videos", fontSize = 13.sp) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_image) }, onClick = {
                 if (pick != null) { open = false; pick(true); return@DropdownMenuItem }
                 open = false; picking = true
                 runCatching { media.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
                     .onFailure { picking = false; interaction(false) }
             })
-            DropdownMenuItem(text = { Text("Files", fontSize = 13.sp) }, onClick = {
+            DropdownMenuItem(text = { Text("Files", fontSize = 13.sp) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_file) }, onClick = {
                 if (pick != null) { open = false; pick(false); return@DropdownMenuItem }
                 open = false; picking = true
                 runCatching { documents.launch(arrayOf("*/*")) }
                     .onFailure { picking = false; interaction(false) }
             })
             paste?.let { paste ->
-                DropdownMenuItem(text = { Text("Paste from clipboard", fontSize = 13.sp) }, onClick = {
+                DropdownMenuItem(text = { Text("Paste from clipboard", fontSize = 13.sp) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_clipboard_paste) }, onClick = {
                     open = false; interaction(false)
                     paste()
                 })
@@ -5669,12 +5704,12 @@ internal fun counterTone(count: Int): Color {
                 Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp), tint = TextMuted)
             }
             DropdownMenu(open, { open = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
-                DropdownMenuItem({ Text("No category", fontSize = 13.sp) }, { open = false; changed(null) })
+                DropdownMenuItem({ Text("No category", fontSize = 13.sp) }, { open = false; changed(null) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_folder) })
                 categories.forEach { category ->
                     DropdownMenuItem(
                         text = { Text(category.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         onClick = { open = false; changed(category.id) },
-                        leadingIcon = category.emoji.let { emoji -> if (emoji != null) { { EmojiImage(emoji, null, Modifier.size(18.dp)) } } else null },
+                        leadingIcon = { category.emoji?.let { EmojiImage(it, null, Modifier.size(18.dp)) } ?: MenuItemIcon(R.drawable.lucide_folder) },
                         modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = categoryLabel(category) },
                     )
                 }

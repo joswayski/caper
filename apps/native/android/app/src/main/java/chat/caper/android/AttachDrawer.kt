@@ -521,8 +521,8 @@ private fun formatDuration(ms: Long): String {
     ) {
         Icon(painterResource(R.drawable.lucide_camera), null, Modifier.size(26.dp), tint = TextMuted)
         DropdownMenu(menu, { menu = false }, containerColor = SurfaceRaised, border = BorderStroke(1.dp, Border)) {
-            DropdownMenuItem(text = { Text("Take photo", fontSize = 13.sp) }, onClick = { menu = false; camera(false) })
-            DropdownMenuItem(text = { Text("Record video", fontSize = 13.sp) }, onClick = { menu = false; camera(true) })
+            DropdownMenuItem(text = { Text("Take photo", fontSize = 13.sp) }, onClick = { menu = false; camera(false) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_camera) })
+            DropdownMenuItem(text = { Text("Record video", fontSize = 13.sp) }, onClick = { menu = false; camera(true) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_video) })
         }
     }
 }

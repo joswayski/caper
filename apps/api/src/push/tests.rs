@@ -1348,7 +1348,7 @@ async fn device_settings_and_override_routes_validate_and_logout_revokes(pool: P
         put_json(app, &space_path, &alice.token, json!({"level": "mentions"})).await,
         (
             StatusCode::OK,
-            json!({"spaceId": space_external, "level": "mentions", "mutedUntil": null, "voiceStarted": null})
+            json!({"spaceId": space_external, "level": "mentions", "mutedUntil": null, "voiceStarted": null, "hideMutedChannels": null})
         )
     );
     assert_eq!(
@@ -1360,7 +1360,52 @@ async fn device_settings_and_override_routes_validate_and_logout_revokes(pool: P
         )
         .await
         .1,
-        json!({"spaceId": space_external, "level": "mentions", "mutedUntil": soon_text, "voiceStarted": null})
+        json!({"spaceId": space_external, "level": "mentions", "mutedUntil": soon_text, "voiceStarted": null, "hideMutedChannels": null})
+    );
+    // Hide muted channels is space-only, and null resets it.
+    assert_eq!(
+        put_json(
+            app,
+            &space_path,
+            &alice.token,
+            json!({"hideMutedChannels": true})
+        )
+        .await
+        .1["hideMutedChannels"],
+        json!(true)
+    );
+    assert_eq!(
+        put_json(
+            app,
+            &space_path,
+            &alice.token,
+            json!({"hideMutedChannels": "yes"})
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        put_json(
+            app,
+            &channel_path(&general),
+            &alice.token,
+            json!({"hideMutedChannels": true})
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        put_json(
+            app,
+            &space_path,
+            &alice.token,
+            json!({"hideMutedChannels": null})
+        )
+        .await
+        .1["hideMutedChannels"],
+        Value::Null
     );
     assert_eq!(
         put_json(app, &space_path, &alice.token, json!({"level": "loud"})).await,
@@ -1466,7 +1511,7 @@ async fn device_settings_and_override_routes_validate_and_logout_revokes(pool: P
     assert_eq!(
         get_settings(app, &alice.token).await.1["overrides"],
         json!([
-            {"spaceId": space_external, "level": "mentions", "mutedUntil": soon_text, "voiceStarted": null},
+            {"spaceId": space_external, "level": "mentions", "mutedUntil": soon_text, "voiceStarted": null, "hideMutedChannels": null},
             {"spaceId": space_external, "channelId": secret, "level": "all", "mutedUntil": null},
             {"conversationId": conversation, "level": "nothing", "mutedUntil": "forever"},
         ])

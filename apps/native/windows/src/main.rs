@@ -2073,6 +2073,7 @@ impl App {
         self.dirty.settings = true;
         self.events |= EV_ROWS;
         self.need = true;
+        self.relist_channels();
         let wait = self.live.as_ref().and_then(|l| l.next_mute_expiry());
         unsafe {
             match wait {
@@ -2089,6 +2090,23 @@ impl App {
                     let _ = KillTimer(Some(self.hwnd), TIMER_MUTE);
                 }
             }
+        }
+    }
+
+    /// Hide muted channels: a channel muted or unmuted, a mute that ended,
+    /// the setting itself or the call ending changes what the open space's
+    /// channel list leaves out.
+    fn relist_channels(&mut self) {
+        let shown = self.c.is_live() && self.c.direct.is_none();
+        let Some(live) = self.live.as_ref().filter(|_| shown) else {
+            return;
+        };
+        if live.detail_space_id() != self.ids.spaces.get(self.c.space).map(String::as_str) {
+            return;
+        }
+        if let Some(sidebar) = live.relisted(&self.ids.channels) {
+            let (c, ids) = *sidebar;
+            self.channels_changed(c, ids);
         }
     }
 

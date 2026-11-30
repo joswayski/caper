@@ -283,7 +283,7 @@ function PinsDialog({
           >
             <header className="chat-reaction-picker-heading">
               <strong>Pins</strong>
-              <button type="button" aria-label="Close pins" onClick={onClose}>
+              <button type="button" aria-label="Close pins" title="Close" onClick={onClose}>
                 <X size={18} />
               </button>
             </header>

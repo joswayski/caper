@@ -1,0 +1,124 @@
+import { useEffect, useRef } from "react";
+import "./tooltip.css";
+
+// One shared tooltip for every titled control (reply, react, more, header and
+// composer buttons…), so message rows don't each carry tooltip listeners. On
+// first hover or keyboard focus a control's `title` moves to `data-tip`, which
+// keeps the browser's slow native tooltip from doubling this one. Controls
+// whose `title` is their only accessible name keep it. Timing matches Tooltip.
+const SHOW_DELAY_MS = 300;
+const WARM_MS = 300;
+const CONTROL = "button, summary, a, [role='button']";
+
+function tipFor(element: Element | null): HTMLElement | undefined {
+  const control = element?.closest<HTMLElement>(CONTROL);
+  if (!control) return undefined;
+  const title = control.getAttribute("title");
+  if (title && (control.hasAttribute("aria-label") || control.textContent?.trim())) {
+    control.dataset.tip = title;
+    control.removeAttribute("title");
+  }
+  return control.dataset.tip ? control : undefined;
+}
+
+export default function HoverTips() {
+  const tooltipRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const tooltip = tooltipRef.current;
+    if (!tooltip) return;
+    let anchor: HTMLElement | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let frame = 0;
+    let hiddenAt = -Infinity;
+    const open = () => tooltip.matches(":popover-open");
+
+    const position = (target: HTMLElement) => {
+      const gap = 8;
+      const edge = 8;
+      const bounds = target.getBoundingClientRect();
+      const size = tooltip.getBoundingClientRect();
+      const left = Math.max(
+        edge,
+        Math.min(bounds.left + (bounds.width - size.width) / 2, window.innerWidth - size.width - edge),
+      );
+      const top =
+        bounds.top >= size.height + gap + edge
+          ? bounds.top - size.height - gap
+          : Math.min(bounds.bottom + gap, window.innerHeight - size.height - edge);
+      tooltip.style.left = `${left}px`;
+      tooltip.style.top = `${Math.max(edge, top)}px`;
+    };
+    const hide = () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      anchor = undefined;
+      if (open()) {
+        tooltip.hidePopover();
+        hiddenAt = performance.now();
+      }
+    };
+    const show = (target: HTMLElement) => {
+      anchor = target;
+      tooltip.textContent = target.dataset.tip ?? "";
+      if (!open()) {
+        tooltip.toggleAttribute("data-instant", performance.now() - hiddenAt < WARM_MS);
+        tooltip.showPopover();
+      }
+      position(target);
+      // Leave with the control: rows re-render and toolbars hide under a moving pointer.
+      cancelAnimationFrame(frame);
+      const follow = () => {
+        if (anchor !== target) return;
+        if (!target.isConnected || !target.dataset.tip || target.getClientRects().length === 0) return hide();
+        frame = requestAnimationFrame(follow);
+      };
+      frame = requestAnimationFrame(follow);
+    };
+    const showSoon = (target: HTMLElement) => {
+      clearTimeout(timer);
+      if (open() || performance.now() - hiddenAt < WARM_MS) show(target);
+      else timer = setTimeout(() => show(target), SHOW_DELAY_MS);
+      anchor = target;
+    };
+
+    const onPointerOver = (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      const target = tipFor(event.target as Element);
+      if (target === anchor) return;
+      if (target) showSoon(target);
+      else if (anchor && !anchor.contains(event.target as Node)) hide();
+    };
+    const onPointerOut = (event: PointerEvent) => {
+      if (anchor && !anchor.contains(event.relatedTarget as Node | null)) hide();
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const element = event.target as HTMLElement;
+      if (!element.matches?.(":focus-visible")) return;
+      const target = tipFor(element);
+      if (target) show(target);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && open()) hide();
+    };
+    document.addEventListener("pointerover", onPointerOver);
+    document.addEventListener("pointerout", onPointerOut);
+    document.addEventListener("pointerdown", hide, true);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", hide);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    return () => {
+      hide();
+      document.removeEventListener("pointerover", onPointerOver);
+      document.removeEventListener("pointerout", onPointerOut);
+      document.removeEventListener("pointerdown", hide, true);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", hide);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+    };
+  }, []);
+  return <span ref={tooltipRef} className="top-layer-tooltip" role="tooltip" popover="manual" />;
+}

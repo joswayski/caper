@@ -831,6 +831,7 @@ export default function MediaViewer({
                   className="chat-viewer-nav"
                   data-direction="previous"
                   aria-label="Previous file"
+                  title="Previous"
                   aria-disabled={!previous}
                   onClick={() => step(-1)}
                 >
@@ -841,6 +842,7 @@ export default function MediaViewer({
                   className="chat-viewer-nav"
                   data-direction="next"
                   aria-label="Next file"
+                  title="Next"
                   aria-disabled={!next}
                   onClick={() => step(1)}
                 >

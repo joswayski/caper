@@ -224,7 +224,13 @@ export function DraftEmbed({ embed, onRemove }: { embed: ChatEmbed; onRemove: ()
         <p className="chat-draft-embed-title">{title}</p>
         {text && <p className="chat-draft-embed-text">{text}</p>}
       </div>
-      <button type="button" className="chat-embed-remove" onClick={onRemove} aria-label="Remove link preview">
+      <button
+        type="button"
+        className="chat-embed-remove"
+        onClick={onRemove}
+        aria-label="Remove link preview"
+        title="Remove preview"
+      >
         ×
       </button>
     </div>

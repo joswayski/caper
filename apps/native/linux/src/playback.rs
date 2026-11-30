@@ -355,8 +355,10 @@ pub fn card(images: &Images, attachment: &Attachment) -> gtk::Box {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     bar.add_css_class("voice-bar");
     let play: gtk::Button = crate::app::named("GtkButton", "Play voice message");
+    play.set_tooltip_text(Some("Play"));
     play.set_child(Some(&images.icon_image(Icon::Play, "#0c0d0f", 14)));
     let pause: gtk::Button = crate::app::named("GtkButton", "Pause voice message");
+    pause.set_tooltip_text(Some("Pause"));
     pause.set_child(Some(&images.icon_image(Icon::Pause, "#0c0d0f", 14)));
     pause.add_css_class("pause");
     pause.set_visible(false);
@@ -487,7 +489,9 @@ pub fn chip(
     // Its waveform expands within the chip, not the chip along the row.
     root.set_hexpand(false);
     let play: gtk::Button = crate::app::named("GtkButton", "Play voice message");
+    play.set_tooltip_text(Some("Play"));
     let pause: gtk::Button = crate::app::named("GtkButton", "Pause voice message");
+    pause.set_tooltip_text(Some("Pause"));
     for (button, icon) in [(&play, Icon::Play), (&pause, Icon::Pause)] {
         let glyph = images.icon_image(icon, "#0c0d0f", 12);
         glyph.set_halign(gtk::Align::Center);

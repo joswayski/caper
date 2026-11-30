@@ -154,7 +154,7 @@ export default function MessageHistory({ message, onClose }: { message: ChatMess
     >
       <header>
         <h2 id="chat-version-heading">Message history</h2>
-        <button type="button" aria-label="Close message history" onClick={onClose}>
+        <button type="button" aria-label="Close message history" title="Close" onClick={onClose}>
           <X size={18} />
         </button>
       </header>

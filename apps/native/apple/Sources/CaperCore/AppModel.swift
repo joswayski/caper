@@ -2710,7 +2710,33 @@ public final class AppModel {
         return detail.categories.count < ChannelCategories.limit
     }
     /// The sidebar's channel groups: owners also see empty categories to fill.
-    public var channelGroups: [ChannelGroup] { detail?.channelGroups(includeEmpty: isOwner) ?? [] }
+    /// With the space's "Hide muted channels" on, channels muted on their own
+    /// leave the list (the open one and your voice channel stay), and a
+    /// member's category they empty goes with them.
+    public var channelGroups: [ChannelGroup] {
+        guard let detail else { return [] }
+        let groups = detail.channelGroups(includeEmpty: isOwner)
+        _ = muteExpiryTick
+        guard let settings = notificationSettings, settings.hidesMutedChannels(spaceID: detail.space.id) else { return groups }
+        var kept = Set(detail.channels.filter { voice.isActive(channelID: $0.id) }.map(\.id))
+        if let selectedChannelID { kept.insert(selectedChannelID) }
+        return groups.compactMap { group in
+            let shown = settings.visibleChannels(group.channels, spaceID: detail.space.id, keeping: kept, now: Date(), id: \.id)
+            if group.category != nil, shown.isEmpty, !group.channels.isEmpty, !isOwner { return nil }
+            return ChannelGroup(category: group.category, channels: shown)
+        }
+    }
+    /// The space's "Hide muted channels" toggle, for its menu.
+    public func hidesMutedChannels(spaceID: String) -> Bool {
+        notificationSettings?.hidesMutedChannels(spaceID: spaceID) ?? false
+    }
+    /// Turns a space's "Hide muted channels" on, or resets it (off). Saved
+    /// like the space's voice override: optimistic, reverting on failure.
+    public func setHideMutedChannels(_ hide: Bool, spaceID: String) async {
+        var change = NotificationOverrideChange()
+        change.hideMutedChannels = .some(hide ? true : nil)
+        await saveOverride(change, for: .space(spaceID))
+    }
     /// Category ids this device keeps collapsed, across spaces and launches.
     public private(set) var collapsedCategoryIDs: Set<String> = ChannelCategories.savedCollapsed()
     public func setCategory(_ id: String, collapsed: Bool) {

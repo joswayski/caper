@@ -114,6 +114,7 @@ impl App {
         heading.set_hexpand(true);
         header.append(&heading);
         let close = crate::app::named::<gtk::Button>("GtkButton", "Close");
+        close.set_tooltip_text(Some("Close"));
         close.set_child(Some(&self.images.icon_image(
             crate::images::Icon::Close,
             "#b9bcbe",

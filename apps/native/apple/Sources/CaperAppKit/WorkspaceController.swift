@@ -1198,9 +1198,10 @@ import CaperCore
         let count = (inThread ? model.chat.threadAttachmentDrafts : model.chat.attachmentDrafts).count
         if count >= AttachmentPolicy.maxAttachments {
             menu.addItem(withTitle: "You can attach up to \(AttachmentPolicy.maxAttachments) files.", action: nil, keyEquivalent: "")
+                .caperSymbol = "info.circle"
         }
         let item = menu.addItem(withTitle: "Upload a file", action: #selector(pickFiles), keyEquivalent: "")
-        item.target = self; item.isEnabled = count < AttachmentPolicy.maxAttachments
+        item.target = self; item.caperSymbol = "arrow.up.doc"; item.isEnabled = count < AttachmentPolicy.maxAttachments
         menu.autoenablesItems = false
         CaperMenu.show(menu, below: attach)
     }
@@ -1324,51 +1325,52 @@ import CaperCore
         func copy(_ text: String) {
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
         }
-        let copyID = NavigationMenuItem("Copy link", action: perform { copy(MessageLinkTarget.url(channelID: $0.channelId, messageID: $0.id)) })
+        let copyID = NavigationMenuItem("Copy link", symbol: "link", action: perform { copy(MessageLinkTarget.url(channelID: $0.channelId, messageID: $0.id)) })
         if current.isDeleted {
             var items: [NSMenuItem] = []
             if !inThread, current.threadRootId != nil || (current.thread?.replyCount ?? 0) > 0 {
-                items.append(NavigationMenuItem("View thread", action: perform { [weak self, weak anchor] in
+                items.append(NavigationMenuItem("View thread", symbol: "bubble.left.and.bubble.right", action: perform { [weak self, weak anchor] in
                     guard let self, let anchor else { return }; self.messageAction($0, action: .openThread, anchor: anchor)
                 }))
             }
             return NavigationMenus.menu(items + [copyID])
         }
-        var items: [NSMenuItem] = [NavigationMenuItem("Add reaction…", enabled: chat.canInteract, action: perform { [weak self, weak anchor] in
+        var items: [NSMenuItem] = [NavigationMenuItem("Add reaction…", symbol: "face.smiling", enabled: chat.canInteract, action: perform { [weak self, weak anchor] in
             guard let self, let anchor else { return }; self.messageAction($0, action: .addReaction, anchor: anchor)
         }), .separator()]
         if let reaction = current.reactions?.first {
-            items.insert(NavigationMenuItem("View reactions", action: perform { [weak self] in
+            items.insert(NavigationMenuItem("View reactions", symbol: "person.2", action: perform { [weak self] in
                 guard let self else { return }; self.dialogs.reactions($0, emoji: reaction.emoji, in: self.presentationParent)
             }), at: 1)
         }
-        for (title, action) in [("Reply", MessageAction.reply), ("Reply in thread", MessageAction.replyInThread)] {
-            items.append(NavigationMenuItem(title, enabled: chat.canInteract && chat.pendingMessage == nil, action: perform { [weak self, weak anchor] in
+        for (title, symbol, action) in [("Reply", "arrowshape.turn.up.left", MessageAction.reply),
+                                        ("Reply in thread", "bubble.left.and.bubble.right", MessageAction.replyInThread)] {
+            items.append(NavigationMenuItem(title, symbol: symbol, enabled: chat.canInteract && chat.pendingMessage == nil, action: perform { [weak self, weak anchor] in
                 guard let self, let anchor else { return }; self.messageAction($0, action: action, anchor: anchor)
             }))
         }
         if chat.canForward {
-            items.append(NavigationMenuItem("Forward message", action: perform {
+            items.append(NavigationMenuItem("Forward message", symbol: "arrowshape.turn.up.right", action: perform {
                 guard chat.canForward, !$0.isDeleted else { return }; chat.forwardTarget = $0
             }))
         }
         items.append(.separator())
         if dialogs.canEdit(current) {
-            items.append(NavigationMenuItem("Edit message", action: perform { [weak self] in
+            items.append(NavigationMenuItem("Edit message", symbol: "pencil", action: perform { [weak self] in
                 guard let self else { return }; self.dialogs.editMessage($0, in: self.presentationParent)
             }))
         }
         if current.forward == nil, (current.revision ?? 1) > 1 {
-            items.append(NavigationMenuItem("Message history", action: perform { [weak self] in
+            items.append(NavigationMenuItem("Message history", symbol: "clock.arrow.circlepath", action: perform { [weak self] in
                 guard let self else { return }; self.dialogs.messageHistory($0, in: self.presentationParent)
             }))
         }
-        items.append(NavigationMenuItem(current.pin == nil ? "Pin message" : "Unpin message",
+        items.append(NavigationMenuItem(current.pin == nil ? "Pin message" : "Unpin message", symbol: current.pin == nil ? "pin" : "pin.slash",
             enabled: chat.canInteract && !chat.pendingPins.contains(current.id), action: perform { [weak self, weak anchor] in
                 guard let self, let anchor else { return }; self.messageAction($0, action: .pin, anchor: anchor)
             }))
         if !current.content.text.isEmpty {
-            items.append(NavigationMenuItem("Copy text", action: perform { if !$0.isDeleted { copy($0.content.text) } }))
+            items.append(NavigationMenuItem("Copy text", symbol: "doc.on.doc", action: perform { if !$0.isDeleted { copy($0.content.text) } }))
         }
         let links = NativePresentation.links(in: current.content.text)
         for link in links {
@@ -1379,28 +1381,28 @@ import CaperCore
                 }
             }
             // "Copy link" copies the message's own link; these act on a link in its text.
-            let actions = [NavigationMenuItem("Open link", action: linkAction { [weak self] in
+            let actions = [NavigationMenuItem("Open link", symbol: "arrow.up.right.square", action: linkAction { [weak self] in
                     if self?.model.openMessageLink(link.url) != true { NSWorkspace.shared.open(link.url) }
                 }),
-                NavigationMenuItem("Copy link address", action: linkAction { copy(link.url.absoluteString) })]
+                NavigationMenuItem("Copy link address", symbol: "doc.on.doc", action: linkAction { copy(link.url.absoluteString) })]
             if links.count == 1 { items += actions }
-            else { items.append(NavigationMenus.submenu(link.text, actions)) }
+            else { items.append(NavigationMenus.submenu(link.text, symbol: "link", actions)) }
         }
         items.append(copyID)
         if model.canMarkUnread(current) {
-            items.append(NavigationMenuItem("Mark unread", action: perform { [weak self] in self?.model.markUnread($0) }))
+            items.append(NavigationMenuItem("Mark unread", symbol: "envelope.badge", action: perform { [weak self] in self?.model.markUnread($0) }))
         }
         if dialogs.canDelete(current) {
-            items += [.separator(), NavigationMenuItem("Delete message", role: .destructive, action: perform { [weak self] in
+            items += [.separator(), NavigationMenuItem("Delete message", symbol: "trash", role: .destructive, action: perform { [weak self] in
                 guard let self else { return }; self.dialogs.deleteMessage($0, in: self.presentationParent)
             })]
         }
         if dialogs.canBlock(current.author) {
-            items += [.separator(), NavigationMenuItem("Block \(current.author.name)…", role: .destructive, action: perform { [weak self] in
+            items += [.separator(), NavigationMenuItem("Block \(current.author.name)…", symbol: "nosign", role: .destructive, action: perform { [weak self] in
                 self?.confirmBlock(BlockTarget(author: $0.author))
             })]
         } else if dialogs.canUnblock(current.author) {
-            items += [.separator(), NavigationMenuItem("Unblock \(current.author.name)", action: perform { chat.unblock($0.author) })]
+            items += [.separator(), NavigationMenuItem("Unblock \(current.author.name)", symbol: "nosign", action: perform { chat.unblock($0.author) })]
         }
         return NavigationMenus.menu(items)
     }

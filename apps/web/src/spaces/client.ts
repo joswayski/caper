@@ -416,6 +416,8 @@ export interface NotificationOverride {
   level: NotificationLevel | null;
   mutedUntil: MutedUntil;
   voiceStarted?: boolean | null;
+  /** Spaces only: the channel list leaves out the space's muted channels. */
+  hideMutedChannels?: boolean | null;
 }
 
 export interface NotificationSettings {
@@ -432,6 +434,7 @@ export interface NotificationChange {
   level?: NotificationLevel | null;
   mutedUntil?: MutedUntil;
   voiceStarted?: boolean | null;
+  hideMutedChannels?: boolean | null;
 }
 
 // Clients read an unknown future level as `mentions`.

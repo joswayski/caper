@@ -102,7 +102,7 @@ import Observation
                 let row = rows[report.id] ?? BrowseInboxButton()
                 row.open = { [model] in Task { await model.openFeedback(report) } }
                 let actionLabel = archived ? FeedbackInbox.restore : FeedbackInbox.archiveLabel(report)
-                row.menu = UIMenu(children: [UIAction(title: actionLabel) { [model] _ in
+                row.menu = UIMenu(children: [UIAction(title: actionLabel, image: UIImage(systemName: archived ? "tray.and.arrow.up" : "archivebox")) { [model] _ in
                     Task { await model.setFeedbackArchived(report, archived: !archived) }
                 }])
                 row.accessibilityCustomActions = [UIAccessibilityCustomAction(name: actionLabel) { [model] _ in

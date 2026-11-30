@@ -266,6 +266,7 @@ impl App {
         title.set_xalign(0.0);
         top.append(&title);
         let close: gtk::Button = super::named("GtkButton", "Close GIF picker");
+        close.set_tooltip_text(Some("Close"));
         close.set_child(Some(&self.images.icon_image(
             crate::images::Icon::Close,
             "#b9bcbe",

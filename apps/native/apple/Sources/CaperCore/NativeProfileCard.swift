@@ -58,8 +58,10 @@ import AppKit
             let open = icon("", label: "Open \(person.title)’s profile picture", id: "mention-card-picture") { [weak self] in self?.openPicture() }
             open.frame = avatar.frame; open.translatesAutoresizingMaskIntoConstraints = true
             let menu = NSMenu()
-            for (title, action) in [("Open full-size picture", #selector(openPicture)), ("Copy image", #selector(copyPicture)), ("Copy image link", #selector(copyPictureLink)), ("Open in browser", #selector(openPictureURL))] {
-                let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item)
+            for (title, symbol, action) in [("Open full-size picture", "arrow.up.left.and.arrow.down.right", #selector(openPicture)),
+                                            ("Copy image", "doc.on.doc", #selector(copyPicture)), ("Copy image link", "link", #selector(copyPictureLink)),
+                                            ("Open in browser", "arrow.up.right.square", #selector(openPictureURL))] {
+                let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; item.caperSymbol = symbol; menu.addItem(item)
             }
             open.menu = menu; picture.addSubview(open)
         }
@@ -153,11 +155,11 @@ import AppKit
         let menu = NSMenu()
         if state.canInvite {
             let item = NSMenuItem(title: "Invite to space", action: #selector(chooseSpace), keyEquivalent: "")
-            item.target = self; item.setAccessibilityIdentifier("mention-card-invite"); menu.addItem(item)
+            item.target = self; item.caperSymbol = "person.badge.plus"; item.setAccessibilityIdentifier("mention-card-invite"); menu.addItem(item)
         }
         if state.canBlock {
             let item = NSMenuItem(title: state.blocked ? "Unblock" : "Block", action: #selector(block), keyEquivalent: "")
-            item.target = self; item.setAccessibilityIdentifier("mention-card-block"); item.caperRole = state.blocked ? nil : .destructive; menu.addItem(item)
+            item.target = self; item.setAccessibilityIdentifier("mention-card-block"); item.caperRole = state.blocked ? nil : .destructive; item.caperSymbol = "nosign"; menu.addItem(item)
         }
         CaperMenu.show(menu, below: more)
     }
@@ -359,11 +361,12 @@ import Observation
         done.isEnabled = !state.draft.preventsImplicitDismissal
         var actions: [UIAction] = []
         if state.canInvite {
-            let invite = UIAction(title: "Invite to space") { [weak self] _ in self?.state.choosingSpace.toggle() }
+            let invite = UIAction(title: "Invite to space", image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in self?.state.choosingSpace.toggle() }
             invite.accessibilityIdentifier = "mention-card-invite"; actions.append(invite)
         }
         if state.canBlock {
-            let block = UIAction(title: state.blocked ? "Unblock" : "Block") { [weak self] _ in self?.block() }
+            let block = UIAction(title: state.blocked ? "Unblock" : "Block", image: UIImage(systemName: "nosign"),
+                                 attributes: state.blocked ? [] : .destructive) { [weak self] _ in self?.block() }
             block.accessibilityIdentifier = "mention-card-block"; actions.append(block)
         }
         more.menu = UIMenu(children: actions)
@@ -417,10 +420,10 @@ import Observation
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         guard let picture = person.picture else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            UIMenu(children: [UIAction(title: "Open full-size picture") { _ in self?.openPicture() },
-                UIAction(title: "Copy image") { _ in self?.copyPicture(picture.url) },
-                UIAction(title: "Copy image link") { _ in UIPasteboard.general.url = picture.url },
-                UIAction(title: "Open in browser") { _ in UIApplication.shared.open(picture.url) }])
+            UIMenu(children: [UIAction(title: "Open full-size picture", image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")) { _ in self?.openPicture() },
+                UIAction(title: "Copy image", image: UIImage(systemName: "doc.on.doc")) { _ in self?.copyPicture(picture.url) },
+                UIAction(title: "Copy image link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.url = picture.url },
+                UIAction(title: "Open in browser", image: UIImage(systemName: "arrow.up.right.square")) { _ in UIApplication.shared.open(picture.url) }])
         }
     }
     private func copyPicture(_ url: URL) {

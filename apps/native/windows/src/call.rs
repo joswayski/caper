@@ -1011,6 +1011,8 @@ impl App {
         self.audio_changed();
         // The tray icon's tooltip says whether a call is going on.
         self.sync_tray();
+        // A muted voice channel Hide muted channels kept for the call goes.
+        self.relist_channels();
     }
 
     /// The call's levels and clock tick only while a call is under way and

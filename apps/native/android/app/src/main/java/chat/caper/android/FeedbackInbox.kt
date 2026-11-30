@@ -157,7 +157,7 @@ import chat.caper.android.ui.*
         DropdownMenu(menuOpen, { menuOpen = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
             DropdownMenuItem(
                 text = { Text(if (archived) "Restore to the inbox" else "Archive", fontSize = 13.sp) },
-                leadingIcon = { Icon(painterResource(if (archived) R.drawable.lucide_archive_restore else R.drawable.lucide_archive), null, Modifier.size(16.dp)) },
+                leadingIcon = { MenuItemIcon(if (archived) R.drawable.lucide_archive_restore else R.drawable.lucide_archive) },
                 onClick = { menuOpen = false; toggleArchive() },
                 modifier = Modifier.semantics { contentDescription = actionLabel },
             )

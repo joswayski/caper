@@ -111,13 +111,13 @@ import kotlinx.coroutines.launch
         if (!card.self && viewModel != null && (canInvite || (id != null && account != null && (blocked || shown.canBlock)))) Box {
             ProfileIconButton(R.drawable.lucide_ellipsis, "More profile actions", idle) { profileMenu = true }
             DropdownMenu(profileMenu, { profileMenu = false }, containerColor = SurfaceRaised) {
-                if (canInvite) DropdownMenuItem(text = { Text("Invite to space") }, enabled = idle, onClick = {
+                if (canInvite) DropdownMenuItem(text = { Text("Invite to space") }, enabled = idle, leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) }, onClick = {
                     profileMenu = false
                     choosingSpace = !choosingSpace
                 })
                 if (id != null && account != null && (blocked || shown.canBlock)) DropdownMenuItem(text = {
-                    Text(if (pending == "unblock") "Unblocking…" else if (blocked) "Unblock" else "Block")
-                }, enabled = idle, onClick = {
+                    Text(if (pending == "unblock") "Unblocking…" else if (blocked) "Unblock" else "Block", color = if (blocked) Text else ErrorText)
+                }, enabled = idle, leadingIcon = { MenuItemIcon(R.drawable.lucide_ban, if (blocked) null else ErrorText) }, onClick = {
                     profileMenu = false
                     if (!blocked) confirmBlock = true
                     else {

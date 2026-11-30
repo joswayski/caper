@@ -188,6 +188,7 @@ export default function MessageActions({
           <button
             type="button"
             aria-label={mode === "actions" ? "Close message actions" : "Close emoji picker"}
+            title="Close"
             onClick={onClose}
           >
             <X size={16} />
@@ -209,6 +210,7 @@ export default function MessageActions({
                       type="button"
                       key={emoji}
                       aria-label={`React with ${emoji}`}
+                      title={`React with ${emoji}`}
                       aria-pressed={mine}
                       onClick={() => react(emoji, !mine)}
                     >
@@ -219,6 +221,7 @@ export default function MessageActions({
                 <button
                   type="button"
                   aria-label="Add reaction"
+                  title="Add reaction"
                   onMouseEnter={preloadReactionPicker}
                   onFocus={preloadReactionPicker}
                   onClick={() => setMode("emoji")}

@@ -90,12 +90,12 @@ import AppKit
             let options = AppKitKitButton("…") { [weak self] in
                 guard let self, let optionsButton else { return }
                 let menu = NSMenu()
-                for (title, identifier, action) in [
-                    ("Regenerate link", "default-invite-link-regenerate", { [weak self] in self?.confirm(link, regenerate: true) }),
-                    ("Custom links", "", { [state] in state.expanded = true }),
-                    ("Deactivate link", "default-invite-link-deactivate", { [weak self] in self?.confirm(link, regenerate: false) })
-                ] as [(String, String, () -> Void)] {
-                    let item = AppKitMenuAction(title, action: action); item.setAccessibilityIdentifier(identifier)
+                for (title, symbol, identifier, action) in [
+                    ("Regenerate link", "arrow.clockwise", "default-invite-link-regenerate", { [weak self] in self?.confirm(link, regenerate: true) }),
+                    ("Custom links", "link", "", { [state] in state.expanded = true }),
+                    ("Deactivate link", "xmark.circle", "default-invite-link-deactivate", { [weak self] in self?.confirm(link, regenerate: false) })
+                ] as [(String, String, String, () -> Void)] {
+                    let item = AppKitMenuAction(title, action: action); item.setAccessibilityIdentifier(identifier); item.caperSymbol = symbol
                     if identifier == "default-invite-link-deactivate" { item.caperRole = .destructive }
                     menu.addItem(item)
                 }
@@ -217,8 +217,9 @@ import Observation
         if main {
             let options = UIKitMessageDialog.button("…") {}; options.accessibilityLabel = "More invite options"; options.accessibilityIdentifier = "default-invite-link-options"
             options.showsMenuAsPrimaryAction = true; options.isEnabled = !state.busy
-            options.menu = UIMenu(children: [UIAction(title: "Regenerate link") { [weak self] _ in self?.confirm(link, regenerate: true) },
-                UIAction(title: "Custom links") { [state] _ in state.expanded = true }, UIAction(title: "Deactivate link", attributes: .destructive) { [weak self] _ in self?.confirm(link, regenerate: false) }])
+            options.menu = UIMenu(children: [UIAction(title: "Regenerate link", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in self?.confirm(link, regenerate: true) },
+                UIAction(title: "Custom links", image: UIImage(systemName: "link")) { [state] _ in state.expanded = true },
+                UIAction(title: "Deactivate link", image: UIImage(systemName: "xmark.circle"), attributes: .destructive) { [weak self] _ in self?.confirm(link, regenerate: false) }])
             actions.addArrangedSubview(options)
         } else {
             let revoke = UIKitMessageDialog.button(state.pending == link.code ? "Revoking…" : "Revoke", icon: "nosign") { [weak self] in self?.confirm(link, regenerate: false) }; revoke.isEnabled = !state.busy; actions.addArrangedSubview(revoke)

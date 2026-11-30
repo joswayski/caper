@@ -2650,6 +2650,7 @@ impl App {
             chip.append(&name);
             let remove: gtk::Button =
                 named("GtkButton", &format!("Remove {}", person.display_name));
+            remove.set_tooltip_text(Some("Remove"));
             remove.set_child(Some(&self.images.icon_image(Icon::Close, "#b9bcbe", 14)));
             remove.add_css_class("flat");
             remove.set_sensitive(!pending);
@@ -2755,6 +2756,7 @@ impl App {
         title.set_hexpand(true);
         header.append(&title);
         let close: gtk::Button = named("GtkButton", "Close pins");
+        close.set_tooltip_text(Some("Close"));
         close.set_child(Some(&self.images.icon_image(Icon::Close, "#b9bcbe", 18)));
         close.add_css_class("flat");
         close.set_valign(gtk::Align::Center);
@@ -4698,14 +4700,16 @@ impl App {
             (blocked, name)
         });
         let menu = gio::Menu::new();
-        let item = |label: &str, action: &str| {
+        let item = |label: &str, action: &str, icon: Icon| {
             let item = gio::MenuItem::new(Some(label), None);
             item.set_action_and_target_value(Some(action), Some(&id.to_variant()));
+            crate::images::set_menu_icon(&item, icon);
             item
         };
         if let Some(text) = selected {
             let copy = gio::MenuItem::new(Some("Copy selected text"), None);
             copy.set_action_and_target_value(Some("row.copy-selected"), Some(&text.to_variant()));
+            crate::images::set_menu_icon(&copy, Icon::Copy);
             let section = gio::Menu::new();
             section.append_item(&copy);
             menu.append_section(None, &section);
@@ -4713,44 +4717,44 @@ impl App {
         let actions = gio::Menu::new();
         // In the desktop's order.
         if joined {
-            actions.append_item(&item("Reply", "row.reply"));
+            actions.append_item(&item("Reply", "row.reply", Icon::Reply));
         }
         if joined && !in_thread {
-            actions.append_item(&item("Reply in thread", "row.thread"));
+            actions.append_item(&item("Reply in thread", "row.thread", Icon::Thread));
         }
         if forwardable {
-            actions.append_item(&item("Forward message", "row.forward"));
+            actions.append_item(&item("Forward message", "row.forward", Icon::Forward));
         }
         if reacted {
-            actions.append_item(&item("View reactions", "row.reactions"));
+            actions.append_item(&item("View reactions", "row.reactions", Icon::Users));
         }
         if mine {
-            actions.append_item(&item("Edit message", "row.edit"));
+            actions.append_item(&item("Edit message", "row.edit", Icon::Pencil));
         }
         if edited {
-            actions.append_item(&item("Message history", "row.history"));
+            actions.append_item(&item("Message history", "row.history", Icon::History));
         }
         actions.append_item(&if pinned {
-            item("Unpin message", "row.unpin")
+            item("Unpin message", "row.unpin", Icon::PinOff)
         } else {
-            item("Pin message", "row.pin")
+            item("Pin message", "row.pin", Icon::Pin)
         });
-        actions.append_item(&item("Copy text", "row.copy"));
-        actions.append_item(&item("Copy link", "row.copy-link"));
+        actions.append_item(&item("Copy text", "row.copy", Icon::Copy));
+        actions.append_item(&item("Copy link", "row.copy-link", Icon::Link));
         if markable {
-            actions.append_item(&item("Mark unread", "row.mark-unread"));
+            actions.append_item(&item("Mark unread", "row.mark-unread", Icon::EyeOff));
         }
         menu.append_section(None, &actions);
         if mine || block.is_some() {
             let danger = gio::Menu::new();
             if mine {
-                danger.append_item(&item("Delete message", "row.delete"));
+                danger.append_item(&item("Delete message", "row.delete", Icon::Trash));
             }
             if let Some((blocked, name)) = block {
                 danger.append_item(&if blocked {
-                    item(&format!("Unblock {name}"), "row.unblock")
+                    item(&format!("Unblock {name}"), "row.unblock", Icon::Ban)
                 } else {
-                    item(&format!("Block {name}"), "row.block")
+                    item(&format!("Block {name}"), "row.block", Icon::Ban)
                 });
             }
             menu.append_section(None, &danger);
@@ -4772,17 +4776,15 @@ impl App {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let status = label("", &["muted", "small", "image-menu-status"]);
         status.set_visible(false);
-        for (text, item) in [
-            ("Copy image", 0),
-            ("Copy image link", 1),
-            ("Open image in browser", 2),
+        for (text, icon, item) in [
+            ("Copy image", Icon::Copy, 0),
+            ("Copy image link", Icon::Link, 1),
+            ("Open image in browser", Icon::ExternalLink, 2),
         ] {
-            let button = gtk::Button::with_label(text);
+            let button: gtk::Button = named("GtkButton", text);
+            button.set_child(Some(&crate::ui::menu_line(&self.images, icon, text)));
             button.add_css_class("flat");
             button.add_css_class("menu-item");
-            if let Some(label) = button.child().and_downcast::<gtk::Label>() {
-                label.set_xalign(0.0);
-            }
             let (app, menu, status, attachment) = (
                 self.clone(),
                 popover.clone(),
@@ -7806,6 +7808,13 @@ impl App {
         let is_open = |channel: &caper_client::model::Channel| {
             state.direct.is_none() && state.channel.as_deref() == Some(&channel.id)
         };
+        let voice_channel = self
+            .voice
+            .borrow()
+            .state
+            .active_channel()
+            .map(str::to_owned);
+        let now = chrono::Utc::now();
         let groups = detail.map(|detail| {
             detail
                 .channel_groups(owner)
@@ -7824,6 +7833,26 @@ impl App {
                             .collect(),
                     ),
                     Some(category) => (Some(category), channels),
+                })
+                // "Hide muted channels" leaves out channels muted on their
+                // own, but never the open one or your voice channel; a
+                // category it empties goes too.
+                .filter_map(|(category, channels)| {
+                    let shown: Vec<_> = channels
+                        .iter()
+                        .copied()
+                        .filter(|channel| {
+                            !notify::hidden_channel(
+                                &state.settings.notifications,
+                                &detail.space.id,
+                                &channel.id,
+                                is_open(channel) || voice_channel.as_deref() == Some(&channel.id),
+                                now,
+                            )
+                        })
+                        .collect();
+                    (shown.len() == channels.len() || !shown.is_empty())
+                        .then_some((category, shown))
                 })
                 .collect::<Vec<(Option<&caper_client::model::ChannelCategory>, Vec<_>)>>()
         });
@@ -8251,6 +8280,9 @@ pub fn popup_at(popover: &impl IsA<gtk::Popover>, anchor: &gtk::Widget, at: Opti
     crate::ui::hands(popover);
     crate::ui::arrive(popover);
     crate::ui::quiet_tooltip(popover, anchor);
+    if let Some(menu) = popover.downcast_ref::<gtk::PopoverMenu>() {
+        crate::ui::menu_icons(menu);
+    }
     popover.set_has_arrow(false);
     // Parented to the chat page, pointing at the anchor: list rows
     // are recycled and rebuilt, and a popover whose parent goes away keeps

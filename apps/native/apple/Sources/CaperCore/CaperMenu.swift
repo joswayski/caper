@@ -22,29 +22,33 @@ public struct CaperMenuItem {
     public var isDestructive: Bool
     /// The accessibility identifier; the title when nil.
     public var identifier: String?
+    /// A small leading SF Symbol (web's Lucide icon), tinted like the title.
+    public var symbol: String?
 
     public init(title: String, kind: Kind, isEnabled: Bool = true, isSelected: Bool = false,
-                isDestructive: Bool = false, identifier: String? = nil) {
+                isDestructive: Bool = false, identifier: String? = nil, symbol: String? = nil) {
         self.title = title
         self.kind = kind
         self.isEnabled = isEnabled
         self.isSelected = isSelected
         self.isDestructive = isDestructive
         self.identifier = identifier
+        self.symbol = symbol
     }
 
-    public static func action(_ title: String, enabled: Bool = true, selected: Bool = false, destructive: Bool = false,
-                              identifier: String? = nil, _ perform: @escaping () -> Void) -> CaperMenuItem {
+    public static func action(_ title: String, symbol: String? = nil, enabled: Bool = true, selected: Bool = false,
+                              destructive: Bool = false, identifier: String? = nil,
+                              _ perform: @escaping () -> Void) -> CaperMenuItem {
         CaperMenuItem(title: title, kind: .action(perform), isEnabled: enabled, isSelected: selected,
-                      isDestructive: destructive, identifier: identifier)
+                      isDestructive: destructive, identifier: identifier, symbol: symbol)
     }
 
-    public static func submenu(_ title: String, enabled: Bool = true, _ items: [CaperMenuItem]) -> CaperMenuItem {
-        CaperMenuItem(title: title, kind: .submenu(items), isEnabled: enabled)
+    public static func submenu(_ title: String, symbol: String? = nil, enabled: Bool = true, _ items: [CaperMenuItem]) -> CaperMenuItem {
+        CaperMenuItem(title: title, kind: .submenu(items), isEnabled: enabled, symbol: symbol)
     }
 
-    public static func note(_ title: String) -> CaperMenuItem {
-        CaperMenuItem(title: title, kind: .note, isEnabled: false)
+    public static func note(_ title: String, symbol: String? = nil) -> CaperMenuItem {
+        CaperMenuItem(title: title, kind: .note, isEnabled: false, symbol: symbol)
     }
 
     public static var separator: CaperMenuItem { CaperMenuItem(title: "", kind: .separator) }
@@ -85,6 +89,8 @@ enum CaperMenuMetrics {
     static let itemRadius: CGFloat = 6
     static let itemInset: CGFloat = 8
     static let checkWidth: CGFloat = 16
+    /// The leading icon's column, so titles line up when any row has one.
+    static let iconWidth: CGFloat = 16
     static let gap: CGFloat = 9
     /// Expanded choices step in under their submenu's title.
     static let childIndent: CGFloat = 12
