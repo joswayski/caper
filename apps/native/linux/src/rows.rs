@@ -634,11 +634,15 @@ pub fn mark_arrivals(
     let now = std::time::Instant::now();
     arrived.retain(|_, at| now.duration_since(*at) < ARRIVAL);
     // The newest old row still here: a sent message replaces its pending
-    // row, which was the old end.
+    // row, which was the old end. Each id's first place in `new`.
+    let mut places = HashMap::with_capacity(new.len());
+    for (i, row) in new.iter().enumerate() {
+        places.entry(row.id.as_str()).or_insert(i);
+    }
     let tail = old
         .iter()
         .rev()
-        .find_map(|old| new.iter().position(|row| row.id == old.id));
+        .find_map(|old| places.get(old.id.as_str()).copied());
     if let Some(tail) = tail.filter(|_| watching) {
         for row in &mut new[tail + 1..] {
             if row.id.is_empty() || arrived.contains_key(&row.id) {
@@ -3315,5 +3319,10 @@ mod tests {
         mark_arrivals(&mut arrived, &pending, &mut sent, true, client);
         assert_eq!(arriving(&sent), ["m1"]);
         assert_eq!(arrived["m1"], started);
+        // A repeated id (rows without one) counts from its first place.
+        let mut arrived = HashMap::new();
+        let mut repeated = rows(&["", "a", "b", ""]);
+        mark_arrivals(&mut arrived, &rows(&["a", ""]), &mut repeated, true, none);
+        assert_eq!(arriving(&repeated), ["b"]);
     }
 }

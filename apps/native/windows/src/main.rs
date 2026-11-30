@@ -1219,7 +1219,31 @@ impl App {
         self.preview_tick();
         // Who `@` can name changes only through the worker's updates.
         self.tint_due |= !updates.is_empty();
+        // Every thread reply or reaction asks for a refresh, and each one
+        // rebuilds the whole thread pane from the final live state: run one
+        // for a run of them, before any update that might depend on the pane.
+        let mut thread_due = false;
         for u in updates {
+            if matches!(u, live::Update::Thread) {
+                thread_due = true;
+                continue;
+            }
+            if thread_due
+                && !matches!(
+                    u,
+                    live::Update::Typing
+                        | live::Update::Presence(_)
+                        | live::Update::Reactors
+                        | live::Update::Badges
+                        | live::Update::OlderState
+                        | live::Update::Connection(_)
+                        | live::Update::Warning(_)
+                        | live::Update::SendConfirmed
+                )
+            {
+                thread_due = false;
+                self.thread_refresh()?;
+            }
             match u {
                 // Draft sync, with the rules in `caper_client::saved_drafts`.
                 live::Update::Scheduled => self.scheduled_changed(),
@@ -1410,7 +1434,8 @@ impl App {
                     self.need = true;
                 }
                 live::Update::Unread(id) => self.mark_unread(&id)?,
-                live::Update::Thread => self.thread_refresh()?,
+                // Coalesced above.
+                live::Update::Thread => {}
                 live::Update::OlderState => {
                     self.redraw_head = true;
                     self.redraw_foot = true;
@@ -1584,6 +1609,9 @@ impl App {
                     self.need = true;
                 }
             }
+        }
+        if thread_due {
+            self.thread_refresh()?;
         }
         self.refresh_reactors();
         self.poll_forward();

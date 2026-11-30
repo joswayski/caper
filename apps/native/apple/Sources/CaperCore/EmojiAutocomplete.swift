@@ -354,8 +354,17 @@ public typealias PlatformComposerFont = NSFont
         } else {
             font = PlatformComposerFont(name: run.bold ? "Figtree-Bold" : "Figtree-Regular", size: 14) ?? baseFont
         }
+        // Consecutive source indices form one range, so each attribute is set once per span.
+        var spans: [NSRange] = []
         for index in displayed..<(displayed + run.text.utf16.count) {
-            let character = NSRange(location: projection.sourceIndices[index], length: 1)
+            let location = projection.sourceIndices[index]
+            if let last = spans.last, NSMaxRange(last) == location {
+                spans[spans.count - 1].length += 1
+            } else {
+                spans.append(NSRange(location: location, length: 1))
+            }
+        }
+        for character in spans {
             storage.addAttribute(.font, value: font, range: character)
             // The bundled Inrond faces are upright; TextKit synthesizes the same
             // slant on both Apple clients instead of silently falling back to upright.
@@ -364,17 +373,18 @@ public typealias PlatformComposerFont = NSFont
             if run.strikethrough { storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: character) }
             // Drafts show spoilers, marked by DraftLinkLayoutManager's rounded fill.
             if run.spoiler { storage.addAttribute(.spoilerFill, value: spoilerFill, range: character) }
+            let locations = character.location..<NSMaxRange(character)
             if run.code {
                 storage.addAttribute(.inlineCodeFill, value: true, range: character)
-                codeIndices.insert(character.location)
+                codeIndices.formUnion(locations)
             }
             if run.codeBlock {
                 storage.addAttribute(.codeBlockFill, value: true, range: character)
-                codeIndices.insert(character.location)
+                codeIndices.formUnion(locations)
             }
             if run.quote {
                 storage.addAttribute(.quoteBar, value: true, range: character)
-                quoted.append(character.location)
+                quoted.append(contentsOf: locations)
             }
         }
         displayed += run.text.utf16.count

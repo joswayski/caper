@@ -422,7 +422,13 @@ final class ProtocolTests: XCTestCase {
     func testSequenceComparisonDoesNotRoundThroughDouble() throws {
         XCTAssertEqual(try Sequence.compare("9007199254740993", "9007199254740992"), .orderedDescending)
         XCTAssertEqual(try Sequence.compare("184467440737095516160", "99999999999999999999"), .orderedDescending)
+        XCTAssertEqual(try Sequence.compare("10", "9"), .orderedDescending)
+        XCTAssertEqual(try Sequence.compare("0", "1"), .orderedAscending)
+        XCTAssertEqual(try Sequence.compare("0", "0"), .orderedSame)
+        XCTAssertEqual(try Sequence.compare("120", "121"), .orderedAscending)
+        XCTAssertEqual(try Sequence.compare("123", "123"), .orderedSame)
         XCTAssertThrowsError(try Sequence.compare("01", "1"))
+        XCTAssertThrowsError(try Sequence.compare("0", "00"))
         XCTAssertThrowsError(try Sequence.compare("-1", "0"))
         XCTAssertThrowsError(try Sequence.compare("١", "1"), "Arabic-Indic digits are not canonical server cursors")
     }

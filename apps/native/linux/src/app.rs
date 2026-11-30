@@ -986,6 +986,11 @@ pub fn start(
     );
     let prefs = Rc::new(crate::prefs::Prefs::load());
     prefs.follow_window(&ui.window);
+    {
+        // A dragged pane's width still settling is written as the app quits.
+        let prefs = prefs.clone();
+        application.connect_shutdown(move |_| prefs.flush());
+    }
     let zoom = crate::zoom::valid(prefs.get::<f64>("zoom").unwrap_or(1.0));
     caper_client::dates::set(caper_client::dates::DateFormat::from_value(
         &prefs

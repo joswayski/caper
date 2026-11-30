@@ -67,13 +67,20 @@ pub struct D2d(pub ID2D1DeviceContext);
 
 /// Unmultiplied RGBA to premultiplied BGRA, Direct2D's bitmap format.
 fn bgra(image: &caper_client::Rgba) -> Vec<u8> {
-    let mut out = Vec::with_capacity(image.pixels.len());
+    let mut out = Vec::new();
+    bgra_into(image, &mut out);
+    out
+}
+
+/// `bgra` into a reused buffer.
+fn bgra_into(image: &caper_client::Rgba, out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(image.pixels.len());
     for p in image.pixels.as_chunks::<4>().0 {
         let a = p[3] as u32;
         let m = |c: u8| ((c as u32 * a + 127) / 255) as u8;
         out.extend_from_slice(&[m(p[2]), m(p[1]), m(p[0]), p[3]]);
     }
-    out
 }
 
 impl Textures for D2d {
@@ -119,10 +126,17 @@ impl Textures for D2d {
     }
 
     fn update(&mut self, texture: &mut ID2D1Bitmap1, image: &caper_client::Rgba) {
-        let pixels = bgra(image);
-        unsafe {
-            let _ = texture.CopyFromMemory(None, pixels.as_ptr().cast(), image.size[0] as u32 * 4);
+        // A GIF's every frame lands here: convert into one reused buffer.
+        thread_local! {
+            static FRAME: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
+        FRAME.with_borrow_mut(|pixels| {
+            bgra_into(image, pixels);
+            unsafe {
+                let _ =
+                    texture.CopyFromMemory(None, pixels.as_ptr().cast(), image.size[0] as u32 * 4);
+            }
+        });
     }
 
     fn id(texture: &ID2D1Bitmap1) -> usize {

@@ -88,7 +88,7 @@ impl App {
                 split.set_position(clamped);
             } else if total >= clamped + BESIDE_SIDEBAR {
                 // Only a width the window had room for is remembered.
-                app.prefs.set(SIDEBAR_KEY, clamped);
+                app.prefs.set_soon(SIDEBAR_KEY, clamped);
             }
         });
         keys(split, |split, key| {
@@ -121,7 +121,7 @@ impl App {
             if clamped != width {
                 content.set_position(total - clamped - LINE);
             } else if total >= clamped + BESIDE_MEMBERS {
-                app.prefs.set(MEMBERS_KEY, clamped);
+                app.prefs.set_soon(MEMBERS_KEY, clamped);
             }
         });
         keys(content, |content, key| {
@@ -185,7 +185,7 @@ impl App {
                 threads.set_position(total - clamped - LINE);
             } else {
                 if total >= clamped + BESIDE_MEMBERS {
-                    app.prefs.set(THREAD_KEY, clamped);
+                    app.prefs.set_soon(THREAD_KEY, clamped);
                 }
                 app.place_thread_mic();
             }
@@ -246,7 +246,7 @@ impl App {
                 lists.set_position(clamped);
             } else if steady.replace(total) == total {
                 app.prefs
-                    .set(LISTS_KEY, f64::from(position) / f64::from(total));
+                    .set_soon(LISTS_KEY, f64::from(position) / f64::from(total));
             }
         });
         keys(lists, |lists, key| {

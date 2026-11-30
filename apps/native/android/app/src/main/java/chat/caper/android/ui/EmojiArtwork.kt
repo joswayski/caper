@@ -21,7 +21,15 @@ import kotlinx.serialization.json.Json
 internal object EmojiArtwork {
     private const val CELL_EDGE = 128
     private val crops = LruCache<String, Bitmap>(192)
-    private val pages = LruCache<Int, Bitmap>(1)
+    /**
+     * Decoded sheets (2048² ARGB, about 16 MB each), sized in bytes: up to four sheets, and never
+     * more than an eighth of the heap, so the picker stops re-decoding sheets as it scrolls.
+     */
+    private val pages = object : LruCache<Int, Bitmap>(
+        minOf(Runtime.getRuntime().maxMemory() / 8, 64L * 1024 * 1024).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
+    ) {
+        override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
+    }
     private var catalog: List<EmojiEntry>? = null
     private var names: Map<String, String>? = null
     /** The catalog by ID, built once; the first entry wins, as a scan would find it. */

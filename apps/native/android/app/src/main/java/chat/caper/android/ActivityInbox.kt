@@ -106,8 +106,11 @@ import kotlinx.coroutines.delay
                 }
             }
             // Background polls keep what is shown: the bar only before this view's first answer, the empty state only after it.
-            if (!inbox.loaded && inbox.visibleItems.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (inbox.loaded && inbox.visibleItems.isEmpty() && inbox.error == null && inbox.cursor == null) Column(
+            // visibleItems is derived from items and expanded alone; build it and its groups once per change.
+            val visible = remember(inbox.items, inbox.expanded) { inbox.visibleItems }
+            val groups = remember(visible) { groupActivity(visible) }
+            if (!inbox.loaded && visible.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (inbox.loaded && visible.isEmpty() && inbox.error == null && inbox.cursor == null) Column(
                 Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 SquishyCaperMascot(size = 124.dp, onReportSquishes = viewModel::reportSquishes)
@@ -125,7 +128,7 @@ import kotlinx.coroutines.delay
             }, label = "stale")
             LazyColumn(Modifier.weight(1f).graphicsLayer { alpha = dim }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // Neighbouring notifications from one conversation, thread or reacted message share a row.
-                items(groupActivity(inbox.visibleItems), key = { it.id }) { group ->
+                items(groups, key = { it.id }) { group ->
                     // Avatar, preview, location, time, Reply and React belong to the newest item.
                     val item = group.newest
                     val name = group.nameLine

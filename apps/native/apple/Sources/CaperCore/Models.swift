@@ -1359,10 +1359,11 @@ public enum Sequence: Error, Equatable {
 
     public static func compare(_ lhs: String, _ rhs: String) throws -> ComparisonResult {
         guard valid(lhs), valid(rhs) else { throw Sequence.invalid }
-        let a = lhs.drop(while: { $0 == "0" })
-        let b = rhs.drop(while: { $0 == "0" })
+        // Validated values are ASCII digits, so UTF-8 bytes compare like characters.
+        let a = lhs.utf8.drop(while: { $0 == UInt8(ascii: "0") })
+        let b = rhs.utf8.drop(while: { $0 == UInt8(ascii: "0") })
         if a.count != b.count { return a.count < b.count ? .orderedAscending : .orderedDescending }
-        if a == b { return .orderedSame }
+        if a.elementsEqual(b) { return .orderedSame }
         return a.lexicographicallyPrecedes(b) ? .orderedAscending : .orderedDescending
     }
 

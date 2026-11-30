@@ -4752,22 +4752,29 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = mutable.value.copy(pinnedMessages = pinSnapshots.values.filter { it.pin != null }.sortedByDescending { it.pinSeq?.toBigIntegerOrNull() })
     }
 
-    private fun overlayReactions(message: ChatMessage): ChatMessage {
+    /** [byId], when given, is the loaded timeline by ID (first match wins, as the scan would find it). */
+    private fun overlayReactions(message: ChatMessage, byId: Map<String, ChatMessage>? = null): ChatMessage {
         var current = message
-        val loaded = authoritativeReactionMessages[message.id] ?: mutable.value.messages.find { it.id == message.id }
+        val loaded = authoritativeReactionMessages[message.id]
+            ?: if (byId != null) byId[message.id] else mutable.value.messages.find { it.id == message.id }
         for (snapshot in listOfNotNull(loaded, pinSnapshots[message.id])) current = mergeReaction(current, snapshot)
         return unloadedReactions[message.id]?.let { mergeReaction(current, it) } ?: current
     }
 
-    private fun overlayEdit(message: ChatMessage): ChatMessage {
-        val loaded = mutable.value.messages.find { it.id == message.id }
+    private fun overlayEdit(message: ChatMessage, byId: Map<String, ChatMessage>? = null): ChatMessage {
+        val loaded = if (byId != null) byId[message.id] else mutable.value.messages.find { it.id == message.id }
         val current = loaded?.let { mergeEdit(message, it) } ?: message
         return editSnapshots[message.id]?.let { mergeEdit(current, it) } ?: current
     }
 
-    private fun mergeTimelinePins(messages: List<ChatMessage>) = messages.map { message ->
-        val pinned = overlayReactions(overlayEdit(overlayPin(message, pinSnapshots[message.id], pinSnapshotCursor)))
-        forwardSnapshots[message.id]?.let { mergeForward(pinned, it) } ?: pinned
+    private fun mergeTimelinePins(messages: List<ChatMessage>): List<ChatMessage> {
+        // One lookup per merge instead of a timeline scan per message per overlay.
+        val byId = HashMap<String, ChatMessage>()
+        mutable.value.messages.forEach { byId.putIfAbsent(it.id, it) }
+        return messages.map { message ->
+            val pinned = overlayReactions(overlayEdit(overlayPin(message, pinSnapshots[message.id], pinSnapshotCursor), byId), byId)
+            forwardSnapshots[message.id]?.let { mergeForward(pinned, it) } ?: pinned
+        }
     }
 
     private fun confirmPending(message: ChatMessage) {
