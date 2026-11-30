@@ -138,6 +138,41 @@
   }
 }
 
+/* The squish leaderboard spans the grid: rank, flag, country, count. */
+.stats-countries {
+  grid-column: 1 / -1;
+}
+.stats-country-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 28px;
+}
+@media (max-width: 640px) {
+  .stats-country-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.stats-country-list li {
+  display: grid;
+  grid-template-columns: 1.5em 1.5rem minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 10px;
+  min-height: 2rem;
+}
+.stats-country-rank {
+  justify-self: end;
+  font-size: 0.875rem;
+}
+.stats-country-list img {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.stats-country-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Odometer: every digit is a 0–9 strip translated to its value. */
 .stats-odometer {
   display: inline-flex;

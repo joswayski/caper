@@ -856,6 +856,83 @@ async fn profile_keeps_an_unchanged_legacy_display_name_but_rejects_new_hidden_c
     assert_eq!(saved, ("renamed".into(), "Fresh Name 👩🏽‍💻".into()));
 }
 
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable Postgres DATABASE_URL"]
+async fn loading_the_account_records_the_country_it_is_used_from(pool: sqlx::PgPool) {
+    let user_id: i64 = sqlx::query_scalar(
+        "INSERT INTO public.users(external_id,username,display_name) VALUES ('roamer','roamer','Roamer') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO public.account_sessions(token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')")
+        .bind(Sha256::digest(b"roamer-session").as_slice())
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (mut state, _) = state();
+    state.database = Some(pool.clone());
+    state.auth = auth::AuthVerifier::new();
+    let router = app(state);
+    let country = || async {
+        sqlx::query_as::<_, (Option<String>, Option<chrono::DateTime<chrono::Utc>>)>(
+            "SELECT country, country_updated_at FROM public.users WHERE id=$1",
+        )
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    // Unknown, Tor, malformed and missing locations leave it unset; the
+    // account itself never mentions a country.
+    for header in [
+        Some("fr"),
+        Some("XX"),
+        Some("T1"),
+        Some("FRA"),
+        None,
+        Some("CA"),
+    ] {
+        let mut request = Request::builder()
+            .uri("/api/account/me")
+            .header("authorization", "Bearer roamer-session");
+        if let Some(value) = header {
+            request = request.header("cf-ipcountry", value);
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 65536).await.unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains("country"));
+        let (code, updated) = country().await;
+        let expected = match header {
+            Some("CA") => "CA",
+            _ => "FR",
+        };
+        assert_eq!(code.as_deref(), Some(expected), "{header:?}");
+        assert!(updated.is_some());
+    }
+    // The same country again writes nothing.
+    let before = country().await.1;
+    router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/account/me")
+                .header("authorization", "Bearer roamer-session")
+                .header("cf-ipcountry", "CA")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(country().await.1, before);
+}
+
 #[tokio::test]
 async fn deployed_auth_policy_keeps_health_public_and_fails_closed() {
     let (mut state, _) = state();
@@ -4043,6 +4120,12 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO public.caper_squish_countries(country,squishes,flings) VALUES ('CA',4,0),('US',9,1),('MX',0,2)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // One live custom emoji; a removed one and one in a deleted space aren't counted.
     for (external, removed) in [("statsparrot1", false), ("statsparrot2", true)] {
@@ -4099,6 +4182,10 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
                 { "mood": "love", "count": 7 },
                 { "mood": "starry", "count": 3 },
             ],
+            "caperCountries": [
+                { "country": "US", "squishes": 9 },
+                { "country": "CA", "squishes": 4 },
+            ],
             "topReactions": [
                 { "emoji": "🎉", "count": 6 },
                 { "emoji": "😂", "count": 5 },
@@ -4139,6 +4226,7 @@ async fn caper_squishes_track_global_and_per_account_totals(pool: sqlx::PgPool) 
             Request::post("/api/squishes")
                 .header("content-type", "application/json")
                 .header("cf-connecting-ip", "203.0.113.10")
+                .header("cf-ipcountry", "US")
                 .body(Body::from(
                     json!({"squishes": 5, "flings": 1, "client": "ios"}).to_string(),
                 ))
@@ -4150,14 +4238,17 @@ async fn caper_squishes_track_global_and_per_account_totals(pool: sqlx::PgPool) 
     assert_eq!(signed_out.headers()["cache-control"], "no-store");
 
     // Signed-in squishes accumulate both per-account and globally.
-    for payload in [
-        json!({"squishes": 7, "flings": 2, "client": "web"}),
-        json!({"squishes": 3, "flings": 0, "client": "macos"}),
+    // Unknown (XX) locations count globally but on no country.
+    for (payload, country) in [
+        (json!({"squishes": 7, "flings": 2, "client": "web"}), "CA"),
+        (json!({"squishes": 3, "flings": 0, "client": "macos"}), "us"),
+        (json!({"squishes": 2, "flings": 0, "client": "linux"}), "XX"),
     ] {
         let response = app(state.clone())
             .oneshot(
                 Request::post("/api/squishes")
                     .header("content-type", "application/json")
+                    .header("cf-ipcountry", country)
                     .header("authorization", format!("Bearer {token}"))
                     .body(Body::from(payload.to_string()))
                     .unwrap(),
@@ -4192,7 +4283,7 @@ async fn caper_squishes_track_global_and_per_account_totals(pool: sqlx::PgPool) 
     assert_eq!(mine.status(), StatusCode::OK);
     let mine_body: Value =
         serde_json::from_slice(&to_bytes(mine.into_body(), 4096).await.unwrap()).unwrap();
-    assert_eq!(mine_body, json!({"squishes": 10, "flings": 2}));
+    assert_eq!(mine_body, json!({"squishes": 12, "flings": 2}));
 
     // Public stats endpoint aggregates across signed-in and signed-out clients.
     let stats_response = app(state)
@@ -4203,12 +4294,19 @@ async fn caper_squishes_track_global_and_per_account_totals(pool: sqlx::PgPool) 
     let stats_body: Value =
         serde_json::from_slice(&to_bytes(stats_response.into_body(), 65536).await.unwrap())
             .unwrap();
-    assert_eq!(stats_body["caperSquishes"], json!(15));
+    assert_eq!(stats_body["caperSquishes"], json!(17));
+    assert_eq!(
+        stats_body["caperCountries"],
+        json!([
+            { "country": "US", "squishes": 8 },
+            { "country": "CA", "squishes": 7 },
+        ])
+    );
     assert_eq!(stats_body["caperFlings"], json!(3));
     assert_eq!(
         stats_body["caperMoods"],
         json!([
-            { "mood": "happy", "count": 12 },
+            { "mood": "happy", "count": 14 },
             { "mood": "dizzy", "count": 3 },
         ])
     );
