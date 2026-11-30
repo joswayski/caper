@@ -313,6 +313,14 @@ public enum ScheduleTime {
         return notice + " It was going to send \(whenInSentence(date, now: now, in: zone, locale: locale))."
     }
 
+    /// Delete's question, as web's: a pending message says when it was going
+    /// to send; a failed one only that this can't be undone.
+    public static func deleteNotice(_ message: ScheduledMessage, now: Date, in zone: TimeZone, locale: Locale = .current) -> String {
+        let undone = "This can’t be undone."
+        guard message.status == "pending", let date = message.sendDate else { return undone }
+        return "It was going to send \(whenInSentence(date, now: now, in: zone, locale: locale)). " + undone
+    }
+
     /// The custom time dialog's subtitle: "Time zone: Pacific Standard Time".
     public static func zoneSubtitle(_ zone: TimeZone, at date: Date, locale: Locale = .current) -> String {
         let style: NSTimeZone.NameStyle = zone.isDaylightSavingTime(for: date) ? .daylightSaving : .standard

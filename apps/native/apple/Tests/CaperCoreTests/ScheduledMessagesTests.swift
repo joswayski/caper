@@ -329,6 +329,11 @@ final class ScheduledMessagesTests: XCTestCase {
                                                         now: now, in: newYork, locale: locale)),
                        "Bob has Do Not Disturb on, so they won’t be notified until it ends. It was going to send Friday at 9:00 AM.",
                        "weekdays keep their capitals")
+
+        XCTAssertEqual(plain(ScheduleTime.deleteNotice(try scheduled(), now: now, in: newYork, locale: locale)),
+                       "It was going to send tomorrow at 9:00 AM. This can’t be undone.")
+        XCTAssertEqual(ScheduleTime.deleteNotice(try scheduled(status: "failed", failure: "you were blocked"), now: now, in: newYork, locale: locale),
+                       "This can’t be undone.", "a failed one was not going to send")
     }
 
     func testScheduledUpdatedEventsParse() throws {

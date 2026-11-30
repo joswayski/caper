@@ -691,7 +691,12 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             collection.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             statusStack.centerXAnchor.constraint(equalTo: collection.centerXAnchor),
             // As SwiftUI: 80pt under the 44pt "Beginning of conversation" row.
-            statusStack.topAnchor.constraint(equalTo: collection.topAnchor, constant: 124),
+            statusStack.topAnchor.constraint(equalTo: collection.topAnchor, constant: 124).withPriority(.defaultLow),
+            // An open scheduled list over a short timeline (keyboard up) lifts it
+            // clear of the notices, but never over "Beginning of conversation";
+            // below the notices' compression resistance, so it never squeezes them.
+            statusStack.bottomAnchor.constraint(lessThanOrEqualTo: notices.view.topAnchor, constant: -12).withPriority(.defaultHigh - 10),
+            statusStack.topAnchor.constraint(greaterThanOrEqualTo: collection.topAnchor, constant: 44),
             statusStack.widthAnchor.constraint(lessThanOrEqualTo: collection.widthAnchor, constant: -36),
             typing.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 18),
             typing.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -18),
