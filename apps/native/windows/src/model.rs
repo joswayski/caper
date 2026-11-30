@@ -76,6 +76,8 @@ pub struct Message {
     pub id: String,
     pub author: usize,
     pub time: String,
+    /// The time's tooltip, as web's: "Monday, November 30, 2026 at 12:04 AM".
+    pub full_time: String,
     /// Same author shortly after the previous message: no avatar or name.
     pub grouped: bool,
     pub spans: Vec<Span>,
@@ -713,6 +715,7 @@ impl Conversation {
             id,
             author,
             time,
+            full_time: String::new(),
             grouped,
             spans,
             picture,
@@ -753,6 +756,7 @@ impl Conversation {
             id,
             author: 0,
             time,
+            full_time: String::new(),
             grouped,
             spans: vec![Span::Text(text)],
             picture: None,

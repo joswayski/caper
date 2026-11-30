@@ -26,6 +26,12 @@ export function messageTime(value: string, time: Formatter, dateTime: Formatter,
   return dateTime.format(date);
 }
 
+/** A message time's hover label: "Monday, November 30, 2026 at 12:04 AM", from the timeline's shared formatters. */
+export function messageFullTime(value: string, day: Formatter, time: Formatter): string {
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? "" : `${day.format(date)} at ${time.format(date)}`;
+}
+
 export const messageDateTimeFormatter = (order?: DateFormat) =>
   dateFormatter({ dateStyle: "short", timeStyle: "short" }, order);
 

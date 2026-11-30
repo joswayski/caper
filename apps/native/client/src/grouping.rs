@@ -83,6 +83,27 @@ where
     }
 }
 
+/// A message time's hover label, as web's and Discord's: "Monday,
+/// November 30, 2026 at 12:04 AM", in the chosen date order.
+pub fn full_time(created_at: &str) -> String {
+    full_time_in(created_at, &Local, dates::current())
+}
+
+pub fn full_time_in<Tz: TimeZone>(created_at: &str, timezone: &Tz, order: DateOrder) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Ok(date) = DateTime::parse_from_rfc3339(created_at) else {
+        return String::new();
+    };
+    let date = date.with_timezone(timezone);
+    format!(
+        "{} at {}",
+        dates::long(date.date_naive(), order),
+        date.format("%-I:%M %p")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +156,22 @@ mod tests {
                 "Yesterday at 11:43 PM"
             );
         }
+    }
+
+    #[test]
+    fn full_time_names_the_local_day_and_clock() {
+        // 05:04 UTC is still Monday 12:04 AM in New York, not Monday 5:04 AM.
+        let new_york = FixedOffset::west_opt(5 * 3_600).unwrap();
+        let at = "2026-11-30T05:04:00Z";
+        assert_eq!(
+            full_time_in(at, &new_york, DateOrder::Mdy),
+            "Monday, November 30, 2026 at 12:04 AM"
+        );
+        assert_eq!(
+            full_time_in(at, &new_york, DateOrder::Dmy),
+            "Monday, 30 November 2026 at 12:04 AM"
+        );
+        assert_eq!(full_time_in("not a date", &new_york, DateOrder::Mdy), "");
     }
 
     fn row(author: &str, created_at: &str) -> Row {

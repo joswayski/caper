@@ -1151,6 +1151,7 @@ enum PendingAction { case retry, edit, dismiss }
         adminBadge.isHidden = grouped || !showsAdmin
         guestBadge.isHidden = grouped || !showsGuest
         timestamp.stringValue = error == nil ? "Sending…" : ""
+        timestamp.toolTip = nil
         body.textStorage?.setAttributedString(bodyText(pending))
         body.configureMentions([])
         body.setAccessibilityIdentifier("pending-text-\(pending.id)")
@@ -1277,6 +1278,7 @@ enum PendingAction { case retry, edit, dismiss }
         adminBadge.isHidden = grouped || !showsAdmin
         guestBadge.isHidden = grouped || !showsGuest
         timestamp.stringValue = NativePresentation.time(message.createdAt, includingDate: inPins)
+        timestamp.toolTip = NativePresentation.fullTime(message.createdAt)
         body.textStorage?.setAttributedString(bodyText(message))
         body.configureMentions(message.isDeleted || callLine != nil ? [] : message.content.mentions)
         body.setAccessibilityIdentifier("message-\(message.id)")

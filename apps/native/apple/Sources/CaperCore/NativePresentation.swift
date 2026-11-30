@@ -71,6 +71,12 @@ public enum NativePresentation {
         ChatDateDivider.fullDateLabel(value, format: format)
     }
 
+    /// A message time's hover label, as web's: "Monday, November 30, 2026 at 12:04 AM".
+    public static func fullTime(_ value: String, format: CaperDateFormat = CaperDates.current) -> String? {
+        guard let date = ChatTimestamp.date(value), let day = dayLabel(value, format: format) else { return nil }
+        return "\(day) at \(date.formatted(Date.FormatStyle(date: .omitted, time: .shortened)))"
+    }
+
     public static func sameDay(_ first: String, _ second: String) -> Bool {
         ChatDateDivider.sameLocalDay(first, second)
     }

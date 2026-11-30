@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
+  type ReactElement,
 } from "react";
 import { Ban, MoreHorizontal, Phone, Pin, SmilePlus, UserPlus } from "lucide-react";
 import { Reply, Thread } from "../../../../shared/message-icons.ts";
@@ -14,7 +15,8 @@ import MessageReactions, { type ReactionSave } from "./MessageReactions.tsx";
 import { preloadReactionPicker, useQuickReactions } from "./MessageActions.tsx";
 import { emojiAsset, emojiCode } from "./emoji.ts";
 import { ForwardCard } from "./Forwarding.tsx";
-import { fullTimestamp, messageTime, type Formatter } from "./dates.ts";
+import { fullTimestamp, messageFullTime, messageTime, type Formatter } from "./dates.ts";
+import Tooltip from "../components/Tooltip.tsx";
 import { ReplyContext } from "./Replies.tsx";
 import LinkedText from "./LinkedText.tsx";
 import FormattedText, { CodeBlockView, QuoteBlock, quoteBlocks } from "./FormattedText.tsx";
@@ -326,6 +328,8 @@ export interface MessageRowProps {
   timeFormatter: Intl.DateTimeFormat;
   /** Dates headers older than yesterday. */
   dateTimeFormatter: Formatter;
+  /** The divider's day, which the time's hover label leads with. */
+  dayFormatter: Formatter;
   /** Profile-card display names by account, most specific first. */
   mentionNames: ReadonlyMap<string, string>;
   /** Only rows with files receive these. */
@@ -367,6 +371,7 @@ function MessageRowView({
   channelId,
   timeFormatter,
   dateTimeFormatter,
+  dayFormatter,
   mentionNames,
   attachmentProgress,
   freshUrls,
@@ -405,6 +410,16 @@ function MessageRowView({
   const latestQuick = useQuickReactions();
   const [quickReactions, setQuickReactions] = useState(latestQuick);
   if (!engaged && !actionMode && quickReactions.join() !== latestQuick.join()) setQuickReactions(latestQuick);
+  // The full date and time on hover, as Discord: "Monday, November 30, 2026 at 12:04 AM".
+  // Only the row under the pointer mounts the tooltip, so idle rows stay light.
+  const fullTime = engaged && hydrated ? messageFullTime(message.createdAt, dayFormatter, timeFormatter) : "";
+  const withFullTime = (time: ReactElement<object>) => (fullTime ? <Tooltip content={fullTime}>{time}</Tooltip> : time);
+  // A grouped row's header is for screen readers; its gutter clock takes the hover.
+  const headerTime = (
+    <time dateTime={message.createdAt}>
+      {hydrated ? messageTime(message.createdAt, timeFormatter, dateTimeFormatter) : ""}
+    </time>
+  );
   const run = runFirst === undefined ? undefined : { first: runFirst, count: runCount };
   const edited =
     "content" in message && !message.forward && !message.deletedAt && (message.revision ?? 1) > 1 ? (
@@ -639,7 +654,7 @@ function MessageRowView({
           {grouped ? (
             // The run's avatar is above; show the time here on hover instead.
             <div className="chat-grouped-time" aria-hidden="true">
-              {compactTime(message.createdAt, timeFormatter)}
+              {withFullTime(<span>{compactTime(message.createdAt, timeFormatter)}</span>)}
             </div>
           ) : (
             <AuthorAvatar author={author} name={name} actions={actions} />
@@ -653,9 +668,7 @@ function MessageRowView({
               )}
               {author?.admin && <AdminBadge />}
               {author?.isGuest && <span>Guest</span>}
-              <time dateTime={message.createdAt}>
-                {hydrated ? messageTime(message.createdAt, timeFormatter, dateTimeFormatter) : ""}
-              </time>
+              {grouped ? headerTime : withFullTime(headerTime)}
               {!grouped && edited}
             </header>
             {!inThread && message.threadRootId && (

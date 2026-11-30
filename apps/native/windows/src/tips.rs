@@ -101,6 +101,30 @@ impl App {
         }
     }
 
+    /// The message time under (x, y), in the channel or its thread: its
+    /// full date ("Monday, November 30, 2026 at 12:04 AM") and the time's
+    /// rectangle, as web's tooltip.
+    pub fn time_tip(&self, x: f32, y: f32) -> Option<(String, Rect)> {
+        let (c, rows, i, left, top) = if self.in_history(x, y) {
+            let ay = self.scroll_top + (y - self.history_y()) as f64;
+            let i = self.rows.row_at(ay)?;
+            let top = self.history_y() + (self.rows.top[i] - self.scroll_top) as f32;
+            (&self.c, &self.rows, i, self.list_x(), top)
+        } else {
+            let Some(crate::thread::Part::Row(i)) = self.thread_hit(x, y) else {
+                return None;
+            };
+            let t = self.thread.as_ref()?;
+            let top = t.row_y(i)? + crate::theme::HEADER_H - t.scroll;
+            (&t.c, &t.rows, i, self.thread_x(), top)
+        };
+        let m = c.messages.get(i)?;
+        let (l, t, w, h) = rows.time_rect(i, m.grouped)?;
+        let (l, t) = (left + l, top + t);
+        let inside = x >= l && x < l + w && y >= t && y < t + h;
+        (inside && !m.full_time.is_empty()).then(|| (m.full_time.clone(), (l, t, w, h)))
+    }
+
     /// Redraws the tip's surface when it changed: under the control, or
     /// above it near the window's bottom, kept inside the window.
     pub fn draw_tip(&mut self) -> Result<()> {

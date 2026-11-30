@@ -1459,6 +1459,29 @@ impl Rows {
         ))
     }
 
+    /// Row `i`'s time, in row-local DIPs (left, top, width, height): its
+    /// header's, or a grouped row's clock in the avatar column, as drawn.
+    pub fn time_rect(&self, i: usize, grouped: bool) -> Option<(f32, f32, f32, f32)> {
+        let row = self.row(i)?;
+        if let Some(h) = &row.header {
+            let m = gfx::metrics(&h.time);
+            let top = content_top(grouped) + row.header_y + 4.0;
+            return Some((
+                BODY_X + h.name_w + 8.0,
+                top,
+                m.widthIncludingTrailingWhitespace,
+                m.height,
+            ));
+        }
+        if !grouped || row.join.is_some() {
+            return None;
+        }
+        let line = gfx::range_rects(&row.text, 0, 1)
+            .first()
+            .map_or(20.0, |r| r.height);
+        Some((PAD_X, content_top(true) + row.text_y, AVATAR, line))
+    }
+
     /// Whether a point on row `i`, in row-local DIPs, is on its author's
     /// avatar.
     pub fn on_avatar(&self, i: usize, grouped: bool, x: f32, y: f32) -> bool {

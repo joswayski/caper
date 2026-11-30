@@ -2041,6 +2041,7 @@ export default function Chat({
           channelId={state.channelId}
           timeFormatter={timeFormatter}
           dateTimeFormatter={dateTimeFormatter}
+          dayFormatter={dividerFormatter}
           mentionNames={mentionNames}
           attachmentProgress={processing ? state.attachmentProgress : undefined}
           freshUrls={files ? freshUrls : undefined}

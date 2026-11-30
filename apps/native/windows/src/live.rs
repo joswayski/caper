@@ -374,6 +374,7 @@ pub fn relabel_dates(c: &mut Conversation, created: &HashMap<String, String>, fr
         let Some(at) = created.get(&shown.id) else {
             continue;
         };
+        shown.full_time = grouping::full_time(at);
         let header = |order| Some(grouping::header_time_at(at, now, order));
         if !swap(&mut shown.time, header(from), header(to)) {
             swap(&mut shown.time, pinned_time(at, from), pinned_time(at, to));
@@ -8311,6 +8312,7 @@ pub fn message(
         id: m.id.clone(),
         author,
         time,
+        full_time: caper_client::grouping::full_time(&m.created_at),
         grouped,
         spans: if deleted {
             vec![Span::Rich {
@@ -8416,6 +8418,7 @@ fn call_row(
             Span::Text(format!("  {time}")),
         ],
         time,
+        full_time: String::new(),
         grouped: false,
         picture: None,
         reactions: Vec::new(),

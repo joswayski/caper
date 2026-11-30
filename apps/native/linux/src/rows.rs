@@ -85,6 +85,8 @@ pub struct Row {
     /// The uploaded picture loaded, so a row redraws once it arrives.
     pub picture_ready: bool,
     pub time: String,
+    /// The time's tooltip: "Monday, November 30, 2026 at 12:04 AM".
+    pub full_time: String,
     /// The text, block by block (`markup::Body`).
     pub markup: crate::markup::Body,
     pub pending: bool,
@@ -464,6 +466,7 @@ impl Row {
             avatar: author_avatar(author),
             picture_ready: false,
             time: String::new(),
+            full_time: String::new(),
             markup: crate::markup::Body::default(),
             pending: false,
             edited: false,
@@ -1058,6 +1061,7 @@ pub fn build<'a>(
             picture_ready: viewer.images.picture_ready(&avatar),
             avatar,
             time,
+            full_time: caper_client::grouping::full_time(draft.created_at),
             markup: crate::markup::Body::message(draft.text, &[]),
             pending: true,
             edited: false,
@@ -1129,6 +1133,7 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
         picture_ready: viewer.images.picture_ready(&avatar),
         avatar,
         time: String::new(),
+        full_time: caper_client::grouping::full_time(&message.created_at),
         markup: body(message, markup),
         pending: false,
         edited: message.edited_at.is_some() && !deleted,
@@ -2571,6 +2576,10 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     }
     widgets.author.set_label(&row.author);
     widgets.time.set_label(&row.time);
+    // As web: rest on either time for its full date.
+    let tip = Some(row.full_time.as_str()).filter(|tip| !tip.is_empty());
+    widgets.time.set_tooltip_text(tip);
+    widgets.gutter_time.set_tooltip_text(tip);
     widgets.edited.set_visible(row.edited);
     widgets.edited_inline.set_visible(row.edited && row.grouped);
     widgets.pinned.set_visible(row.pinned_by.is_some());
@@ -3013,6 +3022,7 @@ mod tests {
             avatar: crate::images::Avatar::new("Maya", Some(31), &None, &None),
             picture_ready: false,
             time: String::new(),
+            full_time: String::new(),
             markup: crate::markup::Body::notice(text),
             pending: false,
             edited: false,
