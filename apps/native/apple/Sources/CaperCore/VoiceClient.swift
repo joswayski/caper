@@ -144,8 +144,8 @@ public final class VoiceClient {
             guard phase == .connected, !deafened, let selfID, heardSelfID == selfID else { return }
             let others = { (people: [VoiceParticipant]) in Set(people.map(\.id).filter { $0 != selfID }) }
             let before = others(oldValue), after = others(participants)
-            if !after.isSubset(of: before) { sounds.play(.join, gain: outputGain) }
-            else if !before.isSubset(of: after) { sounds.play(.leave, gain: outputGain) }
+            if !after.isSubset(of: before) { sounds.play(.peerJoin, gain: outputGain) }
+            else if !before.isSubset(of: after) { sounds.play(.peerLeave, gain: outputGain) }
         }
     }
     @ObservationIgnored private let sounds = VoiceSounds()
@@ -461,6 +461,8 @@ public final class VoiceClient {
             if error == Self.microphoneDisconnected || error == Self.microphoneUnavailable { error = nil }
         }
         #endif
+        let wasMuted = muted
+        let wasDeafened = deafened
         if !value {
             muteBeforeDeafen = nil
             if deafened {
@@ -469,6 +471,11 @@ public final class VoiceClient {
             }
         }
         muted = value
+        let active = phase == .joining || phase == .connected || phase == .reconnecting
+        if active {
+            if wasDeafened != deafened { sounds.play(.undeafen, gain: outputGain) }
+            else if wasMuted != muted { sounds.play(muted ? .mute : .unmute, gain: outputGain) }
+        }
         #if os(macOS) || os(iOS)
         audioDevice.publicationEnabled = phase == .connected && !muted && comparisonGeneration == nil
         #endif
@@ -481,6 +488,9 @@ public final class VoiceClient {
         if value { muteBeforeDeafen = muted; muted = true }
         else { muted = muteBeforeDeafen ?? false; muteBeforeDeafen = nil }
         deafened = value
+        if phase == .joining || phase == .connected || phase == .reconnecting {
+            sounds.play(value ? .deafen : .undeafen, gain: outputGain)
+        }
         for (mid, track) in remoteAudioByMID {
             if let participantID = participantByMID[mid] { applyLocalPlayback(to: track, participantID: participantID) }
             else { track.isEnabled = false }

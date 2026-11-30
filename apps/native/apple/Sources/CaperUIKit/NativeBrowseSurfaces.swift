@@ -203,9 +203,13 @@ final class NativeChannelView: UIStackView {
             quick.accessibilityLabel = action.description; quick.accessibilityHint = action.help; quick.accessibilityIdentifier = "join-voice-\(id)"
         }
         card.isHidden = !live
+        let pending = own && VoicePresentation.pending(model.voice) != nil
         backgroundColor = live ? UIColor(own ? VoicePresentation.callFill : VoicePresentation.roomFill) : .clear
-        layer.borderWidth = live ? 1 : 0; layer.borderColor = UIColor(own ? VoicePresentation.callBorder : VoicePresentation.roomBorder).cgColor
-        header.backgroundColor = model.selectedChannelID == id ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
+        layer.cornerRadius = live ? 14 : 6
+        layer.masksToBounds = live
+        layer.borderWidth = live ? 1 : 0
+        layer.borderColor = UIColor(own ? (pending ? VoicePresentation.callAmberBorder : VoicePresentation.callBorder) : VoicePresentation.roomBorder).cgColor
+        header.backgroundColor = !own && model.selectedChannelID == id ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
         header.layer.cornerRadius = 6
         accessibilityIdentifier = own ? "voice-call-card" : live ? "live-room-\(id)" : nil
         accessibilityLabel = own ? (directCall ? "Your call with \(channelName)" : "Your call in #\(channelName)") : nil
@@ -220,8 +224,11 @@ private final class NativeVoiceCard: UIView {
     private let present: (UIViewController) -> Void
     private let open: () -> Void
     private let observer = ModelObserver()
+    private let washLayer = CAGradientLayer()
+    private let deck = UIView()
+    private let deckBorder = UIView()
     private let status = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
-    private let clock = UIKitStyle.label(size: 11, color: UIColor(CaperTheme.voiceSessionGreen))
+    private let clock = UIKitStyle.label(size: 11, color: UIColor(CaperTheme.voiceSessionGreen).withAlphaComponent(0.78))
     private var faces: [String: NativeVoiceFace] = [:]
     private var order: [NativeVoiceFace] = []
     private let overflow = UIKitStyle.label(size: 11, weight: .bold)
@@ -234,8 +241,10 @@ private final class NativeVoiceCard: UIView {
     private lazy var leave: IconButton = {
         let button = IconButton(icon: "phone-off", label: "Disconnect", size: 18, side: 44) { [model] in VoicePresentation.leave(model) }
         button.tintColor = UIKitStyle.voiceOff
-        button.backgroundColor = UIKitStyle.voiceOff.withAlphaComponent(0.12)
+        button.backgroundColor = UIKitStyle.voiceOff.withAlphaComponent(0.14)
         button.layer.cornerRadius = 10
+        button.layer.borderWidth = 1
+        button.layer.borderColor = UIKitStyle.voiceOff.withAlphaComponent(0.22).cgColor
         return button
     }()
     private lazy var join = CaperButton("Join", kind: .primary, size: 12) { [weak self] in
@@ -251,12 +260,20 @@ private final class NativeVoiceCard: UIView {
         model.detail?.channels.first { $0.id == channelID } ?? (model.visitChannel?.id == channelID ? model.visitChannel : nil)
             ?? (model.directCallChannel?.id == channelID ? model.directCallChannel : nil)
     }
+    private var isJoining: Bool { own && model.voice.phase == .joining }
     init(model: AppModel, channelID: String, present: @escaping (UIViewController) -> Void, open: @escaping () -> Void) {
         self.model = model; self.channelID = channelID; self.present = present; self.open = open
         super.init(frame: .zero)
-        for view in [status, clock, overflow, mute, deafen, speaker, leave, join] { view.translatesAutoresizingMaskIntoConstraints = true; addSubview(view) }
+        washLayer.startPoint = CGPoint(x: 0.1, y: 0)
+        washLayer.endPoint = CGPoint(x: 0.55, y: 0.65)
+        layer.addSublayer(washLayer)
+        for view in [deck, status, clock, overflow, join] { view.translatesAutoresizingMaskIntoConstraints = true; addSubview(view) }
+        deck.addSubview(deckBorder)
+        for view in [mute, deafen, speaker, leave] { view.translatesAutoresizingMaskIntoConstraints = true; deck.addSubview(view) }
         status.accessibilityIdentifier = "voice-call-count"; clock.accessibilityLabel = "Voice session duration"; clock.textAlignment = .right
+        clock.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         mute.accessibilityIdentifier = "voice-call-mute"; deafen.accessibilityIdentifier = "voice-call-deafen"; speaker.accessibilityIdentifier = "voice-call-loudspeaker"; leave.accessibilityIdentifier = "voice-call-leave"
+        mute.layer.cornerRadius = 10; deafen.layer.cornerRadius = 10; speaker.layer.cornerRadius = 10
         join.addAction(UIAction { [weak self] _ in if let self, let channel { model.prepareVoiceJoin(channel: channel) } }, for: .touchDown)
         let tap = UITapGestureRecognizer(target: self, action: #selector(opened)); tap.delegate = self; addGestureRecognizer(tap)
         render()
@@ -277,6 +294,13 @@ private final class NativeVoiceCard: UIView {
         startedAt = own ? VoicePresentation.startedAt(model) : model.voicePresence.sessionStartedAt(for: channelID) ?? model.visitVoicePresence.sessionStartedAt(for: channelID)
             ?? model.directCallPresence.sessionStartedAt(for: channelID)
         let pending = own ? VoicePresentation.pending(model.voice) : nil
+        washLayer.isHidden = !own
+        if own {
+            washLayer.colors = [UIColor(pending != nil ? VoicePresentation.callAmberWash : VoicePresentation.callTopWash).cgColor, UIColor.clear.cgColor]
+            deck.backgroundColor = UIColor(VoicePresentation.callTrayFill)
+            deckBorder.backgroundColor = UIColor(VoicePresentation.callTrayBorder)
+        }
+        deck.isHidden = !own
         status.text = pending ?? (own ? LiveNow.people(people.count) : LiveNow.names(occupants.map(\.name)))
         status.textColor = pending != nil ? UIColor(VoicePresentation.connecting) : UIKitStyle.muted
         status.accessibilityIdentifier = pending != nil ? "voice-call-status" : "voice-call-count"
@@ -285,11 +309,15 @@ private final class NativeVoiceCard: UIView {
         let loud = model.voice.speakerOutput
         speaker.setImage(UIKitStyle.icon(loud ? "volume-2" : "smartphone")?.resized(to: 18), for: .normal)
         speaker.accessibilityValue = loud ? "On" : "Off, earpiece"; speaker.accessibilityTraits = loud ? [.button, .selected] : .button
+        speaker.backgroundColor = UIColor(VoicePresentation.callControlFill)
         mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic")?.resized(to: 18), for: .normal)
         mute.accessibilityLabel = model.voice.muted ? "Unmute microphone" : "Mute microphone"; mute.accessibilityValue = model.voice.muted ? "Muted" : "On"
         deafen.setImage(UIKitStyle.icon(model.voice.deafened ? "headphone-off" : "headphones")?.resized(to: 18), for: .normal)
         deafen.accessibilityLabel = model.voice.deafened ? "Undeafen audio" : "Deafen audio"; deafen.accessibilityValue = model.voice.deafened ? "Deafened" : "On"
-        mute.tintColor = model.voice.muted ? UIKitStyle.voiceOff : UIKitStyle.text; deafen.tintColor = model.voice.deafened ? UIKitStyle.voiceOff : UIKitStyle.text
+        mute.tintColor = model.voice.muted ? UIKitStyle.voiceOff : UIKitStyle.text
+        mute.backgroundColor = model.voice.muted ? UIKitStyle.voiceOff.withAlphaComponent(0.16) : UIColor(VoicePresentation.callControlFill)
+        deafen.tintColor = model.voice.deafened ? UIKitStyle.voiceOff : UIKitStyle.text
+        deafen.backgroundColor = model.voice.deafened ? UIKitStyle.voiceOff.withAlphaComponent(0.16) : UIColor(VoicePresentation.callControlFill)
         if let channel {
             let action = ChannelVoiceAction(model: model, channel: channel)
             join.setTitle(action.title); join.isEnabled = action.enabled; join.accessibilityLabel = action.description; join.accessibilityHint = action.help
@@ -297,18 +325,30 @@ private final class NativeVoiceCard: UIView {
         }
         updateClock(); setNeedsLayout(); invalidateIntrinsicContentSize()
     }
-    private func updateClock() { clock.text = startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) }; clock.accessibilityValue = clock.text }
+    private func updateClock() {
+        let hide = isJoining || startedAt == nil
+        clock.isHidden = hide
+        clock.textColor = (own && model.voice.phase == .reconnecting)
+            ? UIKitStyle.muted.withAlphaComponent(0.75)
+            : UIColor(CaperTheme.voiceSessionGreen).withAlphaComponent(0.78)
+        clock.text = hide ? nil : startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) }
+        clock.accessibilityValue = clock.text
+    }
     private var columns: Int { LiveNow.columns(width: Double(max(1, bounds.width - 24)), pitch: 44) }
     override var intrinsicContentSize: CGSize {
+        if own && isJoining { return CGSize(width: UIView.noIntrinsicMetric, height: 88) }
         let slots = min(people.count, LiveNow.faceSlots(columns: columns))
-        return CGSize(width: UIView.noIntrinsicMetric, height: own ? CGFloat((slots + columns - 1) / columns) * 44 + 88 : 84)
+        return CGSize(width: UIView.noIntrinsicMetric, height: own ? CGFloat(max(1, (slots + columns - 1) / columns)) * 44 + 92 : 84)
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        status.frame = CGRect(x: 12, y: 2, width: max(0, bounds.width - 90), height: 18)
-        clock.frame = CGRect(x: max(12, bounds.width - 72), y: 2, width: 60, height: 18)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        washLayer.frame = bounds
+        CATransaction.commit()
+        status.frame = CGRect(x: 12, y: 2, width: max(0, bounds.width - 84), height: 18)
+        clock.frame = CGRect(x: max(12, bounds.width - 68), y: 2, width: 56, height: 18)
         var next: [String: NativeVoiceFace] = [:]; order = []
-        if own {
+        if own && !isJoining {
             let split = LiveNow.fold(people, slots: LiveNow.faceSlots(columns: columns))
             for person in split.shown {
                 let face = faces[person.id] ?? makeFace(id: person.isSelf ? nil : person.id)
@@ -320,7 +360,7 @@ private final class NativeVoiceCard: UIView {
                 let face = faces["+more"] ?? makeFace(id: nil)
                 face.more(split.folded.count, speaking: split.folded.contains(where: \.speaking)); next["+more"] = face; order.append(face)
             }
-        } else {
+        } else if !own {
             for person in occupants.prefix(3) {
                 let face = faces[person.id] ?? makeFace(id: person.id)
                 face.update(name: person.name, avatarID: person.avatarId, picture: person.avatarPicture, label: person.name)
@@ -335,10 +375,16 @@ private final class NativeVoiceCard: UIView {
         }
         overflow.isHidden = own || occupants.count <= 3; overflow.text = "+\(max(0, occupants.count - 3))"
         overflow.frame = CGRect(x: 8 + CGFloat(order.count) * 26, y: 34, width: 40, height: 20)
-        mute.frame = CGRect(x: 8, y: bounds.height - 52, width: 44, height: 44)
-        deafen.frame = CGRect(x: 54, y: bounds.height - 52, width: 44, height: 44)
-        speaker.frame = CGRect(x: 100, y: bounds.height - 52, width: 44, height: 44)
-        leave.frame = CGRect(x: max(146, bounds.width - 56), y: bounds.height - 52, width: 44, height: 44)
+        let deckHeight: CGFloat = 60
+        deck.frame = CGRect(x: 0, y: bounds.height - deckHeight, width: bounds.width, height: deckHeight)
+        deckBorder.frame = CGRect(x: 0, y: 0, width: deck.bounds.width, height: 1)
+        let hasSpeaker = !speaker.isHidden
+        let trailingButtonsWidth: CGFloat = (hasSpeaker ? 44 + 6 : 0) + 44 + 6 + 44
+        let muteWidth = max(44, deck.bounds.width - 24 - trailingButtonsWidth - 6)
+        mute.frame = CGRect(x: 12, y: 8, width: muteWidth, height: 44)
+        deafen.frame = CGRect(x: mute.frame.maxX + 6, y: 8, width: 44, height: 44)
+        speaker.frame = CGRect(x: deafen.frame.maxX + 6, y: 8, width: 44, height: 44)
+        leave.frame = CGRect(x: deck.bounds.width - 12 - 44, y: 8, width: 44, height: 44)
         join.frame = CGRect(x: max(90, bounds.width - 88), y: 28, width: 76, height: 44)
         let height = intrinsicContentSize.height
         if height != lastHeight { lastHeight = height; invalidateIntrinsicContentSize() }

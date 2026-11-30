@@ -1276,8 +1276,10 @@ final class NavigationRow: NativeView {
     let options = NativeButton.icon("Options", symbol: "ellipsis") {}
     let detail = NativeStyle.label("", size: 10)
     /// Room left of the options for a control its container draws over the
-    /// row, such as a quiet channel's headphones.
+    /// row, such as a quiet channel's headphones or an active call's timer.
     var trailingReserve: CGFloat = 0 { didSet { if trailingReserve != oldValue { needsLayout = true } } }
+    /// Inside an active call card, the card surface carries selection and a live dot leads the row.
+    var inCallCard = false { didSet { if inCallCard != oldValue { updateHover(); needsLayout = true } } }
     private let bell = NSImageView()
     private var selected = false
     private var hovered = false
@@ -1312,8 +1314,8 @@ final class NavigationRow: NativeView {
         open.showsHandCursor = !selected
         open.title = name + (unread ? "  •" : "")
         open.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        open.font = NativeStyle.font(13, bold: unread)
-        open.contentTintColor = selected || unread ? NativeStyle.text : NativeStyle.muted
+        open.font = NativeStyle.font(13, bold: unread || inCallCard)
+        open.contentTintColor = selected || unread || inCallCard ? NativeStyle.text : NativeStyle.muted
         open.setAccessibilityLabel(name)
         open.setAccessibilityValue([selected ? "Selected" : "", unread ? "Unread activity" : "", muted ? "Muted" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
         bell.isHidden = !muted
@@ -1324,7 +1326,8 @@ final class NavigationRow: NativeView {
         super.layout()
         let detailWidth = detail.stringValue.isEmpty ? 0 : detail.cell?.cellSize.width ?? 0
         let trailing = bounds.width - 34 - trailingReserve - detailWidth
-        open.frame = NSRect(x: 6, y: 0, width: trailing - (bell.isHidden ? 0 : 20), height: bounds.height)
+        let leading: CGFloat = inCallCard ? 20 : 6
+        open.frame = NSRect(x: leading, y: 0, width: max(0, trailing - leading - (bell.isHidden ? 0 : 20)), height: bounds.height)
         bell.frame = NSRect(x: trailing - 14, y: (bounds.height - 14) / 2, width: 14, height: 14)
         detail.frame = NSRect(x: trailing, y: (bounds.height - 16) / 2, width: detailWidth, height: 16)
         // Under the section heading's own options, so they line up down the list.
@@ -1343,6 +1346,10 @@ final class NavigationRow: NativeView {
         if window == nil { hovered = false; updateHover() }
     }
     private func updateHover() {
+        if inCallCard {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            return
+        }
         layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : hovered ? NativeStyle.hoverWash : .clear).cgColor
     }
 }

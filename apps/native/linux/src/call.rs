@@ -437,6 +437,9 @@ impl App {
             let mut voice = self.voice.borrow_mut();
             let muted = voice.state.audio.muted;
             voice.command(VoiceOperation::Mute(!muted));
+            if let Some(sound) = voice.take_sound() {
+                sound.play(voice.preferences.master_percent);
+            }
         }
         self.later_render();
     }
@@ -446,6 +449,9 @@ impl App {
             let mut voice = self.voice.borrow_mut();
             let deafened = voice.state.audio.deafened;
             voice.command(VoiceOperation::Deafen(!deafened));
+            if let Some(sound) = voice.take_sound() {
+                sound.play(voice.preferences.master_percent);
+            }
         }
         self.later_render();
     }
@@ -972,16 +978,34 @@ impl App {
         };
         card.set_visible(true);
         let failed = matches!(phase, Phase::Failed(_));
+        let joining = matches!(phase, Phase::Joining(_));
+        let pending = matches!(phase, Phase::Joining(_) | Phase::Reconnecting(_));
+        if pending {
+            card.add_css_class("pending");
+        } else {
+            card.remove_css_class("pending");
+        }
+        let upper = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        upper.add_css_class("call-upper");
+
         let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         title.append(&self.images.icon_image(
             Icon::AudioLines,
-            if failed { "#e5735a" } else { "#6fbf8a" },
-            16,
+            if failed {
+                "#ff6e7f"
+            } else if pending {
+                "#d8a64f"
+            } else {
+                "#4cc970"
+            },
+            15,
         ));
         let direct = self.voice.borrow().direct;
         let name = gtk::Button::with_label(&Voice::call_title(&context, direct));
         name.add_css_class("flat");
         name.add_css_class("call-channel");
+        name.set_hexpand(true);
+        name.set_halign(gtk::Align::Start);
         name.set_tooltip_text(Some("Open the call's chat"));
         let weak = Rc::downgrade(self);
         let (channel, space) = (
@@ -1007,81 +1031,101 @@ impl App {
             app.later_render();
         });
         title.append(&name);
-        let status = label(
-            match phase {
-                Phase::Joining(_) => "Connecting…",
-                Phase::Reconnecting(_) => "Reconnecting…",
-                Phase::Failed(_) => "Disconnected",
-                // Connected, but muted because its input went away.
-                Phase::Connected(_) if self.voice.borrow().microphone_lost => {
-                    voice::MICROPHONE_DISCONNECTED
-                }
-                _ => "",
-            },
-            &["small", "call-status"],
-        );
-        status.set_hexpand(true);
-        status.set_xalign(1.0);
-        title.append(&status);
         let clock = label(
-            timer.as_deref().unwrap_or_default(),
+            if joining {
+                ""
+            } else {
+                timer.as_deref().unwrap_or_default()
+            },
             &["small", "call-timer"],
         );
+        clock.set_visible(!joining);
         title.append(&clock);
-        *self.voice_timer.borrow_mut() = Some(clock);
-        card.append(&title);
-        card.append(&label(&context.space_name, &["muted", "small"]));
-        let me = self.voice.borrow().self_id.clone();
-        for person in people {
-            let row = self.occupant(person, true, 22);
-            if person.id == me {
-                card.append(&row);
-                continue;
+        *self.voice_timer.borrow_mut() = if joining { None } else { Some(clock) };
+        upper.append(&title);
+
+        let status_text = match phase {
+            Phase::Joining(_) => "Connecting…",
+            Phase::Reconnecting(_) => "Reconnecting…",
+            Phase::Failed(_) => "Disconnected",
+            // Connected, but muted because its input went away.
+            Phase::Connected(_) if self.voice.borrow().microphone_lost => {
+                voice::MICROPHONE_DISCONNECTED
             }
-            // Others' audio controls: what you hear from them.
-            let button: gtk::Button =
-                crate::app::named("GtkButton", &format!("{} audio", person.name));
-            button.add_css_class("flat");
-            button.add_css_class("voice-person-button");
-            button.set_child(Some(&row));
-            button.set_tooltip_text(Some("User volume"));
-            let (weak, id) = (Rc::downgrade(self), person.id.clone());
-            button.connect_clicked(move |button| {
-                if let Some(app) = weak.upgrade() {
-                    app.participant_audio(&id, button);
+            _ => "",
+        };
+        if !status_text.is_empty() {
+            let status = label(status_text, &["small", "call-status"]);
+            status.set_halign(gtk::Align::Start);
+            upper.append(&status);
+        }
+        if !joining {
+            let me = self.voice.borrow().self_id.clone();
+            for person in people {
+                let row = self.occupant(person, true, 22);
+                if person.id == me {
+                    upper.append(&row);
+                    continue;
                 }
-            });
-            card.append(&button);
+                // Others' audio controls: what you hear from them.
+                let button: gtk::Button =
+                    crate::app::named("GtkButton", &format!("{} audio", person.name));
+                button.add_css_class("flat");
+                button.add_css_class("voice-person-button");
+                button.set_child(Some(&row));
+                button.set_tooltip_text(Some("User volume"));
+                let (weak, id) = (Rc::downgrade(self), person.id.clone());
+                button.connect_clicked(move |button| {
+                    if let Some(app) = weak.upgrade() {
+                        app.participant_audio(&id, button);
+                    }
+                });
+                upper.append(&button);
+            }
         }
         if let Some(error) = error {
             let text = label(&error, &["error", "small"]);
             text.set_wrap(true);
-            card.append(&text);
+            upper.append(&text);
         }
+        card.append(&upper);
+
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        buttons.set_margin_top(4);
+        buttons.add_css_class("call-deck");
         let audio = self.voice.borrow().state.audio;
-        let toggle = |icon: Icon, off: Icon, active: bool, name: &str, on_name: &str| {
-            let button: gtk::Button =
-                crate::app::named("GtkButton", if active { on_name } else { name });
-            let image = self.images.icon_image(
-                if active { off } else { icon },
-                if active { "#e5735a" } else { "#f3f4f5" },
-                16,
-            );
-            image.set_halign(gtk::Align::Center);
-            image.set_valign(gtk::Align::Center);
-            button.set_child(Some(&image));
-            button.set_tooltip_text(Some(if active { on_name } else { name }));
-            button.add_css_class("call-toggle");
-            if active {
-                button.add_css_class("active");
-            }
-            button
-        };
+        let toggle =
+            |icon: Icon, off: Icon, active: bool, name: &str, on_name: &str, text: Option<&str>| {
+                let button: gtk::Button =
+                    crate::app::named("GtkButton", if active { on_name } else { name });
+                let image = self.images.icon_image(
+                    if active { off } else { icon },
+                    if active { "#ff6e7f" } else { "#f3f4f5" },
+                    15,
+                );
+                if let Some(caption) = text {
+                    let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    inner.set_halign(gtk::Align::Center);
+                    inner.set_valign(gtk::Align::Center);
+                    inner.append(&image);
+                    inner.append(&label(caption, &["small", "strong"]));
+                    button.set_child(Some(&inner));
+                    button.set_hexpand(true);
+                } else {
+                    image.set_halign(gtk::Align::Center);
+                    image.set_valign(gtk::Align::Center);
+                    button.set_child(Some(&image));
+                }
+                button.set_tooltip_text(Some(if active { on_name } else { name }));
+                button.add_css_class("call-toggle");
+                if active {
+                    button.add_css_class("active");
+                }
+                button
+            };
         if failed {
             let again = gtk::Button::with_label("Try again");
             again.add_css_class("primary");
+            again.set_hexpand(true);
             let weak = Rc::downgrade(self);
             let channel = context.channel_id.clone();
             again.connect_clicked(move |_| {
@@ -1092,7 +1136,14 @@ impl App {
             });
             buttons.append(&again);
         } else {
-            let mute = toggle(Icon::Mic, Icon::MicOff, audio.muted, "Mute", "Unmute");
+            let mute = toggle(
+                Icon::Mic,
+                Icon::MicOff,
+                audio.muted,
+                "Mute",
+                "Unmute",
+                Some(if audio.muted { "Muted" } else { "Mute" }),
+            );
             let weak = Rc::downgrade(self);
             mute.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
@@ -1106,6 +1157,7 @@ impl App {
                 audio.deafened,
                 "Deafen",
                 "Undeafen",
+                None,
             );
             let weak = Rc::downgrade(self);
             deafen.connect_clicked(move |_| {
@@ -1115,19 +1167,24 @@ impl App {
             });
             buttons.append(&deafen);
         }
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        buttons.append(&spacer);
-        // Disconnect is icon-only, named by its tooltip, while joining too.
+        // Disconnect is icon-only while connected, or Cancel while joining.
         let leave: gtk::Button =
             crate::app::named("GtkButton", if failed { "Dismiss" } else { "Disconnect" });
         if failed {
             leave.set_child(Some(&label("Dismiss", &["strong"])));
+        } else if joining {
+            let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            inner.set_halign(gtk::Align::Center);
+            inner.set_valign(gtk::Align::Center);
+            inner.append(&self.images.icon_image(Icon::PhoneOff, "#ff6e7f", 15));
+            inner.append(&label("Cancel", &["small", "strong"]));
+            leave.set_child(Some(&inner));
+            leave.set_tooltip_text(Some("Cancel join"));
         } else {
-            leave.set_child(Some(&self.images.icon_image(Icon::PhoneOff, "#f3f4f5", 15)));
+            leave.set_child(Some(&self.images.icon_image(Icon::PhoneOff, "#ff6e7f", 15)));
             leave.set_tooltip_text(Some("Disconnect"));
         }
-        leave.add_css_class(if failed { "flat" } else { "destructive-action" });
+        leave.add_css_class(if failed { "flat" } else { "call-leave" });
         let weak = Rc::downgrade(self);
         leave.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {

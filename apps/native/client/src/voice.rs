@@ -172,12 +172,19 @@ enum MicCommand {
     Prepare(u16, u8),
 }
 
-/// A voice chime (`shared/sounds`): yours as you join or leave, and others'
-/// as they come and go while you are in and not deafened.
+/// A voice chime (`shared/sounds`): yours as you join or leave, distinct
+/// quieter cues as others come and go while you are in and not deafened,
+/// and subtle mute/deafen toggle foley.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoiceSound {
     Join,
     Leave,
+    PeerJoin,
+    PeerLeave,
+    Mute,
+    Unmute,
+    Deafen,
+    Undeafen,
 }
 
 impl VoiceSound {
@@ -187,6 +194,12 @@ impl VoiceSound {
         let wav: &'static [u8] = match self {
             Self::Join => include_bytes!("../../../../shared/sounds/voice-join.wav"),
             Self::Leave => include_bytes!("../../../../shared/sounds/voice-leave.wav"),
+            Self::PeerJoin => include_bytes!("../../../../shared/sounds/voice-peer-join.wav"),
+            Self::PeerLeave => include_bytes!("../../../../shared/sounds/voice-peer-leave.wav"),
+            Self::Mute => include_bytes!("../../../../shared/sounds/voice-mute.wav"),
+            Self::Unmute => include_bytes!("../../../../shared/sounds/voice-unmute.wav"),
+            Self::Deafen => include_bytes!("../../../../shared/sounds/voice-deafen.wav"),
+            Self::Undeafen => include_bytes!("../../../../shared/sounds/voice-undeafen.wav"),
         };
         std::thread::spawn(move || {
             let Ok(stream) = rodio::OutputStreamBuilder::open_default_stream() else {
@@ -228,9 +241,9 @@ fn voice_sound(before: &Heard, after: &Heard, deafened: bool) -> Option<VoiceSou
         return None;
     }
     if !after.others.is_subset(&before.others) {
-        Some(VoiceSound::Join)
+        Some(VoiceSound::PeerJoin)
     } else if !before.others.is_subset(&after.others) {
-        Some(VoiceSound::Leave)
+        Some(VoiceSound::PeerLeave)
     } else {
         None
     }
@@ -1355,6 +1368,12 @@ impl Voice {
     }
 
     pub fn command(&mut self, operation: VoiceOperation) {
+        let active = matches!(
+            self.state.phase,
+            Phase::Joining(_) | Phase::Connected(_) | Phase::Reconnecting(_)
+        );
+        let was_muted = self.state.audio.muted;
+        let was_deafened = self.state.audio.deafened;
         let command = match operation {
             VoiceOperation::Mute(value) => {
                 if !value && !self.open_lost_input(Instant::now()) {
@@ -1372,6 +1391,21 @@ impl Voice {
             VoiceOperation::DefaultInput => return self.select_device(true, None),
             VoiceOperation::DefaultOutput => return self.select_device(false, None),
         };
+        if active {
+            if self.state.audio.deafened != was_deafened {
+                self.sound = Some(if self.state.audio.deafened {
+                    VoiceSound::Deafen
+                } else {
+                    VoiceSound::Undeafen
+                });
+            } else if self.state.audio.muted != was_muted {
+                self.sound = Some(if self.state.audio.muted {
+                    VoiceSound::Mute
+                } else {
+                    VoiceSound::Unmute
+                });
+            }
+        }
         if let Some(control) = &self.control
             && let Err(error) =
                 control.set_local_audio(self.state.audio.muted, self.state.audio.deafened)
@@ -1891,12 +1925,21 @@ mod tests {
             .unwrap();
         voice.receive();
         assert_eq!(voice.take_sound(), Some(VoiceSound::Join));
-        assert_eq!(roster(&mut voice, &["me", "ana"]), Some(VoiceSound::Join));
+        assert_eq!(
+            roster(&mut voice, &["me", "ana"]),
+            Some(VoiceSound::PeerJoin)
+        );
         assert_eq!(roster(&mut voice, &["me", "ana"]), None);
-        assert_eq!(roster(&mut voice, &["me"]), Some(VoiceSound::Leave));
-        voice.state.audio.deafened = true;
+        assert_eq!(roster(&mut voice, &["me"]), Some(VoiceSound::PeerLeave));
+        voice.command(VoiceOperation::Mute(true));
+        assert_eq!(voice.take_sound(), Some(VoiceSound::Mute));
+        voice.command(VoiceOperation::Mute(false));
+        assert_eq!(voice.take_sound(), Some(VoiceSound::Unmute));
+        voice.command(VoiceOperation::Deafen(true));
+        assert_eq!(voice.take_sound(), Some(VoiceSound::Deafen));
         assert_eq!(roster(&mut voice, &["me", "ana"]), None);
-        voice.state.audio.deafened = false;
+        voice.command(VoiceOperation::Deafen(false));
+        assert_eq!(voice.take_sound(), Some(VoiceSound::Undeafen));
         assert!(voice.state.reconnecting(generation));
         voice.receive();
         assert!(voice.state.connected(generation));

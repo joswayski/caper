@@ -1,6 +1,8 @@
-// Writes the voice chimes every client plays (shared/sounds/voice-join.wav and
-// voice-leave.wav): two soft sine notes, rising for a join and falling for a
-// leave, quiet enough to sit under a conversation. Use --check to fail on drift.
+// Writes the voice chimes every client plays (shared/sounds/*.wav): warm
+// rosewood-mallet tones with soft room air and a tidy raised-cosine fade-out
+// so nothing cuts off abruptly. Distinct cues separate your own join/leave
+// from peers' arrivals/departures (quieter and shorter so they sit under speech)
+// plus subtle mute/deafen toggle foley. Use --check to fail on drift.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -8,25 +10,104 @@ import { fileURLToPath } from "node:url";
 const directory = fileURLToPath(new URL("../shared/sounds/", import.meta.url));
 const checkOnly = process.argv.includes("--check");
 const RATE = 48_000;
-const LENGTH = 0.42;
-const PEAK = 0.3;
 
-/** Notes as [frequency Hz, start s]; each rings out with a short attack and an exponential decay. */
-function chime(notes) {
-  const samples = new Float64Array(Math.round(RATE * LENGTH));
-  for (const [frequency, start] of notes) {
-    for (let i = Math.round(start * RATE); i < samples.length; i++) {
+/** Click-free raised-cosine attack. */
+function softAttack(t, attackSec) {
+  if (t <= 0) return 0;
+  if (t >= attackSec) return 1;
+  return 0.5 - 0.5 * Math.cos((Math.PI * t) / attackSec);
+}
+
+/** Subtle early-reflection room air + gentle tail softening + raised-cosine fade-out. */
+function finishBuffer(samples, peak, roomMix, fadeSec) {
+  const n = samples.length;
+  const out = new Float64Array(n);
+  const tap1 = Math.round(0.022 * RATE);
+  const tap2 = Math.round(0.041 * RATE);
+  const fadeSamples = Math.min(Math.round(n * 0.28), Math.round(fadeSec * RATE));
+  const fadeStart = n - fadeSamples;
+
+  let lpRoom = 0;
+  let lpTail = 0;
+  for (let i = 0; i < n; i++) {
+    let v = samples[i];
+    if (roomMix > 0) {
+      const r1 = i >= tap1 ? samples[i - tap1] * 0.16 : 0;
+      const r2 = i >= tap2 ? samples[i - tap2] * 0.08 : 0;
+      lpRoom = lpRoom * 0.68 + (r1 + r2) * 0.32;
+      v += lpRoom * roomMix;
+    }
+    const progress = i / n;
+    const cut = Math.max(0.32, 0.95 - 0.52 * Math.pow(progress, 2.4));
+    lpTail += cut * (v - lpTail);
+    out[i] = lpTail;
+  }
+
+  let loudest = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.abs(out[i]);
+    if (a > loudest) loudest = a;
+  }
+  if (loudest > 1e-6) {
+    const scale = peak / loudest;
+    for (let i = 0; i < n; i++) out[i] *= scale;
+  }
+
+  for (let i = 0; i < fadeSamples; i++) {
+    const u = i / fadeSamples;
+    const w = 0.5 * (1 + Math.cos(Math.PI * u));
+    out[fadeStart + i] *= w;
+  }
+  if (n > 0) out[n - 1] = 0;
+  return out;
+}
+
+/** Botanical rosewood-mallet synthesis: upper harmonics decay faster than the fundamental. */
+function wood(notes, length, peak, warmth = 1.0, fadeSec = 0.095) {
+  const samples = new Float64Array(Math.round(RATE * length));
+  for (const { f, start, gain = 1, decay = 0.1, attack = 0.007, drop = 0 } of notes) {
+    const startIdx = Math.round(start * RATE);
+    let phase1 = 0;
+    let phase2 = 0;
+    let phase3 = 0;
+    let phase4 = 0;
+    for (let i = startIdx; i < samples.length; i++) {
       const t = i / RATE - start;
-      const envelope = Math.min(1, t / 0.012) * Math.exp(-t / 0.09);
-      const phase = 2 * Math.PI * frequency * t;
-      samples[i] += envelope * (Math.sin(phase) + 0.12 * Math.sin(2 * phase));
+      const att = softAttack(t, attack);
+      const pitchBend = 1 + 0.01 * Math.exp(-t / 0.014) + (drop ? drop * (1 - Math.exp(-t / 0.045)) : 0);
+      const dp = (2 * Math.PI * f * pitchBend) / RATE;
+      phase1 += dp;
+      phase2 += dp * 2.0;
+      phase3 += dp * 3.01;
+      phase4 += dp * 3.98;
+
+      const e1 = att * Math.exp(-t / decay);
+      const e2 = att * Math.exp(-t / (decay * 0.38)) * 0.21 * warmth;
+      const e3 = att * Math.exp(-t / (decay * 0.15)) * 0.07 * warmth;
+      const e4 = att * Math.exp(-t / 0.013) * 0.045 * warmth;
+
+      samples[i] +=
+        gain * (e1 * Math.sin(phase1) + e2 * Math.sin(phase2) + e3 * Math.sin(phase3) + e4 * Math.sin(phase4));
     }
   }
-  // Fade the tail so the file ends in silence, then scale to the peak.
-  const fade = Math.round(RATE * 0.04);
-  for (let i = 0; i < fade; i++) samples[samples.length - 1 - i] *= i / fade;
-  const loudest = samples.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
-  return samples.map((value) => (value / loudest) * PEAK);
+  return finishBuffer(samples, peak, 0.34, fadeSec);
+}
+
+/** Tactile micro-tap for mute/unmute toggles. */
+function foley(f0, f1, length, peak) {
+  const samples = new Float64Array(Math.round(RATE * length));
+  let phase = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / RATE;
+    const att = softAttack(t, 0.004);
+    const u = Math.min(1, t / 0.045);
+    const instF = f0 + (f1 - f0) * (1 - Math.pow(1 - u, 2));
+    phase += (2 * Math.PI * instF) / RATE;
+    const env = att * Math.exp(-t / 0.02);
+    const overtone = 0.15 * Math.sin(2.4 * phase) * Math.exp(-t / 0.011);
+    samples[i] = env * (Math.sin(phase) + overtone);
+  }
+  return finishBuffer(samples, peak, 0.04, 0.038);
 }
 
 function wav(samples) {
@@ -49,14 +130,76 @@ function wav(samples) {
 }
 
 const sounds = {
-  "voice-join.wav": chime([
-    [659.26, 0], // E5
-    [987.77, 0.085], // B5
-  ]),
-  "voice-leave.wav": chime([
-    [987.77, 0], // B5
-    [659.26, 0.085], // E5
-  ]),
+  // You join: warm rising open 9th (D5 -> A5 -> E6).
+  "voice-join.wav": wood(
+    [
+      { f: 587.33, start: 0.0, gain: 0.92, decay: 0.095 },
+      { f: 880.0, start: 0.068, gain: 1.0, decay: 0.105 },
+      { f: 1318.51, start: 0.136, gain: 0.38, decay: 0.098, attack: 0.01 },
+    ],
+    0.56,
+    0.34,
+    1.0,
+    0.105,
+  ),
+  // You leave: calm grounded descent (A5 -> E5 -> D5).
+  "voice-leave.wav": wood(
+    [
+      { f: 880.0, start: 0.0, gain: 0.84, decay: 0.082 },
+      { f: 659.26, start: 0.064, gain: 0.88, decay: 0.088 },
+      { f: 587.33, start: 0.126, gain: 0.72, decay: 0.098 },
+    ],
+    0.52,
+    0.31,
+    0.82,
+    0.095,
+  ),
+  // Someone enters your room: lighter, shorter rising third (F#5 -> A5).
+  "voice-peer-join.wav": wood(
+    [
+      { f: 739.99, start: 0.0, gain: 0.82, decay: 0.062 },
+      { f: 880.0, start: 0.052, gain: 1.0, decay: 0.075 },
+    ],
+    0.39,
+    0.22,
+    0.72,
+    0.08,
+  ),
+  // Someone leaves your room (what others hear when you leave): soft warm step down (E5 -> D5).
+  "voice-peer-leave.wav": wood(
+    [
+      { f: 659.26, start: 0.0, gain: 0.86, decay: 0.062 },
+      { f: 587.33, start: 0.058, gain: 0.76, decay: 0.08, drop: -0.014 },
+    ],
+    0.4,
+    0.2,
+    0.45,
+    0.085,
+  ),
+  // Mute / unmute tactile wood taps.
+  "voice-mute.wav": foley(420, 310, 0.135, 0.18),
+  "voice-unmute.wav": foley(380, 540, 0.135, 0.19),
+  // Deafen / undeafen muffled settle / open lift.
+  "voice-deafen.wav": wood(
+    [
+      { f: 392.0, start: 0.0, gain: 0.88, decay: 0.044 },
+      { f: 261.63, start: 0.044, gain: 0.84, decay: 0.054 },
+    ],
+    0.24,
+    0.21,
+    0.35,
+    0.062,
+  ),
+  "voice-undeafen.wav": wood(
+    [
+      { f: 261.63, start: 0.0, gain: 0.82, decay: 0.044 },
+      { f: 440.0, start: 0.044, gain: 0.94, decay: 0.058 },
+    ],
+    0.24,
+    0.22,
+    0.6,
+    0.062,
+  ),
 };
 
 mkdirSync(directory, { recursive: true });

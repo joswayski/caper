@@ -1,10 +1,25 @@
+import deafenSound from "../../../../shared/sounds/voice-deafen.wav";
 import joinSound from "../../../../shared/sounds/voice-join.wav";
 import leaveSound from "../../../../shared/sounds/voice-leave.wav";
+import muteSound from "../../../../shared/sounds/voice-mute.wav";
+import peerJoinSound from "../../../../shared/sounds/voice-peer-join.wav";
+import peerLeaveSound from "../../../../shared/sounds/voice-peer-leave.wav";
+import undeafenSound from "../../../../shared/sounds/voice-undeafen.wav";
+import unmuteSound from "../../../../shared/sounds/voice-unmute.wav";
 import type { CallPhase, Participant } from "./types.ts";
 
-export type VoiceSound = "join" | "leave";
+export type VoiceSound = "join" | "leave" | "peer-join" | "peer-leave" | "mute" | "unmute" | "deafen" | "undeafen";
 
-const sounds: Record<VoiceSound, string> = { join: joinSound, leave: leaveSound };
+const sounds: Record<VoiceSound, string> = {
+  join: joinSound,
+  leave: leaveSound,
+  "peer-join": peerJoinSound,
+  "peer-leave": peerLeaveSound,
+  mute: muteSound,
+  unmute: unmuteSound,
+  deafen: deafenSound,
+  undeafen: undeafenSound,
+};
 
 /** A short voice chime on the chosen speaker ("" is the system default), at the call's output volume (percent). */
 export function playVoiceSound(sound: VoiceSound, output = "", volume = 100) {
@@ -18,25 +33,34 @@ export function playVoiceSound(sound: VoiceSound, output = "", volume = 100) {
 export interface VoiceSoundState {
   phase: CallPhase;
   selfId?: string;
+  muted?: boolean;
   deafened: boolean;
   participants: Participant[];
 }
 
 /**
  * The chime one call update plays: yours when you get in or leave (a cancelled
- * join stays silent), and others' as they join or leave while you are in and
+ * join stays silent), subtle foley when you toggle mute or deafen while in a
+ * call, and distinct quieter cues as others join or leave while you are in and
  * not deafened. A reconnect keeps quiet, so only real arrivals and departures sound.
  */
 export function voiceSoundFor(before: VoiceSoundState, after: VoiceSoundState): VoiceSound | undefined {
   const inCall = (phase: CallPhase) => phase === "connected" || phase === "reconnecting";
+  const active = (phase: CallPhase) => phase === "joining" || inCall(phase);
   if (before.phase === "joining" && after.phase === "connected") return "join";
   if (inCall(before.phase) && !inCall(after.phase)) return "leave";
+  if (active(before.phase) && active(after.phase)) {
+    if (before.deafened !== after.deafened) return after.deafened ? "deafen" : "undeafen";
+    if (before.muted !== undefined && after.muted !== undefined && before.muted !== after.muted) {
+      return after.muted ? "mute" : "unmute";
+    }
+  }
   if (before.phase !== "connected" || after.phase !== "connected" || after.deafened) return;
   if (!before.selfId || before.selfId !== after.selfId) return;
   const others = (state: VoiceSoundState) =>
     new Set(state.participants.filter((person) => person.id !== state.selfId).map((person) => person.id));
   const was = others(before);
   const now = others(after);
-  if ([...now].some((id) => !was.has(id))) return "join";
-  if ([...was].some((id) => !now.has(id))) return "leave";
+  if ([...now].some((id) => !was.has(id))) return "peer-join";
+  if ([...was].some((id) => !now.has(id))) return "peer-leave";
 }

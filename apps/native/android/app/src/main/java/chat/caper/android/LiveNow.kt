@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -65,29 +66,36 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-// Voice "Live now" (design H, revised): live channels grow into cards in place in the channel list
+// Voice "Live now" (Ambient Deck): live channels grow into cards in place in the channel list
 // (your call's row becomes your call card; another live room's row gains its faces, names and Join),
 // voice with no row in the list sits in a card above Channels, and on phones a strip under the chat
 // header shows your call. Joining never changes the chat being read; the conversation header carries
 // no voice, and nothing says who is speaking except the green rings on faces.
 
-/** Your call card's green-tinted surface and border. */
-internal val LiveCallSurface = Color(0xFF22382C)
-internal val LiveCallBorder = Color(0xFF4B8A60)
+/** Ambient Deck ceramic surface, top wash, border, and recessed control tray. */
+internal val LiveCallSurface = Color(0xFF121615)
+internal val LiveCallBorder = Color(0xFF4CC970).copy(alpha = 0.28f)
+internal val LiveCallTopWash = Color(0xFF4CC970).copy(alpha = 0.14f)
+internal val LiveCallAmberBorder = Color(0xFFD8A64F).copy(alpha = 0.30f)
+internal val LiveCallAmberWash = Color(0xFFD8A64F).copy(alpha = 0.13f)
+internal val LiveCallTray = Color.Black.copy(alpha = 0.28f)
+internal val LiveCallTrayBorder = Color.White.copy(alpha = 0.055f)
+internal val LiveCallControlFill = Color.White.copy(alpha = 0.065f)
+internal val LiveCallControlBorder = Color.White.copy(alpha = 0.075f)
 /** Another live room's card. */
-internal val LiveRoomSurface = Color(0xFF18231F)
-internal val LiveRoomBorder = Color(0xFF28362F)
+internal val LiveRoomSurface = Color(0xFF131618)
+internal val LiveRoomBorder = Color.White.copy(alpha = 0.09f)
 /** The phone strip under the chat header. */
 internal val VoiceStripSurface = Color(0xFF1A2622)
 internal val VoiceStripBorder = Color(0xFF26352F)
-/** Connecting and reconnecting, as the old dock showed them. */
-internal val VoiceAmber = Color(0xFFD9AB5C)
+/** Connecting and reconnecting (#D8A64F). */
+internal val VoiceAmber = Color(0xFFD8A64F)
 /** A quiet row's dim headphones join. */
 internal val QuietJoin = Color(0xFF687174)
-/** Leave's destructive tint (web's #FF7182). */
-internal val LeaveRed = Color(0xFFFF7182)
+/** Leave's destructive tint (web's #FF6E7F). */
+internal val LeaveRed = Color(0xFFFF6E7F)
 
-private val CardShape = RoundedCornerShape(10.dp)
+private val CardShape = RoundedCornerShape(14.dp)
 /** A face in your call card: a 36dp avatar inside a 44dp touch target that also holds its speaking ring. */
 private val CallFaceSize = 36.dp
 private val CallFaceSlot = 44.dp
@@ -474,14 +482,23 @@ private fun Modifier.keepsTaps(): Modifier = pointerInput(Unit) { detectTapGestu
 /** Opens the full list, with [openId]'s audio controls already open. */
 private class VoiceListRequest(val openId: String?)
 
-/** Amber connection progress and the call's timer, without a participant count. */
+/** Amber connection progress and the call's quiet de-emphasized timer. */
 @Composable internal fun CallStatus(voice: VoiceState, sessionStartedAt: Long?, modifier: Modifier = Modifier) {
+    val reconnecting = voice.phase == VoiceState.Phase.RECONNECTING
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         callStatusLabel(voice)?.let {
             Text(it, color = VoiceAmber, fontSize = 11.sp,
-                fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, style = TabularNumbers)
+                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, style = TabularNumbers)
         }
-        if (voice.phase != VoiceState.Phase.CONNECTING) sessionStartedAt?.let { VoiceSessionTimer(it, Modifier.padding(start = 6.dp)) }
+        if (voice.phase != VoiceState.Phase.CONNECTING) {
+            sessionStartedAt?.let {
+                VoiceSessionTimer(
+                    it,
+                    Modifier.padding(start = 6.dp),
+                    color = if (reconnecting) TextMuted.copy(alpha = 0.75f) else VoiceSessionGreen.copy(alpha = 0.78f),
+                )
+            }
+        }
     }
 }
 
@@ -503,9 +520,11 @@ private class VoiceListRequest(val openId: String?)
 ) {
     CallCard(voice, account, narrow, open, leave, rowHeading = false, modifier) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.lucide_audio_lines), null, Modifier.size(16.dp),
-                tint = if (voice.phase == VoiceState.Phase.CONNECTED) VoiceSessionGreen else VoiceAmber)
-            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier.size(8.dp).clip(CircleShape)
+                    .background(if (voice.phase == VoiceState.Phase.CONNECTED) VoiceSessionGreen else VoiceAmber),
+            )
+            Spacer(Modifier.width(8.dp))
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 Text(voice.channelName.orEmpty(), Modifier.weight(1f, fill = false), color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -536,9 +555,8 @@ private class VoiceListRequest(val openId: String?)
 ) = CallCard(voice, account, narrow, open, leave, rowHeading = true, modifier, row)
 
 /**
- * Your call: [heading], the faces and the controls. Nothing in it comes or goes with speaking; the
- * green rings on faces show who talks. Under a listed row only the body arrives; above the channels
- * the whole card does.
+ * Your call (Ambient Deck): [heading], subtle emerald/amber top wash, clean faces, and a recessed
+ * bottom control deck with a wide Mute control, Deafen, and crimson Disconnect.
  */
 @Composable private fun CallCard(
     voice: VoiceState,
@@ -551,36 +569,73 @@ private class VoiceListRequest(val openId: String?)
     heading: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val people = callFaceOrder(voice.participants, voice.selfId)
+    val joining = voice.phase == VoiceState.Phase.CONNECTING
+    val pending = joining || voice.phase == VoiceState.Phase.RECONNECTING
+    val cardBorder = if (pending) LiveCallAmberBorder else LiveCallBorder
+    val washTop = if (pending) LiveCallAmberWash else LiveCallTopWash
     var list by remember { mutableStateOf<VoiceListRequest?>(null) }
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
     Box(modifier.then(if (rowHeading) Modifier else Modifier.entrance(MOTION_BASE, dy = 4.dp)).fillMaxWidth().onSizeChanged { cardSize = it }) {
         Column(
-            Modifier.fillMaxWidth().clip(CardShape).background(LiveCallSurface).border(1.dp, LiveCallBorder, CardShape)
-                .clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open).padding(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().clip(CardShape)
+                .background(LiveCallSurface)
+                .background(Brush.verticalGradient(0f to washTop, 0.55f to Color.Transparent))
+                .border(1.dp, cardBorder, CardShape)
+                .clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open),
         ) {
             heading()
-            Column(
-                Modifier.then(if (rowHeading) Modifier.entrance(MOTION_BASE, dy = 4.dp) else Modifier).fillMaxWidth().padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            if (!joining && people.isNotEmpty()) {
+                Column(
+                    Modifier.then(if (rowHeading) Modifier.entrance(MOTION_BASE, dy = 4.dp) else Modifier)
+                        .fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CallFaces(people, voice, account, open) { list = VoiceListRequest(it) }
+                }
+            }
+            // Recessed bottom control deck.
+            Box(Modifier.fillMaxWidth().height(1.dp).background(LiveCallTrayBorder))
+            Row(
+                Modifier.fillMaxWidth().background(LiveCallTray).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (people.isNotEmpty()) CallFaces(people, voice, account, open) { list = VoiceListRequest(it) }
-                Text(peopleCount(people.size), color = TextMuted, fontSize = 11.sp)
-                Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CallMuteToggle(voice) { VoiceCallService.toggleMute(context) }
-                    CallToggle(
-                        voice.deafened, if (voice.deafened) R.drawable.lucide_volume_x else R.drawable.lucide_headphones,
-                        if (voice.deafened) "Undeafen audio" else "Deafen audio", voice.monitoring, "Stop mic test to change deafen",
-                    ) { VoiceCallService.toggleDeafen(context) }
-                    Spacer(Modifier.weight(1f))
-                    // Icon-only, square like Mute and Deafen, while joining too.
-                    IconButton(
-                        leave,
-                        Modifier.size(44.dp).background(LeaveRed.copy(alpha = 0.12f), MaterialTheme.shapes.small),
-                    ) {
-                        Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(18.dp), tint = LeaveRed)
-                    }
+                val muteShape = RoundedCornerShape(10.dp)
+                val muteLabel = if (voice.muted) "Unmute microphone" else "Mute microphone"
+                Row(
+                    Modifier.weight(1f).keepsTaps().height(44.dp).clip(muteShape)
+                        .background(if (voice.muted) LeaveRed.copy(alpha = 0.16f) else LiveCallControlFill, muteShape)
+                        .border(1.dp, if (voice.muted) LeaveRed.copy(alpha = 0.26f) else LiveCallControlBorder, muteShape)
+                        .semantics {
+                            contentDescription = muteLabel
+                            if (voice.monitoring) stateDescription = "Stop mic test to change mute"
+                        }
+                        .clickable(enabled = !voice.monitoring, role = Role.Button) {
+                            Haptics.toggle(view, on = !voice.muted)
+                            VoiceCallService.toggleMute(context)
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                ) {
+                    val tint = (if (voice.muted) LeaveRed else Text).copy(alpha = if (voice.monitoring) 0.4f else 1f)
+                    Icon(painterResource(if (voice.muted) R.drawable.lucide_mic_off else R.drawable.lucide_mic), null, Modifier.size(16.dp), tint = tint)
+                    Text(if (voice.muted) "Muted" else "Mute", color = tint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                CallToggle(
+                    voice.deafened, if (voice.deafened) R.drawable.lucide_volume_x else R.drawable.lucide_headphones,
+                    if (voice.deafened) "Undeafen audio" else "Deafen audio", voice.monitoring, "Stop mic test to change deafen",
+                ) { VoiceCallService.toggleDeafen(context) }
+                val leaveShape = RoundedCornerShape(10.dp)
+                IconButton(
+                    leave,
+                    Modifier.size(44.dp)
+                        .background(LeaveRed.copy(alpha = 0.14f), leaveShape)
+                        .border(1.dp, LeaveRed.copy(alpha = 0.22f), leaveShape),
+                ) {
+                    Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(18.dp), tint = LeaveRed)
                 }
             }
         }
@@ -719,17 +774,17 @@ private class VoiceListRequest(val openId: String?)
  * Audio test holds the microphone, and meanwhile a tap on it does nothing (not the card's or strip's action).
  */
 @Composable internal fun CallToggle(pressed: Boolean, icon: Int, label: String, monitoring: Boolean, monitoringLabel: String, onToggle: () -> Unit) {
-    val shape = MaterialTheme.shapes.small
+    val shape = RoundedCornerShape(10.dp)
     val view = LocalView.current
     IconButton(
         { Haptics.toggle(view, on = !pressed); onToggle() },
         Modifier.keepsTaps().size(44.dp)
-            .background(if (pressed) ErrorText.copy(alpha = 0.16f) else Color.Transparent, shape)
-            .border(1.dp, if (pressed) ErrorText.copy(alpha = 0.45f) else LiveCallBorder, shape)
+            .background(if (pressed) LeaveRed.copy(alpha = 0.16f) else LiveCallControlFill, shape)
+            .border(1.dp, if (pressed) LeaveRed.copy(alpha = 0.26f) else LiveCallControlBorder, shape)
             .semantics { if (monitoring) stateDescription = monitoringLabel },
         enabled = !monitoring,
     ) {
-        Icon(painterResource(icon), label, Modifier.size(18.dp), tint = (if (pressed) ErrorText else Text).copy(alpha = if (monitoring) 0.4f else 1f))
+        Icon(painterResource(icon), label, Modifier.size(18.dp), tint = (if (pressed) LeaveRed else Text).copy(alpha = if (monitoring) 0.4f else 1f))
     }
 }
 

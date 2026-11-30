@@ -1290,13 +1290,6 @@ export default function Call({
     }
     void act(() => clientRef.current!.leave());
   };
-  const leaveControl = (
-    <Tooltip content="Disconnect">
-      <button type="button" className="voice-hangup voice-leave" aria-label="Disconnect" onClick={leave}>
-        <PhoneOff aria-hidden="true" />
-      </button>
-    </Tooltip>
-  );
   const muteTooltip = state.monitoring
     ? "Stop mic test to change mute"
     : state.listening
@@ -1783,6 +1776,34 @@ export default function Call({
       </button>
     </Tooltip>
   );
+  const cardMuteToggle = (
+    <Tooltip content={muteTooltip}>
+      <button
+        type="button"
+        className={`voice-icon-button live-toggle live-mute-wide${state.muted ? " active" : ""}`}
+        aria-disabled={state.monitoring}
+        aria-label={state.muted ? "Unmute microphone" : "Mute microphone"}
+        aria-pressed={state.muted}
+        onClick={toggleMute}
+      >
+        {state.muted ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
+        <span>{state.muted ? "Muted" : "Mute"}</span>
+      </button>
+    </Tooltip>
+  );
+  const cardLeaveControl = (
+    <Tooltip content={state.phase === "joining" ? "Cancel join" : "Disconnect"}>
+      <button
+        type="button"
+        className={`voice-hangup voice-leave${state.phase === "joining" ? " live-leave-cancel" : ""}`}
+        aria-label="Disconnect"
+        onClick={leave}
+      >
+        <PhoneOff aria-hidden="true" />
+        {state.phase === "joining" && <span>Cancel</span>}
+      </button>
+    </Tooltip>
+  );
   const liveAvatar = (participant: (typeof roster)[number], speaking: boolean) => (
     <span className="live-avatar" key={participant.id} data-speaking={speaking ? "" : undefined}>
       <Avatar person={voicePicture(participant)} name={personName(participant)} />
@@ -1809,13 +1830,20 @@ export default function Call({
         : state.phase === "reconnecting"
           ? "Reconnecting…"
           : "Leaving…";
-  /** Your call's status and running time, on its row or its card's heading. */
+  const connectingSignal = (
+    <span className="live-signal" aria-hidden="true">
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+  /** Quiet top-right duration timer (or connecting bars while joining) on the channel row. */
   const callStatus = () => {
     const { startedAt } = callPeople();
+    const joining = state.phase === "joining";
     return (
       <span className="live-call-status">
-        {callStatusText() && <span className="live-status">{callStatusText()}</span>}
-        {startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
+        {joining ? connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
       </span>
     );
   };
@@ -1861,6 +1889,8 @@ export default function Call({
     const place = voiceChannel?.direct ? name : `#${name}`;
     const { shown, hidden } = callCardFaces(people);
     const elsewhere = !!voiceChannel?.spaceId && !voiceHere;
+    const joining = state.phase === "joining";
+    const statusText = callStatusText();
     const openChat = () => {
       if (voiceChannel) onOpenChannel?.(voiceChannel.spaceId, voiceChannel.id);
     };
@@ -1891,91 +1921,93 @@ export default function Call({
           openEveryone(pressedFace(event.target) || undefined);
         }}
       >
-        {line ?? (
-          <div className="live-card-heading">
-            <AudioLines className="live-wave" aria-hidden="true" />
-            <button
-              type="button"
-              className="live-channel"
-              disabled={!onOpenChannel || !voiceChannel}
-              onClick={openChat}
+        <div className="live-call-upper">
+          {line ?? (
+            <div className="live-card-heading">
+              <span className="live-dot" aria-hidden="true" />
+              <button
+                type="button"
+                className="live-channel"
+                disabled={!onOpenChannel || !voiceChannel}
+                onClick={openChat}
+              >
+                <span>{place}</span>
+                {elsewhere && voiceSpaceName && <small>{voiceSpaceName}</small>}
+              </button>
+              {joining ? connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
+            </div>
+          )}
+          {statusText && <span className="live-status live-call-substatus">{statusText}</span>}
+          {!joining && people.length > 0 && (
+            <ul
+              className="live-faces"
+              aria-label={`${people.length} in this call`}
+              {...longPress((personId) => openEveryone(personId || undefined))}
             >
-              <span>{name}</span>
-              {elsewhere && voiceSpaceName && <small>{voiceSpaceName}</small>}
-            </button>
-            {callStatusText() && <span className="live-status">{callStatusText()}</span>}
-            {startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
-          </div>
-        )}
-        {people.length > 0 && (
-          <ul
-            className="live-faces"
-            aria-label={`${people.length} in this call`}
-            {...longPress((personId) => openEveryone(personId || undefined))}
-          >
-            {shown.map((participant) => {
-              const self = participant.id === state.selfId;
-              const muted = self ? state.muted : participant.muted;
-              const deafened = self ? state.deafened : participant.deafened;
-              const listening = self ? !!state.listening : !!participant.listening;
-              const label = (speaking: boolean) =>
-                [
-                  `${personName(participant)}${self ? " (you)" : ""}`,
-                  speaking && "speaking",
-                  deafened ? "deafened" : listening ? "listening only" : muted && "muted",
-                ]
-                  .filter(Boolean)
-                  .join(", ");
-              return (
-                <li key={participant.id} data-person={participant.id}>
-                  <Tooltip content={personName(participant)}>
-                    <Speaking store={speakingStore} people={[audible(participant)]}>
-                      {(speaking) => (
-                        <span className="live-face" role="img" aria-label={label(speaking)}>
-                          {liveAvatar(participant, speaking)}
-                          {(muted || deafened) && (
-                            <span className="live-badge">
-                              {deafened ? (
-                                <HeadphoneOff aria-hidden="true" />
-                              ) : listening ? (
-                                <Ear aria-hidden="true" />
-                              ) : (
-                                <MicOff aria-hidden="true" />
-                              )}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                    </Speaking>
-                  </Tooltip>
+              {shown.map((participant) => {
+                const self = participant.id === state.selfId;
+                const muted = self ? state.muted : participant.muted;
+                const deafened = self ? state.deafened : participant.deafened;
+                const listening = self ? !!state.listening : !!participant.listening;
+                const label = (speaking: boolean) =>
+                  [
+                    `${personName(participant)}${self ? " (you)" : ""}`,
+                    speaking && "speaking",
+                    deafened ? "deafened" : listening ? "listening only" : muted && "muted",
+                  ]
+                    .filter(Boolean)
+                    .join(", ");
+                return (
+                  <li key={participant.id} data-person={participant.id}>
+                    <Tooltip content={personName(participant)}>
+                      <Speaking store={speakingStore} people={[audible(participant)]}>
+                        {(speaking) => (
+                          <span className="live-face" role="img" aria-label={label(speaking)}>
+                            {liveAvatar(participant, speaking)}
+                            {(muted || deafened) && (
+                              <span className="live-badge">
+                                {deafened ? (
+                                  <HeadphoneOff aria-hidden="true" />
+                                ) : listening ? (
+                                  <Ear aria-hidden="true" />
+                                ) : (
+                                  <MicOff aria-hidden="true" />
+                                )}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </Speaking>
+                    </Tooltip>
+                  </li>
+                );
+              })}
+              {hidden.length > 0 && (
+                <li data-person="">
+                  <Speaking store={speakingStore} people={hidden.map(audible)}>
+                    {(speaking) => (
+                      <span
+                        className="live-more"
+                        role="img"
+                        data-speaking={speaking ? "" : undefined}
+                        aria-label={`${hidden.length} more: ${liveNames(hidden.map(personName))}`}
+                      >
+                        +{hidden.length}
+                      </span>
+                    )}
+                  </Speaking>
                 </li>
-              );
-            })}
-            {hidden.length > 0 && (
-              <li data-person="">
-                <Speaking store={speakingStore} people={hidden.map(audible)}>
-                  {(speaking) => (
-                    <span
-                      className="live-more"
-                      role="img"
-                      data-speaking={speaking ? "" : undefined}
-                      aria-label={`${hidden.length} more: ${liveNames(hidden.map(personName))}`}
-                    >
-                      +{hidden.length}
-                    </span>
-                  )}
-                </Speaking>
-              </li>
-            )}
-          </ul>
-        )}
-        <span className="live-people-count">
-          {people.length} {people.length === 1 ? "person" : "people"}
-        </span>
+              )}
+            </ul>
+          )}
+          <span className="live-people-count sr-only">
+            {people.length} {people.length === 1 ? "person" : "people"}
+          </span>
+        </div>
         <div className="live-controls">
-          {muteToggle}
+          {cardMuteToggle}
           {deafenToggle}
-          {leaveControl}
+          {cardLeaveControl}
         </div>
         {everyoneOpen && own && (
           <div

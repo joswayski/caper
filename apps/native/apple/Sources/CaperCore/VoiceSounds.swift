@@ -1,10 +1,20 @@
 import AVFoundation
 
-/// The voice chimes (shared/sounds): yours as you join or leave, and others'
-/// as they come and go while you are in and not deafened.
+/// The voice chimes (shared/sounds): yours as you join or leave, distinct
+/// quieter cues as others come and go while you are in and not deafened,
+/// and subtle mute/deafen toggle foley.
 @MainActor
 final class VoiceSounds {
-    enum Sound: String { case join = "voice-join", leave = "voice-leave" }
+    enum Sound: String {
+        case join = "voice-join"
+        case leave = "voice-leave"
+        case peerJoin = "voice-peer-join"
+        case peerLeave = "voice-peer-leave"
+        case mute = "voice-mute"
+        case unmute = "voice-unmute"
+        case deafen = "voice-deafen"
+        case undeafen = "voice-undeafen"
+    }
 
     /// Players stay referenced until they finish.
     private var playing: [AVAudioPlayer] = []

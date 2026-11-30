@@ -5415,6 +5415,9 @@ impl Live {
     pub fn toggle_mute(&mut self) {
         let muted = self.voice.state.audio.muted;
         self.voice.command(VoiceOperation::Mute(!muted));
+        if let Some(sound) = self.voice.take_sound() {
+            sound.play(self.voice.preferences.master_percent);
+        }
         // An unmute that found no microphone says why; the call's card has
         // room only for its status.
         if muted && self.voice.state.audio.muted && self.voice.microphone_lost {
@@ -5428,6 +5431,9 @@ impl Live {
     pub fn toggle_deafen(&mut self) {
         let deafened = self.voice.state.audio.deafened;
         self.voice.command(VoiceOperation::Deafen(!deafened));
+        if let Some(sound) = self.voice.take_sound() {
+            sound.play(self.voice.preferences.master_percent);
+        }
         self.queued.push(Update::Voice);
     }
 

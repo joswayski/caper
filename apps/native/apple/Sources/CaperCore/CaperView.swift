@@ -2179,24 +2179,56 @@ struct SidebarIconButton: ButtonStyle {
     voice.phase != .idle && voice.phase != .failed
 }
 
-/// Design H's voice colours (the "Live now" spec), beside the shared tokens.
+/// Ambient Deck voice colors, beside the shared tokens.
 private enum LiveNowPalette {
-    /// Your call's green-tinted card (#22382c, border #4b8a60).
-    /// Paper draws them as macOS's light call and room colors.
-    static let callFill = CaperTheme.themedColor(0x22382C, 0xE2F0D9)
-    static let callBorder = CaperTheme.themedColor(0x4B8A60, 0x6F9948)
-    /// Other live rooms (#18231f, border #28362f).
-    static let roomFill = CaperTheme.themedColor(0x18231F, 0xEEF5E9)
-    static let roomBorder = CaperTheme.themedColor(0x28362F, 0xC5DAB8)
+    /// Your call's ceramic card surface and subtle emerald border.
+    static let callFill = CaperTheme.themedColor(0x121615, 0xFFFFFF)
+    static let callBorder = Color(UIColorOrNSColor: (red: 76/255, green: 201/255, blue: 112/255, alpha: 0.28),
+                                  light: (red: 35/255, green: 135/255, blue: 66/255, alpha: 0.30))
+    static let callTopWash = Color(UIColorOrNSColor: (red: 76/255, green: 201/255, blue: 112/255, alpha: 0.14),
+                                   light: (red: 35/255, green: 135/255, blue: 66/255, alpha: 0.10))
+    static let callAmberBorder = Color(UIColorOrNSColor: (red: 216/255, green: 166/255, blue: 79/255, alpha: 0.30),
+                                       light: (red: 180/255, green: 120/255, blue: 25/255, alpha: 0.32))
+    static let callAmberWash = Color(UIColorOrNSColor: (red: 216/255, green: 166/255, blue: 79/255, alpha: 0.13),
+                                     light: (red: 180/255, green: 120/255, blue: 25/255, alpha: 0.10))
+    static let callTrayFill = Color(UIColorOrNSColor: (red: 0, green: 0, blue: 0, alpha: 0.28),
+                                    light: (red: 15/255, green: 23/255, blue: 42/255, alpha: 0.035))
+    static let callTrayBorder = Color(UIColorOrNSColor: (red: 1, green: 1, blue: 1, alpha: 0.055),
+                                      light: (red: 15/255, green: 23/255, blue: 42/255, alpha: 0.07))
+    static let callControlFill = Color(UIColorOrNSColor: (red: 1, green: 1, blue: 1, alpha: 0.065),
+                                       light: (red: 15/255, green: 23/255, blue: 42/255, alpha: 0.05))
+    /// Other live rooms.
+    static let roomFill = CaperTheme.themedColor(0x131618, 0xFFFFFF)
+    static let roomBorder = Color(UIColorOrNSColor: (red: 1, green: 1, blue: 1, alpha: 0.09),
+                                  light: (red: 15/255, green: 23/255, blue: 42/255, alpha: 0.10))
     /// The phone strip under the chat header (#1a2622, bottom border #26352f).
     static let stripFill = CaperTheme.themedColor(0x1A2622, 0xEEF5E9)
     static let stripBorder = CaperTheme.themedColor(0x26352F, 0xC5DAB8)
-    /// Connecting… and Reconnecting… (#d9ab5c).
-    static let connecting = Color(red: 217/255, green: 171/255, blue: 92/255)
+    /// Connecting… and Reconnecting… (#d8a64f).
+    static let connecting = Color(red: 216/255, green: 166/255, blue: 79/255)
     /// Touch's join on quiet channel rows (#687174).
     static let quietJoin = Color(red: 104/255, green: 113/255, blue: 116/255)
-    /// Web's disconnect red (#ff7182): Leave and Cancel.
-    static let disconnect = Color(red: 1, green: 113/255, blue: 130/255)
+    /// Web's disconnect red (#ff6e7f): Leave and Cancel.
+    static let disconnect = Color(red: 1, green: 110/255, blue: 127/255)
+}
+
+private extension Color {
+    init(
+        UIColorOrNSColor dark: (red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat),
+        light: (red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat)
+    ) {
+        #if os(iOS)
+        self.init(uiColor: UIColor { _ in
+            let c = CaperThemeStore.isLightTheme ? light : dark
+            return UIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+        })
+        #else
+        self.init(nsColor: NSColor(name: nil) { _ in
+            let c = CaperThemeStore.isLightTheme ? light : dark
+            return NSColor(srgbRed: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+        })
+        #endif
+    }
 }
 
 /// Someone in your call, as its card, the phone strip and the full list show them.
@@ -2227,6 +2259,12 @@ public struct CallPerson: Identifiable {
     public static func duration(startedAt: Double, now: Date) -> String { VoiceSessionDuration.format(startedAtMilliseconds: startedAt, now: now) }
     public static var callFill: Color { LiveNowPalette.callFill }
     public static var callBorder: Color { LiveNowPalette.callBorder }
+    public static var callTopWash: Color { LiveNowPalette.callTopWash }
+    public static var callAmberBorder: Color { LiveNowPalette.callAmberBorder }
+    public static var callAmberWash: Color { LiveNowPalette.callAmberWash }
+    public static var callTrayFill: Color { LiveNowPalette.callTrayFill }
+    public static var callTrayBorder: Color { LiveNowPalette.callTrayBorder }
+    public static var callControlFill: Color { LiveNowPalette.callControlFill }
     public static var roomFill: Color { LiveNowPalette.roomFill }
     public static var roomBorder: Color { LiveNowPalette.roomBorder }
     public static var connecting: Color { LiveNowPalette.connecting }

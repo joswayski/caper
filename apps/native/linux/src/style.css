@@ -2037,9 +2037,21 @@ button.space-header .space-name {
 }
 
 .call-card {
-  border-top: 1px solid alpha(@caper_voice_green, 0.28);
-  padding: 10px 12px;
-  background: linear-gradient(180deg, alpha(@caper_voice_green, 0.08), @caper_surface);
+  margin: 6px 8px;
+  border: 1px solid alpha(@caper_voice_green, 0.28);
+  border-radius: 14px;
+  padding: 0;
+  overflow: hidden;
+  background: linear-gradient(180deg, alpha(@caper_voice_green, 0.14) 0%, #121615 52%);
+}
+
+.call-card.pending {
+  border-color: alpha(#d8a64f, 0.3);
+  background: linear-gradient(180deg, alpha(#d8a64f, 0.13) 0%, #121615 52%);
+}
+
+.call-card .call-upper {
+  padding: 10px 12px 11px;
 }
 
 .call-card .call-channel {
@@ -2048,21 +2060,60 @@ button.space-header .space-name {
   min-height: 0;
 }
 
-.call-card .call-status,
+.call-card .call-status {
+  color: #d8a64f;
+  font-weight: 600;
+}
+
 .call-card .call-timer {
-  color: @caper_text_muted;
+  color: alpha(@caper_voice_green, 0.78);
+  font-weight: 500;
   font-feature-settings: "tnum";
 }
 
+.call-card.pending .call-timer {
+  color: @caper_text_muted;
+}
+
+.call-card .call-deck {
+  padding: 8px 12px;
+  background: alpha(#000000, 0.28);
+  border-top: 1px solid alpha(#ffffff, 0.055);
+}
+
 .call-card button.call-toggle {
-  min-width: 32px;
+  min-width: 36px;
   min-height: 32px;
-  padding: 0;
-  border-radius: 8px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: alpha(#ffffff, 0.065);
+  border: 1px solid alpha(#ffffff, 0.075);
+}
+
+.call-card button.call-toggle:hover {
+  background: alpha(#ffffff, 0.115);
 }
 
 .call-card button.call-toggle.active {
-  background: alpha(@caper_terracotta, 0.18);
+  background: alpha(#eb5265, 0.16);
+  border-color: alpha(#eb5265, 0.26);
+  color: #ff6e7f;
+}
+
+.call-card button.call-leave {
+  min-width: 36px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: alpha(#eb5265, 0.14);
+  border: 1px solid alpha(#eb5265, 0.22);
+  color: #ff6e7f;
+}
+
+.call-card button.call-leave:hover {
+  background: #cf4254;
+  border-color: #cf4254;
+  color: #ffffff;
 }
 
 popover.menu button.menu-item {

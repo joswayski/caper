@@ -413,20 +413,48 @@ private final class ThemeSnapshotBox: @unchecked Sendable {
                     : NSColor.white.withAlphaComponent(0.055)
     }
     public nonisolated static let callFillColor = dynamicNSColor { doc in
-        doc.isLight ? NSColor(srgbRed: 226/255, green: 240/255, blue: 217/255, alpha: 1)
-                    : NSColor(srgbRed: 34/255, green: 56/255, blue: 44/255, alpha: 1)
+        doc.isLight ? NSColor.white
+                    : NSColor(srgbRed: 18/255, green: 22/255, blue: 21/255, alpha: 1)
     }
     public nonisolated static let callBorderColor = dynamicNSColor { doc in
-        doc.isLight ? NSColor(srgbRed: 111/255, green: 153/255, blue: 72/255, alpha: 1)
-                    : NSColor(srgbRed: 75/255, green: 138/255, blue: 96/255, alpha: 1)
+        doc.isLight ? NSColor(srgbRed: 35/255, green: 135/255, blue: 66/255, alpha: 0.30)
+                    : NSColor(srgbRed: 76/255, green: 201/255, blue: 112/255, alpha: 0.28)
+    }
+    public nonisolated static let callTopWashColor = dynamicNSColor { doc in
+        doc.isLight ? NSColor(srgbRed: 35/255, green: 135/255, blue: 66/255, alpha: 0.11)
+                    : NSColor(srgbRed: 76/255, green: 201/255, blue: 112/255, alpha: 0.16)
+    }
+    public nonisolated static let callAmberBorderColor = dynamicNSColor { doc in
+        doc.isLight ? NSColor(srgbRed: 180/255, green: 120/255, blue: 25/255, alpha: 0.32)
+                    : NSColor(srgbRed: 216/255, green: 166/255, blue: 79/255, alpha: 0.30)
+    }
+    public nonisolated static let callAmberWashColor = dynamicNSColor { doc in
+        doc.isLight ? NSColor(srgbRed: 180/255, green: 120/255, blue: 25/255, alpha: 0.11)
+                    : NSColor(srgbRed: 216/255, green: 166/255, blue: 79/255, alpha: 0.14)
+    }
+    public nonisolated static let callTrayFillColor = dynamicNSColor { doc in
+        doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.035)
+                    : NSColor.black.withAlphaComponent(0.28)
+    }
+    public nonisolated static let callTrayBorderColor = dynamicNSColor { doc in
+        doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.07)
+                    : NSColor.white.withAlphaComponent(0.055)
+    }
+    public nonisolated static let callControlFillColor = dynamicNSColor { doc in
+        doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.05)
+                    : NSColor.white.withAlphaComponent(0.065)
+    }
+    public nonisolated static let callControlBorderColor = dynamicNSColor { doc in
+        doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.075)
+                    : NSColor.white.withAlphaComponent(0.075)
     }
     public nonisolated static let roomFillColor = dynamicNSColor { doc in
-        doc.isLight ? NSColor(srgbRed: 238/255, green: 245/255, blue: 233/255, alpha: 1)
-                    : NSColor(srgbRed: 24/255, green: 35/255, blue: 31/255, alpha: 1)
+        doc.isLight ? NSColor.white
+                    : NSColor(srgbRed: 19/255, green: 22/255, blue: 24/255, alpha: 1)
     }
     public nonisolated static let roomBorderColor = dynamicNSColor { doc in
-        doc.isLight ? NSColor(srgbRed: 197/255, green: 218/255, blue: 184/255, alpha: 1)
-                    : NSColor(srgbRed: 40/255, green: 54/255, blue: 47/255, alpha: 1)
+        doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.10)
+                    : NSColor.white.withAlphaComponent(0.09)
     }
     #endif
 

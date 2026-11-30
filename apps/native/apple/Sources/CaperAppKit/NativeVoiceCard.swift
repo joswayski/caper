@@ -1,8 +1,9 @@
 import AppKit
 import CaperCore
 
-/// A stable channel row grows into a call card. Speaking and the one-second
-/// clock update this region only; controls survive roster and navigation refreshes.
+/// A stable channel row grows into an Ambient Deck call card: corner emerald/amber
+/// wash over ceramic surface, unified 12pt left/right rails, quiet top-right timer
+/// (hidden while joining), clean faces, and a recessed bottom control deck.
 @MainActor final class NativeVoiceCard: NativeView {
     let heading: NSView
     var changed: (() -> Void)?
@@ -11,7 +12,11 @@ import CaperCore
     private let panels: NativeVoicePanels
     private let openChat: () -> Void
     private let observation = NativeObservation()
+    private let washLayer = CAGradientLayer()
+    private let dotLayer = CALayer()
     private let body = NativeView()
+    private let deck = NativeView()
+    private let deckBorder = CALayer()
     private let state = NativeStyle.label("", size: 11, bold: true)
     private let clock = NativeStyle.label("", size: 11)
     private let roomOverflow = NativeStyle.label("", size: 10, bold: true)
@@ -25,12 +30,17 @@ import CaperCore
     private var occupants: [VoiceSpectator] = []
     private var faces: [String: NativeVoiceFace] = [:]
     private var faceOrder: [NativeVoiceFace] = []
-    private var previousRows = 0
+    private var previousHeight: CGFloat = 32
     private var hovering = false
     private var tracking: NSTrackingArea?
-    private lazy var mute = NativeButton.icon("Mute microphone", symbol: "mic") { [weak self] in
-        guard let self else { return }; VoicePresentation.toggleMute(self.model.voice)
-    }
+    private lazy var mute: NativeButton = {
+        let button = NativeButton("Mute") { [weak self] in
+            guard let self else { return }; VoicePresentation.toggleMute(self.model.voice)
+        }
+        button.imagePosition = .imageLeft
+        button.font = NativeStyle.font(11, bold: true)
+        return button
+    }()
     private lazy var deafen = NativeButton.icon("Deafen audio", symbol: "headphones") { [weak self] in
         guard let self else { return }; VoicePresentation.toggleDeafen(self.model.voice)
     }
@@ -45,20 +55,33 @@ import CaperCore
         model.detail?.channels.first { $0.id == channelID } ?? (model.visitChannel?.id == channelID ? model.visitChannel : nil)
             ?? (model.directCallChannel?.id == channelID ? model.directCallChannel : nil)
     }
+    private var isJoining: Bool { own && model.voice.phase == .joining }
+    private var isPending: Bool { own && VoicePresentation.pending(model.voice) != nil }
 
     init(model: AppModel, channelID: String, heading: NSView, panels: NativeVoicePanels, openChat: @escaping () -> Void) {
         self.model = model; self.channelID = channelID; self.heading = heading
         self.panels = panels; self.openChat = openChat
         super.init()
-        addSubview(heading); addSubview(body); addSubview(join)
-        [state, clock, roomOverflow, mute, deafen, leave].forEach { body.addSubview($0) }
+        layer?.cornerRadius = 14
+        layer?.masksToBounds = true
+        washLayer.startPoint = CGPoint(x: 0.1, y: 0)
+        washLayer.endPoint = CGPoint(x: 0.55, y: 0.62)
+        layer?.addSublayer(washLayer)
+        dotLayer.cornerRadius = 3.5
+        dotLayer.shadowRadius = 4
+        dotLayer.shadowOpacity = 0.8
+        dotLayer.shadowOffset = .zero
+        layer?.addSublayer(dotLayer)
+        addSubview(heading); addSubview(clock); addSubview(body); addSubview(deck); addSubview(join)
+        [state, roomOverflow].forEach { body.addSubview($0) }
+        deck.layer?.addSublayer(deckBorder)
+        [mute, deafen, leave].forEach { deck.addSubview($0) }
         roomOverflow.alignment = .center; roomOverflow.wantsLayer = true
         roomOverflow.layer?.backgroundColor = NativeStyle.raised.cgColor
         roomOverflow.layer?.cornerRadius = 10
         roomOverflow.setAccessibilityIdentifier("room-faces-more")
-        layer?.cornerRadius = 10
         setAccessibilityElement(true); setAccessibilityRole(.group)
-        clock.textColor = NSColor(CaperTheme.voiceSessionGreen)
+        clock.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         clock.alignment = .right
         clock.setAccessibilityLabel("Voice session duration")
         state.setAccessibilityIdentifier("voice-call-status")
@@ -66,8 +89,7 @@ import CaperCore
         deafen.setAccessibilityIdentifier("voice-call-deafen")
         leave.setAccessibilityIdentifier("voice-call-leave")
         leave.mutesAtRest = false
-        leave.contentTintColor = NSColor(VoicePresentation.disconnect)
-        leave.layer?.backgroundColor = NSColor(VoicePresentation.disconnect).withAlphaComponent(0.12).cgColor
+        leave.font = NativeStyle.font(11, bold: true)
         join.font = NativeStyle.font(12, bold: true)
         join.focusChanged = { [weak self] focused in
             self?.updateJoinVisibility(focused: focused)
@@ -92,18 +114,64 @@ import CaperCore
         startedAt = own ? VoicePresentation.startedAt(model)
             : model.voicePresence.sessionStartedAt(for: channelID) ?? model.visitVoicePresence.sessionStartedAt(for: channelID)
             ?? model.directCallPresence.sessionStartedAt(for: channelID)
+        let pending = own ? VoicePresentation.pending(model.voice) : nil
+        let joining = isJoining
+        let row = heading as? NavigationRow
+        row?.inCallCard = own
+
         body.isHidden = !live
+        deck.isHidden = !own
+        washLayer.isHidden = !own
+        dotLayer.isHidden = !own
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         layer?.backgroundColor = live ? (own ? CaperThemeStore.callFillColor : CaperThemeStore.roomFillColor).cgColor : NSColor.clear.cgColor
         layer?.borderWidth = live ? 1 : 0
-        layer?.borderColor = (own ? CaperThemeStore.callBorderColor : CaperThemeStore.roomBorderColor).cgColor
+        layer?.borderColor = (own ? (pending != nil ? CaperThemeStore.callAmberBorderColor : CaperThemeStore.callBorderColor) : CaperThemeStore.roomBorderColor).cgColor
+        if own {
+            let washTop = (pending != nil ? CaperThemeStore.callAmberWashColor : CaperThemeStore.callTopWashColor).cgColor
+            washLayer.colors = [washTop, NSColor.clear.cgColor]
+            let dotColor = (pending != nil ? NSColor(VoicePresentation.connecting) : NSColor(CaperTheme.voiceSessionGreen)).cgColor
+            dotLayer.backgroundColor = dotColor
+            dotLayer.shadowColor = dotColor
+            deck.layer?.backgroundColor = CaperThemeStore.callTrayFillColor.cgColor
+            deckBorder.backgroundColor = CaperThemeStore.callTrayBorderColor.cgColor
+        }
+        CATransaction.commit()
+
+        if own && pending != nil && !CaperAccessibility.reduceMotion {
+            if dotLayer.animation(forKey: "pulse") == nil {
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 1.0; pulse.toValue = 0.4; pulse.duration = 0.7
+                pulse.autoreverses = true; pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                dotLayer.add(pulse, forKey: "pulse")
+            }
+        } else {
+            dotLayer.removeAnimation(forKey: "pulse")
+            dotLayer.opacity = 1
+        }
+
         setAccessibilityIdentifier(own ? "voice-call-card" : "live-room-\(channelID)")
-        state.stringValue = own ? VoicePresentation.pending(model.voice) ?? "You’re in · \(people.count)"
-            : LiveNow.names(occupants.map(\.name))
-        state.toolTip = state.stringValue
-        state.textColor = own && VoicePresentation.pending(model.voice) != nil ? NSColor(VoicePresentation.connecting) : NativeStyle.muted
-        mute.isHidden = !own; deafen.isHidden = !own; leave.isHidden = !own
-        updateToggle(mute, on: model.voice.muted, onLabel: "Unmute microphone", offLabel: "Mute microphone", onSymbol: "mic.slash", offSymbol: "mic", value: "Muted")
-        updateToggle(deafen, on: model.voice.deafened, onLabel: "Undeafen audio", offLabel: "Deafen audio", onSymbol: "speaker.slash", offSymbol: "headphones", value: "Deafened")
+        state.isHidden = own && pending == nil
+        state.stringValue = own ? (pending ?? "") : LiveNow.names(occupants.map(\.name))
+        state.toolTip = state.stringValue.isEmpty ? nil : state.stringValue
+        state.textColor = own ? NSColor(VoicePresentation.connecting) : NativeStyle.muted
+
+        updateMuteButton(muted: model.voice.muted)
+        updateDeafenButton(deafened: model.voice.deafened)
+        leave.title = joining ? "Cancel" : ""
+        leave.image = NSImage(systemSymbolName: "phone.down.fill", accessibilityDescription: nil)
+        leave.imagePosition = joining ? .imageLeft : .imageOnly
+        leave.setAccessibilityLabel("Disconnect")
+        leave.toolTip = joining ? "Cancel join" : "Disconnect"
+        leave.contentTintColor = NSColor(VoicePresentation.disconnect)
+        leave.layer?.cornerRadius = 9
+        leave.layer?.backgroundColor = NSColor(VoicePresentation.disconnect).withAlphaComponent(0.14).cgColor
+        leave.layer?.borderWidth = 1
+        leave.layer?.borderColor = NSColor(VoicePresentation.disconnect).withAlphaComponent(0.22).cgColor
+
         if let channel {
             let action = ChannelVoiceAction(model: model, channel: channel)
             join.isHidden = own
@@ -121,54 +189,112 @@ import CaperCore
         updateClock()
         updateTimer()
         needsLayout = true
-        if wasLive != live {
+        let nextHeight = height(width: max(200, bounds.width))
+        if wasLive != live || nextHeight != previousHeight {
+            previousHeight = nextHeight
             changed?()
-            if live && window != nil && !CaperAccessibility.reduceMotion {
+            if wasLive != live && live && window != nil && !CaperAccessibility.reduceMotion {
                 let fade = CABasicAnimation(keyPath: "opacity")
                 fade.fromValue = 0; fade.toValue = 1; fade.duration = 0.14
                 fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
                 body.layer?.add(fade, forKey: "entrance")
+                deck.layer?.add(fade, forKey: "entrance")
             }
         }
     }
 
-    private func updateToggle(_ button: NativeButton, on: Bool, onLabel: String, offLabel: String, onSymbol: String, offSymbol: String, value: String) {
-        button.image = NSImage(systemSymbolName: on ? onSymbol : offSymbol, accessibilityDescription: nil)
-        button.setAccessibilityLabel(on ? onLabel : offLabel)
-        button.setAccessibilityValue(on ? value : "On"); button.toolTip = on ? onLabel : offLabel
-        button.contentTintColor = on ? NativeStyle.voiceOff : NativeStyle.text
-        button.layer?.backgroundColor = (on ? NativeStyle.voiceOff.withAlphaComponent(0.16) : NativeStyle.raised).cgColor
+    private func updateMuteButton(muted: Bool) {
+        mute.title = muted ? "Muted" : "Mute"
+        mute.image = NSImage(systemSymbolName: muted ? "mic.slash" : "mic", accessibilityDescription: nil)
+        mute.imagePosition = .imageLeft
+        mute.setAccessibilityLabel(muted ? "Unmute microphone" : "Mute microphone")
+        mute.setAccessibilityValue(muted ? "Muted" : "On")
+        mute.toolTip = muted ? "Unmute microphone" : "Mute microphone"
+        mute.contentTintColor = muted ? NativeStyle.voiceOff : NativeStyle.text
+        mute.layer?.cornerRadius = 9
+        mute.layer?.backgroundColor = (muted ? NativeStyle.voiceOff.withAlphaComponent(0.16) : CaperThemeStore.callControlFillColor).cgColor
+        mute.layer?.borderWidth = 1
+        mute.layer?.borderColor = (muted ? NativeStyle.voiceOff.withAlphaComponent(0.26) : CaperThemeStore.callControlBorderColor).cgColor
+    }
+
+    private func updateDeafenButton(deafened: Bool) {
+        deafen.image = NSImage(systemSymbolName: deafened ? "speaker.slash" : "headphones", accessibilityDescription: nil)
+        deafen.setAccessibilityLabel(deafened ? "Undeafen audio" : "Deafen audio")
+        deafen.setAccessibilityValue(deafened ? "Deafened" : "On")
+        deafen.toolTip = deafened ? "Undeafen audio" : "Deafen audio"
+        deafen.contentTintColor = deafened ? NativeStyle.voiceOff : NativeStyle.text
+        deafen.layer?.cornerRadius = 9
+        deafen.layer?.backgroundColor = (deafened ? NativeStyle.voiceOff.withAlphaComponent(0.16) : CaperThemeStore.callControlFillColor).cgColor
+        deafen.layer?.borderWidth = 1
+        deafen.layer?.borderColor = (deafened ? NativeStyle.voiceOff.withAlphaComponent(0.26) : CaperThemeStore.callControlBorderColor).cgColor
     }
 
     func height(width: CGFloat) -> CGFloat {
         guard live else { return 32 }
-        return own ? 32 + 28 + CGFloat(faceRows(width: width)) * 44 + 54 : 112
+        guard own else { return 104 }
+        if isJoining { return 34 + 24 + 48 }
+        let rows = max(1, faceRows(width: width))
+        let pendingExtra: CGFloat = isPending ? 20 : 0
+        return 34 + pendingExtra + 8 + CGFloat(rows) * 42 + 6 + 48
     }
+
     private func faceRows(width: CGFloat) -> Int {
-        let columns = LiveNow.columns(width: Double(max(0, width - 24)), pitch: 44)
+        let columns = LiveNow.columns(width: Double(max(0, width - 24)), pitch: 42)
         let count = min(people.count, LiveNow.faceSlots(columns: columns))
-        return (count + columns - 1) / columns
+        return count == 0 ? 0 : (count + columns - 1) / columns
     }
 
     override func layout() {
         super.layout()
-        // A quiet channel's row spans the card, as web's: its highlight runs
-        // under the headphones, which sit left of the row's options.
         let row = heading as? NavigationRow
-        row?.trailingReserve = live ? 0 : 28
-        heading.frame = NSRect(x: live ? 3 : 0, y: live ? 3 : 0, width: max(0, bounds.width - (live ? 6 : row == nil ? 32 : 0)), height: 32)
-        body.frame = NSRect(x: 12, y: 36, width: max(0, bounds.width - 24), height: max(0, bounds.height - 48))
-        let width = body.bounds.width
-        clock.frame = NSRect(x: max(0, width - 58), y: 0, width: 58, height: 18)
-        state.frame = NSRect(x: 0, y: 0, width: max(0, width - (clock.isHidden ? 0 : 64)), height: 18)
+        let showTimer = !clock.isHidden
+        if !live {
+            row?.trailingReserve = 28
+        } else if own {
+            row?.trailingReserve = showTimer ? 50 : 0
+        } else {
+            row?.trailingReserve = showTimer ? 50 : 0
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        washLayer.frame = bounds
+        dotLayer.frame = NSRect(x: 12, y: 15, width: 7, height: 7)
+        CATransaction.commit()
+
+        if live {
+            heading.frame = NSRect(x: row == nil ? 24 : 6, y: 4, width: max(0, bounds.width - (row == nil ? (showTimer ? 80 : 36) : 12)), height: 30)
+        } else {
+            heading.frame = NSRect(x: 0, y: 0, width: max(0, bounds.width - (row == nil ? 32 : 0)), height: 32)
+        }
+
+        // Quiet de-emphasized timer in top-right header beside the row's ellipsis.
+        let clockRight = bounds.width - (row == nil ? 12 : 34)
+        clock.frame = NSRect(x: max(12, clockRight - 48), y: 11, width: 48, height: 16)
+
+        let deckHeight: CGFloat = own ? 48 : 0
+        body.frame = NSRect(x: 0, y: 34, width: bounds.width, height: max(0, bounds.height - 34 - deckHeight))
+        state.frame = NSRect(x: 12, y: 2, width: max(0, bounds.width - 24), height: 16)
         updateFaces()
-        mute.frame = NSRect(x: 0, y: body.bounds.height - 32, width: 32, height: 32)
-        deafen.frame = NSRect(x: 38, y: body.bounds.height - 32, width: 32, height: 32)
-        leave.frame = NSRect(x: max(76, width - 32), y: body.bounds.height - 32, width: 32, height: 32)
+
+        deck.frame = NSRect(x: 0, y: bounds.height - deckHeight, width: bounds.width, height: deckHeight)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        deckBorder.frame = NSRect(x: 0, y: 0, width: deck.bounds.width, height: 1)
+        CATransaction.commit()
+
+        let leaveWidth: CGFloat = isJoining ? 74 : 36
+        let deafenWidth: CGFloat = 36
+        let muteWidth = max(64, deck.bounds.width - 24 - deafenWidth - leaveWidth - 12)
+        mute.frame = NSRect(x: 12, y: 8, width: muteWidth, height: 32)
+        deafen.frame = NSRect(x: mute.frame.maxX + 6, y: 8, width: deafenWidth, height: 32)
+        leave.frame = NSRect(x: deck.bounds.width - 12 - leaveWidth, y: 8, width: leaveWidth, height: 32)
+
         join.frame = live ? NSRect(x: bounds.width - 84, y: bounds.height - 44, width: 72, height: 32)
             : NSRect(x: bounds.width - (row == nil ? 30 : 56), y: 0, width: 28, height: 32)
-        let count = faceRows(width: bounds.width)
-        if count != previousRows { previousRows = count; changed?() }
+
+        let nextHeight = height(width: bounds.width)
+        if nextHeight != previousHeight { previousHeight = nextHeight; changed?() }
     }
 
     private func updateFaces() {
@@ -177,8 +303,8 @@ import CaperCore
         roomOverflow.isHidden = own || occupants.count <= 3
         roomOverflow.stringValue = "+\(max(0, occupants.count - 3))"
         roomOverflow.setAccessibilityLabel("\(max(0, occupants.count - 3)) more in the room")
-        let columns = LiveNow.columns(width: Double(body.bounds.width), pitch: 44)
-        if own {
+        let columns = LiveNow.columns(width: Double(max(0, body.bounds.width - 24)), pitch: 42)
+        if own && !isJoining {
             let split = LiveNow.fold(people, slots: LiveNow.faceSlots(columns: columns))
             for person in split.shown {
                 let face = faces[person.id] ?? makeFace(id: person.id)
@@ -190,7 +316,7 @@ import CaperCore
                 face.updateMore(split.folded.count, speaking: split.folded.contains(where: \.speaking))
                 next["+more"] = face; faceOrder.append(face)
             }
-        } else if live {
+        } else if !own && live {
             for person in occupants.prefix(3) {
                 let face = faces[person.id] ?? makeFace(id: person.id)
                 face.updateRoom(person)
@@ -202,12 +328,14 @@ import CaperCore
         let overflowWidth: CGFloat = roomOverflow.isHidden ? 0 : (roomOverflow.cell?.cellSize.width ?? 0) + 12
         let roomWidth = max(0, bounds.width - 84 - 12 - 8)
         let roomPitch = min(26, max(0, (roomWidth - 32 - (overflowWidth > 0 ? overflowWidth + 4 : 0)) / CGFloat(max(1, faceOrder.count - 1))))
+        let faceTop: CGFloat = own ? (isPending ? 24 : 6) : 24
         for (index, face) in faceOrder.enumerated() {
             if face.superview == nil { body.addSubview(face) }
-            face.frame = own ? NSRect(x: CGFloat(index % columns) * 44, y: 24 + CGFloat(index / columns) * 44, width: 44, height: 44)
-                : NSRect(x: CGFloat(index) * roomPitch, y: 28, width: 32, height: 32)
+            // Avatar inside NativeVoiceFace is inset 2pt, so x = 10 aligns avatar edge strictly to the 12pt rail.
+            face.frame = own ? NSRect(x: 10 + CGFloat(index % columns) * 42, y: faceTop + CGFloat(index / columns) * 42, width: 38, height: 38)
+                : NSRect(x: 10 + CGFloat(index) * roomPitch, y: faceTop, width: 32, height: 32)
         }
-        roomOverflow.frame = NSRect(x: CGFloat(max(0, faceOrder.count - 1)) * roomPitch + 36, y: 34, width: overflowWidth, height: 20)
+        roomOverflow.frame = NSRect(x: 10 + CGFloat(max(0, faceOrder.count - 1)) * roomPitch + 36, y: faceTop + 6, width: overflowWidth, height: 20)
     }
 
     private func makeFace(id: String?) -> NativeVoiceFace {
@@ -233,7 +361,6 @@ import CaperCore
     override func mouseExited(with event: NSEvent) { hovering = false; updateJoinVisibility() }
     private func prepareJoin() { if let channel { model.prepareVoiceJoin(channel: channel) } }
     private func updateJoinVisibility(focused: Bool? = nil) {
-        // Layer opacity preserves the native button's keyboard/AX identity.
         join.layer?.opacity = live || hovering || (focused ?? (window?.firstResponder === join)) ? 1 : 0
     }
     override func viewDidMoveToWindow() {
@@ -246,8 +373,7 @@ import CaperCore
         }
     }
     private func updateTimer() {
-        // A minimized or covered window needs no clock; it catches up on showing.
-        guard visibility.visible, live, startedAt != nil else { timer?.invalidate(); timer = nil; return }
+        guard visibility.visible, live, startedAt != nil, !isJoining else { timer?.invalidate(); timer = nil; return }
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateClock() }
@@ -255,8 +381,12 @@ import CaperCore
         RunLoop.main.add(timer, forMode: .common); self.timer = timer
     }
     private func updateClock() {
-        clock.isHidden = startedAt == nil
-        clock.stringValue = startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) } ?? ""
+        let hide = !live || isJoining || startedAt == nil
+        clock.isHidden = hide
+        clock.textColor = (own && model.voice.phase == .reconnecting)
+            ? NativeStyle.muted.withAlphaComponent(0.75)
+            : NSColor(CaperTheme.voiceSessionGreen).withAlphaComponent(0.78)
+        clock.stringValue = hide ? "" : (startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) } ?? "")
         clock.setAccessibilityValue(clock.stringValue)
     }
 }
@@ -310,8 +440,8 @@ import CaperCore
     }
     override func layout() {
         super.layout()
-        avatar.frame = bounds.insetBy(dx: 4, dy: 4)
-        badge.frame = NSRect(x: bounds.width - 17, y: 0, width: 16, height: 16)
+        avatar.frame = bounds.insetBy(dx: 2, dy: 2)
+        badge.frame = NSRect(x: bounds.width - 15, y: 0, width: 15, height: 15)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         ring.frame = bounds; ring.cornerRadius = rounded ? ProfilePicturePolicy.cornerRadius(side: bounds.width) : bounds.width / 2
         CATransaction.commit()
