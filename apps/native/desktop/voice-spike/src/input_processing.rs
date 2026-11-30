@@ -209,6 +209,10 @@ impl VoiceProcessor {
         let threshold = 10.0_f32.powf(-24.0 / 20.0);
         let limit = 10.0_f32.powf(-2.0 / 20.0);
         let ratio = 1.0 + 2.0 * amount;
+        // The envelope's attack and release steps, once per hop rather than
+        // an `exp` per sample.
+        let attack = 1.0 - (-dt / 0.008_f32).exp();
+        let release = 1.0 - (-dt / 0.18_f32).exp();
         input
             .iter()
             .map(|sample| {
@@ -219,8 +223,12 @@ impl VoiceProcessor {
                 self.upper += presence_alpha * (self.high - self.upper);
                 let shaped = self.high + self.low * warmth + (self.upper - self.low) * presence;
                 let level = shaped.abs();
-                let speed = if level > self.envelope { 0.008 } else { 0.18 };
-                self.envelope += (1.0 - (-dt / speed).exp()) * (level - self.envelope);
+                let step = if level > self.envelope {
+                    attack
+                } else {
+                    release
+                };
+                self.envelope += step * (level - self.envelope);
                 let compressed = if self.envelope > threshold {
                     shaped * (threshold / self.envelope).powf(1.0 - 1.0 / ratio)
                 } else {

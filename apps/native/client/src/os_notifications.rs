@@ -502,11 +502,19 @@ fn attachment(alert: &Alert, directory: &std::path::Path) -> Option<std::path::P
     {
         return None;
     }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()?;
+    // One client for every alert: building one loads the TLS roots, and a
+    // shared one keeps its connections to the CDN.
+    static CLIENT: std::sync::OnceLock<Option<reqwest::blocking::Client>> =
+        std::sync::OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()
+        })
+        .as_ref()?;
     let response = client.get(url).send().ok()?;
     if response.status() != reqwest::StatusCode::OK
         || response
