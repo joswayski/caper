@@ -114,6 +114,12 @@ import AppKit
     /// The bar's live words, above its controls (not arranged).
     private let words = AppKitLiveWords()
     private var baseTop: CGFloat = 0
+    /// The controls' row under the words. A horizontal NSStackView centers its
+    /// views on its own centerY (priority 260) whatever its top inset, so in a
+    /// row they center on this guide instead; stacked, the top inset is enough.
+    private let row = NSLayoutGuide()
+    private lazy var rowTop = row.topAnchor.constraint(equalTo: topAnchor)
+    private var rowCenters: [NSLayoutConstraint] = []
     /// The bar's words changed its height; a host that frames it lays out again.
     var heightChanged: (() -> Void)?
     init(session: NativeVoiceSession, kind: Kind) {
@@ -141,6 +147,13 @@ import AppKit
             waveform.heightAnchor.constraint(equalToConstant: 22).isActive = true
             baseTop = edgeInsets.top
             addSubview(words)
+            addLayoutGuide(row)
+            NSLayoutConstraint.activate([rowTop, row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -edgeInsets.bottom)])
+            rowCenters = arrangedSubviews.map {
+                let center = $0.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+                center.priority = NSLayoutConstraint.Priority(270)
+                return center
+            }
         }
         render()
     }
@@ -151,7 +164,12 @@ import AppKit
         else { observation.stop(); if kind == .microphone { session.stop() } }
     }
     override func layout() {
-        if kind == .bar { orientation = bounds.width < 300 ? .vertical : .horizontal; fitWords() }
+        if kind == .bar {
+            orientation = bounds.width < 300 ? .vertical : .horizontal
+            let inRow = orientation == .horizontal
+            if rowCenters.first?.isActive != inRow { rowCenters.forEach { $0.isActive = inRow } }
+            fitWords()
+        }
         super.layout()
     }
     /// The live words' height above the bar's controls at `width` (0 without words).
@@ -162,6 +180,7 @@ import AppKit
         words.frame = NSRect(x: 0, y: isFlipped ? 0 : bounds.height - height, width: bounds.width, height: height)
         guard abs(edgeInsets.top - baseTop - height) > 0.5 else { return }
         edgeInsets.top = baseTop + height
+        rowTop.constant = baseTop + height
         // An Auto Layout host (the quick composer) measures again.
         superview?.needsLayout = true
     }
