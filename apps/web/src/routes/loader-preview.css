@@ -22,7 +22,7 @@
   color-scheme: light;
 }
 
-.loader-preview-page[data-appearance="light"] .wordmark > img:first-child {
+.loader-preview-page[data-appearance="light"] .wordmark .wordmark-letters {
   filter: brightness(0);
 }
 

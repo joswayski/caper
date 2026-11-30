@@ -430,7 +430,10 @@ public struct CaperClickerView: View {
                     .frame(width: 210, height: 210)
 
                     if let golden = engine.golden {
-                        Button(action: { engine.claimGolden() }) {
+                        Button(action: {
+                            engine.claimGolden()
+                            SquishyCaperSounds.shared.play(.dizzy, pokeIndex: engine.totalClicks)
+                        }) {
                             Text("Golden Caper! (\(Int(ceil(golden.remainingSec)))s)")
                                 .font(.system(size: 12, weight: .heavy))
                                 .padding(.horizontal, 12)
@@ -456,7 +459,11 @@ public struct CaperClickerView: View {
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(CaperTheme.muted)
                         ForEach(engine.visibleUpgrades) { up in
-                            Button(action: { engine.buyUpgrade(up) }) {
+                            Button(action: {
+                                if engine.buyUpgrade(up) {
+                                    SquishyCaperSounds.shared.play(.blep, pokeIndex: engine.purchasedUpgrades.count)
+                                }
+                            }) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(up.name)
@@ -489,7 +496,11 @@ public struct CaperClickerView: View {
                     ForEach(CaperClickerEngine.generators) { gen in
                         let price = engine.cost(for: gen)
                         let owned = engine.owned[gen.id, default: 0]
-                        Button(action: { engine.buyGenerator(gen) }) {
+                        Button(action: {
+                            if engine.buyGenerator(gen) {
+                                SquishyCaperSounds.shared.play(.boing, pokeIndex: engine.owned[gen.id, default: 0])
+                            }
+                        }) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("\(gen.name) · +\(CaperClickerEngine.formatRate(engine.cpsEach(for: gen)))/s")

@@ -273,6 +273,10 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                                 let mut g = game_buy.borrow_mut();
                                 let ok = g.buy_upgrade(up_id);
                                 if ok {
+                                    caper_client::voice::play_squishy_sound(
+                                        caper_client::squishy::SquishySound::Blep,
+                                        g.upgrades.len() as u32,
+                                    );
                                     save(&g);
                                 }
                                 ok
@@ -318,6 +322,10 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                     let mut g = game_buy.borrow_mut();
                     let ok = g.buy_generator(gen_id);
                     if ok {
+                        caper_client::voice::play_squishy_sound(
+                            caper_client::squishy::SquishySound::Boing,
+                            g.owned_count(gen_id),
+                        );
                         save(&g);
                     }
                     ok
@@ -338,6 +346,10 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                 let mut g = game_gold.borrow_mut();
                 let res = g.claim_golden();
                 if res.is_some() {
+                    caper_client::voice::play_squishy_sound(
+                        caper_client::squishy::SquishySound::Dizzy,
+                        g.total_clicks as u32,
+                    );
                     save(&g);
                 }
                 res

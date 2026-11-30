@@ -121,12 +121,16 @@
   flex: none;
   width: 132px;
 }
+.wordmark-home {
+  display: block;
+  width: 100%;
+}
 .wordmark img {
   display: block;
   width: 100%;
   height: auto;
 }
-:root[data-appearance="light"] .wordmark > img:first-child {
+:root[data-appearance="light"] .wordmark .wordmark-letters {
   filter: brightness(0.08);
 }
 /* Dot slot: (924, 108), 132px square in the original (20 17 1042 276) viewBox. */
@@ -136,8 +140,23 @@
   top: 32.971014%;
   width: 12.667946%;
   aspect-ratio: 1;
+  display: block;
+  border-radius: 50%;
+  transition: transform 140ms var(--ease-out);
 }
-.wordmark:focus-visible {
+.wordmark .wordmark-character::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.wordmark .wordmark-character:hover {
+  transform: scale(1.18);
+}
+.wordmark .wordmark-character:active {
+  transform: scale(0.92);
+}
+.wordmark-home:focus-visible,
+.wordmark .wordmark-character:focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: 4px;
 }

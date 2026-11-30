@@ -2556,6 +2556,10 @@ impl App {
                 if let Some(c) = &mut s.clicker
                     && let Some((msg, _)) = c.game.claim_golden()
                 {
+                    caper_client::voice::play_squishy_sound(
+                        caper_client::squishy::SquishySound::Dizzy,
+                        c.game.total_clicks as u32,
+                    );
                     c.banner = msg;
                     c.save();
                 }
@@ -2565,6 +2569,10 @@ impl App {
                     && let Some(up_id) = c.game.visible_upgrades().get(k).map(|u| u.id)
                     && c.game.buy_upgrade(up_id)
                 {
+                    caper_client::voice::play_squishy_sound(
+                        caper_client::squishy::SquishySound::Blep,
+                        c.game.upgrades.len() as u32,
+                    );
                     c.banner.clear();
                     c.save();
                 }
@@ -2574,6 +2582,10 @@ impl App {
                     && let Some(def) = caper_client::clicker::GENERATORS.get(k)
                     && c.game.buy_generator(def.id)
                 {
+                    caper_client::voice::play_squishy_sound(
+                        caper_client::squishy::SquishySound::Boing,
+                        c.game.owned_count(def.id),
+                    );
                     c.save();
                 }
             }

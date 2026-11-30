@@ -550,6 +550,7 @@ internal fun CaperClickerDialog(
                                         .clip(RoundedCornerShape(999.dp))
                                         .clickable {
                                             engine.claimGolden()
+                                            SquishyCaperSounds.play(context, SquishySoundKind.Dizzy, engine.totalClicks)
                                             engine.save(context)
                                             revision++
                                         },
@@ -589,6 +590,7 @@ internal fun CaperClickerDialog(
                                         .clip(MaterialTheme.shapes.small)
                                         .clickable(enabled = canAfford) {
                                             if (engine.buyUpgrade(up)) {
+                                                SquishyCaperSounds.play(context, SquishySoundKind.Blep, engine.purchasedUpgrades.size)
                                                 engine.save(context)
                                                 revision++
                                             }
@@ -631,6 +633,7 @@ internal fun CaperClickerDialog(
                                     .clip(MaterialTheme.shapes.small)
                                     .clickable(enabled = canAfford) {
                                         if (engine.buyGenerator(gen)) {
+                                            SquishyCaperSounds.play(context, SquishySoundKind.Boing, engine.owned[gen.id] ?: 0)
                                             engine.save(context)
                                             revision++
                                         }

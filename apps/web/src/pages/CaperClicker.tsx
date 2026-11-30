@@ -4,6 +4,7 @@ import { Sparkles, Volume2, VolumeX } from "lucide-react";
 import AccountNav from "../account/AccountNav";
 import { getAccount, type Account } from "../account/client";
 import SquishyCaper, { type SquishyInteractionEvent } from "../components/SquishyCaper";
+import { playSquishySound } from "../components/squishy-sounds";
 import Wordmark from "../components/Wordmark";
 import {
   ACHIEVEMENTS,
@@ -160,6 +161,7 @@ export default function CaperClickerPage() {
   const handleClaimGolden = () => {
     const claimed = claimGoldenCaper(game);
     if (!claimed) return;
+    playSquishySound("dizzy", claimed.state.totalClicks, muted);
     setGame(claimed.state);
     showBanner(
       claimed.unlockedAchievements.length > 0
@@ -314,7 +316,13 @@ export default function CaperClickerPage() {
                       type="button"
                       className="clicker-upgrade-btn"
                       disabled={game.capers < up.cost}
-                      onClick={() => setGame((prev) => buyUpgrade(prev, up.id))}
+                      onClick={() => {
+                        const next = buyUpgrade(game, up.id);
+                        if (next !== game) {
+                          playSquishySound("blep", next.upgrades.length, muted);
+                          setGame(next);
+                        }
+                      }}
                     >
                       <span className="clicker-upgrade-name">{up.name}</span>
                       <span className="clicker-upgrade-desc">{up.description}</span>
@@ -355,7 +363,13 @@ export default function CaperClickerPage() {
                     type="button"
                     className="clicker-gen-row"
                     disabled={!canAfford}
-                    onClick={() => setGame((prev) => buyGenerator(prev, def.id, buyMode))}
+                    onClick={() => {
+                      const next = buyGenerator(game, def.id, buyMode);
+                      if (next !== game) {
+                        playSquishySound("boing", next.owned[def.id] ?? 0, muted);
+                        setGame(next);
+                      }
+                    }}
                   >
                     <div className="clicker-gen-main">
                       <div className="clicker-gen-top">
