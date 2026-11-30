@@ -641,7 +641,7 @@ private class VoiceListRequest(val openId: String?)
                     voice.deafened, if (voice.deafened) R.drawable.lucide_volume_x else R.drawable.lucide_headphones,
                     if (voice.deafened) "Undeafen audio" else "Deafen audio", voice.monitoring, "Stop mic test to change deafen",
                 ) { VoiceCallService.toggleDeafen(context) }
-                voice.screenShareSettings?.takeIf { it.maxShares > 0 && voice.phase == VoiceState.Phase.CONNECTED && (voice.streamAllowed || voice.screenShare != null) }?.let { ScreenShareToggle(voice, it.maxShares) }
+                voice.screenShareSettings?.takeIf { screenSharingOffered && it.maxShares > 0 && voice.phase == VoiceState.Phase.CONNECTED && (voice.streamAllowed || voice.screenShare != null) }?.let { ScreenShareToggle(voice, it.maxShares) }
                 val leaveShape = ControlShape
                 LabelTooltip("Disconnect") {
                     val interactions = remember { MutableInteractionSource() }

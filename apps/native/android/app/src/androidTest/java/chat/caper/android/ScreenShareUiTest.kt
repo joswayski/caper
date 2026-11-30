@@ -34,6 +34,8 @@ import chat.caper.android.voice.OwnScreenShare
 import chat.caper.android.voice.VoiceCallService
 import chat.caper.android.voice.VoiceState
 import java.io.File
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,6 +44,10 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ScreenShareUiTest {
     @get:Rule val compose = createComposeRule()
+
+    // The share button's states, as they will look once the Play declaration lets the build offer it.
+    @Before fun offerSharing() { screenSharingOffered = true }
+    @After fun restore() { screenSharingOffered = false }
 
     private val settings = ScreenShareSettings(maxShares = 2, maxHeight = 1080, maxFrameRate = 60, maxBitrateKbps = 8000, checkAfterSeconds = 1800, answerWithinSeconds = 60)
 

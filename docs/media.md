@@ -342,7 +342,11 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   (Full screen, Stop watching) that leaving the conversation closes; Windows
   lists them in the call card and opens each watched share in a window of its
   own (double-click or F11 for full screen; closing it stops watching).
-- **Android.** It shares the whole screen through Android's capture prompt
+- **Android.** Watching works; sharing ships turned off (`screenSharingOffered`
+  in `ScreenShareViews.kt`) until the Play Console's Foreground Service
+  declaration lists media projection, because Play refuses a release whose
+  manifest asks for that permission undeclared. Turned on, it shares the whole
+  screen through Android's capture prompt
   (MediaProjection; the call's foreground service adds the media projection
   type while sharing), scaled to fit the quality cap and resized when the phone
   turns. It shares without sound and says so: its WebRTC build sends one audio

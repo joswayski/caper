@@ -4,6 +4,7 @@ import android.app.Activity
 import android.media.projection.MediaProjectionManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +45,15 @@ import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
+
+/**
+ * Whether this build offers Share your screen. Off until the Play Console's Foreground Service
+ * declaration lists media projection: Google Play refuses a release whose manifest asks for
+ * `FOREGROUND_SERVICE_MEDIA_PROJECTION` without it. To turn sharing on, file that declaration, add
+ * the permission and the service's `mediaProjection` type back to the manifest, and set this true.
+ * Watching other people's shares works either way.
+ */
+@VisibleForTesting internal var screenSharingOffered = false
 
 /** Asks Android which screen to share, then shares it in your call. */
 @Composable internal fun rememberScreenShareStarter(): () -> Unit {

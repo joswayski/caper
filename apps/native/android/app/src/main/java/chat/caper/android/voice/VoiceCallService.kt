@@ -619,6 +619,7 @@ class VoiceCallService : Service() {
         val notification = notification()
         val type = when {
             Build.VERSION.SDK_INT < 30 -> 0
+            // Needs the manifest's mediaProjection type (see screenSharingOffered).
             projecting -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
