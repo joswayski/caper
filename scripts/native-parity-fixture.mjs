@@ -3805,14 +3805,74 @@ export async function startFixture({
     }
   };
 
+  /** Client frames (masked, up to 64 KiB) to `receive(opcode, payload)`; answers pings and closes. */
+  const readFrames = (socket, head, receive) => {
+    let pending = Buffer.alloc(0);
+    const data = (chunk) => {
+      pending = Buffer.concat([pending, chunk]);
+      try {
+        while (pending.length >= 2) {
+          const opcode = pending[0] & 15;
+          if (!(pending[0] & 128) || !(pending[1] & 128) || (pending[1] & 127) === 127) return socket.destroy();
+          const extended = (pending[1] & 127) === 126;
+          if (pending.length < (extended ? 8 : 6)) return;
+          const length = extended ? pending.readUInt16BE(2) : pending[1] & 127;
+          const offset = extended ? 4 : 2;
+          if (pending.length < offset + 4 + length) return;
+          const mask = pending.subarray(offset, offset + 4);
+          const payload = Buffer.from(pending.subarray(offset + 4, offset + 4 + length));
+          for (let index = 0; index < payload.length; index++) payload[index] ^= mask[index % 4];
+          pending = pending.subarray(offset + 4 + length);
+          if (opcode === 8) return socket.end(socketFrame(Buffer.alloc(0), 8));
+          if (opcode === 9) socket.write(socketFrame(payload, 10));
+          else if (opcode !== 10 && receive(opcode, payload) === false) return socket.destroy();
+        }
+      } catch {
+        socket.destroy();
+      }
+    };
+    socket.on("data", data);
+    if (head.length) data(head);
+  };
+
+  /** Live dictation: a word of "TEST FIXTURE dictated words" per second of
+   * 16 kHz audio while speaking, and all of them shortly after Done. */
+  const liveDictation = (request, socket, head) => {
+    const send = (value) => {
+      if (!socket.destroyed) socket.write(socketFrame(value));
+    };
+    if (!identity(request)) return socket.end(socketFrame(Buffer.alloc(0), 8));
+    const words = "TEST FIXTURE dictated words".split(" ");
+    let bytes = 0;
+    let shown = 0;
+    let done = false;
+    socket.on("error", () => {});
+    readFrames(socket, head, (opcode, payload) => {
+      if (done) return;
+      if (opcode === 2) {
+        bytes += payload.length;
+        const heard = Math.min(words.length, Math.floor(bytes / 32_000));
+        if (heard > shown) send({ type: "text", text: words.slice(0, (shown = heard)).join(" ") });
+      } else if (opcode === 1 && JSON.parse(payload).type === "done") {
+        done = true;
+        setTimeout(() => {
+          send({ type: "done", text: words.join(" ") });
+          socket.end(socketFrame(Buffer.alloc(0), 8));
+        }, 300);
+      } else return false;
+    });
+  };
+
   const upgrade = (request, socket, head) => {
-    if (request.url !== "/api/chat/events" || !request.headers["sec-websocket-key"]) return socket.destroy();
+    const live = request.url === "/api/dictation/live";
+    if ((!live && request.url !== "/api/chat/events") || !request.headers["sec-websocket-key"]) return socket.destroy();
     const accept = createHash("sha1")
       .update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
       .digest("base64");
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
+    if (live) return liveDictation(request, socket, head);
     const client = {
       socket,
       userId: identity(request)?.id,
@@ -3928,33 +3988,10 @@ export async function startFixture({
         } else client.send({ type: "result", id, status: 503, body: { error: "TEST FIXTURE: no live SFU." } });
       } else if (frame.type === "heartbeat") client.send({ type: "heartbeat" });
     };
-    let pending = Buffer.alloc(0);
-    const data = (chunk) => {
-      pending = Buffer.concat([pending, chunk]);
-      try {
-        while (pending.length >= 2) {
-          const opcode = pending[0] & 15;
-          if (!(pending[0] & 128) || !(pending[1] & 128) || (pending[1] & 127) === 127) return socket.destroy();
-          const extended = (pending[1] & 127) === 126;
-          if (pending.length < (extended ? 8 : 6)) return;
-          const length = extended ? pending.readUInt16BE(2) : pending[1] & 127;
-          const offset = extended ? 4 : 2;
-          if (pending.length < offset + 4 + length) return;
-          const mask = pending.subarray(offset, offset + 4);
-          const payload = Buffer.from(pending.subarray(offset + 4, offset + 4 + length));
-          for (let index = 0; index < payload.length; index++) payload[index] ^= mask[index % 4];
-          pending = pending.subarray(offset + 4 + length);
-          if (opcode === 8) return socket.end(socketFrame(Buffer.alloc(0), 8));
-          if (opcode === 9) socket.write(socketFrame(payload, 10));
-          else if (opcode === 1) receive(JSON.parse(payload));
-          else if (opcode !== 10) return socket.destroy();
-        }
-      } catch {
-        socket.destroy();
-      }
-    };
-    socket.on("data", data);
-    if (head.length) data(head);
+    readFrames(socket, head, (opcode, payload) => {
+      if (opcode !== 1) return false;
+      receive(JSON.parse(payload));
+    });
   };
   const servers = [...new Set([port, gatewayPort])].map(() => createServer(serve));
   for (let index = 0; index < servers.length; index++) {

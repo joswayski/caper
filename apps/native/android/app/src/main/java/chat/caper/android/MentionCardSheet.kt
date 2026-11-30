@@ -198,6 +198,7 @@ import kotlinx.coroutines.launch
                             else recording.file.delete()
                         },
                         dictate = viewModel::dictate,
+                        listen = viewModel::liveDictation,
                         retryVoice = { viewModel.retryProfileVoice(person, card.id, card.username, onMessageSent ?: onDismiss) },
                         discardVoice = { viewModel.discardProfileVoice(person) },
                     )
@@ -279,6 +280,8 @@ import kotlinx.coroutines.launch
     stageVoice: ((VoiceRecording) -> Unit)? = null,
     /** Speech to text: a tap on the mic dictates into the field; null records voice messages only. */
     dictate: (suspend (java.io.File) -> String)? = null,
+    /** Live dictation: the words appear while dictating; null sends the recording at Done. */
+    listen: (((String) -> Unit) -> chat.caper.android.data.LiveDictation?)? = null,
     retryVoice: () -> Unit = {},
     discardVoice: () -> Unit = {},
     keyboardAttachment: ((android.net.Uri) -> kotlinx.coroutines.Job?)? = null,
@@ -296,7 +299,7 @@ import kotlinx.coroutines.launch
     ), transcribe = dictate, insert = { words ->
         if (!(writable && draft.editable)) false
         else dictateAtSelection(field, words)?.let { field = it; text(it.text); true } ?: false
-    })
+    }, listen = listen)
     // One staged recording per message, and one unsent voice message waits at a time.
     val voiceBlocked = if (draft.voice != null) "Retry or discard the voice message that didn’t send first."
         else voiceRecordBlocked(pendingMessage = false, stagedVoice = draft.files.any { it.voice })

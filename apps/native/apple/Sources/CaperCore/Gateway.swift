@@ -16,7 +16,7 @@ protocol GatewaySocket: AnyObject, Sendable {
     func cancel()
 }
 
-private final class URLSessionGatewaySocket: GatewaySocket, @unchecked Sendable {
+final class URLSessionGatewaySocket: GatewaySocket, @unchecked Sendable {
     private let task: URLSessionWebSocketTask
     init(_ task: URLSessionWebSocketTask) { self.task = task }
     func resume() { task.resume() }

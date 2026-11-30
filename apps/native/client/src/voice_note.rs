@@ -12,12 +12,15 @@
 //! attachment with its 64 normalised peaks; the server normalises the file
 //! and transcribes it (docs/media.md, "Voice messages").
 
+use crate::media_gateway::Connection;
 use crate::model::AttachmentKind;
 use crate::uploads::{Body, Prepared, Scratch, VoiceUpload};
 use crate::voice_media::mic_test::{MicTest, MicTestControl};
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Peaks sent with every voice message.
@@ -346,6 +349,248 @@ pub fn prepare(samples: &[i16], ffmpeg: Option<&Path>) -> Result<Prepared, Strin
     })
 }
 
+/// Live dictation's frames: 100 ms of 16 kHz mono audio (the API takes 20
+/// to 250 ms each).
+const LIVE_FRAME: usize = FALLBACK_RATE as usize / 10;
+/// The shortest frame the API takes: 20 ms.
+const LIVE_MIN_FRAME: usize = FALLBACK_RATE as usize / 50;
+/// After Done, the last words get this long before the recording is sent
+/// instead.
+pub const LIVE_FINISH: Duration = Duration::from_secs(15);
+
+/// The recorder's 48 kHz frames as 100 ms frames of 16 kHz 16-bit
+/// little-endian PCM, each three samples averaged as in the WAV fallback.
+#[derive(Default)]
+struct LivePcm {
+    /// Capture samples short of a whole three.
+    carry: Vec<i16>,
+    /// 16 kHz samples short of a whole frame.
+    samples: Vec<i16>,
+}
+
+impl LivePcm {
+    /// Takes captured samples; returns every whole frame they complete.
+    fn push(&mut self, captured: &[i16]) -> Vec<Vec<u8>> {
+        self.carry.extend_from_slice(captured);
+        let whole = self.carry.len() / 3 * 3;
+        self.samples
+            .extend(downsample_by_three(&self.carry[..whole]));
+        self.carry.drain(..whole);
+        let mut frames = Vec::new();
+        while self.samples.len() >= LIVE_FRAME {
+            frames.push(le_bytes(&self.samples[..LIVE_FRAME]));
+            self.samples.drain(..LIVE_FRAME);
+        }
+        frames
+    }
+
+    /// At Done: what is left, if it is long enough to send.
+    fn rest(&mut self) -> Option<Vec<u8>> {
+        let rest = std::mem::take(&mut self.samples);
+        (rest.len() >= LIVE_MIN_FRAME).then(|| le_bytes(&rest))
+    }
+}
+
+fn le_bytes(samples: &[i16]) -> Vec<u8> {
+    samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect()
+}
+
+/// A frame from `/api/dictation/live`.
+#[derive(Debug, PartialEq)]
+enum LiveReply {
+    /// The whole transcript so far, replacing what is shown.
+    Words(String),
+    /// Every word, after Done; empty when no speech was heard.
+    Done(String),
+    Failed,
+}
+
+fn live_reply(frame: &str) -> Option<LiveReply> {
+    let value: serde_json::Value = serde_json::from_str(frame).ok()?;
+    let text = value["text"].as_str().unwrap_or_default();
+    match value["type"].as_str()? {
+        "text" => Some(LiveReply::Words(text.to_owned())),
+        "done" => Some(LiveReply::Done(text.trim().to_owned())),
+        "failed" => Some(LiveReply::Failed),
+        _ => None,
+    }
+}
+
+/// Live dictation (`/api/dictation/live`, docs/media.md): the recording
+/// streams to the API on its own thread, which sends back the words so far
+/// while the person speaks. Audio recorded while the socket opens waits for
+/// it (the connection gives up after a few seconds, and then live words with
+/// it, not the recording). Dropping it closes the socket, which discards.
+pub struct LiveDictation {
+    audio: Sender<Vec<i16>>,
+    words: Arc<Mutex<String>>,
+    /// When Done was pressed.
+    finished: Arc<Mutex<Option<Instant>>>,
+    closed: Arc<AtomicBool>,
+    result: Receiver<Option<String>>,
+}
+
+impl LiveDictation {
+    /// Opens the socket on `base`'s API (`wss` for https, `ws` otherwise).
+    /// `wake` redraws the client when the words change.
+    pub fn start(base: &url::Url, token: String, wake: impl Fn() + Send + 'static) -> Self {
+        let (audio, captured) = mpsc::channel();
+        let (answer, result) = mpsc::channel();
+        let live = Self {
+            audio,
+            words: Arc::default(),
+            finished: Arc::default(),
+            closed: Arc::default(),
+            result,
+        };
+        let endpoint = base.join("api/dictation/live").ok().and_then(|mut url| {
+            let scheme = if base.scheme() == "https" {
+                "wss"
+            } else {
+                "ws"
+            };
+            url.set_scheme(scheme).ok()?;
+            Some(url)
+        });
+        let (words, finished, closed) = (
+            live.words.clone(),
+            live.finished.clone(),
+            live.closed.clone(),
+        );
+        std::thread::spawn(move || {
+            let text = endpoint.and_then(|endpoint| {
+                stream_live(
+                    &endpoint, &token, &captured, &words, &finished, &closed, &wake,
+                )
+            });
+            let _ = answer.send(text);
+        });
+        live
+    }
+
+    /// The words so far.
+    pub fn words(&self) -> String {
+        self.words
+            .lock()
+            .map(|words| words.clone())
+            .unwrap_or_default()
+    }
+
+    /// Done: the rest of the audio goes, then the request for every word.
+    pub fn finish(&self) {
+        if let Ok(mut finished) = self.finished.lock() {
+            finished.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// Done's words (empty when no speech was heard), waiting at most
+    /// [`LIVE_FINISH`] from Done. `None` (no connection, `failed`, a dropped
+    /// socket or no answer in time) means the recording is sent instead.
+    pub fn wait(self) -> Option<String> {
+        self.finish();
+        let deadline = self
+            .finished
+            .lock()
+            .ok()
+            .and_then(|finished| *finished)
+            .map_or_else(Instant::now, |at| at + LIVE_FINISH);
+        self.result
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()
+            .flatten()
+    }
+}
+
+impl Drop for LiveDictation {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The socket's side of a [`LiveDictation`]: Done's words, or `None`.
+fn stream_live(
+    endpoint: &url::Url,
+    token: &str,
+    captured: &Receiver<Vec<i16>>,
+    words: &Mutex<String>,
+    finished: &Mutex<Option<Instant>>,
+    closed: &Arc<AtomicBool>,
+    wake: &dyn Fn(),
+) -> Option<String> {
+    use tungstenite::{Error, Message};
+    let timed_out = |error: &Error| {
+        matches!(error, Error::Io(error) if matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ))
+    };
+    // A send that timed out is queued; the next one or `flush` writes it.
+    let sent = |result: Result<(), Error>| result.as_ref().map_or_else(timed_out, |_| true);
+    let mut connection = Connection::open(endpoint, Some(token), closed).ok()?;
+    let socket = &mut connection.socket;
+    let mut pcm = LivePcm::default();
+    let mut deadline = None;
+    let text = loop {
+        if closed.load(Ordering::Relaxed) {
+            break None;
+        }
+        // Read before the audio, so every frame recorded before Done goes
+        // ahead of it.
+        let done = finished.lock().ok().and_then(|finished| *finished);
+        let mut frames: Vec<Vec<u8>> = captured
+            .try_iter()
+            .flat_map(|samples| pcm.push(&samples))
+            .collect();
+        let finishing = deadline.is_none() && done.is_some();
+        if finishing {
+            frames.extend(pcm.rest());
+        }
+        if !frames
+            .into_iter()
+            .all(|frame| sent(socket.send(Message::Binary(frame.into()))))
+        {
+            break None;
+        }
+        if finishing {
+            if !sent(socket.send(Message::Text(r#"{"type":"done"}"#.into()))) {
+                break None;
+            }
+            deadline = done.map(|at| at + LIVE_FINISH);
+        } else if !sent(socket.flush()) {
+            break None;
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            break None;
+        }
+        // Waits for a frame up to the connection's short read timeout.
+        match socket.read() {
+            Ok(Message::Text(frame)) => match live_reply(&frame) {
+                Some(LiveReply::Words(text)) if deadline.is_none() => {
+                    if let Ok(mut words) = words.lock()
+                        && *words != text
+                    {
+                        *words = text;
+                        drop(words);
+                        wake();
+                    }
+                }
+                Some(LiveReply::Done(text)) => break Some(text),
+                Some(LiveReply::Failed) => break None,
+                _ => {}
+            },
+            Ok(Message::Close(_)) => break None,
+            Ok(_) => {}
+            Err(error) if timed_out(&error) => {}
+            Err(_) => break None,
+        }
+    };
+    let _ = connection.socket.close(None);
+    text
+}
+
 /// FFmpeg's MP4 muxer needs a seekable output, so both ends are owner-only
 /// scratch files that are removed when this returns.
 fn encode_aac(binary: &Path, samples: &[i16]) -> Result<Vec<u8>, String> {
@@ -395,15 +640,20 @@ pub struct Recorder {
 impl Recorder {
     /// Opens `input` (`None`: the system default microphone). The input
     /// volume preference (`gain_percent`) and the Voice enhancement
-    /// `strength` apply to what is sent, as in a call. `wake` redraws the
-    /// client when the recorder has news.
+    /// `strength` apply to what is sent, as in a call. A dictation also
+    /// streams the processed audio to `live` as it is recorded. `wake`
+    /// redraws the client when the recorder has news.
     pub fn start(
         input: Option<String>,
         gain_percent: u16,
         strength: u8,
+        live: Option<&LiveDictation>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let control = MicTestControl::new();
+        if let Some(live) = live {
+            control.stream_voice_message(live.audio.clone());
+        }
         let (sender, events) = mpsc::channel();
         let worker = control.clone();
         std::thread::spawn(move || {
@@ -508,6 +758,145 @@ mod tests {
             "Transcription failed. Try again."
         );
         assert!(dictation_error(None).contains("connection"));
+    }
+
+    #[test]
+    fn live_audio_goes_as_100_ms_frames_of_16_khz_little_endian_pcm() {
+        let mut pcm = LivePcm::default();
+        // A ramp: each three samples average to the middle one.
+        let capture: Vec<i16> = (0..4_800).map(|index| index as i16).collect();
+        let mut frames = Vec::new();
+        for chunk in capture.chunks(480) {
+            frames.extend(pcm.push(chunk));
+        }
+        assert_eq!(frames.len(), 1, "4,800 samples at 48 kHz are 100 ms");
+        assert_eq!(frames[0].len(), 3_200, "1,600 samples, two bytes each");
+        assert_eq!(&frames[0][..4], &[1, 0, 4, 0], "little-endian, averaged");
+        assert_eq!(&frames[0][3_198..], &4_798_i16.to_le_bytes());
+        assert!(pcm.push(&[-2, -2, -2, -3, -3, -3, 9]).is_empty());
+        assert_eq!(pcm.samples, [-2, -3]);
+        assert_eq!(pcm.carry, [9], "a partial three waits for the next frame");
+        assert!(pcm.push(&vec![-300; 955]).is_empty());
+        let rest = pcm.rest().unwrap();
+        assert_eq!(rest.len(), 640, "the 20 ms left at Done goes on its own");
+        assert_eq!(&rest[..4], &[0xfe, 0xff, 0xfd, 0xff]);
+        assert_eq!(
+            &rest[4..6],
+            &(-197_i16).to_le_bytes(),
+            "9 joins the next two"
+        );
+        assert!(pcm.push(&[5; 3]).is_empty());
+        assert_eq!(pcm.rest(), None, "under 20 ms stays unsent at Done");
+    }
+
+    #[test]
+    fn live_replies_replace_the_words_then_finish_or_fail() {
+        assert_eq!(
+            live_reply(r#"{"type":"text","text":"so far "}"#),
+            Some(LiveReply::Words("so far ".into()))
+        );
+        assert_eq!(
+            live_reply(r#"{"type":"done","text":" every word "}"#),
+            Some(LiveReply::Done("every word".into()))
+        );
+        assert_eq!(
+            live_reply(r#"{"type":"done","text":""}"#),
+            Some(LiveReply::Done(String::new())),
+            "no speech is an empty answer, not a failure"
+        );
+        assert_eq!(live_reply(r#"{"type":"failed"}"#), Some(LiveReply::Failed));
+        assert_eq!(live_reply(r#"{"type":"later"}"#), None);
+        assert_eq!(live_reply("not json"), None);
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn live_dictation_streams_audio_shows_words_and_answers_done() {
+        use std::net::TcpListener;
+        use tungstenite::Message;
+        use tungstenite::handshake::server::{Request, Response};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut socket =
+                tungstenite::accept_hdr(stream, |request: &Request, response: Response| {
+                    assert_eq!(request.uri().path(), "/api/dictation/live");
+                    assert_eq!(request.headers()["authorization"], "Bearer secret");
+                    Ok(response)
+                })
+                .unwrap();
+            let mut frames = Vec::new();
+            loop {
+                match socket.read().unwrap() {
+                    Message::Binary(frame) => {
+                        frames.push(frame.len());
+                        if frames.len() == 2 {
+                            let words = r#"{"type":"text","text":"live words"}"#;
+                            socket.send(Message::Text(words.into())).unwrap();
+                        }
+                    }
+                    Message::Text(text) => {
+                        assert_eq!(text.as_str(), r#"{"type":"done"}"#);
+                        let done = r#"{"type":"done","text":" live words, done "}"#;
+                        socket.send(Message::Text(done.into())).unwrap();
+                        return frames;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let live = LiveDictation::start(&base, "secret".into(), || {});
+        // 200 ms recorded before the socket is open: it waits, then goes.
+        for _ in 0..20 {
+            live.audio.send(vec![1_000; 480]).unwrap();
+        }
+        let shown = Instant::now();
+        while live.words().is_empty() {
+            assert!(shown.elapsed() < Duration::from_secs(5), "no live words");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(live.words(), "live words");
+        // 30 ms more, short of a frame: it goes at Done, ahead of `done`.
+        live.audio.send(vec![1_000; 1_440]).unwrap();
+        live.finish();
+        assert_eq!(live.wait().as_deref(), Some("live words, done"));
+        assert_eq!(server.join().unwrap(), [3_200, 3_200, 960]);
+    }
+
+    #[test]
+    fn live_dictation_gives_way_to_the_recording_when_it_fails() {
+        use std::net::TcpListener;
+        use tungstenite::Message;
+        // Nothing listens: no live words, and Done sends the recording.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = url::Url::parse(&format!("http://{}/", closed.local_addr().unwrap())).unwrap();
+        drop(closed);
+        let started = Instant::now();
+        assert_eq!(
+            LiveDictation::start(&base, "secret".into(), || {}).wait(),
+            None
+        );
+        assert!(started.elapsed() < LIVE_FINISH);
+        // The API could not transcribe a phrase.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            while !matches!(socket.read().unwrap(), Message::Text(_)) {}
+            socket
+                .send(Message::Text(r#"{"type":"failed"}"#.into()))
+                .unwrap();
+        });
+        assert_eq!(
+            LiveDictation::start(&base, "secret".into(), || {}).wait(),
+            None
+        );
+        server.join().unwrap();
     }
 
     #[test]

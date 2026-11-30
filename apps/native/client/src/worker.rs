@@ -395,12 +395,14 @@ pub enum Command {
     Klipy {
         token: String,
     },
-    /// `POST /api/dictation`: the words in a recording, for the draft.
+    /// The words in a recording, for the draft: live dictation's, when it
+    /// has them, otherwise `POST /api/dictation`'s.
     Dictate {
         token: String,
         key: u64,
         audio: std::sync::Arc<[u8]>,
         content_type: String,
+        live: Option<crate::voice_note::LiveDictation>,
     },
     RefreshAttachmentUrls {
         token: String,
@@ -2256,11 +2258,15 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             key,
             audio,
             content_type,
+            live,
         } => Event::Dictated {
             key,
-            result: api
-                .dictate(&token, audio.to_vec(), &content_type)
-                .map_err(|error| error.status.map(|status| status.as_u16())),
+            result: match live.and_then(crate::voice_note::LiveDictation::wait) {
+                Some(words) => Ok(words),
+                None => api
+                    .dictate(&token, audio.to_vec(), &content_type)
+                    .map_err(|error| error.status.map(|status| status.as_u16())),
+            },
         },
         Command::Klipy { token } => Event::Klipy {
             config: api

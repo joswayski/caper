@@ -39,6 +39,13 @@ import Observation
 
     public var button: NSView { microphone }
     public var bar: NSView { recordingBar }
+    /// The live words' height above the bar's controls at `width` (0 without words).
+    public func barWordsHeight(width: CGFloat) -> CGFloat { recordingBar.wordsHeight(for: width) }
+    /// The live words changed the bar's height: lay it out again.
+    public var barHeightChanged: (() -> Void)? {
+        get { recordingBar.heightChanged }
+        set { recordingBar.heightChanged = newValue }
+    }
     public var isRecording: Bool { VoiceMessageRecorder.shared.isRecording(VoiceComposerID(chat: chat, inThread: inThread)) }
     public var hasNotice: Bool {
         let current = VoiceComposerID(chat: chat, inThread: inThread)
@@ -91,7 +98,7 @@ import Observation
                 return words
             },
             insert: { [weak self] words in current() && (self?.insert(words) ?? false) },
-            isCurrent: current)
+            liveDictation: chat.liveDictation, isCurrent: current)
     }
 
     /// Uses the same spacing, scalar limit and UTF-16 repair as the shipping

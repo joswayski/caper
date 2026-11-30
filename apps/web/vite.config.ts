@@ -198,6 +198,7 @@ export default defineConfig(async () => {
       allowedHosts: [".onamp.dev"],
       proxy: {
         "/api/chat/events": { target: "http://127.0.0.1:3002", ws: true },
+        "/api/dictation/live": { target: "http://127.0.0.1:3001", ws: true },
       },
       fs: { allow: [searchForWorkspaceRoot(import.meta.dirname)] },
     },

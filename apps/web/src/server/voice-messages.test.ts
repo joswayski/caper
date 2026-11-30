@@ -25,6 +25,7 @@ import {
   isVoiceAttachment,
   LiveBars,
   liveBarLevel,
+  openLiveDictation,
   liveBarShape,
   barFill,
   barsFor,
@@ -501,6 +502,84 @@ test("dictated words go in at the caret, spaced from the words around them", () 
   assert.deepEqual(replaced, [[8, 8, "noon"]]);
   assert.ok(dictationInsert({ ...input, value: "hi", selectionStart: 0, selectionEnd: 2 }, "hello"));
   assert.deepEqual(replaced[1], [0, 2, "hello"]);
+});
+
+test("live dictation streams audio, shows words until Done and answers with the final text", async (t) => {
+  class FakeSocket {
+    static OPEN = 1;
+    readyState = 0;
+    binaryType = "blob";
+    sent: unknown[] = [];
+    closed = false;
+    onopen?: () => void;
+    onmessage?: (event: { data: unknown }) => void;
+    onclose?: () => void;
+    onerror?: () => void;
+    send(data: unknown) {
+      this.sent.push(data);
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 3;
+    }
+    open() {
+      this.readyState = 1;
+      this.onopen?.();
+    }
+    say(message: object) {
+      this.onmessage?.({ data: JSON.stringify(message) });
+    }
+  }
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal("location", { protocol: "https:", host: "caper.chat" });
+  t.onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const urls: string[] = [];
+  let socket = new FakeSocket();
+  const connect = (url: string) => (urls.push(url), (socket = new FakeSocket())) as unknown as WebSocket;
+
+  const shown: string[] = [];
+  const live = openLiveDictation((text) => shown.push(text), connect);
+  assert.deepEqual(urls, ["wss://caper.chat/api/dictation/live"]);
+  // Audio from before the socket opened is sent once it does, in order, as copies.
+  const reused = new Int16Array([1, 2]);
+  live.send(reused);
+  reused[0] = 9;
+  live.send(new Int16Array([3]));
+  socket.open();
+  assert.deepEqual(
+    socket.sent.map((frame) => [...new Int16Array(frame as ArrayBuffer)]),
+    [[1, 2], [3]],
+  );
+  socket.say({ type: "text", text: "hello" });
+  socket.say({ type: "text", text: "hello there" });
+  const finished = live.finish();
+  assert.equal(socket.sent.at(-1), JSON.stringify({ type: "done" }));
+  // After Done, nothing more is shown or sent.
+  socket.say({ type: "text", text: "hello there friend" });
+  live.send(new Int16Array([4]));
+  socket.say({ type: "done", text: " hello there, friend " });
+  assert.equal(await finished, "hello there, friend");
+  assert.deepEqual(shown, ["hello", "hello there"]);
+  assert.ok(socket.closed);
+
+  // A phrase the server couldn't transcribe, or a dropped socket: the recording is sent instead.
+  const failing = openLiveDictation(() => undefined, connect);
+  socket.open();
+  const failed = failing.finish();
+  socket.say({ type: "failed" });
+  assert.equal(await failed, undefined);
+  const dropped = openLiveDictation(() => undefined, connect);
+  socket.onclose?.();
+  assert.equal(await dropped.finish(), undefined);
+  // Done before the socket opened is sent as soon as it does.
+  const early = openLiveDictation(() => undefined, connect);
+  const pending = early.finish();
+  socket.open();
+  assert.equal(socket.sent.at(-1), JSON.stringify({ type: "done" }));
+  socket.say({ type: "done", text: "" });
+  assert.equal(await pending, "");
 });
 
 test("dictation posts the recording as is and explains each failure", async (t) => {

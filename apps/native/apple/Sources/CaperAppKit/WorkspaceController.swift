@@ -247,6 +247,7 @@ import CaperCore
         scheduledBar.contentInset(10)
         emptyState.isHidden = true
         emptyState.setAccessibilityElement(false)
+        voiceComposer.barHeightChanged = { [weak self] in self?.view.needsLayout = true }
         emptyCaper.imageScaling = .scaleProportionallyUpOrDown
         emptyCaper.setAccessibilityElement(false)
         emptyTitle.alignment = .center
@@ -801,7 +802,8 @@ import CaperCore
         } else {
             for tool in [attach, gif, emoji] { tool.frame.origin.y = toolY; tool.frame.size = toolSize }
         }
-        let recordingHeight: CGFloat = center - 40 < 300 ? 126 : 42
+        // Live dictation's words sit above the controls.
+        let recordingHeight: CGFloat = (center - 40 < 300 ? 126 : 42) + voiceComposer.barWordsHeight(width: fieldWidth)
         voiceComposer.bar.frame = NSRect(x: fieldX, y: fieldBottom - recordingHeight, width: fieldWidth, height: recordingHeight)
         let composerTop = composerField.isHidden && !voiceComposer.bar.isHidden ? voiceComposer.bar.frame.minY : fieldTop
         let attachmentHeight = attachmentTray?.height(for: max(1, center - 40)) ?? 0

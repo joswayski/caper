@@ -11,11 +11,13 @@ import {
   liveBarShape,
   loudness,
   dictationInsert,
+  openLiveDictation,
   startVoiceRecording,
   stopVoicePlayback,
   transcribeVoice,
   formatVoiceDuration,
   VoiceRecordingError,
+  type LiveDictation,
   type VoiceRecorder,
   type VoiceRecording,
 } from "./voice.ts";
@@ -64,8 +66,8 @@ type Mode = "free" | "press" | "hold";
 /**
  * The composer's microphone. A tap or click dictates: the input row becomes the
  * recording bar (discard, timer, live level, "Voice note" and a pulsing
- * Done), and Done (or Enter) transcribes the speech and inserts the words at
- * the caret. "Voice note" keeps the recording as a voice message instead;
+ * Done) with the words appearing above it as they are spoken, and Done (or
+ * Enter) inserts them at the caret. "Voice note" keeps the recording as a voice message instead;
  * Escape discards. Touch layouts press and hold for a voice message instead
  * of a "Voice note" button, as in WhatsApp and Telegram: release stops, and
  * sliding up locks the recording hands-free (then Stop ends it). The bar
@@ -89,6 +91,9 @@ export function useVoiceRecorder({
   const [mode, setMode] = useState<Mode>("free");
   const [intent, setIntent] = useState<Intent>("dictate");
   const [dictation, setDictation] = useState<Dictation>();
+  /** The words so far, while dictating. */
+  const [words, setWords] = useState("");
+  const live = useRef<LiveDictation>(undefined);
   const [elapsed, setElapsed] = useState(0);
   /** How far a hold has slid up (negative px); the lock follows it. */
   const [lift, setLift] = useState(0);
@@ -125,6 +130,8 @@ export function useVoiceRecorder({
   const reset = useCallback((focus: boolean) => {
     session.current++;
     recorder.current = undefined;
+    live.current = undefined;
+    setWords("");
     clearTimeout(hold.current?.timer);
     hold.current = undefined;
     setPhase("idle");
@@ -137,18 +144,20 @@ export function useVoiceRecorder({
   const discard = useCallback(
     (focus = true) => {
       recorder.current?.cancel();
+      live.current?.close();
       reset(focus);
     },
     [reset],
   );
 
-  const insert = useCallback(async (recording: VoiceRecording) => {
+  /** `spoken`: the live words, when they came back; otherwise the recording is transcribed. */
+  const insert = useCallback(async (recording: VoiceRecording, spoken?: Promise<string | undefined>) => {
     transcribing.current?.abort();
     const abort = new AbortController();
     transcribing.current = abort;
     setDictation({ recording });
     try {
-      const text = await transcribeVoice(recording, abort.signal);
+      const text = (await spoken) ?? (abort.signal.aborted ? "" : await transcribeVoice(recording, abort.signal));
       if (abort.signal.aborted) return;
       const input = returnFocus?.current;
       if (!text) setDictation({ recording, error: "Didn’t catch any speech." });
@@ -165,13 +174,20 @@ export function useVoiceRecorder({
     async (focus: boolean, as: Intent) => {
       const current = recorder.current;
       if (!current) return;
+      // Done asks for the last words straight away; a voice note drops them.
+      const dictated = live.current;
+      const spoken = as === "dictate" ? dictated?.finish() : undefined;
+      if (as !== "dictate") dictated?.close();
       reset(focus);
       try {
         const recording = await current.stop();
-        if (!recording) setHint("Too short to keep. Record for at least a second.");
-        else if (as === "dictate") void insert(recording);
+        if (!recording) {
+          dictated?.close();
+          setHint("Too short to keep. Record for at least a second.");
+        } else if (as === "dictate") void insert(recording, spoken);
         else onRecorded.current?.(recording);
       } catch (cause) {
+        dictated?.close();
         setError(cause instanceof Error ? cause.message : "Recording failed. Try again.");
       }
     },
@@ -189,8 +205,13 @@ export function useVoiceRecorder({
     setPhase("starting");
     bars.current = new LiveBars();
     setElapsed(0);
+    const dictated = openLiveDictation((text) => {
+      if (session.current === id) setWords(text);
+    });
+    live.current = dictated;
     try {
       const started = await startVoiceRecording({
+        onPcm: (pcm) => dictated.send(pcm),
         onLevel: (rms) => {
           if (session.current !== id) return;
           const now = performance.now();
@@ -210,6 +231,7 @@ export function useVoiceRecorder({
       // during the permission prompt): record nothing.
       if (session.current !== id) {
         started.cancel();
+        dictated.close();
         return;
       }
       recorder.current = started;
@@ -222,6 +244,7 @@ export function useVoiceRecorder({
       // keyboard stays as it was.
       if (!held && next === "free") requestAnimationFrame(() => returnFocus?.current?.focus());
     } catch (cause) {
+      dictated.close();
       if (session.current !== id) return;
       reset(false);
       setError(
@@ -305,6 +328,7 @@ export function useVoiceRecorder({
     () => () => {
       session.current++;
       recorder.current?.cancel();
+      live.current?.close();
       transcribing.current?.abort();
     },
     [],
@@ -364,6 +388,10 @@ export function useVoiceRecorder({
             haptics.hold();
             setMode("hold");
             setIntent("voice");
+            // A voice message, not dictation: stop transcribing it.
+            live.current?.close();
+            live.current = undefined;
+            setWords("");
           }, HOLD_TAP_MS),
         };
         setLift(0);
@@ -441,6 +469,11 @@ export function useVoiceRecorder({
       // Its buttons never take focus from the draft, so a phone keyboard stays open.
       onMouseDown={(event) => event.preventDefault()}
     >
+      {dictating && words && (
+        <p className="chat-voice-words" aria-live="polite">
+          <span>{words}</span>
+        </p>
+      )}
       {mode === "hold" && (
         <span className="chat-voice-release" aria-hidden="true">
           {releaseLabel} · Slide up to lock

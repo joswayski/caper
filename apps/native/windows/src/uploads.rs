@@ -1041,7 +1041,7 @@ impl App {
             return Ok(bar.layout(&self.g, bw)?.1);
         }
         if self.rec().is_some() {
-            return Ok(crate::recording::BAR_H);
+            return Ok(self.rec_height(bw));
         }
         let card = if self.preview_card().is_some() {
             crate::preview::PREVIEW_H

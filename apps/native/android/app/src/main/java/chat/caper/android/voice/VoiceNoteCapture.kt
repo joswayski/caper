@@ -46,6 +46,7 @@ internal class VoiceNoteCapture private constructor(
     private val muxer: MediaMuxer,
     private val gain: Int,
     private val strength: Int,
+    onPcm: ((ShortArray) -> Unit)?,
 ) {
     private enum class Mode { PREPARING, PROCESSED, PLAIN }
 
@@ -71,6 +72,7 @@ internal class VoiceNoteCapture private constructor(
     private var encodedFrames = 0L
     private val processed = ShortArray(BLOCK_FRAMES * 4)
     private val envelope = PeakEnvelope(RATE / 1000 * VOICE_SLOT_MS)
+    private val pcm16k = onPcm?.let { Pcm16k(RATE, it) }
     private val info = MediaCodec.BufferInfo()
     private var track = -1
     private var written = 0
@@ -145,6 +147,7 @@ internal class VoiceNoteCapture private constructor(
             runCatching { record.stop() }
             if (!discarded) {
                 flush()
+                pcm16k?.end()
                 saved = close() && !discarded
             }
         } catch (error: Throwable) {
@@ -221,8 +224,10 @@ internal class VoiceNoteCapture private constructor(
     private fun emit(samples: ShortArray, count: Int) {
         val loudest = VoiceNotePcm.peak(samples, count)
         peak.accumulateAndGet(loudest) { current, next -> maxOf(current, next) }
-        // The flush's trailing silence is not part of the message's shape.
-        envelope.add(samples, (capturedFrames - encodedFrames).coerceIn(0L, count.toLong()).toInt())
+        // The flush's trailing silence is not part of the message's shape, nor of what is dictated.
+        val heard = (capturedFrames - encodedFrames).coerceIn(0L, count.toLong()).toInt()
+        envelope.add(samples, heard)
+        pcm16k?.add(samples, heard)
         var offset = 0
         var stalls = 0
         while (offset < count) {
@@ -315,9 +320,10 @@ internal class VoiceNoteCapture private constructor(
 
         /**
          * Opens the microphone and the encoder and starts recording; throws (holding nothing) when
-         * either can't start, so the caller can fall back to MediaRecorder. Main thread.
+         * either can't start, so the caller can fall back to MediaRecorder. Main thread. [onPcm]
+         * gets the recorded (processed) audio as 16 kHz mono, 100 ms at a time, on the worker.
          */
-        fun start(context: Context, output: File): VoiceNoteCapture {
+        fun start(context: Context, output: File, onPcm: ((ShortArray) -> Unit)? = null): VoiceNoteCapture {
             val preferences = context.getSharedPreferences("audio", Context.MODE_PRIVATE)
             val gain = preferences.getInt("inputGain", 100).coerceIn(0, 200)
             val strength = preferences.getInt("strength", 25).coerceIn(0, 100)
@@ -350,7 +356,7 @@ internal class VoiceNoteCapture private constructor(
                 muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 record.startRecording()
                 check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone unavailable." }
-                return VoiceNoteCapture(output, record, effects, encoder, muxer, gain, strength)
+                return VoiceNoteCapture(output, record, effects, encoder, muxer, gain, strength, onPcm)
                     .also { it.begin(context.applicationContext) }
             } catch (error: Throwable) {
                 runCatching { record?.release() }
@@ -390,6 +396,45 @@ internal object VoiceNotePcm {
         for (index in 0 until count.coerceAtMost(samples.size)) {
             samples[index] = (samples[index] * scale).roundToInt().coerceIn(-32768, 32767).toShort()
         }
+    }
+}
+
+/**
+ * Mono 16-bit audio at [rate] as 16 kHz, handed to [emit] [FRAME] samples (100 ms) at a time, as
+ * the web's `pcm16k.js`: each output sample averages the input samples it covers, which also
+ * filters what 16 kHz can't carry. [end] hands over the rest when it is long enough to send.
+ */
+internal class Pcm16k(rate: Int, private val emit: (ShortArray) -> Unit) {
+    private val step = rate / 16_000.0
+    private var sum = 0L
+    private var count = 0
+    private var phase = 0.0
+    private var out = ShortArray(FRAME)
+    private var length = 0
+
+    fun add(samples: ShortArray, size: Int) {
+        for (index in 0 until size.coerceAtMost(samples.size)) {
+            sum += samples[index]
+            count++
+            phase++
+            if (phase < step) continue
+            phase -= step
+            out[length++] = (sum.toDouble() / count).roundToInt().coerceIn(-32768, 32767).toShort()
+            sum = 0
+            count = 0
+            if (length == FRAME) { emit(out); out = ShortArray(FRAME); length = 0 }
+        }
+    }
+
+    fun end() {
+        if (length >= MIN_FRAME) emit(out.copyOf(length))
+        length = 0
+    }
+
+    companion object {
+        const val FRAME = 1_600
+        /** The socket takes frames of 20 ms or more. */
+        const val MIN_FRAME = 320
     }
 }
 

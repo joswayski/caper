@@ -113,7 +113,7 @@ import Observation
                 if await model.sendProfileVoice(recording, to: person, activity: activity), activity == nil { close() }
             }, stage: { _ = draft.stageVoice($0) }, transcribe: { try await model.chat.dictate($0) },
             insert: { [weak self] in self?.editable == true && (self?.autocomplete.dictateAction?($0) ?? false) },
-            isCurrent: { [weak self] in self?.allowed == true })
+            liveDictation: model.chat.liveDictation, isCurrent: { [weak self] in self?.allowed == true })
     }
     func retryVoice() {
         guard allowed, !incoming, draft.voice != nil, !draft.sending, !draft.presentingDialog else { return }
@@ -318,6 +318,7 @@ import UIKit
         files = UIKitStagedFiles { [state] in NativeStagedFile.quick(state) }
         voice = UIKitVoiceControls(session: session, kind: .microphone)
         recordingBar = UIKitVoiceControls(session: session, kind: .bar); voiceNotice = UIKitVoiceControls(session: session, kind: .notice)
+        recordingBar.heightChanged = { [weak self] in self?.resized() }
         voiceRetry.axis = .vertical; voiceRetry.spacing = 6
         voiceRetryButton = UIKitMessageDialog.button("Retry") { [state] in state.retryVoice() }; voiceRetryButton.accessibilityIdentifier = "mention-card-voice-retry"
         let discardVoice = UIKitMessageDialog.button("Discard") { [state] in state.draft.discardVoice() }; discardVoice.accessibilityIdentifier = "mention-card-voice-discard"

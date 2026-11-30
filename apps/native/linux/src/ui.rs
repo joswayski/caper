@@ -472,9 +472,13 @@ pub struct Composer {
     pub sends: gtk::Box,
 }
 
-/// `[trash] ● 0:07 ▁▃▅▇▅ [Voice note] [done]` in the input row's place.
+/// `[trash] ● 0:07 ▁▃▅▇▅ [Voice note] [done]` in the input row's place,
+/// under the words so far while dictating.
 pub struct RecordingBar {
     pub root: gtk::Box,
+    /// The live words' frame: at most three lines, the newest in view.
+    pub words_frame: gtk::ScrolledWindow,
+    pub words: gtk::Label,
     pub discard: gtk::Button,
     pub dot: gtk::Box,
     pub timer: gtk::Label,
@@ -498,11 +502,33 @@ pub struct DictationRow {
 impl RecordingBar {
     fn new(images: &Images) -> Self {
         // Named for the recording; the timer's text reads its length.
-        let root: gtk::Box = crate::app::named("GtkBox", "Recording voice message");
-        root.set_orientation(gtk::Orientation::Horizontal);
-        root.set_spacing(8);
+        let outer: gtk::Box = crate::app::named("GtkBox", "Recording voice message");
+        outer.set_orientation(gtk::Orientation::Vertical);
+        outer.set_visible(false);
+        // The words so far, older lines scrolling out of the top.
+        let words = label("", &[]);
+        words.set_wrap(true);
+        words.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        words.set_xalign(0.0);
+        words.set_margin_top(6);
+        words.set_margin_start(4);
+        words.set_margin_end(4);
+        let words_frame = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .propagate_natural_height(true)
+            .child(&words)
+            .build();
+        words_frame.add_css_class("dictation-words");
+        words_frame.set_visible(false);
+        words_frame
+            .vadjustment()
+            .connect_changed(|adjustment| adjustment.set_value(adjustment.upper()));
+        arrive(&words_frame);
+        outer.append(&words_frame);
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         root.add_css_class("recording-bar");
-        root.set_visible(false);
+        outer.append(&root);
         let discard: gtk::Button = crate::app::named("GtkButton", "Discard dictation");
         discard.set_child(Some(&images.icon_image(Icon::Trash, "#b9bcbe", 18)));
         discard.set_tooltip_text(Some("Discard dictation"));
@@ -538,7 +564,9 @@ impl RecordingBar {
         done.set_valign(gtk::Align::Center);
         root.append(&done);
         Self {
-            root,
+            root: outer,
+            words_frame,
+            words,
             discard,
             dot,
             timer,
