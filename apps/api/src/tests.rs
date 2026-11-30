@@ -3095,18 +3095,18 @@ async fn capacity_is_enforced() {
     for role in ["sender", "receiver"] {
         assert_eq!(monitor_joined(&s, &token, role).await.0, StatusCode::OK);
     }
-    assert_eq!(
-        call(
-            app(s),
-            "POST",
-            "/api/media/join",
-            None,
-            json!({"name":"extra"})
-        )
-        .await
-        .0,
-        StatusCode::CONFLICT
-    );
+    let (status, body) = call(
+        app(s),
+        "POST",
+        "/api/media/join",
+        None,
+        json!({"name":"extra"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // Clients show this text as-is.
+    assert_eq!(body["error"], "This call is full.");
+    assert_eq!(body["code"], "call_full");
 }
 #[tokio::test]
 async fn ownership_subscription_and_negotiation() {
@@ -3309,7 +3309,7 @@ fn provider_errors_and_unsupported_turn_are_rejected() {
     filter_unsupported_ice_urls(&mut single);
     assert_eq!(single, json!("stun:stun.cloudflare.com:3478"));
     assert_eq!(MAX_TRACKS, 1);
-    assert_eq!(MAX_SUBSCRIPTIONS, 11);
+    assert_eq!(MAX_SUBSCRIPTIONS, 24);
 }
 
 #[tokio::test]

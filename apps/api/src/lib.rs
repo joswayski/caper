@@ -42,7 +42,7 @@ const WARM_MIN_INTERVAL: Duration = Duration::from_secs(10);
 // Revoke on leave/lease expiry. The browser renews halfway through this lifetime
 // using ICE restart; setConfiguration alone does not renew allocations.
 const TURN_TTL: u64 = 48 * 60 * 60;
-const MAX_PARTICIPANTS: usize = 12;
+const MAX_PARTICIPANTS: usize = 25;
 const MAX_TRACKS: usize = 1;
 const MAX_SUBSCRIPTIONS: usize = MAX_PARTICIPANTS - 1;
 const JOIN_LIMIT_PER_MINUTE: usize = 30;
@@ -2119,7 +2119,8 @@ async fn join(
                     .filter(|j| j.monitor.is_none())
                     .count();
             if input.monitor.is_none() && seats >= MAX_PARTICIPANTS {
-                return Err(ApiError::new(StatusCode::CONFLICT, "lobby full"));
+                return Err(ApiError::new(StatusCode::CONFLICT, "This call is full.")
+                    .with_code("call_full"));
             }
             let monitor = if let Some(role) = input.monitor {
                 let parent = authenticate(r, bearer(&headers)?)?;

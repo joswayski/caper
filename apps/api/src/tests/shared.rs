@@ -476,7 +476,7 @@ async fn cross_pod_media_events_shutdown_and_replacement() {
 #[ignore = "requires disposable TEST_VALKEY_URL"]
 async fn shared_capacity_operations_and_abandoned_work() {
     let (a, b, provider, url, key) = shared().await;
-    let results = futures_util::future::join_all((0..18).map(|n| {
+    let results = futures_util::future::join_all((0..MAX_PARTICIPANTS + 5).map(|n| {
         let s = if n % 2 == 0 { a.clone() } else { b.clone() };
         async move {
             call(

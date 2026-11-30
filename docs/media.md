@@ -235,7 +235,8 @@ timeout.
 The API replaces a signed-in participant's submitted name with the account
 display name. Participant IDs, not names, distinguish people. With `VALKEY_URL`
 configured, live call state is shared in Valkey; without it, development uses
-process memory. Up to 12 people can join. Caper does not collect country codes
+process memory. Up to 25 people can join a call; the 26th gets 409
+`call_full` ("This call is full."). Caper does not collect country codes
 and no client renders flags; old Valkey participant records with country fields
 still decode and drop them when rewritten.
 
@@ -1097,7 +1098,7 @@ tokens and mutations queued behind leave); preview history reads stay available.
 Account voice uses `/api/channels/{channel}/media/*`. Every request needs a valid
 account session and channel access; in-call commands also need the room's
 `x-caper-media-token`, bound to its original account session. Each room has
-separate participants, tokens, sequences, join limits (12 people), tracks,
+separate participants, tokens, sequences, join limits (25 people), tracks,
 monitor sessions and cleanup work. SSE checks access again on each emission. The
 expiry worker also checks sessions/membership and queues SFU track closure and
 TURN revocation after access is removed; provider cleanup is asynchronous and may
@@ -3208,7 +3209,7 @@ rather than looping inline. Linux YouTube playback needs
 
 ## Shared call state and rolling deployments
 
-Account channels each have an isolated room key, capped at 12 participants.
+Account channels each have an isolated room key, capped at 25 participants.
 Membership and history live in Postgres; active voice state lives in Valkey.
 Typing indicators are transient Pub/Sub events.
 
@@ -3557,8 +3558,8 @@ kubectl -n default logs deployment/caper-api -c api --since=5m \
 
 ## Limits and lifecycle
 
-- 12 seats per room (participants and in-flight joins), one microphone
-  publication each, 11 subscriptions. A running Mic test adds two private
+- 25 seats per room (participants and in-flight joins), one microphone
+  publication each, 24 subscriptions. A running Mic test adds two private
   sessions that take no seat, so a full call can still test.
 - 30 joins/minute per room, at most 10 by one account; 120 provider
   mutations/minute per participant; 256 KiB request bodies. One account holds at
