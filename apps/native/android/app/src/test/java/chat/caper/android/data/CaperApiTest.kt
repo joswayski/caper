@@ -411,6 +411,33 @@ class CaperApiTest {
         assertTrue(requests.all { it.headers["Authorization"] == "Bearer account-secret" })
     }
 
+    @Test fun `scheduled replies and forwards carry their reference both ways`() = runTest {
+        val base = """"channelId":"channel00002","text":"","sendAt":"2026-12-03T14:00:00.000Z","timeZone":"America/New_York","status":"pending""""
+        server.enqueue(MockResponse().setBody("""{"id":"sched0000000001",$base,"replyTo":{"id":"message00000001","authorName":"Bob"}}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"sched0000000002",$base,"forward":{"channelId":"channel00001","messageId":"message00000002","authorName":null}}"""))
+        val api = CaperApi(baseUrl = server.url("/").toString())
+        val at = java.time.Instant.parse("2026-12-03T14:00:00Z")
+        val reply = api.scheduleMessage("account-secret", "chat-secret", "channel00002", UUID.fromString("00000000-0000-4000-8000-000000000001"), "yes",
+            emptyList(), emptyList(), false, at, "America/New_York", replyToId = "message00000001")
+        assertEquals(chat.caper.android.model.ScheduledReply("message00000001", "Bob"), reply.replyTo); assertNull(reply.forward)
+        val source = chat.caper.android.model.ChatMessage("message00000002", "channel00001", "1", ChatAuthor("account00002", "Bob", false),
+            chat.caper.android.model.ChatContent(1, "text", "original"), "2026-12-01T14:00:00.000Z", "00000000-0000-4000-8000-000000000009")
+        val forward = api.scheduleMessage("account-secret", "chat-secret", "channel00002", UUID.fromString("00000000-0000-4000-8000-000000000002"), "",
+            emptyList(), emptyList(), false, at, "America/New_York", forward = source)
+        assertEquals(chat.caper.android.model.ScheduledForward("channel00001", "message00000002", null), forward.forward); assertNull(forward.replyTo)
+        // A forward has no files, reply or embed choice.
+        assertTrue(runCatching { api.scheduleMessage("account-secret", "chat-secret", "channel00002", UUID.randomUUID(), "", emptyList(), emptyList(), false, at,
+            "America/New_York", replyToId = "message00000001", forward = source) }.exceptionOrNull() is IllegalArgumentException)
+
+        val requests = (1..2).map { server.takeRequest() }
+        assertEquals(listOf("POST /api/chat/channels/channel00002/scheduled", "POST /api/chat/channels/channel00002/scheduled"), requests.map { "${it.method} ${it.path}" })
+        assertTrue(requests.all { it.headers["x-caper-chat-token"] == "chat-secret" })
+        assertEquals("""{"clientMessageId":"00000000-0000-4000-8000-000000000001","text":"yes","replyToId":"message00000001","sendAt":"2026-12-03T14:00:00Z","timeZone":"America/New_York"}""",
+            requests[0].body.readUtf8())
+        assertEquals("""{"clientMessageId":"00000000-0000-4000-8000-000000000002","text":"","forward":{"sourceChannelId":"channel00001","sourceMessageId":"message00000002"},"sendAt":"2026-12-03T14:00:00Z","timeZone":"America/New_York"}""",
+            requests[1].body.readUtf8())
+    }
+
     @Test fun `drafts are an authenticated list and a PUT per conversation or thread`() = runTest {
         server.enqueue(MockResponse().setBody("""{"drafts":[{"channelId":"channel00001","threadRootId":null,"text":"hi","updatedAt":"2026-11-27T18:04:05.123456Z"}]}"""))
         server.enqueue(MockResponse().setBody("""{"channelId":"channel00001","threadRootId":"message00000001","text":"a reply","updatedAt":"2026-11-27T18:04:06.000000Z"}"""))

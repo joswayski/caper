@@ -84,7 +84,6 @@ struct Cache {
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     mascots: HashMap<u16, Option<ID2D1Bitmap1>>,
-    branding: HashMap<u16, Option<ID2D1Bitmap1>>,
     /// Decoded pictures awaiting their bitmaps, then the bitmaps.
     decoded: HashMap<String, caper_client::pictures::Frames>,
     pictures: HashMap<String, std::rc::Rc<Picture>>,
@@ -106,7 +105,6 @@ impl Default for Cache {
             tx,
             rx,
             mascots: HashMap::new(),
-            branding: HashMap::new(),
             decoded: HashMap::new(),
             pictures: HashMap::new(),
             motion: (true, None),
@@ -257,36 +255,6 @@ fn svg_bitmap(dc: &ID2D1DeviceContext, svg: &[u8], edge: u32) -> Option<ID2D1Bit
 fn mascot(dc: &ID2D1DeviceContext, index: u16) -> Option<ID2D1Bitmap1> {
     let svg = caper_client::avatar_images::SVG.get(usize::from(index))?;
     svg_bitmap(dc, svg, MASCOT_EDGE)
-}
-
-/// Draws transparent branding Caper `index` in `r` (DIPs) for empty conversations.
-pub fn draw_branding(dc: &ID2D1DeviceContext, index: usize, r: D2D_RECT_F) -> bool {
-    let Ok(key) = u16::try_from(index) else {
-        return false;
-    };
-    let bitmap = CACHE.with_borrow_mut(|c| {
-        c.branding
-            .entry(key)
-            .or_insert_with(|| {
-                let svg = caper_client::avatar_images::BRANDING.get(index)?;
-                svg_bitmap(dc, svg, 176)
-            })
-            .clone()
-    });
-    let Some(bitmap) = bitmap else {
-        return false;
-    };
-    unsafe {
-        dc.DrawBitmap(
-            &bitmap,
-            Some(&r),
-            1.0,
-            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-            None,
-            None,
-        );
-    }
-    true
 }
 
 /// The bitmap `avatar` shows now and whether it is an uploaded picture

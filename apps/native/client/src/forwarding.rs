@@ -2,6 +2,7 @@
 //! conversation view.
 use crate::api::{Api, ApiError};
 use crate::model::{ForwardConversation, ForwardDestination, Message, sequence};
+use crate::scheduled::{ForwardSource, ScheduleRequest, ScheduledMessage, Timestamp};
 use crate::worker::SendFailure;
 
 pub enum Operation {
@@ -16,6 +17,14 @@ pub enum Operation {
         key: String,
         text: String,
     },
+    /// Schedules the forward into `destination` (docs/media.md,
+    /// "Scheduled messages").
+    Schedule {
+        token: String,
+        session: String,
+        destination: String,
+        request: Box<ScheduleRequest>,
+    },
     Conversation {
         token: String,
         wrapper: Box<Message>,
@@ -27,6 +36,7 @@ pub enum Operation {
 pub enum Response {
     Destinations(Vec<ForwardDestination>, String),
     Sent(Box<Message>),
+    Scheduled(Box<ScheduledMessage>),
     Conversation(Box<ForwardConversation>),
 }
 
@@ -57,6 +67,18 @@ impl Operation {
                         return Err(invalid());
                     }
                     Response::Sent(Box::new(message))
+                }
+                Self::Schedule {
+                    token,
+                    session,
+                    destination,
+                    request,
+                } => {
+                    let item = api.schedule(Some(&token), &session, &destination, &request)?;
+                    if item.channel_id != destination {
+                        return Err(invalid());
+                    }
+                    Response::Scheduled(Box::new(item))
                 }
                 Self::Conversation {
                     token,
@@ -117,6 +139,9 @@ pub struct Picker {
     pub confirmed: usize,
     /// The chat session capability that sends the forwards.
     pub session: Option<String>,
+    /// The queued forwards are scheduled for this time, picked in this
+    /// zone, rather than sent now.
+    pub scheduling: Option<(Timestamp, String)>,
 }
 
 impl Picker {
@@ -128,6 +153,7 @@ impl Picker {
             pending: None,
             confirmed: 0,
             session: None,
+            scheduling: None,
         }
     }
 
@@ -155,39 +181,105 @@ impl Picker {
         !busy && !self.selected.is_empty() && self.session.is_some() && note.chars().count() <= 4000
     }
 
-    /// "Forward (N)", or "Retry forwards (N)" after an unconfirmed send.
+    /// Whether the schedule button beside Forward can be pressed: as
+    /// Forward, with no forwards waiting to be retried.
+    pub fn can_schedule(&self, busy: bool, note: &str) -> bool {
+        self.pending.is_none() && self.ready(busy, note)
+    }
+
+    /// The one chosen destination, whose readers' zones the schedule menu
+    /// shows; with several it shows none.
+    pub fn single(&self) -> Option<&str> {
+        match self.selected.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    /// "Forward (N)", or "Retry forwards (N)" / "Retry scheduling (N)"
+    /// after an unconfirmed send or schedule.
     pub fn label(&self) -> String {
         format!(
             "{} ({})",
-            if self.pending.is_some() {
-                "Retry forwards"
-            } else {
-                "Forward"
+            match (&self.pending, &self.scheduling) {
+                (Some(_), Some(_)) => "Retry scheduling",
+                (Some(_), None) => "Retry forwards",
+                (None, _) => "Forward",
             },
             self.selected.len()
         )
     }
 
-    /// The next forward to send. `start` queues the selection (keeping
-    /// any keys already queued) when pressed.
+    fn queue(&mut self) {
+        self.pending.get_or_insert_with(|| {
+            self.selected
+                .iter()
+                .map(|id| (id.clone(), uuid::Uuid::new_v4().to_string()))
+                .collect()
+        });
+    }
+
+    /// The next forward to send (or schedule, when the queue is a
+    /// schedule's). `start` queues the selection (keeping any keys already
+    /// queued) when pressed.
     pub fn next(&mut self, token: &str, note: &str, start: bool) -> Option<Operation> {
         if start {
-            self.pending.get_or_insert_with(|| {
-                self.selected
-                    .iter()
-                    .map(|id| (id.clone(), uuid::Uuid::new_v4().to_string()))
-                    .collect()
-            });
+            if self.pending.is_none() {
+                self.scheduling = None;
+            }
+            self.queue();
         }
         let (destination, key) = self.pending.as_ref()?.first()?.clone();
-        Some(Operation::Send {
-            token: token.into(),
-            session: self.session.clone()?,
-            source: self.source.clone(),
-            destination,
-            key,
-            text: note.trim().into(),
+        let session = self.session.clone()?;
+        let text = note.trim().to_owned();
+        Some(match &self.scheduling {
+            Some((at, zone)) => Operation::Schedule {
+                token: token.into(),
+                session,
+                destination,
+                request: Box::new(ScheduleRequest {
+                    client_id: key,
+                    text,
+                    attachment_ids: Vec::new(),
+                    spoiler_attachment_ids: Vec::new(),
+                    suppress_embeds: false,
+                    reply_to: None,
+                    forward: Some(ForwardSource {
+                        channel_id: self.source.channel_id.clone(),
+                        message_id: self.source.id.clone(),
+                    }),
+                    send_at: *at,
+                    time_zone: zone.clone(),
+                }),
+            },
+            None => Operation::Send {
+                token: token.into(),
+                session,
+                source: self.source.clone(),
+                destination,
+                key,
+                text,
+            },
         })
+    }
+
+    /// A time was picked from the schedule button: one forward per chosen
+    /// destination is queued, each with its own key, for `at` in `zone`;
+    /// the first to schedule.
+    pub fn schedule(
+        &mut self,
+        token: &str,
+        note: &str,
+        at: Timestamp,
+        zone: String,
+    ) -> Option<Operation> {
+        if !self.can_schedule(false, note) {
+            return None;
+        }
+        self.scheduling = Some((at, zone));
+        self.confirmed = 0;
+        self.queue();
+        self.next(token, note, false)
     }
 
     pub fn loaded(&mut self, mut values: Vec<ForwardDestination>, capability: String) {
@@ -198,13 +290,22 @@ impl Picker {
 
     /// One forward is confirmed; true once none remain.
     pub fn sent(&mut self, message: &Message) -> bool {
+        self.confirm(&message.channel_id)
+    }
+
+    /// One scheduled forward is confirmed; true once none remain.
+    pub fn scheduled(&mut self, item: &ScheduledMessage) -> bool {
+        self.confirm(&item.channel_id)
+    }
+
+    fn confirm(&mut self, channel: &str) -> bool {
         let Some(pending) = &mut self.pending else {
             return false;
         };
         if !pending.is_empty() {
             pending.remove(0);
         }
-        self.selected.retain(|id| id != &message.channel_id);
+        self.selected.retain(|id| id != channel);
         self.confirmed += 1;
         pending.is_empty()
     }
@@ -217,22 +318,30 @@ impl Picker {
         let mut detail = error.message;
         if self.pending.is_some() {
             let confirmed = self.confirmed;
+            let scheduling = self.scheduling.is_some();
             detail = format!(
-                "Forwarded to {confirmed} {}. {} {detail}",
+                "{} {confirmed} {}. {} {detail}",
+                if scheduling {
+                    "Scheduled for"
+                } else {
+                    "Forwarded to"
+                },
                 if confirmed == 1 {
                     "destination"
                 } else {
                     "destinations"
                 },
-                if rejected {
-                    "Remaining forwards not sent."
-                } else {
-                    "Remaining forwards not confirmed. Retry checks the same forwards."
+                match (rejected, scheduling) {
+                    (true, false) => "Remaining forwards not sent.",
+                    (true, true) => "Remaining forwards not scheduled.",
+                    (false, _) =>
+                        "Remaining forwards not confirmed. Retry checks the same forwards.",
                 }
             );
         }
         if rejected {
             self.pending = None;
+            self.scheduling = None;
         }
         detail
     }
@@ -343,6 +452,85 @@ mod tests {
         assert_eq!(picker.selected, vec!["second"]);
         assert_eq!(queued(&picker), vec![keys[1].clone()]);
         assert!(picker.sent(&message("second", &keys[1].1)));
+    }
+
+    fn scheduled(channel: &str) -> ScheduledMessage {
+        serde_json::from_value(serde_json::json!({
+            "id":"s", "channelId":channel, "text":"", "sendAt":"2026-12-02T14:00:00Z",
+            "timeZone":"UTC", "status":"pending",
+            "forward":{"channelId":"private","messageId":"source","authorName":"Author"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn scheduling_queues_one_forward_per_destination_with_its_own_key() {
+        let at: Timestamp = "2026-12-02T14:00:00Z".parse().unwrap();
+        let mut picker = Picker::new(message("private", "source-key"));
+        assert!(!picker.can_schedule(false, ""));
+        picker.loaded(vec![], "capability".into());
+        picker.set("first", true);
+        assert_eq!(picker.single(), Some("first"));
+        picker.set("second", true);
+        assert_eq!(picker.single(), None);
+        assert!(picker.can_schedule(false, ""));
+        assert!(!picker.can_schedule(true, ""));
+        let Some(Operation::Schedule {
+            destination,
+            session,
+            request,
+            ..
+        }) = picker.schedule("token", " see this ", at, "Europe/Berlin".into())
+        else {
+            panic!("picking a time schedules the first destination")
+        };
+        let keys = queued(&picker);
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0].1, keys[1].1);
+        assert_eq!(
+            (destination.as_str(), session.as_str()),
+            ("first", "capability")
+        );
+        assert_eq!(
+            request.body(),
+            serde_json::json!({"clientMessageId":keys[0].1,"text":"see this",
+                "forward":{"sourceChannelId":"private","sourceMessageId":"source"},
+                "sendAt":"2026-12-02T14:00:00Z","timeZone":"Europe/Berlin"})
+        );
+        // Locked while queued: no second schedule, and Retry keeps scheduling.
+        assert!(!picker.can_schedule(false, ""));
+        assert!(!picker.scheduled(&scheduled("first")));
+        let error = picker.failed(failure(None, "lost response"));
+        assert!(error.starts_with("Scheduled for 1 destination."));
+        assert_eq!(picker.label(), "Retry scheduling (1)");
+        let Some(Operation::Schedule {
+            destination,
+            request,
+            ..
+        }) = picker.next("token", " see this ", true)
+        else {
+            panic!("retry schedules again")
+        };
+        assert_eq!(
+            (destination.as_str(), request.client_id.as_str()),
+            ("second", keys[1].1.as_str())
+        );
+        assert!(picker.scheduled(&scheduled("second")));
+        // A definitive rejection unlocks, and Forward sends again.
+        let mut picker = Picker::new(message("private", "source-key"));
+        picker.loaded(vec![], "capability".into());
+        picker.set("first", true);
+        picker.schedule("token", "", at, "UTC".into());
+        let error = picker.failed(failure(Some(400), "pick a time in the future"));
+        assert!(error.contains("Remaining forwards not scheduled."));
+        assert_eq!(
+            (picker.pending.is_none(), picker.scheduling.is_none()),
+            (true, true)
+        );
+        assert!(matches!(
+            picker.next("token", "", true),
+            Some(Operation::Send { .. })
+        ));
     }
 
     #[test]

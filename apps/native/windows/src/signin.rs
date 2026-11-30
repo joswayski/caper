@@ -6,7 +6,6 @@ use crate::composer::Composer;
 use crate::gfx::{Gfx, fill_round, rect, stroke_round, wide};
 use caper_client::sign_in::{MAX_RESENDS, clean_sign_in_code, resend_countdown, resend_wait};
 use std::time::{Duration, Instant};
-use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::*;

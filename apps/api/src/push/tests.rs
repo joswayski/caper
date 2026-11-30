@@ -5667,7 +5667,7 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
     };
     assert_eq!(
         zones(dm.clone()).await,
-        json!({"recipient": {"name": "Bob", "timeZone": "Europe/Madrid"},
+        json!({"recipient": {"name": "Bob", "timeZone": "Europe/Madrid", "paused": false},
                "zones": [{"timeZone": "Europe/Madrid", "members": 1, "example": "Bob"}], "unknown": 0})
     );
     assert_eq!(
@@ -5748,6 +5748,47 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
     )
     .await;
     assert_eq!(to_bob["conversationName"], "Bob");
+    // Bob's Do Not Disturb shows to Alice in their DM, so Send now can ask first.
+    sqlx::query(
+        "INSERT INTO public.notification_settings(user_id,paused_until) VALUES($1, now() + interval '1 hour')",
+    )
+    .bind(bob.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(zones(dm.clone()).await["recipient"]["paused"], true);
+    // Editing the text keeps the time, and is checked like a send.
+    let edit = |id: &Value, body: Value| {
+        let app = h.app.clone();
+        let token = alice.token.clone();
+        let path = format!("/api/scheduled-messages/{}", id.as_str().unwrap());
+        async move { call(&app, "PATCH", &path, Some(&token), None, body).await }
+    };
+    let (status, edited) = edit(&to_bob["id"], json!({"text": "¡buenos días!"})).await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(
+        (&edited["text"], &edited["sendAt"], &edited["status"]),
+        (
+            &json!("¡buenos días!"),
+            &to_bob["sendAt"],
+            &json!("pending")
+        )
+    );
+    for body in [
+        json!({"text": "  "}),
+        json!({}),
+        json!({"sendAt": at.to_rfc3339()}),
+    ] {
+        assert_eq!(edit(&to_bob["id"], body).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        edit(&to_bob["id"], json!({"text": "x"})).await.1["text"],
+        "x"
+    );
+    assert_eq!(
+        edit(&to_bob["id"], json!({"text": "buenos días"})).await.1["text"],
+        "buenos días"
+    );
     let (_, dropped) = schedule(
         &alice,
         &general,
@@ -5876,5 +5917,103 @@ async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool)
     assert_eq!(
         zones(general.clone()).await["zones"],
         json!([{"timeZone": "Europe/Madrid", "members": 2, "example": "Dave"}])
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
+async fn scheduled_replies_and_forwards_send_as_replies_and_forwards(pool: PgPool) {
+    let h = harness(&pool).await;
+    let alice = person(&pool, "alice").await;
+    let bob = person(&pool, "bob").await;
+    let (space_id, _) = space(&pool, &alice, &[&bob]).await;
+    let general = channel(&pool, space_id, "general", false, &[&alice, &bob]).await;
+    let random = channel(&pool, space_id, "random", false, &[&alice, &bob]).await;
+    let chat = Chat::new(
+        pool.clone(),
+        redis::Client::open(std::env::var("CHAT_TEST_VALKEY_URL").unwrap()).unwrap(),
+    );
+    let question = send(&h, &bob, &general, "lunch?", None).await;
+    let doomed = send(&h, &bob, &general, "soon deleted", None).await;
+    let at = (Utc::now() + TimeDelta::hours(1)).to_rfc3339();
+    let schedule = |channel: &str, extra: Value| {
+        let app = h.app.clone();
+        let chat = alice.chat.clone();
+        let path = format!("/api/chat/channels/{channel}/scheduled");
+        let mut body = json!({"clientMessageId": Uuid::new_v4(), "text": "", "sendAt": at,
+                              "timeZone": "America/New_York"});
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        async move { call(&app, "POST", &path, None, Some(&chat), body).await }
+    };
+
+    let (status, reply) = schedule(&general, json!({"text": "yes!", "replyToId": question})).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["replyTo"],
+        json!({"id": question, "authorName": "Bob"})
+    );
+    let forward_of = json!({"sourceChannelId": general, "sourceMessageId": question});
+    let (status, forward) =
+        schedule(&random, json!({"text": "see this", "forward": forward_of})).await;
+    assert_eq!(status, StatusCode::OK, "{forward}");
+    assert_eq!(
+        forward["forward"],
+        json!({"channelId": general, "messageId": question, "authorName": "Bob"})
+    );
+    let (status, orphan) = schedule(&general, json!({"text": "ok", "replyToId": doomed})).await;
+    assert_eq!(status, StatusCode::OK, "{orphan}");
+    // Checked like a send or a forward now.
+    for (channel, extra, expected) in [
+        (
+            &general,
+            json!({"text": "x", "replyToId": "missing"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &random,
+            json!({"forward": {"sourceChannelId": general, "sourceMessageId": "missing"}}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &random,
+            json!({"forward": forward_of, "replyToId": question}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (status, body) = schedule(channel, extra).await;
+        assert_eq!(status, expected, "{body}");
+    }
+
+    // The replied-to message is deleted before its reply is due: a plain message.
+    sqlx::query("UPDATE public.messages SET deleted_at=now() WHERE external_id=$1")
+        .bind(&doomed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE public.scheduled_messages SET send_at=now() - interval '1 second'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        assert!(crate::scheduled::send_due(&chat).await.unwrap());
+    }
+    assert!(!crate::scheduled::send_due(&chat).await.unwrap());
+    let sent: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT sm.status, m.payload->'replyTo'->>'id', src.external_id
+         FROM public.scheduled_messages sm JOIN public.messages m ON m.id=sm.message_id
+         LEFT JOIN public.messages src ON src.id=m.forward_source_id ORDER BY sm.id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sent,
+        vec![
+            ("sent".into(), Some(question.clone()), None),
+            ("sent".into(), None, Some(question.clone())),
+            ("sent".into(), None, None),
+        ]
     );
 }

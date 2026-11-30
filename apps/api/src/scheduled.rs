@@ -21,7 +21,7 @@ use axum::{
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
@@ -43,10 +43,7 @@ pub(crate) fn chat_routes() -> Router<AppState> {
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/scheduled-messages", get(list))
-        .route(
-            "/api/scheduled-messages/{id}",
-            patch(reschedule).delete(cancel),
-        )
+        .route("/api/scheduled-messages/{id}", patch(change).delete(cancel))
         .route("/api/conversations/{channel}/time-zones", get(time_zones))
         .route("/api/account/time-zone", put(set_time_zone))
 }
@@ -138,6 +135,11 @@ struct Row {
     status: String,
     failure: Option<String>,
     message: Option<String>,
+    reply_to: Option<String>,
+    reply_author: Option<String>,
+    forward_channel: Option<String>,
+    forward_message: Option<String>,
+    forward_author: Option<String>,
 }
 
 /// `$1` is the author. The conversation is named as the author sees it: a
@@ -150,7 +152,16 @@ const SELECT: &str = "SELECT sm.external_id, c.external_id AS channel, sp.extern
                  (SELECT public.direct_group_title(g.channel_id,$1) FROM public.direct_groups g WHERE g.channel_id=c.id),
                  c.name) AS conversation,
         sm.text, sm.attachment_ids, sm.spoiler_ids, sm.suppress_embeds, sm.send_at, sm.time_zone,
-        sm.status, sm.failure, m.external_id AS message
+        sm.status, sm.failure, m.external_id AS message,
+        sm.reply_to,
+        (SELECT COALESCE(ru.display_name, r.payload->'author'->>'name') FROM public.messages r
+           JOIN public.chat_sessions rs ON rs.id=r.session_id LEFT JOIN public.users ru ON ru.id=rs.user_id
+         WHERE r.channel_id=sm.channel_id AND r.external_id=sm.reply_to AND r.deleted_at IS NULL) AS reply_author,
+        sm.forward_channel, sm.forward_message,
+        (SELECT COALESCE(fu.display_name, f.payload->'author'->>'name') FROM public.messages f
+           JOIN public.channels fc ON fc.id=f.channel_id
+           JOIN public.chat_sessions fs ON fs.id=f.session_id LEFT JOIN public.users fu ON fu.id=fs.user_id
+         WHERE fc.external_id=sm.forward_channel AND f.external_id=sm.forward_message AND f.deleted_at IS NULL) AS forward_author
     FROM public.scheduled_messages sm
     JOIN public.channels c ON c.id=sm.channel_id
     LEFT JOIN public.spaces sp ON sp.id=c.space_id
@@ -206,6 +217,13 @@ async fn describe(
             if let Some(message) = row.message {
                 item["messageId"] = json!(message);
             }
+            if let Some(id) = row.reply_to {
+                item["replyTo"] = json!({"id": id, "authorName": row.reply_author});
+            }
+            if let (Some(channel), Some(message)) = (row.forward_channel, row.forward_message) {
+                item["forward"] =
+                    json!({"channelId": channel, "messageId": message, "authorName": row.forward_author});
+            }
             item
         })
         .collect())
@@ -256,9 +274,66 @@ struct CreateInput {
     spoiler_attachment_ids: Vec<String>,
     #[serde(default)]
     suppress_embeds: bool,
+    /// A reply to this message in the same conversation, as in a send.
+    #[serde(default)]
+    reply_to_id: Option<String>,
+    /// A forward of this message; `text` is its optional note.
+    #[serde(default)]
+    forward: Option<ForwardSource>,
     send_at: DateTime<Utc>,
     /// The zone the time was picked in, shown back to the author.
     time_zone: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ForwardSource {
+    source_channel_id: String,
+    source_message_id: String,
+}
+
+/// What a scheduled message sends: a message, maybe a reply, or a forward.
+struct Content<'a> {
+    text: &'a str,
+    files: &'a [String],
+    spoilers: &'a [String],
+    suppress_embeds: bool,
+    reply_to: Option<&'a str>,
+    forward: Option<(&'a str, &'a str)>,
+}
+
+/// Sends `content` as `sender` inside `tx`, through the send or forward path.
+async fn send(
+    tx: &mut Transaction<'_, Postgres>,
+    sender: chat::Sender,
+    channel: &str,
+    client_id: Uuid,
+    content: &Content<'_>,
+) -> Result<(Value, bool, Option<i64>), ApiError> {
+    if let Some((source_channel, source_message)) = content.forward {
+        let input = chat::ForwardInput {
+            source_channel_id: source_channel.to_owned(),
+            source_message_id: source_message.to_owned(),
+            client_message_id: client_id,
+            text: content.text.to_owned(),
+        };
+        return chat::forward_as(tx, sender, channel, input).await;
+    }
+    chat::send_as(
+        tx,
+        sender,
+        channel,
+        client_id,
+        content.text,
+        content.files,
+        content.spoilers,
+        None,
+        false,
+        content.reply_to,
+        None,
+        content.suppress_embeds,
+    )
+    .await
 }
 
 /// `POST /api/chat/channels/{channel}/scheduled` with the conversation's chat
@@ -275,6 +350,16 @@ async fn create(
     let chat = chat::enabled(&state)?;
     let pool = &chat.pool;
     check_time(input.send_at)?;
+    if input.forward.is_some()
+        && (input.reply_to_id.is_some()
+            || !input.attachment_ids.is_empty()
+            || input.suppress_embeds)
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "a forward can't also reply or carry files",
+        ));
+    }
     require_zone(pool, &input.time_zone).await?;
     let mut tx = pool.begin().await.map_err(database_error)?;
     let sender = chat::authorize_sender(&mut tx, chat::sender_token(&headers)?).await?;
@@ -321,27 +406,26 @@ async fn create(
     let mut trial = sqlx::Acquire::begin(&mut *tx)
         .await
         .map_err(database_error)?;
-    chat::send_as(
-        &mut trial,
-        sender,
-        &channel,
-        Uuid::new_v4(),
-        &input.text,
-        &input.attachment_ids,
-        &input.spoiler_attachment_ids,
-        None,
-        false,
-        None,
-        None,
-        input.suppress_embeds,
-    )
-    .await?;
+    let forward = input
+        .forward
+        .as_ref()
+        .map(|f| (f.source_channel_id.as_str(), f.source_message_id.as_str()));
+    let content = Content {
+        text: &input.text,
+        files: &input.attachment_ids,
+        spoilers: &input.spoiler_attachment_ids,
+        suppress_embeds: input.suppress_embeds,
+        reply_to: input.reply_to_id.as_deref(),
+        forward,
+    };
+    send(&mut trial, sender, &channel, Uuid::new_v4(), &content).await?;
     trial.rollback().await.map_err(database_error)?;
     let id = random_id(15);
     sqlx::query(
         "INSERT INTO public.scheduled_messages
-           (external_id,user_id,session_id,channel_id,client_message_id,text,attachment_ids,spoiler_ids,suppress_embeds,send_at,time_zone)
-         SELECT $1,$2,$3,c.id,$5,$6,$7,$8,$9,$10,$11 FROM public.channels c WHERE c.external_id=$4",
+           (external_id,user_id,session_id,channel_id,client_message_id,text,attachment_ids,spoiler_ids,suppress_embeds,send_at,time_zone,
+            reply_to,forward_channel,forward_message)
+         SELECT $1,$2,$3,c.id,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14 FROM public.channels c WHERE c.external_id=$4",
     )
     .bind(&id)
     .bind(user)
@@ -360,6 +444,9 @@ async fn create(
     .bind(input.suppress_embeds)
     .bind(input.send_at)
     .bind(&input.time_zone)
+    .bind(&input.reply_to_id)
+    .bind(forward.map(|f| f.0))
+    .bind(forward.map(|f| f.1))
     .execute(&mut *tx)
     .await
     .map_err(database_error)?;
@@ -393,40 +480,116 @@ async fn list(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct RescheduleInput {
-    send_at: DateTime<Utc>,
-    time_zone: String,
+struct ChangeInput {
+    #[serde(default)]
+    send_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    time_zone: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
 }
 
-/// `PATCH /api/scheduled-messages/{id}` `{"sendAt","timeZone"}` → the message.
-/// Moves a pending or failed message to a new time; the current time sends
-/// it now. A failed one is tried again from the start.
-async fn reschedule(
+type Editing = (
+    i64,
+    String,
+    Vec<String>,
+    Vec<String>,
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// `PATCH /api/scheduled-messages/{id}` `{"sendAt","timeZone"}` and/or
+/// `{"text"}` → the message. A new time moves a pending or failed message
+/// (the current time sends it now; a failed one is tried again from the
+/// start). New text keeps the time and is checked like the original was, by
+/// sending it in a savepoint that is rolled back.
+async fn change(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
-    Json(input): Json<RescheduleInput>,
+    Json(input): Json<ChangeInput>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    check_time(input.send_at)?;
-    require_zone(pool, &input.time_zone).await?;
     let user = principal.user.id;
+    match (input.send_at, input.time_zone.as_deref()) {
+        (Some(at), Some(zone)) => {
+            check_time(at)?;
+            require_zone(pool, zone).await?;
+        }
+        (None, None) if input.text.is_some() => {}
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "send a new time with its zone, new text, or both",
+            ));
+        }
+    }
+    let mut tx = pool.begin().await.map_err(database_error)?;
+    if let Some(text) = &input.text {
+        let editing: Option<Editing> = sqlx::query_as(
+            "SELECT sm.session_id, c.external_id, sm.attachment_ids, sm.spoiler_ids, sm.suppress_embeds,
+                    (SELECT r.external_id FROM public.messages r
+                     WHERE r.channel_id=sm.channel_id AND r.external_id=sm.reply_to AND r.deleted_at IS NULL),
+                    sm.forward_channel, sm.forward_message
+             FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
+             WHERE sm.user_id=$1 AND sm.external_id=$2 AND sm.status IN ('pending','failed')
+             FOR UPDATE OF sm",
+        )
+        .bind(user)
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let (
+            session,
+            channel,
+            files,
+            spoilers,
+            suppress,
+            reply_to,
+            forward_channel,
+            forward_message,
+        ) = editing.ok_or_else(not_found)?;
+        let mut trial = sqlx::Acquire::begin(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        let sender = author(&mut trial, session, user).await?;
+        let content = Content {
+            text,
+            files: &files,
+            spoilers: &spoilers,
+            suppress_embeds: suppress,
+            reply_to: reply_to.as_deref(),
+            forward: forward_channel.as_deref().zip(forward_message.as_deref()),
+        };
+        send(&mut trial, sender, &channel, Uuid::new_v4(), &content).await?;
+        trial.rollback().await.map_err(database_error)?;
+    }
     let changed = sqlx::query(
-        "UPDATE public.scheduled_messages SET send_at=$3, time_zone=$4, status='pending',
-           retry_at=NULL, attempts=0, failure=NULL, updated_at=now()
+        "UPDATE public.scheduled_messages SET text=COALESCE($5,text),
+           send_at=COALESCE($3,send_at), time_zone=COALESCE($4,time_zone),
+           status=CASE WHEN $3::timestamptz IS NULL THEN status ELSE 'pending' END,
+           retry_at=CASE WHEN $3::timestamptz IS NULL THEN retry_at END,
+           attempts=CASE WHEN $3::timestamptz IS NULL THEN attempts ELSE 0 END,
+           failure=CASE WHEN $3::timestamptz IS NULL THEN failure END,
+           updated_at=now()
          WHERE user_id=$1 AND external_id=$2 AND status IN ('pending','failed')",
     )
     .bind(user)
     .bind(&id)
     .bind(input.send_at)
     .bind(&input.time_zone)
-    .execute(pool)
+    .bind(&input.text)
+    .execute(&mut *tx)
     .await
     .map_err(database_error)?
     .rows_affected();
     if changed == 0 {
         return Err(not_found());
     }
+    tx.commit().await.map_err(database_error)?;
     let signer = state.chat.as_ref().and_then(|chat| chat.cdn.as_deref());
     let item = one(pool, user, &id, signer).await?;
     announce(state.chat.as_ref(), user, &item).await;
@@ -540,8 +703,10 @@ async fn time_zones(
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
-    let recipient: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT u.display_name, u.time_zone FROM public.direct_conversations d JOIN public.users u
+    let recipient: Option<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT u.display_name, u.time_zone,
+                EXISTS(SELECT 1 FROM public.notification_settings ns WHERE ns.user_id=u.id AND ns.paused_until>now())
+         FROM public.direct_conversations d JOIN public.users u
            ON u.id = CASE WHEN d.low_user_id=$2 THEN d.high_user_id ELSE d.low_user_id END
          WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id) AND u.deleted_at IS NULL",
     )
@@ -562,7 +727,7 @@ async fn time_zones(
         })
         .collect();
     Ok(Json(json!({
-        "recipient": recipient.map(|(name, zone)| json!({"name": name, "timeZone": zone})),
+        "recipient": recipient.map(|(name, zone, paused)| json!({"name": name, "timeZone": zone, "paused": paused})),
         "zones": zones,
         "unknown": unknown,
     })))
@@ -598,6 +763,9 @@ type Due = (
     Vec<String>,
     bool,
     i16,
+    Option<String>,
+    Option<String>,
+    Option<String>,
 );
 
 /// Sends the most overdue message, if any is due. `Ok(true)` when one was
@@ -606,7 +774,11 @@ pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
     let mut tx = chat.pool.begin().await.map_err(|_| ())?;
     let due: Option<Due> = sqlx::query_as(
         "SELECT sm.id, sm.external_id, sm.user_id, sm.session_id, c.external_id, sm.client_message_id,
-                sm.text, sm.attachment_ids, sm.spoiler_ids, sm.suppress_embeds, sm.attempts
+                sm.text, sm.attachment_ids, sm.spoiler_ids, sm.suppress_embeds, sm.attempts,
+                -- A reply whose message was deleted meanwhile is sent as a plain message.
+                (SELECT r.external_id FROM public.messages r
+                 WHERE r.channel_id=sm.channel_id AND r.external_id=sm.reply_to AND r.deleted_at IS NULL),
+                sm.forward_channel, sm.forward_message
          FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
          WHERE sm.status='pending' AND COALESCE(sm.retry_at, sm.send_at) <= now()
          ORDER BY COALESCE(sm.retry_at, sm.send_at) LIMIT 1
@@ -627,6 +799,9 @@ pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
         spoilers,
         suppress,
         attempts,
+        reply_to,
+        forward_channel,
+        forward_message,
     )) = due
     else {
         return Ok(false);
@@ -636,21 +811,15 @@ pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
     let mut attempt = sqlx::Acquire::begin(&mut *tx).await.map_err(|_| ())?;
     let sent = match author(&mut attempt, session, user).await {
         Ok(sender) => {
-            chat::send_as(
-                &mut attempt,
-                sender,
-                &channel,
-                client_id,
-                &text,
-                &files,
-                &spoilers,
-                None,
-                false,
-                None,
-                None,
-                suppress,
-            )
-            .await
+            let content = Content {
+                text: &text,
+                files: &files,
+                spoilers: &spoilers,
+                suppress_embeds: suppress,
+                reply_to: reply_to.as_deref(),
+                forward: forward_channel.as_deref().zip(forward_message.as_deref()),
+            };
+            send(&mut attempt, sender, &channel, client_id, &content).await
         }
         Err(error) => Err(error),
     };

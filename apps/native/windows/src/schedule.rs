@@ -1,9 +1,11 @@
 //! Scheduled messages (docs/media.md, "Scheduled messages"), drawn like the
 //! other cards over the conversation:
 //!
-//! - the composer's clock opens **Schedule message**: up to three presets
-//!   and Custom time…, with a one-to-one DM recipient's time and the Your
-//!   time / Bob's time switch, or a channel's time-zone notice;
+//! - the composer's clock (and the forward picker's, beside Forward) opens
+//!   **Schedule message**: up to three presets and Custom time…, with a
+//!   one-to-one DM recipient's time and the Your time / Bob's time switch,
+//!   or a channel's time-zone notice. From the forward picker the picker
+//!   waits behind the card and comes back when it closes;
 //! - Custom time… (and Reschedule) turns the card into a date and time
 //!   picker (steppers) subtitled with the zone's long name; a past time is
 //!   refused in place;
@@ -57,6 +59,8 @@ const ROW_SEND: u16 = 2;
 const ROW_MOVE: u16 = 3;
 const ROW_EDIT: u16 = 4;
 const ROW_DELETE: u16 = 5;
+/// A reply's or forward's context, above its text.
+const ROW_CONTEXT: u16 = 6;
 
 const PAD: f32 = 20.0;
 const BUTTON_H: f32 = 36.0;
@@ -80,8 +84,10 @@ pub enum Mode {
 /// What a picked time is for.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Target {
-    /// The composer's message.
+    /// The composer's message (and its reply, if one is set).
     Compose,
+    /// The forward picker's message, to each chosen destination.
+    Forward,
     /// A scheduled message, by id, being moved.
     Reschedule(String),
 }
@@ -89,7 +95,12 @@ pub enum Target {
 pub struct View {
     pub mode: Mode,
     target: Target,
-    channel: String,
+    /// The conversation whose readers' zones show (none for a forward to
+    /// several destinations).
+    channel: Option<String>,
+    /// The forward picker this card was opened from, shown again when it
+    /// closes.
+    behind: Option<Box<Dialog>>,
     picker: Picker,
     hour12: bool,
     presets: Vec<Preset>,
@@ -102,11 +113,12 @@ pub struct View {
 }
 
 impl View {
-    fn new(mode: Mode, channel: String, picker: Picker) -> Self {
+    fn new(mode: Mode, channel: Option<String>, picker: Picker) -> Self {
         let mut v = Self {
             mode,
             target: Target::Compose,
             channel,
+            behind: None,
             picker,
             hour12: scheduled::device_hour12(),
             presets: Vec::new(),
@@ -166,7 +178,7 @@ impl View {
 pub fn is_text(k: u16) -> bool {
     match k {
         THEIR_NOW | NOTICE | ALSO | DATE_LABEL | DATE | TIME_LABEL | HOUR | MINUTE => true,
-        k if k >= ROW => matches!((k - ROW) % 8, ROW_TEXT | ROW_WHEN),
+        k if k >= ROW => matches!((k - ROW) % 8, ROW_TEXT | ROW_WHEN | ROW_CONTEXT),
         _ => false,
     }
 }
@@ -264,6 +276,7 @@ impl Dialog {
                                 }
                             }
                             ROW_WHEN => item.when_line(v.mine(), now, hour12),
+                            ROW_CONTEXT => item.context().unwrap_or_default(),
                             ROW_SEND => "Send now".into(),
                             ROW_MOVE => "Reschedule".into(),
                             ROW_EDIT => "Edit".into(),
@@ -407,6 +420,12 @@ impl Dialog {
                 for (k, _) in v.items.iter().enumerate() {
                     let base = ROW + 8 * k as u16;
                     y += 8.0;
+                    if v.items[k].context().is_some() {
+                        let p = Part::Schedule(base + ROW_CONTEXT);
+                        let ch = text_h(p, &g.formats.dialog_note)?;
+                        parts.push((p, (0.0, y, inner, ch)));
+                        y += ch + 2.0;
+                    }
                     let th = text_h(Part::Schedule(base + ROW_TEXT), &g.formats.dialog_note)?;
                     parts.push((Part::Schedule(base + ROW_TEXT), (0.0, y, inner, th)));
                     y += th + 2.0;
@@ -574,6 +593,9 @@ impl Dialog {
                         k if k >= ROW && (k - ROW) % 8 == ROW_TEXT => {
                             (&g.formats.dialog_note, &g.brushes.text)
                         }
+                        k if k >= ROW && (k - ROW) % 8 == ROW_CONTEXT => {
+                            (&g.formats.dialog_note, &g.brushes.muted)
+                        }
                         k if k >= ROW
                             && v.items
                                 .get(usize::from((k - ROW) / 8))
@@ -675,13 +697,12 @@ impl Dialog {
 
 impl App {
     /// The clock shows while the open conversation can take a scheduled
-    /// message, there is something to send, and no reply is set (a
-    /// scheduled message is never a reply).
+    /// message and there is something to send (a reply schedules as a
+    /// reply).
     pub fn schedule_shown(&self) -> bool {
         let Some(live) = &self.live else { return false };
         live.schedule_channel().is_some()
             && self.c.is_live()
-            && self.reply.is_none()
             && (!String::from_utf16_lossy(&self.composer.text)
                 .trim()
                 .is_empty()
@@ -695,7 +716,7 @@ impl App {
         let channel = live.schedule_channel()?;
         live.scheduled.bar(
             channel,
-            &live.schedule_picker(channel).mine,
+            &live.schedule_picker(Some(channel)).mine,
             Timestamp::now(),
             scheduled::device_hour12(),
         )
@@ -721,13 +742,52 @@ impl App {
         };
         live.report_zone();
         // Shown at once from what is known; the answer refreshes it.
-        live.load_time_zones();
-        let picker = live.schedule_picker(&channel);
+        live.load_time_zones(&channel);
+        let picker = live.schedule_picker(Some(&channel));
         let mut d = Dialog::new(Kind::Schedule, None, Default::default());
-        d.schedule = Some(Box::new(View::new(Mode::Menu, channel, picker)));
+        d.schedule = Some(Box::new(View::new(Mode::Menu, Some(channel), picker)));
         self.open_dialog(d);
         self.dialog_changed();
         self.events |= EV_FOCUS;
+    }
+
+    /// The forward picker's clock: the same menu, with the one chosen
+    /// destination's zones (none with several). The picker (`behind`)
+    /// waits under the card and comes back when it closes.
+    pub fn open_forward_schedule(&mut self, channel: Option<String>, behind: Dialog) {
+        let Some(live) = &mut self.live else {
+            self.dialog = Some(behind);
+            return;
+        };
+        live.report_zone();
+        if let Some(channel) = &channel {
+            live.load_time_zones(channel);
+        }
+        let picker = live.schedule_picker(channel.as_deref());
+        let mut v = View::new(Mode::Menu, channel, picker);
+        v.target = Target::Forward;
+        v.behind = Some(Box::new(behind));
+        let mut d = Dialog::new(Kind::Schedule, None, Default::default());
+        d.schedule = Some(Box::new(v));
+        self.open_dialog(d);
+        self.dialog_changed();
+        self.events |= EV_FOCUS;
+    }
+
+    /// The schedule card closes back to the forward picker it was opened
+    /// from, if it was. True when it did.
+    pub fn restore_forward(&mut self) -> bool {
+        let Some(behind) = self
+            .dialog
+            .as_mut()
+            .and_then(|d| d.schedule.as_mut())
+            .and_then(|v| v.behind.take())
+        else {
+            return false;
+        };
+        self.close_dialog();
+        self.open_dialog(*behind);
+        true
     }
 
     /// The bar's list of the conversation's scheduled messages.
@@ -736,10 +796,10 @@ impl App {
         let Some(channel) = live.schedule_channel().map(str::to_owned) else {
             return;
         };
-        live.load_time_zones();
-        let picker = live.schedule_picker(&channel);
+        live.load_time_zones(&channel);
+        let picker = live.schedule_picker(Some(&channel));
         let mut d = Dialog::new(Kind::Scheduled, None, Default::default());
-        d.schedule = Some(Box::new(View::new(Mode::List, channel, picker)));
+        d.schedule = Some(Box::new(View::new(Mode::List, Some(channel), picker)));
         self.open_dialog(d);
         self.refresh_schedule();
         self.events |= EV_FOCUS;
@@ -752,14 +812,18 @@ impl App {
             return;
         };
         let theirs = v.picker.theirs;
-        let mut picker = live.schedule_picker(&v.channel);
+        let mut picker = live.schedule_picker(v.channel.as_deref());
         picker.theirs = theirs && picker.other.is_some();
         if picker != v.picker {
             let zone_changed = picker.zone() != v.picker.zone();
             v.picker = picker;
             v.rebuild(zone_changed);
         }
-        v.items = live.scheduled.in_channel(&v.channel).cloned().collect();
+        v.items = v
+            .channel
+            .as_deref()
+            .map(|channel| live.scheduled.in_channel(channel).cloned().collect())
+            .unwrap_or_default();
         if v.mode == Mode::List && v.items.is_empty() {
             self.dismiss_dialog();
             return;
@@ -772,13 +836,34 @@ impl App {
         self.dialog_changed();
     }
 
-    /// Schedules the composer's message; why not shows under the composer.
+    /// A time was picked (a preset or Custom time…) for `target`, in `zone`.
+    fn schedule_picked(&mut self, target: Target, at: Timestamp, zone: String) {
+        match target {
+            Target::Compose => self.schedule_compose(at, zone),
+            Target::Forward => self.schedule_forward(at, zone),
+            Target::Reschedule(id) => {
+                if let Some(live) = &self.live {
+                    live.change_scheduled(
+                        id,
+                        Change::Move {
+                            send_at: at,
+                            time_zone: zone,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Schedules the composer's message, as a reply when one is set; why
+    /// not shows under the composer.
     fn schedule_compose(&mut self, at: Timestamp, zone: String) {
         let text = String::from_utf16_lossy(&self.composer.text)
             .trim()
             .to_owned();
+        let reply = self.reply.as_ref().map(|r| r.target.id.clone());
         let Some(live) = &mut self.live else { return };
-        if let Err(why) = live.schedule(text, at, zone) {
+        if let Err(why) = live.schedule(text, reply, at, zone) {
             self.attach_error = Some(why.into());
         } else {
             self.attach_error = None;
@@ -814,22 +899,9 @@ impl App {
                     Ok(at) => {
                         let zone = v.picker.zone().to_owned();
                         let target = v.target.clone();
+                        // Back to the forward picker, when it asked.
                         self.dismiss_dialog();
-                        match target {
-                            Target::Compose => self.schedule_compose(at, zone),
-                            Target::Reschedule(id) => {
-                                if let Some(live) = &self.live {
-                                    live.change_scheduled(
-                                        id,
-                                        Change::Move {
-                                            send_at: at,
-                                            time_zone: zone,
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                        return;
+                        return self.schedule_picked(target, at, zone);
                     }
                     Err(why) => d.error = Some(why.into()),
                 }
@@ -847,8 +919,9 @@ impl App {
                     return;
                 };
                 let zone = v.picker.zone().to_owned();
+                let target = v.target.clone();
                 self.dismiss_dialog();
-                return self.schedule_compose(preset.at, zone);
+                return self.schedule_picked(target, preset.at, zone);
             }
             (Part::Schedule(DATE_PREV), _) => v.day = v.day.saturating_sub(1),
             (Part::Schedule(DATE_NEXT), _) => v.day = (v.day + 1).min(v.days.len() - 1),
@@ -939,18 +1012,34 @@ impl App {
     }
 
     /// A schedule was accepted: the composer (or that conversation's
-    /// draft) clears if it still holds what was scheduled, the cleared
-    /// draft syncs at once, and `Scheduled for <when>.` shows briefly.
-    pub fn scheduled_done(&mut self, channel: &str, text: &str, at: Timestamp) {
+    /// draft) clears if it still holds what was scheduled, its reply goes
+    /// as a send's does, the cleared draft syncs at once, and `Scheduled
+    /// for <when>.` shows briefly.
+    pub fn scheduled_done(
+        &mut self,
+        channel: &str,
+        text: &str,
+        reply: Option<&str>,
+        at: Timestamp,
+    ) {
         if self.ids.open.as_deref() == Some(channel) {
             if String::from_utf16_lossy(&self.composer.text).trim() == text {
                 self.composer.set_text(Vec::new());
                 self.composer_changed();
             }
+            if reply.is_some() && self.reply.as_ref().map(|r| r.target.id.as_str()) == reply {
+                self.cancel_reply();
+            }
         } else if self.drafts.get(channel).trim() == text {
             self.drafts.set(channel, "");
         }
         self.flush_drafts();
+        self.show_scheduled_for(at);
+    }
+
+    /// `Scheduled for <when>.` above the composer, briefly (after the
+    /// composer's message or the forward picker's forwards).
+    pub fn show_scheduled_for(&mut self, at: Timestamp) {
         let mine = scheduled::device_zone().unwrap_or_else(|| scheduled::FALLBACK_ZONE.into());
         self.schedule_note = Some(scheduled::confirmation(
             at,

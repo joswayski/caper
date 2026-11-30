@@ -1,14 +1,17 @@
 //! Forwarding, as on the egui desktop: the picker (search, a checkbox per
-//! destination, an optional note, "Forward (N)" and "Retry forwards") and
-//! the forwarded conversation behind a forward's "View conversation". A
-//! reader who can open the original goes straight to it instead. A child of
-//! `app`, so it reads and changes the app's state.
+//! destination, an optional note, "Forward (N)" and "Retry forwards", and
+//! the schedule clock beside Forward, which opens the composer's Schedule
+//! message menu) and the forwarded conversation behind a forward's "View
+//! conversation". A reader who can open the original goes straight to it
+//! instead. A child of `app`, so it reads and changes the app's state.
 
 use super::App;
+use super::scheduling::Target;
 use crate::rows::{self, Action, Original};
 use crate::ui::label;
 use caper_client::forwarding::{Operation, Picker, Response};
 use caper_client::model::{ForwardConversation, Message};
+use caper_client::scheduled::Timestamp;
 use caper_client::worker::{Command, SendFailure};
 use gtk::{glib, prelude::*};
 use std::rc::Rc;
@@ -44,6 +47,8 @@ enum View {
         empty: gtk::Label,
         note: gtk::TextView,
         send: gtk::Button,
+        /// Schedule message's clock, beside Forward.
+        schedule: gtk::Button,
         retry_load: gtk::Button,
     },
     Conversation {
@@ -281,9 +286,18 @@ impl App {
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         buttons.set_halign(gtk::Align::End);
         let retry_load = gtk::Button::with_label("Retry loading");
+        let schedule: gtk::Button = crate::app::named("GtkButton", "Schedule message");
+        schedule.set_child(Some(&self.images.icon_image(
+            crate::images::Icon::Clock,
+            "#b9bcbe",
+            18,
+        )));
+        schedule.set_tooltip_text(Some("Schedule message"));
+        schedule.set_sensitive(false);
         let send = gtk::Button::with_label("Forward (0)");
         send.add_css_class("primary");
         buttons.append(&retry_load);
+        buttons.append(&schedule);
         buttons.append(&send);
         root.append(&buttons);
 
@@ -310,6 +324,24 @@ impl App {
                 app.send_forward(&send_token, true);
             }
         });
+        // With one destination chosen, the menu shows its readers' zones.
+        let weak = Rc::downgrade(self);
+        schedule.connect_clicked(move |button| {
+            let Some(app) = weak.upgrade() else { return };
+            let single = match &app.forwarding.borrow().dialog {
+                Some(Dialog {
+                    busy: false,
+                    view: View::Picker { picker, note, .. },
+                    ..
+                }) if picker.can_schedule(false, &text(note)) => {
+                    Some(picker.single().map(str::to_owned))
+                }
+                _ => None,
+            };
+            if let Some(channel) = single {
+                app.open_schedule_menu(button.upcast_ref(), Target::Forward, channel);
+            }
+        });
         self.forwarding.borrow_mut().dialog = Some(Dialog {
             window: window.clone(),
             generation,
@@ -326,6 +358,7 @@ impl App {
                 empty,
                 note,
                 send,
+                schedule,
                 retry_load,
             },
         });
@@ -356,6 +389,47 @@ impl App {
         };
         if let Some((generation, operation)) = operation {
             self.forward_dispatch(generation, operation);
+        }
+    }
+
+    /// A time was picked from the clock: one forward per chosen
+    /// destination is scheduled for `at`, picked in `zone`, each with its
+    /// own key; the picker closes once all are accepted.
+    pub(super) fn schedule_forward(&self, at: Timestamp, zone: String) {
+        let Some(token) = self.state.borrow().token.clone() else {
+            return;
+        };
+        let operation = {
+            let mut forwarding = self.forwarding.borrow_mut();
+            let Some(Dialog {
+                busy: false,
+                generation,
+                view: View::Picker { picker, note, .. },
+                ..
+            }) = &mut forwarding.dialog
+            else {
+                return;
+            };
+            picker
+                .schedule(&token, &text(note), at, zone)
+                .map(|operation| (*generation, operation))
+        };
+        if let Some((generation, operation)) = operation {
+            self.forward_dispatch(generation, operation);
+        }
+    }
+
+    /// The open forward picker's window, which the custom time dialog
+    /// opens over.
+    pub(super) fn forward_picker_window(&self) -> Option<gtk::Window> {
+        match &self.forwarding.borrow().dialog {
+            Some(
+                dialog @ Dialog {
+                    view: View::Picker { .. },
+                    ..
+                },
+            ) => Some(dialog.window.clone()),
+            _ => None,
         }
     }
 
@@ -682,6 +756,7 @@ impl App {
             empty,
             note,
             send,
+            schedule,
             retry_load,
             ..
         } = &dialog.view
@@ -696,6 +771,7 @@ impl App {
             retry_load.set_visible(dialog.error.is_some() && picker.destinations.is_empty());
             send.set_label(&picker.label());
             send.set_sensitive(picker.ready(dialog.busy, &text(note)));
+            schedule.set_sensitive(picker.can_schedule(dialog.busy, &text(note)));
         }
     }
 
@@ -728,6 +804,7 @@ impl App {
             return;
         }
         let mut sent = None;
+        let mut scheduled = None;
         let mut next = None;
         let mut close = false;
         let mut destinations = false;
@@ -745,6 +822,12 @@ impl App {
                     close = picker.sent(&message);
                     next = Some(());
                     sent = Some(*message);
+                }
+                (Ok(Response::Scheduled(item)), View::Picker { picker, .. }) => {
+                    close = picker.scheduled(&item);
+                    next = Some(());
+                    let at = item.at().or(picker.scheduling.as_ref().map(|(at, _)| *at));
+                    scheduled = Some((*item, at));
                 }
                 (Ok(Response::Destinations(values, capability)), View::Picker { picker, .. }) => {
                     picker.loaded(values, capability);
@@ -772,8 +855,17 @@ impl App {
                 state.layout += 1;
             }
         }
+        let mut confirmed = None;
+        if let Some((item, at)) = scheduled {
+            self.state.borrow_mut().scheduled.apply(item);
+            confirmed = at.filter(|_| close);
+        }
         if close {
             self.close_forward();
+            // As after scheduling from the composer.
+            if let Some(at) = confirmed {
+                self.show_scheduled_for(at);
+            }
             self.render();
             return;
         }

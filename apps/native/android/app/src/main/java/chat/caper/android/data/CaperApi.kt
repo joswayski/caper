@@ -241,15 +241,18 @@ class CaperApi(
     /**
      * Schedules a message for [sendAt] with the conversation's chat token, like a send: the API checks it as a send
      * now and sends it then. [timeZone] is the zone the time was picked in. Retrying with the same
-     * [clientMessageId] returns the first.
+     * [clientMessageId] returns the first. [replyToId] makes it a reply to a message here; [forward] (a source
+     * message) makes it a forward of that message, [text] being its note, with no files, reply or [suppressEmbeds].
      */
     suspend fun scheduleMessage(
         token: String, chatToken: String, channel: String, clientMessageId: UUID, text: String,
         attachmentIds: List<String>, spoilerAttachmentIds: List<String>, suppressEmbeds: Boolean,
-        sendAt: java.time.Instant, timeZone: String,
+        sendAt: java.time.Instant, timeZone: String, replyToId: String? = null, forward: ChatMessage? = null,
     ): ScheduledMessage {
         require(attachmentIds.size <= AttachmentPolicy.MAX_ATTACHMENTS) { "Attach up to 10 files." }
         require(attachmentIds.containsAll(spoilerAttachmentIds)) { "Spoilers must be attached files." }
+        if (replyToId != null) require(messageId.matches(replyToId)) { "Invalid message ID." }
+        require(forward == null || attachmentIds.isEmpty() && replyToId == null && !suppressEmbeds) { "A forward has no files, reply or embed choice." }
         return post<ScheduledMessage>(
             "/api/chat/channels/${channel.pathId()}/scheduled",
             buildJsonObject {
@@ -257,6 +260,8 @@ class CaperApi(
                 if (attachmentIds.isNotEmpty()) putJsonArray("attachmentIds") { attachmentIds.forEach { add(it.assetPathId()) } }
                 if (spoilerAttachmentIds.isNotEmpty()) putJsonArray("spoilerAttachmentIds") { spoilerAttachmentIds.forEach { add(it.assetPathId()) } }
                 if (suppressEmbeds) put("suppressEmbeds", true)
+                if (replyToId != null) put("replyToId", replyToId)
+                if (forward != null) putJsonObject("forward") { put("sourceChannelId", forward.channelId); put("sourceMessageId", forward.id) }
                 put("sendAt", sendAt.toString()); put("timeZone", timeZone)
             },
             token, mapOf("x-caper-chat-token" to chatToken),

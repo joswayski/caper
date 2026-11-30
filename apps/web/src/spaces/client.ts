@@ -524,6 +524,11 @@ export async function rescheduleMessage(id: string, sendAt: number, timeZone: st
   );
 }
 
+/** Changes what a scheduled message says; it keeps its time. */
+export async function editScheduledMessage(id: string, text: string) {
+  return scheduledReply(await request<unknown>(scheduledPath(id), { method: "PATCH", body: JSON.stringify({ text }) }));
+}
+
 export async function cancelScheduledMessage(id: string) {
   return scheduledReply(await request<unknown>(scheduledPath(id), { method: "DELETE" }));
 }

@@ -1777,7 +1777,15 @@ export default function Chat({
         setUploadWaiting((current) => ({ ...current, channel: false }));
       }
     }
-    const fingerprint = JSON.stringify([channelId, text, at, timeZone, attachments.map((file) => file.id)]);
+    const replyTo = replyTargets.channel;
+    const fingerprint = JSON.stringify([
+      channelId,
+      text,
+      at,
+      timeZone,
+      attachments.map((file) => file.id),
+      replyTo?.id,
+    ]);
     if (scheduleKey.current?.fingerprint !== fingerprint)
       scheduleKey.current = { fingerprint, key: crypto.randomUUID() };
     const scheduled = await client.schedule({
@@ -1785,11 +1793,14 @@ export default function Chat({
       text,
       attachments,
       suppressEmbeds: options.suppressEmbeds,
+      replyToId: replyTo?.id,
       sendAt: at,
       timeZone,
     });
     scheduleKey.current = undefined;
     receiveScheduled(scheduled);
+    // The reply goes with it, as after a send; one chosen meanwhile stays.
+    setReplyTargets((current) => (current.channel === replyTo ? { ...current, channel: undefined } : current));
     const keys = new Set(files.map((draft) => draft.key));
     for (const key of keys) uploads.current.delete(key);
     setDrafts((current) => current.filter((item) => !keys.has(item.key)));
@@ -2775,6 +2786,29 @@ export default function Chat({
               setActionStatus(`Forwarded to ${count} ${count === 1 ? "destination" : "destinations"}.`);
               setForwardTarget(undefined);
             }}
+            onSchedule={
+              signedIn
+                ? async (destination, messageId, key, text, at, timeZone) => {
+                    if (!clientRef.current) throw new Error("Chat session is unavailable.");
+                    receiveScheduled(
+                      await clientRef.current.schedule({
+                        clientMessageId: key,
+                        channelId: destination,
+                        text,
+                        attachments: [],
+                        forward: { sourceChannelId: forwardMessage.channelId, sourceMessageId: messageId },
+                        sendAt: at,
+                        timeZone,
+                      }),
+                    );
+                  }
+                : undefined
+            }
+            onScheduled={(at, timeZone) => {
+              setActionStatus(`Scheduled for ${scheduleWhenInSentence(at, deviceTimeZone() ?? timeZone)}.`);
+              haptics.tap();
+              setForwardTarget(undefined);
+            }}
           />
         )}
         {conversationTarget && conversationMessage && (
@@ -2821,13 +2855,7 @@ export default function Chat({
                   </button>
                 </p>
               )}
-            {signedIn && (
-              <ScheduledBar
-                channelId={channelId}
-                canEdit={!hasDraft && !channelDrafts.length}
-                onEdit={(text) => composerRef.current?.restore(text)}
-              />
-            )}
+            {signedIn && <ScheduledBar channelId={channelId} />}
             {state.sessionError && (
               <p className="chat-inline-error" role="alert">
                 {state.sessionError}{" "}
@@ -2851,7 +2879,7 @@ export default function Chat({
               onSend={(text, preview) => sendDraft(text, undefined, false, preview)}
               linkPreviews={signedIn}
               onSendGif={signedIn && !readOnly ? (gif, query) => sendGif(gif, query) : undefined}
-              onSchedule={signedIn && !readOnly && !replyTargets.channel ? scheduleDraft : undefined}
+              onSchedule={signedIn && !readOnly ? scheduleDraft : undefined}
               channelId={channelId}
               onTyping={setTyping}
               onResize={keepLatestInView}
