@@ -1,4 +1,4 @@
-//! Successful joins serialize per space, not per room. Provisional joins and
+//! Successful joins serialize per space (per conversation for DM calls), not per room. Provisional joins and
 //! monitors never count. Occupancy stays in the media store; Postgres owns the
 //! cooldown and durable fanout. No notification side effects run in CAS closures.
 use crate::{ApiError, AppState, LEASE};
@@ -9,9 +9,10 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
     let (Some(pool), Some(channel)) = (&state.database, &state.media_channel) else {
         return Ok(());
     };
-    let source: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT c.id,s.id FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
-         WHERE c.external_id=$1 AND c.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo",
+    let source: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT c.id,s.id FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+         WHERE c.external_id=$1 AND c.deleted_at IS NULL
+           AND (c.space_id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo))",
     )
     .bind(channel)
     .fetch_optional(pool)
@@ -30,6 +31,9 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
         .await?;
     let Some(actor) = actor else {
         return Ok(());
+    };
+    let Some(space) = space else {
+        return direct_call(state, pool, channel_id, participant, actor).await;
     };
     let mut tx = pool.begin().await.map_err(super::database_error)?;
     sqlx::query(
@@ -61,17 +65,7 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
         .map(|channel| {
             let mut room = state.clone();
             room.media_channel = Some(channel);
-            async move {
-                room.read(|r| {
-                    Ok(r.participants.values().any(|p| {
-                        p.id != participant
-                            && p.monitor.is_none()
-                            && !p.voice_join_pending
-                            && p.lease.elapsed() < LEASE
-                    }))
-                })
-                .await
-            }
+            async move { occupied_by_others(&room, participant).await }
         })
         .buffer_unordered(8);
     let mut occupied = false;
@@ -84,16 +78,7 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
     drop(reads);
     // A successful join becomes visible to the next space-serialized join only
     // here, after provider setup, even when no notification can be sent.
-    let activated = state
-        .update(|r| {
-            let Some(p) = r.participants.get_mut(&participant) else {
-                return Ok(false);
-            };
-            let pending = p.voice_join_pending && p.lease.elapsed() < LEASE;
-            p.voice_join_pending = false;
-            Ok(pending)
-        })
-        .await?;
+    let activated = activate(state, participant).await?;
     if activated && !occupied && cooled {
         let recipients: Vec<i64> = sqlx::query_scalar(
             "SELECT u.id FROM public.users u JOIN public.space_members sm ON sm.user_id=u.id
@@ -119,6 +104,83 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
         .map_err(super::database_error)?;
         sqlx::query("UPDATE public.voice_notification_state SET notified_at=clock_timestamp() WHERE space_id=$1")
             .bind(space).execute(&mut *tx).await.map_err(super::database_error)?;
+    }
+    tx.commit().await.map_err(super::database_error)
+}
+
+/// Whether anyone else already holds a working voice connection in `room`.
+async fn occupied_by_others(room: &AppState, participant: Uuid) -> Result<bool, ApiError> {
+    room.read(|r| {
+        Ok(r.participants.values().any(|p| {
+            p.id != participant
+                && p.monitor.is_none()
+                && !p.voice_join_pending
+                && p.lease.elapsed() < LEASE
+        }))
+    })
+    .await
+}
+
+/// Ends the provisional state of a join; true when it was still pending.
+async fn activate(state: &AppState, participant: Uuid) -> Result<bool, ApiError> {
+    state
+        .update(|r| {
+            let Some(p) = r.participants.get_mut(&participant) else {
+                return Ok(false);
+            };
+            let pending = p.voice_join_pending && p.lease.elapsed() < LEASE;
+            p.voice_join_pending = false;
+            Ok(pending)
+        })
+        .await
+}
+
+/// The first working join of a DM's empty call rings its other members once.
+/// Joins in one DM serialize on its channel row; a quick hang-up and redial
+/// within 15 seconds does not ring again.
+async fn direct_call(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    channel: i64,
+    participant: Uuid,
+    actor: i64,
+) -> Result<(), ApiError> {
+    let mut tx = pool.begin().await.map_err(super::database_error)?;
+    sqlx::query("SELECT 1 FROM public.channels WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(channel)
+        .execute(&mut *tx)
+        .await
+        .map_err(super::database_error)?;
+    let occupied = occupied_by_others(state, participant).await?;
+    let activated = activate(state, participant).await?;
+    if activated && !occupied {
+        let recipients: Vec<i64> = sqlx::query_scalar(
+            "SELECT u.id FROM public.users u
+             WHERE u.id IN (SELECT low_user_id FROM public.direct_conversations WHERE channel_id=$1
+                            UNION SELECT high_user_id FROM public.direct_conversations WHERE channel_id=$1
+                            UNION SELECT user_id FROM public.direct_group_members
+                                  WHERE channel_id=$1 AND deleted_at IS NULL)
+               AND public.voice_notification_allowed(u.id,$2,$1)
+               AND NOT EXISTS (SELECT 1 FROM public.notifications n
+                   WHERE n.kind='voice.started' AND n.channel_id=$1
+                     AND n.created_at > clock_timestamp()-interval '15 seconds')
+             ORDER BY u.id FOR NO KEY UPDATE OF u",
+        )
+        .bind(channel)
+        .bind(actor)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(super::database_error)?;
+        super::consent_all(
+            &mut tx,
+            &recipients,
+            actor,
+            "voice.started",
+            None,
+            Some(channel),
+        )
+        .await
+        .map_err(super::database_error)?;
     }
     tx.commit().await.map_err(super::database_error)
 }

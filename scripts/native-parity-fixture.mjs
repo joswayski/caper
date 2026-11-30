@@ -1573,6 +1573,29 @@ export async function startFixture({
             ...(invitation ? {} : { channelId: channel.id }),
           });
         }
+        if (body.call) {
+          // The DM's peer (or the group's first other member) starts a call
+          // in an existing DM, as the API rings it: `voice.started` with a
+          // `conversationId` and no space. Its roster uses the `media` control.
+          const conversationId = body.call.conversationId ?? ids.direct;
+          const group = state.groups.find((group) => group.id === conversationId);
+          const direct = state.directs.find((conversation) => conversation.id === conversationId);
+          if (!group && !direct) return reject(response, 404, "Fixture conversation not found.");
+          const caller = group ? group.members.find((member) => member.id !== ids.owner) : direct.peer;
+          notify({
+            type: "notification.created",
+            kind: "voice.started",
+            notificationId: String(state.notificationEvents.length + 1),
+            messageId: null,
+            title: group ? `${caller.displayName} · ${groupTitle(group, ids.owner)}` : caller.displayName,
+            body: group ? `${caller.displayName} started a call.` : `${caller.displayName} is calling you.`,
+            sender: caller.displayName,
+            senderId: caller.id,
+            senderAvatarId: caller.avatarId ?? null,
+            createdAt: new Date().toISOString(),
+            conversationId,
+          });
+        }
         if (body.group && !state.groups.some((group) => group.id === ids.group)) {
           // A group DM Maya started with the owner and Alex, with one message waiting.
           const person = ({ id, username, displayName, avatarId }) => ({ id, username, displayName, avatarId });

@@ -12,6 +12,7 @@ import { isMuted, muteLabel, muteUntil, pauseLabel, pausePresets, pauseUntil } f
 import { notificationLocation, type MessageNotification } from "../account/browser-notifications.ts";
 import { setApplicationBadge, setConversationTitle } from "../account/app-badge";
 import { feedbackPlace, feedbackPreview, feedbackThreads } from "../spaces/FeedbackInbox.tsx";
+import { RING_MS, ringingFrom } from "../spaces/IncomingCall.tsx";
 import type { FeedbackReport } from "../spaces/client.ts";
 
 test("app badges use absolute counts, clear after an in-flight write, and tolerate unsupported browsers", async () => {
@@ -412,6 +413,37 @@ test("feedback notifications visit the conversation at the report's thread; othe
     `/spaces?space=${"s".repeat(12)}&channel=${"c".repeat(12)}`,
   );
   assert.equal(notificationLocation({ ...channel, channelId: "../x" }), undefined);
+});
+
+test("a call starting in a DM rings and opens the DM; voice in a space channel does not ring", () => {
+  const now = Date.parse("2026-12-01T12:00:00Z");
+  const call = {
+    type: "notification.created",
+    seq: "7",
+    kind: "voice.started",
+    notificationId: "42",
+    conversationId: "d".repeat(12),
+    title: "Alice",
+    body: "Alice is calling you.",
+    senderId: "a".repeat(12),
+    senderAvatarId: 3,
+    createdAt: new Date(now - 2_000).toISOString(),
+  } as const;
+  assert.equal(notificationLocation(call), `/spaces?dm=${"d".repeat(12)}`);
+  assert.deepEqual(ringingFrom(call, now), {
+    notificationId: "42",
+    conversationId: "d".repeat(12),
+    title: "Alice",
+    body: "Alice is calling you.",
+    caller: { id: "a".repeat(12), avatarId: 3, avatarUrl: undefined },
+    at: now - 2_000,
+  });
+  const space = { ...call, conversationId: undefined, spaceId: "s".repeat(12), channelId: "c".repeat(12) };
+  assert.equal(notificationLocation(space), `/spaces?space=${"s".repeat(12)}&channel=${"c".repeat(12)}`);
+  assert.equal(ringingFrom(space, now), undefined);
+  // A replayed call that already stopped ringing stays quiet.
+  assert.equal(ringingFrom({ ...call, createdAt: new Date(now - RING_MS - 1).toISOString() }, now), undefined);
+  assert.equal(ringingFrom({ ...call, kind: "direct.message" }, now), undefined);
 });
 
 test("the feedback inbox lists each thread once by its newest report", () => {

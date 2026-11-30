@@ -203,9 +203,9 @@ pub(crate) async fn session_channel_access(
 }
 
 /// For a voice room: which account sessions still belong to someone taking
-/// part in the space channel. The same checks as `session_user` followed by
-/// `channel_participation` with a space, in one round trip for all of them.
-pub(crate) async fn space_channel_participants(
+/// part in the space channel, or in the DM holding the call. The same checks
+/// as `check_media_access`, in one round trip for all of them.
+pub(crate) async fn media_participants(
     pool: &PgPool,
     channel: &str,
     sessions: &[Vec<u8>],
@@ -220,7 +220,8 @@ pub(crate) async fn space_channel_participants(
              WHERE a.revoked_at IS NULL AND a.expires_at > now()
                AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL
                AND EXISTS (SELECT 1 FROM ({}) AS access(id, last_seq, space_id)
-                           WHERE access.space_id IS NOT NULL)",
+                           WHERE access.space_id IS NOT NULL
+                              OR public.direct_call_member(access.id, u.id))",
             channel_access_sql!().replace("$2", "u.id")
         )
     });

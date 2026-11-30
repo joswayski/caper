@@ -92,6 +92,9 @@ export function notificationLocation(event: MessageNotification) {
   if (event.kind === "voice.started") {
     if (event.spaceId && event.channelId && id.test(event.spaceId) && id.test(event.channelId) && !event.conversationId)
       return `/spaces?space=${event.spaceId}&channel=${event.channelId}`;
+    // A call ringing in a DM.
+    if (event.conversationId && id.test(event.conversationId) && !event.spaceId && !event.channelId)
+      return `/spaces?dm=${event.conversationId}`;
     return;
   }
   // The feedback team visits the conversation in place, at the report's thread.

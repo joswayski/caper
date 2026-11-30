@@ -274,6 +274,7 @@ async fn isolation_and_revocation(shared: bool) {
         None
     };
     voice_start_notifications(&state, &pool).await;
+    direct_calls(&state, &pool, &users).await;
     assert_eq!(
         voice_activity(&state, Some("member-session")).await,
         (StatusCode::OK, json!({"spaceIds":[]}))
@@ -690,6 +691,164 @@ async fn memory_channels_isolate_rosters_tokens_tracks_and_revoke_access() {
 #[ignore = "requires disposable loopback CHAT_TEST_DATABASE_URL and TEST_VALKEY_URL"]
 async fn shared_channels_isolate_and_recover_cleanup_on_fresh_pod() {
     isolation_and_revocation(true).await;
+}
+
+/// Calls in DMs: who may join a conversation's voice room, and who it rings.
+async fn direct_calls(state: &AppState, pool: &sqlx::PgPool, users: &[i64]) {
+    async fn rings(pool: &sqlx::PgPool, channel: i64) -> Vec<i64> {
+        sqlx::query_scalar(
+            "SELECT user_id FROM notifications WHERE kind='voice.started' AND channel_id=$1 ORDER BY id",
+        )
+        .bind(channel)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+    async fn join(state: &AppState, channel: &str, account: &str) -> (StatusCode, Value) {
+        request(state, channel, "join", Some(account), None, json!({})).await
+    }
+    async fn leave(state: &AppState, channel: &str, account: &str, joined: &Value) {
+        let (status, body) = request(
+            state,
+            channel,
+            "leave",
+            Some(account),
+            joined["token"].as_str(),
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    async fn forget_rings(pool: &sqlx::PgPool) {
+        pool.execute("UPDATE notifications SET created_at=now()-interval '1 minute' WHERE kind='voice.started' AND space_id IS NULL")
+            .await
+            .unwrap();
+    }
+    let (owner, member, outside) = (users[0], users[1], users[2]);
+    let pair: i64 = sqlx::query_scalar(
+        "INSERT INTO channels (external_id,name,private) VALUES ('DirectCallAB','direct',true) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO direct_conversations (channel_id,low_user_id,high_user_id,requested_by,accepted_at) VALUES ($1,$2,$3,$2,NULL)")
+        .bind(pair)
+        .bind(owner.min(member))
+        .bind(owner.max(member))
+        .execute(pool)
+        .await
+        .unwrap();
+    // A pending message request has no call yet, for either person.
+    for account in ["owner-session", "member-session"] {
+        assert_eq!(
+            join(state, "DirectCallAB", account).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    pool.execute("UPDATE direct_conversations SET accepted_at=now()")
+        .await
+        .unwrap();
+    assert_eq!(
+        join(state, "DirectCallAB", "outside-session").await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, caller) = join(state, "DirectCallAB", "owner-session").await;
+    assert_eq!(status, StatusCode::OK, "{caller}");
+    assert_eq!(
+        rings(pool, pair).await,
+        vec![member],
+        "only the other person rings"
+    );
+    let events = crate::push::live::read(pool, member, 0, i64::MAX, None)
+        .await
+        .unwrap();
+    let event = events
+        .into_iter()
+        .filter_map(|(_, event)| event)
+        .find(|event| event["conversationId"] == "DirectCallAB")
+        .unwrap();
+    assert_eq!(event["kind"], "voice.started");
+    assert!(event.get("spaceId").is_none());
+    assert_eq!(event["title"], "owner");
+    assert_eq!(event["body"], "owner is calling you.");
+    // Answering joins the ringing call without ringing anyone again.
+    let (status, answer) = join(state, "DirectCallAB", "member-session").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(rings(pool, pair).await.len(), 1);
+    leave(state, "DirectCallAB", "member-session", &answer).await;
+    leave(state, "DirectCallAB", "owner-session", &caller).await;
+    // Hanging up and redialing at once does not ring twice; later it does.
+    let (_, redial) = join(state, "DirectCallAB", "owner-session").await;
+    assert_eq!(rings(pool, pair).await.len(), 1);
+    leave(state, "DirectCallAB", "owner-session", &redial).await;
+    forget_rings(pool).await;
+    let (_, redial) = join(state, "DirectCallAB", "owner-session").await;
+    assert_eq!(rings(pool, pair).await.len(), 2);
+    // A block ends the call in progress and every later one.
+    sqlx::query("INSERT INTO user_blocks (blocker_id,blocked_id) VALUES ($1,$2)")
+        .bind(member)
+        .bind(owner)
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut room = state.clone();
+    room.media_channel = Some("DirectCallAB".into());
+    room.revoke_media_access().await.unwrap();
+    assert_eq!(room.read(|r| Ok(r.participants.len())).await.unwrap(), 0);
+    let _ = redial;
+    assert_eq!(
+        join(state, "DirectCallAB", "member-session").await.0,
+        StatusCode::NOT_FOUND
+    );
+    pool.execute("UPDATE user_blocks SET deleted_at=now()")
+        .await
+        .unwrap();
+    // A group call rings every other current member under the group's name.
+    let group: i64 = sqlx::query_scalar(
+        "INSERT INTO channels (external_id,name,private) VALUES ('GroupCallABC','group',true) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO direct_groups (channel_id,created_by,owner_id,name) VALUES ($1,$2,$2,'Trio')",
+    )
+    .bind(group)
+    .bind(owner)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO direct_group_members (channel_id,user_id) SELECT $1,unnest($2::bigint[])",
+    )
+    .bind(group)
+    .bind(vec![owner, member, outside])
+    .execute(pool)
+    .await
+    .unwrap();
+    forget_rings(pool).await;
+    let (status, host) = join(state, "GroupCallABC", "outside-session").await;
+    assert_eq!(status, StatusCode::OK, "{host}");
+    let mut rung = rings(pool, group).await;
+    rung.sort_unstable();
+    assert_eq!(rung, vec![owner.min(member), owner.max(member)]);
+    let events = crate::push::live::read(pool, owner, 0, i64::MAX, None)
+        .await
+        .unwrap();
+    let event = events
+        .into_iter()
+        .filter_map(|(_, event)| event)
+        .find(|event| event["conversationId"] == "GroupCallABC")
+        .unwrap();
+    assert_eq!(event["title"], "outside · Trio");
+    assert_eq!(event["body"], "outside started a call.");
+    leave(state, "GroupCallABC", "outside-session", &host).await;
+    for channel in ["DirectCallAB", "GroupCallABC"] {
+        room.media_channel = Some(channel.into());
+        while room.read(|r| Ok(!r.cleanup.is_empty())).await.unwrap() {
+            retry_backlog(&room).await;
+        }
+    }
 }
 
 /// Real join/leave routes, real Postgres and both media stores; provider mocked.

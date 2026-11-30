@@ -79,6 +79,7 @@ impl Row {
                 self.id,
                 conversation,
                 &self.channel_name,
+                self.group_title.as_deref(),
                 &self.sender,
                 &self.sender_id,
                 self.sender_avatar_id,

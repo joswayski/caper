@@ -171,6 +171,8 @@ import {
   type UnreadSpace,
 } from "./client";
 import { friendlyError } from "./errors";
+import IncomingCall, { ringingFrom, type Ringing } from "./IncomingCall";
+import { appGateway } from "../gateway/client";
 import "./spaces.css";
 
 // Space icon editing brings the crop editor and GIF shrinking; load it with the settings that show it.
@@ -3108,6 +3110,49 @@ export default function Spaces({
     setNavigationOpen(false);
   };
 
+  // A call starting in one of your DMs rings here until you answer, decline, it
+  // ends, or it gives up. Accepting opens the DM and joins its call.
+  const [ringing, setRinging] = useState<Ringing>();
+  const [answer, setAnswer] = useState<{ id: string; at: number }>();
+  const callChannel = useRef<string | undefined>(undefined);
+  const declined = useRef(new Set<string>());
+  useEffect(() => {
+    if (!account?.id || embedded) return;
+    const subscription = appGateway().subscribe(
+      { kind: "notifications" },
+      {
+        event: (value) => {
+          const call = ringingFrom(value);
+          if (!call || declined.current.has(call.notificationId) || callChannel.current === call.conversationId) return;
+          setRinging(call);
+        },
+      },
+    );
+    void subscription.ready.catch(() => undefined);
+    return () => subscription.unsubscribe();
+  }, [account?.id, embedded]);
+  const onCallChange = useCallback((channelId: string | undefined) => {
+    callChannel.current = channelId;
+    if (channelId) setRinging((call) => (call?.conversationId === channelId ? undefined : call));
+  }, []);
+  const declineCall = () => {
+    if (ringing) declined.current.add(ringing.notificationId);
+    setRinging(undefined);
+  };
+  const acceptCall = () => {
+    if (!ringing) return;
+    declined.current.add(ringing.notificationId);
+    setRinging(undefined);
+    const conversation = directs.find((item) => item.id === ringing.conversationId);
+    if (!conversation) {
+      // A conversation this page doesn't know yet loads fresh.
+      window.location.assign(`/spaces?dm=${ringing.conversationId}`);
+      return;
+    }
+    openDirect(conversation);
+    setAnswer({ id: conversation.id, at: Date.now() });
+  };
+
   // A clicked notification opens its conversation in place, like the sidebar
   // does: loading the page again would end a voice call and drop drafts.
   // Invitations, and conversations this page doesn't know yet, still load the
@@ -4900,7 +4945,10 @@ export default function Spaces({
   return (
     <MessageLinkContext value={(link) => void openMessageLink(link)}>
       {inboxPanel}
+      {ringing && <IncomingCall call={ringing} onAccept={acceptCall} onDecline={declineCall} />}
       <Call
+        answerCall={answer}
+        onCallChange={onCallChange}
         embedded={embedded}
         engaged={engaged}
         chatReadActive={!inboxOpen}
@@ -4926,6 +4974,12 @@ export default function Spaces({
                 directPeer: currentPair?.peer,
                 directGroup: currentGroup?.group,
                 team: currentPair?.peer.team,
+                callable:
+                  !!currentDirect &&
+                  directStatus(currentDirect) === "accepted" &&
+                  !directBlocked &&
+                  !currentPair?.peer.team &&
+                  !isSelfDirect(currentDirect, account?.id),
                 // An open request or a blocked DM replaces the composer.
                 joined: currentDirect ? !directLocked : channel.joined,
               }
@@ -4933,7 +4987,12 @@ export default function Spaces({
         stage={emptyStage || undefined}
         space={{ id: detail.space.id, name: detail.space.name, demo: detail.space.demo }}
         voiceChannels={joinedChannels.map((item) => ({ id: item.id, name: item.name, private: item.private }))}
-        onOpenChannel={(spaceId, channelId) => choose(spaceId ?? detail.space.id, channelId)}
+        onOpenChannel={(spaceId, channelId) => {
+          // A DM call's card opens its conversation.
+          const conversation = directs.find((item) => item.id === channelId);
+          if (conversation) openDirect(conversation);
+          else choose(spaceId ?? detail.space.id, channelId);
+        }}
         headerMenuItems={visitView ? undefined : directMenuItems}
         onGroupSettings={!visitView && currentGroup ? () => setGroupSettings(currentGroup) : undefined}
         channelActions={

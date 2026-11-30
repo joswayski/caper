@@ -375,19 +375,25 @@ async fn two_person_privacy_durability_read_cursors_and_gateway_replay(pool: PgP
             .0,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        request(
-            &app,
-            "GET",
-            &format!("/api/channels/{id}/media/status"),
-            Some("alice"),
-            None,
-            Value::Null
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
-    );
+    // The pair's DM holds their call; nobody else reaches its voice room.
+    for (account, expected) in [
+        ("alice", StatusCode::OK),
+        ("outsider", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("/api/channels/{id}/media/status"),
+                Some(account),
+                None,
+                Value::Null
+            )
+            .await
+            .0,
+            expected
+        );
+    }
     let body = json!({"clientMessageId":Uuid::new_v4(),"text":"Only Alice and Bob 🙂"});
     assert_eq!(
         request(

@@ -3734,3 +3734,132 @@ html[data-resizing-sections] * {
 .group-name-form {
   margin: 0 22px 16px;
 }
+
+/* A DM call ringing for you: above everything, near the top, until answered. */
+.incoming-call {
+  position: fixed;
+  z-index: 60;
+  top: max(16px, env(safe-area-inset-top));
+  left: 50%;
+  width: min(380px, calc(100vw - 24px));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  color: var(--text);
+  background: var(--surface-raised);
+  box-shadow: var(--dialog-shadow);
+  transform: translateX(-50%);
+  animation: incoming-call-arrive var(--motion-slow) var(--ease-out);
+}
+@keyframes incoming-call-arrive {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px);
+  }
+}
+.incoming-call-avatar {
+  position: relative;
+  flex: 0 0 auto;
+  display: grid;
+  width: 40px;
+  height: 40px;
+}
+.incoming-call-avatar > span {
+  width: 40px;
+  height: 40px;
+}
+/* A calm emerald ring breathes around the caller while it rings. */
+.incoming-call-avatar::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 2px solid var(--voice-session-green);
+  border-radius: 999px;
+  animation: incoming-call-ring 1.6s var(--ease-out) infinite;
+  pointer-events: none;
+}
+@keyframes incoming-call-ring {
+  from {
+    opacity: 0.9;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+.incoming-call-text {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.incoming-call-text strong,
+.incoming-call-text span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.incoming-call-text strong {
+  font-size: 14px;
+  font-weight: 650;
+}
+.incoming-call-text span {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.incoming-call-actions {
+  display: flex;
+  gap: 8px;
+}
+.incoming-call-actions button {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+.incoming-call-actions button:active {
+  transform: scale(0.94);
+}
+.incoming-call-actions svg {
+  width: 18px;
+  height: 18px;
+}
+.incoming-call-decline {
+  color: var(--voice-off);
+  background: var(--voice-off-wash);
+}
+.incoming-call-accept {
+  color: #090a0c;
+  background: var(--voice-session-green);
+}
+@media (hover: hover) {
+  .incoming-call-decline:hover {
+    color: var(--on-danger);
+    background: var(--danger);
+  }
+  .incoming-call-accept:hover {
+    background: color-mix(in srgb, var(--voice-session-green) 88%, #ffffff);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .incoming-call,
+  .incoming-call-avatar::after {
+    animation: none;
+  }
+}
+/* In the call: the header's call button hangs up. */
+.call-toggle[data-active] {
+  color: var(--voice-off);
+}
+/* Phones fold header actions into the title menu, but keep calling in reach. */
+.chat-heading .voice-actions .call-toggle {
+  display: grid;
+}

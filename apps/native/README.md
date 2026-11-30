@@ -314,6 +314,8 @@ unread items: a mention from Alex and a 🎉 reaction from Maya in `#general`.
 - typing: `{ "typing": { "channelId": "chan00000001", "active": true } }`;
 - read-only voice rosters: `{ "media": { "channelId": "chan00000002", "participants": [{ "id": "fixture-voice", "name": "TEST FIXTURE Voice", "muted": false, "deafened": false }] } }`;
 - `{ "mediaAccessDenied": { "channelId": "chan00000002" } }` (add `"denied": false` to allow again).
+- a DM call ringing: `{ "call": { "conversationId": "dm0000000004" } }` (default `dm0000000001`; the
+  conversation must exist). Its roster uses `media` with the DM ID.
 - uploads: `{ "uploadsEnabled": true }`. Reservations that send `"multipart": true` for files over one part
   (64 MiB, or `{ "multipartPartBytes": 4 }` for small test files) get a part plan, `POST /api/assets/{id}/parts`
   and part PUTs like the API, and `complete` answers `upload_incomplete` (409) while parts are missing;

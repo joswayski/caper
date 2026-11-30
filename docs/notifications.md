@@ -300,6 +300,13 @@ Reservations, failed joins, monitor sessions and expired leases don't count.
   "Name joined voice in #channel." No message ID, chat message or unread
   increment. Tapping opens the channel without connecting the microphone.
 
+A call starting in a DM uses the same kind without a space: the first working
+join of an empty DM call rings the other members, 15 seconds apart at most, with
+`notificationId`, `conversationId`, sender and "Name is calling you." (groups:
+"Name started a call.", titled "Name · Group"). DM settings govern it: blocks,
+pauses, account `nothing` and DM mutes or `nothing` suppress it; the space
+`voiceStarted` toggle does not. See "Calls in DMs" in docs/media.md.
+
 Joins lock `voice_notification_state` per space before checking occupancy, which
 serializes simultaneous starts across channels and API processes; fanout and
 cooldown commit together. A database/media-store error can lose an alert, and

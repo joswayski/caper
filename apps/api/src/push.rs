@@ -269,14 +269,22 @@ impl Alert {
         alert
     }
 
+    /// Voice starting in a space channel, or a call ringing in a DM (a
+    /// conversation without a space; `group_title` names a group DM).
     pub(crate) fn voice(
         id: i64,
         conversation: Conversation,
         channel_name: &str,
+        group_title: Option<&str>,
         sender: &str,
         sender_id: &str,
         avatar: Option<i16>,
     ) -> Self {
+        let body = match (&conversation, group_title) {
+            (Conversation::Direct { .. }, Some(_)) => format!("{sender} started a call."),
+            (Conversation::Direct { .. }, None) => format!("{sender} is calling you."),
+            _ => format!("{sender} joined voice in #{channel_name}."),
+        };
         let mut alert = Self::new(
             "voice.started",
             "",
@@ -284,8 +292,11 @@ impl Alert {
             sender,
             sender_id,
             avatar,
-            &format!("{sender} joined voice in #{channel_name}."),
+            &body,
         );
+        if let Some(title) = group_title {
+            alert.title = format!("{sender} · {title}");
+        }
         alert.notification_id = Some(id.to_string());
         alert
     }

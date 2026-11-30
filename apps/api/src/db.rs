@@ -246,7 +246,7 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
         format!("GRANT SELECT ON public.notification_voice_sources TO {role}"),
         format!("GRANT SELECT, INSERT, UPDATE ON public.voice_notification_state TO {role}"),
         format!(
-            "GRANT EXECUTE ON FUNCTION public.voice_notification_allowed(bigint, bigint, bigint) TO {role}"
+            "GRANT EXECUTE ON FUNCTION public.voice_notification_allowed(bigint, bigint, bigint), public.direct_call_member(bigint, bigint) TO {role}"
         ),
         format!(
             "GRANT SELECT, INSERT, UPDATE, DELETE ON public.notification_jobs, public.notification_deliveries, public.notification_retractions TO {role}"

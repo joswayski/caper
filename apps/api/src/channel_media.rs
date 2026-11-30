@@ -68,7 +68,15 @@ impl AppState {
             .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))?;
         let user = crate::spaces::session_user(pool, session).await?;
         let access = crate::spaces::channel_participation(pool, channel, Some(user)).await?;
-        if access.space_id.is_none() {
+        // Outside a space, only a DM that may hold a call has voice.
+        if access.space_id.is_none()
+            && !sqlx::query_scalar::<_, bool>("SELECT public.direct_call_member($1,$2)")
+                .bind(access.id)
+                .bind(user)
+                .fetch_one(pool)
+                .await
+                .map_err(|_| chat::unavailable())?
+        {
             return Err(ApiError::new(
                 StatusCode::NOT_FOUND,
                 "voice channel not found",
@@ -129,7 +137,7 @@ impl AppState {
             .iter()
             .filter_map(|(_, session)| session.clone())
             .collect();
-        let allowed = crate::spaces::space_channel_participants(pool, channel, &sessions).await?;
+        let allowed = crate::spaces::media_participants(pool, channel, &sessions).await?;
         let revoked: Vec<_> = participants
             .into_iter()
             .filter(|(_, session)| !session.as_ref().is_some_and(|s| allowed.contains(s)))

@@ -4434,7 +4434,7 @@ list appears below channels in every space, including for accounts with no space
 narrow web and mobile clients expose it in Browse. Leaving or deleting a space does
 not delete DMs, and space owners have no DM access. This is server-authorized
 privacy, not end-to-end encryption. DMs support attachments and deletion like
-channels; DM voice calls are not implemented. Text limits, send
+channels, and accepted DMs hold [calls](#calls-in-dms). Text limits, send
 limits, typing, history pagination, idempotent sends, outbox and replay rules are
 the same as channels.
 
@@ -4456,7 +4456,8 @@ API contracts (account authentication required):
   cursor, bounded to the channel head. Sequences are decimal strings.
 - Message history/send/typing and gateway chat subscriptions use the channel
   endpoints with the DM ID. History sets `channel.direct=true` and an empty
-  `space.id`. Only the pair can access it; media endpoints reject DMs.
+  `space.id`. Only the pair can access it. Media endpoints take the DM ID for
+  its call (see [Calls in DMs](#calls-in-dms)).
 
 Lists refresh every 15 seconds; the open conversation receives live messages.
 Unread means the head is beyond the account's read cursor (account-wide, not per
@@ -4511,6 +4512,39 @@ API contracts (account authentication required):
 
 The parity fixture models groups: `POST /__fixture/control {"group":{}}` adds
 Maya's group with the owner and Alex, with one unread message.
+
+### Calls in DMs
+
+A DM's voice room is its call: the same per-channel media endpoints, presence
+subscriptions, SFU sessions and controls as a space channel's voice, with the
+conversation ID as the channel ID (`/api/channels/{dmId}/media/...`). Accepted
+one-to-one DMs without a block either way, and current group DM members, may
+join (`direct_call_member` in Postgres). Message requests, personal notes,
+blocked DMs and visiting feedback staff get 404 `voice channel not found`. The
+periodic access sweep ends calls in progress when a block, a removal or leaving
+a group revokes access.
+
+Anyone in the conversation can start, join or leave its call at any time; it
+ends when empty. The first working join of an empty call rings every other
+member once with a `voice.started` notification that has a `conversationId` and
+no space ("Name is calling you.", or "Name started a call." titled
+"Name · Group" for groups). Joins serialize on the DM's channel row; a redial
+within 15 seconds of the last ring does not ring again. DM calls follow the
+DM's notification settings (account `nothing`, pauses, DM mutes and blocks
+silence them); the space voice-start toggle does not apply. There is no
+decline, cancel or missed-call record: Decline only dismisses the ring on that
+device.
+
+Every client shows a call button in the DM header (hang-up while in the call),
+"N in call · Join" when others are talking, call controls named after the
+person or group, and an incoming-call card with Accept (opens the DM and joins)
+and Decline that stops ringing after 45 seconds. Android also posts a
+high-priority notification on a `calls` channel with the same actions. There is
+no CallKit, PushKit or ConnectionService integration.
+
+The parity fixture rings a call with
+`POST /__fixture/control {"call":{"conversationId":"dm0000000004"}}` (default:
+Alex's DM); its media still answers `no live SFU`.
 
 ### Message requests, blocking and DM privacy
 

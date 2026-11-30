@@ -27,6 +27,7 @@ import {
   Headphones,
   Mic,
   MicOff,
+  Phone,
   PhoneOff,
   Settings,
   Users,
@@ -456,6 +457,8 @@ interface CallProps {
     directGroup?: { members: (AvatarPerson & { id: string; displayName: string })[] };
     /** A DM with the Caper account: messages go to the feedback team. */
     team?: boolean;
+    /** A DM that can hold a call: accepted, not your notes, and not blocked. */
+    callable?: boolean;
     joined?: boolean;
     /** A feedback team member taking part without having joined. */
     visitor?: boolean;
@@ -526,6 +529,10 @@ interface CallProps {
   composerBanner?: ReactNode;
   /** Offers "Block" in message actions; the caller confirms. */
   onBlockAuthor?: (author: ChatAuthor) => void;
+  /** An answered incoming call: joins this DM's call once it is the open conversation. */
+  answerCall?: { id: string; at: number };
+  /** The conversation your call is in, as it changes; undefined when not in one. */
+  onCallChange?: (channelId: string | undefined) => void;
 }
 
 export default function Call({
@@ -564,6 +571,8 @@ export default function Call({
   onSent,
   composerBanner,
   onBlockAuthor,
+  answerCall,
+  onCallChange,
 }: CallProps = {}) {
   const voiceSendOnStop = useSyncExternalStore(subscribeVoiceSendOnStop, getVoiceSendOnStop, () => false);
   const [state, setState] = useState(initialState);
@@ -721,9 +730,10 @@ export default function Call({
   const clientRef = useRef<PublicCallClient | undefined>(undefined);
   const spaceId = channel?.spaceId ?? space?.id;
   const demo = channel?.demo ?? space?.demo;
-  // DMs and a space without a joined channel have no voice of their own; the
-  // space's joined channels still do.
-  const voiceless = !!channel?.direct || stage !== undefined;
+  // A DM's voice is its call. Other DMs (requests, notes, blocked) and a space
+  // without a joined channel have no voice of their own; the space's joined
+  // channels still do.
+  const voiceless = (!!channel?.direct && !channel.callable) || stage !== undefined;
   const mediaChannelId = voiceless ? voiceChannels?.[0]?.id : channel?.id;
   const mediaRoot =
     mediaChannelId && !demo ? `/api/channels/${encodeURIComponent(mediaChannelId)}/media` : "/api/media";
@@ -1084,6 +1094,7 @@ export default function Call({
       voiceChannel?.id &&
       voiceChannels &&
       !channel?.direct &&
+      !voiceChannel.direct &&
       voiceChannel.spaceId === spaceId &&
       !voiceChannels.some((item) => item.id === voiceChannel.id)
     ) {
@@ -1092,6 +1103,8 @@ export default function Call({
       void clientRef.current?.leave();
     }
   }, [voiceChannel?.id, voiceChannel?.spaceId, voiceChannels, spaceId, channel?.direct]);
+
+  useEffect(() => onCallChange?.(idle ? undefined : voiceChannel?.id), [onCallChange, idle, voiceChannel?.id]);
 
   useEffect(() => {
     // Download only; the model initializes when someone reaches for Join
@@ -1597,6 +1610,8 @@ export default function Call({
       };
     return { people: snapshot?.participants ?? [], startedAt: snapshot?.sessionStartedAt, own: false };
   };
+  /** Whether a room is the open DM's call rather than a channel's voice. */
+  const isCall = (channelId?: string) => !!channel?.direct && channelId === channel.id;
   const channelLabel = (channelId?: string) =>
     channelId === channel?.id || !channelId
       ? (channel?.name ?? "general")
@@ -1607,6 +1622,14 @@ export default function Call({
   const voiceChannelName =
     (voiceHere && voiceChannels?.find((item) => item.id === voiceChannel.id)?.name) || voiceChannel?.name;
   const voiceSpaceName = (voiceHere && space?.name) || voiceChannel?.spaceName;
+  // Accepting an incoming call opens its DM; join once that DM is open here.
+  const answered = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!answerCall || !channel || answered.current === answerCall.at || channel.id !== answerCall.id) return;
+    if (voiceless || joinBlocked) return;
+    answered.current = answerCall.at;
+    if (idle || voiceChannel?.id !== channel.id) joinChannel(channel.id);
+  });
   // Your call card appears once joining takes a moment, like the old dock did.
   const inCall = !idle && !pendingJoin;
   const personName = (person: { id: string; name: string }) =>
@@ -1661,6 +1684,8 @@ export default function Call({
    */
   const voiceAction = (channelId: string | undefined, placement: "row" | "card" | "strip", occupied = false) => {
     const label = channelLabel(channelId);
+    // A DM's voice is a call with the people in it, not a #channel.
+    const call = isCall(channelId) ? `the call with ${label}` : undefined;
     const activeHere = !idle && voiceChannel?.id === channelId;
     const joiningHere = activeHere && state.phase === "joining";
     const leavingHere = state.phase === "leaving" && voiceChannel?.id === channelId;
@@ -1669,25 +1694,35 @@ export default function Call({
     const blocked = joiningHere || leavingHere || actionPending || (!activeHere && joinBlocked);
     const actionLabel = leavingHere ? "Leaving…" : joiningHere ? "Joining…" : switching ? "Switch" : "Join";
     const actionName = leavingHere
-      ? `Leaving voice in #${label}`
+      ? call
+        ? `Leaving ${call}`
+        : `Leaving voice in #${label}`
       : joiningHere
-        ? `Joining voice in #${label}`
+        ? call
+          ? `Joining ${call}`
+          : `Joining voice in #${label}`
         : switching
-          ? `Switch voice to #${label}`
-          : `Join voice in #${label}`;
+          ? call
+            ? `Switch to ${call}`
+            : `Switch voice to #${label}`
+          : call
+            ? `Join ${call}`
+            : `Join voice in #${label}`;
     const row = placement === "row";
     return (
       <Tooltip
         content={
           joiningHere
-            ? `Connecting to #${label}…`
+            ? `Connecting to ${call ?? `#${label}`}…`
             : joinUnavailable
               ? available === false
                 ? "Voice isn’t available right now."
                 : "Checking voice availability…"
               : switching
-                ? `Leave your current voice channel and join #${label}`
-                : `Join voice in #${label}`
+                ? `Leave your current voice channel and join ${call ?? `#${label}`}`
+                : call
+                  ? `Join ${call}`
+                  : `Join voice in #${label}`
         }
         placement="top"
       >
@@ -1822,6 +1857,8 @@ export default function Call({
   const callCard = (line?: ReactNode) => {
     const { people, startedAt, own } = callPeople();
     const name = voiceChannelName ?? "general";
+    // A DM call is named after its people, without a channel's #.
+    const place = voiceChannel?.direct ? name : `#${name}`;
     const { shown, hidden } = callCardFaces(people);
     const elsewhere = !!voiceChannel?.spaceId && !voiceHere;
     const openChat = () => {
@@ -1840,7 +1877,7 @@ export default function Call({
         // Marks a card wrapping its channel's row. A `:has()` test here restyled the
         // whole page whenever the timeline added or removed a message row.
         data-row={line ? "" : undefined}
-        aria-label={`Your call in #${name}`}
+        aria-label={`Your call in ${place}`}
         onClick={(event) => {
           if (cardControl(event.target)) return;
           // The press that ended a long press on a face opened everyone's volume instead.
@@ -1946,11 +1983,11 @@ export default function Call({
             className="live-everyone"
             popover="manual"
             role="dialog"
-            aria-label={`Everyone in voice in #${name}`}
+            aria-label={`Everyone in voice in ${place}`}
           >
             <div className="live-everyone-heading">
               <p>
-                <strong>In #{name}</strong>
+                <strong>In {place}</strong>
                 <span>
                   {people.length} {people.length === 1 ? "person" : "people"}
                 </span>
@@ -1968,7 +2005,7 @@ export default function Call({
                 <X aria-hidden="true" />
               </button>
             </div>
-            {renderRoster(people, own, `#${name}`)}
+            {renderRoster(people, own, place)}
           </div>
         )}
       </div>
@@ -2047,6 +2084,7 @@ export default function Call({
     if (inCall) {
       const { people, startedAt } = callPeople();
       const name = voiceChannelName ?? "general";
+      const place = voiceChannel?.direct ? name : `#${name}`;
       // The card's faces in the card's order, folding sooner: the strip has one line.
       const { shown, hidden } = callCardFaces(people, STRIP_FACES);
       return (
@@ -2055,11 +2093,11 @@ export default function Call({
           <button
             type="button"
             className="voice-strip-open"
-            aria-label={`Your call in #${name}, ${people.length} ${people.length === 1 ? "person" : "people"}. Open Browse.`}
+            aria-label={`Your call in ${place}, ${people.length} ${people.length === 1 ? "person" : "people"}. Open Browse.`}
             onClick={onNavigationToggle}
           >
             <AudioLines className="live-wave" aria-hidden="true" />
-            <strong>#{name}</strong>
+            <strong>{place}</strong>
             <span className="live-stack" aria-hidden="true">
               {shown.map(liveFace)}
               {hidden.length > 0 && <span className="live-chip">+{hidden.length}</span>}
@@ -2111,10 +2149,42 @@ export default function Call({
   const headerSubtitle =
     [
       memberCount != null && `${memberCount} ${memberCount === 1 ? "member" : "members"}`,
-      inVoiceHere > 0 && `${inVoiceHere} in voice`,
+      inVoiceHere > 0 && `${inVoiceHere} in ${channel?.direct ? "call" : "voice"}`,
     ]
       .filter(Boolean)
       .join(" · ") || undefined;
+  // A DM that can hold a call offers it from its header: start or join it there,
+  // or hang up while you are in it.
+  const inThisCall = !!channel && !idle && voiceChannel?.id === channel.id;
+  const callButton = channel?.direct && !voiceless && (
+    <Tooltip
+      content={
+        inThisCall
+          ? "Leave call"
+          : joinUnavailable
+            ? available === false
+              ? "Calls aren’t available right now."
+              : "Checking call availability…"
+            : inVoiceHere > 0
+              ? "Join the call"
+              : "Start a call"
+      }
+    >
+      <button
+        type="button"
+        className="member-list-toggle call-toggle"
+        data-active={inThisCall ? "" : undefined}
+        aria-label={inThisCall ? "Leave call" : inVoiceHere > 0 ? "Join the call" : "Start a call"}
+        aria-disabled={!inThisCall && joinBlocked}
+        onPointerEnter={() => {
+          if (!inThisCall) prepareJoin(channel.id);
+        }}
+        onClick={() => (inThisCall ? leave() : joinChannel(channel.id))}
+      >
+        {inThisCall ? <PhoneOff aria-hidden="true" /> : <Phone aria-hidden="true" />}
+      </button>
+    </Tooltip>
+  );
   let navigation: ReactNode;
   if (typeof channelNavigation === "function") navigation = channelNavigation(voiceFor, liveNow);
   else if (channelNavigation) navigation = channelNavigation;
@@ -2489,6 +2559,7 @@ export default function Call({
                     </div>
                   )}
                   {channelJoined && channelActions}
+                  {callButton}
                   {onGroupSettings && (
                     <Tooltip content="Group settings">
                       <button
