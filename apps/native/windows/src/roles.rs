@@ -262,7 +262,7 @@ impl View {
 
     /// The space as it now reads; an editor whose role is gone closes.
     fn refresh(&mut self, detail: SpaceDetail, rank: i64) {
-        self.detail = Box::new(detail);
+        *self.detail = detail;
         self.rank = rank;
         if let Some(member) = &mut self.member
             && let Some(fresh) = self.detail.members.iter().find(|m| m.id == member.id)
