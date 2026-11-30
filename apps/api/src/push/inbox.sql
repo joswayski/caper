@@ -28,7 +28,7 @@ WITH visible AS (
         (m.thread_root_id IS NULL OR m.channel_seq>COALESCE(tr.seq,0))
             AND (m.channel_seq>v.read_seq OR (m.thread_root_id IS NOT NULL AND participation.mine)) AS unread
     FROM visible v
-    JOIN public.messages m ON m.channel_id=v.id AND m.deleted_at IS NULL
+    {messages}
     JOIN public.chat_sessions author ON author.id=m.session_id
     JOIN public.users u ON u.id=author.user_id AND u.deleted_at IS NULL
     LEFT JOIN public.thread_reads tr ON tr.thread_root_id=m.thread_root_id AND tr.user_id=$1
@@ -56,6 +56,7 @@ WITH visible AS (
     JOIN public.users actor ON actor.id=r.user_id AND actor.deleted_at IS NULL
     WHERE NOT v.muted
         AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=r.user_id AND b.deleted_at IS NULL)
+        AND ({reaction_scope})
 ), pending AS (
     SELECT 'd:' || d.channel_id || ':' || extract(epoch FROM d.created_at)::text AS id,
         'direct.request'::text AS kind, d.created_at, d.requested_by AS actor_id,

@@ -13,6 +13,34 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const SOURCES: &str = include_str!("inbox.sql");
+
+/// Activity sources. `unread_only` reads only messages that can be unread:
+/// those after the conversation's read position, and thread replies (read per
+/// thread), as two index ranges instead of the conversation's whole history.
+/// The branches never overlap. It also skips reactions the read position passed.
+fn sources(unread_only: bool) -> String {
+    let (messages, reaction) = if unread_only {
+        (
+            "CROSS JOIN LATERAL (
+        SELECT * FROM public.messages m
+        WHERE m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
+        UNION ALL
+        SELECT * FROM public.messages m
+        WHERE m.channel_id=v.id AND m.thread_root_id IS NOT NULL
+            AND m.channel_seq<=v.read_seq AND m.deleted_at IS NULL) m",
+            "r.seq IS NULL OR r.seq>v.read_seq",
+        )
+    } else {
+        (
+            "JOIN public.messages m ON m.channel_id=v.id AND m.deleted_at IS NULL",
+            "true",
+        )
+    };
+    SOURCES
+        .replace("{messages}", messages)
+        .replace("{reaction_scope}", reaction)
+}
+
 const PAGE_SIZE: usize = 40;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -23,7 +51,8 @@ pub(super) fn routes() -> Router<AppState> {
 
 pub(crate) async fn count(pool: &PgPool, user: i64) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(&format!(
-        "{SOURCES} SELECT count(*) FROM activity WHERE is_unread"
+        "{} SELECT count(*) FROM activity WHERE is_unread",
+        sources(true)
     ))
     .bind(user)
     .fetch_one(pool)
@@ -84,7 +113,7 @@ async fn list(
         .transpose()?;
     let pool = pool(&state)?;
     // Count and page share one statement/snapshot, including concurrent reads.
-    let result: Value = sqlx::query_scalar(&format!("{SOURCES}
+    let result: Value = sqlx::query_scalar(&format!("{}
         SELECT jsonb_build_object('unreadCount',(SELECT count(*) FROM activity WHERE is_unread),
           'items',COALESCE((SELECT jsonb_agg(item ORDER BY created_at DESC,id DESC) FROM (
             SELECT a.created_at,a.id,jsonb_build_object(
@@ -105,7 +134,7 @@ async fn list(
             WHERE ({}) AND (NOT $2 OR a.is_unread)
               AND ($3::timestamptz IS NULL OR (a.created_at,a.id)<($3,$4::text))
             ORDER BY a.created_at DESC,a.id DESC LIMIT 41
-          ) page),'[]'::jsonb))",query.filter.condition()))
+          ) page),'[]'::jsonb))",sources(query.unread),query.filter.condition()))
         .bind(principal.user.id).bind(query.unread)
         .bind(cursor.as_ref().map(|c| c.0)).bind(cursor.as_ref().map(|c| &c.1))
         .fetch_one(pool).await.map_err(database_error)?;
@@ -145,11 +174,12 @@ async fn read(
     // Recheck visibility; opaque IDs from another account cannot acknowledge its
     // activity. Do not advance a channel past other messages the reader never saw.
     sqlx::query(&format!(
-        "{SOURCES}
+        "{}
         INSERT INTO public.notification_inbox_reads(user_id,item_id)
         SELECT $1,id FROM activity WHERE id=ANY($2)
         ON CONFLICT(user_id,item_id) DO UPDATE SET read_at=now(),revoked_at=NULL
-        WHERE notification_inbox_reads.revoked_at IS NOT NULL"
+        WHERE notification_inbox_reads.revoked_at IS NOT NULL",
+        sources(false)
     ))
     .bind(principal.user.id)
     .bind(input.ids)
