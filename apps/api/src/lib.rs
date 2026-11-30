@@ -1502,12 +1502,16 @@ struct EmailVerifyInput {
 
 async fn auth_email_verify(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(input): Json<EmailVerifyInput>,
 ) -> Result<Response, ApiError> {
     let session = state
         .auth
         .verify_code(state.database.as_ref(), input.challenge_id, &input.code)
         .await?;
+    if let (Some(pool), Some(country)) = (&state.database, request_country(&headers)) {
+        let _ = record_account_country(pool, session.user.id, &country).await;
+    }
     if session.user_created {
         state
             .notifications_webhook
@@ -1573,7 +1577,9 @@ async fn account_me(
     Json(own_account(&state, &principal.user).await)
 }
 
-async fn record_account_country(
+/// Keeps `users.country` current, writing only when it changed. Called on
+/// sign-in, account loads and signed-in squishes.
+pub(crate) async fn record_account_country(
     pool: &sqlx::PgPool,
     user_id: i64,
     country: &str,

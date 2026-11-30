@@ -4472,7 +4472,10 @@ display name. Account login is enabled when `AUTH_SECRET`, the database URLs and
 SES settings are configured. When a valid account bearer token or session cookie
 accompanies a voice join, the API uses the stored display name.
 
-`GET /api/account/me` records the country the account last used Caper from in
+Sign-in (`POST /api/auth/email/verify`), `GET /api/account/me` (every client
+loads it at launch; the web server forwards the visitor's `CF-IPCountry` when it
+loads the account for a page) and signed-in squish batches record the country
+the account last used Caper from in
 `users.country` (Cloudflare's two-letter `CF-IPCountry`; unknown `XX` and Tor
 `T1` are ignored) with `country_updated_at`, writing only when it changes, so
 country-specific rules can be applied when required. It is never returned by
@@ -6065,7 +6068,8 @@ totals in `caper_squish_totals` and, when signed in, the caller's lifetime
 counters in `user_caper_squishes` (readable by that account via
 `GET /api/account/squishes`). Each batch also adds to its country's running
 totals in `caper_squish_countries` (from `CF-IPCountry`, nothing else about the
-request); `caperCountries` lists the top ten. `caper_squish_moods` still counts
+request); `caperCountries` lists the top ten, and `caperSquishes` is the sum
+over all countries, so squishes without a known country are not shown. `caper_squish_moods` still counts
 triggered moods and `caperFlings` dizzy flings, but the page shows neither. `customReactions` counts the reactions using a
 [custom emoji](#custom-emoji) and `customEmojis` the emoji spaces currently
 have; custom emoji never appear in `topReactions`, since their names and images

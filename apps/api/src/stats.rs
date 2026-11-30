@@ -62,7 +62,8 @@ struct Totals {
     screen_watch_minutes: i64,
     /// The longest single share, in whole minutes.
     longest_screen_share_minutes: i64,
-    /// Caper squishes across all clients.
+    /// Caper squishes from known countries (the same squishes the country
+    /// list adds up); squishes without a country aren't shown for now.
     caper_squishes: i64,
     /// Fast flings that made the Caper dizzy across all clients.
     caper_flings: i64,
@@ -356,6 +357,13 @@ async fn record_squishes(
         )?;
     }
 
+    let country = crate::request_country(&headers);
+    // Using the app counts as using it from somewhere: an account without a
+    // country gets one here too, with its earlier squishes, before this batch.
+    if let (Some(user_id), Some(country)) = (user_id, &country) {
+        let _ = crate::record_account_country(pool, user_id, country).await;
+    }
+
     let mut tx = pool.begin().await.map_err(|_| unavailable())?;
     sqlx::query(
         "INSERT INTO public.caper_squish_totals (client, squishes, flings, updated_at)
@@ -372,7 +380,7 @@ async fn record_squishes(
     .await
     .map_err(|_| unavailable())?;
 
-    if let Some(country) = crate::request_country(&headers) {
+    if let Some(country) = country {
         sqlx::query(
             "INSERT INTO public.caper_squish_countries (country, squishes, flings, updated_at)
              VALUES ($1, $2, $3, now())
@@ -508,7 +516,7 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
               FROM public.screen_share_views) AS screen_watch_minutes,
              (SELECT coalesce(floor(extract(epoch FROM max(coalesce(ended_at, now()) - started_at))/60), 0)::int8
               FROM public.screen_shares) AS longest_screen_share_minutes,
-             (SELECT coalesce(sum(squishes), 0)::int8 FROM public.caper_squish_totals) AS caper_squishes,
+             (SELECT coalesce(sum(squishes), 0)::int8 FROM public.caper_squish_countries) AS caper_squishes,
              (SELECT coalesce(sum(flings), 0)::int8 FROM public.caper_squish_totals) AS caper_flings,
              now() AS updated_at
          FROM files, calls"

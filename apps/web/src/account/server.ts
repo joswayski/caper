@@ -13,10 +13,16 @@ export const getInitialAccount = createServerFn({ method: "GET" }).handler(
     const request = getRequest();
     const origin = process.env.CAPER_API_ORIGIN || (import.meta.env.DEV ? new URL(request.url).origin : undefined);
     if (!origin) return undefined;
+    const headers = new Headers();
     const cookie = request.headers.get("cookie");
+    if (cookie) headers.set("cookie", cookie);
+    // The API records the country the account uses Caper from, and this
+    // request reaches it in-cluster, past Cloudflare.
+    const country = request.headers.get("cf-ipcountry");
+    if (country) headers.set("cf-ipcountry", country);
     // A slow API must not hold the homepage render; the browser asks again itself.
     const response = await fetch(new URL("/api/account/me", origin), {
-      headers: cookie ? { cookie } : undefined,
+      headers,
       redirect: "error",
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(INITIAL_ACCOUNT_TIMEOUT_MS)]),
     }).catch(() => null);

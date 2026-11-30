@@ -4197,7 +4197,8 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
             "screenShareMinutes": 42,
             "screenWatchMinutes": 25,
             "longestScreenShareMinutes": 30,
-            "caperSquishes": 20,
+            // Only squishes with a country: CA 4 + US 9 + MX 0, not the 20 overall.
+            "caperSquishes": 13,
             "caperFlings": 4,
             "caperMoods": [
                 { "mood": "love", "count": 7 },
@@ -4315,7 +4316,16 @@ async fn caper_squishes_track_global_and_per_account_totals(pool: sqlx::PgPool) 
     let stats_body: Value =
         serde_json::from_slice(&to_bytes(stats_response.into_body(), 65536).await.unwrap())
             .unwrap();
-    assert_eq!(stats_body["caperSquishes"], json!(17));
+    // The XX batch has no country, so it isn't shown.
+    assert_eq!(stats_body["caperSquishes"], json!(15));
+    // Squishing while signed in records where the account uses Caper from.
+    let account_country: Option<String> =
+        sqlx::query_scalar("SELECT country FROM public.users WHERE id=$1")
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(account_country.as_deref(), Some("US"));
     assert_eq!(
         stats_body["caperCountries"],
         json!([
