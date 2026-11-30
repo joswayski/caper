@@ -40,6 +40,11 @@ pub const REACH: f32 = 150.0;
 /// spills, as a soft halo; the plate and its texture stay in the rail.
 pub const SPILL: f32 = 16.0;
 
+/// How far from the droplet a plate drains away or swells out, in points.
+const DRAIN: f32 = 26.0;
+/// How wide the gooey necks between the liquid's shapes are, in points.
+const GOO: f32 = 16.0;
+
 /// One frame's inputs.
 pub struct Frame<'a> {
     /// The rail's width, its right edge meeting the sidebar.
@@ -49,9 +54,16 @@ pub struct Frame<'a> {
     pub tile_radius: f32,
     /// Every space tile's centre y, top to bottom; tiles sit centred in the rail.
     pub tiles: &'a [f32],
-    /// The plate's centre y and velocity (points per second), from [`Spring`].
+    /// The liquid's leading end and its velocity (points per second), and
+    /// its trailing end, from [`Spring`]: they part as the liquid stretches
+    /// from one tile to the next and meet again at rest.
     pub y: f32,
     pub velocity: f32,
+    pub tail: f32,
+    /// The tiles the liquid drains from and swells into ([`Spring::source`]
+    /// and [`Spring::target`]); the same tile at rest.
+    pub source: f32,
+    pub target: f32,
     /// Seconds since the selection changed, for the rim's light sweep.
     pub since_select: f32,
     /// A free-running clock in seconds, for the glow's slow drift and breathing.
@@ -62,19 +74,33 @@ pub struct Frame<'a> {
     pub sidebar: Rgb,
 }
 
-/// The plate's motion toward the selected tile: an eased-out glide that
-/// leaves at speed and settles without overshoot, longer for longer trips
-/// (about 0.28 s to the next tile, at most 0.42 s). A new target mid-flight
-/// starts a new glide from where the plate is, keeping its speed when it
-/// already heads that way. A step covers at most [`MAX_STEP`], so a frame the
+/// The liquid's motion toward the selected tile. Its leading end glides
+/// eased out: it leaves at speed and settles without overshoot, longer for
+/// longer trips (about 0.28 s to the next tile, at most 0.42 s). Its
+/// trailing end holds back, then eases in and out behind it, so the liquid
+/// stretches out of one tile and gathers into the next. A new target
+/// mid-flight starts a new glide from where both ends are, the leading end
+/// keeping its speed when it already heads that way. A step covers at most [`MAX_STEP`], so a frame the
 /// app was too busy to draw slows the glide rather than making it jump.
 pub const MAX_STEP: f32 = 1.0 / 30.0;
+
+/// How far around the trailing end its body and the plate it drains reach.
+const TAIL_REACH: f32 = 60.0;
+
+/// The share of a glide the trailing end waits before following.
+const TAIL_WAIT: f32 = 0.12;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pub y: f32,
     pub velocity: f32,
+    /// The trailing end.
+    pub tail: f32,
+    /// Where the liquid drains from: where the glide set off at rest, kept
+    /// through new targets mid-flight.
+    pub source: f32,
     from: f32,
+    tail_from: f32,
     to: f32,
     start_velocity: f32,
     elapsed: f32,
@@ -86,12 +112,20 @@ impl Spring {
         Self {
             y,
             velocity: 0.0,
+            tail: y,
+            source: y,
             from: y,
+            tail_from: y,
             to: y,
             start_velocity: 0.0,
             elapsed: 0.0,
             duration: 0.0,
         }
+    }
+
+    /// Where the liquid swells into: the glide's end.
+    pub fn target(&self) -> f32 {
+        self.to
     }
 
     /// Advances `dt` seconds toward `target`. Returns false once settled.
@@ -110,7 +144,13 @@ impl Spring {
                 span.signum() * toward.clamp(2.0 * average.abs(), 3.0 * average.abs())
             };
             *self = Self {
+                source: if self.duration <= 0.0 {
+                    self.y
+                } else {
+                    self.source
+                },
                 from: self.y,
+                tail_from: self.tail,
                 to: target,
                 start_velocity,
                 elapsed: 0.0,
@@ -136,6 +176,9 @@ impl Spring {
             + self.start_velocity * self.duration * (t3 - 2.0 * t2 + t);
         self.velocity = span * (6.0 * t - 6.0 * t2) / self.duration
             + self.start_velocity * (3.0 * t2 - 4.0 * t + 1.0);
+        // The trailing end waits a moment, then follows eased in and out.
+        let u = ((t - TAIL_WAIT) / (1.0 - TAIL_WAIT)).clamp(0.0, 1.0);
+        self.tail = mix(self.tail_from, self.to, u * u * (3.0 - 2.0 * u));
         true
     }
 }
@@ -212,6 +255,16 @@ pub fn icon_colors(rgba: &[u8]) -> Option<[Rgb; 2]> {
         first,
         second.map_or_else(|| glow(top, 0.15), |b| glow(b, 0.0)),
     ])
+}
+
+/// The rows of the rail a frame draws, in points from its top: [`REACH`]
+/// around the leading end, and the trailing end with the plate it drains.
+pub fn band(frame: &Frame) -> (f32, f32) {
+    let tail = TAIL_REACH;
+    (
+        (frame.y - REACH).min(frame.tail - tail),
+        (frame.y + REACH).max(frame.tail + tail),
+    )
 }
 
 /// Rasterises rows `top..top + rows` (in device pixels, `scale` per point) of
@@ -303,9 +356,10 @@ struct Scene<'a> {
     /// A device pixel's size in points.
     pixel: f32,
     cx: f32,
-    stretch: f32,
-    /// Tiles the moving liquid coats: centre y, half side, radius, lift, blend.
-    coats: Vec<[f32; 5]>,
+    /// The liquid's shapes, each a rounded box (centre x and y, half width and
+    /// height, radius) merged into those before it with a smooth union this
+    /// wide (the first is the base).
+    blobs: Vec<([f32; 5], f32)>,
     /// Tiles that shade the light: centre y and strength.
     shadows: Vec<(f32, f32)>,
     breathe: f32,
@@ -319,9 +373,6 @@ struct Scene<'a> {
 struct Line {
     py: f32,
     qy: f32,
-    /// The coats as in [`Scene`], each with the least its distance can be on
-    /// this row, so pixels it cannot reach skip it.
-    coats: Vec<([f32; 5], f32)>,
     shadows: Vec<(f32, f32)>,
     trail_off: f32,
     /// Each noise octave's lattice values down this row, already blended
@@ -350,26 +401,42 @@ impl Line {
 
 impl<'a> Scene<'a> {
     fn new(f: &'a Frame<'a>, pixel: f32) -> Self {
-        let h = f.tile_half;
-        let moving = (f.velocity.abs() / 260.0).clamp(0.0, 1.0);
-        let stretch = (f.velocity.abs() * 0.02).min(18.0);
-        let mut coats = Vec::new();
+        let (h, w) = (f.tile_half, f.rail_width);
+        // A plate around a tile, `a` of the way out of the sidebar: at 0 a
+        // sliver past the rail's edge, too far to touch it; at 1 around the
+        // tile, running on under the sidebar.
+        let plate = |t: f32, a: f32| {
+            let (left, right) = (mix(w + 9.5, 6.0, a), w + 10.0);
+            let (half_w, half_h) = ((right - left) * 0.5, mix(9.0, h + 5.0, a));
+            let r = (f.tile_radius + 2.0).min(half_w).min(half_h);
+            [(left + right) * 0.5, t, half_w, half_h, r]
+        };
+        // The source's plate drains into the sidebar as the trailing end
+        // leaves it, and the target's swells out as the leading end arrives,
+        // each over DRAIN points.
+        let out = |end: f32, t: f32| smoothstep(DRAIN, 0.0, (end - t).abs());
+        let mut blobs = vec![(plate(f.target, out(f.y, f.target)), 0.0)];
+        if f.source != f.target {
+            blobs.push((plate(f.source, out(f.tail, f.source)), GOO));
+        }
+        // Between the ends the liquid's body runs down the rail's edge, in the
+        // gutter between the tiles and the sidebar, thinning as it stretches;
+        // gooey necks join it to the plates.
+        let length = (f.y - f.tail).abs();
+        let half_w = 10.0 * (40.0 / (40.0 + length)).sqrt();
+        blobs.push((
+            [
+                w - 3.0,
+                (f.y + f.tail) * 0.5,
+                half_w,
+                length * 0.5 + half_w,
+                half_w,
+            ],
+            GOO,
+        ));
         let mut shadows = Vec::new();
-        // Only tiles near the plate shape it or shade its light.
+        // Only tiles near the liquid shade its light.
         for &t in f.tiles.iter().filter(|&&t| (t - f.y).abs() < REACH + 60.0) {
-            // While moving, the liquid coats each tile it passes, then drains off.
-            let dy = (t - f.y) / 46.0;
-            let g = moving * (-dy * dy).exp();
-            if g > 0.001 {
-                let half = h - 4.0 + 7.0 * g;
-                coats.push([
-                    t,
-                    half,
-                    f.tile_radius + 2.0 * g,
-                    (1.0 - g) * 30.0,
-                    10.0 * g + 0.01,
-                ]);
-            }
             // Every other tile casts a soft shadow on the light, from slightly above.
             let away = (t - f.y) / 22.0;
             let other = 1.0 - (-away * away).exp();
@@ -377,18 +444,17 @@ impl<'a> Scene<'a> {
                 shadows.push((t, other));
             }
         }
-        let mut reach = (h + 5.0 + stretch).max((f.velocity * 0.06).abs() + h);
-        for c in &coats {
-            reach = reach.max((c[0] - f.y).abs() + c[1]);
+        let mut reach = 0.0f32;
+        for ([_, y, _, half_h, _], _) in &blobs {
+            reach = reach.max((y - f.y).abs() + half_h);
         }
         // Each smooth union rounds its joint out by at most a quarter of its width.
-        reach += 3.0 + coats.iter().map(|c| c[4] / 4.0).sum::<f32>();
+        reach += 3.0 + blobs.iter().map(|(_, k)| k / 4.0).sum::<f32>();
         Self {
             f,
             pixel,
             cx: f.rail_width * 0.5,
-            stretch,
-            coats,
+            blobs,
             shadows,
             breathe: 0.85 + 0.15 * (f.time * 1.3).sin(),
             sweep_at: -std::f32::consts::FRAC_PI_2 + f.since_select * 7.0,
@@ -405,11 +471,6 @@ impl<'a> Scene<'a> {
             py,
             qy: py - f.y,
             // A shadow further than 32 points away is below a 255th.
-            coats: self
-                .coats
-                .iter()
-                .map(|&c| (c, (py - c[0]).abs() - c[1] + c[3]))
-                .collect(),
             shadows: self
                 .shadows
                 .iter()
@@ -470,27 +531,10 @@ impl<'a> Scene<'a> {
         let h = f.tile_half;
         let cx = self.cx;
         let (qx, qy, py) = (px - cx, l.qy, l.py);
-        // The plate runs from just inside the rail's left edge out under the sidebar.
-        let mut plate = sd_box(
-            px - (cx + 8.0),
-            qy,
-            cx + 2.0,
-            h + 5.0 + self.stretch,
-            f.tile_radius + 2.0,
-        );
-        let trail = sd_box(
-            px - (cx + 10.0),
-            py - (f.y - f.velocity * 0.06),
-            h + 6.0,
-            h - 4.0,
-            f.tile_radius,
-        );
-        plate = smin(plate, trail, 12.0);
-        for &([t, half, radius, lift, k], least) in &l.coats {
-            // A coat at least `k` beyond the plate leaves it as it is.
-            if least < plate + k {
-                plate = smin(plate, sd_box(px - cx, py - t, half, half, radius) + lift, k);
-            }
+        let mut plate = f32::MAX;
+        for &([bx, by, half_w, half_h, r], k) in &self.blobs {
+            let d = sd_box(px - bx, py - by, half_w, half_h, r);
+            plate = if k > 0.0 { smin(plate, d, k) } else { d };
         }
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there), which keeps CPU rendering cheap.
@@ -648,6 +692,9 @@ mod tests {
             tiles,
             y,
             velocity,
+            tail: y,
+            source: y,
+            target: y,
             since_select: 5.0,
             time: 1.0,
             colors: [[0.2, 0.3, 1.0], [1.0, 0.2, 0.3]],
@@ -694,15 +741,25 @@ mod tests {
     }
 
     #[test]
-    fn a_moving_plate_coats_the_tile_it_passes() {
-        let tiles = [34.0, 84.0, 134.0];
-        // Between tiles, left of centre: bare rail at rest, liquid in motion.
-        let at_rest = shade(&frame(&tiles, 70.0, 0.0), &tiles, 12.0, 98.0, 0.5);
-        let moving = shade(&frame(&tiles, 70.0, 900.0), &tiles, 12.0, 98.0, 0.5);
-        assert!(
-            at_rest[3] < 0.5 && moving[3] > 0.99,
-            "{at_rest:?} {moving:?}"
-        );
+    fn the_liquid_stretches_from_one_tile_into_the_next() {
+        let tiles = [34.0, 84.0, 134.0, 184.0];
+        // Mid-glide from the first tile to the last: the leading end near the
+        // target, the trailing end just out of the source.
+        let f = Frame {
+            tail: 60.0,
+            source: 34.0,
+            target: 184.0,
+            ..frame(&tiles, 150.0, 600.0)
+        };
+        // Between the ends the liquid runs down the gutter by the rail's edge.
+        assert!(shade(&f, &tiles, 56.0, 105.0, 0.5)[3] > 0.99);
+        // It doesn't coat the tiles it passes, and the source's plate has
+        // drained away: bare rail left of them.
+        assert!(shade(&f, &tiles, 8.0, 134.0, 0.5)[3] < 0.1);
+        assert!(shade(&f, &tiles, 8.0, 34.0, 0.5)[3] < 0.1);
+        // Once the leading end reaches it, the target's plate has swelled out.
+        let arrived = Frame { y: 184.0, ..f };
+        assert!(shade(&arrived, &tiles, 8.0, 184.0, 0.5)[3] > 0.3);
     }
 
     #[test]
@@ -753,14 +810,24 @@ mod tests {
         let steps: Vec<f32> = path.windows(2).map(|w| w[1] - w[0]).collect();
         assert!(steps.windows(2).all(|w| w[1] <= w[0] + 1e-3), "{steps:?}");
         assert!(steps[steps.len() - 1] < steps[0] / 8.0, "{steps:?}");
+        // The trailing end waits, then follows behind and meets it at the end.
+        let mut spring = Spring::at(0.0);
+        let mut tails = vec![];
+        while spring.step(200.0, 1.0 / 60.0) {
+            assert!(spring.tail <= spring.y, "{} {}", spring.tail, spring.y);
+            tails.push(spring.tail);
+        }
+        assert_eq!(tails[1], 0.0);
+        assert!(tails.windows(2).all(|w| w[1] >= w[0]), "{tails:?}");
+        assert_eq!(spring.tail, 200.0);
         // A new target mid-flight carries on from there without a jump.
         let mut spring = Spring::at(0.0);
         for _ in 0..5 {
             spring.step(200.0, 1.0 / 60.0);
         }
-        let y = spring.y;
+        let (y, tail) = (spring.y, spring.tail);
         spring.step(300.0, 0.0);
-        assert_eq!(spring.y, y);
+        assert_eq!((spring.y, spring.tail), (y, tail));
         // A long-stalled frame advances it no further than a 30 fps one.
         let (mut stalled, mut paced) = (spring, spring);
         stalled.step(300.0, 0.5);

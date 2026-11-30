@@ -54,6 +54,9 @@ pub struct Paint {
     pub tiles: Vec<f32>,
     pub y: f32,
     pub velocity: f32,
+    pub tail: f32,
+    pub source: f32,
+    pub target: f32,
     pub since_select: f32,
     pub time: f32,
     pub colors: [Rgb; 2],
@@ -129,6 +132,9 @@ impl Glow {
             tiles,
             y: spring.y,
             velocity: spring.velocity,
+            tail: spring.tail,
+            source: spring.source,
+            target: spring.target(),
             since_select: self.since_select(),
             // A wrapped clock keeps its precision.
             time: if motion {
@@ -221,15 +227,17 @@ fn blit(
         tiles: &p.tiles,
         y: p.y,
         velocity: p.velocity,
+        tail: p.tail,
+        source: p.source,
+        target: p.target,
         since_select: p.since_select,
         time: p.time,
         colors: p.colors,
         sidebar: p.sidebar,
     };
-    let bottom = ((p.y + space_glow::REACH) * scale)
-        .ceil()
-        .min((rail_h * scale).ceil());
-    let top = ((p.y - space_glow::REACH) * scale).floor().max(0.0);
+    let (band_top, band_bottom) = space_glow::band(&frame);
+    let bottom = (band_bottom * scale).ceil().min((rail_h * scale).ceil());
+    let top = (band_top * scale).floor().max(0.0);
     if bottom <= top {
         return Ok(());
     }

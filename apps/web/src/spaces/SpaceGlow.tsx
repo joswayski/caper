@@ -21,34 +21,56 @@ const DEFAULT_COLORS: Glow = [hex("#77a659"), hex("#4cc970")];
 const REACH = 150;
 /** How far the rail edge's line spills into the sidebar, in CSS pixels. */
 const SPILL = 16;
+/** How far from the liquid's ends a plate drains away or swells out. */
+const DRAIN = 26;
+/** How wide the gooey necks between the liquid's shapes are. */
+const GOO = 16;
+/** How far around the trailing end its body and the plate it drains reach. */
+const TAIL_REACH = 60;
+/** The share of a glide the trailing end waits before following. */
+const TAIL_WAIT = 0.12;
 /** Tiles near the plate that shape it or shade its light. */
 const MAX_TILES = 16;
 const TILE_HALF = 20;
 const TILE_RADIUS = 13;
 
 /**
- * The plate's motion toward the selected tile: an eased-out glide that leaves at speed and settles
- * without overshoot, longer for longer trips (about 0.28 s to the next tile, at most 0.42 s). A new
- * target mid-flight starts a new glide from where the plate is, keeping its speed when it already
- * heads that way. A step covers at most 1/30 s, so a frame the page was too busy to draw slows the
- * glide rather than making it jump.
+ * The liquid's motion toward the selected tile. Its leading end glides eased out: it leaves at
+ * speed and settles without overshoot, longer for longer trips (about 0.28 s to the next tile, at
+ * most 0.42 s). Its trailing end holds back, then eases in and out behind it, so the liquid
+ * stretches out of one tile and gathers into the next. A new target mid-flight starts a new glide
+ * from where both ends are, the leading end keeping its speed when it already heads that way. A
+ * step covers at most 1/30 s, so a frame the page was too busy to draw slows the glide rather than
+ * making it jump.
  */
 export class Glide {
   velocity = 0;
+  /** The trailing end. */
+  tail: number;
+  /** Where the liquid drains from: where the glide set off at rest, kept through new targets. */
+  source: number;
   private from: number;
   private to: number;
+  private tailFrom: number;
   private startVelocity = 0;
   private elapsed = 0;
   private duration = 0;
 
   constructor(public y: number) {
-    this.from = this.to = y;
+    this.from = this.to = this.tail = this.tailFrom = this.source = y;
+  }
+
+  /** Where the liquid swells into: the glide's end. */
+  get target() {
+    return this.to;
   }
 
   /** Advances `dt` seconds toward `target`. Returns false once settled. */
   step(target: number, dt: number): boolean {
     if (target !== this.to) {
       const span = target - this.y;
+      if (this.duration <= 0) this.source = this.y;
+      this.tailFrom = this.tail;
       this.duration = Math.min(0.24 + Math.abs(span) * 0.0008, 0.42);
       // Leaves at twice the average speed (an ease-out), or faster if it is already moving that
       // way; three times is the most that never overshoots.
@@ -70,6 +92,9 @@ export class Glide {
     this.y =
       this.from + span * (3 * t * t - 2 * t ** 3) + this.startVelocity * this.duration * (t ** 3 - 2 * t * t + t);
     this.velocity = (span * (6 * t - 6 * t * t)) / this.duration + this.startVelocity * (3 * t * t - 4 * t + 1);
+    // The trailing end waits a moment, then follows eased in and out.
+    const u = Math.min(1, Math.max(0, (t - TAIL_WAIT) / (1 - TAIL_WAIT)));
+    this.tail = this.tailFrom + (this.to - this.tailFrom) * u * u * (3 - 2 * u);
     return true;
   }
 }
@@ -180,12 +205,14 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uVel, uSince, uTime;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uTail, uSource, uTarget, uSince, uTime;
 uniform vec3 uA, uB, uSidebar;
 uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
 const float REACH = ${REACH.toFixed(1)};
 const float SPILL = ${SPILL.toFixed(1)};
+const float DRAIN = ${DRAIN.toFixed(1)};
+const float GOO = ${GOO.toFixed(1)};
 // |x| rounded off within a device pixel of zero, so the rim's line never gets thinner than a pixel
 // and stays smooth instead of beading where pixel centres land on it.
 float soft(float x) { float p = 1. / uScale; return sqrt(x * x + p * p) - p; }
@@ -202,6 +229,14 @@ float fbm(vec2 p) {
   for (int i = 0; i < 3; i++) { v += a * noise(p); p = p * 2.03 + vec2(1.7, 9.2); a *= .5; }
   return v;
 }
+// A plate around the tile at t, a of the way out of the sidebar: at 0 a sliver past the rail's
+// edge, too far to touch it; at 1 around the tile, running on under the sidebar.
+float plateAt(vec2 p, float t, float a) {
+  float left = mix(uRailW + 9.5, 6., a), right = uRailW + 10.;
+  vec2 size = vec2((right - left) * .5, mix(9., uHalf + 5., a));
+  return sdBox(vec2(p.x - (left + right) * .5, p.y - t), size, min(min(uRadius + 2., size.x), size.y));
+}
+float drained(float end, float t) { return ss(DRAIN, 0., abs(end - t)); }
 void main() {
   vec2 p = vec2(gl_FragCoord.x, uBuffer - gl_FragCoord.y) / uScale + vec2(uLeft, uTop);
   float w = uRailW, h = uHalf, cx = w * .5;
@@ -209,21 +244,14 @@ void main() {
   float beyond = max(p.x - w, 0.);
   p.x = min(p.x, w);
   float qx = p.x - cx, qy = p.y - uY;
-  float moving = clamp(abs(uVel) / 260., 0., 1.);
-  float stretch = min(abs(uVel) * .02, 18.);
-  float plate = sdBox(vec2(p.x - (cx + 8.), qy), vec2(cx + 2., h + 5. + stretch), uRadius + 2.);
-  float trail = sdBox(vec2(p.x - (cx + 10.), p.y - (uY - uVel * .06)), vec2(h + 6., h - 4.), uRadius);
-  plate = smin(plate, trail, 12.);
-  for (int i = 0; i < ${MAX_TILES}; i++) {
-    if (i >= uCount) break;
-    float t = uTiles[i];
-    float dy = (t - uY) / 46.;
-    float g = moving * exp(-dy * dy);
-    if (g > .001) {
-      float coat = sdBox(vec2(p.x - cx, p.y - t), vec2(h - 4. + 7. * g), uRadius + 2. * g);
-      plate = smin(plate, coat + (1. - g) * 30., 10. * g + .01);
-    }
-  }
+  // The source's plate drains into the sidebar as the trailing end leaves it, and the target's
+  // swells out as the leading end arrives; between the ends the liquid's body runs down the
+  // gutter by the rail's edge, thinning as it stretches, joined to both by gooey necks.
+  float plate = plateAt(p, uTarget, drained(uY, uTarget));
+  if (uSource != uTarget) plate = smin(plate, plateAt(p, uSource, drained(uTail, uSource)), GOO);
+  float len = abs(uY - uTail);
+  float body = 10. * sqrt(40. / (40. + len));
+  plate = smin(plate, sdBox(vec2(p.x - (w - 3.), p.y - (uY + uTail) * .5), vec2(body, len * .5 + body), body), GOO);
   if (plate > 16. && p.x < w - 12.) { gl_FragColor = vec4(0.); return; }
   float shadow = 1.;
   for (int i = 0; i < ${MAX_TILES}; i++) {
@@ -281,7 +309,9 @@ const UNIFORMS = [
   "uHalf",
   "uRadius",
   "uY",
-  "uVel",
+  "uTail",
+  "uSource",
+  "uTarget",
   "uSince",
   "uTime",
   "uA",
@@ -396,7 +426,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         since += step;
       }
       fast = moving || since < 1.2;
-      const { y, velocity } = spring;
+      const { y, tail, source, target: end } = spring;
 
       const colors = items.map((item) => {
         const url = item.dataset.icon;
@@ -416,8 +446,12 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
           content = Math.max(content, child.offsetTop + child.offsetHeight);
         }
       }
-      const band = Math.min(REACH * 2, content);
-      const top = Math.min(Math.max(0, y - REACH), content - band);
+      // REACH around the leading end, and the trailing end with the plate it drains; whole 64px
+      // steps, so a stretching liquid seldom resizes the canvas.
+      const from = Math.min(y - REACH, tail - TAIL_REACH);
+      const to = Math.max(y + REACH, tail + TAIL_REACH);
+      const band = Math.min(Math.ceil((to - from) / 64) * 64, content);
+      const top = Math.min(Math.max(0, from), content - band);
       const width = rail.clientWidth;
       // Device pixels, so the line stays crisp at any zoom.
       const scale = Math.min(devicePixelRatio || 1, 4);
@@ -441,7 +475,9 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         gl.uniform1f(u.uHalf, TILE_HALF);
         gl.uniform1f(u.uRadius, TILE_RADIUS);
         gl.uniform1f(u.uY, y);
-        gl.uniform1f(u.uVel, velocity);
+        gl.uniform1f(u.uTail, tail);
+        gl.uniform1f(u.uSource, source);
+        gl.uniform1f(u.uTarget, end);
         gl.uniform1f(u.uSince, since);
         // A frozen clock under reduced motion; a wrapped one keeps float precision.
         gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);

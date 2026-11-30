@@ -377,14 +377,18 @@ impl RailGlow {
             tiles: &tiles,
             y: spring.y,
             velocity: spring.velocity,
+            tail: spring.tail,
+            source: spring.source,
+            target: spring.target(),
             since_select: state.motion.since_select(),
             time: state.motion.time(motion),
             colors: space_glow::colors_at(&tiles, &state.colors, spring.y),
             sidebar: state.sidebar,
         };
         // Only the band the glow reaches, in whole points.
-        let top = ((spring.y - space_glow::REACH).floor() as i32).max(0);
-        let bottom = ((spring.y + space_glow::REACH).ceil() as i32).min(height);
+        let (band_top, band_bottom) = space_glow::band(&frame);
+        let top = (band_top.floor() as i32).max(0);
+        let bottom = (band_bottom.ceil() as i32).min(height);
         if bottom <= top {
             self.picture.set_visible(false);
             self.spill.set_visible(false);

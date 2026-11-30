@@ -43,12 +43,23 @@ class SpaceGlowTest {
         assertTrue(SpaceGlow.shade(f, tiles, 63f, 134f, 0.5f)[3] < 0.02f)
     }
 
-    @Test fun aMovingPlateCoatsTheTileItPasses() {
-        val tiles = floatArrayOf(34f, 84f, 134f)
-        // Between tiles, left of centre: bare rail at rest, liquid in motion.
-        val atRest = SpaceGlow.shade(frame(tiles, 70f, 0f), tiles, 12f, 98f)
-        val moving = SpaceGlow.shade(frame(tiles, 70f, 900f), tiles, 12f, 98f)
-        assertTrue("${atRest.contentToString()} ${moving.contentToString()}", atRest[3] < 0.5f && moving[3] > 0.99f)
+    @Test fun theLiquidStretchesFromOneTileIntoTheNext() {
+        val tiles = floatArrayOf(34f, 84f, 134f, 184f)
+        // Mid-glide from the first tile to the last: the leading end near the target, the trailing
+        // end just out of the source.
+        fun at(y: Float) = Frame(
+            railWidth = 60f, tileHalf = 20f, tileRadius = 13f, tiles = tiles, y = y, velocity = 600f,
+            sinceSelect = 5f, time = 1f, colors = Rgb(0.2f, 0.3f, 1f) to Rgb(1f, 0.2f, 0.3f), sidebar = sidebar,
+            tail = 60f, source = 34f, target = 184f,
+        )
+        val f = at(150f)
+        // Between the ends the liquid runs down the gutter by the rail's edge.
+        assertTrue(SpaceGlow.shade(f, tiles, 56f, 105f, 0.5f)[3] > 0.99f)
+        // It doesn't coat the tiles it passes, and the source's plate has drained away.
+        assertTrue(SpaceGlow.shade(f, tiles, 8f, 134f, 0.5f)[3] < 0.1f)
+        assertTrue(SpaceGlow.shade(f, tiles, 8f, 34f, 0.5f)[3] < 0.1f)
+        // Once the leading end reaches it, the target's plate has swelled out.
+        assertTrue(SpaceGlow.shade(at(184f), tiles, 8f, 184f, 0.5f)[3] > 0.3f)
     }
 
     @Test fun colorsBlendBetweenTheTilesThePlatePasses() {
@@ -98,6 +109,16 @@ class SpaceGlowTest {
         val steps = path.zipWithNext { a, b -> b - a }
         assertTrue("$steps", steps.zipWithNext().all { (a, b) -> b <= a + 1e-3f })
         assertTrue("$steps", steps.last() < steps.first() / 8f)
+        // The trailing end waits, then follows behind and meets it at the end.
+        val follow = Spring.at(0f)
+        val tails = mutableListOf<Float>()
+        while (follow.step(200f, 1f / 60f)) {
+            assertTrue("${follow.tail} ${follow.y}", follow.tail <= follow.y)
+            tails += follow.tail
+        }
+        assertEquals(0f, tails[1])
+        assertTrue("$tails", tails.zipWithNext().all { (a, b) -> b >= a })
+        assertEquals(200f, follow.tail)
         // A long-stalled frame advances it no further than a 30 fps one.
         val (stalled, paced) = Spring.at(0f) to Spring.at(0f)
         for (glide in listOf(stalled, paced)) repeat(5) { glide.step(200f, 1f / 60f) }
