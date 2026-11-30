@@ -1049,7 +1049,7 @@ export function DraftAttachments({
                   <EyeOff size={20} aria-hidden="true" />
                 </span>
               )}
-              {busy && (
+              {busy ? (
                 // A dimmed tile with a ring in its centre; the exact figure is in its label.
                 <span
                   className="chat-draft-ring"
@@ -1062,6 +1062,14 @@ export function DraftAttachments({
                   title={status}
                   data-indeterminate={progress === undefined || undefined}
                   style={{ "--progress": progress ?? 0.25 } as CSSProperties}
+                />
+              ) : (
+                // Kept once done (invisible), so the scrim and full ring fade out rather than snap away.
+                <span
+                  className="chat-draft-ring"
+                  data-done
+                  aria-hidden="true"
+                  style={{ "--progress": 1 } as CSSProperties}
                 />
               )}
               {draft.error && !onRetry && (

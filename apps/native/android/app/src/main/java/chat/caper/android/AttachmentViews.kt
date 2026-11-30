@@ -6,6 +6,10 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.widget.Toast
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -704,9 +708,13 @@ internal fun draftPreviewMedia(draft: DraftAttachmentUi): DraftPreviewMedia? {
                                 }
                             }
                             // Preparing and uploading dim the tile under a centred ring, shown even while locked for sending.
-                            if (busy) DraftProgressOverlay(draftRingProgress(draft), Modifier.matchParentSize())
+                            // Once uploaded, they fade out rather than snapping to the bright tile.
+                            AnimatedVisibility(
+                                busy, Modifier.matchParentSize(), enter = EnterTransition.None,
+                                exit = if (reducedMotion()) ExitTransition.None else fadeOut(tween(MOTION_FAST, easing = EaseOut)),
+                            ) { DraftProgressOverlay(if (busy) draftRingProgress(draft) else 1f, Modifier.fillMaxSize()) }
                             // A synced file downloading for the editor spins until it opens.
-                            else if (editing?.key == draft.key && draft.synced && draft.original == null && draft.error == null)
+                            if (!busy && editing?.key == draft.key && draft.synced && draft.original == null && draft.error == null)
                                 DraftProgressOverlay(null, Modifier.matchParentSize())
                             if (enabled) {
                                 // Editing works on the local original, so Edit is offered as soon as the file is known

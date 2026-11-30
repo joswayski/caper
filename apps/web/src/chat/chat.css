@@ -3478,6 +3478,10 @@ a.chat-draft-preview {
   border-radius: inherit;
   background: rgb(9 10 12 / 45%);
   pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+.chat-draft-ring[data-done] {
+  opacity: 0;
 }
 .chat-draft-ring::before {
   width: 28px;
@@ -3552,6 +3556,7 @@ a.chat-draft-preview {
   .chat-draft-ring[data-indeterminate]::before {
     animation: none;
   }
+  .chat-draft-ring,
   .chat-draft-ring::before {
     transition: none;
   }

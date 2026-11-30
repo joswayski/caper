@@ -401,7 +401,21 @@ impl Upload {
             )
         }
     }
+
+    /// Just after the upload finished, how much of the busy scrim and ring
+    /// still shows (1 → 0 over [`SETTLE`]), so the full-colour tile settles in
+    /// rather than snapping; None otherwise.
+    pub fn settling(&self) -> Option<f32> {
+        let at = self
+            .uploaded_at
+            .filter(|_| self.attachment.is_some() && self.error.is_none())?;
+        let left = 1.0 - at.elapsed().as_secs_f32() / SETTLE.as_secs_f32();
+        (left > 0.0).then_some(left)
+    }
 }
+
+/// How long a finished file's busy scrim and ring take to fade (the web's `--motion-fast`).
+pub const SETTLE: Duration = Duration::from_millis(140);
 
 /// A composer's file as the clients keep it, around the shared upload.
 pub trait Staged {

@@ -126,8 +126,22 @@ import QuartzCore
         for ring in [track, fill] { ring.fillColor = nil; ring.lineWidth = 3; ring.lineCap = .round; layer.addSublayer(ring) }
         track.strokeColor = CGColor(red: 1, green: 1, blue: 1, alpha: 0.25); fill.strokeColor = StagedFace.chalk
     }
+    private var busy = false
     func update(busy: Bool, fraction: Double?) {
-        layer.isHidden = !busy
+        let finished = self.busy && !busy
+        self.busy = busy
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer.opacity = busy ? 1 : 0
+        CATransaction.commit()
+        // Done, the scrim and the full ring fade out rather than snapping to the bright tile.
+        if finished, !CaperAccessibility.reduceMotion {
+            fill.strokeEnd = 1
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1; fade.toValue = 0; fade.duration = CaperMotion.fast
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+            layer.add(fade, forKey: "finished")
+        } else if busy { layer.removeAnimation(forKey: "finished") }
+        guard busy else { fill.removeAnimation(forKey: "busy"); return }
         // Nothing sent yet reads as waiting, so the ring turns instead of sitting empty.
         let fraction = fraction.flatMap { $0.isFinite && $0 > 0 ? min(1, $0) : nil }
         fill.strokeEnd = fraction ?? 0.25

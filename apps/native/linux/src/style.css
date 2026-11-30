@@ -3224,6 +3224,22 @@ label.message-code-body {
   }
 }
 
+/* A staged file's busy scrim and ring fade out once it has uploaded
+   (without animations, they are simply gone). */
+@keyframes caper-settle {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.settling {
+  opacity: 0;
+  animation: caper-settle 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 /* A message sent or received while watching the live end. */
 .message.arriving {
   animation: caper-message-in 200ms cubic-bezier(0.16, 1, 0.3, 1);

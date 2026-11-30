@@ -287,12 +287,19 @@ pub fn chips(
         picture.set_child(Some(&preview));
         picture.set_valign(gtk::Align::Center);
         let (status, progress) = file.status();
-        if file.uploading {
+        // Once uploaded, they fade out over a moment rather than snapping away.
+        let settling = !file.uploading && file.settling().is_some();
+        if file.uploading || settling {
             let scrim = gtk::Box::new(gtk::Orientation::Vertical, 0);
             scrim.add_css_class("tile-scrim");
             scrim.set_can_target(false);
-            picture.add_overlay(&scrim);
-            picture.add_overlay(&ring(progress));
+            let ring = ring(progress);
+            for overlay in [scrim.upcast_ref::<gtk::Widget>(), ring.upcast_ref()] {
+                if settling {
+                    overlay.add_css_class("settling");
+                }
+                picture.add_overlay(overlay);
+            }
         }
         row.append(&picture);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);

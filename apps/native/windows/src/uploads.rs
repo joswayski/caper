@@ -372,7 +372,7 @@ fn spin() -> f32 {
 
 /// A busy file's centred ring: a white track at 25% and the fraction
 /// clockwise from the top, or a quarter turning while there is none.
-fn ring(dc: &ID2D1DeviceContext, cx: f32, cy: f32, progress: Progress) -> Result<()> {
+fn ring(dc: &ID2D1DeviceContext, cx: f32, cy: f32, progress: Progress, opacity: f32) -> Result<()> {
     let r = (RING - RING_STROKE) / 2.0;
     let (start, sweep) = match progress {
         Progress::Known(f) => (0.0, f.clamp(0.0, 1.0)),
@@ -383,9 +383,9 @@ fn ring(dc: &ID2D1DeviceContext, cx: f32, cy: f32, progress: Progress) -> Result
         radiusX: r,
         radiusY: r,
     };
-    let fill = alpha(dc, ON_FACE, 1.0)?;
+    let fill = alpha(dc, ON_FACE, opacity)?;
     unsafe {
-        dc.DrawEllipse(&e, &alpha(dc, 0xFFFFFF, 0.25)?, RING_STROKE, None);
+        dc.DrawEllipse(&e, &alpha(dc, 0xFFFFFF, 0.25 * opacity)?, RING_STROKE, None);
         if sweep >= 0.999 {
             dc.DrawEllipse(&e, &fill, RING_STROKE, None);
             return Ok(());
@@ -599,12 +599,24 @@ pub fn tile(
             &g.brushes.muted,
         );
     }
-    // The centre holds the busy ring over a scrim, Retry after a failure,
-    // else the spoiler eye or a video's play mark.
-    if busy(u) {
-        fill_round(dc, t, RADIUS, &alpha(dc, crate::theme::blackout(), 0.45)?);
-        ring(dc, cx, cy, u.status().1)?;
-    } else if u.error.is_none() && (u.spoiler || u.kind == AttachmentKind::Video) {
+    // The centre holds the busy ring over a scrim (fading out once uploaded
+    // rather than snapping away), Retry after a failure, else the spoiler eye
+    // or a video's play mark.
+    let shade = if busy(u) {
+        Some(1.0)
+    } else {
+        u.settling().filter(|_| crate::files::motion())
+    };
+    if let Some(opacity) = shade {
+        fill_round(
+            dc,
+            t,
+            RADIUS,
+            &alpha(dc, crate::theme::blackout(), 0.45 * opacity)?,
+        );
+        ring(dc, cx, cy, u.status().1, opacity)?;
+    }
+    if !busy(u) && u.error.is_none() && (u.spoiler || u.kind == AttachmentKind::Video) {
         disc(dc, cx, cy, CORNER_R, false)?;
         let icon = if u.spoiler { Icon::EyeOff } else { Icon::Play };
         centered_icon(dc, icon, cx, cy, 12.0, ON_FACE);
@@ -1310,8 +1322,8 @@ impl App {
         let spinning = crate::files::motion()
             && live.drafts.iter().any(|d| {
                 d.upload.voice().is_none()
-                    && busy(&d.upload)
-                    && d.upload.status().1 == Progress::Unknown
+                    && (busy(&d.upload) && d.upload.status().1 == Progress::Unknown
+                        || d.upload.settling().is_some())
             });
         if spinning {
             self.dirty.composer = true;
