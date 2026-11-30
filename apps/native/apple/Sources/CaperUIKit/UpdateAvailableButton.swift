@@ -47,6 +47,14 @@ import UIKit
     override var isHidden: Bool { didSet { shine.refresh() } }
 
     private func check() {
+        // The parity fixture's "update" shows it against the loopback fixture, as AppUpdater's does on Mac.
+        let environment = ProcessInfo.processInfo.environment
+        if environment["CAPER_TEST_MODE"] == "parity", environment["CAPER_UI_FIXTURE"] == "update",
+           let base = environment["CAPER_API_BASE_URL"].flatMap(URL.init(string:)),
+           ["localhost", "127.0.0.1", "::1"].contains(base.host?.lowercased() ?? "") {
+            isHidden = false
+            return
+        }
         guard let installed = PhoneUpdate.installed, !checking else { return }
         checking = true
         Task { [weak self, api] in

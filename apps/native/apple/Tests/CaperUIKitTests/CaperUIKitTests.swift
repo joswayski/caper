@@ -1124,6 +1124,29 @@ final class CaperUIKitTests: XCTestCase {
         screenshot("uikit-draft-formatting-sent")
     }
 
+    /// "Update available" sits above the account bar when TestFlight has a newer
+    /// build (the fixture forces it), and is hidden otherwise.
+    func testUpdateAvailable() {
+        var app = launch()
+        XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30))
+        app.buttons["back-to-browse"].tap()
+        XCTAssertTrue(app.buttons["account-profile"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["phone-update-action"].exists, "Development builds never offer an update")
+        app.terminate()
+        app = launch(fixture: "update")
+        XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30))
+        app.buttons["back-to-browse"].tap()
+        let update = app.buttons["phone-update-action"]
+        XCTAssertTrue(update.waitForExistence(timeout: 10))
+        XCTAssertEqual(update.label, "Update available")
+        XCTAssertTrue(update.isHittable)
+        XCTAssertLessThanOrEqual(update.frame.maxY, app.buttons["activity-inbox"].frame.minY, "It sits above the account bar")
+        screenshot("uikit-update-available")
+        // The glint repeats every 6 s and lasts 0.78 s: a burst catches one mid-sweep.
+        Thread.sleep(forTimeInterval: 5.6)
+        for frame in 1...6 { screenshot("uikit-update-available-glint-\(frame)"); Thread.sleep(forTimeInterval: 0.1) }
+    }
+
     /// Notifications sits in the account bar, above the account row, and opens the activity inbox.
     func testActivityInbox() {
         let app = launch()
