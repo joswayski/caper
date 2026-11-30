@@ -1819,8 +1819,8 @@ button.chat-reply-source {
   overflow-wrap: anywhere;
   font-size: 0.82rem;
 }
-.chat-message > header > span:not(.top-layer-tooltip),
-.chat-message > :where(:not(.chat-forward-card)) > header > span:not(.top-layer-tooltip) {
+.chat-message > header > span:not(:where(.top-layer-tooltip)),
+.chat-message > :where(:not(.chat-forward-card)) > header > span:not(:where(.top-layer-tooltip)) {
   padding: 2px 5px;
   border: 1px solid var(--border);
   border-radius: 5px;
