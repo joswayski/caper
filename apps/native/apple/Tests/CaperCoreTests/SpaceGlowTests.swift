@@ -14,19 +14,41 @@ final class SpaceGlowTests: XCTestCase {
         let tiles: [Float] = [34, 84, 134, 184]
         let f = frame(tiles, 134, 0)
         // Beside the tile, between it and the sidebar: opaque sidebar colour.
-        XCTAssertEqual(SpaceGlow.shade(f, tiles, 55, 134)[3], 1)
+        XCTAssertEqual(SpaceGlow.shade(f, tiles, 55, 134, 0.5)[3], 1)
         // Two tiles up, in the rail's middle: nothing drawn.
-        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 30, 34)[3], 0.01)
+        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 30, 34, 0.5)[3], 0.01)
         // The rim just left of the tile glows in the icon's colours.
-        let rim = SpaceGlow.shade(f, tiles, 6, 134)
+        let rim = SpaceGlow.shade(f, tiles, 6, 134, 0.5)
         XCTAssertTrue(rim[3] > 0.3 && rim[2] > rim[1], "\(rim)")
+    }
+
+    func testOnlyTheRailEdgeLineSpillsIntoTheSidebar() {
+        let tiles: [Float] = [34, 84, 134, 184]
+        let f = frame(tiles, 134, 0)
+        let edge = SpaceGlow.shade(f, tiles, 59.9, 104, 0.5)
+        // Above the tab the edge's line glows a few points into the sidebar,
+        // dimmer than the line, in its colour, and is gone by `spill`.
+        let near = SpaceGlow.shade(f, tiles, 63, 104, 0.5)
+        XCTAssertTrue(near[3] > 0.1 && near[3] < edge[3], "\(near) \(edge)")
+        XCTAssertGreaterThan(near[2], near[1], "\(near)")
+        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 60 + SpaceGlow.spill, 104, 0.5)[3], 0.5 / 255)
+        // Beside the tab, where the plate melts into the sidebar, nothing spills.
+        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 63, 134, 0.5)[3], 0.02)
+    }
+
+    func testTheRimLineIsNoThinnerThanAPixel() {
+        // At 1x, a pixel centre half a point off the line still catches most of it.
+        let tiles: [Float] = [34, 84, 134, 184]
+        let f = frame(tiles, 134, 0)
+        let on = SpaceGlow.shadeParts(f, tiles, 59.5, 60, 1).2, off = SpaceGlow.shadeParts(f, tiles, 59.5, 60, 0).2
+        XCTAssertGreaterThan(on, off * 1.2, "\(on) \(off)")
     }
 
     func testAMovingPlateCoatsTheTileItPasses() {
         let tiles: [Float] = [34, 84, 134]
         // Between tiles, left of centre: bare rail at rest, liquid in motion.
-        let atRest = SpaceGlow.shade(frame(tiles, 70, 0), tiles, 12, 98)
-        let moving = SpaceGlow.shade(frame(tiles, 70, 900), tiles, 12, 98)
+        let atRest = SpaceGlow.shade(frame(tiles, 70, 0), tiles, 12, 98, 0.5)
+        let moving = SpaceGlow.shade(frame(tiles, 70, 900), tiles, 12, 98, 0.5)
         XCTAssertTrue(atRest[3] < 0.5 && moving[3] > 0.99, "\(atRest) \(moving)")
     }
 

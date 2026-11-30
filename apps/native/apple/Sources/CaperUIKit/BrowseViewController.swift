@@ -160,6 +160,16 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         buildRail()
         buildCard()
         buildAccountBar()
+        // The rail edge's line spills over the sidebar's first points, from the card's top to the rail's bottom.
+        let spill = glow.spillView
+        spill.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(spill)
+        NSLayoutConstraint.activate([
+            spill.leadingAnchor.constraint(equalTo: railScroll.trailingAnchor),
+            spill.widthAnchor.constraint(equalToConstant: CGFloat(SpaceGlow.spill)),
+            spill.topAnchor.constraint(equalTo: card.topAnchor),
+            spill.bottomAnchor.constraint(equalTo: railScroll.bottomAnchor),
+        ])
         applyWide()
         observer.start { [weak self] in self?.render() }
     }

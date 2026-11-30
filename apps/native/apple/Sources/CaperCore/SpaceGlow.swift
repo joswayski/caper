@@ -32,6 +32,11 @@ public enum SpaceGlow {
     /// `render` needs to cover.
     public static let reach: Float = 150
 
+    /// How far past the rail's edge, into the sidebar, the rim's light spills,
+    /// in points. Only the rail edge's line spills, as a soft halo; the plate
+    /// and its texture stay in the rail.
+    public static let spill: Float = 16
+
     /// One frame's inputs.
     public struct Frame {
         /// The rail's width, its right edge meeting the sidebar.
@@ -187,7 +192,7 @@ public enum SpaceGlow {
             let py = Float(top + row) / scale + 0.5 / scale
             for col in 0..<width {
                 let px = Float(col) / scale + 0.5 / scale
-                let c = shade(frame, near, px, py)
+                let c = shade(frame, near, px, py, 1 / scale)
                 let i = (row * width + col) * 4
                 out[i] = byte(c[0])
                 out[i + 1] = byte(c[1])
@@ -198,8 +203,36 @@ public enum SpaceGlow {
         return out
     }
 
-    /// One point's premultiplied colour: the shader.
-    public static func shade(_ f: Frame, _ tiles: [Float], _ px: Float, _ py: Float) -> SIMD4<Float> {
+    /// One point's premultiplied colour: the shader. Points past the rail's edge
+    /// (`px > railWidth`) are the spill. `pixel` is a device pixel's size in
+    /// points, which the rim's line never gets thinner than (0: no limit).
+    public static func shade(_ f: Frame, _ tiles: [Float], _ px: Float, _ py: Float, _ pixel: Float) -> SIMD4<Float> {
+        if px > f.railWidth {
+            let (_, c, rim) = shadeParts(f, tiles, f.railWidth, py, pixel)
+            return spillShade(c, rim, px - f.railWidth, pixel)
+        }
+        return shadeParts(f, tiles, px, py, pixel).0
+    }
+
+    /// The spill `x` points past the rail's edge, from the edge's light colour
+    /// `c` and rim strength: the line's own falloff, then a long soft halo that
+    /// is gone by `spill`.
+    static func spillShade(_ c: Rgb, _ rim: Float, _ x: Float, _ pixel: Float) -> SIMD4<Float> {
+        let x = soft(x, pixel)
+        let s = rim * (0.45 * exp(-x / 1.3) + 0.55 * exp(-x / 6)) * (1 - smoothstep(spill - 6, spill, x))
+        return SIMD4<Float>(c[0] * s, c[1] * s, c[2] * s, s)
+    }
+
+    /// `|x|`, rounded off within a device pixel `pixel` of zero, so a line no
+    /// thinner than a pixel stays smooth instead of beading where pixel centres
+    /// happen to land on it.
+    static func soft(_ x: Float, _ pixel: Float) -> Float {
+        (x * x + pixel * pixel).squareRoot() - pixel
+    }
+
+    /// The point's premultiplied colour, with the light's colour and the rim's
+    /// strength there, which the spill carries on.
+    static func shadeParts(_ f: Frame, _ tiles: [Float], _ px: Float, _ py: Float, _ pixel: Float) -> (SIMD4<Float>, Rgb, Float) {
         let w = f.railWidth
         let h = f.tileHalf
         let cx = w * 0.5
@@ -223,7 +256,7 @@ public enum SpaceGlow {
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there), which keeps CPU rendering cheap.
         if plate > 16 && px < w - 12 {
-            return .zero
+            return (.zero, .zero, 0)
         }
         var shadow: Float = 1
         for t in tiles {
@@ -253,7 +286,7 @@ public enum SpaceGlow {
         let blend = 1 - smoothstep(w - 20, w - 1, px)
         let inner: Float = d < 0 ? max(blend, smoothstep(-2, 0, d)) : 1
         let wash = fill * nearPlate * (0.12 + 0.3 * n) * breathe * shadow * falloff * blend
-        let rim = exp(-abs(d) / 1.3) * edge * 0.95 * breathe * mix(1, shadow, 0.6) * inner
+        let rim = exp(-soft(d, pixel) / 1.3) * edge * 0.95 * breathe * mix(1, shadow, 0.6) * inner
         let haze: Float = d >= 0 ? exp(-d / 10) * nearPlate * 0.45 * breathe * shadow : 0
         let sweepAt = -Float.pi / 2 + f.sinceSelect * 7
         let off = atan2(sin(angle - sweepAt), cos(angle - sweepAt))
@@ -265,7 +298,7 @@ public enum SpaceGlow {
         // light themes' near-white sidebars.
         let cover = 1 - min(light, 1)
         func channel(_ i: Int) -> Float { min(f.sidebar[i] * fill * cover + c[i] * light + white, alpha) }
-        return SIMD4<Float>(channel(0), channel(1), channel(2), alpha)
+        return (SIMD4<Float>(channel(0), channel(1), channel(2), alpha), c, rim)
     }
 
     static func sdBox(_ x: Float, _ y: Float, _ halfW: Float, _ halfH: Float, _ r: Float) -> Float {
@@ -374,13 +407,14 @@ public enum SpaceGlow {
     using namespace metal;
 
     constant float REACH = 150.0f;
+    constant float SPILL = 16.0f;
 
     struct Glow {
         float4 rail;    // rail_width, tile_half, tile_radius, y
         float4 motion;  // velocity, since_select, time, scale
         float4 color0;  // colors[0], the band's top in points
         float4 color1;  // colors[1], the tile count
-        float4 sidebar; // sidebar, unused
+        float4 sidebar; // sidebar, the drawable's left edge in points
     };
 
     struct GlowVertex {
@@ -403,6 +437,12 @@ public enum SpaceGlow {
     static float smooth_step(float e0, float e1, float x) {
         float t = clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
         return t * t * (3.0f - 2.0f * t);
+    }
+
+    // |x| rounded off within a device pixel p of zero, so the rim's line never
+    // gets thinner than a pixel and stays smooth instead of beading.
+    static float soft(float x, float p) {
+        return sqrt(x * x + p * p) - p;
     }
 
     static float glow_hash(float x, float y) {
@@ -430,7 +470,12 @@ public enum SpaceGlow {
         return v;
     }
 
-    static float4 shade(constant Glow &f, constant float *tiles, uint count, float px, float py) {
+    // The point's premultiplied colour; `light` and `rim_out` get the light's
+    // colour and the rim's strength there, which the spill carries on.
+    static float4 shade(constant Glow &f, constant float *tiles, uint count, float px, float py, float pixel,
+                        thread float3 &light_color, thread float &rim_out) {
+        light_color = float3(0.0f);
+        rim_out = 0.0f;
         float w = f.rail.x, h = f.rail.y, radius = f.rail.z, y = f.rail.w;
         float velocity = f.motion.x, since_select = f.motion.y;
         float cx = w * 0.5f;
@@ -477,7 +522,7 @@ public enum SpaceGlow {
         float inner = d < 0.0f ? max(blend, smooth_step(-2.0f, 0.0f, d)) : 1.0f;
         float wash = fill * near_plate * (0.12f + 0.3f * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52.0f)
             * blend;
-        float rim = exp(-fabs(d) / 1.3f) * edge * 0.95f * breathe * mix(1.0f, shadow, 0.6f) * inner;
+        float rim = exp(-soft(d, pixel) / 1.3f) * edge * 0.95f * breathe * mix(1.0f, shadow, 0.6f) * inner;
         float haze = d >= 0.0f ? exp(-d / 10.0f) * near_plate * 0.45f * breathe * shadow : 0.0f;
         float sweep_at = -M_PI_2_F + since_select * 7.0f;
         float off = atan2(sin(angle - sweep_at), cos(angle - sweep_at));
@@ -487,6 +532,8 @@ public enum SpaceGlow {
         float alpha = clamp(fill + light + sweep * rim, 0.0f, 1.0f);
         float cover = 1.0f - min(light, 1.0f);
         float3 rgb = min(f.sidebar.xyz * (fill * cover) + c * light + float3(white), float3(alpha));
+        light_color = c;
+        rim_out = rim;
         return float4(rgb, alpha);
     }
 
@@ -499,10 +546,20 @@ public enum SpaceGlow {
 
     fragment float4 glow_fragment(GlowVertex in [[stage_in]], constant Glow &f [[buffer(0)]],
                                   constant float *tiles [[buffer(1)]]) {
-        float scale = f.motion.w;
-        float px = in.position.x / scale;
+        float scale = f.motion.w, pixel = 1.0f / scale, w = f.rail.x;
+        float px = f.sidebar.w + in.position.x / scale;
         float py = f.color0.w + in.position.y / scale;
-        return shade(f, tiles, uint(f.color1.w), px, py);
+        float3 c;
+        float rim;
+        if (px <= w) {
+            return shade(f, tiles, uint(f.color1.w), px, py, pixel, c, rim);
+        }
+        // Past the rail's edge is the spill: the edge's line, then a long soft
+        // halo that is gone by SPILL.
+        shade(f, tiles, uint(f.color1.w), w, py, pixel, c, rim);
+        float x = soft(px - w, pixel);
+        float s = rim * (0.45f * exp(-x / 1.3f) + 0.55f * exp(-x / 6.0f)) * (1.0f - smooth_step(SPILL - 6.0f, SPILL, x));
+        return float4(c * s, s);
     }
     """
 }
@@ -555,8 +612,9 @@ final class SpaceGlowRenderer: @unchecked Sendable {
     }
 
     /// Draws `frame` into the layer's next drawable, which covers the rail
-    /// from its top: the rows `band` covers, cleared everywhere else. Glow thread only.
-    func draw(_ frame: SpaceGlow.Frame, band: Range<Int>, scale: Float, into layer: CAMetalLayer) {
+    /// from its top and from `left` points across: the rows `band` covers,
+    /// cleared everywhere else. Glow thread only.
+    func draw(_ frame: SpaceGlow.Frame, band: Range<Int>, scale: Float, left: Float = 0, into layer: CAMetalLayer) {
         guard frame.colors.count == 2, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
         let texture = drawable.texture
         let pass = MTLRenderPassDescriptor()
@@ -573,7 +631,7 @@ final class SpaceGlowRenderer: @unchecked Sendable {
                 SIMD4<Float>(frame.velocity, frame.sinceSelect, frame.time, scale),
                 SIMD4<Float>(a[0], a[1], a[2], 0),
                 SIMD4<Float>(b[0], b[1], b[2], Float(min(frame.tiles.count, 256))),
-                SIMD4<Float>(s[0], s[1], s[2], 0),
+                SIMD4<Float>(s[0], s[1], s[2], left),
             ]
             // Metal needs bytes to bind even when no tile is near.
             let tiles = frame.tiles.isEmpty ? [Float(0)] : Array(frame.tiles.prefix(256))
@@ -680,9 +738,20 @@ public typealias SpaceGlowColor = UIColor
     public var sidebarColor: @MainActor () -> SpaceGlowColor = { .black } { didSet { themeChanged() } }
     /// Something covers the rail (iPhone's conversation over Browse): hold still.
     public var covered = false { didSet { if covered != oldValue { refresh() } } }
+    /// Where the rail edge's line spills into the sidebar. Put it above the
+    /// sidebar, over its first `SpaceGlow.spill` points, as tall as the rail's
+    /// visible part: it clips the spill to the rail's top and bottom, and the
+    /// glow keeps the spill level with the rail's scroll.
+    public let spillView = SpaceGlowSpillView()
 
     private let metal = CAMetalLayer()
+    private let spill = CAMetalLayer()
     private let driver: SpaceGlowDriver
+    #if os(macOS)
+    private var scrollObserver: NSObjectProtocol?
+    #else
+    private var scrollObserver: NSKeyValueObservation?
+    #endif
     private var tiles: [SpaceGlowTile] = []
     private var selectedID: String?
     /// Rail width, half a tile's side and its corner radius.
@@ -691,15 +760,19 @@ public typealias SpaceGlowColor = UIColor
     private var link: CADisplayLink?
 
     public init() {
-        driver = SpaceGlowDriver(layer: metal)
+        driver = SpaceGlowDriver(layer: metal, spill: spill)
         super.init(frame: .zero)
-        metal.pixelFormat = .bgra8Unorm
-        metal.framebufferOnly = true
-        metal.isOpaque = false
-        metal.device = SpaceGlowRenderer.shared?.device
-        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-        metal.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "contents": NSNull()]
-        metal.isHidden = true
+        for layer in [metal, spill] {
+            layer.pixelFormat = .bgra8Unorm
+            layer.framebufferOnly = true
+            layer.isOpaque = false
+            layer.device = SpaceGlowRenderer.shared?.device
+            layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+            layer.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "contents": NSNull()]
+            layer.isHidden = true
+        }
+        spillView.glow = self
+        spillView.hostLayer.addSublayer(spill)
         let center = NotificationCenter.default
         #if os(macOS)
         wantsLayer = true
@@ -731,6 +804,7 @@ public typealias SpaceGlowColor = UIColor
     /// `railWidth` wide; `selected` is the selected space's id, nil for none.
     public func update(railWidth: CGFloat, tileSide: CGFloat, tileRadius: CGFloat, tiles: [SpaceGlowTile], selected: String?) {
         layoutMetal()
+        layoutSpill()
         let geometry = SIMD3<Float>(Float(railWidth), Float(tileSide / 2), Float(tileRadius))
         guard tiles != self.tiles || selected != selectedID || geometry != self.geometry else { return }
         let reselected = selected != selectedID
@@ -779,6 +853,45 @@ public typealias SpaceGlowColor = UIColor
         driver.mutate { $0.size = size; $0.scale = Float(scale); $0.stale = true }
     }
 
+    /// Lines the spill up beside the Metal layer, as the rail has scrolled:
+    /// it spans the same rows, `SpaceGlow.spill` points wide from the sidebar's edge.
+    func layoutSpill() {
+        let spills = spillView.superview != nil && window != nil
+        var frame = CGRect.zero
+        if spills {
+            let origin = convert(CGPoint.zero, to: spillView)
+            frame = CGRect(x: 0, y: origin.y, width: CGFloat(SpaceGlow.spill), height: metal.frame.height)
+        }
+        let scale = displayScale
+        if spill.frame != frame || spill.contentsScale != scale {
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            spill.frame = frame
+            spill.contentsScale = scale
+            CATransaction.commit()
+        }
+        let size = CGSize(width: (frame.width * scale).rounded(.up), height: (frame.height * scale).rounded(.up))
+        driver.mutate { s in
+            if s.spills != spills || s.spillSize != size { s.spills = spills; s.spillSize = size; s.stale = true }
+        }
+    }
+
+    /// The rail scrolled: the spill, outside its scroll view, follows by hand.
+    private func observeScroll() {
+        #if os(macOS)
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+        scrollObserver = nil
+        guard let clip = enclosingScrollView?.contentView else { return }
+        clip.postsBoundsChangedNotifications = true
+        scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) {
+            [weak self] _ in MainActor.assumeIsolated { self?.layoutSpill() }
+        }
+        #else
+        scrollObserver = (superview as? UIScrollView)?.observe(\.contentOffset) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.layoutSpill() }
+        }
+        #endif
+    }
+
     // MARK: Pacing
 
     private var displayScale: CGFloat {
@@ -813,6 +926,7 @@ public typealias SpaceGlowColor = UIColor
     private func refresh() {
         let showing = driver.mutate { $0.targetY != nil } && Self.available
         metal.isHidden = !showing
+        spill.isHidden = !showing
         let visible = showing && onScreen
         let reduceMotion = CaperAccessibility.reduceMotion
         let animates = visible && active && !covered && !reduceMotion
@@ -881,6 +995,7 @@ public typealias SpaceGlowColor = UIColor
     private func movedToWindow() {
         if link != nil { link = nil; driver.stop() }
         driver.mutate { $0.stale = true }
+        observeScroll()
         themeChanged()
     }
 
@@ -926,6 +1041,9 @@ private struct SpaceGlowState {
     var sidebar = SpaceGlow.Rgb(13, 14, 17) / 255
     /// The Metal layer's drawable size, `scale` pixels per point.
     var size = CGSize.zero
+    /// Whether the spill is placed, and its drawable size.
+    var spills = false
+    var spillSize = CGSize.zero
     var scale: Float = 2
     /// On screen with a selection: frames may draw.
     var visible = false
@@ -940,10 +1058,11 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     private let lock = NSLock()
     private var state = SpaceGlowState()
     private let layer: CAMetalLayer
+    private let spill: CAMetalLayer
     private var link: CADisplayLink?
     private var fast = false
 
-    init(layer: CAMetalLayer) { self.layer = layer }
+    init(layer: CAMetalLayer, spill: CAMetalLayer) { self.layer = layer; self.spill = spill }
 
     @discardableResult
     func mutate<T>(_ body: (inout SpaceGlowState) -> T) -> T {
@@ -1023,6 +1142,10 @@ private final class SpaceGlowDriver: @unchecked Sendable {
         let top = Int(((y - SpaceGlow.reach) * s.scale).rounded(.down))
         let rows = Int((2 * SpaceGlow.reach * s.scale).rounded(.up))
         renderer.draw(frame, band: top..<top + rows, scale: s.scale, into: layer)
+        if s.spills && s.spillSize.width > 0 {
+            if spill.drawableSize != s.spillSize { spill.drawableSize = s.spillSize }
+            renderer.draw(frame, band: top..<top + rows, scale: s.scale, left: s.geometry.x, into: spill)
+        }
     }
 }
 
@@ -1036,4 +1159,41 @@ private final class SpaceGlowLinkTarget: NSObject {
         guard let driver else { link.invalidate(); return }
         driver.tick(link.targetTimestamp)
     }
+}
+
+/// Where `SpaceGlowView`'s spill draws, over the sidebar beside the rail: it
+/// clips the spill to its bounds and never takes touches or clicks.
+@MainActor public final class SpaceGlowSpillView: SpaceGlowBaseView {
+    fileprivate weak var glow: SpaceGlowView?
+    fileprivate var hostLayer: CALayer {
+        #if os(macOS)
+        return layer!
+        #else
+        return layer
+        #endif
+    }
+
+    init() {
+        super.init(frame: .zero)
+        #if os(macOS)
+        wantsLayer = true
+        setAccessibilityElement(false)
+        #else
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        #endif
+        hostLayer.masksToBounds = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    #if os(macOS)
+    public override var isFlipped: Bool { true }
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    public override func layout() { super.layout(); glow?.layoutSpill() }
+    public override func setFrameOrigin(_ newOrigin: NSPoint) { super.setFrameOrigin(newOrigin); glow?.layoutSpill() }
+    public override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); glow?.layoutSpill() }
+    #else
+    public override func layoutSubviews() { super.layoutSubviews(); glow?.layoutSpill() }
+    public override func didMoveToWindow() { super.didMoveToWindow(); glow?.layoutSpill() }
+    #endif
 }

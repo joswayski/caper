@@ -165,6 +165,8 @@ import CaperCore
         railScroll.documentView = rail; railScroll.drawsBackground = false
         rail.addSubview(glow)
         glow.sidebarColor = { NativeStyle.sidebar }
+        // The rail edge's line spills over the sidebar's first points.
+        addSubview(glow.spillView)
         [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel, panelDivider, activity, feedback,
          accountAvatar, accountName, accountStatus, account, doNotDisturb, mute, inputOptions, deafen, outputOptions, settings,
          moonBadge].forEach { sidebar.addSubview($0) }
@@ -266,6 +268,7 @@ import CaperCore
             child.frame = NSRect(x: 0, y: 14 - NativeRailFace.inset + CGFloat(index) * Self.railPitch,
                                  width: Self.railWidth, height: NativeRailFace.height)
         }
+        glow.spillView.frame = NSRect(x: Self.railWidth, y: 0, width: CGFloat(SpaceGlow.spill), height: bounds.height)
         glow.frame = rail.bounds
         updateGlow()
         sidebar.frame = NSRect(x: Self.railWidth, y: 0, width: bounds.width - Self.railWidth, height: bounds.height)
