@@ -4842,7 +4842,8 @@ impl Live {
             if self.voice_spaces.remove(&left) {
                 out.push(Update::Voice);
             }
-            self.voice_activity_at = Instant::now().checked_sub(MEMBERSHIP_EVERY - Duration::from_secs(2));
+            self.voice_activity_at =
+                Instant::now().checked_sub(MEMBERSHIP_EVERY - Duration::from_secs(2));
         }
         let Some(token) = self.token.clone() else {
             return;

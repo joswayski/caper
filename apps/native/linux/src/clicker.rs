@@ -184,126 +184,129 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
         let gen_rows_rc = Rc::new(gen_rows);
         let gen_rows_for_refresh = gen_rows_rc.clone();
 
-        refresh = Rc::new(move || {
-            let g = game.borrow();
-            count_label.set_text(&format!("{} capers", format_capers(g.capers)));
-            let mut rate = format!(
-                "{}/s · +{}/squish",
-                format_rate(g.cps()),
-                format_capers(g.per_click().round())
-            );
-            if g.frenzy_sec > 0.0 {
-                rate.push_str(&format!(" · Frenzy 7× ({}s)", g.frenzy_sec.ceil() as u32));
-            }
-            if g.combo_multiplier() > 1.0 {
-                rate.push_str(&format!(" · Combo {:.1}×", g.combo_multiplier()));
-            }
-            rate_label.set_text(&rate);
-
-            let msg = banner_text.borrow();
-            if msg.is_empty() {
-                status_label.set_visible(false);
-            } else {
-                status_label.set_text(&msg);
-                status_label.set_visible(true);
-            }
-            drop(msg);
-
-            let earned = earned_text.borrow();
-            if earned.is_empty() {
-                earned_label.set_visible(false);
-            } else {
-                earned_label.set_text(&earned);
-                earned_label.set_visible(true);
-            }
-            drop(earned);
-
-            if let Some(golden) = &g.golden {
-                golden_btn.set_label(&format!(
-                    "Golden Caper! ({}s)",
-                    golden.remaining_sec.ceil() as u32
-                ));
-                golden_btn.set_visible(true);
-            } else {
-                golden_btn.set_visible(false);
-            }
-
-            let visible = g.visible_upgrades();
-            let sig: String = visible
-                .iter()
-                .map(|u| {
-                    let ok = if g.capers >= u.cost { '1' } else { '0' };
-                    format!("{}:{ok},", u.id)
-                })
-                .collect();
-            if *upgrades_sig.borrow() != sig {
-                *upgrades_sig.borrow_mut() = sig;
-                while let Some(child) = upgrades_box.first_child() {
-                    upgrades_box.remove(&child);
+        refresh = Rc::new({
+            let game = game.clone();
+            move || {
+                let g = game.borrow();
+                count_label.set_text(&format!("{} capers", format_capers(g.capers)));
+                let mut rate = format!(
+                    "{}/s · +{}/squish",
+                    format_rate(g.cps()),
+                    format_capers(g.per_click().round())
+                );
+                if g.frenzy_sec > 0.0 {
+                    rate.push_str(&format!(" · Frenzy 7× ({}s)", g.frenzy_sec.ceil() as u32));
                 }
-                upgrades_heading.set_visible(!visible.is_empty());
-                for up in &visible {
-                    let btn = gtk::Button::new();
-                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-                    row.set_margin_top(6);
-                    row.set_margin_bottom(6);
-                    row.set_margin_start(8);
-                    row.set_margin_end(8);
-                    let left = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                    left.set_hexpand(true);
-                    let n = crate::ui::label(up.name, &[]);
-                    n.set_xalign(0.0);
-                    let d = crate::ui::label(up.description, &["muted", "small"]);
-                    d.set_xalign(0.0);
-                    left.append(&n);
-                    left.append(&d);
-                    let c = crate::ui::label(&format_capers(up.cost), &["muted", "small"]);
-                    row.append(&left);
-                    row.append(&c);
-                    btn.set_child(Some(&row));
-                    btn.set_sensitive(g.capers >= up.cost);
-                    let up_id = up.id;
-                    let game_buy = game.clone();
-                    let banner_buy = banner_text.clone();
-                    let sig_buy = upgrades_sig.clone();
-                    btn.connect_clicked(move |_| {
-                        let bought = {
-                            let mut g = game_buy.borrow_mut();
-                            let ok = g.buy_upgrade(up_id);
-                            if ok {
-                                save(&g);
+                if g.combo_multiplier() > 1.0 {
+                    rate.push_str(&format!(" · Combo {:.1}×", g.combo_multiplier()));
+                }
+                rate_label.set_text(&rate);
+
+                let msg = banner_text.borrow();
+                if msg.is_empty() {
+                    status_label.set_visible(false);
+                } else {
+                    status_label.set_text(&msg);
+                    status_label.set_visible(true);
+                }
+                drop(msg);
+
+                let earned = earned_text.borrow();
+                if earned.is_empty() {
+                    earned_label.set_visible(false);
+                } else {
+                    earned_label.set_text(&earned);
+                    earned_label.set_visible(true);
+                }
+                drop(earned);
+
+                if let Some(golden) = &g.golden {
+                    golden_btn.set_label(&format!(
+                        "Golden Caper! ({}s)",
+                        golden.remaining_sec.ceil() as u32
+                    ));
+                    golden_btn.set_visible(true);
+                } else {
+                    golden_btn.set_visible(false);
+                }
+
+                let visible = g.visible_upgrades();
+                let sig: String = visible
+                    .iter()
+                    .map(|u| {
+                        let ok = if g.capers >= u.cost { '1' } else { '0' };
+                        format!("{}:{ok},", u.id)
+                    })
+                    .collect();
+                if *upgrades_sig.borrow() != sig {
+                    *upgrades_sig.borrow_mut() = sig;
+                    while let Some(child) = upgrades_box.first_child() {
+                        upgrades_box.remove(&child);
+                    }
+                    upgrades_heading.set_visible(!visible.is_empty());
+                    for up in &visible {
+                        let btn = gtk::Button::new();
+                        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                        row.set_margin_top(6);
+                        row.set_margin_bottom(6);
+                        row.set_margin_start(8);
+                        row.set_margin_end(8);
+                        let left = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                        left.set_hexpand(true);
+                        let n = crate::ui::label(up.name, &[]);
+                        n.set_xalign(0.0);
+                        let d = crate::ui::label(up.description, &["muted", "small"]);
+                        d.set_xalign(0.0);
+                        left.append(&n);
+                        left.append(&d);
+                        let c = crate::ui::label(&format_capers(up.cost), &["muted", "small"]);
+                        row.append(&left);
+                        row.append(&c);
+                        btn.set_child(Some(&row));
+                        btn.set_sensitive(g.capers >= up.cost);
+                        let up_id = up.id;
+                        let game_buy = game.clone();
+                        let banner_buy = banner_text.clone();
+                        let sig_buy = upgrades_sig.clone();
+                        btn.connect_clicked(move |_| {
+                            let bought = {
+                                let mut g = game_buy.borrow_mut();
+                                let ok = g.buy_upgrade(up_id);
+                                if ok {
+                                    save(&g);
+                                }
+                                ok
+                            };
+                            if bought {
+                                banner_buy.borrow_mut().clear();
+                                sig_buy.borrow_mut().clear();
                             }
-                            ok
-                        };
-                        if bought {
-                            banner_buy.borrow_mut().clear();
-                            sig_buy.borrow_mut().clear();
-                        }
-                    });
-                    upgrades_box.append(&btn);
+                        });
+                        upgrades_box.append(&btn);
+                    }
                 }
-            }
 
-            for (idx, def) in GENERATORS.iter().enumerate() {
-                let (_, btn, name_lbl, owned_lbl, cost_lbl) = &gen_rows_for_refresh[idx];
-                let price = g.generator_cost(def);
-                let owned = g.owned_count(def.id);
-                let each = g.generator_cps_each(def);
-                name_lbl.set_text(&format!("{} · +{}/s", def.name, format_rate(each)));
-                owned_lbl.set_text(&owned.to_string());
-                cost_lbl.set_text(&format_capers(price));
-                btn.set_sensitive(g.capers >= price);
-            }
+                for (idx, def) in GENERATORS.iter().enumerate() {
+                    let (_, btn, name_lbl, owned_lbl, cost_lbl) = &gen_rows_for_refresh[idx];
+                    let price = g.generator_cost(def);
+                    let owned = g.owned_count(def.id);
+                    let each = g.generator_cps_each(def);
+                    name_lbl.set_text(&format!("{} · +{}/s", def.name, format_rate(each)));
+                    owned_lbl.set_text(&owned.to_string());
+                    cost_lbl.set_text(&format_capers(price));
+                    btn.set_sensitive(g.capers >= price);
+                }
 
-            footer_stats.set_text(&format!(
-                "{} squishes · {}/{} badges",
-                g.total_clicks,
-                g.achievements.len(),
-                ACHIEVEMENTS.len()
-            ));
-            let confirming = confirm_reset.get();
-            cancel_reset.set_visible(confirming);
-            reset_btn.set_label(if confirming { "Confirm reset" } else { "Reset" });
+                footer_stats.set_text(&format!(
+                    "{} squishes · {}/{} badges",
+                    g.total_clicks,
+                    g.achievements.len(),
+                    ACHIEVEMENTS.len()
+                ));
+                let confirming = confirm_reset.get();
+                cancel_reset.set_visible(confirming);
+                reset_btn.set_label(if confirming { "Confirm reset" } else { "Reset" });
+            }
         });
 
         for (id, btn, _, _, _) in gen_rows_rc.iter() {

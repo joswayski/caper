@@ -492,10 +492,9 @@ impl App {
     fn notice_left_voice(self: &Rc<Self>) {
         let in_voice = {
             let voice = self.voice.borrow();
-            voice
-                .active_space
-                .clone()
-                .filter(|_| !voice.direct && !matches!(voice.state.phase, Phase::Idle | Phase::Failed(_)))
+            voice.active_space.clone().filter(|_| {
+                !voice.direct && !matches!(voice.state.phase, Phase::Idle | Phase::Failed(_))
+            })
         };
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return;
