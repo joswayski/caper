@@ -212,13 +212,19 @@ export default function Composer({
     onTooLong: () => setValidationError("Messages must be 4,000 characters or fewer."),
   });
 
+  // `edit` already stored what was typed here; skip writing it again.
+  const stored = useRef<{ key: string; text: string }>(undefined);
   useEffect(() => {
-    if (draftKey) saveDraft(draftKey, draft);
+    if (!draftKey || (stored.current?.key === draftKey && stored.current.text === draft)) return;
+    saveDraft(draftKey, draft);
+    stored.current = { key: draftKey, text: draft };
   }, [draftKey, draft]);
   // Typed here: kept on the device and synced to the account's other devices.
   const edit = (text: string) => {
     setDraft(text);
-    if (draftKey) editDraft(draftKey, text);
+    if (!draftKey) return;
+    editDraft(draftKey, text);
+    stored.current = { key: draftKey, text };
   };
   // Typed on another device: shown with the cursor at the end, without a typing indicator.
   const latestDraft = useRef(draft);

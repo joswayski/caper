@@ -5,7 +5,7 @@ import { haptics } from "../haptics.ts";
  * that a row the list remounts later (scrolled away and back) never replays it. */
 export const ARRIVAL_MS = 1000;
 
-type List = { key: string; ids: Set<string>; last?: string; live: boolean };
+type List = { key: string; source: readonly string[]; ids: Set<string>; last?: string; live: boolean };
 
 /**
  * Remembers which messages arrived while the reader watched the live end of a
@@ -28,7 +28,9 @@ export class Arrivals {
    */
   observe(scope: string, key: string, ids: readonly string[], live: boolean) {
     const previous = this.lists.get(scope);
-    const next: List = { key, ids: new Set(ids), last: ids.at(-1), live };
+    // The same (memoized) list again can hold no arrivals; skip rebuilding it.
+    if (previous && previous.source === ids && previous.key === key && previous.live === live) return;
+    const next: List = { key, source: ids, ids: new Set(ids), last: ids.at(-1), live };
     this.lists.set(scope, next);
     if (!previous || previous.key !== key || !previous.last || !previous.live || !live) return;
     // Only rows after the previous newest row are arrivals; prepended history is not.

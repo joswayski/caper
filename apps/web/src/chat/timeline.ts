@@ -47,10 +47,18 @@ export class ChatTimeline {
   }
 
   get messages() {
-    return (this.sortedMessages ??= [...this.byId.values()].sort((left, right) => {
-      const order = sequence(left.seq) - sequence(right.seq);
-      return order < 0n ? -1 : order > 0n ? 1 : left.id.localeCompare(right.id);
-    }));
+    if (this.sortedMessages) return this.sortedMessages;
+    const messages = [...this.byId.values()];
+    // Parse each sequence once, not twice per comparison: this runs after
+    // every new message, reaction or edit, over all loaded history.
+    if (messages.length < 2) return (this.sortedMessages = messages);
+    return (this.sortedMessages = messages
+      .map((message) => ({ message, seq: sequence(message.seq) }))
+      .sort((left, right) => {
+        const order = left.seq - right.seq;
+        return order < 0n ? -1 : order > 0n ? 1 : left.message.id.localeCompare(right.message.id);
+      })
+      .map(({ message }) => message));
   }
 
   get pinnedMessages() {

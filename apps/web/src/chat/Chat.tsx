@@ -1597,18 +1597,24 @@ export default function Chat({
     [channelMessages, state.pendingSend],
   );
   const markedHere = markedUnread?.channelId === channelId ? markedUnread : undefined;
-  const newMessagesId =
-    markedHere && !markedHere.rootId
-      ? markedHere.messageId
-      : trackChannelVisit && visitReady
-        ? channelNewMessagesId(channelHistory, unreadVisit?.entry, state.hasMore, viewerId, blockedIds)
-        : undefined;
+  // Scans the whole history; typing, presence and send state re-render Chat
+  // far more often than any of these change.
+  const visitEntry = unreadVisit?.entry;
+  const visitNewMessagesId = useMemo(
+    () =>
+      trackChannelVisit && visitReady
+        ? channelNewMessagesId(channelHistory, visitEntry, state.hasMore, viewerId, blockedIds)
+        : undefined,
+    [trackChannelVisit, visitReady, channelHistory, visitEntry, state.hasMore, viewerId, blockedIds],
+  );
+  const newMessagesId = markedHere && !markedHere.rootId ? markedHere.messageId : visitNewMessagesId;
   const threadNewMessagesId =
     markedHere?.rootId && markedHere.rootId === state.thread?.rootId ? markedHere.messageId : undefined;
+  const messageIds = useMemo(() => messages.map((message) => message.clientMessageId), [messages]);
   arrivals.current.observe(
     "channel",
     state.channelId ?? "",
-    messages.map((message) => message.clientMessageId),
+    messageIds,
     state.phase === "ready" && !state.hasNewer && !state.loadingNewer,
   );
   useArrivalTap(

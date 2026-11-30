@@ -6,18 +6,20 @@ import type { ChatViewState } from "./client.ts";
 import type { ChatMessage, GeneralChatHistory } from "./types.ts";
 import type { ComposerInput } from "./MentionTextarea.tsx";
 
-// Every message row renders its text through LinkedText exactly once, so its
-// renders count the row's renders, keyed by the message's text.
+// Every message row renders MessageGif once per render that reaches its
+// children (its text is memoized separately), so those renders count the
+// row's renders, keyed by the message's text.
 const fixture = vi.hoisted(() => ({
   renders: new Map<string, number>(),
   clients: [] as { emit: (change: Partial<ChatViewState>) => void; sent: unknown[][] }[],
   uploads: [] as { name: string; released: boolean }[],
 }));
 
-vi.mock("./LinkedText.tsx", () => ({
-  default: ({ text }: { text: string }) => {
+vi.mock("./MessageGif.tsx", () => ({
+  default: ({ content }: { content: { text?: string } }) => {
+    const text = content.text ?? "";
     fixture.renders.set(text, (fixture.renders.get(text) ?? 0) + 1);
-    return text;
+    return null;
   },
 }));
 

@@ -108,9 +108,10 @@ export interface RowActions {
 /**
  * Message text with links, code blocks, and @mentions that open the person's
  * profile card. Without `actions` (a forwarded original), mentions are quiet,
- * non-interactive highlights.
+ * non-interactive highlights. Memoized: rows re-render on hover and focus, and
+ * parsing (code highlighting included) only depends on these props.
  */
-export function MessageText({
+export const MessageText = memo(function MessageText({
   message,
   mentionNames,
   actions,
@@ -181,7 +182,7 @@ export function MessageText({
       </Fragment>
     );
   });
-}
+});
 
 export function PinMarker({
   author,
