@@ -486,7 +486,7 @@ pub fn draw(
         let b = rect(width - 40.0, y, width - 12.0, y + 28.0);
         let on = hover == Some(Spot::New);
         if on {
-            fill_round(dc, b, 6.0, &g.brushes.hover);
+            fill_round(dc, b, RADIUS, &g.brushes.hover);
         }
         let i = rect(b.left + 5.0, b.top + 5.0, b.right - 5.0, b.bottom - 5.0);
         crate::icons::draw(
@@ -506,9 +506,9 @@ pub fn draw(
         let r = rect(12.0, y, width - 12.0, y + ROW_H);
         let lit = matches!(hover, Some(Spot::Row(j) | Spot::Options(j)) if j == k);
         if row.active {
-            fill_round(dc, r, 6.0, &g.brushes.selected);
+            fill_round(dc, r, RADIUS, &g.brushes.selected);
         } else if lit {
-            fill_round(dc, r, 6.0, &g.brushes.hover);
+            fill_round(dc, r, RADIUS, &g.brushes.hover);
         }
         let (cx, cy) = (r.left + INSET + 10.0, y + ROW_H / 2.0);
         if let RowKind::Requests { open } = row.kind {
@@ -554,7 +554,7 @@ pub fn draw(
         if row.menu() && (lit || menu == Some(k)) {
             let b = rect(r.right - 32.0, cy - 12.0, r.right - 8.0, cy + 12.0);
             if hover == Some(Spot::Options(k)) || menu == Some(k) {
-                fill_round(dc, b, 6.0, &g.brushes.hover);
+                fill_round(dc, b, RADIUS - 4.0, &g.brushes.hover);
             }
             crate::icons::draw(
                 dc,
@@ -639,7 +639,7 @@ fn badge(g: &Gfx, dc: &ID2D1DeviceContext, n: u64, right: f32, cy: f32) -> Resul
     let l = g.layout(&gfx::wide(&label), &g.formats.badge, 1e6)?;
     let w = gfx::metrics(&l).widthIncludingTrailingWhitespace + 12.0;
     let b = rect(right - w, cy - 9.0, right, cy + 9.0);
-    fill_round(dc, b, 8.0, &g.brushes.terracotta);
+    fill_round(dc, b, RADIUS_PILL, &g.brushes.terracotta);
     // The badge format centres its text in the layout's box.
     unsafe {
         l.SetMaxWidth(w)?;
@@ -1087,8 +1087,8 @@ impl App {
         )?;
         let h = (gfx::metrics(&l).height + 12.0).max(32.0);
         let r = rect(0.5, 0.5, w - 0.5, h - 0.5);
-        fill_round(dc, r, 10.0, &g.brushes.surface);
-        stroke_round(dc, r, 10.0, &g.brushes.border);
+        fill_round(dc, r, RADIUS, &g.brushes.surface);
+        stroke_round(dc, r, RADIUS, &g.brushes.border);
         let cy = h / 2.0;
         crate::icons::draw(
             dc,
@@ -1725,13 +1725,13 @@ impl App {
         self.dm_menu_p.draw(s, |dc| {
             unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
             let r = rect(0.5, 0.5, mw - 0.5, mh - 0.5);
-            fill_round(dc, r, RADIUS, &g.brushes.surface);
-            stroke_round(dc, r, RADIUS, &g.brushes.border);
+            fill_round(dc, r, RADIUS_POPOVER, &g.brushes.surface);
+            stroke_round(dc, r, RADIUS_POPOVER, &g.brushes.border);
             for (k, item) in items.iter().enumerate() {
                 let (x, y, w, h) = (6.0, 6.0 + k as f32 * MENU_ITEM_H, mw - 12.0, MENU_ITEM_H);
                 let live = item.usable(enabled);
                 if live && hover == Some(k) {
-                    fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
                 }
                 // Each item's icon leads, labels line up after it; choices
                 // sit under their heading, the current one ticked.

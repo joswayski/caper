@@ -13,7 +13,7 @@ import AppKit
     init(_ gif: ChatGif, show: @escaping (MediaViewerRequest) -> Void) {
         self.gif = gif; self.show = show; super.init(frame: .zero)
         wantsLayer = true; layer?.addSublayer(image.layer); addSubview(label); label.isHidden = true
-        layer?.masksToBounds = true; layer?.cornerRadius = gif.kind == .sticker ? 0 : 8
+        layer?.masksToBounds = true; layer?.cornerRadius = gif.kind == .sticker ? 0 : CaperTheme.Radius.item
         image.failed = { [weak self] failed in self?.failed = failed; self?.label.isHidden = !failed; self?.invalidateIntrinsicContentSize() }
         setAccessibilityIdentifier("message-gif"); translatesAutoresizingMaskIntoConstraints = false
     }
@@ -134,7 +134,7 @@ import UIKit
     init(_ gif: ChatGif, show: @escaping (MediaViewerRequest) -> Void) {
         self.gif = gif; self.show = show; super.init(frame: .zero)
         layer.addSublayer(image.layer); addSubview(label); label.isHidden = true; clipsToBounds = true
-        layer.cornerRadius = gif.kind == .sticker ? 0 : 8
+        layer.cornerRadius = gif.kind == .sticker ? 0 : CaperTheme.Radius.item
         image.failed = { [weak self] failed in
             guard let self else { return }
             self.failed = failed; self.label.isHidden = !failed

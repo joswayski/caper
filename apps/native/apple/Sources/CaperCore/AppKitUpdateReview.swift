@@ -57,7 +57,7 @@ import AppKit
     private func build() {
         card.wantsLayer = true
         card.layer?.backgroundColor = AppKitKit.surface.cgColor
-        card.layer?.cornerRadius = 8
+        card.layer?.cornerRadius = CaperTheme.Radius.dialog
         card.layer?.borderColor = AppKitKit.border.cgColor
         card.layer?.borderWidth = 1
         card.translatesAutoresizingMaskIntoConstraints = false

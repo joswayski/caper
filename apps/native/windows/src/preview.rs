@@ -80,19 +80,24 @@ pub fn draw(
     card: D2D_RECT_F,
     remove_hover: bool,
 ) -> Result<()> {
-    fill_round(dc, card, 8.0, &g.solid(crate::theme::surface_raised())?);
-    stroke_round(dc, card, 8.0, &g.brushes.border);
+    fill_round(
+        dc,
+        card,
+        crate::theme::RADIUS_CARD,
+        &g.solid(crate::theme::surface_raised())?,
+    );
+    stroke_round(dc, card, crate::theme::RADIUS_CARD, &g.brushes.border);
     let mut x = card.left + 8.0;
     if image(embed).is_some() {
         let t = rect(x, card.top + 8.0, x + THUMB, card.top + 8.0 + THUMB);
         fill_round(
             dc,
             t,
-            6.0,
+            crate::theme::RADIUS_ITEM,
             &alpha(dc, crate::theme::surface_composer(), 1.0)?,
         );
         if let Some(b) = thumb {
-            cover(dc, b, t, 6.0)?;
+            cover(dc, b, t, crate::theme::RADIUS_ITEM)?;
         }
         x = t.right + 10.0;
     }
@@ -133,8 +138,13 @@ pub fn draw(
         y += gfx::metrics(&l).height + 2.0;
     }
     let r = remove_rect(card);
-    fill_round(dc, r, 8.0, &g.solid(crate::theme::surface_raised())?);
-    stroke_round(dc, r, 8.0, &g.brushes.border);
+    fill_round(
+        dc,
+        r,
+        crate::theme::RADIUS,
+        &g.solid(crate::theme::surface_raised())?,
+    );
+    stroke_round(dc, r, crate::theme::RADIUS, &g.brushes.border);
     icons::draw(
         dc,
         Icon::Close,

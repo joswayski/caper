@@ -384,8 +384,8 @@ impl Dialog {
                         (crate::theme::surface_raised(), crate::theme::border())
                     };
                     let body = rect(x, y, x + w, y + h);
-                    fill_round(dc, body, 7.0, &g.solid(fill)?);
-                    stroke_round(dc, body, 7.0, &g.solid(border)?);
+                    fill_round(dc, body, RADIUS, &g.solid(fill)?);
+                    stroke_round(dc, body, RADIUS, &g.solid(border)?);
                     let l = layout(g, &self.history_text(*part), &g.formats.picker, w - 20.0)?;
                     crate::text::draw(
                         dc,

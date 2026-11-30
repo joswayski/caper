@@ -6,7 +6,7 @@ import Wordmark from "../components/Wordmark";
 const CONTACT = "privacy@caper.chat";
 const UPDATED = "November 29, 2026";
 const LINK =
-  "rounded-[2px] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4";
+  "rounded-[var(--radius-small)] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4";
 
 export const Route = createFileRoute("/privacy")({
   head: () => ({ meta: [{ title: "Privacy — Caper" }] }),

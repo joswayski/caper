@@ -180,7 +180,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private func applyWide() {
         NSLayoutConstraint.deactivate(wide ? phoneConstraints : wideConstraints)
         NSLayoutConstraint.activate(wide ? wideConstraints : phoneConstraints)
-        card.layer.cornerRadius = wide ? 0 : 16
+        card.layer.cornerRadius = wide ? 0 : CaperTheme.Radius.canvas
         [sidebarColumn, railRule, sidebarRule].forEach { $0.isHidden = !wide }
         if isViewLoaded { render() }
     }
@@ -211,8 +211,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
 
     private func buildCard() {
         card.backgroundColor = UIKitStyle.sidebar
-        card.layer.cornerRadius = 16
-        card.layer.cornerCurve = .continuous
+        card.layer.cornerRadius = CaperTheme.Radius.canvas
         card.clipsToBounds = true
         card.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(card)
@@ -527,7 +526,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         ]
         box.axis = .vertical
         box.backgroundColor = UIKitStyle.raised
-        box.layer.cornerRadius = 6
+        box.layer.cornerRadius = CaperTheme.Radius.control
         box.layer.borderWidth = 1
         box.layer.borderColor = UIKitStyle.border.cgColor
         box.clipsToBounds = true
@@ -1325,7 +1324,7 @@ final class DirectRowCell: UICollectionViewListCell {
         }
         var background = UIBackgroundConfiguration.listPlainCell()
         background.backgroundColor = selected ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
-        background.cornerRadius = 6
+        background.cornerRadius = CaperTheme.Radius.control
         background.backgroundInsets = NSDirectionalEdgeInsets(top: 1, leading: 16, bottom: 1, trailing: 16)
         backgroundConfiguration = background
     }
@@ -1535,8 +1534,7 @@ final class AccountPanelRow: UIControl {
         self.action = action
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerRadius = 8
-        layer.cornerCurve = .continuous
+        layer.cornerRadius = CaperTheme.Radius.control
         icon.image = image?.resized(to: 16).withRenderingMode(.alwaysTemplate)
         icon.tintColor = UIKitStyle.muted
         icon.contentMode = .center

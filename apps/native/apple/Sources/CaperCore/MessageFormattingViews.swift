@@ -33,7 +33,7 @@ struct NativeMessageComposer: View {
                     }
                 }
                 .font(.system(size: 15, weight: .medium))
-                .background(CaperTheme.surface).clipShape(RoundedRectangle(cornerRadius: 8))
+                .background(CaperTheme.surface).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.popover))
                 .disabled(!editable)
             }
             NativeMessageTextEditor(text: $text, placeholder: placeholder, controller: controller,

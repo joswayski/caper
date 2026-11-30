@@ -79,7 +79,7 @@ import chat.caper.android.ui.primaryButtonColors
         viewModel.answerOfficialOffer(join) { error = it; pending = null }
     }
     CaperDialog("Welcome to Caper", close, busy = pending != null) {
-        Surface(Modifier.size(56.dp).clearAndSetSemantics {}, color = SurfaceRaised, shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, Border)) {
+        Surface(Modifier.size(56.dp).clearAndSetSemantics {}, color = SurfaceRaised, shape = PictureShape, border = BorderStroke(1.dp, Border)) {
             SpaceTileFace(space.name, space.iconAsset, space.iconUrl, 56.dp, TextMuted, fontSize = 22.sp)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {

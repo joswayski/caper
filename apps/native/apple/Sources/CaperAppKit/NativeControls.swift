@@ -202,8 +202,8 @@ final class NativeButton: NSButton, HoverSyncing {
         isBordered = false
         font = NativeStyle.font(14, bold: primary)
         wantsLayer = true
-        layer?.cornerRadius = primary ? 16 : 8
-        hoverWash.cornerRadius = primary ? 16 : 8
+        layer?.cornerRadius = primary ? 16 : CaperTheme.Radius.control
+        hoverWash.cornerRadius = primary ? 16 : CaperTheme.Radius.control
         hoverWash.isHidden = true
         layer?.addSublayer(hoverWash)
         applyThemeColors()
@@ -304,7 +304,7 @@ final class NativeButton: NSButton, HoverSyncing {
         super.layout()
         CATransaction.begin(); CATransaction.setDisableActions(true)
         let focused = window?.firstResponder === self
-        let radius = isPrimary ? min(bounds.height / 2, 18) : (layer?.cornerRadius ?? 8)
+        let radius = isPrimary ? min(bounds.height / 2, 18) : (layer?.cornerRadius ?? CaperTheme.Radius.control)
         if isPrimary { layer?.cornerRadius = radius }
         hoverWash.cornerRadius = radius
         hoverWash.frame = bounds

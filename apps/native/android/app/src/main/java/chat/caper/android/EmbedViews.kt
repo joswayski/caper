@@ -15,7 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -84,8 +83,8 @@ internal class LinkPreview(val embed: ChatEmbed?, val remove: () -> Unit, val re
     return LinkPreview(embed, remove = { removed = link }, removed = { text -> removed != null && previewLink(text) == removed })
 }
 
-/** Inner media corners, inside the card's 8dp ones (web's `.chat-embed-media`). */
-private val EmbedMediaShape = RoundedCornerShape(6.dp)
+/** Inner media corners, inside the card's (web's `.chat-embed-media`). */
+private val EmbedMediaShape = ItemShape
 
 /**
  * A message's link preview cards (docs/media.md "Link embeds"), drawn from blocks in order;
@@ -120,7 +119,7 @@ private val EmbedMediaShape = RoundedCornerShape(6.dp)
     key(embed.url) {
         Box(Modifier.entrance(MOTION_BASE, dy = 4.dp).padding(start = 8.dp, end = 8.dp, bottom = 8.dp).fillMaxWidth()) {
             Row(
-                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(SurfaceRaised).border(1.dp, Border, MaterialTheme.shapes.small)
+                Modifier.fillMaxWidth().clip(CardShape).background(SurfaceRaised).border(1.dp, Border, CardShape)
                     .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 36.dp)
                     .semantics(mergeDescendants = true) { contentDescription = "${embed.site.name}: $title" },
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -152,7 +151,7 @@ private val EmbedMediaShape = RoundedCornerShape(6.dp)
         ?: embed.blocks.firstNotNullOfOrNull { (it as? EmbedBlock.Author)?.name } ?: embed.site.name
     val thumbnail = embed.blocks.firstNotNullOfOrNull { block -> (block as? EmbedBlock.Images)?.takeIf { it.thumbnail } }
     Row(
-        modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(Surface).border(1.dp, Border, MaterialTheme.shapes.small)
+        modifier.fillMaxWidth().clip(CardShape).background(Surface).border(1.dp, Border, CardShape)
             .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp)
             .semantics { contentDescription = "${embed.site.name}: $heading" },
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -285,7 +284,7 @@ private val EmbedMediaShape = RoundedCornerShape(6.dp)
         else {
             PlayBadge()
             durationLabel(block.durationMs?.toLong())?.let {
-                Text(it, Modifier.align(Alignment.BottomEnd).padding(6.dp).background(Blackout.copy(alpha = 0.72f), MaterialTheme.shapes.extraSmall)
+                Text(it, Modifier.align(Alignment.BottomEnd).padding(6.dp).background(Blackout.copy(alpha = 0.72f), SmallShape)
                     .padding(horizontal = 5.dp, vertical = 2.dp), color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }

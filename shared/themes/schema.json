@@ -77,7 +77,8 @@
     },
     "radii": {
       "type": "object",
-      "required": ["canvas", "card", "composer", "control", "pill", "avatar"]
+      "required": ["small", "item", "control", "popover", "card", "canvas", "dialog", "composer", "pill", "avatar"],
+      "description": "Corner radii in px on one concentric scale: an element nested in a padded container takes the container radius minus the padding (popover 13 - 5 = item 8). small: checkboxes, badges, inline code; item: menu rows, tooltips, list rows; control: buttons, inputs; popover: menus and pickers; card: cards and media; canvas and dialog: the app canvas and modal dialogs; composer: the message composer; pill and avatar: fully rounded shapes, outside the scale."
     }
   }
 }

@@ -77,7 +77,7 @@ import AppKit
         reply.orientation = .horizontal; reply.alignment = .centerY; reply.spacing = 8; reply.distribution = .fill
         reply.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 6)
         reply.wantsLayer = true; reply.layer?.backgroundColor = NSColor(CaperTheme.replyDraft).cgColor
-        reply.layer?.borderColor = AppKitKit.border.cgColor; reply.layer?.borderWidth = 1; reply.layer?.cornerRadius = 8
+        reply.layer?.borderColor = AppKitKit.border.cgColor; reply.layer?.borderWidth = 1; reply.layer?.cornerRadius = CaperTheme.Radius.control
         reply.layer?.masksToBounds = true
         // Web's border-left accent, following the card's rounded edge.
         replyAccent.backgroundColor = CaperThemeStore.accentColor.cgColor; reply.layer?.addSublayer(replyAccent)
@@ -151,6 +151,7 @@ import AppKit
         orientation = .vertical; alignment = .leading
         let text = AppKitKit.stack([site, title, detail], spacing: 2)
         image.imageScaling = .scaleProportionallyUpOrDown; image.setAccessibilityElement(false)
+        image.wantsLayer = true; image.layer?.cornerRadius = CaperTheme.Radius.item; image.layer?.masksToBounds = true
         image.widthAnchor.constraint(equalToConstant: 56).isActive = true
         image.heightAnchor.constraint(equalToConstant: 56).isActive = true
         let remove = AppKitKitButton("", kind: .plain) { chat.removeComposerLinkPreview(inThread: inThread) }
@@ -159,7 +160,7 @@ import AppKit
         card.orientation = .horizontal; card.alignment = .top; card.spacing = 10
         card.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         [image, text, remove].forEach(card.addArrangedSubview)
-        card.wantsLayer = true; card.layer?.cornerRadius = 8; card.layer?.borderWidth = 1
+        card.wantsLayer = true; card.layer?.cornerRadius = CaperTheme.Radius.card; card.layer?.borderWidth = 1
         card.layer?.borderColor = AppKitKit.border.cgColor; card.layer?.backgroundColor = AppKitKit.raised.cgColor
         addArrangedSubview(card); AppKitKit.fillWidth(card, of: self)
         setAccessibilityIdentifier(inThread ? "thread-link-preview" : "composer-link-preview"); render()
@@ -233,7 +234,7 @@ import UIKit
         cancel.widthAnchor.constraint(equalToConstant: 44).isActive = true
         reply.axis = .horizontal; reply.alignment = .center; reply.spacing = 7
         reply.layoutMargins = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 0); reply.isLayoutMarginsRelativeArrangement = true
-        reply.backgroundColor = UIColor(CaperTheme.replyDraft); reply.layer.cornerRadius = 8
+        reply.backgroundColor = UIColor(CaperTheme.replyDraft); reply.layer.cornerRadius = CaperTheme.Radius.control
         reply.layer.borderColor = UIColor(CaperTheme.border).cgColor; reply.layer.borderWidth = 1
         reply.addArrangedSubview(words); reply.addArrangedSubview(cancel)
         [reply, notice, voice, waiting, files].forEach(addArrangedSubview)
@@ -277,7 +278,7 @@ private final class NativeComposerControllerBox { weak var value: UIViewControll
         axis = .vertical
         [site, title, detail].forEach { $0.numberOfLines = 1 }
         let words = UIStackView(arrangedSubviews: [site, title, detail]); words.axis = .vertical; words.spacing = 2
-        image.contentMode = .scaleAspectFill; image.clipsToBounds = true; image.layer.cornerRadius = 6
+        image.contentMode = .scaleAspectFill; image.clipsToBounds = true; image.layer.cornerRadius = CaperTheme.Radius.item
         image.widthAnchor.constraint(equalToConstant: 56).isActive = true; image.heightAnchor.constraint(equalToConstant: 56).isActive = true
         let remove = UIKitMessageDialog.button("×") { chat.removeComposerLinkPreview(inThread: inThread) }
         remove.accessibilityLabel = "Remove link preview"; remove.widthAnchor.constraint(equalToConstant: 44).isActive = true
@@ -285,7 +286,7 @@ private final class NativeComposerControllerBox { weak var value: UIViewControll
         card.alignment = .top; card.spacing = 10; card.isLayoutMarginsRelativeArrangement = true
         card.layoutMargins = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 4)
         card.backgroundColor = UIColor(CaperTheme.raised); card.layer.borderColor = UIColor(CaperTheme.border).cgColor
-        card.layer.borderWidth = 1; card.layer.cornerRadius = 8
+        card.layer.borderWidth = 1; card.layer.cornerRadius = CaperTheme.Radius.card
         addArrangedSubview(card); accessibilityIdentifier = inThread ? "thread-link-preview" : "composer-link-preview"; render()
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

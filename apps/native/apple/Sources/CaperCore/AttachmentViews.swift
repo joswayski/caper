@@ -381,7 +381,7 @@ struct ReplyAttachmentThumbnail: View {
                     .font(.system(size: 14)).foregroundStyle(CaperTheme.muted)
             }
         }
-        .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 6))
+        .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
         .accessibilityHidden(true)
         .task(id: source) {
             image = nil
@@ -421,10 +421,10 @@ struct MessageAttachmentsView: View {
                             let right = abs(cell.maxX - 480) < 0.01
                             let bottom = abs(cell.maxY - height) < 0.01
                             let shape = UnevenRoundedRectangle(
-                                topLeadingRadius: cell.minX == 0 && cell.minY == 0 ? 12 : 1,
-                                bottomLeadingRadius: cell.minX == 0 && bottom ? 12 : 1,
-                                bottomTrailingRadius: right && bottom ? 12 : 1,
-                                topTrailingRadius: right && cell.minY == 0 ? 12 : 1)
+                                topLeadingRadius: cell.minX == 0 && cell.minY == 0 ? CaperTheme.Radius.item : 1,
+                                bottomLeadingRadius: cell.minX == 0 && bottom ? CaperTheme.Radius.item : 1,
+                                bottomTrailingRadius: right && bottom ? CaperTheme.Radius.item : 1,
+                                topTrailingRadius: right && cell.minY == 0 ? CaperTheme.Radius.item : 1)
                             attachmentView(attachment)
                                 .environment(\.sentGalleryCell, true)
                                 .frame(width: geometry.size.width, height: geometry.size.height)
@@ -652,8 +652,8 @@ private struct AttachmentFrame: ViewModifier {
             .aspectRatio(CGSize(width: size.width, height: size.height), contentMode: .fit)
             .overlay { content }
             .background(CaperTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).stroke(CaperTheme.border))
             .frame(maxWidth: size.width, alignment: .leading)
         }
     }
@@ -680,7 +680,7 @@ private struct AttachmentSpoilerView: View {
             } else {
                 SpoilerThumbnail(image: nil, revealHint: true, emphasized: hovered)
                     .frame(maxWidth: .infinity, minHeight: 80, maxHeight: 80)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
             }
         }
         .accessibilityHidden(true)
@@ -765,8 +765,8 @@ struct SpoilerLabel: View {
         }
         .foregroundStyle(CaperTheme.text)
         .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(CaperTheme.blackout.opacity(emphasized ? 0.98 : 0.9), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(emphasized ? CaperTheme.muted : CaperTheme.border))
+        .background(CaperTheme.blackout.opacity(emphasized ? 0.98 : 0.9), in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(emphasized ? CaperTheme.muted : CaperTheme.border))
     }
 }
 
@@ -928,8 +928,8 @@ private struct AttachmentAudioView: View {
         .padding(10)
         .frame(maxWidth: 360, alignment: .leading)
         .background(CaperTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.AVPlayerItemDidPlayToEndTime)) { notification in
             guard let item = notification.object as? AVPlayerItem, item === player?.currentItem else { return }
             playing = false
@@ -1002,8 +1002,8 @@ struct AttachmentFileCard: View {
         .padding(10)
         .frame(maxWidth: 360, alignment: .leading)
         .background(CaperTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
     }
 }
 
@@ -1041,7 +1041,7 @@ private struct AttachmentProcessingView: View {
                     }
                     .foregroundStyle(CaperTheme.text)
                     .padding(.horizontal, 10).padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(preview == nil ? 0 : 0.6)))
+                    .background(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).fill(Color.black.opacity(preview == nil ? 0 : 0.6)))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .modifier(AttachmentFrame(attachment: attachment, fallback: (240, 180)))
@@ -1057,8 +1057,8 @@ private struct AttachmentProcessingView: View {
                 .padding(10)
                 .frame(maxWidth: 360, alignment: .leading)
                 .background(CaperTheme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+                .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
             }
         }
         .accessibilityElement(children: .ignore)
@@ -1094,8 +1094,8 @@ private struct AttachmentFailedCard: View {
         .padding(10)
         .frame(maxWidth: 360, alignment: .leading)
         .background(CaperTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
         .accessibilityElement(children: .combine)
     }
 }
@@ -1394,8 +1394,8 @@ private struct MediaViewerButton: ButtonStyle {
             .frame(width: labelled ? nil : 36, height: 36)
             .background {
                 if labelled {
-                    RoundedRectangle(cornerRadius: 8).fill(CaperTheme.blackout.opacity(configuration.isPressed ? 0.98 : 0.9))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+                    RoundedRectangle(cornerRadius: CaperTheme.Radius.control).fill(CaperTheme.blackout.opacity(configuration.isPressed ? 0.98 : 0.9))
+                        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
                 } else {
                     Circle().fill(Color.black.opacity(configuration.isPressed ? 0.8 : 0.55))
                         .overlay(Circle().stroke(Color.white.opacity(0.14)))
@@ -1428,7 +1428,7 @@ struct AttachmentDraftsView: View {
                 Text(failed == 1 ? "1 file failed to upload. Send will retry it, or you can remove it." : "\(failed) files failed to upload. Send will retry them, or you can remove them.")
                     .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.terracottaBright)
                     .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(CaperTheme.terracotta.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    .background(CaperTheme.terracotta.opacity(0.12), in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
             }
             ForEach(files.filter { $0.error == AttachmentMetadata.refusalMessage }) { draft in
                 Text("\(draft.spoiler ? "Spoiler attachment" : draft.name): \(AttachmentMetadata.refusalMessage)")
@@ -1630,8 +1630,8 @@ struct StagedFileChip: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CaperTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(failed ? Color(red: 138/255, green: 67/255, blue: 52/255) : CaperTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).stroke(failed ? Color(red: 138/255, green: 67/255, blue: 52/255) : CaperTheme.border))
         // Retry sits above the corners, so a tap where their targets meet retries rather than removes.
         .overlay(alignment: .topTrailing) { if removable { removeButton } }
         .overlay(alignment: .bottomLeading) { if removable { editButton } }
@@ -2160,9 +2160,9 @@ struct FileDropOverlay: View {
                 .multilineTextAlignment(.center)
                 .padding(.top, 20).padding(.bottom, 26).padding(.horizontal, 24)
                 .frame(maxWidth: 360)
-                .background(RoundedRectangle(cornerRadius: 8).fill(CaperTheme.surface))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(CaperTheme.border))
-                .overlay(Rectangle().stroke(CaperTheme.terracotta, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])).padding(9.75))
+                .background(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).fill(CaperTheme.surface))
+                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).strokeBorder(CaperTheme.border))
+                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card - 9.75).stroke(CaperTheme.terracotta, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])).padding(9.75))
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 18)
                 .opacity(shown)
                 .offset(y: 10 * (1 - FileDropMotion.easeOutCubic(pop)))
@@ -2201,8 +2201,8 @@ struct FileDropOverlay: View {
 private struct DropFileCard: View {
     let symbol: String
     var body: some View {
-        RoundedRectangle(cornerRadius: 8).fill(CaperTheme.raised)
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(CaperTheme.border))
+        RoundedRectangle(cornerRadius: CaperTheme.Radius.item).fill(CaperTheme.raised)
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).strokeBorder(CaperTheme.border))
             .overlay(Image(systemName: symbol).font(.system(size: 18, weight: .medium)).foregroundStyle(CaperTheme.muted))
             .frame(width: 54, height: 66)
     }

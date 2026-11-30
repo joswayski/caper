@@ -31,6 +31,25 @@ pub const CAPER: u32 = 0x638E46;
 pub const VOICE_GREEN: u32 = 0x4CC970;
 /// `--surface-hover`: white at 6%.
 pub const HOVER: (u32, f32) = (0xFFFFFF, 0.05);
+/// One concentric corner scale (shared/themes/schema.json radii).
+#[allow(dead_code)]
+pub const RADIUS_SMALL: f32 = 4.0;
+#[allow(dead_code)]
+pub const RADIUS_ITEM: f32 = 8.0;
+#[allow(dead_code)]
+pub const RADIUS: f32 = 10.0;
+#[allow(dead_code)]
+pub const RADIUS_POPOVER: f32 = 13.0;
+#[allow(dead_code)]
+pub const RADIUS_CARD: f32 = 16.0;
+#[allow(dead_code)]
+pub const RADIUS_CANVAS: f32 = 18.0;
+#[allow(dead_code)]
+pub const RADIUS_DIALOG: f32 = 18.0;
+#[allow(dead_code)]
+pub const RADIUS_COMPOSER: f32 = 20.0;
+#[allow(dead_code)]
+pub const RADIUS_PILL: f32 = 999.0;
 // END GENERATED THEME TOKENS
 pub const SELECTION: (u32, f32) = (0x3A6EA5, 0.55);
 
@@ -239,16 +258,6 @@ pub fn scrim() -> (u32, f32) {
     palette().scrim
 }
 
-pub const RADIUS: f32 = 10.0;
-#[allow(dead_code)]
-pub const RADIUS_CARD: f32 = 13.0;
-#[allow(dead_code)]
-pub const RADIUS_COMPOSER: f32 = 15.0;
-#[allow(dead_code)]
-pub const RADIUS_CANVAS: f32 = 16.0;
-#[allow(dead_code)]
-pub const RADIUS_PILL: f32 = 999.0;
-
 pub const RAIL_W: f32 = 60.0;
 pub const SIDEBAR_W: f32 = 280.0;
 pub const MEMBERS_W: f32 = 220.0;
@@ -278,6 +287,8 @@ pub const MEMBER_H: f32 = 46.0;
 /// the 8 a row keeps around its avatar).
 pub const OFFLINE_H: f32 = 33.0;
 pub const RAIL_ITEM: f32 = 40.0;
+/// Space rail tiles are avatar squircles (web's `--radius-avatar`, 32%).
+pub const RAIL_TILE_RADIUS: f32 = RAIL_ITEM * 0.32;
 pub const RAIL_PITCH: f32 = 47.0;
 pub const RAIL_TOP: f32 = 12.0;
 

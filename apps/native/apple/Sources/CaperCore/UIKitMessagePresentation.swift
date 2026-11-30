@@ -252,7 +252,7 @@ import Observation
         guard !rows.isEmpty else { return }
         let card = UIStackView(); card.axis = .vertical
         card.backgroundColor = UIColor(CaperTheme.surface)
-        card.layer.cornerRadius = 16; card.layer.cornerCurve = .continuous; card.clipsToBounds = true
+        card.layer.cornerRadius = CaperTheme.Radius.card; card.clipsToBounds = true
         for (index, row) in rows.enumerated() {
             if index > 0 {
                 let divider = UIView(), line = UIView()
@@ -301,7 +301,7 @@ import Observation
     /// A quick-reaction tile; your own reaction is outlined in Caper green.
     private static func reactionTile(selected: Bool, action: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.plain()
-        config.cornerStyle = .fixed; config.background.cornerRadius = 14; config.contentInsets = .zero
+        config.cornerStyle = .fixed; config.background.cornerRadius = CaperTheme.Radius.control; config.contentInsets = .zero
         let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
         button.configurationUpdateHandler = { button in
             var config = button.configuration

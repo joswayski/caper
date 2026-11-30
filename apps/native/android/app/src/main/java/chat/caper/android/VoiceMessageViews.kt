@@ -392,8 +392,8 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
     }
     val clock = VoiceMessages.playerClock(duration, (dragging?.let { seekPosition(it, duration) } ?: shown), active || dragging != null)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).background(Surface, MaterialTheme.shapes.small)
-            .border(1.dp, Border, MaterialTheme.shapes.small).padding(horizontal = 8.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).background(Surface, CardShape)
+            .border(1.dp, Border, CardShape).padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PlayPauseButton(playing, enabled, 36.dp) { VoicePlayback.toggle(context, attachment.id, urlOf, failure) }
@@ -490,8 +490,8 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
     DisposableEffect(id) { onDispose { VoicePlayback.stop(id) } }
     Row(
         Modifier.entrance(MOTION_BASE, scale = 0.94f).widthIn(max = 320.dp).fillMaxWidth().heightIn(min = 52.dp)
-            .background(Surface, MaterialTheme.shapes.small)
-            .border(1.dp, if (draft.error != null) ErrorText.copy(alpha = 0.6f) else Border, MaterialTheme.shapes.small)
+            .background(Surface, CardShape)
+            .border(1.dp, if (draft.error != null) ErrorText.copy(alpha = 0.6f) else Border, CardShape)
             .padding(start = 8.dp, top = 6.dp, bottom = 6.dp)
             .semantics { contentDescription = "${VoiceMessages.LABEL}, ${VoiceMessages.clock(duration)}" },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1031,7 +1031,7 @@ internal fun Modifier.voiceRecordingKeys(state: VoiceRecorderState): Modifier = 
 @Composable internal fun VoiceRecordingBar(state: VoiceRecorderState, modifier: Modifier = Modifier) {
     val still = reducedMotion()
     val lockDistance = with(LocalDensity.current) { VoiceMessages.LOCK_DP.dp.toPx() }
-    Column(modifier.background(SurfaceComposer, RoundedCornerShape(20.dp)).border(1.dp, Border, RoundedCornerShape(20.dp))) {
+    Column(modifier.background(SurfaceComposer, ComposerShape).border(1.dp, Border, ComposerShape)) {
         AnimatedVisibility(
             state.dictating && state.words.isNotEmpty(),
             enter = if (still) EnterTransition.None else fadeIn(tween(MOTION_FAST, easing = EaseOut)),
@@ -1214,8 +1214,8 @@ private fun mixRgb(from: Color, to: Color, t: Float, alpha: Float) = Color(
                 Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
         Column(
-            Modifier.fillMaxWidth().padding(bottom = 8.dp).background(SurfaceRaised, RoundedCornerShape(16.dp))
-                .border(1.dp, Border, RoundedCornerShape(16.dp)).padding(12.dp)
+            Modifier.fillMaxWidth().padding(bottom = 8.dp).background(SurfaceRaised, CardShape)
+                .border(1.dp, Border, CardShape).padding(12.dp)
                 .semantics(mergeDescendants = false) { liveRegion = LiveRegionMode.Polite },
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

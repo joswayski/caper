@@ -83,7 +83,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
             Row(Modifier.border(1.dp, Border, MaterialTheme.shapes.small).padding(2.dp).selectableGroup()) {
                 listOf(false to "Your time", true to "$name's time").forEach { (value, label) ->
                     val selected = zones.theirs == value
-                    Box(Modifier.clip(MaterialTheme.shapes.small).background(if (selected) Text.copy(alpha = 0.09f) else Color.Transparent)
+                    Box(Modifier.clip(ItemShape).background(if (selected) Text.copy(alpha = 0.09f) else Color.Transparent)
                         .selectable(selected, role = Role.RadioButton) { setTheirs(value) }
                         .heightIn(min = 36.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                         Text(label, color = if (selected) Text else TextMuted, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -115,7 +115,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     val own = ZoneId.systemDefault()
     val zones = ScheduleZones(scheduleAudience(timeZones, own, now), theirs, own)
     DropdownMenu(expanded, dismiss, Modifier.widthIn(min = 260.dp, max = 340.dp), containerColor = SurfaceRaised,
-        shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+        shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
         Text("Schedule message", Modifier.padding(horizontal = 12.dp, vertical = 10.dp).semantics { heading() }, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         if (zones.audience.recipientZone != null || zones.audience.notice != null)
             ScheduleAudienceHeader(zones, now, hour24, { theirs = it }, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp))
@@ -201,7 +201,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
         AlertDialog({ pickingTime = false }, confirmButton = {
             TextButton({ time = LocalTime.of(state.hour, state.minute); pickingTime = false }, colors = neutralTextButtonColors()) { Text("OK") }
         }, dismissButton = { TextButton({ pickingTime = false }, colors = neutralTextButtonColors()) { Text("Cancel") } },
-            text = { TimePicker(state) }, containerColor = Surface, shape = MaterialTheme.shapes.small)
+            text = { TimePicker(state) }, containerColor = Surface, shape = DialogShape)
     }
 }
 

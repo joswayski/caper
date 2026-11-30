@@ -322,7 +322,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
         target = self; self.action = #selector(fire)
         isBordered = false; bezelStyle = .regularSquare
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = CaperTheme.Radius.control
         focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityLabel(title)
@@ -606,7 +606,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
         font = AppKitKit.font(size, weight: .medium); textColor = AppKitKit.text
         usesSingleLineMode = true; cell?.wraps = false; cell?.isScrollable = true
         wantsLayer = true
-        layer?.cornerRadius = 8; layer?.borderWidth = 1
+        layer?.cornerRadius = CaperTheme.Radius.control; layer?.borderWidth = 1
         applyTheme()
         themeObserver = NotificationCenter.default.addObserver(
             forName: CaperThemeStore.didChangeNotification,
@@ -1077,7 +1077,7 @@ final class AppKitKitFlippedView: NSView {
     public override func draw(_ dirtyRect: NSRect) {
         let opacity: CGFloat = isEnabled ? 1 : 0.45
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        let path = NSBezierPath(roundedRect: rect, xRadius: CaperTheme.Radius.control, yRadius: CaperTheme.Radius.control)
 
         let isLight = CaperThemeStore.shared.active.isLight
         // Paper's raised surface is already white: hover darkens it instead.
@@ -1241,7 +1241,7 @@ final class AppKitKitFlippedView: NSView {
         let card = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         card.wantsLayer = true
         card.layer?.backgroundColor = AppKitKit.surface.cgColor
-        card.layer?.cornerRadius = 13
+        card.layer?.cornerRadius = CaperTheme.Radius.popover
         card.layer?.borderWidth = 1
         card.layer?.borderColor = AppKitKit.border.cgColor
         card.layer?.masksToBounds = true
@@ -1311,7 +1311,7 @@ final class AppKitKitFlippedView: NSView {
             let isSelected = i == selectedIndex
             let isHovered = i == hoveredIndex
             let pill = row.insetBy(dx: 0, dy: 1)
-            let path = NSBezierPath(roundedRect: pill, xRadius: 8, yRadius: 8)
+            let path = NSBezierPath(roundedRect: pill, xRadius: CaperTheme.Radius.item, yRadius: CaperTheme.Radius.item)
             if isHovered {
                 AppKitKit.hoverWash.setFill()
                 path.fill()

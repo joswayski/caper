@@ -274,7 +274,7 @@ import SwiftUI
         let isLight = CaperThemeStore.shared.active.isLight
         let focused = focusVisible && window?.firstResponder === self && window?.isKeyWindow == true
         let cardRect = bounds.insetBy(dx: 2, dy: 2)
-        let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 13, yRadius: 13)
+        let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: CaperTheme.Radius.card, yRadius: CaperTheme.Radius.card)
 
         var fill = pressed ? AppKitKit.composer : AppKitKit.raised
         if hovered && !pressed {
@@ -285,7 +285,7 @@ import SwiftUI
 
         if isSelected {
             let haloRect = bounds.insetBy(dx: 0.75, dy: 0.75)
-            let haloPath = NSBezierPath(roundedRect: haloRect, xRadius: 14, yRadius: 14)
+            let haloPath = NSBezierPath(roundedRect: haloRect, xRadius: CaperTheme.Radius.card + 1, yRadius: CaperTheme.Radius.card + 1)
             AppKitKit.terracottaBright.withAlphaComponent(0.26).setStroke()
             haloPath.lineWidth = 3
             haloPath.stroke()
@@ -301,7 +301,7 @@ import SwiftUI
         cardPath.stroke()
         // Keyboard focus: a dashed inner ring, distinct from the selected border.
         if focused {
-            let ring = NSBezierPath(roundedRect: cardRect.insetBy(dx: 3, dy: 3), xRadius: 10, yRadius: 10)
+            let ring = NSBezierPath(roundedRect: cardRect.insetBy(dx: 3, dy: 3), xRadius: CaperTheme.Radius.card - 3, yRadius: CaperTheme.Radius.card - 3)
             ring.lineWidth = 1.5; ring.setLineDash([4, 3], count: 2, phase: 0)
             AppKitKit.terracottaBright.setStroke(); ring.stroke()
         }
@@ -316,7 +316,7 @@ import SwiftUI
         let mutedText = CaperThemeStore.nsColor(fromHex: preset.text.muted) ?? .gray
         let actionColor = CaperThemeStore.nsColor(fromHex: preset.action.primary) ?? primaryText
 
-        let swatchPath = NSBezierPath(roundedRect: swatchRect, xRadius: 9, yRadius: 9)
+        let swatchPath = NSBezierPath(roundedRect: swatchRect, xRadius: CaperTheme.Radius.item, yRadius: CaperTheme.Radius.item)
         frameColor.setFill()
         swatchPath.fill()
         NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 0.24).setStroke()
@@ -329,9 +329,9 @@ import SwiftUI
         let convoRect = NSRect(x: sidebarRect.maxX + 5, y: inner.minY, width: inner.width - sidebarW - 5, height: inner.height)
 
         sidebarColor.setFill()
-        NSBezierPath(roundedRect: sidebarRect, xRadius: 5, yRadius: 5).fill()
+        NSBezierPath(roundedRect: sidebarRect, xRadius: CaperTheme.Radius.small, yRadius: CaperTheme.Radius.small).fill()
         convoColor.setFill()
-        NSBezierPath(roundedRect: convoRect, xRadius: 6, yRadius: 6).fill()
+        NSBezierPath(roundedRect: convoRect, xRadius: CaperTheme.Radius.small, yRadius: CaperTheme.Radius.small).fill()
 
         func drawBar(_ rect: NSRect, color: NSColor, alpha: CGFloat = 0.72) {
             color.withAlphaComponent(alpha).setFill()

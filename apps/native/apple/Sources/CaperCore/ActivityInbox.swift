@@ -189,8 +189,8 @@ struct ActivityInboxView: View {
                                 .foregroundStyle(model.activityFilter == filter ? CaperTheme.terracottaBright : CaperTheme.muted)
                                 .padding(.horizontal, 12).padding(.vertical, 8)
                                 .background(model.activityFilter == filter ? CaperTheme.terracotta.opacity(0.12) : CaperTheme.raised,
-                                            in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(model.activityFilter == filter ? CaperTheme.terracotta : CaperTheme.border))
+                                            in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+                                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(model.activityFilter == filter ? CaperTheme.terracotta : CaperTheme.border))
                         }.buttonStyle(.plain)
                             .accessibilityAddTraits(model.activityFilter == filter ? .isSelected : [])
                             .accessibilityIdentifier("activity-filter-\(filter.rawValue)")

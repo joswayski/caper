@@ -46,7 +46,7 @@
   font-size: 12px;
   font-weight: 600;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-raised);
   border: 1px solid var(--border);
   color: var(--text-muted);
@@ -77,7 +77,7 @@
 
 .loader-pill,
 .loader-action-btn {
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   background: var(--surface-raised);
   color: var(--text);
@@ -101,7 +101,7 @@
 }
 
 .loader-frame {
-  border-radius: 24px;
+  border-radius: var(--radius-canvas);
   border: 1px solid var(--border);
   background: var(--blackout);
   overflow: hidden;

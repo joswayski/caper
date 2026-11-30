@@ -127,8 +127,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         // backdrop (`ComposerBackdropView`) with only its fill and radius.
         field.translatesAutoresizingMaskIntoConstraints = false
         field.backgroundColor = UIKitStyle.composer
-        field.layer.cornerRadius = 20
-        field.layer.cornerCurve = .continuous
+        field.layer.cornerRadius = CaperTheme.Radius.composer
         field.clipsToBounds = true
         addSubview(field)
 
@@ -208,15 +207,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         addSubview(counter)
         recordingBar.isHidden = true
         recordingBar.backgroundColor = UIKitStyle.composer
-        recordingBar.layer.cornerRadius = 20
-        recordingBar.layer.cornerCurve = .continuous
+        recordingBar.layer.cornerRadius = CaperTheme.Radius.composer
         recordingBar.clipsToBounds = true
         addSubview(recordingBar)
         // Outside the clipped box, so the held microphone's lock hint can rise above it.
         addSubview(microphone)
 
-        send.layer.cornerRadius = 8
-        send.layer.cornerCurve = .continuous
+        send.layer.cornerRadius = 21 // A circle: half its 42pt side, as web's send pill.
         send.layer.borderWidth = 1
         send.accessibilityIdentifier = "send-message"
         // The paper plane's weight sits up and right of its box: nudge it to look centred.
@@ -772,7 +769,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         fieldBottomShadeMask.frame = b
         let inset = b.insetBy(dx: 1.5, dy: 1.5)
         if inset.width > 0, inset.height > 0 {
-            let radius = min(9.5, inset.width / 2, inset.height / 2)
+            let radius = min(CaperTheme.Radius.composer - 1.5, inset.width / 2, inset.height / 2)
             let path = UIBezierPath(roundedRect: inset, cornerRadius: radius).cgPath
             fieldTopRimMask.path = path
             fieldBottomShadeMask.path = path
@@ -1027,8 +1024,7 @@ final class ComposerSuggestionsList: UIView {
         translatesAutoresizingMaskIntoConstraints = false
         box.translatesAutoresizingMaskIntoConstraints = false
         box.backgroundColor = UIKitStyle.surface
-        box.layer.cornerRadius = 6
-        box.layer.cornerCurve = .continuous
+        box.layer.cornerRadius = CaperTheme.Radius.popover
         box.layer.borderWidth = 1
         box.layer.borderColor = UIKitStyle.border.cgColor
         box.clipsToBounds = true

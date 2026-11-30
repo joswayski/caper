@@ -582,8 +582,13 @@ impl Settings {
         for &(r, border) in &self.frames {
             let (x, y, w, h) = self.client(r);
             let r = rect(x, y, x + w, y + h);
-            fill_round(dc, r, 8.0, &g.solid(crate::theme::blackout())?);
-            stroke_round(dc, r, 8.0, &g.solid(border)?);
+            fill_round(
+                dc,
+                r,
+                crate::theme::RADIUS_CARD,
+                &g.solid(crate::theme::blackout())?,
+            );
+            stroke_round(dc, r, crate::theme::RADIUS_CARD, &g.solid(border)?);
         }
         Ok(())
     }

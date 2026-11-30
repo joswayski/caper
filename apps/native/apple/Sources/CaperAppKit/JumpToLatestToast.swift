@@ -15,7 +15,7 @@ import CaperCore
     init(action: @escaping () -> Void) {
         button = NativeButton(JumpToLatest.button, primary: true, action: action)
         super.init(NativeStyle.raised)
-        layer?.cornerRadius = 13
+        layer?.cornerRadius = CaperTheme.Radius.popover
         layer?.borderWidth = 1
         label.lineBreakMode = .byWordWrapping
         label.maximumNumberOfLines = 2

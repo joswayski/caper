@@ -135,8 +135,8 @@ struct PeopleSuggestionList: View {
                 }
         }
         .frame(maxWidth: .infinity)
-        .background(CaperTheme.surface).clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        .background(CaperTheme.surface).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.popover))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.popover).stroke(CaperTheme.border))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }

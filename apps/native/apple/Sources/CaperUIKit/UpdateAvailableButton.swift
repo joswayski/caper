@@ -98,8 +98,7 @@ import UIKit
         isUserInteractionEnabled = false
         isAccessibilityElement = false
         clipsToBounds = true
-        layer.cornerRadius = 8
-        layer.cornerCurve = .continuous
+        layer.cornerRadius = CaperTheme.Radius.control
         for (gradient, mask, opacity, width) in [(glow, glowMask, Float(0.12), CGFloat(4)), (edge, edgeMask, Float(0.75), CGFloat(1))] {
             gradient.colors = Self.colors.map(\.cgColor)
             gradient.startPoint = CGPoint(x: 0, y: 0.5); gradient.endPoint = CGPoint(x: 1, y: 0.5)
@@ -134,7 +133,7 @@ import UIKit
         for (gradient, mask, inset) in [(glow, glowMask, CGFloat(2)), (edge, edgeMask, CGFloat(0.5))] {
             gradient.frame = bounds
             mask.frame = bounds
-            mask.path = UIBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), cornerRadius: 8 - inset).cgPath
+            mask.path = UIBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), cornerRadius: CaperTheme.Radius.control - inset).cgPath
         }
         sweep.bounds = CGRect(x: 0, y: 0, width: 56, height: bounds.height * 3)
         sweep.position = CGPoint(x: -80, y: -bounds.height)

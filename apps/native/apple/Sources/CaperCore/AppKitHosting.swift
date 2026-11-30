@@ -693,7 +693,7 @@ private final class AppKitPointerPassthroughView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = CaperThemeStore.baseColor.cgColor
-        layer?.cornerRadius = 8; layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
+        layer?.cornerRadius = CaperTheme.Radius.item; layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
         layer?.shadowColor = NSColor.black.cgColor; layer?.shadowOpacity = 0.35; layer?.shadowRadius = 8; layer?.shadowOffset = CGSize(width: 0, height: -3)
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)

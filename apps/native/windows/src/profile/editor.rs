@@ -577,20 +577,25 @@ impl Dialog {
                     let enabled = self.profile_enabled(p);
                     let picture = rect(x, y, x + PICTURE, y + PICTURE);
                     if let Some(d) = &e.draft {
-                        avatars::draw(dc, &d.preview.avatar(), picture, RADIUS);
+                        avatars::draw(dc, &d.preview.avatar(), picture, PICTURE * 0.3);
                     }
                     if e.focus == p || e.menu_open {
                         let ring = rect(x - 3.0, y - 3.0, x + PICTURE + 3.0, y + PICTURE + 3.0);
-                        stroke_round(dc, ring, RADIUS + 3.0, &g.brushes.terracotta);
+                        stroke_round(dc, ring, PICTURE * 0.3 + 3.0, &g.brushes.terracotta);
                     } else if enabled && self.hover == Some(p) {
-                        stroke_round(dc, picture, RADIUS, &g.solid(crate::theme::text_muted())?);
+                        stroke_round(
+                            dc,
+                            picture,
+                            PICTURE * 0.3,
+                            &g.solid(crate::theme::text_muted())?,
+                        );
                     }
                     // The badge, cut out from the card by a 3-DIP ring of its surface.
                     let (bx, by) = (x + w - BADGE, y + h - BADGE);
                     fill_round(
                         dc,
                         rect(bx, by, bx + BADGE, by + BADGE),
-                        8.0,
+                        RADIUS + 3.0,
                         &g.brushes.surface,
                     );
                     let fill = if !enabled {
@@ -601,7 +606,7 @@ impl Dialog {
                         crate::theme::action()
                     };
                     let inner = rect(bx + 3.0, by + 3.0, bx + BADGE - 3.0, by + BADGE - 3.0);
-                    fill_round(dc, inner, 6.0, &g.solid(fill)?);
+                    fill_round(dc, inner, RADIUS, &g.solid(fill)?);
                     let icon = BADGE / 2.0 - 7.5;
                     crate::icons::draw(
                         dc,
@@ -621,12 +626,12 @@ impl Dialog {
                         && let Some((mx, my, mw, mh)) = menu
                     {
                         let panel = rect(mx - 4.0, my - 4.0, mx + mw + 4.0, my + mh + 4.0);
-                        fill_round(dc, panel, RADIUS, &g.brushes.raised);
-                        stroke_round(dc, panel, RADIUS, &g.brushes.border);
+                        fill_round(dc, panel, RADIUS_POPOVER, &g.brushes.raised);
+                        stroke_round(dc, panel, RADIUS_POPOVER, &g.brushes.border);
                     }
                     let enabled = self.profile_enabled(p);
                     if enabled && (self.hover == Some(p) || e.focus == p) {
-                        fill_round(dc, r, 6.0, &g.brushes.hover);
+                        fill_round(dc, r, RADIUS_ITEM, &g.brushes.hover);
                     }
                     let l = layout(g, &self.profile_name(p), &g.formats.button, w - 24.0)?;
                     let color = if !enabled {
@@ -653,14 +658,14 @@ impl Dialog {
                             &Some(photo.avatar_url.clone()),
                         ),
                         r,
-                        RADIUS,
+                        (r.right - r.left) * 0.3,
                     );
                     if e.focus == p
                         || e.draft.as_ref().is_some_and(|d| {
                             d.preview.avatar_asset.as_ref() == Some(&photo.avatar_asset)
                         })
                     {
-                        stroke_round(dc, r, RADIUS, &g.brushes.terracotta);
+                        stroke_round(dc, r, (r.right - r.left) * 0.3, &g.brushes.terracotta);
                     }
                 } else {
                     let enabled = self.profile_enabled(p);

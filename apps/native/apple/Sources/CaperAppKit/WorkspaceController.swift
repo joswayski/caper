@@ -1689,8 +1689,7 @@ private final class AppKitComposerField: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 20
-        layer?.cornerCurve = .continuous
+        layer?.cornerRadius = CaperTheme.Radius.composer
         layer?.masksToBounds = true
         // Unflipped: (0.5, 1) is top and (0.5, 0) is bottom.
         sheen.startPoint = CGPoint(x: 0.5, y: 1)
@@ -1948,7 +1947,7 @@ private final class AppKitTypingDots: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = CaperTheme.Radius.popover
         layer?.borderWidth = 1
         layer?.masksToBounds = false
         let shadow = NSShadow()
@@ -1972,6 +1971,12 @@ private final class AppKitTypingDots: NSView {
             buttons.append((button, item))
             x += buttonSize
         }
+        // Segments are flush with the toolbar: only its outer corners are
+        // rounded, in the toolbar's own radius, so a hover wash stays inside it.
+        buttons.first?.button.layer?.cornerRadius = CaperTheme.Radius.popover
+        buttons.first?.button.layer?.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        buttons.last?.button.layer?.cornerRadius = CaperTheme.Radius.popover
+        buttons.last?.button.layer?.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         applyTheme()
     }
 
@@ -2022,7 +2027,7 @@ private final class AppKitTypingDots: NSView {
         imagePosition = .imageOnly
         focusRingType = .none
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = 0
         if item.style == .strikethrough {
             image = Self.strikethroughImage()
         } else {

@@ -443,15 +443,15 @@ impl Picker {
         unsafe {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             let body = rect(0.0, 0.0, W, H);
-            fill_round(dc, body, RADIUS, &g.brushes.surface);
-            stroke_round(dc, body, RADIUS, &g.brushes.border);
+            fill_round(dc, body, RADIUS_POPOVER, &g.brushes.surface);
+            stroke_round(dc, body, RADIUS_POPOVER, &g.brushes.border);
             let title = g.layout(&gfx::wide("GIFs and stickers"), &g.formats.section, 1e6)?;
             let th = gfx::metrics(&title).height;
             crate::text::draw(dc, &title, M, M + (30.0 - th) / 2.0, &g.brushes.text);
             let (cx, cy, cw, ch) = self.local(GPart::Close);
             let close_hover = self.hover == Some(GPart::Close);
             if close_hover {
-                fill_round(dc, rect(cx, cy, cx + cw, cy + ch), 6.0, &g.brushes.hover);
+                fill_round(dc, rect(cx, cy, cx + cw, cy + ch), RADIUS, &g.brushes.hover);
             }
             icons::draw(
                 dc,
@@ -471,7 +471,7 @@ impl Picker {
                     fill_round(
                         dc,
                         rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0),
-                        8.0,
+                        RADIUS_ITEM,
                         &g.brushes.hover,
                     );
                 }
@@ -498,7 +498,7 @@ impl Picker {
             }
             let (sx, sy, sw, sh) = self.local(GPart::Search);
             let field = rect(sx, sy, sx + sw, sy + sh);
-            fill_round(dc, field, 7.0, &g.brushes.composer);
+            fill_round(dc, field, RADIUS, &g.brushes.composer);
             let stroke = if self.search.focused {
                 g.brushes.terracotta.clone()
             } else if self.hover == Some(GPart::Search) {
@@ -506,7 +506,7 @@ impl Picker {
             } else {
                 g.brushes.border.clone()
             };
-            stroke_round(dc, field, 7.0, &stroke);
+            stroke_round(dc, field, RADIUS, &stroke);
             dc.PushAxisAlignedClip(
                 &rect(sx + 2.0, sy + 1.0, sx + sw - 2.0, sy + sh - 1.0),
                 D2D1_ANTIALIAS_MODE_ALIASED,
@@ -528,10 +528,10 @@ impl Picker {
                 let sticker = self.items[i].1.kind == Kind::Sticker;
                 if sticker {
                     if hovered {
-                        fill_round(dc, r, 8.0, &g.brushes.hover);
+                        fill_round(dc, r, RADIUS_ITEM, &g.brushes.hover);
                     }
                 } else {
-                    fill_round(dc, r, 8.0, &g.brushes.raised);
+                    fill_round(dc, r, RADIUS_ITEM, &g.brushes.raised);
                 }
                 if let Some(media) = media.as_deref_mut() {
                     let due = paint(
@@ -552,8 +552,8 @@ impl Picker {
                     dc.DrawRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: rect(x + 1.0, y + 1.0, x + w - 1.0, y + h - 1.0),
-                            radiusX: 8.0,
-                            radiusY: 8.0,
+                            radiusX: RADIUS_ITEM,
+                            radiusY: RADIUS_ITEM,
                         },
                         &g.brushes.terracotta_bright,
                         2.0,
@@ -639,7 +639,7 @@ fn paint(
         match state {
             ImageState::Ready(_) => {
                 if let Some(bmp) = media.texture(&key) {
-                    contain(dc, bmp, r, 8.0)?;
+                    contain(dc, bmp, r, RADIUS_ITEM)?;
                 }
                 return Ok(next);
             }

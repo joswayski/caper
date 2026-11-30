@@ -327,14 +327,14 @@ private val FrameSide = 112.dp
                 ) { picture() }
                 Box(
                     Modifier.align(Alignment.BottomEnd).offset(6.dp, 6.dp)
-                        .background(Surface, RoundedCornerShape(10.dp)).padding(3.dp)
-                        .background(if (looksEnabled) Action else Border, RoundedCornerShape(8.dp)).size(28.dp),
+                        .background(Surface, ControlShape).padding(3.dp)
+                        .background(if (looksEnabled) Action else Border, ItemShape).size(28.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(painterResource(R.drawable.lucide_pencil), null, Modifier.size(15.dp), tint = if (looksEnabled) OnAction else TextMuted)
                 }
             }
-            DropdownMenu(menu, { menu = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+            DropdownMenu(menu, { menu = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                 if (hasPicture) DropdownMenuItem({ Text("Edit $noun") }, { menu = false; edit?.invoke() }, enabled = !busy && !unavailable && edit != null,
                     leadingIcon = { MenuItemIcon(R.drawable.lucide_pencil) })
                 DropdownMenuItem(

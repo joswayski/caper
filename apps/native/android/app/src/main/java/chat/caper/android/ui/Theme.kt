@@ -65,11 +65,28 @@ val PinGoldWash = Color(0x0FE2C36B)
 val Idle = Color(0xFFD8A64F)
 val Danger = Color(0xFFCF4254)
 val ErrorText = Color(0xFFFF9685)
+/** One concentric corner scale (shared/themes/schema.json radii). */
+val RadiusSmall = 4.dp
+val RadiusItem = 8.dp
+val RadiusControl = 10.dp
+val RadiusPopover = 13.dp
+val RadiusCard = 16.dp
+val RadiusCanvas = 18.dp
+val RadiusDialog = 18.dp
+val RadiusComposer = 20.dp
+val RadiusPill = 999.dp
 // END GENERATED THEME TOKENS
 /** A muted microphone or deafened output (shared themes' status.voiceOff), as web and Discord show it. */
 val VoiceOff = Color(0xFFFF6E7F)
-private val ControlShape = RoundedCornerShape(10.dp)
-val PillShape = RoundedCornerShape(999.dp)
+/** Corner shapes on the shared scale, chosen by role (see shared/themes/schema.json radii). */
+val SmallShape = RoundedCornerShape(RadiusSmall)
+val ItemShape = RoundedCornerShape(RadiusItem)
+val ControlShape = RoundedCornerShape(RadiusControl)
+val PopoverShape = RoundedCornerShape(RadiusPopover)
+val CardShape = RoundedCornerShape(RadiusCard)
+val DialogShape = RoundedCornerShape(RadiusDialog)
+val ComposerShape = RoundedCornerShape(RadiusComposer)
+val PillShape = RoundedCornerShape(RadiusPill)
 private val Figtree = FontFamily(
     Font(R.font.figtree_regular, FontWeight.Normal),
     Font(R.font.figtree_medium, FontWeight.Medium),
@@ -377,11 +394,14 @@ object CaperThemeStore {
     }
     MaterialTheme(
         shapes = Shapes(
+            // Material reads extraSmall for text fields (and menus/tooltips, which pass PopoverShape/ItemShape
+            // explicitly), small for chips, medium for cards, large for drawers/FABs, extraLarge for dialogs
+            // and the top of bottom sheets.
             extraSmall = ControlShape,
             small = ControlShape,
-            medium = RoundedCornerShape(13.dp),
-            large = RoundedCornerShape(15.dp),
-            extraLarge = RoundedCornerShape(16.dp),
+            medium = CardShape,
+            large = CardShape,
+            extraLarge = DialogShape,
         ),
         // Every role Material components read comes from the active theme palette; unset roles fall back to
         // Material's purple baseline (slider tracks, field labels, dividers, menus, sheets).

@@ -48,7 +48,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
             NSLayoutConstraint.deactivate(side ? floating : docked)
             NSLayoutConstraint.activate(side ? docked : floating)
             dimming.isHidden = side
-            panel.layer.cornerRadius = side ? 0 : 16
+            panel.layer.cornerRadius = side ? 0 : CaperTheme.Radius.canvas
             panel.layer.shadowOpacity = side ? 0 : 0.45
             panel.layer.borderWidth = side ? 0 : 1
             sideRule.isHidden = !side
@@ -73,8 +73,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         addSubview(dimming)
 
         panel.backgroundColor = UIKitStyle.sidebar
-        panel.layer.cornerRadius = 16
-        panel.layer.cornerCurve = .continuous
+        panel.layer.cornerRadius = CaperTheme.Radius.canvas
         panel.layer.borderWidth = 1
         panel.layer.borderColor = UIKitStyle.border.cgColor
         panel.layer.shadowColor = UIColor.black.cgColor

@@ -26,6 +26,7 @@ import chat.caper.android.ui.Border
 import chat.caper.android.ui.TextMuted
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import chat.caper.android.ui.CardShape
 
 /** How rows resolve and open message links; CaperApp provides the signed-in account's. */
 internal class MessageLinks(
@@ -65,7 +66,7 @@ internal fun messageLinksIn(text: String): List<Pair<String, String>> =
             value == null -> TextButton({ links.open(url) }, Modifier.padding(start = 62.dp), shape = MaterialTheme.shapes.small) {
                 Text("Message you can’t view", color = TextMuted, fontSize = 12.sp)
             }
-            else -> Surface(Modifier.padding(start = 62.dp, end = 18.dp, bottom = 8.dp).fillMaxWidth(), shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+            else -> Surface(Modifier.padding(start = 62.dp, end = 18.dp, bottom = 8.dp).fillMaxWidth(), shape = CardShape, border = BorderStroke(1.dp, Border)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Linked message", color = TextMuted, fontSize = 11.sp)
                     if (value.message.deletedAt != null) Text("This message was deleted.", color = TextMuted)

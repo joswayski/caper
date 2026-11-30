@@ -47,6 +47,8 @@ import chat.caper.android.ui.BorderSubtle
 import chat.caper.android.ui.SurfaceRaised
 import chat.caper.android.ui.Terracotta
 import chat.caper.android.ui.primaryButtonColors
+import chat.caper.android.ui.ControlShape
+import chat.caper.android.ui.PillShape
 
 /**
  * A message list's live Jump to latest toast: whether it shows, and how many of other people's messages arrived at the
@@ -140,7 +142,7 @@ internal fun jumpToastCount(detached: Boolean, shown: Boolean, unseen: Int): Int
 
 /** The phone form: a 44dp raised arrow, its border terracotta and a count badge on its corner once others write. */
 @Composable internal fun JumpToLatestArrow(unseen: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = ControlShape
     val name = jumpToLatestName(unseen)
     Box(modifier.entrance(MOTION_FAST, dy = 6.dp)) {
         Box(
@@ -172,7 +174,7 @@ internal fun jumpToastCount(detached: Boolean, shown: Boolean, unseen: Int): Int
  * primary Jump to latest button.
  */
 @Composable internal fun JumpToLatestToast(unseen: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val shape = MaterialTheme.shapes.medium
+    val shape = PillShape
     Row(
         modifier.entrance(MOTION_FAST, dy = 6.dp)
             .dropShadow(shape, Shadow(24.dp, color = Color.Black.copy(alpha = 0.35f), offset = DpOffset(0.dp, 8.dp)))
@@ -190,7 +192,7 @@ internal fun jumpToastCount(detached: Boolean, shown: Boolean, unseen: Int): Int
                 contentDescription = name
                 onClick { onClick(); true }
             },
-            shape = RoundedCornerShape(10.dp), colors = primaryButtonColors(), contentPadding = PaddingValues(horizontal = 12.dp),
+            shape = PillShape, colors = primaryButtonColors(), contentPadding = PaddingValues(horizontal = 12.dp),
         ) { Text("Jump to latest", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
     }
 }

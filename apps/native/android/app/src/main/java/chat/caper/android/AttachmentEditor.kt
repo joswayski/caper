@@ -881,11 +881,11 @@ private fun textAt(edit: AttachmentEdit, layout: StageLayout, position: Offset, 
     var brightness by remember { mutableFloatStateOf(start[2]) }
     val chosen = android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, brightness))
     Dialog(onDismissRequest = dismiss) {
-        Surface(Modifier.widthIn(max = 340.dp).swipeCancelsPresses(), shape = MaterialTheme.shapes.small, color = SurfaceRaised, border = BorderStroke(1.dp, Border)) {
+        Surface(Modifier.widthIn(max = 340.dp).swipeCancelsPresses(), shape = DialogShape, color = SurfaceRaised, border = BorderStroke(1.dp, Border)) {
             Column(Modifier.padding(16.dp).semantics { paneTitle = "Custom color" }, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Custom color", Modifier.semantics { heading() }, color = Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Box(
-                    Modifier.fillMaxWidth().aspectRatio(1.5f).clip(MaterialTheme.shapes.small)
+                    Modifier.fillMaxWidth().aspectRatio(1.5f).clip(ItemShape)
                         .semantics {
                             contentDescription = "Saturation and brightness"
                             progressBarRangeInfo = ProgressBarRangeInfo(brightness, 0f..1f)
@@ -912,7 +912,7 @@ private fun textAt(edit: AttachmentEdit, layout: StageLayout, position: Offset, 
                         },
                 )
                 Box(
-                    Modifier.fillMaxWidth().height(28.dp).clip(MaterialTheme.shapes.small)
+                    Modifier.fillMaxWidth().height(28.dp).clip(ItemShape)
                         .semantics {
                             contentDescription = "Hue"
                             progressBarRangeInfo = ProgressBarRangeInfo(hue, 0f..360f)

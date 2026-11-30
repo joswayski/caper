@@ -42,17 +42,20 @@
   --on-danger: #ffffff;
   --voice-off: #ff6e7f;
   --voice-off-wash: rgb(235 82 101 / 16%);
+  /* One concentric corner scale (shared/themes/schema.json radii). */
+  --radius-small: 4px;
+  --radius-item: 8px;
   --radius: 10px;
-  --radius-canvas: 18px;
+  --radius-popover: 13px;
   --radius-card: 16px;
+  --radius-canvas: 18px;
+  --radius-dialog: 18px;
   --radius-composer: 20px;
   --radius-pill: 999px;
   --radius-avatar: 32%;
   /* END GENERATED THEME TOKENS */
   /* Spatial Glass & Ceramic elevation: quiet luminance steps, 1px optical
      hairlines, and restrained atmospheric shadow only where layers float. */
-  --radius-dialog: 18px;
-  --radius-popover: 13px;
   --surface-rim-strong: rgb(255 255 255 / 6%);
   --canvas-drop-shadow: rgb(0 0 0 / 28%);
   --header-glass-bg: color-mix(in srgb, var(--surface-conversation) 82%, transparent);

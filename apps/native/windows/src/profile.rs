@@ -1242,8 +1242,8 @@ impl App {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             let (cx, cy, cw, ch) = geo.card;
             let body = rect(cx + 0.5, cy + 0.5, cx + cw - 0.5, cy + ch - 0.5);
-            fill_round(dc, body, RADIUS, &g.brushes.surface);
-            stroke_round(dc, body, RADIUS, &g.brushes.border);
+            fill_round(dc, body, RADIUS_POPOVER, &g.brushes.surface);
+            stroke_round(dc, body, RADIUS_POPOVER, &g.brushes.border);
             let r = AVATAR / 2.0;
             avatars::circle(
                 g,
@@ -1305,7 +1305,7 @@ impl App {
                     PPart::Picture | PPart::Invite | PPart::Block => {}
                     PPart::Close | PPart::Open | PPart::More => {
                         if hover || (part == PPart::More && card.more) {
-                            fill_round(dc, r, 6.0, &g.brushes.hover);
+                            fill_round(dc, r, RADIUS, &g.brushes.hover);
                         }
                         let i = match part {
                             PPart::Close => Icon::Close,
@@ -1333,25 +1333,25 @@ impl App {
                         fill_round(
                             dc,
                             r,
-                            7.0,
+                            RADIUS,
                             if hover {
                                 &g.brushes.border
                             } else {
                                 &g.brushes.raised
                             },
                         );
-                        stroke_round(dc, r, 7.0, &g.brushes.border);
+                        stroke_round(dc, r, RADIUS, &g.brushes.border);
                         let l = layout(g, label, &g.formats.button, pw - 24.0)?;
                         let brush = g.solid(tint)?;
                         brush.SetOpacity(alpha);
                         crate::text::draw(dc, &l, x + 12.0, y + (ph - height(&l)) / 2.0, &brush);
                     }
                     PPart::Field => {
-                        fill_round(dc, r, RADIUS, &g.brushes.composer);
+                        fill_round(dc, r, RADIUS_COMPOSER, &g.brushes.composer);
                         stroke_round(
                             dc,
                             r,
-                            RADIUS,
+                            RADIUS_COMPOSER,
                             if card.field.focused {
                                 &g.brushes.terracotta
                             } else {
@@ -1383,7 +1383,7 @@ impl App {
                             fill_round(
                                 dc,
                                 r,
-                                7.0,
+                                RADIUS_PILL,
                                 &dc.CreateSolidColorBrush(
                                     &crate::gfx::color(crate::theme::text(), wash),
                                     None,
@@ -1392,7 +1392,7 @@ impl App {
                             stroke_round(
                                 dc,
                                 r,
-                                7.0,
+                                RADIUS_PILL,
                                 &dc.CreateSolidColorBrush(
                                     &crate::gfx::color(crate::theme::text(), 0.24 * shown),
                                     None,
@@ -1426,14 +1426,19 @@ impl App {
             // The More menu over everything.
             if let Some((mx, my, mw, mh)) = geo.menu {
                 let m = rect(mx, my, mx + mw, my + mh);
-                fill_round(dc, m, RADIUS, &g.brushes.surface);
-                stroke_round(dc, m, RADIUS, &g.brushes.border);
+                fill_round(dc, m, RADIUS_POPOVER, &g.brushes.surface);
+                stroke_round(dc, m, RADIUS_POPOVER, &g.brushes.border);
                 for &(part, (x, y, pw, ph), on) in &enabled {
                     if !matches!(part, PPart::Invite | PPart::Block) {
                         continue;
                     }
                     if card.hover == Some(part) && on {
-                        fill_round(dc, rect(x, y, x + pw, y + ph), 4.0, &g.brushes.border);
+                        fill_round(
+                            dc,
+                            rect(x, y, x + pw, y + ph),
+                            RADIUS_ITEM,
+                            &g.brushes.border,
+                        );
                     }
                     // Block in red, as the message menu's Delete.
                     let color = if part == PPart::Block && !v.blocked {

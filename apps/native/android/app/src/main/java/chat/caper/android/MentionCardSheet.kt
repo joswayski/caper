@@ -110,7 +110,7 @@ import kotlinx.coroutines.launch
         }
         if (!card.self && viewModel != null && (canInvite || (id != null && account != null && (blocked || shown.canBlock)))) Box {
             ProfileIconButton(R.drawable.lucide_ellipsis, "More profile actions", idle) { profileMenu = true }
-            DropdownMenu(profileMenu, { profileMenu = false }, containerColor = SurfaceRaised) {
+            DropdownMenu(profileMenu, { profileMenu = false }, containerColor = SurfaceRaised, shape = PopoverShape) {
                 if (canInvite) DropdownMenuItem(text = { Text("Invite to space") }, enabled = idle, leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) }, onClick = {
                     profileMenu = false
                     choosingSpace = !choosingSpace

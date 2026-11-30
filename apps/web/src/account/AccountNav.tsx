@@ -34,7 +34,7 @@ export default function AccountNav({
   if (account === null)
     return (
       <a
-        className="rounded-[4px] py-2.5 text-sm font-bold text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
+        className="rounded-[var(--radius-small)] py-2.5 text-sm font-bold text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
         href="/login"
       >
         Sign in
@@ -44,20 +44,20 @@ export default function AccountNav({
   return (
     <div className="flex min-w-0 items-center gap-4 max-[560px]:gap-2.5">
       <Link
-        className="shrink-0 rounded-[4px] py-2.5 text-sm font-bold text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
+        className="shrink-0 rounded-[var(--radius-small)] py-2.5 text-sm font-bold text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
         to="/spaces"
         preload={account.username && account.displayName ? "render" : false}
       >
         Spaces
       </Link>
       <Link
-        className="min-w-0 truncate rounded-[4px] py-2.5 text-sm font-bold text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
+        className="min-w-0 truncate rounded-[var(--radius-small)] py-2.5 text-sm font-bold text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
         to="/profile"
       >
         {profileLabel ?? (account.username ? `@${account.username}` : "Finish setup")}
       </Link>
       <button
-        className="shrink-0 cursor-pointer rounded-[4px] border-0 bg-transparent px-0 py-2.5 text-sm font-bold text-content-muted transition-colors hover:text-content focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
+        className="shrink-0 cursor-pointer rounded-[var(--radius-small)] border-0 bg-transparent px-0 py-2.5 text-sm font-bold text-content-muted transition-colors hover:text-content focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
         type="button"
         disabled={loggingOut}
         onClick={() => {

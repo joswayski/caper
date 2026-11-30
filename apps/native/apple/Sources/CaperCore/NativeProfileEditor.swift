@@ -112,7 +112,7 @@ private final class NonInteractiveLabel: NSTextField {
         // A right click treats the saved picture as the image it is, as a
         // browser does on web: copy it, copy its link or open it.
         picture.contextMenu = { [weak self] in self?.imageMenu() }
-        badge.wantsLayer = true; badge.layer?.cornerRadius = 8; badge.layer?.borderWidth = 3
+        badge.wantsLayer = true; badge.layer?.cornerRadius = CaperTheme.Radius.control; badge.layer?.borderWidth = 3
         badge.translatesAutoresizingMaskIntoConstraints = false; pencil.translatesAutoresizingMaskIntoConstraints = false
         badge.addSubview(pencil); picture.addSubview(art); picture.addSubview(badge)
         NSLayoutConstraint.activate([
@@ -474,7 +474,7 @@ struct NativeProfileForm: UIViewControllerRepresentable {
         for child in [prepared, sign] { child.frame = CGRect(x: 0, y: 0, width: 112, height: 112); child.contentMode = .scaleAspectFit; art.addSubview(child) }
         prepared.clipsToBounds = true; prepared.layer.cornerRadius = ProfilePicturePolicy.cornerRadius(side: 112)
         art.isUserInteractionEnabled = false
-        badge.layer.cornerRadius = 8; badge.layer.cornerCurve = .continuous
+        badge.layer.cornerRadius = CaperTheme.Radius.control
         badge.layer.borderWidth = 3; badge.layer.borderColor = UIColor(CaperTheme.raised).cgColor
         badge.isUserInteractionEnabled = false
         pencil.contentMode = .center

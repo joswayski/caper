@@ -139,7 +139,7 @@ import CaperCore
     init(open: @escaping () -> Void) {
         go = NativeButton("Go to message", action: open)
         super.init()
-        layer?.cornerRadius = 8; layer?.masksToBounds = true
+        layer?.cornerRadius = CaperTheme.Radius.card; layer?.masksToBounds = true
         layer?.addSublayer(footer)
         addSubview(row); addSubview(go)
         setAccessibilityElement(true); setAccessibilityRole(.group)

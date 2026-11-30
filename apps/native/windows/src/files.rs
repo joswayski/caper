@@ -499,8 +499,8 @@ fn badge(g: &Gfx, dc: &ID2D1DeviceContext, b: D2D_RECT_F) -> Result<()> {
     let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
     let w = 134.0_f32.min((b.right - b.left - 8.0).max(0.0));
     let r = rect(cx - w / 2.0, cy - 25.0, cx + w / 2.0, cy + 25.0);
-    fill_round(dc, r, RADIUS, &g.brushes.blackout);
-    stroke_round(dc, r, RADIUS, &g.brushes.border);
+    fill_round(dc, r, RADIUS_ITEM, &g.brushes.blackout);
+    stroke_round(dc, r, RADIUS_ITEM, &g.brushes.border);
     let y = r.top + 14.0;
     icons::draw(
         dc,
@@ -582,8 +582,8 @@ pub fn draw(
             let factory = dc.GetFactory()?;
             let mask = factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
                 rect: b,
-                radiusX: 12.0,
-                radiusY: 12.0,
+                radiusX: RADIUS_ITEM,
+                radiusY: RADIUS_ITEM,
             })?;
             dc.PushLayer(
                 &D2D1_LAYER_PARAMETERS1 {
@@ -601,7 +601,7 @@ pub fn draw(
     }
     let mut result = Ok(());
     for f in files.list.iter().filter(|f| f.tile) {
-        let radius = if gallery.is_some() { 1.0 } else { RADIUS };
+        let radius = if gallery.is_some() { 0.0 } else { RADIUS_ITEM };
         if let Err(e) = tile(
             g,
             dc,
@@ -715,7 +715,7 @@ fn tile(
         if a.animated {
             // The looping MP4's poster: a GIF badge.
             let b = rect(r.left + 8.0, r.top + 8.0, r.left + 42.0, r.top + 28.0);
-            fill_round(dc, b, 6.0, &alpha(dc, 0, 190.0 / 255.0)?);
+            fill_round(dc, b, RADIUS_SMALL, &alpha(dc, 0, 190.0 / 255.0)?);
             centered(g, dc, "GIF", b, &g.brushes.text)?;
         } else {
             // Centred on the picture, above the player's control bar; light
@@ -831,14 +831,14 @@ fn card(
     r: D2D_RECT_F,
 ) -> Result<()> {
     if hidden(a, revealed) {
-        return covered(g, dc, a, ctx, r, RADIUS);
+        return covered(g, dc, a, ctx, r, RADIUS_CARD);
     }
     if f.voice {
         let view = ctx.as_deref().and_then(|c| c.voice.as_ref());
         return crate::playback::draw(g, dc, f, a, view, revealed, r);
     }
-    fill_round(dc, r, RADIUS, &g.brushes.surface);
-    stroke_round(dc, r, RADIUS, &g.brushes.border);
+    fill_round(dc, r, RADIUS_CARD, &g.brushes.surface);
+    stroke_round(dc, r, RADIUS_CARD, &g.brushes.border);
     let failed = !a.unavailable && a.status == AttachmentStatus::Failed;
     let processing = !a.unavailable && a.status == AttachmentStatus::Processing;
     if !processing {

@@ -50,7 +50,7 @@ import AppKit
         let stack = AppKitKit.stack([toolbar, editor, suggestionScroll], spacing: 4)
         AppKitKit.fillWidth(editor, of: stack); AppKitKit.fillWidth(suggestionScroll, of: stack)
         wantsLayer = true; layer?.backgroundColor = AppKitKit.composer.cgColor
-        layer?.cornerRadius = 8; layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
+        layer?.cornerRadius = CaperTheme.Radius.control; layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
         addSubview(stack)
         NSLayoutConstraint.activate([
             // The editor's 5-point line padding then starts its text 10 in, as the dialogs' fields.
@@ -183,7 +183,7 @@ import UIKit
         editorHeight = editor.heightAnchor.constraint(equalToConstant: height); editorHeight.isActive = true
         let stack = UIStackView(arrangedSubviews: [toolbarScroll, editor, suggestionScroll])
         stack.axis = .vertical; stack.spacing = 4; stack.translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor(CaperTheme.composer); layer.cornerRadius = 8
+        backgroundColor = UIColor(CaperTheme.composer); layer.cornerRadius = CaperTheme.Radius.control
         layer.borderWidth = 1; layer.borderColor = UIColor(CaperTheme.border).cgColor
         addSubview(stack)
         NSLayoutConstraint.activate([

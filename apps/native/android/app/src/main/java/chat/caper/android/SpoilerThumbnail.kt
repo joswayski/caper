@@ -3,7 +3,6 @@ package chat.caper.android
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -79,7 +78,7 @@ private object SpoilerBlur : Transformation() {
 
 /** Neutral, compact label; draft labels deliberately have no reveal instruction. */
 @Composable internal fun SpoilerBadge(revealHint: Boolean) {
-    Surface(color = Blackout, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, Border)) {
+    Surface(color = Blackout, shape = ItemShape, border = BorderStroke(1.dp, Border)) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Icon(painterResource(R.drawable.lucide_eye_off), null, Modifier.size(14.dp), tint = Text)
@@ -92,7 +91,7 @@ private object SpoilerBlur : Transformation() {
 
 /** Always labelled, with a real 44dp touch target rather than a hover-only action. */
 @Composable internal fun HideSpoilerButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    OutlinedButton(onClick, modifier.heightIn(min = 44.dp), shape = RoundedCornerShape(8.dp),
+    OutlinedButton(onClick, modifier.heightIn(min = 44.dp), shape = ControlShape,
         border = BorderStroke(1.dp, Border),
         colors = ButtonDefaults.outlinedButtonColors(containerColor = Blackout, contentColor = Text),
         contentPadding = PaddingValues(horizontal = 8.dp)) {

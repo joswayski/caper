@@ -62,7 +62,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         field.addAction(UIAction { [weak self] _ in self?.edited() }, for: .editingChanged)
 
         errorBox.backgroundColor = UIKitStyle.surface
-        errorBox.layer.cornerRadius = 8
+        errorBox.layer.cornerRadius = CaperTheme.Radius.control
         errorBox.layer.borderWidth = 1
         errorBox.layer.borderColor = UIKitStyle.terracottaBright.cgColor
         errorLabel.numberOfLines = 0
@@ -261,7 +261,7 @@ final class CaperTextField: UITextField {
         textColor = UIKitStyle.text
         tintColor = UIKitStyle.terracottaBright
         backgroundColor = UIKitStyle.composer
-        layer.cornerRadius = 8
+        layer.cornerRadius = CaperTheme.Radius.control
         layer.borderWidth = 1
         layer.borderColor = UIKitStyle.border.cgColor
         keyboardAppearance = .default

@@ -351,7 +351,7 @@
   width: 100%;
   padding: 8px 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-item);
   color: var(--text);
   background: transparent;
   font-size: 0.8rem;
@@ -444,7 +444,7 @@
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   color: var(--text);
   background: rgb(var(--accent-rgb) / 0.14);
   font-weight: 700;
@@ -522,7 +522,7 @@
   align-items: center;
   gap: 10px;
   padding: 9px;
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 .participant-avatar {
   position: relative;
@@ -642,7 +642,7 @@
   gap: 10px;
   padding: 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--blackout);
   box-shadow: 0 12px 30px rgb(0 0 0 / 0.35);
 }
@@ -743,7 +743,7 @@
   height: 5px;
   flex: 1;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--border-solid);
 }
 .range-slider-fill {
@@ -966,7 +966,7 @@
   margin-top: 24px;
   padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: var(--blackout);
 }
 .voice-processing-control > div {
@@ -1057,7 +1057,7 @@
   width: 160px;
   height: 48px;
   border: 1px solid var(--action);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--on-action);
   background: var(--action);
   font-weight: 700;
@@ -1090,7 +1090,7 @@
   min-height: 102px;
   padding: 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: var(--blackout);
 }
 .mic-comparison article.latest {
@@ -1203,7 +1203,7 @@
   place-items: center;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--surface);
   cursor: pointer;
@@ -1270,13 +1270,16 @@
   min-height: 48px;
   padding: 10px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: transparent;
   font: inherit;
   font-size: 0.8rem;
   text-align: left;
   cursor: pointer;
+}
+.audio-device-picker .audio-device-choice {
+  border-radius: var(--radius-item);
 }
 .audio-device-summary > span,
 .audio-device-choice > span:not(.audio-device-radio) {
@@ -1311,7 +1314,7 @@
   padding: 6px;
   box-sizing: border-box;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 12px 32px rgb(0 0 0 / 0.3);
@@ -1335,7 +1338,7 @@
   width: 36px;
   height: 36px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   cursor: pointer;
 }
@@ -1411,7 +1414,7 @@
   align-items: center;
   gap: 8px;
   padding: 8px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   color: var(--text);
   font-size: 0.8rem;
   cursor: pointer;
@@ -1437,7 +1440,7 @@
   height: 22px;
   margin: 0;
   border: 1px solid var(--border);
-  border-radius: 11px;
+  border-radius: var(--radius-pill);
   background: var(--border);
   cursor: pointer;
   transition:
@@ -1698,7 +1701,7 @@
   padding: 12px;
   background: var(--blackout);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1712,7 +1715,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  border-radius: 8px;
+  border-radius: var(--radius);
   transition: background-color var(--motion-fast) var(--ease-out);
 }
 .channel-row:has(.channel-link[aria-current]) {
@@ -1855,7 +1858,7 @@
     place-items: center;
     padding: 0;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius);
     color: var(--text-muted);
     background: transparent;
     cursor: pointer;
@@ -1920,7 +1923,7 @@
   width: 34px;
   min-height: 34px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--voice-off);
   background: transparent;
 }
@@ -1971,7 +1974,7 @@
     margin-right: 0;
     padding: 0 2px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius);
   }
   .header-voice-elsewhere {
     display: flex;
@@ -2241,7 +2244,7 @@
   gap: 8px;
   padding: 10px 8px 10px 12px;
   border: 1px solid var(--live-card-border);
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   background: var(--live-card);
   cursor: pointer;
   animation: live-arrive var(--motion-base) var(--ease-out);
@@ -2265,7 +2268,7 @@
    the faces below. */
 .channel-card {
   border: 1px solid transparent;
-  border-radius: 14px;
+  border-radius: var(--radius-card);
 }
 .live-card[data-row] {
   padding-inline: 12px;
@@ -2375,7 +2378,7 @@
 .live-signal > i {
   display: block;
   width: 2.5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: #d8a64f;
   transform-origin: bottom;
   animation: live-bar-wave 0.9s ease-in-out infinite;
@@ -2462,7 +2465,7 @@
   }
 }
 .live-channel:focus-visible {
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
 }
@@ -2586,7 +2589,7 @@
   width: 36px;
   height: 32px;
   border: 1px solid var(--live-ctrl-border);
-  border-radius: 9px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--live-ctrl-bg);
 }
@@ -2618,7 +2621,7 @@
   width: 36px;
   height: 32px;
   border: 1px solid var(--live-leave-border);
-  border-radius: 9px;
+  border-radius: var(--radius);
   color: var(--voice-off);
   background: var(--live-leave-bg);
 }
@@ -2675,7 +2678,7 @@
   display: grid;
   place-items: center;
   padding: 0 5px;
-  border-radius: 11px;
+  border-radius: var(--radius-pill);
   color: #d9f3e2;
   background: #2b3d33;
   box-shadow: 0 0 0 2px var(--live-face-gap, var(--live-card));
@@ -2757,7 +2760,7 @@
   padding: 0 0 6px;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-popover);
   color: var(--text);
   background: var(--surface-raised);
   box-shadow: 0 16px 40px rgb(0 0 0 / 0.5);
@@ -3003,7 +3006,7 @@ button.voice-strip-open {
     max-height: 75dvh;
     padding-bottom: max(12px, env(safe-area-inset-bottom));
     border-width: 1px 0 0;
-    border-radius: 18px 18px 0 0;
+    border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
   }
   .live-everyone::backdrop {
     background: rgb(5 6 7 / 0.55);

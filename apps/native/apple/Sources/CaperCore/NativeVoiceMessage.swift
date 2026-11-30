@@ -23,7 +23,7 @@ import AppKit
     init(file: ChatAttachment, chat: ChatModel?, available: (() -> Bool)?) {
         self.file = file; self.chat = chat; self.available = available
         super.init(frame: .zero); wantsLayer = true; Self.rows.add(self)
-        panel.cornerRadius = 8; panel.backgroundColor = AppKitKit.surface.cgColor
+        panel.cornerRadius = CaperTheme.Radius.card; panel.backgroundColor = AppKitKit.surface.cgColor
         panel.borderWidth = 1; panel.borderColor = AppKitKit.border.cgColor; layer?.addSublayer(panel)
         rule.backgroundColor = AppKitKit.border.cgColor; layer?.addSublayer(rule)
         play = AppKitKitButton("", kind: .primary) { [weak self] in
@@ -154,7 +154,7 @@ import UIKit
     private var expanded = false, generation = 0
     init(file: ChatAttachment, chat: ChatModel?, available: (() -> Bool)?) {
         self.file = file; self.chat = chat; self.available = available; super.init(frame: .zero); Self.rows.add(self)
-        panel.cornerRadius = 8; panel.backgroundColor = UIColor(CaperTheme.surface).cgColor
+        panel.cornerRadius = CaperTheme.Radius.card; panel.backgroundColor = UIColor(CaperTheme.surface).cgColor
         panel.borderWidth = 1; panel.borderColor = UIColor(CaperTheme.border).cgColor; layer.addSublayer(panel)
         rule.backgroundColor = UIColor(CaperTheme.border).cgColor; layer.addSublayer(rule)
         play.tintColor = UIColor(CaperTheme.onAction); play.backgroundColor = UIColor(CaperTheme.action); play.layer.cornerRadius = 16

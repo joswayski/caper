@@ -50,8 +50,8 @@ struct VoiceMessageView: View {
             .padding(.leading, 8).padding(.trailing, 12).padding(.vertical, 6)
             .frame(maxWidth: Self.width, alignment: .leading)
             .background(CaperTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
             VoiceTranscriptView(transcript: attachment.transcript)
                 .frame(maxWidth: Self.width, alignment: .leading)
         }
@@ -481,7 +481,7 @@ struct VoiceRecordButton: View {
             .foregroundStyle(active ? CaperTheme.text : CaperTheme.muted)
             .frame(width: 30, height: 30)
             // Held: the microphone under the finger is live terracotta.
-            .background(RoundedRectangle(cornerRadius: 8).fill(active ? CaperTheme.terracotta : .clear))
+            .background(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).fill(active ? CaperTheme.terracotta : .clear))
             .frame(width: 36, height: height)
             .contentShape(Rectangle())
             // The composer box clips its contents, so `VoiceLockLayer` outside it draws the lock.
@@ -599,11 +599,11 @@ private struct VoiceStopStyle: ButtonStyle {
                     TimelineView(.animation(paused: reduceMotion)) { context in
                         let phase = reduceMotion ? 1 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
                         let grow = 1 - pow(1 - phase, 3)
-                        RoundedRectangle(cornerRadius: 8 + 7 * grow)
+                        RoundedRectangle(cornerRadius: CaperTheme.Radius.control + 7 * grow)
                             .stroke(CaperTheme.terracottaBright.opacity(0.55 * (1 - grow)), lineWidth: 2)
                             .frame(width: square + 14 * grow, height: square + 14 * grow)
                     }
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: CaperTheme.Radius.control)
                         .fill(configuration.isPressed ? CaperTheme.terracotta : CaperTheme.terracottaBright)
                         .frame(width: square, height: square)
                 }
@@ -654,8 +654,8 @@ struct VoiceLockHint: View {
         }
         .padding(.vertical, 10)
         .frame(width: 32, height: Self.height)
-        .background(RoundedRectangle(cornerRadius: 8).fill(CaperTheme.raised))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        .background(Capsule().fill(CaperTheme.raised))
+        .overlay(Capsule().stroke(CaperTheme.border))
         .fixedSize()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -766,7 +766,7 @@ struct VoiceRecordingBar: View {
             .foregroundStyle(CaperTheme.text)
             .padding(.horizontal, 10)
             .frame(height: 32)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -948,8 +948,8 @@ struct VoiceComposerNotice: View {
         Button(action: perform) {
             Text(title).font(CaperTheme.font(11, weight: .bold)).foregroundStyle(CaperTheme.text)
                 .padding(.horizontal, 8).frame(height: 26)
-                .background(RoundedRectangle(cornerRadius: 8).fill(CaperTheme.raised))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+                .background(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).fill(CaperTheme.raised))
+                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -996,8 +996,8 @@ struct VoiceDraftChip: View {
             .padding(8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(CaperTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(failed ? CaperTheme.terracotta : CaperTheme.border))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).stroke(failed ? CaperTheme.terracotta : CaperTheme.border))
             HStack(spacing: 2) {
                 if let retry {
                     Button(action: retry) {

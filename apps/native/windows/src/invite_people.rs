@@ -1115,8 +1115,8 @@ impl Dialog {
                     first.0 + first.2 + 6.0,
                     last.1 + last.3 + 6.0,
                 );
-                fill_round(dc, frame, RADIUS, &g.brushes.raised);
-                stroke_round(dc, frame, RADIUS, &g.brushes.border);
+                fill_round(dc, frame, RADIUS_POPOVER, &g.brushes.raised);
+                stroke_round(dc, frame, RADIUS_POPOVER, &g.brushes.border);
                 for (part, r) in items {
                     self.draw_invite_part(g, dc, *part, *r)?;
                 }
@@ -1162,7 +1162,7 @@ impl Dialog {
             Part::Close => {
                 let lit = self.hover == Some(Part::Close);
                 if lit {
-                    fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
                 }
                 icons::draw(
                     dc,
@@ -1220,8 +1220,8 @@ impl Dialog {
             )?,
             Part::Link => {
                 let body = rect(x, y, x + w, y + h);
-                fill_round(dc, body, 7.0, &g.brushes.composer);
-                stroke_round(dc, body, 7.0, &g.brushes.border);
+                fill_round(dc, body, RADIUS, &g.brushes.composer);
+                stroke_round(dc, body, RADIUS, &g.brushes.border);
                 let url = ip
                     .default
                     .as_ref()
@@ -1270,7 +1270,7 @@ impl Dialog {
             }
             Part::LinkAction(k) => {
                 if self.hover == Some(part) {
-                    fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
                 }
                 let brush = if k == DEACTIVATE {
                     &g.brushes.error
@@ -1326,8 +1326,8 @@ impl Dialog {
                 if k == 0 {
                     let n = self.suggestions.len() as f32;
                     let frame = rect(x - 4.0, y - 4.0, x + w + 4.0, y + n * h + 4.0);
-                    fill_round(dc, frame, RADIUS, &g.brushes.composer);
-                    stroke_round(dc, frame, RADIUS, &g.brushes.border);
+                    fill_round(dc, frame, RADIUS_POPOVER, &g.brushes.composer);
+                    stroke_round(dc, frame, RADIUS_POPOVER, &g.brushes.border);
                 }
                 self.draw_suggestion(g, dc, k, (x, y, w, h))?;
             }

@@ -525,7 +525,7 @@
 .latest-changes a:focus-visible {
   outline: 2px solid var(--link);
   outline-offset: 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-small);
 }
 .hero-copy > .contact {
   max-width: 380px;
@@ -710,7 +710,7 @@
 .status-page :focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-small);
 }
 .status-page-actions .primary:focus-visible {
   border-radius: var(--radius);

@@ -10,7 +10,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -96,7 +95,6 @@ internal val QuietJoin = Color(0xFF687174)
 /** Leave's destructive tint (web's #FF6E7F). */
 internal val LeaveRed = Color(0xFFFF6E7F)
 
-private val CardShape = RoundedCornerShape(14.dp)
 /** A face in your call card: a 36dp avatar inside a 44dp touch target that also holds its speaking ring. */
 private val CallFaceSize = 36.dp
 private val CallFaceSlot = 44.dp
@@ -466,7 +464,7 @@ private fun Modifier.keepsTaps(): Modifier = pointerInput(Unit) { detectTapGestu
             Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
                 VoiceFaces(room.people, 3, 22.dp, LiveRoomSurface)
                 if (room.people.size > 3) Box(
-                    Modifier.padding(start = 4.dp).height(22.dp).clip(RoundedCornerShape(11.dp)).background(LiveRoomBorder).padding(horizontal = 6.dp),
+                    Modifier.padding(start = 4.dp).height(22.dp).clip(PillShape).background(LiveRoomBorder).padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) { Text("+${room.people.size - 3}", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers) }
             }
@@ -605,7 +603,7 @@ private class VoiceListRequest(val openId: String?)
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val muteShape = RoundedCornerShape(10.dp)
+                val muteShape = ControlShape
                 val muteLabel = if (voice.muted) "Unmute microphone" else "Mute microphone"
                 Row(
                     Modifier.weight(1f).keepsTaps().height(44.dp).clip(muteShape)
@@ -631,7 +629,7 @@ private class VoiceListRequest(val openId: String?)
                     voice.deafened, if (voice.deafened) R.drawable.lucide_volume_x else R.drawable.lucide_headphones,
                     if (voice.deafened) "Undeafen audio" else "Deafen audio", voice.monitoring, "Stop mic test to change deafen",
                 ) { VoiceCallService.toggleDeafen(context) }
-                val leaveShape = RoundedCornerShape(10.dp)
+                val leaveShape = ControlShape
                 LabelTooltip("Disconnect") {
                     IconButton(
                         leave,
@@ -652,7 +650,7 @@ private class VoiceListRequest(val openId: String?)
                 DropdownMenu(
                     true, { list = null }, Modifier.width(320.dp),
                     offset = with(density) { DpOffset(cardSize.width.toDp() + 24.dp, -cardSize.height.toDp()) },
-                    containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border),
+                    containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border),
                 ) { key(request) { VoiceCallList(voice, account, request.openId, { list = null }) } }
             }
         }
@@ -779,7 +777,7 @@ private class VoiceListRequest(val openId: String?)
  * Audio test holds the microphone, and meanwhile a tap on it does nothing (not the card's or strip's action).
  */
 @Composable internal fun CallToggle(pressed: Boolean, icon: Int, label: String, monitoring: Boolean, monitoringLabel: String, onToggle: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = ControlShape
     val view = LocalView.current
     LabelTooltip(label) { IconButton(
         { Haptics.toggle(view, on = !pressed); onToggle() },
@@ -971,7 +969,7 @@ private val StripFaceSize = 22.dp
             }
         }
         if (folded.isNotEmpty()) {
-            val chip = RoundedCornerShape(11.dp)
+            val chip = PillShape
             Box(
                 Modifier.padding(start = 4.dp).height(StripFaceSize).clip(chip).background(LiveRoomBorder)
                     .then(if (folded.any { it.id in voice.speakingParticipants }) Modifier.border(1.5.dp, VoiceSessionGreen, chip) else Modifier)
@@ -1043,7 +1041,7 @@ private val StripFaceSize = 22.dp
     decline: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = CardShape
     Surface(
         modifier.entrance(MOTION_BASE, dy = (-8).dp).fillMaxWidth().semantics {
             paneTitle = "Incoming call"

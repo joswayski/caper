@@ -14,7 +14,7 @@ import AppKit
         let pill = NSStackView(views: [icon, label]); pill.orientation = .horizontal; pill.spacing = 4
         pill.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
         pill.wantsLayer = true
-        pill.layer?.cornerRadius = 10; pill.layer?.borderWidth = 1
+        pill.layer?.cornerRadius = CaperTheme.Radius.pill; pill.layer?.borderWidth = 1
         pill.layer?.borderColor = AppKitKit.border.cgColor; pill.layer?.backgroundColor = AppKitKit.raised.cgColor
         pill.setContentHuggingPriority(.required, for: .horizontal)
         pill.toolTip = OfficialSpace.badgeHelp
@@ -121,7 +121,7 @@ import UIKit
         pill.isLayoutMarginsRelativeArrangement = true
         pill.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8)
         pill.backgroundColor = UIColor(CaperTheme.raised)
-        pill.layer.cornerRadius = 10; pill.layer.borderWidth = 1; pill.layer.borderColor = UIColor(CaperTheme.border).cgColor
+        pill.layer.cornerRadius = CaperTheme.Radius.pill; pill.layer.borderWidth = 1; pill.layer.borderColor = UIColor(CaperTheme.border).cgColor
         pill.setContentHuggingPriority(.required, for: .horizontal)
         pill.isAccessibilityElement = true; pill.accessibilityLabel = OfficialSpace.badgeHelp
         return pill

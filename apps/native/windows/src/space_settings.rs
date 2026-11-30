@@ -1131,19 +1131,19 @@ impl Dialog {
             crate::gfx::stroke_round(
                 dc,
                 rect(x - 3.0, y - 3.0, x + w + 3.0, y + h + 3.0),
-                10.0,
+                crate::theme::RADIUS + 3.0,
                 &g.brushes.terracotta,
             );
         }
         if k == JOIN_PICKER {
             let body = rect(x, y, x + w, y + h);
-            crate::gfx::fill_round(dc, body, 7.0, &g.brushes.composer);
+            crate::gfx::fill_round(dc, body, crate::theme::RADIUS, &g.brushes.composer);
             let edge = if ip.join_open || lit {
                 g.solid(crate::theme::terracotta_bright())?
             } else {
                 g.brushes.border.clone()
             };
-            crate::gfx::stroke_round(dc, body, 7.0, &edge);
+            crate::gfx::stroke_round(dc, body, crate::theme::RADIUS, &edge);
             let l = layout(
                 g,
                 &self.join_label(),
@@ -1173,7 +1173,12 @@ impl Dialog {
             return Ok(());
         }
         if lit {
-            crate::gfx::fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+            crate::gfx::fill_round(
+                dc,
+                rect(x, y, x + w, y + h),
+                crate::theme::RADIUS_ITEM,
+                &g.brushes.hover,
+            );
         }
         let choices = self.join_choices();
         let Some((id, label)) = choices.get((k - JOIN_CHOICE) as usize) else {

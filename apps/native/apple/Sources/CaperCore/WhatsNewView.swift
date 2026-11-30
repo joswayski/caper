@@ -167,7 +167,7 @@ private struct ReleaseLinkFeedback: ViewModifier {
             .underline(hovered || focused || pressed)
             .background(CaperTheme.terracotta.opacity(pressed ? 0.24 : hovered ? 0.12 : 0))
             .overlay {
-                RoundedRectangle(cornerRadius: 2)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.small)
                     .stroke(CaperTheme.terracotta, lineWidth: 2).padding(-3)
                     .opacity(focused ? 1 : 0).allowsHitTesting(false)
             }

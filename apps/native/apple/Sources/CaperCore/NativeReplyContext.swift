@@ -151,7 +151,7 @@ import AppKit
     init(reference: MessageReply, motionKey: String, chat: ChatModel) {
         self.reference = reference; self.chat = chat; wire = NativeReplyWire(key: motionKey)
         super.init(frame: .zero); wantsLayer = true; layer?.addSublayer(panel); layer?.addSublayer(wire.layer)
-        panel.cornerRadius = 8; panel.backgroundColor = AppKitKit.surface.cgColor; panel.borderWidth = 1; panel.borderColor = AppKitKit.border.withAlphaComponent(0.7).cgColor
+        panel.cornerRadius = CaperTheme.Radius.item; panel.backgroundColor = AppKitKit.surface.cgColor; panel.borderWidth = 1; panel.borderColor = AppKitKit.border.withAlphaComponent(0.7).cgColor
         avatar.update(name: reference.author.name, avatarId: reference.author.avatarId, picture: reference.author.avatarPicture)
         open.handler = { Task { if reference.deleted != true { _ = await chat.goToReply(reference) } } }
         expand = AppKitKitButton("Show more", kind: .plain) { [weak self] in self?.expanded.toggle(); self?.render(); self?.heightChanged?() }
@@ -219,7 +219,7 @@ import AppKit
         let attachments = reference.attachments ?? []
         for file in attachments.prefix(3) {
             let image = NSImageView(); image.imageScaling = .scaleProportionallyUpOrDown; image.wantsLayer = true
-            image.layer?.cornerRadius = 6; image.layer?.masksToBounds = true; image.layer?.backgroundColor = AppKitKit.raised.cgColor
+            image.layer?.cornerRadius = CaperTheme.Radius.small; image.layer?.masksToBounds = true; image.layer?.backgroundColor = AppKitKit.raised.cgColor
             image.image = NSImage(systemSymbolName: file.spoiler ? "eye.slash" : file.voice ? "mic" : "paperclip", accessibilityDescription: nil)
             NSLayoutConstraint.activate([image.widthAnchor.constraint(equalToConstant: 44), image.heightAnchor.constraint(equalToConstant: 44)])
             image.setAccessibilityElement(false); thumbnails.addArrangedSubview(image)
@@ -280,7 +280,7 @@ import UIKit
     public init(reference: MessageReply, motionKey: String, chat: ChatModel) {
         self.reference = reference; self.motionKey = motionKey; self.chat = chat; wire = NativeReplyWire(key: motionKey, avatarX: Self.avatarX)
         super.init(frame: .zero); layer.addSublayer(panel); layer.addSublayer(wire.layer)
-        panel.cornerRadius = 8; panel.backgroundColor = UIColor(CaperTheme.surface).cgColor; panel.borderWidth = 1; panel.borderColor = UIColor(CaperTheme.border).withAlphaComponent(0.7).cgColor
+        panel.cornerRadius = CaperTheme.Radius.item; panel.backgroundColor = UIColor(CaperTheme.surface).cgColor; panel.borderWidth = 1; panel.borderColor = UIColor(CaperTheme.border).withAlphaComponent(0.7).cgColor
         open.addAction(UIAction { [weak self] _ in
             guard let self, !SwipeTapGuard.swiping, self.reference.deleted != true else { return }; Task { _ = await chat.goToReply(self.reference) }
         }, for: .touchUpInside)
@@ -329,7 +329,7 @@ import UIKit
         guard !blocked, reference.deleted != true else { return }
         let attachments = reference.attachments ?? []
         for file in attachments.prefix(3) {
-            let image = UIImageView(); image.contentMode = .scaleAspectFill; image.clipsToBounds = true; image.layer.cornerRadius = 6; image.backgroundColor = UIColor(CaperTheme.raised)
+            let image = UIImageView(); image.contentMode = .scaleAspectFill; image.clipsToBounds = true; image.layer.cornerRadius = CaperTheme.Radius.small; image.backgroundColor = UIColor(CaperTheme.raised)
             image.image = UIImage(systemName: file.spoiler ? "eye.slash" : file.voice ? "mic" : "paperclip"); image.tintColor = UIColor(CaperTheme.muted)
             NSLayoutConstraint.activate([image.widthAnchor.constraint(equalToConstant: 44), image.heightAnchor.constraint(equalToConstant: 44)]); thumbnails.addArrangedSubview(image)
             if !file.spoiler && !file.unavailable && file.status == .ready && (file.kind == .image || file.kind == .video),

@@ -76,7 +76,7 @@ final class LinkPillFragment: NSTextLayoutFragment {
                 let bounds = line.typographicBounds
                 let rect = CGRect(x: point.x + bounds.minX + start, y: point.y + bounds.minY,
                                   width: end - start, height: bounds.height).inset(by: Self.padding)
-                let path = UIBezierPath(roundedRect: rect, cornerRadius: 4).cgPath
+                let path = UIBezierPath(roundedRect: rect, cornerRadius: CaperTheme.Radius.small).cgPath
                 context.saveGState()
                 context.setShadow(offset: .zero, blur: 2, color: UIKitStyle.link.withAlphaComponent(0.08).cgColor)
                 context.addPath(path)
@@ -104,7 +104,7 @@ final class LinkPillFragment: NSTextLayoutFragment {
                 let bounds = line.typographicBounds
                 let rect = CGRect(x: point.x + bounds.minX + start, y: point.y + bounds.minY,
                                   width: end - start, height: bounds.height).inset(by: Self.padding)
-                context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 4).cgPath)
+                context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: CaperTheme.Radius.small).cgPath)
                 context.setFillColor(fill.cgColor)
                 context.fillPath()
             }

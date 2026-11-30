@@ -398,7 +398,7 @@ import AppKit
         picker.setAccessibilityLabel(caption)
         picker.translatesAutoresizingMaskIntoConstraints = false
         box.wantsLayer = true
-        box.layer?.cornerRadius = 8; box.layer?.borderWidth = 1
+        box.layer?.cornerRadius = CaperTheme.Radius.control; box.layer?.borderWidth = 1
         box.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(picker)
         var constraints = [

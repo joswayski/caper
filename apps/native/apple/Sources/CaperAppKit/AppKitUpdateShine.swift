@@ -46,7 +46,7 @@ import CaperCore
         sweep.anchorPoint = .zero
         sweep.setAffineTransform(CGAffineTransform(rotationAngle: 18 * .pi / 180))
         sweep.isHidden = true
-        sweepClip.masksToBounds = true; sweepClip.cornerRadius = 8
+        sweepClip.masksToBounds = true; sweepClip.cornerRadius = CaperTheme.Radius.control
         sweepClip.addSublayer(sweep)
         decoration.addSublayer(sweepClip)
         // Layers take no clicks and are invisible to accessibility.
@@ -80,7 +80,7 @@ import CaperCore
         for (layer, mask, inset) in [(glow, glowMask, CGFloat(2)), (edge, edgeMask, CGFloat(0.5))] {
             layer.frame = bounds
             mask.frame = bounds
-            mask.path = CGPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), cornerWidth: 8 - inset, cornerHeight: 8 - inset, transform: nil)
+            mask.path = CGPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), cornerWidth: CaperTheme.Radius.control - inset, cornerHeight: CaperTheme.Radius.control - inset, transform: nil)
         }
         sweepClip.frame = bounds
         sweep.bounds = CGRect(x: 0, y: 0, width: 56, height: bounds.height * 3)

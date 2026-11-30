@@ -1939,7 +1939,7 @@ impl App {
                         center.0 + 52.0,
                         center.1 + 15.0,
                     );
-                    fill_round(dc, pill, RADIUS, &alpha_brush(dc, 0x000000, 0.7)?);
+                    fill_round(dc, pill, RADIUS_PILL, &alpha_brush(dc, 0x000000, 0.7)?);
                     let l = line(g, "Loading\u{2026}", &g.formats.file_detail, 104.0)?;
                     unsafe {
                         l.SetTextAlignment(

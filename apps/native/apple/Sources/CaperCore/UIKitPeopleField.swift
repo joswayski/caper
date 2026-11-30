@@ -27,7 +27,7 @@ import UIKit
         field.handleKey = { [weak self] input in self?.key(input) }
         list.axis = .vertical; list.spacing = 0; list.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(list); scroll.accessibilityIdentifier = listIdentifier; scroll.backgroundColor = UIColor(CaperTheme.surface)
-        scroll.layer.cornerRadius = 8; scroll.layer.borderWidth = 1; scroll.layer.borderColor = UIColor(CaperTheme.border).cgColor
+        scroll.layer.cornerRadius = CaperTheme.Radius.control; scroll.layer.borderWidth = 1; scroll.layer.borderColor = UIColor(CaperTheme.border).cgColor
         listHeight = scroll.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([list.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             list.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor), list.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),

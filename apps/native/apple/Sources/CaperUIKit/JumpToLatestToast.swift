@@ -22,8 +22,7 @@ final class JumpToLatestToast: UIView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         backgroundColor = UIKitStyle.raised
-        layer.cornerRadius = 13
-        layer.cornerCurve = .continuous
+        layer.cornerRadius = CaperTheme.Radius.popover
         layer.borderWidth = 1
         // Web's lift off the history: 0 8px 24px at 35% black.
         layer.shadowColor = UIColor.black.cgColor
@@ -37,7 +36,7 @@ final class JumpToLatestToast: UIView {
 
         var configuration = UIButton.Configuration.filled()
         configuration.cornerStyle = .fixed
-        configuration.background.cornerRadius = 10
+        configuration.background.cornerRadius = CaperTheme.Radius.control
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
         configuration.baseBackgroundColor = UIKitStyle.action
         configuration.baseForegroundColor = UIKitStyle.onAction
@@ -117,7 +116,7 @@ final class JumpToLatestToast: UIView {
         NSLayoutConstraint.deactivate(next ? wide : compactPlacement + compactSize)
         NSLayoutConstraint.activate(next ? compactPlacement + compactSize : wide)
         label.isHidden = next
-        layer.cornerRadius = next ? 10 : 13
+        layer.cornerRadius = next ? CaperTheme.Radius.control : CaperTheme.Radius.popover
         var configuration = button.configuration
         configuration?.image = next ? UIKitStyle.icon("arrow-down")?.resized(to: 20) : nil
         configuration?.contentInsets = next ? .zero : NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)

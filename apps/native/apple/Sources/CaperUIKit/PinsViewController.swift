@@ -212,8 +212,7 @@ private final class PinCardCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.layer.cornerRadius = 8
-        contentView.layer.cornerCurve = .continuous
+        contentView.layer.cornerRadius = CaperTheme.Radius.card
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
         contentView.addSubview(go)

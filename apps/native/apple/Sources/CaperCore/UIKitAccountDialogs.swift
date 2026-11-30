@@ -74,10 +74,10 @@ import UIKit
 
     override func draw(_ rect: CGRect) {
         let card = bounds.insetBy(dx: 2, dy: 2)
-        let outline = UIBezierPath(roundedRect: card, cornerRadius: 13)
+        let outline = UIBezierPath(roundedRect: card, cornerRadius: CaperTheme.Radius.card)
         UIColor(isHighlighted ? CaperTheme.composer : CaperTheme.raised).setFill(); outline.fill()
         if isSelected {
-            let halo = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: 14)
+            let halo = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: CaperTheme.Radius.card + 1)
             UIColor(CaperTheme.terracottaBright).withAlphaComponent(0.26).setStroke(); halo.lineWidth = 3; halo.stroke()
         }
         UIColor(isSelected ? CaperTheme.terracottaBright : CaperTheme.border).setStroke()
@@ -85,15 +85,15 @@ import UIKit
 
         // The miniature, in the preset's colors whichever theme is active.
         let swatch = CGRect(x: card.minX + 10, y: card.minY + 10, width: card.width - 20, height: 54)
-        let frame = UIBezierPath(roundedRect: swatch, cornerRadius: 9)
+        let frame = UIBezierPath(roundedRect: swatch, cornerRadius: CaperTheme.Radius.item)
         Self.color(preset.surfaces.frame).setFill(); frame.fill()
         UIColor(white: 0.5, alpha: 0.24).setStroke(); frame.lineWidth = 1; frame.stroke()
         let inner = swatch.insetBy(dx: 6, dy: 6)
         let sidebarWidth = floor(inner.width * 0.28)
         let sidebar = CGRect(x: inner.minX, y: inner.minY, width: sidebarWidth, height: inner.height)
         let conversation = CGRect(x: sidebar.maxX + 5, y: inner.minY, width: inner.width - sidebarWidth - 5, height: inner.height)
-        Self.color(preset.surfaces.sidebar).setFill(); UIBezierPath(roundedRect: sidebar, cornerRadius: 5).fill()
-        Self.color(preset.surfaces.conversation).setFill(); UIBezierPath(roundedRect: conversation, cornerRadius: 6).fill()
+        Self.color(preset.surfaces.sidebar).setFill(); UIBezierPath(roundedRect: sidebar, cornerRadius: CaperTheme.Radius.small).fill()
+        Self.color(preset.surfaces.conversation).setFill(); UIBezierPath(roundedRect: conversation, cornerRadius: CaperTheme.Radius.small).fill()
         func bar(_ rect: CGRect, _ hex: String, _ alpha: CGFloat = 0.72) {
             Self.color(hex).withAlphaComponent(alpha).setFill()
             UIBezierPath(roundedRect: rect, cornerRadius: rect.height / 2).fill()

@@ -65,7 +65,7 @@ private struct ComposerEmbedCard: View {
                 EmbedRemoteImage(url: image, maxPixelSize: 168)
                     .frame(width: 56, height: 56)
                     .background(CaperTheme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -89,8 +89,8 @@ private struct ComposerEmbedCard: View {
             EmbedRemoveButton(action: remove).padding(-4)
         }
         .padding(8)
-        .background(CaperTheme.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        .background(CaperTheme.raised, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
         .accessibilityElement(children: .contain)
     }
 }
@@ -106,8 +106,8 @@ private struct EmbedRemoveButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(CaperTheme.muted)
-        .background(CaperTheme.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        .background(CaperTheme.raised, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
         .padding(4)
         .help("Remove link preview")
         .accessibilityLabel("Remove link preview")
@@ -137,8 +137,8 @@ private struct EmbedCardView: View {
         .padding(.leading, 12)
         .padding(.trailing, 12)
         .padding(.bottom, 12)
-        .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: "\(embed.site.name): \(heading)"))
     }
@@ -284,7 +284,7 @@ private struct EmbedMediaFrame: ViewModifier {
             .aspectRatio(CGFloat(size.aspectRatio), contentMode: .fit)
             .overlay { content }
             .background(CaperTheme.raised)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
             .frame(maxWidth: CGFloat(size.width), alignment: .leading)
     }
 }
@@ -380,7 +380,7 @@ private struct EmbedGallery: View {
         EmbedImageCell(image: items[min(index, items.count - 1)])
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(CaperTheme.raised)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
     }
 }
 
@@ -394,7 +394,7 @@ private struct EmbedThumbnail: View {
         }
         .frame(width: 80, height: 80)
         .background(CaperTheme.raised)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
         .accessibilityLabel(Text(verbatim: image.alt.flatMap { $0.isEmpty ? nil : $0 } ?? "Image"))
     }
 }

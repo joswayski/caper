@@ -547,7 +547,7 @@ internal data class VoiceJoinIntent(
             if (homeVisible) state.error?.let { error ->
                 Surface(
                     Modifier.align(Alignment.TopCenter).padding(16.dp).widthIn(max = 560.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                    color = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), shadowElevation = 6.dp,
+                    color = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border), shadowElevation = 6.dp,
                 ) {
                     Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(error, Modifier.weight(1f, fill = false).padding(vertical = 12.dp), color = ErrorText, fontSize = 13.sp)
@@ -833,7 +833,7 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                                 Row(Modifier.weight(1f).browseSwipeRegion(drawer, enabled = state.selectedChannel != null || state.selectedDirectId != null || state.feedbackShown)) {
                                     SpaceRail(state, voice, viewModel, show, browseChannels, Modifier.width(60.dp))
                                     ChannelSidebar(state, voice, viewModel, show,
-                                        Modifier.weight(1f).padding(top = 8.dp, end = 8.dp).clip(RoundedCornerShape(16.dp)),
+                                        Modifier.weight(1f).padding(top = 8.dp, end = 8.dp).clip(RoundedCornerShape(RadiusCanvas)),
                                         channelsExpanded, { channelsExpanded = it }, browsing, { browsing = it }, pendingVoiceJoin, voicePermissionError,
                                         { voicePermissionError = null }, joinVoice, leaveVoice, showAccountBar = false) { setNavigationOpen(false) }
                                 }
@@ -861,7 +861,7 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                                     MemberPresencePanel(state, viewModel,
                                         Modifier.padding(top = 62.dp, end = MEMBERS_END, bottom = 8.dp).widthIn(max = MEMBERS_MAX_WIDTH).fillMaxHeight().align(Alignment.CenterEnd)
                                             .membersLayer(members)
-                                            .border(1.dp, Border, RoundedCornerShape(16.dp))
+                                            .border(1.dp, Border, RoundedCornerShape(RadiusCanvas))
                                             .browseSwipeRegion(members, enabled = membersShown)
                                             .pointerInput(Unit) { detectTapGestures {} }
                                             .then(if (membersShown) Modifier else Modifier.clearAndSetSemantics {}),
@@ -975,8 +975,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     val reorderable = state.account != null
     // Drawn after the sidebar beside it, so the glow's spill past the rail's edge shows over it.
     Column(modifier.zIndex(1f).fillMaxHeight().background(Blackout).verticalScroll(scroll).padding(vertical = 14.dp)
-        // Tiles are 48dp with MaterialTheme.shapes.medium's 13dp corners.
-        .spaceGlow(spaces, currentSpaceId, tileCentres, tileHalf = 24f, tileRadius = 13f)
+        // Tiles are 48dp avatar squircles ([PictureShape]: 30% corners, 14.4dp).
+        .spaceGlow(spaces, currentSpaceId, tileCentres, tileHalf = 24f, tileRadius = 14.4f)
         .pointerInput(reorderable, still) {
             if (!reorderable) return@pointerInput
             val half = 24.dp.toPx()
@@ -1092,12 +1092,12 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     }
                 }
                 Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
-                    val shape = MaterialTheme.shapes.medium
+                    val shape = PictureShape
                     Surface(
                         Modifier.size(48.dp)
                             // Hover: a lift and brighter outline. The selected space shows the rail's glow instead.
                             .drawBehind {
-                                if (lifted) drawRoundRect(Text.copy(alpha = 0.26f), topLeft = Offset(-0.5.dp.toPx(), -0.5.dp.toPx()), size = Size(size.width + 1.dp.toPx(), size.height + 1.dp.toPx()), cornerRadius = CornerRadius(12.5.dp.toPx()), style = Stroke(1.dp.toPx()))
+                                if (lifted) drawRoundRect(Text.copy(alpha = 0.26f), topLeft = Offset(-0.5.dp.toPx(), -0.5.dp.toPx()), size = Size(size.width + 1.dp.toPx(), size.height + 1.dp.toPx()), cornerRadius = CornerRadius(14.9.dp.toPx()), style = Stroke(1.dp.toPx()))
                             }
                             .background(if (lifted) SurfaceRaised else Surface, shape)
                             // The rail's gesture handles press and hold (the menu) and dragging; this is the tap.
@@ -1112,14 +1112,14 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                                     )
                                 }
                             },
-                        color = if (lifted) SurfaceRaised else Surface, shape = MaterialTheme.shapes.medium,
+                        color = if (lifted) SurfaceRaised else Surface, shape = shape,
                     ) {
                         SpaceTileFace(space.name, space.iconAsset, space.iconUrl, 48.dp, if (lifted) Text else TextMuted,
                             onPictureShown = { picture -> glowScope.launch { SpaceGlowColors.sample(context, picture) } })
                     }
                     // Out from the tile's side, tops aligned, rather than below it.
                     DropdownMenu(menuSpaceId == space.id, closeMenu, offset = DpOffset(56.dp, (-48).dp), containerColor = SurfaceRaised,
-                        shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                        shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                         val owner = state.account?.id == space.ownerId
                         ScopeMenuContent(
                             menuPage, { menuPage = it }, "space", state.notificationSettings?.override(spaceKey(space.id)), state.notificationSettings?.inheritedLevel(),
@@ -1159,10 +1159,10 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
         state.invitations.forEach { invitation ->
             Surface(
                 // The same 48dp tile (and touch target) as the spaces above it.
-                Modifier.size(48.dp).clip(MaterialTheme.shapes.medium).clickable(role = Role.Button) { show(Overlay.Invitation(invitation)) }.semantics {
+                Modifier.size(48.dp).clip(PictureShape).clickable(role = Role.Button) { show(Overlay.Invitation(invitation)) }.semantics {
                     contentDescription = "Invitation to ${invitation.name}"
                 },
-                color = Surface, shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, TerracottaBorder),
+                color = Surface, shape = PictureShape, border = BorderStroke(1.dp, TerracottaBorder),
             ) { SpaceTileFace(invitation.name, invitation.iconAsset, invitation.iconUrl, 48.dp, TerracottaBright) }
         }
         val limits = state.limits
@@ -1170,17 +1170,17 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             state.spaces.count { !it.demo } < limits.totalSpaces
         val spaceEnabled = state.account == null || canCreateSpace
         Surface(
-            Modifier.size(48.dp).clip(MaterialTheme.shapes.medium).clickable(enabled = spaceEnabled, role = Role.Button) { if (state.account == null) viewModel.showLogin() else show(Overlay.CreateSpace) }.semantics {
+            Modifier.size(48.dp).clip(PictureShape).clickable(enabled = spaceEnabled, role = Role.Button) { if (state.account == null) viewModel.showLogin() else show(Overlay.CreateSpace) }.semantics {
                 contentDescription = "Create space"
                 // Web's tooltip; Android has no hover, so it is the state description.
                 if (!spaceEnabled) stateDescription = "Space limit reached (${limits?.ownedSpaces ?: 20} owned, ${limits?.totalSpaces ?: 100} total)"
             },
-            color = Surface, shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, TerracottaBorder),
+            color = Surface, shape = PictureShape, border = BorderStroke(1.dp, TerracottaBorder),
         ) { Box(contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.lucide_plus), null, tint = if (spaceEnabled) TerracottaBright else TerracottaBright.copy(alpha = 0.4f)) } }
         // Joining by link stays open at the owned-space limit; the server enforces the membership limit.
         if (state.account != null) Surface(
-            Modifier.size(48.dp).clip(MaterialTheme.shapes.medium).clickable(role = Role.Button) { show(Overlay.JoinInvite) }.semantics { contentDescription = "Join with invite link" },
-            color = Surface, shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, Border),
+            Modifier.size(48.dp).clip(PictureShape).clickable(role = Role.Button) { show(Overlay.JoinInvite) }.semantics { contentDescription = "Join with invite link" },
+            color = Surface, shape = PictureShape, border = BorderStroke(1.dp, Border),
         ) { Box(contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.lucide_link), null, Modifier.size(20.dp), tint = TextMuted) } }
     }
 }
@@ -1268,7 +1268,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 LabelTooltip("Channel options") {
                     IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp), tint = TextMuted) }
                 }
-                DropdownMenu(channelMenuOpen, closeChannelMenu, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                DropdownMenu(channelMenuOpen, closeChannelMenu, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                     val settingsItem: @Composable () -> Unit = {
                         if (owner && !channel.private && !channel.direct) DropdownMenuItem(text = { Text("Invite people…", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.InvitePeople(channel.id)) },
                             leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
@@ -1370,7 +1370,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                         Spacer(Modifier.width(6.dp))
                         Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp), tint = TextMuted)
                     }
-                    DropdownMenu(spaceMenuOpen, closeSpaceMenu, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                    DropdownMenu(spaceMenuOpen, closeSpaceMenu, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                         ScopeMenuContent(
                             spaceMenuPage, { spaceMenuPage = it }, "space", settings?.override(spaceKey(detail.space.id)), settings?.inheritedLevel(),
                             { viewModel.setSpaceNotifications(detail.space.id, it) }, closeSpaceMenu,
@@ -1466,7 +1466,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                     }
                     Box {
                         LabelTooltip("Channel options") { IconButton({ channelMenuOpen = true }) { Icon(painterResource(R.drawable.lucide_ellipsis), "Channel options", tint = TextMuted) } }
-                        DropdownMenu(channelMenuOpen, { channelMenuOpen = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                        DropdownMenu(channelMenuOpen, { channelMenuOpen = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                             DropdownMenuItem(
                                 text = { Text("Create channel", fontSize = 13.sp) },
                                 leadingIcon = { MenuItemIcon(R.drawable.lucide_plus) },
@@ -1550,7 +1550,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 } }
             }
             detail?.channelInvitations?.forEach { invitation ->
-                Surface(Modifier.fillMaxWidth().padding(top = 8.dp), color = SurfaceRaised, border = BorderStroke(1.dp, TerracottaBorder), shape = MaterialTheme.shapes.small) {
+                Surface(Modifier.fillMaxWidth().padding(top = 8.dp), color = SurfaceRaised, border = BorderStroke(1.dp, TerracottaBorder), shape = CardShape) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("Private invitation · #${invitation.channel.name}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text("${invitation.inviter.displayName} (@${invitation.inviter.username}) invited you to private channel #${invitation.channel.name}.", color = TextMuted, fontSize = 11.sp)
@@ -1962,7 +1962,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val updateAvailable by viewModel.phoneUpdate.available.collectAsStateWithLifecycle()
     if (updateAvailable) UpdateAvailableButton(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp))
     // Match the one-line Material composer and its bottom inset, retaining touch targets.
-    Surface(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (updateAvailable) 8.dp else 12.dp, bottom = 16.dp), color = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+    Surface(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (updateAvailable) 8.dp else 12.dp, bottom = 16.dp), color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {
       Column {
         // Signed in, the panel grows upward: Notifications and (feedback team only) Feedback sit above the account row.
         if (state.account != null) {
@@ -2017,9 +2017,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             if (!narrow && BuildConfig.ENABLE_NATIVE_VOICE) {
                 // Web: mute and deafen wait while the Audio test holds the microphone.
                 val monitoring = Modifier.semantics { if (voice.monitoring) stateDescription = "Stop mic test to change mute" }
-                LabelTooltip(if (voice.muted) "Unmute" else "Mute") { IconButton({ Haptics.toggle(view, on = !voice.muted); VoiceCallService.toggleMute(context) }, Modifier.size(40.dp).then(monitoring).then(if (voice.muted) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.muted) painterResource(R.drawable.lucide_mic_off) else painterResource(R.drawable.lucide_mic), if (voice.muted) "Unmute microphone" else "Mute microphone", Modifier.size(18.dp), tint = if (voice.muted) VoiceOff else TextMuted) } }
+                LabelTooltip(if (voice.muted) "Unmute" else "Mute") { IconButton({ Haptics.toggle(view, on = !voice.muted); VoiceCallService.toggleMute(context) }, Modifier.size(40.dp).then(monitoring).then(if (voice.muted) Modifier.background(VoiceOff.copy(alpha = 0.16f), ControlShape) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.muted) painterResource(R.drawable.lucide_mic_off) else painterResource(R.drawable.lucide_mic), if (voice.muted) "Unmute microphone" else "Mute microphone", Modifier.size(18.dp), tint = if (voice.muted) VoiceOff else TextMuted) } }
                 AudioOptionsMenu(input = true, voice = voice)
-                LabelTooltip(if (voice.deafened) "Undeafen" else "Deafen") { IconButton({ Haptics.toggle(view, on = !voice.deafened); VoiceCallService.toggleDeafen(context) }, Modifier.size(40.dp).semantics { if (voice.monitoring) stateDescription = "Stop mic test to change deafen" }.then(if (voice.deafened) Modifier.background(VoiceOff.copy(alpha = 0.16f), RoundedCornerShape(8.dp)) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.deafened) painterResource(R.drawable.lucide_volume_x) else painterResource(R.drawable.lucide_headphones), if (voice.deafened) "Undeafen audio" else "Deafen audio", Modifier.size(18.dp), tint = if (voice.deafened) VoiceOff else TextMuted) } }
+                LabelTooltip(if (voice.deafened) "Undeafen" else "Deafen") { IconButton({ Haptics.toggle(view, on = !voice.deafened); VoiceCallService.toggleDeafen(context) }, Modifier.size(40.dp).semantics { if (voice.monitoring) stateDescription = "Stop mic test to change deafen" }.then(if (voice.deafened) Modifier.background(VoiceOff.copy(alpha = 0.16f), ControlShape) else Modifier), enabled = !voice.monitoring) { Icon(if (voice.deafened) painterResource(R.drawable.lucide_volume_x) else painterResource(R.drawable.lucide_headphones), if (voice.deafened) "Undeafen audio" else "Deafen audio", Modifier.size(18.dp), tint = if (voice.deafened) VoiceOff else TextMuted) } }
                 AudioOptionsMenu(input = false, voice = voice)
             }
             if (state.account != null) DoNotDisturbButton(state, viewModel)
@@ -2158,7 +2158,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val box = if (!enabled) colors.onSurface.copy(alpha = 0.38f) else if (checked) colors.primary else colors.onSurfaceVariant
     val check = if (enabled) colors.onPrimary else colors.surface
     androidx.compose.foundation.Canvas(Modifier.padding(12.dp).size(24.dp).padding(2.dp)) {
-        val corner = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
+        val corner = androidx.compose.ui.geometry.CornerRadius(RadiusSmall.toPx())
         if (checked) {
             drawRoundRect(box, cornerRadius = corner)
             drawPath(Path().apply {
@@ -2353,7 +2353,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                                     if (state.uploadsEnabled) VoiceRecordButton(recorder, canAttach, voiceBlocked)
                                                 }
                                             },
-                                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), enabled = !thread.loading, colors = composerFieldColors(floating = true), shape = RoundedCornerShape(20.dp),
+                                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), enabled = !thread.loading, colors = composerFieldColors(floating = true), shape = ComposerShape,
                                             below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } })
                                     }
                                     ComposerSendButton(
@@ -2529,7 +2529,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 }
                 // Web's title menu spans the header, inset 8dp, under it.
                 if (narrow) DropdownMenu(channelMenuOpen, { channelMenuOpen = false }, Modifier.width(headerWidth - 16.dp), offset = DpOffset(8.dp, 0.dp),
-                    containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                    containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                     DropdownMenuItem(
                         text = { Text("Pins", fontSize = 14.sp) },
                         leadingIcon = { MenuItemIcon(R.drawable.lucide_pin) },
@@ -2584,7 +2584,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 }, color = TextMuted, fontSize = 12.sp)
             }
             state.refreshError?.let { error ->
-                Surface(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), color = Surface, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                Surface(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), color = Surface, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                     Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(error, Modifier.weight(1f), color = ErrorText, fontSize = 12.sp)
                         TextButton(viewModel::retryMessages, shape = MaterialTheme.shapes.small) { Text("Retry", color = Text, fontSize = 12.sp) }
@@ -2594,7 +2594,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             // Web shows a pending message's status inline, under the message itself.
             val channelPending = state.pendingMessage?.takeIf { it.threadRootId == null }
             if (showingPins) Dialog(onDismissRequest = { showingPins = false }) {
-                Surface(Modifier.swipeCancelsPresses(), shape = MaterialTheme.shapes.medium, color = SurfaceConversation, border = BorderStroke(1.dp, Border)) {
+                Surface(Modifier.swipeCancelsPresses(), shape = DialogShape, color = SurfaceConversation, border = BorderStroke(1.dp, Border)) {
                     Column(Modifier.heightIn(max = 560.dp)) {
                         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("Pins", Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold)
@@ -2770,7 +2770,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                         enabled = !state.messagesLoading && state.messagesError == null,
                                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                                         colors = composerFieldColors(floating = true),
-                                        shape = RoundedCornerShape(20.dp),
+                                        shape = ComposerShape,
                                         below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } },
                                     )
                                     }
@@ -2872,7 +2872,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         Modifier.entrance(MOTION_FAST, dy = 4.dp)
             .then(if (mentionRows.isEmpty()) Modifier.widthIn(max = 260.dp) else Modifier)
             .fillMaxWidth().padding(bottom = 6.dp), color = SurfaceRaised,
-        shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border),
+        shape = PopoverShape, border = BorderStroke(1.dp, Border),
     ) {
         LazyColumn(Modifier.heightIn(max = 192.dp).padding(vertical = 4.dp), state = list) {
             itemsIndexed(emojiRows, key = { _, entry -> entry.id }) { index, entry ->
@@ -2929,9 +2929,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val outerBorder = if (light) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.055f)
     Box(
         modifier
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(RadiusComposer + 4.dp))
             .background(outerBrush)
-            .border(1.dp, outerBorder, RoundedCornerShape(24.dp))
+            .border(1.dp, outerBorder, RoundedCornerShape(RadiusComposer + 4.dp))
             .padding(4.dp),
     ) {
         content()
@@ -3027,7 +3027,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             },
             { closed -> if (rows.isEmpty()) closed() else choose(selected) },
         )
-        if (rows.isNotEmpty()) Surface(Modifier.fillMaxWidth(), color = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+        if (rows.isNotEmpty()) Surface(Modifier.fillMaxWidth(), color = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 rows.forEachIndexed { index, person ->
                     key(person.username) { MentionSuggestionRow(person, index == selected, "Select") { selected = index; choose(index) } }
@@ -4063,7 +4063,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                     }
                 }
             }
-            Surface(shape = MaterialTheme.shapes.small, color = Surface) {
+            Surface(shape = CardShape, color = Surface) {
                 Column {
                     // Web's order: replies, forward, edit, history, reactions, pin, then copy and block.
                     if (!deleted) onReplyMessage?.let { SheetAction("Reply", icon = R.drawable.lucide_reply, onClick = it); HorizontalDivider(color = Border) }
@@ -4245,7 +4245,7 @@ internal val emojiPickerOrder: Comparator<EmojiEntry> = compareBy<EmojiEntry>(
 /** [reactions]: a reaction picker, which also offers your spaces' custom emoji and Add emoji. Message text stays standard. */
 @Composable internal fun EmojiPicker(onDismiss: () -> Unit, title: String = "Add reaction", reactions: CaperViewModel? = null, select: (String) -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = MaterialTheme.shapes.medium, color = SurfaceRaised, border = BorderStroke(1.dp, Border), modifier = Modifier.swipeCancelsPresses().fillMaxWidth().heightIn(min = 420.dp, max = 520.dp)) {
+        Surface(shape = PopoverShape, color = SurfaceRaised, border = BorderStroke(1.dp, Border), modifier = Modifier.swipeCancelsPresses().fillMaxWidth().heightIn(min = 420.dp, max = 520.dp)) {
             EmojiPickerContent(onDismiss, title, reactions, select)
         }
     }
@@ -4482,7 +4482,7 @@ private fun Modifier.composerBackdrop(sink: Dp) = pointerInput(Unit) {}.drawBehi
     val hidden = reference.author.id in state.blockedIds && reference.author.id != (state.chatAuthorId ?: state.account?.id)
     // A bordered card (web's .chat-reply-draft) so a reply in progress stands apart from the timeline;
     // the clipped shape bends the terracotta accent along the rounded left edge.
-    val shape = RoundedCornerShape(8.dp)
+    val shape = CardShape
     Row(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.clip(shape).background(ReplyDraftFill).border(1.dp, Border, shape).drawBehind {
         drawRect(Terracotta, size = Size(2.dp.toPx(), size.height))
     }.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -4601,7 +4601,7 @@ internal const val DELETED_REPLY = "Original message was deleted."
                 // A long name gives way first, so the time and tags stay whole.
                 Text(author, Modifier.weight(1f, fill = false).then(profile), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (admin) { Spacer(Modifier.width(7.dp)); AdminBadge() }
-                if (guest) { Spacer(Modifier.width(7.dp)); Surface(color = Color.Transparent, border = BorderStroke(1.dp, Border), shape = MaterialTheme.shapes.extraSmall) { Text("GUEST", Modifier.padding(horizontal = 5.dp, vertical = 2.dp), color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold) } }
+                if (guest) { Spacer(Modifier.width(7.dp)); Surface(color = Color.Transparent, border = BorderStroke(1.dp, Border), shape = SmallShape) { Text("GUEST", Modifier.padding(horizontal = 5.dp, vertical = 2.dp), color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold) } }
                 Spacer(Modifier.width(7.dp)); Text(timeLabel(createdAt, hour24), color = TextMuted, fontSize = 10.sp)
                 if (edited) { Spacer(Modifier.width(7.dp)); Text("(edited)", Modifier.clickable(onClickLabel = "Open message history", onClick = openHistory), color = TextMuted, fontSize = 10.sp) }
             }
@@ -4706,8 +4706,8 @@ internal const val DELETED_REPLY = "Original message was deleted."
             Row(Modifier.fillMaxWidth().height(70.dp).padding(horizontal = 18.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.size(34.dp).background(Border, CircleShape))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.width(96.dp).height(12.dp).background(Border, RoundedCornerShape(4.dp)))
-                    Box(Modifier.fillMaxWidth(if (index % 2 == 0) 0.76f else 0.54f).height(10.dp).background(Border, RoundedCornerShape(4.dp)))
+                    Box(Modifier.width(96.dp).height(12.dp).background(Border, SmallShape))
+                    Box(Modifier.fillMaxWidth(if (index % 2 == 0) 0.76f else 0.54f).height(10.dp).background(Border, SmallShape))
                 }
             }
         }
@@ -4860,7 +4860,7 @@ internal fun insertEmojiAtSelection(value: TextFieldValue, emoji: String): TextF
                 Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(20.dp), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
             }
         }
-        DropdownMenu(open, { open = false; interaction(picking) }, containerColor = SurfaceRaised, border = BorderStroke(1.dp, Border)) {
+        DropdownMenu(open, { open = false; interaction(picking) }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
             DropdownMenuItem(text = { Text("Photos and videos", fontSize = 13.sp) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_image) }, onClick = {
                 if (pick != null) { open = false; pick(true); return@DropdownMenuItem }
                 open = false; picking = true
@@ -5759,7 +5759,7 @@ internal fun counterTone(count: Int): Color {
                 Text(chosen?.name ?: "No category", Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp), tint = TextMuted)
             }
-            DropdownMenu(open, { open = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+            DropdownMenu(open, { open = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                 DropdownMenuItem({ Text("No category", fontSize = 13.sp) }, { open = false; changed(null) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_folder) })
                 categories.forEach { category ->
                     DropdownMenuItem(
@@ -5926,7 +5926,7 @@ internal fun canEditRejectedMessage(draft: String, rejectedText: String): Boolea
         BoxWithConstraints(Modifier.swipeCancelsPresses().padding(16.dp).widthIn(max = if (wide) 600.dp else 460.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
             // Short dialogs fit their content; long ones scroll below a fixed heading (web).
             // Named by its title, like web's aria-labelledby.
-            Surface(Modifier.fillMaxWidth().heightIn(max = minOf(maxHeight, 760.dp)).semantics { paneTitle = title }, color = Surface, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+            Surface(Modifier.fillMaxWidth().heightIn(max = minOf(maxHeight, 760.dp)).semantics { paneTitle = title }, color = Surface, shape = DialogShape, border = BorderStroke(1.dp, Border)) {
                 Column {
                     Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = if (showClose) 10.dp else 22.dp, top = if (showClose || heroIcon == null) 10.dp else 22.dp, bottom = if (description != null || subtitle != null) 16.dp else 10.dp), verticalAlignment = Alignment.Top) {
                         Column(Modifier.weight(1f)) {

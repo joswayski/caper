@@ -24,6 +24,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import chat.caper.android.ui.RadiusCanvas
 
 /**
  * Web `TAP` easing, for slides a button, Back or a channel choice starts: it leaves at once and
@@ -122,7 +123,7 @@ internal fun Modifier.conversationLayer(drawer: SlideDrawer): Modifier = graphic
  */
 internal fun Modifier.membersLayer(drawer: SlideDrawer): Modifier = graphicsLayer {
     translationX = (1f - drawer.value) * (size.width + MEMBERS_MARGIN.toPx())
-    shape = RoundedCornerShape(16.dp)
+    shape = RoundedCornerShape(RadiusCanvas)
     clip = true
     shadowElevation = 16.dp.toPx()
 }

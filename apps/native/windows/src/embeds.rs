@@ -479,7 +479,7 @@ fn badge(g: &Gfx, dc: &ID2D1DeviceContext, r: D2D_RECT_F, b: Badge) -> Result<()
     match b {
         Badge::Gif => {
             let b = rect(r.left + 8.0, r.top + 8.0, r.left + 42.0, r.top + 28.0);
-            fill_round(dc, b, 6.0, &alpha(dc, 0, 190.0 / 255.0)?);
+            fill_round(dc, b, RADIUS_SMALL, &alpha(dc, 0, 190.0 / 255.0)?);
             let l = g.layout(&gfx::wide("GIF"), &g.formats.file_name, 100.0)?;
             let m = gfx::metrics(&l);
             crate::text::draw(
@@ -526,7 +526,7 @@ fn picture(
     let radius = if p.round {
         (r.right - r.left) / 2.0
     } else {
-        6.0
+        RADIUS_ITEM
     };
     fill_round(dc, r, radius, &g.solid(crate::theme::surface_raised())?);
     if let (Some(c), Some(source)) = (ctx, &p.source)
@@ -543,7 +543,7 @@ fn picture(
         let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         let w = m.widthIncludingTrailingWhitespace + 24.0;
         let pill = rect(cx - w / 2.0, cy - 14.0, cx + w / 2.0, cy + 14.0);
-        fill_round(dc, pill, RADIUS, &alpha(dc, 0, 200.0 / 255.0)?);
+        fill_round(dc, pill, RADIUS_PILL, &alpha(dc, 0, 200.0 / 255.0)?);
         crate::text::draw(
             dc,
             &l,
@@ -573,8 +573,8 @@ pub fn draw(
     let player = ctx.as_ref().and_then(|c| c.web_player);
     for (ci, c) in embeds.cards.iter().enumerate() {
         let r = shift(c.rect, x, y);
-        fill_round(dc, r, RADIUS, &g.brushes.surface);
-        stroke_round(dc, r, RADIUS, &g.brushes.border);
+        fill_round(dc, r, RADIUS_CARD, &g.brushes.surface);
+        stroke_round(dc, r, RADIUS_CARD, &g.brushes.border);
         for l in &c.lines {
             let brush = match l.style {
                 Style::Meta | Style::Handle => &g.brushes.muted,

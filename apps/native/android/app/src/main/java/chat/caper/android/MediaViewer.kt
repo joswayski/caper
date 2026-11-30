@@ -264,7 +264,7 @@ private const val DOUBLE_TAP_ZOOM = 2f
                     IconButton({ actionsOpen = true }, Modifier.semantics { contentDescription = "More media actions" }, enabled = url != null) {
                         Icon(painterResource(R.drawable.lucide_ellipsis), null, Modifier.size(20.dp), tint = if (url != null) Text else TextMuted.copy(alpha = 0.4f))
                     }
-                    DropdownMenu(actionsOpen, { actionsOpen = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small) {
+                    DropdownMenu(actionsOpen, { actionsOpen = false }, containerColor = SurfaceRaised, shape = PopoverShape) {
                         if (profilePicture) DropdownMenuItem(
                             text = { Text("Copy image", color = Text) },
                             leadingIcon = { MenuItemIcon(R.drawable.lucide_copy) },
@@ -333,7 +333,7 @@ private const val DOUBLE_TAP_ZOOM = 2f
                 if (page > 0) PageButton(R.drawable.lucide_chevron_left, "Previous file", Modifier.align(Alignment.CenterStart)) { go(page - 1) }
                 if (page < ids.lastIndex) PageButton(R.drawable.lucide_chevron_right, "Next file", Modifier.align(Alignment.CenterEnd)) { go(page + 1) }
                 notice?.let {
-                    Text(it, Modifier.align(Alignment.BottomCenter).padding(16.dp).background(SurfaceRaised, MaterialTheme.shapes.small)
+                    Text(it, Modifier.align(Alignment.BottomCenter).padding(16.dp).background(SurfaceRaised, PopoverShape)
                         .padding(horizontal = 12.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = Text, fontSize = 13.sp)
                 }
             }

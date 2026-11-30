@@ -235,7 +235,7 @@ internal fun durationLabel(durationMs: Long?): String? {
                     Icon(painterResource(R.drawable.lucide_play), null, Modifier.padding(12.dp), tint = Text)
                 }
                 durationLabel(attachment.durationMs)?.let {
-                    Text(it, Modifier.align(Alignment.BottomEnd).padding(6.dp).background(Blackout.copy(alpha = 0.72f), MaterialTheme.shapes.extraSmall).padding(horizontal = 5.dp, vertical = 2.dp), color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(it, Modifier.align(Alignment.BottomEnd).padding(6.dp).background(Blackout.copy(alpha = 0.72f), SmallShape).padding(horizontal = 5.dp, vertical = 2.dp), color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             }
             attachment.isVoiceMessage -> VoiceMessage(attachment, pending, onLoadFailed, modifier)
@@ -262,8 +262,8 @@ internal fun durationLabel(durationMs: Long?): String? {
     // Voice messages take their own row (up to the player's width) above other files.
     val (voices, files) = others.partition { it.isVoiceMessage }
     Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        voices.forEach { attachment -> key(attachment.id) { RenderAttachment(attachment, Modifier, MaterialTheme.shapes.small) } }
-        if (visuals.size == 1) RenderAttachment(visuals.single(), Modifier, MaterialTheme.shapes.small)
+        voices.forEach { attachment -> key(attachment.id) { RenderAttachment(attachment, Modifier, CardShape) } }
+        if (visuals.size == 1) RenderAttachment(visuals.single(), Modifier, ItemShape)
         else if (visuals.isNotEmpty()) BoxWithConstraints(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
             val cells = attachmentGalleryCells(visuals.size, maxWidth.value)
             val height = cells.maxOf { it.y + it.height }
@@ -271,10 +271,10 @@ internal fun durationLabel(durationMs: Long?): String? {
                 visuals.forEachIndexed { index, attachment -> key(attachment.id) {
                     val cell = cells[index]
                     val shape = RoundedCornerShape(
-                        topStart = if (cell.left && cell.top) 12.dp else 1.dp,
-                        topEnd = if (cell.right && cell.top) 12.dp else 1.dp,
-                        bottomEnd = if (cell.right && cell.bottom) 12.dp else 1.dp,
-                        bottomStart = if (cell.left && cell.bottom) 12.dp else 1.dp,
+                        topStart = if (cell.left && cell.top) RadiusItem else 1.dp,
+                        topEnd = if (cell.right && cell.top) RadiusItem else 1.dp,
+                        bottomEnd = if (cell.right && cell.bottom) RadiusItem else 1.dp,
+                        bottomStart = if (cell.left && cell.bottom) RadiusItem else 1.dp,
                     )
                     RenderAttachment(attachment, Modifier.offset(cell.x.dp, cell.y.dp).size(cell.width.dp, cell.height.dp), shape)
                 } }
@@ -288,7 +288,7 @@ internal fun durationLabel(durationMs: Long?): String? {
                 files.chunked(columns).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         row.forEach { attachment -> key(attachment.id) {
-                            Box(Modifier.width(cardWidth)) { RenderAttachment(attachment, Modifier, MaterialTheme.shapes.small) }
+                            Box(Modifier.width(cardWidth)) { RenderAttachment(attachment, Modifier, CardShape) }
                         } }
                     }
                 }
@@ -302,7 +302,7 @@ internal fun durationLabel(durationMs: Long?): String? {
 }
 
 /** Placeholder while the media worker compresses the file: preview (if any), spinner and percent. */
-@Composable private fun ProcessingAttachment(attachment: ChatAttachment, preview: String?, percent: Int?, onLoadFailed: (ChatAttachment, Int?) -> Unit, modifier: Modifier = Modifier, shape: Shape = MaterialTheme.shapes.small) {
+@Composable private fun ProcessingAttachment(attachment: ChatAttachment, preview: String?, percent: Int?, onLoadFailed: (ChatAttachment, Int?) -> Unit, modifier: Modifier = Modifier, shape: Shape = ItemShape) {
     val label = if (percent != null) "Processing… $percent%" else "Processing…"
     val visual = attachment.kind == "image" || attachment.kind == "video"
     if (!visual) {
@@ -368,7 +368,7 @@ internal fun durationLabel(durationMs: Long?): String? {
 
 @Composable private fun MediaFrame(
     attachment: ChatAttachment, onClick: (() -> Unit)?, description: String = attachment.name,
-    modifier: Modifier = Modifier, shape: Shape = MaterialTheme.shapes.small, content: @Composable BoxScope.() -> Unit,
+    modifier: Modifier = Modifier, shape: Shape = ItemShape, content: @Composable BoxScope.() -> Unit,
 ) {
     val frame = attachmentFrame(attachment.width, attachment.height)
     val width: Dp = (frame?.first ?: 240).dp
@@ -394,8 +394,8 @@ internal fun replyAttachmentPreviewUrl(attachment: ChatAttachment): String? = wh
         attachments.take(3).forEach { attachment ->
             val source = replyAttachmentPreviewUrl(attachment)
             var failed by remember(attachment.id, source) { mutableStateOf(false) }
-            Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(Surface)
-                .border(1.dp, Border, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(44.dp).clip(ItemShape).background(Surface)
+                .border(1.dp, Border, ItemShape), contentAlignment = Alignment.Center) {
                 if (source != null && !failed) AttachmentImage(attachment, source, "reply", Modifier.fillMaxSize(), ContentScale.Crop, { _, _ -> failed = true })
                 else if (attachment.isVoiceMessage) Icon(painterResource(R.drawable.lucide_mic), VoiceMessages.LABEL, Modifier.size(18.dp), tint = TextMuted)
                 else Icon(painterResource(R.drawable.lucide_file_text), if (attachment.spoiler) "Spoiler attachment" else "Attachment", Modifier.size(18.dp), tint = TextMuted)
@@ -450,9 +450,9 @@ internal fun replyAttachmentPreviewUrl(attachment: ChatAttachment): String? = wh
     }
     Surface(
         // Clipped first, so the press ripple keeps the card's corners.
-        Modifier.widthIn(max = 360.dp).fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+        Modifier.widthIn(max = 360.dp).fillMaxWidth().heightIn(min = 48.dp).clip(CardShape)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClickLabel = "Open ${attachment.name}", onClick = onClick) else Modifier),
-        shape = MaterialTheme.shapes.small, color = if (muted) Color.Transparent else Surface,
+        shape = CardShape, color = if (muted) Color.Transparent else Surface,
         border = BorderStroke(1.dp, if (error) ErrorText.copy(alpha = 0.6f) else Border),
     ) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -665,7 +665,7 @@ internal fun draftPreviewMedia(draft: DraftAttachmentUi): DraftPreviewMedia? {
                     // The open menu's choices: the long press's, or Edit's for a file without a preview.
                     var menu by remember { mutableStateOf<List<DraftAction>>(emptyList()) }
                     LaunchedEffect(enabled) { if (!enabled) menu = emptyList() }
-                    Surface(Modifier.entrance(MOTION_BASE, scale = 0.94f).size(tileSize), shape = MaterialTheme.shapes.small, color = Surface, border = BorderStroke(1.dp, if (draft.error != null) ErrorText.copy(alpha = 0.6f) else Border)) {
+                    Surface(Modifier.entrance(MOTION_BASE, scale = 0.94f).size(tileSize), shape = CardShape, color = Surface, border = BorderStroke(1.dp, if (draft.error != null) ErrorText.copy(alpha = 0.6f) else Border)) {
                         Box(Modifier.fillMaxSize()) {
                             // Files the editor can open preview in the app, with its tools; the system viewer can't host them.
                             val previewable = edit != null && draft.editKind != null
@@ -737,7 +737,7 @@ internal fun draftPreviewMedia(draft: DraftAttachmentUi): DraftPreviewMedia? {
                             ) { retry?.invoke(draft.key) }
                             // Menus open from the tile's bottom-left corner, beside Edit.
                             Box(Modifier.align(Alignment.BottomStart)) {
-                                DropdownMenu(menu.isNotEmpty() && enabled, { menu = emptyList() }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                                DropdownMenu(menu.isNotEmpty() && enabled, { menu = emptyList() }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                                     menu.forEach { action ->
                                         DropdownMenuItem(
                                             text = { Text(draftMenuLabel(action, draft.spoiler), fontSize = 13.sp, color = if (action == DraftAction.REMOVE) ErrorText else Text) },

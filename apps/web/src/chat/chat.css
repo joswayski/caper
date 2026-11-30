@@ -60,7 +60,7 @@
   width: min(360px, 100%);
   padding: 20px 24px 26px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   outline: 1.5px dashed var(--terracotta);
   outline-offset: -9px;
   background: var(--surface);
@@ -121,7 +121,7 @@
   height: 14px;
   border-bottom: 1px solid var(--border);
   border-left: 1px solid var(--border);
-  border-radius: 0 var(--radius) 0 4px;
+  border-radius: 0 var(--radius) 0 var(--radius-small);
   background: var(--surface);
 }
 .chat-drop-character {
@@ -187,7 +187,7 @@
   height: 34px;
   padding: 0;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -224,7 +224,7 @@
   flex: none;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--radius-avatar);
   overflow: hidden;
 }
 .chat-title-name > .chat-peer-avatar {
@@ -236,7 +236,7 @@
   top: calc(100% + 8px);
   right: 18px;
   padding: 3px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   background: var(--surface-conversation);
   color: var(--text-muted);
   font-size: 0.7rem;
@@ -253,7 +253,7 @@
 .chat-refresh-error {
   padding: 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   color: var(--error-text);
   font-size: 0.72rem;
@@ -271,7 +271,7 @@
 }
 .chat-refresh-error button {
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: none;
   color: var(--text);
   font: inherit;
@@ -542,7 +542,7 @@
 .chat-history button {
   padding: 6px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: transparent;
   font: inherit;
@@ -700,7 +700,7 @@
   margin-top: 10px;
   padding: 5px 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--surface-raised);
   font-size: 0.72rem;
@@ -755,7 +755,7 @@
   width: 100%;
   padding: 6px 10px;
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface);
 }
 .chat-reply-source {
@@ -794,7 +794,7 @@ button.chat-reply-source {
   height: 44px;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-small);
   background: var(--surface-raised);
 }
 .chat-reply-thumbnail img {
@@ -958,7 +958,7 @@ button.chat-reply-source {
   margin-bottom: 6px;
   border: 1px solid var(--border);
   border-left: 2px solid var(--terracotta);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: rgb(255 255 255 / 3%);
 }
 .chat-reply-draft > svg {
@@ -991,7 +991,7 @@ button.chat-reply-source {
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -1083,7 +1083,7 @@ button.chat-reply-source {
 }
 .chat-link {
   color: var(--link);
-  border-radius: 3px;
+  border-radius: var(--radius-small);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--link) 38%, transparent);
   text-decoration-thickness: 1px;
@@ -1176,7 +1176,7 @@ button.chat-reply-source {
   gap: 1px;
   padding: 3px;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-popover);
 }
 .chat-message-grouped > div > .chat-message-tools {
   top: -2px;
@@ -1189,7 +1189,7 @@ button.chat-reply-source {
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -1197,7 +1197,7 @@ button.chat-reply-source {
 .chat-pinned-message > .chat-message-actions-trigger {
   position: absolute;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius);
   background: var(--surface-raised);
 }
 .chat-quick-reaction:focus-visible,
@@ -1381,7 +1381,7 @@ button.chat-reply-source {
   width: min(480px, 100%);
   padding: 8px 16px max(16px, env(safe-area-inset-bottom));
   border-bottom: 0;
-  border-radius: 22px 22px 0 0;
+  border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
   box-shadow: none;
 }
 .chat-drawer-handle {
@@ -1389,7 +1389,7 @@ button.chat-reply-source {
   width: 36px;
   height: 4px;
   margin: 4px auto 8px;
-  border-radius: 2px;
+  border-radius: var(--radius-pill);
   background: var(--border);
 }
 .chat-message-actions .chat-reaction-picker-heading {
@@ -1417,7 +1417,7 @@ button.chat-reply-source {
   min-height: 32px;
   padding: 4px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -1436,7 +1436,7 @@ button.chat-reply-source {
 .chat-copy-actions {
   display: grid;
   overflow: hidden;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: var(--surface-raised);
 }
 .chat-copy-actions button {
@@ -1458,12 +1458,12 @@ button.chat-reply-source {
 }
 /* Match the list's corners so a hover fill isn't square inside it. */
 .chat-copy-actions button:first-child {
-  border-top-left-radius: 8px;
-  border-top-right-radius: 8px;
+  border-top-left-radius: var(--radius-item);
+  border-top-right-radius: var(--radius-item);
 }
 .chat-copy-actions button:last-child {
-  border-bottom-left-radius: 8px;
-  border-bottom-right-radius: 8px;
+  border-bottom-left-radius: var(--radius-item);
+  border-bottom-right-radius: var(--radius-item);
 }
 .chat-copy-actions button:disabled {
   opacity: 0.5;
@@ -1498,7 +1498,7 @@ button.chat-reply-source {
   width: min(352px, calc(100vw - 24px));
   height: min(440px, calc(100dvh - 24px));
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   box-shadow: 0 12px 40px rgb(0 0 0 / 35%);
   color: var(--text);
@@ -1507,7 +1507,7 @@ button.chat-reply-source {
   width: min(480px, 100%);
   height: min(520px, calc(100dvh - 16px));
   padding-bottom: env(safe-area-inset-bottom);
-  border-radius: 16px 16px 0 0;
+  border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
   border-bottom: 0;
 }
 .chat-reaction-picker-heading {
@@ -1524,7 +1524,7 @@ button.chat-reply-source {
   width: 30px;
   height: 30px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: none;
   color: var(--text-muted);
   cursor: pointer;
@@ -1623,7 +1623,7 @@ button.chat-reply-source {
   height: 40px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: none;
   color: var(--text-muted);
   cursor: pointer;
@@ -1643,7 +1643,7 @@ button.chat-reply-source {
 .chat-emoji-picker button:focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: -2px;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
 }
 .chat-emoji-search {
   display: flex;
@@ -1653,7 +1653,7 @@ button.chat-reply-source {
   margin: 12px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--blackout);
   color: var(--text-muted);
 }
@@ -1719,7 +1719,7 @@ button.chat-reply-source {
   height: 100%;
   padding: 7px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: none;
   cursor: pointer;
 }
@@ -1840,7 +1840,7 @@ button.chat-reply-source {
 }
 .chat-author-name {
   max-width: 100%;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 @media (hover: hover) {
   .chat-author-name:hover {
@@ -1866,7 +1866,7 @@ button.chat-reply-source {
 .chat-message > :where(:not(.chat-forward-card)) > header > span:not(:where(.top-layer-tooltip)) {
   padding: 2px 5px;
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: var(--radius-small);
   color: var(--text-muted);
   font-size: 0.58rem;
   font-weight: 700;
@@ -1928,7 +1928,7 @@ button.chat-reply-source {
   gap: 0 10px;
   padding: 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background-color: var(--pin-wash);
   cursor: pointer;
 }
@@ -2021,7 +2021,7 @@ button.chat-reply-source {
   min-height: 32px;
   padding: 6px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   font: inherit;
@@ -2051,7 +2051,7 @@ button.chat-reply-source {
 }
 .chat-mention {
   padding: 0 2px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   background: rgb(var(--accent-rgb) / 24%);
   color: var(--text);
   font-weight: 600;
@@ -2093,7 +2093,7 @@ button.chat-reply-source {
   overflow-y: auto;
   padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
@@ -2102,7 +2102,7 @@ button.chat-reply-source {
   width: min(480px, 100%);
   padding: 8px 16px max(16px, env(safe-area-inset-bottom));
   border-bottom: 0;
-  border-radius: 16px 16px 0 0;
+  border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
   box-shadow: none;
 }
 .chat-mention-card-identity {
@@ -2288,7 +2288,7 @@ button.chat-mention-card-avatar {
 .chat-mention-card-message {
   min-height: 40px;
   border: 1px solid var(--action);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--on-action);
   background: var(--action);
   font: inherit;
@@ -2314,7 +2314,7 @@ button.chat-mention-card-avatar {
   min-height: 40px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: transparent;
   font: inherit;
@@ -2345,7 +2345,7 @@ button.chat-mention-card-avatar {
   min-width: 144px;
   padding: 4px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
 }
@@ -2357,7 +2357,7 @@ button.chat-mention-card-avatar {
   min-height: 40px;
   padding: 8px 12px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-item);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -2454,7 +2454,7 @@ button.chat-mention-card-avatar {
 .chat-send-status button {
   padding: 3px 7px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--surface-raised);
   font: inherit;
@@ -2530,7 +2530,7 @@ button.chat-mention-card-avatar {
   min-height: 44px;
   padding: 8px 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: none;
   color: var(--text-muted);
   font: inherit;
@@ -2829,12 +2829,12 @@ button.chat-mention-card-avatar {
 }
 .chat-rich-input .chat-draft-mention {
   background: rgb(var(--accent-rgb) / 24%);
-  border-radius: 3px;
+  border-radius: var(--radius-small);
 }
 .chat-rich-input .chat-draft-link {
   color: var(--link);
   background: color-mix(in srgb, var(--link) 14%, transparent);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   box-decoration-break: clone;
   padding: 1px 3px 1px 0;
 }
@@ -2866,7 +2866,7 @@ button.chat-mention-card-avatar {
   gap: 0;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   overflow: hidden;
   background: var(--surface);
   box-shadow: 0 4px 16px rgb(0 0 0 / 28%);
@@ -2946,7 +2946,7 @@ button.chat-mention-card-avatar {
 }
 /* A spoiler hides its text until activated; drafts show it clearly masked. */
 .chat-text-spoiler {
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   padding: 0 3px;
   background: var(--surface-hover);
   box-decoration-break: clone;
@@ -2980,7 +2980,7 @@ button.chat-mention-card-avatar {
   }
 }
 .chat-spoiler-draft {
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   padding: 1px 4px;
   background: var(--border-solid);
   box-shadow: inset 0 0 0 1px var(--border);
@@ -2993,7 +2993,7 @@ button.chat-mention-card-avatar {
   font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 0.875em;
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-small);
   background: color-mix(in srgb, var(--surface-raised) 88%, var(--text) 6%);
   border: 1px solid var(--border);
   box-decoration-break: clone;
@@ -3003,7 +3003,7 @@ button.chat-mention-card-avatar {
   font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 0.875em;
   background: color-mix(in srgb, var(--surface-raised) 75%, transparent);
-  border-radius: 4px;
+  border-radius: var(--radius-item);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
@@ -3019,7 +3019,7 @@ button.chat-mention-card-avatar {
   --tok-deletion: #f87171;
   display: block;
   margin: 6px 0;
-  border-radius: 10px;
+  border-radius: var(--radius-item);
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg, #0b0b0c) 82%, var(--surface));
   overflow: hidden;
@@ -3061,7 +3061,7 @@ button.chat-mention-card-avatar {
   padding: 3px 7px;
   min-height: 22px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-small);
   background: transparent;
   color: var(--text-muted);
   font-size: 11px;
@@ -3167,7 +3167,7 @@ button.chat-mention-card-avatar {
   display: grid;
   gap: 6px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   box-shadow: 0 12px 40px rgb(0 0 0 / 35%);
 }
@@ -3181,7 +3181,7 @@ html:has(.chat-attach-overlay) {
   padding: 8px 16px max(16px, env(safe-area-inset-bottom));
   gap: 14px;
   border-bottom: 0;
-  border-radius: 16px 16px 0 0;
+  border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
   box-shadow: none;
 }
 .chat-attach-heading {
@@ -3214,7 +3214,7 @@ html:has(.chat-attach-overlay) {
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: none;
   cursor: pointer;
@@ -3234,7 +3234,7 @@ html:has(.chat-attach-overlay) {
   align-items: center;
   gap: 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   color: var(--text);
   background: transparent;
   font: inherit;
@@ -3287,7 +3287,7 @@ html:has(.chat-attach-overlay) {
   margin: 0 0 8px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   color: var(--text-muted);
   background: var(--surface);
   font-size: 0.75rem;
@@ -3334,7 +3334,7 @@ html:has(.chat-attach-overlay) {
   aspect-ratio: 1;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: var(--surface-raised);
   color: var(--text-muted);
 }
@@ -3452,7 +3452,7 @@ a.chat-draft-preview {
   display: flex;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-small);
   background: rgb(12 13 15 / 90%);
 }
 .chat-draft-actions > button {
@@ -3481,7 +3481,7 @@ a.chat-draft-preview {
 .chat-draft-actions > button:focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: -3px;
-  border-radius: 6px;
+  border-radius: var(--radius-small);
 }
 @media (hover: hover) {
   .chat-draft-actions > button:hover:not(:active) {
@@ -3523,7 +3523,7 @@ a.chat-draft-preview {
   width: 24px;
   height: 24px;
   border: 1px solid rgb(255 255 255 / 20%);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: rgb(9 10 12 / 72%);
   box-shadow: 0 1px 3px rgb(0 0 0 / 35%);
   transition: background-color var(--motion-fast) var(--ease-out);
@@ -3742,7 +3742,7 @@ a.chat-draft-preview {
   height: auto;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: var(--surface-raised);
 }
 .chat-media img {
@@ -3798,7 +3798,7 @@ a.chat-draft-preview {
 }
 .chat-spoiler-label {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: var(--blackout);
   color: var(--text);
 }
@@ -3822,7 +3822,7 @@ a.chat-draft-preview {
   max-width: calc(100% - 8px);
   padding: 6px 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--blackout);
   color: var(--text);
   font-size: 0.7rem;
@@ -3965,7 +3965,7 @@ a.chat-draft-preview {
   width: min(300px, 100%);
   padding: 9px 11px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   color: var(--text-muted);
   background: var(--surface-raised);
   text-decoration: none;
@@ -4019,7 +4019,7 @@ a.chat-draft-preview {
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   color: var(--text);
   background: rgb(12 13 15 / 0.78);
   font-size: 0.72rem;
@@ -4058,7 +4058,7 @@ a.chat-draft-preview {
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: rgb(12 13 15 / 0.78);
   cursor: pointer;
@@ -4072,7 +4072,7 @@ a.chat-draft-preview {
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   /* Over the picture's dark scrim, so light in every theme. */
   color: #f4f4f6;
   background: rgb(12 13 15 / 0.78);
@@ -4158,7 +4158,7 @@ a.chat-draft-preview {
   height: 40px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: none;
 }
@@ -4170,7 +4170,7 @@ a.chat-draft-preview {
   height: 36px;
   padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: transparent;
   font-size: 0.85rem;
@@ -4185,7 +4185,7 @@ a.chat-draft-preview {
   margin-left: 4px;
   padding: 0 16px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--on-action);
   background: var(--action);
   font-size: 0.85rem;
@@ -4291,7 +4291,7 @@ a.chat-draft-preview {
   content: "";
   position: absolute;
   inset: 10px;
-  border-radius: 2px;
+  border-radius: var(--radius-pill);
   background: var(--text);
   box-shadow: 0 0 0 1px rgb(0 0 0 / 35%);
 }
@@ -4364,7 +4364,7 @@ a.chat-draft-preview {
   max-width: 90vw;
   padding: 0 4px;
   border: 1px dashed rgb(255 255 255 / 70%);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   outline: none;
   background: rgb(0 0 0 / 25%);
   font-family: var(--font-inrond);
@@ -4406,7 +4406,7 @@ a.chat-draft-preview {
   height: 40px;
   padding: 0 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: transparent;
   font-size: 0.85rem;
@@ -4430,7 +4430,7 @@ a.chat-draft-preview {
   margin-left: 4px;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;
@@ -4527,7 +4527,7 @@ a.chat-draft-preview {
   height: 40px;
   padding: 0 14px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: transparent;
   font-size: 0.85rem;
@@ -4561,7 +4561,7 @@ a.chat-draft-preview {
   gap: 6px;
   padding: 7px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: rgb(12 13 15 / 90%);
   font-size: 0.8rem;
@@ -4701,7 +4701,7 @@ a.chat-draft-preview {
   width: 40px;
   height: 40px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: none;
   transition:
@@ -4737,7 +4737,7 @@ a.chat-draft-preview {
   width: 220px;
   padding: 4px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
   animation: chat-viewer-in var(--motion-fast) var(--ease-out);
@@ -4768,7 +4768,7 @@ a.chat-draft-preview {
   max-width: calc(100% - 32px);
   padding: 8px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   font-size: 0.875rem;
 }
@@ -4833,7 +4833,7 @@ a.chat-draft-preview {
   gap: 6px;
   padding: 7px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: rgb(12 13 15 / 90%);
   font-size: 0.8rem;
@@ -4926,7 +4926,7 @@ a.chat-draft-preview {
   margin: 12px 72px 20px;
   padding: 4px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: rgb(21 23 25 / 92%);
 }
 .chat-viewer-tools button {
@@ -5066,7 +5066,7 @@ a.chat-draft-preview {
   max-width: 280px;
   padding: 7px 9px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: var(--blackout);
   color: var(--text);
   box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
@@ -5092,7 +5092,7 @@ a.chat-draft-preview {
   width: min(360px, calc(100vw - 24px));
   max-height: min(440px, calc(100dvh - 24px));
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   box-shadow: 0 12px 40px rgb(0 0 0 / 35%);
   color: var(--text);
@@ -5102,7 +5102,7 @@ a.chat-draft-preview {
   max-height: min(520px, calc(100dvh - 16px));
   padding-bottom: env(safe-area-inset-bottom);
   border-bottom: 0;
-  border-radius: 16px 16px 0 0;
+  border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
 }
 .chat-reactors-tabs {
   display: flex;
@@ -5165,7 +5165,7 @@ a.chat-draft-preview {
   align-items: center;
   gap: 12px;
   padding: 6px 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
 }
 .chat-reactors-list li > span:last-child {
   display: grid;
@@ -5202,7 +5202,7 @@ a.chat-draft-preview {
 .chat-reactors-status button {
   padding: 6px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -5239,7 +5239,7 @@ a.chat-draft-preview {
   margin-top: 2px;
   padding: 3px 5px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   font-size: 0.75rem;
@@ -5375,7 +5375,7 @@ a.chat-draft-preview {
   height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: none;
   color: var(--text-muted);
   cursor: pointer;
@@ -5437,12 +5437,12 @@ a.chat-draft-preview {
   width: 96px;
   height: 12px;
   margin: 2px 0 12px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 .chat-thread-skeleton-text {
   width: 76%;
   height: 10px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 .chat-thread-skeleton-row:nth-child(even) .chat-thread-skeleton-text {
   width: 54%;
@@ -5453,7 +5453,7 @@ a.chat-draft-preview {
   margin: 8px auto;
   padding: 6px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   font-size: 0.72rem;
@@ -5546,7 +5546,7 @@ a.chat-draft-preview {
   width: 42px;
   height: 42px;
   border: 1px solid color-mix(in srgb, var(--text) 24%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius);
   /* As the composer's Send: a soft chalk glow rather than a solid fill. */
   background: color-mix(in srgb, var(--text) 9%, transparent);
   box-shadow: 0 0 12px color-mix(in srgb, var(--text) 22%, transparent);
@@ -5622,7 +5622,7 @@ a.chat-draft-preview {
   margin-top: 8px;
   padding: 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: var(--surface);
 }
 .chat-forward-label {
@@ -5669,7 +5669,7 @@ a.chat-draft-preview {
   min-height: 36px;
   padding: 6px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -5735,7 +5735,7 @@ a.chat-draft-preview {
   min-height: 40px;
   padding: 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--blackout);
   color: var(--text);
   font: inherit;
@@ -5758,7 +5758,7 @@ a.chat-draft-preview {
   gap: 12px;
   min-height: 48px;
   padding: 8px;
-  border-radius: 8px;
+  border-radius: var(--radius);
   cursor: pointer;
 }
 @media (hover: hover) {
@@ -5911,7 +5911,7 @@ a.chat-draft-preview {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--blackout);
   color: var(--text);
   font: inherit;
@@ -5940,7 +5940,7 @@ a.chat-draft-preview {
   padding: 8px 12px;
   min-height: 40px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -5992,7 +5992,7 @@ a.chat-draft-preview {
   width: 40px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
 }
 @media (hover: hover) {
@@ -6004,7 +6004,7 @@ a.chat-draft-preview {
   margin: 0;
   padding: 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 0.9rem;
@@ -6016,7 +6016,7 @@ a.chat-draft-preview {
 .chat-version-comparison {
   margin: 18px 0;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   overflow: hidden;
 }
 .chat-version-columns {
@@ -6117,7 +6117,7 @@ a.chat-draft-preview {
 .chat-blocked-run button:focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 /* Each virtualized row paints its part of one continuous revealed run,
    including the notice. Inset painting keeps the message gutter aligned. */
@@ -6171,7 +6171,7 @@ a.chat-draft-preview {
 .chat-join-name:focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 /* The icon stays centered under the narrower rows' avatars. */
 @media (max-width: 760px) {
@@ -6252,7 +6252,7 @@ a.chat-draft-preview {
   flex-direction: column;
   justify-content: center;
   padding: 2px 8px;
-  border-radius: 8px;
+  border-radius: var(--radius);
   list-style: none;
   cursor: pointer;
 }
@@ -6302,7 +6302,7 @@ a.chat-draft-preview {
   left: 8px;
   padding: 5px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.3);
 }
@@ -6314,7 +6314,7 @@ a.chat-draft-preview {
   gap: 12px;
   padding: 0 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-item);
   color: var(--text);
   background: transparent;
   font: inherit;
@@ -6362,7 +6362,7 @@ a.chat-draft-preview {
   /* Letter spacing trails the last letter; a shorter end pad centres the word. */
   padding: 2px 4.25px 2px 5px;
   border: 1px solid rgb(228 199 106 / 55%);
-  border-radius: 5px;
+  border-radius: var(--radius-small);
   background: rgb(228 199 106 / 10%);
   box-shadow: 0 0 8px rgb(228 199 106 / 30%);
   color: var(--pin-gold);
@@ -6400,7 +6400,7 @@ a.chat-draft-preview {
   min-width: 0;
   padding: 10px 12px 12px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-card);
   background: var(--surface);
 }
 /* A card that loads while its message is on screen fades in; the timeline
@@ -6504,7 +6504,7 @@ a.chat-draft-preview {
   display: block;
   max-width: 100%;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: var(--radius-item);
   background: var(--surface-raised);
 }
 .chat-embed-media :is(img, video, iframe) {
@@ -6571,7 +6571,7 @@ a.chat-draft-preview {
   width: 80px;
   height: 80px;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: var(--radius-item);
   background: var(--surface-raised);
 }
 .chat-embed-thumbnail img {
@@ -6608,7 +6608,7 @@ a.chat-draft-preview {
   padding: 0 8px 8px;
   border: 1px solid var(--composer-border);
   border-top: 0;
-  border-radius: 0 0 8px 8px;
+  border-radius: 0 0 var(--radius-composer) var(--radius-composer);
   background: var(--surface-composer);
   transition: border-color var(--motion-fast) var(--ease-out);
 }
@@ -6638,7 +6638,7 @@ a.chat-draft-preview {
   min-width: 0;
   padding: 8px 36px 8px 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: var(--surface-raised);
   animation: caper-rise-in var(--motion-fast) var(--ease-out);
 }
@@ -6646,7 +6646,7 @@ a.chat-draft-preview {
   flex: none;
   width: 56px;
   height: 56px;
-  border-radius: 6px;
+  border-radius: var(--radius-item);
   object-fit: cover;
   background: var(--surface);
 }
@@ -7074,7 +7074,7 @@ a.chat-draft-preview {
   gap: 10px;
   padding: 8px 12px 8px 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: var(--surface-raised);
 }
 .chat-voice-play {
@@ -7121,7 +7121,7 @@ a.chat-draft-preview {
   height: 28px;
   overflow: hidden;
   min-width: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   cursor: pointer;
   touch-action: none;
 }
@@ -7132,7 +7132,7 @@ a.chat-draft-preview {
   flex: none;
   width: 3px;
   min-height: 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: linear-gradient(to right, var(--text) var(--fill, 0%), var(--unplayed) var(--fill, 0%));
   pointer-events: none;
 }
@@ -7176,7 +7176,7 @@ a.chat-draft-preview {
   left: auto;
   translate: 0 -50%;
   border-width: 1px;
-  border-radius: 6px;
+  border-radius: var(--radius-small);
 }
 .chat-drafts li[data-voice] .chat-draft-actions > button {
   flex: none;
@@ -7262,7 +7262,7 @@ a.chat-draft-preview {
   }
 }
 .chat-voice-transcript button:focus-visible {
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
 }
@@ -7453,7 +7453,7 @@ a.chat-draft-preview {
   min-height: 32px;
   padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: none;
   color: var(--text-muted);
   font: inherit;
@@ -7510,7 +7510,7 @@ a.chat-draft-preview {
   overflow: hidden;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: var(--surface-raised);
   cursor: pointer;
   transition:
@@ -7598,7 +7598,7 @@ a.chat-draft-preview {
 .chat-gif-ad iframe {
   display: block;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: var(--surface-raised);
 }
 .chat-gif-end {
@@ -7637,7 +7637,7 @@ a.chat-draft-preview {
   padding: 0;
   border: 0;
   overflow: hidden;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   background: var(--surface-raised);
   cursor: zoom-in;
 }
@@ -7674,7 +7674,7 @@ a.chat-draft-preview {
   margin-top: 6px;
   padding: 4px 10px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
   font-size: 0.75rem;
   text-decoration: none;
@@ -7749,7 +7749,7 @@ a.chat-draft-preview {
   width: min(320px, calc(100vw - 24px));
   padding: 6px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-card, 16px);
+  border-radius: var(--radius-popover);
   background: var(--surface-raised);
   color: var(--text);
   box-shadow: var(--dialog-shadow);
@@ -7782,7 +7782,7 @@ a.chat-draft-preview {
   gap: 2px;
   padding: 9px 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-item);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -7866,7 +7866,7 @@ a.chat-draft-preview {
   margin: -4px -6px 0 0;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -7888,7 +7888,7 @@ a.chat-draft-preview {
   min-height: 40px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--blackout);
   color: var(--text);
   font: inherit;
@@ -8029,7 +8029,7 @@ a.chat-draft-preview {
 .chat-scheduled-actions button {
   padding: 4px 10px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   font: inherit;

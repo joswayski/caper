@@ -49,12 +49,12 @@ private enum NativeEmbedSource {
         self.source = source; self.title = title
         super.init(frame: .zero)
         #if os(macOS)
-        wantsLayer = true; layer?.backgroundColor = AppKitKit.raised.cgColor; layer?.cornerRadius = 6; layer?.masksToBounds = true
+        wantsLayer = true; layer?.backgroundColor = AppKitKit.raised.cgColor; layer?.cornerRadius = CaperTheme.Radius.item; layer?.masksToBounds = true
         layer?.addSublayer(picture); layer?.addSublayer(animation)
         button.handler = { [weak self] in self?.activate() }; button.setAccessibilityLabel(title)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         #else
-        backgroundColor = UIColor(CaperTheme.raised); layer.cornerRadius = 6; clipsToBounds = true
+        backgroundColor = UIColor(CaperTheme.raised); layer.cornerRadius = CaperTheme.Radius.item; clipsToBounds = true
         layer.addSublayer(picture); layer.addSublayer(animation)
         button.addTarget(self, action: #selector(activate), for: .touchUpInside); button.accessibilityLabel = title
         NotificationCenter.default.addObserver(self, selector: #selector(motionChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
@@ -227,7 +227,7 @@ private enum NativeEmbedSource {
         if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
             image.draw(in: NSRect(x: (bounds.width - 26) / 2, y: (bounds.height - 26) / 2, width: 26, height: 26))
         }
-        if window?.firstResponder === self { AppKitKit.terracottaBright.setStroke(); NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).stroke() }
+        if window?.firstResponder === self { AppKitKit.terracottaBright.setStroke(); NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: CaperTheme.Radius.item - 1, yRadius: CaperTheme.Radius.item - 1).stroke() }
     }
     override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
 }
@@ -256,7 +256,7 @@ private enum NativeEmbedSource {
 @MainActor private final class AppKitEmbedCard: NSStackView {
     init(_ embed: ChatEmbed) {
         super.init(frame: .zero); orientation = .horizontal; alignment = .top; spacing = 12
-        wantsLayer = true; layer?.backgroundColor = AppKitKit.surface.cgColor; layer?.borderColor = AppKitKit.border.cgColor; layer?.borderWidth = 1; layer?.cornerRadius = 8
+        wantsLayer = true; layer?.backgroundColor = AppKitKit.surface.cgColor; layer?.borderColor = AppKitKit.border.cgColor; layer?.borderWidth = 1; layer?.cornerRadius = CaperTheme.Radius.card
         edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 12, right: 12)
         let body = AppKitKit.stack([], spacing: 6); addArrangedSubview(body)
         let site = link(embed.site.name == embed.site.domain ? embed.site.name : "\(embed.site.name)  \(embed.site.domain)", url: embed.url, size: 11,
@@ -338,7 +338,7 @@ private enum NativeEmbedSource {
 @MainActor private final class UIKitEmbedCard: UIStackView {
     init(_ embed: ChatEmbed) {
         super.init(frame: .zero); axis = .horizontal; alignment = .top; spacing = 12
-        backgroundColor = UIColor(CaperTheme.surface); layer.borderColor = UIColor(CaperTheme.border).cgColor; layer.borderWidth = 1; layer.cornerRadius = 8
+        backgroundColor = UIColor(CaperTheme.surface); layer.borderColor = UIColor(CaperTheme.border).cgColor; layer.borderWidth = 1; layer.cornerRadius = CaperTheme.Radius.card
         isLayoutMarginsRelativeArrangement = true; directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12)
         let body = UIStackView(); body.axis = .vertical; body.spacing = 6; addArrangedSubview(body)
         body.addArrangedSubview(link(embed.site.name == embed.site.domain ? embed.site.name : "\(embed.site.name)  \(embed.site.domain)", url: embed.url, size: 11,

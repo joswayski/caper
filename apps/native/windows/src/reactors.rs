@@ -262,7 +262,7 @@ impl Dialog {
                         dc,
                         &Avatar::new(person.avatar_id, &person.avatar_asset, &person.avatar_url),
                         rect(x, y + 3.0, x + 32.0, y + 35.0),
-                        RADIUS,
+                        32.0 * 0.3,
                     );
                     let name = layout(g, &model::reactor_name(person), &g.formats.name, w - 42.0)?;
                     crate::text::draw(dc, &name, x + 42.0, y + 3.0, &g.brushes.text);

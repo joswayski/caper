@@ -725,8 +725,13 @@ impl App {
         let words = self.words_layout(bw);
         let top = words.as_ref().map_or(0.0, |(_, h)| *h);
         let body = rect(0.5, 0.5, bw - 0.5, top + BAR_H - 0.5);
-        fill_round(dc, body, 8.0, &g.solid(crate::theme::surface_composer())?);
-        stroke_round(dc, body, 8.0, &g.brushes.border);
+        fill_round(
+            dc,
+            body,
+            crate::theme::RADIUS_COMPOSER,
+            &g.solid(crate::theme::surface_composer())?,
+        );
+        stroke_round(dc, body, crate::theme::RADIUS_COMPOSER, &g.brushes.border);
         // The words so far in muted italics, the newest line at the bottom
         // and older ones clipped at the top; they fade in (at once when
         // animations are off).
@@ -762,7 +767,7 @@ impl App {
             Rec::Recording(r) => {
                 if let Some(d) = at(RPart::Discard) {
                     if self.rec_hover == Some(RPart::Discard) {
-                        fill_round(dc, d, 6.0, &g.brushes.hover);
+                        fill_round(dc, d, crate::theme::RADIUS_PILL, &g.brushes.hover);
                     }
                     icons::draw(
                         dc,
@@ -816,9 +821,9 @@ impl App {
                 if let Some(n) = at(RPart::VoiceNote) {
                     let s = state(RPart::VoiceNote);
                     if s == 2 {
-                        fill_round(dc, n, 8.0, &g.brushes.hover);
+                        fill_round(dc, n, crate::theme::RADIUS_PILL, &g.brushes.hover);
                     }
-                    stroke_round(dc, n, 8.0, &g.brushes.border);
+                    stroke_round(dc, n, crate::theme::RADIUS_PILL, &g.brushes.border);
                     let l = g.layout(&gfx::wide("Voice note"), &g.formats.menu_title, 1e6)?;
                     let m = gfx::metrics(&l);
                     let brush = if s == 0 {
@@ -842,7 +847,7 @@ impl App {
                         } else {
                             crate::theme::terracotta_bright()
                         };
-                        fill_round(dc, d, 8.0, &g.solid(fill)?);
+                        fill_round(dc, d, crate::theme::RADIUS_PILL, &g.solid(fill)?);
                     }
                     let k = DONE * 0.25;
                     icons::draw(

@@ -670,7 +670,7 @@ impl Dialog {
                     let bounds = rect(x, y, x + w, y + h);
                     let enabled = self.forward_enabled(p);
                     if let Part::Forward(Control::Format(style)) = p {
-                        fill_round(dc, bounds, RADIUS, &g.brushes.raised);
+                        fill_round(dc, bounds, RADIUS_ITEM, &g.brushes.raised);
                         crate::composer::format_button(
                             g,
                             dc,
@@ -680,7 +680,7 @@ impl Dialog {
                             self.hover == Some(p),
                         )?;
                         if f.focus == p {
-                            stroke_round(dc, bounds, RADIUS, &g.brushes.terracotta);
+                            stroke_round(dc, bounds, RADIUS_ITEM, &g.brushes.terracotta);
                         }
                         return Ok(());
                     }
@@ -830,7 +830,7 @@ impl Dialog {
                             x + w - 10.0,
                             y + (h + 18.0) / 2.0,
                         );
-                        stroke_round(dc, cb, 4.0, &g.brushes.border);
+                        stroke_round(dc, cb, RADIUS_SMALL, &g.brushes.border);
                         if self.forward_checked(p) {
                             crate::icons::draw(
                                 dc,

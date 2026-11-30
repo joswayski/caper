@@ -30,6 +30,9 @@
 @define-color caper_error_text #ff9685;
 @define-color caper_danger #cf4254;
 @define-color caper_danger_hover #e45265;
+/* Corner radii (GTK CSS has no length variables; style.css uses these
+   values): small 4px, item 8px, control 10px, popover 13px,
+   card 16px, canvas 18px, dialog 18px, composer 20px, pill 999px. */
 /* END GENERATED THEME TOKENS */
 
 window.caper {
@@ -48,6 +51,12 @@ tooltip {
   font-family: "Figtree", sans-serif;
   font-size: 14px;
   font-weight: 500;
+}
+
+/* Every popover (menus, pickers, cards, suggestions, pins) is a floating
+   surface on the popover step of the radius scale. */
+window.caper popover.background > contents {
+  border-radius: 13px;
 }
 
 /* Tooltips as web's (`.top-layer-tooltip`): obsidian, hairline border,
@@ -185,7 +194,7 @@ entry {
   background: @caper_surface_composer;
   color: @caper_text;
   border: 1px solid @caper_border;
-  border-radius: 14px;
+  border-radius: 10px;
   box-shadow: inset 0 1px 0 @caper_surface_rim;
   min-height: 40px;
   padding: 0 13px;
@@ -232,7 +241,7 @@ entry.signin-entry {
   margin-top: 12px;
   padding: 14px 12px;
   border: 1px solid @caper_terracotta;
-  border-radius: 6px;
+  border-radius: 10px;
   font-size: 13px;
 }
 
@@ -245,7 +254,7 @@ button.login-action {
   margin-top: 12px;
   min-height: 58px;
   padding: 0 15px 0 21px;
-  border-radius: 7px;
+  border-radius: 10px;
   font-size: 16px;
   font-weight: 500;
 }
@@ -275,7 +284,7 @@ button.login-action:disabled {
 .card {
   background: @caper_surface;
   border: 1px solid @caper_border;
-  border-radius: 12px;
+  border-radius: 16px;
   padding: 32px;
 }
 
@@ -452,7 +461,7 @@ list.member-list {
 /* Equal insets around a row's content inside its highlight: its leading
    icon or avatar then sits on the section heading's 16px edge. */
 list.channels > row {
-  border-radius: 8px;
+  border-radius: 10px;
   margin: 1px 10px;
   padding: 6px;
 }
@@ -474,7 +483,7 @@ list.channels > row button.row-action {
   min-height: 24px;
   padding: 0;
   margin: -4px 0;
-  border-radius: 6px;
+  border-radius: 4px;
 }
 
 list.channels > row button.row-options {
@@ -794,7 +803,7 @@ button.replies {
 .tools {
   background: @caper_surface;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 13px;
   margin: -8px -3px 0 0;
   padding: 2px;
   opacity: 0;
@@ -872,7 +881,7 @@ popover.emoji-picker gridview > child:hover {
 
 popover.emoji-picker .mine {
   background: alpha(@caper_terracotta, 0.22);
-  border-radius: 6px;
+  border-radius: 4px;
 }
 
 .typing {
@@ -956,7 +965,7 @@ popover.emoji-picker .mine {
 .count {
   background: @caper_surface_raised;
   color: @caper_text;
-  border-radius: 9999px;
+  border-radius: 999px;
   min-width: 18px;
   padding: 0 6px;
   font-size: 11px;
@@ -984,7 +993,7 @@ popover.emoji-picker .mine {
 .account-panel {
   background: @caper_surface_raised;
   border: 1px solid @caper_border;
-  border-radius: 6px;
+  border-radius: 13px;
   margin: 8px 12px 16px;
 }
 
@@ -1167,7 +1176,7 @@ button.composer-tool {
   min-width: 18px;
   min-height: 18px;
   padding: 5px;
-  border-radius: 6px;
+  border-radius: 999px;
 }
 
 .composer-error {
@@ -1210,6 +1219,7 @@ button.scheduled-bar {
 }
 
 list.member-list > row {
+  border-radius: 10px;
   padding: 0 8px;
   color: @caper_text;
   background: transparent;
@@ -1265,7 +1275,7 @@ list.member-list {
   /* 8px around the 30px avatar on every side of the highlight. */
   min-height: 46px;
   padding: 0 8px;
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 .member:hover {
@@ -1293,7 +1303,7 @@ list.member-list {
 popover.profile-card > contents {
   background: @caper_surface;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 13px;
   padding: 16px;
 }
 
@@ -1335,11 +1345,11 @@ button.tile:hover {
 }
 
 fixed.gallery {
-  border-radius: 12px;
+  border-radius: 8px;
 }
 
 fixed.gallery button.tile {
-  border-radius: 2px;
+  border-radius: 4px;
 }
 
 button.tile.spoiler {
@@ -1374,7 +1384,7 @@ button.tile.gif {
 
 button.file-card {
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: 16px;
   background: @caper_surface;
   border: 1px solid @caper_border;
   box-shadow: none;
@@ -1402,7 +1412,7 @@ button.file-card:hover {
 .voice-bar {
   min-height: 46px;
   padding: 0 12px 0 10px;
-  border-radius: 8px;
+  border-radius: 16px;
   background: @caper_surface;
   border: 1px solid @caper_border;
 }
@@ -1487,7 +1497,7 @@ button.transcript-toggle:hover label {
 .embed {
   background: @caper_surface;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 16px;
   padding: 10px 12px 12px 12px;
 }
 
@@ -1606,7 +1616,7 @@ scale.video-track slider {
 
 .video-notice {
   padding: 12px 16px;
-  border-radius: 8px;
+  border-radius: 13px;
   background: alpha(black, 0.78);
   color: @caper_text;
   font-size: 13px;
@@ -1625,7 +1635,7 @@ scale.video-track slider {
 .chip {
   background: @caper_surface;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 6px 4px 6px 6px;
 }
 
@@ -1635,7 +1645,7 @@ scale.video-track slider {
 
 .chip-preview {
   background: @caper_surface_raised;
-  border-radius: 6px;
+  border-radius: 4px;
 }
 
 /* A composer chip leaves its top-right corner to Remove. */
@@ -1646,7 +1656,7 @@ scale.video-track slider {
 /* While a file prepares or uploads, its picture dims under a centred ring. */
 .tile-scrim {
   background: alpha(#090a0c, 0.45);
-  border-radius: 6px;
+  border-radius: 4px;
 }
 
 /* Remove and Edit: a white glyph on a dark face that reads as a button in
@@ -1730,7 +1740,7 @@ button.tile-pill:focus-visible .tile-face {
 .drop-card {
   background: @caper_surface;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 16px;
   padding: 20px 24px 26px;
   box-shadow: 0 18px 48px alpha(black, 0.45);
   outline: 1.5px dashed @caper_terracotta;
@@ -1751,7 +1761,7 @@ button.tile-pill:focus-visible .tile-face {
 popover.suggestions > contents {
   background: @caper_surface_composer;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 13px;
   padding: 4px;
 }
 
@@ -1782,7 +1792,7 @@ popover.suggestions > contents {
 .people-list {
   background: @caper_surface_composer;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 4px;
 }
 
@@ -1869,7 +1879,7 @@ popover.pins > contents {
 /* A forward's card: its original inside a bordered box. */
 .forward-card {
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 16px;
   padding: 10px 12px;
   margin: 4px 0 2px;
 }
@@ -1888,7 +1898,7 @@ popover.pins > contents {
 
 .forward-list {
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 .forward-destination {
@@ -1902,7 +1912,7 @@ popover.pins > contents {
 
 .forward-note {
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 8px 10px;
   min-height: 48px;
 }
@@ -1926,7 +1936,7 @@ button.picture-frame:active {
 
 .picture-badge {
   background: @caper_action;
-  border-radius: 8px;
+  border-radius: 10px;
   min-width: 28px;
   min-height: 28px;
   padding: 0;
@@ -1974,7 +1984,7 @@ window.caper switch {
   min-width: 42px;
   min-height: 24px;
   border: none;
-  border-radius: 12px;
+  border-radius: 999px;
   background: @caper_border;
   outline: none;
 }
@@ -2001,7 +2011,7 @@ window.caper switch slider {
   min-height: 18px;
   margin: 3px;
   border: none;
-  border-radius: 9px;
+  border-radius: 999px;
   background: @caper_text;
   box-shadow: none;
 }
@@ -2041,7 +2051,7 @@ button.space-header {
   color: @caper_text;
   padding: 0 8px 0 0;
   margin: 4px 6px 0;
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 button.space-header .space-name {
@@ -2073,7 +2083,7 @@ button.space-header .space-name {
 
 .channel-invite {
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 16px;
   padding: 10px;
 }
 
@@ -2093,7 +2103,7 @@ button.space-header .space-name {
 .invite-link {
   background: @caper_surface_raised;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 10px 12px;
 }
 
@@ -2119,7 +2129,7 @@ button.space-header .space-name {
 .call-card {
   margin: 6px 8px;
   border: 1px solid alpha(@caper_voice_green, 0.28);
-  border-radius: 14px;
+  border-radius: 16px;
   padding: 0;
   overflow: hidden;
   background: linear-gradient(180deg, alpha(@caper_voice_green, 0.14) 0%, #121615 52%);
@@ -2165,7 +2175,7 @@ button.space-header .space-name {
   min-width: 36px;
   min-height: 32px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: alpha(#ffffff, 0.065);
   border: 1px solid alpha(#ffffff, 0.075);
 }
@@ -2184,7 +2194,7 @@ button.space-header .space-name {
   min-width: 36px;
   min-height: 32px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: alpha(#eb5265, 0.14);
   border: 1px solid alpha(#eb5265, 0.22);
   color: #ff6e7f;
@@ -2268,7 +2278,7 @@ popover.menu modelbutton label.menu-indent {
 .audio-panel {
   background: @caper_blackout;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 16px;
   padding: 14px;
 }
 
@@ -2383,7 +2393,7 @@ window.editor {
 
 .editor-tool {
   padding: 6px 12px;
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 .editor-tool.selected {
@@ -2472,7 +2482,7 @@ checkbutton.broadcast {
 .zoom-notice {
   margin: 16px;
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: 13px;
   background: @caper_surface;
   border: 1px solid @caper_border;
   font-weight: 700;
@@ -2634,12 +2644,12 @@ list.channels > row.category-heading:hover .category-toggle {
 .draft-embed {
   background: @caper_surface_raised;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 16px;
   padding: 8px;
 }
 
 .draft-embed-thumbnail {
-  border-radius: 6px;
+  border-radius: 8px;
 }
 
 .draft-embed-title {
@@ -2679,7 +2689,7 @@ button.reactor-tab {
   min-height: 32px;
   padding: 0 8px;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 10px;
   background: none;
 }
 
@@ -2694,7 +2704,7 @@ button.inbox-tab {
   min-height: 28px;
   padding: 0 8px;
   border: none;
-  border-radius: 8px;
+  border-radius: 10px;
   background: none;
   color: @caper_text;
 }
@@ -2995,7 +3005,7 @@ button.voice-note {
   min-height: 32px;
   min-width: 88px;
   padding: 0 8px;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid @caper_border;
   background: transparent;
   box-shadow: none;
@@ -3023,7 +3033,7 @@ button.recording-done {
   min-width: 32px;
   min-height: 32px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   border: none;
   background: @caper_terracotta_bright;
 }
@@ -3067,7 +3077,7 @@ button.recording-done:disabled {
 button.small-button {
   min-height: 24px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: 10px;
   font-size: 12px;
 }
 
@@ -3075,7 +3085,7 @@ button.small-button {
 .voice-chip {
   background: @caper_surface;
   border: 1px solid @caper_border;
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 0 4px 0 12px;
 }
 
@@ -3098,7 +3108,7 @@ button.chip-retry {
 progressbar.chip-progress trough,
 progressbar.chip-progress progress {
   min-height: 2px;
-  border-radius: 1px;
+  border-radius: 999px;
 }
 
 progressbar.chip-progress trough {
@@ -3113,7 +3123,7 @@ button.chip-remove {
   min-width: 24px;
   min-height: 24px;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 4px;
 }
 
 .tiny {
@@ -3138,7 +3148,7 @@ button.chip-remove {
 .feedback-row {
   margin: 0 8px;
   padding-right: 10px;
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 .feedback-row:hover {
@@ -3147,7 +3157,7 @@ button.chip-remove {
 
 button.feedback-open {
   padding: 10px;
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 button.feedback-open:hover {
@@ -3187,7 +3197,7 @@ button.history-button {
 .room-card {
   margin: 2px 0;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: 16px;
   background: #18231f;
   border: 1px solid #28362f;
 }
@@ -3203,7 +3213,7 @@ button.history-button {
 
 .room-more {
   padding: 0 5px;
-  border-radius: 10px;
+  border-radius: 999px;
   background: #28362f;
   color: @caper_text_muted;
   font-size: 11px;
@@ -3294,7 +3304,7 @@ label.message-quote {
 
 box.message-code-block {
   margin: 6px 0;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid @caper_border;
   background: @caper_frame;
 }
@@ -3303,7 +3313,7 @@ box.message-code-header {
   padding: 4px 8px 4px 12px;
   border-bottom: 1px solid @caper_border;
   background: @caper_surface;
-  border-radius: 10px 10px 0 0;
+  border-radius: 8px 8px 0 0;
 }
 
 label.message-code-lang {
@@ -3317,7 +3327,7 @@ button.message-code-copy {
   padding: 2px 8px;
   font-size: 11px;
   color: @caper_muted;
-  border-radius: 6px;
+  border-radius: 4px;
 }
 
 button.message-code-copy:hover {
@@ -3469,7 +3479,7 @@ button.send.arriving {
 .jump-latest > button.primary {
   min-height: 30px;
   padding: 0 12px;
-  border-radius: 10px;
+  border-radius: 8px;
   font-size: 13px;
 }
 
@@ -3479,7 +3489,7 @@ button.send.arriving {
 
 button.theme-card {
   padding: 11px;
-  border-radius: 13px;
+  border-radius: 16px;
   border: 1px solid @caper_border;
   background-color: @caper_surface_raised;
   background-image: none;
@@ -3504,7 +3514,7 @@ button.theme-card.selected {
 
 .theme-swatch {
   padding: 6px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid rgba(128, 128, 128, 0.24);
 }
 
@@ -3518,7 +3528,7 @@ button.theme-card.selected {
 
 .theme-swatch-sidebar {
   padding: 5px;
-  border-radius: 5px;
+  border-radius: 4px;
 }
 
 .theme-swatch-obsidian .theme-swatch-sidebar {
@@ -3531,7 +3541,7 @@ button.theme-card.selected {
 
 .theme-swatch-canvas {
   padding: 6px;
-  border-radius: 6px;
+  border-radius: 4px;
 }
 
 .theme-swatch-obsidian .theme-swatch-canvas {

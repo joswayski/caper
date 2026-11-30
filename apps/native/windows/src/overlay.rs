@@ -245,8 +245,8 @@ impl Menu {
         unsafe {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             let body = rect(0.0, 0.0, w, h);
-            fill_round(dc, body, RADIUS, &g.brushes.surface);
-            stroke_round(dc, body, RADIUS, &g.brushes.border);
+            fill_round(dc, body, RADIUS_POPOVER, &g.brushes.surface);
+            stroke_round(dc, body, RADIUS_POPOVER, &g.brushes.border);
             let title = g.layout(&gfx::wide(self.title), &g.formats.menu_title, 1e6)?;
             crate::text::draw(
                 dc,
@@ -258,7 +258,7 @@ impl Menu {
             let (cx, cy, cw, ch) = self.close_rect();
             let (cx, cy) = (cx - self.x, cy - self.y);
             if self.close_hover {
-                fill_round(dc, rect(cx, cy, cx + cw, cy + ch), 6.0, &g.brushes.hover);
+                fill_round(dc, rect(cx, cy, cx + cw, cy + ch), RADIUS, &g.brushes.hover);
             }
             icons::draw(
                 dc,
@@ -275,7 +275,12 @@ impl Menu {
                 let (ix, iy, iw, ih) = self.item_rect(k);
                 let (ix, iy) = (ix - self.x, iy - self.y);
                 if self.hover == Some(k) && item.enabled() {
-                    fill_round(dc, rect(ix, iy, ix + iw, iy + ih), 4.0, &g.brushes.border);
+                    fill_round(
+                        dc,
+                        rect(ix, iy, ix + iw, iy + ih),
+                        RADIUS_ITEM,
+                        &g.brushes.border,
+                    );
                 }
                 let (color, alpha) = match item {
                     _ if !item.enabled() => (crate::theme::text(), 0.5),
@@ -1566,8 +1571,8 @@ impl Dialog {
             let _ = (w, h);
             let (cx, cy, cw, ch) = self.card;
             let card = rect(cx, cy, cx + cw, cy + ch);
-            fill_round(dc, card, RADIUS, &g.brushes.surface);
-            stroke_round(dc, card, RADIUS, &g.brushes.border);
+            fill_round(dc, card, RADIUS_DIALOG, &g.brushes.surface);
+            stroke_round(dc, card, RADIUS_DIALOG, &g.brushes.border);
             if self.forwarding.is_some() {
                 return self.draw_forward(g, dc, media);
             }
@@ -1623,8 +1628,8 @@ impl Dialog {
                             // The list's frame, around every row.
                             let n = self.suggestions.len() as f32;
                             let frame = rect(x - 4.0, y - 4.0, x + pw + 4.0, y + n * ph + 4.0);
-                            fill_round(dc, frame, RADIUS, &g.brushes.composer);
-                            stroke_round(dc, frame, RADIUS, &g.brushes.border);
+                            fill_round(dc, frame, RADIUS_POPOVER, &g.brushes.composer);
+                            stroke_round(dc, frame, RADIUS_POPOVER, &g.brushes.border);
                         }
                         self.draw_suggestion(g, dc, *k, (x, y, pw, ph))?;
                     }
@@ -1826,8 +1831,8 @@ impl Dialog {
         } else {
             g.brushes.border.clone()
         };
-        fill_round(dc, body, 7.0, &g.brushes.composer);
-        stroke_round(dc, body, 7.0, &stroke);
+        fill_round(dc, body, RADIUS, &g.brushes.composer);
+        stroke_round(dc, body, RADIUS, &stroke);
         unsafe {
             dc.PushAxisAlignedClip(
                 &rect(x + 2.0, y + 2.0, x + pw - 2.0, y + ph - 2.0),
@@ -1870,9 +1875,14 @@ impl Dialog {
         };
         let r = rect(x, y, x + w, y + h);
         if self.selected == k {
-            fill_round(dc, r, 6.0, &g.solid(crate::theme::accent_surface())?);
+            fill_round(
+                dc,
+                r,
+                RADIUS_ITEM,
+                &g.solid(crate::theme::accent_surface())?,
+            );
         } else if self.hover == Some(Part::Suggest(k)) {
-            fill_round(dc, r, 6.0, &g.brushes.hover);
+            fill_round(dc, r, RADIUS_ITEM, &g.brushes.hover);
         }
         let face = crate::live::person(&p.id, &p.display_name, crate::avatars::Face::avatar(p));
         let (cx, cy) = (x + 8.0 + 12.0, y + h / 2.0);
@@ -1975,7 +1985,7 @@ pub(crate) fn draw_button(
     let (x, y, w, h) = r;
     let radius = match tone {
         Tone::Primary => (h / 2.0).min(16.0),
-        _ => 9.0,
+        _ => RADIUS,
     };
     let body = rect(x, y, x + w, y + h);
     fill_round(dc, body, radius, &g.solid(fill)?);

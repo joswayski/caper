@@ -229,7 +229,7 @@ import kotlin.math.roundToInt
                                     Column {
                                         Box(Modifier.draftLinkPills { layout }) { inner() }
                                         if (enabled && !readOnly && focused && value.composition == null && !value.selection.collapsed) {
-                                            Surface(color = Surface, shape = MaterialTheme.shapes.small) {
+                                            Surface(color = Surface, shape = PopoverShape) {
                                                 // Eight buttons can outgrow a narrow composer: scroll rather than squeeze them.
                                                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                                                     val styles = selectionStyles(value.text, value.selection.min, value.selection.max)
@@ -263,7 +263,7 @@ import kotlin.math.roundToInt
                                     }
                                     name?.let { label ->
                                         Popup(alignment = Alignment.TopStart, offset = IntOffset(anchor.x.roundToInt(), anchor.y.roundToInt() - with(density) { 42.dp.roundToPx() })) {
-                                            Surface(Modifier.entrance(MOTION_FAST, dy = 4.dp), color = Blackout, contentColor = Text, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                                            Surface(Modifier.entrance(MOTION_FAST, dy = 4.dp), color = Blackout, contentColor = Text, shape = ItemShape, border = BorderStroke(1.dp, Border)) {
                                                 Text(":$label:", Modifier.padding(horizontal = 9.dp, vertical = 7.dp).widthIn(max = 260.dp), style = MaterialTheme.typography.labelMedium)
                                             }
                                         }

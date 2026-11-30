@@ -88,7 +88,7 @@ import Observation
         scrim.backgroundColor = UIColor.black.withAlphaComponent(0.55)
         scrim.isAccessibilityElement = false; scrim.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
         scrim.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(scrim); scrim.isHidden = docked
-        panel.backgroundColor = UIColor(CaperTheme.surface); panel.layer.cornerRadius = 18
+        panel.backgroundColor = UIColor(CaperTheme.surface); panel.layer.cornerRadius = CaperTheme.Radius.dialog
         panel.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]; panel.translatesAutoresizingMaskIntoConstraints = false
         panel.accessibilityIdentifier = picking ? "picture-drawer" : "attach-drawer"; view.addSubview(panel)
         let name = picking ? "picture chooser" : "attachment drawer"
@@ -501,7 +501,7 @@ import Observation
         super.viewDidLoad(); overrideUserInterfaceStyle = CaperTheme.interfaceStyle
         view.backgroundColor = UIColor(CaperTheme.blackout); view.accessibilityViewIsModal = true
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismissPreview)))
-        picture.contentMode = .scaleAspectFill; picture.clipsToBounds = true; picture.layer.cornerRadius = 16
+        picture.contentMode = .scaleAspectFill; picture.clipsToBounds = true; picture.layer.cornerRadius = CaperTheme.Radius.card
         picture.accessibilityIgnoresInvertColors = true; picture.isAccessibilityElement = true
         picture.accessibilityLabel = asset.mediaType == .video ? "Video" : "Photo"
         picture.image = AttachGalleryCache.thumbnail(AttachGalleryCache.key(asset))
@@ -576,7 +576,7 @@ import Observation
     private var take: (() -> Void)?
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.backgroundColor = UIColor(CaperTheme.raised); contentView.layer.cornerRadius = 8; contentView.clipsToBounds = true
+        contentView.backgroundColor = UIColor(CaperTheme.raised); contentView.layer.cornerRadius = CaperTheme.Radius.item; contentView.clipsToBounds = true
         button.setImage(attachIcon("camera", size: 26), for: .normal); button.tintColor = UIColor(CaperTheme.muted)
         button.accessibilityIdentifier = "attach-drawer-camera"
         button.addAction(UIAction { [weak self] _ in self?.take?() }, for: .touchUpInside)
@@ -606,17 +606,17 @@ import Observation
     private var hold: (() -> Void)?
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.backgroundColor = UIColor(CaperTheme.raised); contentView.layer.cornerRadius = 8; contentView.clipsToBounds = true
+        contentView.backgroundColor = UIColor(CaperTheme.raised); contentView.layer.cornerRadius = CaperTheme.Radius.item; contentView.clipsToBounds = true
         contentView.addSubview(button); [picture, shade, ring, badge].forEach { $0.isUserInteractionEnabled = false; button.addSubview($0) }
         picture.contentMode = .scaleAspectFill; picture.clipsToBounds = true
         shade.backgroundColor = UIColor(CaperTheme.blackout).withAlphaComponent(0.3)
-        shade.layer.borderColor = UIColor(CaperTheme.terracotta).cgColor; shade.layer.borderWidth = 3; shade.layer.cornerRadius = 8
+        shade.layer.borderColor = UIColor(CaperTheme.terracotta).cgColor; shade.layer.borderWidth = 3; shade.layer.cornerRadius = CaperTheme.Radius.item
         ring.font = UIFont(name: "Figtree-Bold", size: 12) ?? .boldSystemFont(ofSize: 12); ring.textColor = UIColor(CaperTheme.text)
         ring.textAlignment = .center; ring.layer.cornerRadius = 12; ring.clipsToBounds = true
         ring.backgroundColor = UIColor(CaperTheme.terracotta)
         badge.font = (UIFont(name: "Figtree-Bold", size: 11) ?? .boldSystemFont(ofSize: 11)); badge.textColor = UIColor(CaperTheme.text)
         badge.backgroundColor = UIColor(CaperTheme.blackout).withAlphaComponent(0.7); badge.textAlignment = .center
-        badge.layer.cornerRadius = 4; badge.clipsToBounds = true
+        badge.layer.cornerRadius = CaperTheme.Radius.small; badge.clipsToBounds = true
         // The tile button already speaks the attach order and duration.
         ring.isAccessibilityElement = false; badge.isAccessibilityElement = false
         button.addAction(UIAction { [weak self] _ in self?.pick?() }, for: .touchUpInside)

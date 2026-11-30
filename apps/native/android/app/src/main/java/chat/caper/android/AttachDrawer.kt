@@ -391,7 +391,7 @@ private fun formatDuration(ms: Long): String {
 
     val frame: @Composable (@Composable () -> Unit) -> Unit = { inner ->
         if (docked != null) Column(
-            Modifier.fillMaxWidth().height(docked).clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).background(Surface),
+            Modifier.fillMaxWidth().height(docked).clip(RoundedCornerShape(topStart = RadiusDialog, topEnd = RadiusDialog)).background(Surface),
         ) {
             Box(Modifier.fillMaxWidth().height(24.dp).then(dockHandle).semantics { testTag = "attach-drawer-resize" }, contentAlignment = Alignment.Center) {
                 Box(Modifier.size(36.dp, 5.dp).background(TextMuted.copy(alpha = 0.6f), CircleShape))
@@ -520,7 +520,7 @@ private fun formatDuration(ms: Long): String {
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(R.drawable.lucide_camera), null, Modifier.size(26.dp), tint = TextMuted)
-        DropdownMenu(menu, { menu = false }, containerColor = SurfaceRaised, border = BorderStroke(1.dp, Border)) {
+        DropdownMenu(menu, { menu = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
             DropdownMenuItem(text = { Text("Take photo", fontSize = 13.sp) }, onClick = { menu = false; camera(false) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_camera) })
             DropdownMenuItem(text = { Text("Record video", fontSize = 13.sp) }, onClick = { menu = false; camera(true) }, leadingIcon = { MenuItemIcon(R.drawable.lucide_video) })
         }
@@ -543,7 +543,7 @@ private fun formatDuration(ms: Long): String {
                 Image(it, if (item.video) "Video" else "Photo",
                     Modifier.fillMaxWidth().heightIn(max = tallest)
                         .aspectRatio(it.width.toFloat() / it.height.coerceAtLeast(1), matchHeightConstraintsFirst = it.height > it.width)
-                        .clip(RoundedCornerShape(16.dp)).semantics { testTag = "attach-drawer-preview" },
+                        .clip(CardShape).semantics { testTag = "attach-drawer-preview" },
                     contentScale = ContentScale.Crop)
             }
             if (action != null) Button(onAction, Modifier.padding(top = 12.dp), shape = MaterialTheme.shapes.small,
@@ -584,7 +584,7 @@ private fun formatDuration(ms: Long): String {
             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onError = { failed = true },
         )
         if (item.gif) Text("GIF", Modifier.align(Alignment.BottomStart).padding(5.dp)
-            .background(Blackout.copy(alpha = 0.7f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 2.dp),
+            .background(Blackout.copy(alpha = 0.7f), SmallShape).padding(horizontal = 5.dp, vertical = 2.dp),
             fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Text)
         if (order != null) Box(Modifier.fillMaxSize().background(Blackout.copy(alpha = 0.25f)).border(3.dp, Terracotta))
         // Only picked items carry a mark; the rest stay clean.
@@ -594,7 +594,7 @@ private fun formatDuration(ms: Long): String {
         ) { Text("$order", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Text) }
         if (item.video) Text(
             "▶ ${formatDuration(item.durationMs)}",
-            Modifier.align(Alignment.BottomStart).padding(5.dp).background(Blackout.copy(alpha = 0.7f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 2.dp),
+            Modifier.align(Alignment.BottomStart).padding(5.dp).background(Blackout.copy(alpha = 0.7f), SmallShape).padding(horizontal = 5.dp, vertical = 2.dp),
             fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Text,
         )
     }

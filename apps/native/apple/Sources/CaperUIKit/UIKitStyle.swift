@@ -142,8 +142,7 @@ final class CaperButton: UIButton {
         default: NSDirectionalEdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
         }
         self.configuration = configuration
-        layer.cornerRadius = 8
-        layer.cornerCurve = .continuous
+        layer.cornerRadius = CaperTheme.Radius.control
         clipsToBounds = true
         translatesAutoresizingMaskIntoConstraints = false
         addAction(UIAction { [weak self] _ in self?.handler() }, for: .primaryActionTriggered)
@@ -156,6 +155,13 @@ final class CaperButton: UIButton {
     func setTitle(_ title: String) {
         configuration?.title = title
         accessibilityLabel = title
+    }
+
+    /// Primary and compact buttons are pills, as their SwiftUI and web
+    /// counterparts; the rest keep the control radius.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if kind == .primary || kind == .compact { layer.cornerRadius = bounds.height / 2 }
     }
 
     private func restyle(_ button: UIButton) {

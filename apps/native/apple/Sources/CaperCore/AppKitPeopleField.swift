@@ -42,7 +42,7 @@ import AppKit
         listScroll.hasVerticalScroller = true; listScroll.autohidesScrollers = true
         listScroll.translatesAutoresizingMaskIntoConstraints = false
         listScroll.wantsLayer = true
-        listScroll.layer?.cornerRadius = 8; listScroll.layer?.borderWidth = 1
+        listScroll.layer?.cornerRadius = CaperTheme.Radius.control; listScroll.layer?.borderWidth = 1
         listScroll.layer?.borderColor = AppKitKit.border.cgColor
         let document = AppKitKitFlippedView(); document.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(list)

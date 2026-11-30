@@ -198,7 +198,7 @@ import Observation
             row.topAnchor.constraint(equalTo: topAnchor, constant: 6), row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
             heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
         ])
-        layer.cornerRadius = 6; isAccessibilityElement = true
+        layer.cornerRadius = CaperTheme.Radius.control; isAccessibilityElement = true
         addTarget(self, action: #selector(pressed), for: .touchUpInside)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

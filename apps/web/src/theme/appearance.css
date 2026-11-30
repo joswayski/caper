@@ -71,14 +71,14 @@
 .appearance-swatch {
   height: 54px;
   padding: 6px;
-  border-radius: 9px;
+  border-radius: var(--radius-item);
   display: grid;
   grid-template-columns: 28% 1fr;
   gap: 5px;
   border: 1px solid rgb(128 128 128 / 22%);
 }
 .appearance-swatch-sidebar {
-  border-radius: 5px;
+  border-radius: var(--radius-small);
   padding: 5px;
   display: flex;
   flex-direction: column;
@@ -86,11 +86,11 @@
 }
 .appearance-swatch-bar {
   height: 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   opacity: 0.72;
 }
 .appearance-swatch-canvas {
-  border-radius: 6px;
+  border-radius: var(--radius-small);
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -105,7 +105,7 @@
   align-self: flex-end;
   width: 28px;
   height: 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 .appearance-card-meta {
   display: flex;

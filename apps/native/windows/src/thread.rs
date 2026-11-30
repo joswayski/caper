@@ -461,7 +461,7 @@ impl Pane {
         let (cx, cy, cw, ch) = close_local(w, narrow);
         let lit = self.hover == Some(Part::Close);
         if lit {
-            fill_round(dc, rect(cx, cy, cx + cw, cy + ch), 6.0, &g.brushes.hover);
+            fill_round(dc, rect(cx, cy, cx + cw, cy + ch), RADIUS, &g.brushes.hover);
         }
         icons::draw(
             dc,
@@ -516,7 +516,7 @@ impl Pane {
         fill_round(
             dc,
             b,
-            2.0,
+            RADIUS_SMALL,
             if lit {
                 &g.brushes.border
             } else {
@@ -526,7 +526,7 @@ impl Pane {
         stroke_round(
             dc,
             b,
-            2.0,
+            RADIUS_SMALL,
             if lit {
                 &g.brushes.muted
             } else {
@@ -578,8 +578,8 @@ impl Pane {
                     )?,
                 )
             };
-            fill_round(dc, r, 8.0, &fill);
-            stroke_round(dc, r, 8.0, &ring);
+            fill_round(dc, r, RADIUS_PILL, &fill);
+            stroke_round(dc, r, RADIUS_PILL, &ring);
         }
         let (color, alpha) = if enabled {
             (crate::theme::text(), 1.0)
@@ -2652,7 +2652,7 @@ impl App {
                     let y = y + t.composer.inset.1;
                     let r = rect(x, y, x + w, y + h);
                     if t.hover == Some(Part::Gif) {
-                        fill_round(dc, r, 6.0, &g.brushes.hover);
+                        fill_round(dc, r, RADIUS_PILL, &g.brushes.hover);
                     }
                     let color = if lit {
                         crate::theme::text()
@@ -2664,7 +2664,7 @@ impl App {
                 let (x, y, w, h) = emoji_local(t.width, t.has_content());
                 let y = y + t.composer.inset.1;
                 if t.hover == Some(Part::Emoji) {
-                    fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS_PILL, &g.brushes.hover);
                 }
                 icons::draw(
                     dc,
@@ -2688,10 +2688,12 @@ impl App {
                     )?;
                 }
                 let r = rect(0.5, 0.5, bw - 0.5, bh - 0.5);
+                // Concentric with the box's fill, 4 DIPs inside.
+                let radius = composer::box_radius(bh) + 4.0;
                 if t.composer.focused {
-                    stroke_round(dc, r, RADIUS, &g.brushes.terracotta);
+                    stroke_round(dc, r, radius, &g.brushes.terracotta);
                 } else {
-                    stroke_round(dc, r, RADIUS, &g.brushes.border);
+                    stroke_round(dc, r, radius, &g.brushes.border);
                 }
                 Ok(())
             })?;

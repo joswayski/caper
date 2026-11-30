@@ -283,8 +283,8 @@ impl Pins {
             let (scrim, scrim_alpha) = crate::theme::scrim();
             dc.Clear(Some(&gfx::color(scrim, scrim_alpha)));
             let card = rect(cx, cy, cx + cw, cy + ch);
-            fill_round(dc, card, RADIUS, &g.brushes.surface);
-            stroke_round(dc, card, RADIUS, &g.brushes.border);
+            fill_round(dc, card, RADIUS_DIALOG, &g.brushes.surface);
+            stroke_round(dc, card, RADIUS_DIALOG, &g.brushes.border);
             let title = g.layout(&gfx::wide("Pins"), &g.formats.dialog_title, 1e6)?;
             let tm = gfx::metrics(&title);
             text::draw(
@@ -297,10 +297,10 @@ impl Pins {
             if let Some((x, y, w, h)) = self.part_rect(Part::Close) {
                 let on = self.hover == Some(Part::Close) || self.focus == Some(Part::Close);
                 if on {
-                    fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
                 }
                 if self.focus == Some(Part::Close) {
-                    stroke_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.terracotta);
+                    stroke_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.terracotta);
                 }
                 icons::draw(
                     dc,
@@ -358,9 +358,9 @@ impl Pins {
             } else {
                 &others
             };
-            fill_round(dc, r, RADIUS, tint);
+            fill_round(dc, r, RADIUS_CARD, tint);
             if self.hover == Some(Part::Card(k)) {
-                fill_round(dc, r, RADIUS, &g.brushes.hover);
+                fill_round(dc, r, RADIUS_CARD, &g.brushes.hover);
             }
             unsafe {
                 let mut before = Matrix3x2::default();

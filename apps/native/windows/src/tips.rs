@@ -154,8 +154,8 @@ impl App {
         self.tip_p.draw(scale, |dc| unsafe {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             let body = rect(0.5, 0.5, w - 0.5, h - 0.5);
-            fill_round(dc, body, 6.0, &g.brushes.surface);
-            stroke_round(dc, body, 6.0, &g.brushes.border);
+            fill_round(dc, body, crate::theme::RADIUS_ITEM, &g.brushes.surface);
+            stroke_round(dc, body, crate::theme::RADIUS_ITEM, &g.brushes.border);
             crate::text::draw(dc, &l, PAD_X, PAD_Y, &g.brushes.text);
             Ok(())
         })

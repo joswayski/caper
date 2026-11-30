@@ -412,7 +412,7 @@ impl App {
             return Ok(());
         };
         if self.voice_hover == Some(VPart::People) {
-            fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+            fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
         }
         for (k, p) in people.iter().take(4).enumerate() {
             face(
@@ -443,7 +443,7 @@ impl App {
             let own = p.id == live.voice.self_id;
             let selected = self.call_audio() == Some(&p.id);
             if selected || self.voice_hover == Some(VPart::Person(k)) {
-                fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
             }
             let speaking = live
                 .voice
@@ -550,7 +550,7 @@ impl App {
             }
             if let Some((x, y, w, h)) = local(VPart::LocalMute) {
                 let check = rect(x, y + 5.0, x + 16.0, y + 21.0);
-                stroke_round(dc, check, 4.0, &g.brushes.text);
+                stroke_round(dc, check, RADIUS_SMALL, &g.brushes.text);
                 if playback.muted {
                     fill_round(
                         dc,
@@ -1079,8 +1079,8 @@ impl App {
         };
         match card {
             Card::Error(e) => {
-                fill_round(dc, r, 10.0, &g.brushes.surface);
-                stroke_round(dc, r, 10.0, &g.brushes.border);
+                fill_round(dc, r, RADIUS_CARD, &g.brushes.surface);
+                stroke_round(dc, r, RADIUS_CARD, &g.brushes.border);
                 if let Some((tx, ty, tw, _)) = local(VPart::Status) {
                     let l = g.layout(&gfx::wide(&e), &g.formats.direct_note, tw)?;
                     let m = gfx::metrics(&l);
@@ -1095,7 +1095,7 @@ impl App {
                 if let Some((bx, by, bw, bh)) = local(VPart::Dismiss) {
                     let on = self.voice_hover == Some(VPart::Dismiss);
                     if on {
-                        fill_round(dc, rect(bx, by, bx + bw, by + bh), 6.0, &g.brushes.hover);
+                        fill_round(dc, rect(bx, by, bx + bw, by + bh), RADIUS, &g.brushes.hover);
                     }
                     icons::draw(
                         dc,
@@ -1112,7 +1112,7 @@ impl App {
             }
             Card::Call(call) => {
                 let pending = call.status.is_some();
-                fill_round(dc, r, 14.0, &g.solid(live_card())?);
+                fill_round(dc, r, RADIUS_CARD, &g.solid(live_card())?);
                 // Ambient top wash (emerald when connected, amber while pending).
                 let (wash_hex, wash_alpha) = live_card_wash(pending);
                 let stops = [
@@ -1154,8 +1154,8 @@ impl App {
                     dc.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: r,
-                            radiusX: 14.0,
-                            radiusY: 14.0,
+                            radiusX: RADIUS_CARD,
+                            radiusY: RADIUS_CARD,
                         },
                         &wash,
                     )
@@ -1175,7 +1175,7 @@ impl App {
                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                     );
                 }
-                fill_round(dc, r, 14.0, &tray_brush);
+                fill_round(dc, r, RADIUS_CARD, &tray_brush);
                 unsafe {
                     dc.PopAxisAlignedClip();
                     dc.FillRectangle(
@@ -1188,7 +1188,7 @@ impl App {
                 let border_brush = unsafe {
                     dc.CreateSolidColorBrush(&gfx::color(border_hex, border_alpha), None)?
                 };
-                stroke_round(dc, r, 14.0, &border_brush);
+                stroke_round(dc, r, RADIUS_CARD, &border_brush);
 
                 let Some((tx, ty, tw, _)) = local(VPart::Status) else {
                     return Ok(());
@@ -1285,8 +1285,8 @@ impl App {
                     };
                     let btn_border =
                         unsafe { dc.CreateSolidColorBrush(&gfx::color(b_hex, b_alpha), None)? };
-                    fill_round(dc, b, 9.0, &fill);
-                    stroke_round(dc, b, 9.0, &btn_border);
+                    fill_round(dc, b, RADIUS, &fill);
+                    stroke_round(dc, b, RADIUS, &btn_border);
                     let fg = if on { LEAVE_ICON } else { crate::theme::text() };
                     if let Some(label_text) = caption {
                         let ll = g.layout(&gfx::wide(label_text), &g.formats.direct_note, bw)?;
@@ -1350,8 +1350,8 @@ impl App {
                             None,
                         )?
                     };
-                    fill_round(dc, b, 9.0, &fill);
-                    stroke_round(dc, b, 9.0, &leave_border);
+                    fill_round(dc, b, RADIUS, &fill);
+                    stroke_round(dc, b, RADIUS, &leave_border);
                     icons::draw(
                         dc,
                         Icon::PhoneOff,
@@ -1372,7 +1372,7 @@ impl App {
             && !self.thread.as_ref().is_some_and(|t| t.composer.focused)
             && let Some((x, y, w, h)) = local(p)
         {
-            stroke_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.terracotta);
+            stroke_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.terracotta);
         }
         Ok(())
     }

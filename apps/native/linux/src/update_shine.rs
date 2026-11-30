@@ -145,8 +145,9 @@ fn sweep_after(
 }
 
 /// The edge (when `edge`) and a sweep at `sweep` (0 to 1) over a
-/// `width` × `height` button with 8 px corners, scaled with the window's
-/// zoom (the dock, padding and border included, is 46 px tall at 100%).
+/// `width` × `height` button with the control step's 10 px corners, scaled
+/// with the window's zoom (the dock, padding and border included, is 46 px
+/// tall at 100%).
 fn draw_shine(cr: &gtk::cairo::Context, width: f64, height: f64, edge: bool, sweep: Option<f64>) {
     const COLORS: [[f64; 3]; 5] = [
         [167.0, 128.0, 242.0],
@@ -160,7 +161,7 @@ fn draw_shine(cr: &gtk::cairo::Context, width: f64, height: f64, edge: bool, swe
     }
     let zoom = height / 46.0;
     let rounded = |inset: f64| {
-        let radius = (8.0 * zoom - inset).max(0.0);
+        let radius = (10.0 * zoom - inset).max(0.0);
         let (x0, y0, x1, y1) = (inset, inset, width - inset, height - inset);
         cr.new_sub_path();
         cr.arc(x1 - radius, y0 + radius, radius, -FRAC_PI_2, 0.0);

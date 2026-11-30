@@ -127,7 +127,7 @@ import CaperCore
         self.voice = voice; self.id = id; audio = NativeButton("Audio ⌄", action: toggle)
         super.init()
         [avatar, name, status, audio, volume, slider, muted, note].forEach { addSubview($0) }
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = CaperTheme.Radius.control
         audio.font = NativeStyle.font(11, bold: true)
         audio.setAccessibilityIdentifier("participant-audio-\(id)")
         setAccessibilityIdentifier("voice-participant-\(id)")

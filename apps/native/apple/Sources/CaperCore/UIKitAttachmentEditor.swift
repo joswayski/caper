@@ -175,7 +175,7 @@ struct NativeAttachmentEditorBridge: UIViewControllerRepresentable {
     private func selected(_ button: UIButton?, _ on: Bool) {
         button?.isSelected = on; button?.accessibilityTraits = on ? [.button, .selected] : .button
         button?.layer.borderWidth = on ? 2 : 0; button?.layer.borderColor = UIColor(CaperTheme.terracotta).cgColor
-        button?.layer.cornerRadius = 8
+        button?.layer.cornerRadius = CaperTheme.Radius.control
     }
     private func render() {
         let loaded = state.picture != nil

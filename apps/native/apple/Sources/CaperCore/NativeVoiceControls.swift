@@ -508,7 +508,7 @@ import UIKit
     /// Raised, 16pt concentric corners and a hairline, as the composer's other cards.
     private static func card(_ content: UIView) -> UIView {
         let card = UIView()
-        card.backgroundColor = UIColor(CaperTheme.raised); card.layer.cornerRadius = 16; card.layer.cornerCurve = .continuous
+        card.backgroundColor = UIColor(CaperTheme.raised); card.layer.cornerRadius = CaperTheme.Radius.card
         card.layer.borderWidth = 1; card.layer.borderColor = UIColor(CaperTheme.borderSubtle).cgColor
         content.translatesAutoresizingMaskIntoConstraints = false; card.addSubview(content)
         NSLayoutConstraint.activate([

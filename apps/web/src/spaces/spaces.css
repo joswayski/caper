@@ -64,7 +64,7 @@
   place-items: center;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 13px;
+  border-radius: var(--radius-avatar);
   color: var(--text-muted);
   background: var(--surface);
   font: inherit;
@@ -118,7 +118,7 @@
 .space-rail-item[data-active="true"] button {
   color: var(--text);
   background: var(--surface-raised);
-  border-radius: 13px;
+  border-radius: var(--radius-avatar);
 }
 .space-rail[data-glow="off"] .space-rail-item[data-active="true"] button {
   box-shadow:
@@ -191,7 +191,7 @@
 }
 /* An owner's icon fills the borderless tile; badges stay on top. */
 .space-rail .caper-picture {
-  border-radius: 12px;
+  border-radius: var(--radius-avatar);
 }
 /* Mentions and replies to you: a terracotta count on the tile's corner. */
 .space-rail .space-mentions {
@@ -204,7 +204,7 @@
   height: 20px;
   padding: 0 4px;
   border: 2px solid var(--blackout);
-  border-radius: 10px;
+  border-radius: var(--radius-pill);
   background: var(--terracotta);
   color: var(--text);
   font-size: 11px;
@@ -259,7 +259,7 @@
 .spaces-skeleton-input {
   display: block;
   background: var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 .spaces-skeleton-tile {
   flex: 0 0 40px;
@@ -269,7 +269,7 @@
 .spaces-skeleton-line {
   width: 65%;
   height: 12px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 .spaces-loading-channels {
   display: grid;
@@ -335,7 +335,7 @@
 .space-rail .add-space:hover:not(:disabled) {
   color: var(--terracotta-bright);
   border-style: dashed;
-  border-radius: 12px;
+  border-radius: var(--radius-avatar);
 }
 .space-rail .add-space svg {
   width: 18px;
@@ -599,7 +599,7 @@ html[data-resizing-sections] * {
   gap: 8px;
   min-height: 38px;
   padding: 6px 8px;
-  border-radius: 8px;
+  border-radius: var(--radius);
   cursor: pointer;
   list-style: none;
 }
@@ -664,7 +664,7 @@ html[data-resizing-sections] * {
   gap: 9px;
   padding: 9px 9px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-item);
   color: var(--text);
   background: transparent;
   font: inherit;
@@ -931,7 +931,7 @@ html[data-resizing-sections] * {
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;
@@ -1202,7 +1202,7 @@ html[data-resizing-sections] * {
   height: 34px;
   padding: 6px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;
@@ -1239,7 +1239,7 @@ html[data-resizing-sections] * {
   height: 34px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;
@@ -1281,7 +1281,7 @@ html[data-resizing-sections] * {
   height: 32px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -1309,7 +1309,7 @@ html[data-resizing-sections] * {
   margin: 0 0 4px;
   padding-left: 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface-composer);
   color: var(--text-muted);
   animation: member-search-arrive var(--motion-fast) var(--ease-out);
@@ -1445,7 +1445,7 @@ html[data-resizing-sections] * {
   min-height: 44px;
   padding: 4px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: none;
   color: var(--text);
   font: inherit;
@@ -1498,7 +1498,7 @@ html[data-resizing-sections] * {
   min-height: 34px;
   padding: 0 9px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: transparent;
   font: inherit;
@@ -1793,7 +1793,7 @@ html[data-resizing-sections] * {
   gap: 12px;
   padding: 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   background: var(--surface);
   color: var(--text);
   font: inherit;
@@ -1834,7 +1834,7 @@ html[data-resizing-sections] * {
   margin: 0 auto;
   padding: 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface);
   font-size: 0.84rem;
   box-shadow: 0 6px 24px rgb(0 0 0 / 0.3);
@@ -1847,7 +1847,7 @@ html[data-resizing-sections] * {
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;
@@ -1917,7 +1917,7 @@ html[data-resizing-sections] * {
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;
@@ -2083,7 +2083,7 @@ html[data-resizing-sections] * {
   height: 22px;
   margin: 0;
   border: 1px solid var(--border);
-  border-radius: 11px;
+  border-radius: var(--radius-pill);
   background: var(--border);
   cursor: pointer;
   transition:
@@ -2257,7 +2257,7 @@ html[data-resizing-sections] * {
 }
 .dialog-section-heading > span {
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
   background: var(--surface-raised);
   font-size: 0.65rem;
@@ -2359,7 +2359,7 @@ html[data-resizing-sections] * {
   height: 42px;
   padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface-composer);
   color: var(--text);
   font: inherit;
@@ -2379,20 +2379,20 @@ html[data-resizing-sections] * {
   justify-content: center;
   gap: 8px;
   min-height: 42px;
-  border-radius: 8px 0 0 8px;
+  border-radius: var(--radius) 0 0 var(--radius);
 }
 .invite-link-split > .invite-link-more {
   width: 38px;
   padding: 0;
   border-left: 1px solid var(--border);
-  border-radius: 0 8px 8px 0;
+  border-radius: 0 var(--radius) var(--radius) 0;
 }
 .invite-link-menu {
   z-index: 2;
   width: min(290px, calc(100vw - 32px));
   padding: 6px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--surface-raised);
   box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
 }
@@ -2403,7 +2403,7 @@ html[data-resizing-sections] * {
   width: 100%;
   padding: 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-item);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -2464,7 +2464,7 @@ html[data-resizing-sections] * {
   height: 42px;
   padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface-composer);
   color: var(--text-muted);
   font-size: 0.8rem;
@@ -2543,7 +2543,7 @@ html[data-resizing-sections] * {
   height: 42px;
   padding: 0 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--surface-composer);
   font: inherit;
@@ -2563,7 +2563,7 @@ html[data-resizing-sections] * {
   height: 42px;
   padding: 0 12px;
   border: 1px solid var(--accent-border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--terracotta-bright);
   background: var(--surface-raised);
   font: inherit;
@@ -2722,7 +2722,7 @@ html[data-resizing-sections] * {
   min-height: 36px;
   padding: 7px 9px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   font: inherit;
@@ -2782,7 +2782,7 @@ html[data-resizing-sections] * {
   flex: 1;
   padding: 14px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -2851,7 +2851,7 @@ html[data-resizing-sections] * {
   min-height: 38px;
   padding: 0 14px;
   border: 1px solid var(--action);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--on-action);
   background: var(--action);
   font: inherit;
@@ -3038,7 +3038,7 @@ html[data-resizing-sections] * {
     bottom: 8px;
     width: min(280px, calc(100% - 64px));
     border: 1px solid var(--border);
-    border-radius: 16px;
+    border-radius: var(--radius-card);
     box-shadow: -12px 0 32px rgb(0 0 0 / 0.45);
   }
   .spaces-room > .member-list-backdrop {
@@ -3070,7 +3070,7 @@ html[data-resizing-sections] * {
   .call-room.spaces-room > .people-panel > .sidebar-channels {
     grid-area: 1 / 2;
     margin-right: 8px;
-    border-radius: 16px;
+    border-radius: var(--radius-canvas);
     background: var(--surface-sidebar);
   }
   /* The account and voice bar spans Browse's width, below the rail too. */
@@ -3089,7 +3089,7 @@ html[data-resizing-sections] * {
     inset: 0;
     overflow: hidden;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--radius-canvas);
   }
   .call-room.spaces-room:is(.navigation-open, [data-browse-slide]) > .stage {
     box-shadow: -12px 0 32px rgb(0 0 0 / 0.45);
@@ -3137,7 +3137,7 @@ html[data-resizing-sections] * {
     height: 44px;
     padding: 0;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius);
   }
   .navigation-toggle svg {
     width: 20px;
@@ -3210,7 +3210,7 @@ html[data-resizing-sections] * {
   height: 18px;
   margin-left: auto;
   padding: 0 5px;
-  border-radius: 9px;
+  border-radius: var(--radius-pill);
   background: var(--terracotta);
   color: var(--text);
   font-size: 0.66rem;
@@ -3278,7 +3278,7 @@ html[data-resizing-sections] * {
   min-height: 38px;
   padding: 0 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--surface-raised);
   font: inherit;
@@ -3454,7 +3454,7 @@ html[data-resizing-sections] * {
 .feedback-waiting-count {
   margin-right: 9px;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--terracotta);
   color: var(--text);
   font-size: 0.68rem;
@@ -3629,7 +3629,7 @@ html[data-resizing-sections] * {
   gap: 10px;
   min-height: 38px;
   padding: 6px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   cursor: pointer;
 }
 .quick-switcher-results li[aria-selected="true"] {
@@ -3643,7 +3643,7 @@ html[data-resizing-sections] * {
   width: 22px;
   height: 22px;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: var(--radius-avatar);
   color: var(--text-muted);
 }
 .quick-switcher-icon svg {
@@ -3709,7 +3709,7 @@ html[data-resizing-sections] * {
   min-width: 1.6em;
   padding: 1px 6px;
   border: 1px solid var(--border-solid);
-  border-radius: 6px;
+  border-radius: var(--radius-small);
   color: var(--text);
   background: var(--surface-raised);
   font: inherit;
@@ -3830,7 +3830,7 @@ html[data-resizing-sections] * {
   gap: 2px;
   padding: 3px 4px 3px 2px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-raised);
   font-size: 0.78rem;
 }
@@ -3847,7 +3847,7 @@ html[data-resizing-sections] * {
   height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
   background: transparent;
 }
@@ -3901,7 +3901,7 @@ html[data-resizing-sections] * {
   gap: 12px;
   padding: 12px 12px 12px 14px;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   color: var(--text);
   background: var(--surface-raised);
   box-shadow: var(--dialog-shadow);
@@ -3931,7 +3931,7 @@ html[data-resizing-sections] * {
   position: absolute;
   inset: -3px;
   border: 2px solid var(--voice-session-green);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   animation: incoming-call-ring 1.6s var(--ease-out) infinite;
   pointer-events: none;
 }
@@ -3976,7 +3976,7 @@ html[data-resizing-sections] * {
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   transition: transform var(--motion-fast) var(--ease-out);
 }
 .incoming-call-actions button:active {
@@ -4070,7 +4070,7 @@ html[data-resizing-sections] * {
   height: 56px;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 30%;
+  border-radius: var(--radius-avatar);
   background: var(--surface-raised);
   color: var(--text-muted);
   font-size: 1.3rem;
@@ -4121,7 +4121,7 @@ html[data-resizing-sections] * {
   display: grid;
   place-items: center;
   border: 1.5px solid var(--text-muted);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 .space-actions .menu-checkbox svg {
   width: 12px;

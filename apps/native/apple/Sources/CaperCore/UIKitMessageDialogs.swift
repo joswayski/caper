@@ -160,7 +160,7 @@ private struct UIKitMessageDialogBridge: UIViewControllerRepresentable {
     /// `icon`: an SF Symbol before the title, such as Copy's `doc.on.doc`.
     static func button(_ title: String, primary: Bool = false, icon: String? = nil, action: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.filled()
-        config.title = title; config.cornerStyle = .fixed; config.background.cornerRadius = 8
+        config.title = title; config.cornerStyle = .fixed; config.background.cornerRadius = CaperTheme.Radius.control
         if let icon {
             config.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
             config.imagePlacement = .leading; config.imagePadding = 6

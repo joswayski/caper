@@ -283,12 +283,12 @@ pub fn draw_rail(
         let (x, y, w, h) = App::space_rect(first + k);
         let r = rect(x, y, x + w, y + h);
         let lit = hover == Some(Spot::Space(k));
-        fill_round(dc, r, 12.0, &g.brushes.composer);
+        fill_round(dc, r, RAIL_TILE_RADIUS, &g.brushes.composer);
         // An invited space's tile is outlined in terracotta, as on web.
         stroke_round(
             dc,
             r,
-            12.0,
+            RAIL_TILE_RADIUS,
             if lit {
                 &g.brushes.terracotta_bright
             } else {
@@ -311,14 +311,14 @@ pub fn draw_rail(
     fill_round(
         dc,
         r,
-        12.0,
+        RAIL_TILE_RADIUS,
         if lit {
             &g.brushes.raised
         } else {
             &g.brushes.composer
         },
     );
-    stroke_round(dc, r, 12.0, &g.brushes.border);
+    stroke_round(dc, r, RAIL_TILE_RADIUS, &g.brushes.border);
     let c = (r.left + w / 2.0, r.top + h / 2.0);
     icons::draw(
         dc,
@@ -337,14 +337,14 @@ pub fn draw_rail(
     fill_round(
         dc,
         r,
-        12.0,
+        RAIL_TILE_RADIUS,
         if lit {
             &g.brushes.raised
         } else {
             &g.brushes.composer
         },
     );
-    stroke_round(dc, r, 12.0, &g.brushes.border);
+    stroke_round(dc, r, RAIL_TILE_RADIUS, &g.brushes.border);
     let c = (r.left + w / 2.0, r.top + h / 2.0);
     icons::draw(
         dc,
@@ -378,7 +378,7 @@ pub fn draw_channel_plus(
     );
     let lit = enabled && hover == Some(Spot::NewChannel);
     if lit {
-        fill_round(dc, b, 6.0, &g.brushes.hover);
+        fill_round(dc, b, RADIUS, &g.brushes.hover);
     }
     icons::draw(
         dc,
@@ -414,7 +414,7 @@ pub fn draw_sidebar(
         let y = top + GAP + LABEL_H + PITCH * k as f32;
         let r = rect(12.0, y, width - 12.0, y + ROW_H);
         if hover == Some(Spot::Channel(k)) {
-            fill_round(dc, r, 6.0, &g.brushes.hover);
+            fill_round(dc, r, RADIUS, &g.brushes.hover);
         }
         let cy = y + ROW_H / 2.0;
         icons::draw(

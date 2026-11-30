@@ -264,7 +264,7 @@ struct AttachDrawer: View {
                     .padding(.trailing, geometry.safeAreaInsets.trailing)
                     .frame(height: min(height, max(collapsedHeight, panelHeight - drag)))
                     .background {
-                        UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16)
+                        UnevenRoundedRectangle(topLeadingRadius: CaperTheme.Radius.dialog, topTrailingRadius: CaperTheme.Radius.dialog)
                             .fill(CaperTheme.surface).ignoresSafeArea(edges: .bottom)
                     }
                     .offset(y: max(0, drag - (panelHeight - collapsedHeight)))
@@ -903,9 +903,9 @@ private struct AttachLibraryTile: View {
                     Image(uiImage: still).resizable().scaledToFill()
                 }
             }
-            .clipped()
-            .overlay { if order != nil { CaperTheme.blackout.opacity(0.25) } }
-            .overlay { Rectangle().strokeBorder(order != nil ? CaperTheme.terracotta : .clear, lineWidth: 3) }
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+            .overlay { if order != nil { RoundedRectangle(cornerRadius: CaperTheme.Radius.item).fill(CaperTheme.blackout.opacity(0.25)) } }
+            .overlay { RoundedRectangle(cornerRadius: CaperTheme.Radius.item).strokeBorder(order != nil ? CaperTheme.terracotta : .clear, lineWidth: 3) }
             .overlay(alignment: .topTrailing) {
                 Group {
                     if let order {
@@ -928,7 +928,7 @@ private struct AttachLibraryTile: View {
                     }
                         .font(CaperTheme.font(11, weight: .bold).monospacedDigit()).foregroundStyle(CaperTheme.text)
                         .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(CaperTheme.blackout.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
+                        .background(CaperTheme.blackout.opacity(0.7), in: RoundedRectangle(cornerRadius: CaperTheme.Radius.small))
                         .padding(5)
                 }
             }

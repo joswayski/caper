@@ -417,7 +417,7 @@ impl App {
         hover: bool,
     ) -> Result<()> {
         if hover {
-            fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+            fill_round(dc, rect(x, y, x + w, y + h), RADIUS_PILL, &g.brushes.hover);
         }
         let icon = match part {
             PPart::Gif => {

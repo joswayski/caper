@@ -35,7 +35,7 @@
   min-height: 44px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   cursor: pointer;
   transition:
     background-color var(--motion-fast) var(--ease-out),
@@ -110,7 +110,7 @@
   min-height: 36px;
   padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--surface-raised);
   font: inherit;
@@ -158,7 +158,7 @@
   justify-self: start;
   gap: 4px;
   min-height: 44px;
-  border-radius: 2px;
+  border-radius: var(--radius-small);
   color: var(--error-text);
   font-size: 0.78rem;
   text-decoration: none;
@@ -194,7 +194,7 @@
   min-height: 44px;
   padding: 0 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface-raised);
   color: var(--text);
   font: inherit;
@@ -228,7 +228,7 @@
   min-height: 36px;
   padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: var(--surface-raised);
   font: inherit;

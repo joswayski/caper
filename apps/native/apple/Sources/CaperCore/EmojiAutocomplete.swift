@@ -193,8 +193,8 @@ struct ComposerSuggestionsView: View {
                     if ids.indices.contains(index) { proxy.scrollTo(ids[index], anchor: .center) }
                 }
             }.frame(maxWidth: match.isMention ? .infinity : 260)
-                .background(CaperTheme.surface).clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(CaperTheme.border))
+                .background(CaperTheme.surface).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.popover))
+                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.popover).stroke(CaperTheme.border))
                 .accessibilityIdentifier(match.isMention ? "mention-suggestions" : "emoji-suggestions")
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -495,7 +495,7 @@ public final class ComposerTextView: UITextView {
         label.text = ":\(name):"; label.font = UIFont(name: "Figtree-Bold", size: 12)
         label.textColor = UIColor(CaperTheme.text); label.backgroundColor = UIColor(CaperTheme.blackout)
         label.textAlignment = .center; label.numberOfLines = 0; label.isUserInteractionEnabled = false
-        label.layer.cornerRadius = 8; label.layer.masksToBounds = true
+        label.layer.cornerRadius = CaperTheme.Radius.item; label.layer.masksToBounds = true
         label.layer.borderWidth = 1; label.layer.borderColor = UIColor(CaperTheme.border).cgColor
         label.accessibilityIdentifier = "emoji-name-tooltip"
         let safe = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: 12, dy: 12)

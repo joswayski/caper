@@ -22,7 +22,7 @@ import CaperCore
     init(model: AppModel) {
         self.model = model
         super.init(NativeStyle.raised)
-        layer?.cornerRadius = 16
+        layer?.cornerRadius = CaperTheme.Radius.card
         layer?.borderWidth = 1
         layer?.borderColor = CaperThemeStore.callBorderColor.cgColor
         let lift = NSShadow()

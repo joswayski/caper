@@ -5,6 +5,7 @@
 use crate::emoji;
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::model::{Conversation, SpanKind};
+use crate::theme::{RADIUS, RADIUS_CARD, RADIUS_ITEM, RADIUS_PILL, RADIUS_SMALL};
 use std::collections::HashMap;
 use std::ops::Range;
 use windows::Win32::Graphics::Direct2D::*;
@@ -1753,12 +1754,12 @@ pub fn draw_head_row(
     // Web's quiet bordered history button.
     let lit = head.enabled && hover;
     if lit {
-        fill_round(dc, r, 7.0, &g.brushes.border);
+        fill_round(dc, r, RADIUS, &g.brushes.border);
     }
     stroke_round(
         dc,
         r,
-        7.0,
+        RADIUS,
         if lit {
             &g.brushes.muted
         } else {
@@ -1922,13 +1923,13 @@ fn draw_content(
             let p = rect(BODY_X, qy, BODY_X + row.width, qy + q.height);
             // Under the pointer the panel lifts and its text brightens, as web.
             let ink = if quote_lit {
-                fill_round(dc, p, 8.0, &g.brushes.raised);
-                fill_round(dc, p, 8.0, &g.brushes.quote_wash);
-                stroke_round(dc, p, 8.0, &g.brushes.quote_edge);
+                fill_round(dc, p, RADIUS, &g.brushes.raised);
+                fill_round(dc, p, RADIUS, &g.brushes.quote_wash);
+                stroke_round(dc, p, RADIUS, &g.brushes.quote_edge);
                 &g.brushes.text
             } else {
-                fill_round(dc, p, 8.0, &g.brushes.surface);
-                stroke_round(dc, p, 8.0, &g.brushes.border_soft);
+                fill_round(dc, p, RADIUS, &g.brushes.surface);
+                stroke_round(dc, p, RADIUS, &g.brushes.border_soft);
                 &g.brushes.muted
             };
             let (x, hy) = (p.left + QUOTE_PAD_X, p.top + QUOTE_PAD_Y);
@@ -2058,13 +2059,13 @@ fn draw_content(
         for &(s, l) in &row.code_blocks {
             if let Some((t, b)) = gfx::range_extent(&row.text, s, l) {
                 let card = rect(BODY_X - 4.0, ty + t - 3.0, BODY_X + row.width, ty + b + 3.0);
-                fill_round(dc, card, 8.0, &g.brushes.surface);
-                stroke_round(dc, card, 8.0, &g.brushes.border);
+                fill_round(dc, card, RADIUS_ITEM, &g.brushes.surface);
+                stroke_round(dc, card, RADIUS_ITEM, &g.brushes.border);
             }
         }
         // Inline code pills.
         for &(s, l) in &row.codes {
-            fill(s, l, &g.brushes.raised, 2.0, 4.0);
+            fill(s, l, &g.brushes.raised, 2.0, RADIUS_SMALL);
         }
         // A hidden spoiler is a border-coloured block (its text is drawn
         // invisible); a revealed one keeps a faint background.
@@ -2074,16 +2075,16 @@ fn draw_content(
             } else {
                 &g.brushes.hover
             };
-            fill(s, l, brush, 1.0, 4.0);
+            fill(s, l, brush, 1.0, RADIUS_SMALL);
         }
         for &(s, l) in &row.mentions {
-            fill(s, l, &g.brushes.mention, 2.0, 4.0);
+            fill(s, l, &g.brushes.mention, 2.0, RADIUS_SMALL);
         }
         for &(s, l) in &row.quiet_mentions {
-            fill(s, l, &g.brushes.mention_quiet, 2.0, 4.0);
+            fill(s, l, &g.brushes.mention_quiet, 2.0, RADIUS_SMALL);
         }
         for &(s, l, _) in &row.links {
-            fill(s, l, &g.brushes.link_bg, 2.0, 4.0);
+            fill(s, l, &g.brushes.link_bg, 2.0, RADIUS_SMALL);
         }
         if let Some((s, e)) = sel
             && e > s
@@ -2110,8 +2111,8 @@ fn draw_content(
             dc.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: r,
-                    radiusX: 8.0,
-                    radiusY: 8.0,
+                    radiusX: RADIUS_ITEM,
+                    radiusY: RADIUS_ITEM,
                 },
                 &brush,
             );
@@ -2177,8 +2178,8 @@ fn draw_content(
         for (card, card_y) in cards {
             let fy = top + card_y;
             let bounds = rect(BODY_X, fy, BODY_X + row.width, fy + card.height);
-            fill_round(dc, bounds, 8.0, &g.brushes.surface);
-            stroke_round(dc, bounds, 8.0, &g.brushes.border);
+            fill_round(dc, bounds, RADIUS_CARD, &g.brushes.surface);
+            stroke_round(dc, bounds, RADIUS_CARD, &g.brushes.border);
             dc.PushAxisAlignedClip(&bounds, D2D1_ANTIALIAS_MODE_ALIASED);
             crate::text::draw(
                 dc,
@@ -2230,7 +2231,7 @@ fn draw_content(
                     BODY_X + row.width - FORWARD_PAD,
                     vy + 32.0,
                 );
-                stroke_round(dc, button, 8.0, &g.brushes.border);
+                stroke_round(dc, button, RADIUS_CARD - FORWARD_PAD, &g.brushes.border);
                 crate::text::draw(
                     dc,
                     &card.view,
@@ -2247,7 +2248,7 @@ fn draw_content(
         for (action, r) in controls(row, top) {
             if action == Action::Add {
                 if add_lit {
-                    fill_round(dc, r, 7.0, &g.brushes.hover);
+                    fill_round(dc, r, RADIUS, &g.brushes.hover);
                 }
                 let i = rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
                 crate::icons::draw(
@@ -2282,14 +2283,20 @@ fn draw_content(
                     (l, &g.brushes.raised, &g.brushes.border, &g.brushes.text)
                 }
             };
-            // Chips round and pad by 8, the small buttons by 6.
+            // Chips pad by 8, the small buttons by 6.
             let pad = if matches!(action, Action::Chip(_)) {
                 8.0
             } else {
                 6.0
             };
-            fill_round(dc, r, pad, fill);
-            stroke_round(dc, r, pad, border);
+            // Reaction chips are pills; the small buttons are controls.
+            let radius = if matches!(action, Action::Chip(_)) {
+                RADIUS_PILL
+            } else {
+                RADIUS
+            };
+            fill_round(dc, r, radius, fill);
+            stroke_round(dc, r, radius, border);
             crate::text::draw(dc, l, r.left + pad, r.top + 3.0, label);
         }
     }

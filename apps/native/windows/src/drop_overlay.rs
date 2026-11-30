@@ -262,9 +262,9 @@ impl App {
             let opacity = pose.card_opacity as f32;
             let brush =
                 dc.CreateSolidColorBrush(&gfx::color(crate::theme::surface(), opacity), None)?;
-            gfx::fill_round(dc, gfx::rect(cx, cy, cx + cw, cy + ch), 8.0, &brush);
+            gfx::fill_round(dc, gfx::rect(cx, cy, cx + cw, cy + ch), RADIUS_CARD, &brush);
             brush.SetColor(&gfx::color(crate::theme::border(), opacity));
-            gfx::stroke_round(dc, gfx::rect(cx, cy, cx + cw, cy + ch), 8.0, &brush);
+            gfx::stroke_round(dc, gfx::rect(cx, cy, cx + cw, cy + ch), RADIUS_CARD, &brush);
             brush.SetColor(&gfx::color(crate::theme::terracotta(), opacity));
             let dashed = dc.GetFactory()?.CreateStrokeStyle(
                 &D2D1_STROKE_STYLE_PROPERTIES {
@@ -276,8 +276,8 @@ impl App {
             dc.DrawRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: gfx::rect(cx + 9.75, cy + 9.75, cx + cw - 9.75, cy + ch - 9.75),
-                    radiusX: 4.0,
-                    radiusY: 4.0,
+                    radiusX: RADIUS_CARD - 10.0,
+                    radiusY: RADIUS_CARD - 10.0,
                 },
                 &brush,
                 1.5,

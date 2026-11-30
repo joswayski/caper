@@ -291,7 +291,7 @@ import AppKit
     override var isFlipped: Bool { true }
     init(chat: ChatModel?, activate: @escaping () -> Void, hide: @escaping () -> Void) {
         self.chat = chat; self.hide = AppKitKitButton("Hide spoiler", kind: .plain, action: hide)
-        super.init(frame: .zero); wantsLayer = true; layer?.cornerRadius = 8; layer?.masksToBounds = true
+        super.init(frame: .zero); wantsLayer = true; layer?.cornerRadius = CaperTheme.Radius.item; layer?.masksToBounds = true
         open.handler = activate
         layer?.backgroundColor = AppKitKit.surface.cgColor; layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
         layer?.addSublayer(media.image); layer?.addSublayer(media.video); text.alignment = .center
@@ -301,7 +301,7 @@ import AppKit
         badge.contentTintColor = .white; badge.imageScaling = .scaleNone; badge.wantsLayer = true
         badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor; badge.layer?.cornerRadius = 22
         length.alignment = .center; length.drawsBackground = false; length.wantsLayer = true
-        length.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor; length.layer?.cornerRadius = 5
+        length.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor; length.layer?.cornerRadius = CaperTheme.Radius.small
         badge.setAccessibilityElement(false); length.setAccessibilityElement(false)
         addSubview(text); addSubview(badge); addSubview(length); addSubview(open); addSubview(self.hide)
         open.translatesAutoresizingMaskIntoConstraints = true; self.hide.translatesAutoresizingMaskIntoConstraints = true
@@ -426,14 +426,14 @@ import UIKit
     private var generation = 0
     init(chat: ChatModel?, activate: @escaping () -> Void, hide: @escaping () -> Void) {
         self.chat = chat; self.hide = UIKitMessageDialog.button("Hide spoiler", action: hide)
-        super.init(frame: .zero); layer.cornerRadius = 8; clipsToBounds = true
+        super.init(frame: .zero); layer.cornerRadius = CaperTheme.Radius.item; clipsToBounds = true
         backgroundColor = UIColor(CaperTheme.surface); layer.borderWidth = 1; layer.borderColor = UIColor(CaperTheme.border).cgColor
         layer.addSublayer(media.image); layer.addSublayer(media.video); text.textAlignment = .center
         // Fixed black and white: they sit over a picture, not over themed chrome.
         badge.tintColor = .white; badge.contentMode = .center; badge.backgroundColor = UIColor.black.withAlphaComponent(0.6)
         badge.layer.cornerRadius = 24; badge.clipsToBounds = true
         length.textColor = .white; length.textAlignment = .center; length.numberOfLines = 1
-        length.backgroundColor = UIColor.black.withAlphaComponent(0.6); length.layer.cornerRadius = 5; length.clipsToBounds = true
+        length.backgroundColor = UIColor.black.withAlphaComponent(0.6); length.layer.cornerRadius = CaperTheme.Radius.small; length.clipsToBounds = true
         for view in [badge, length] as [UIView] { view.isUserInteractionEnabled = false; view.isAccessibilityElement = false }
         addSubview(text); addSubview(badge); addSubview(length); addSubview(open); addSubview(self.hide)
         open.addAction(UIAction { _ in activate() }, for: .touchUpInside); media.changed = { [weak self] in self?.render() }

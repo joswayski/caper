@@ -317,7 +317,7 @@ import Observation
         var config = UIButton.Configuration.plain()
         config.title = title; config.cornerStyle = .fixed
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
-        config.background.cornerRadius = 8; config.background.strokeWidth = 1
+        config.background.cornerRadius = CaperTheme.Radius.control; config.background.strokeWidth = 1
         config.background.backgroundInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var attributes = incoming; attributes.font = font("Figtree-Medium", 13); return attributes

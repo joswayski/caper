@@ -1330,8 +1330,8 @@ impl Settings {
             dc.Clear(Some(&gfx::color(scrim, scrim_alpha)));
             let (cx, cy, cw, ch) = self.card;
             let card = rect(cx, cy, cx + cw, cy + ch);
-            fill_round(dc, card, RADIUS, &g.brushes.surface);
-            stroke_round(dc, card, RADIUS, &g.brushes.border);
+            fill_round(dc, card, RADIUS_DIALOG, &g.brushes.surface);
+            stroke_round(dc, card, RADIUS_DIALOG, &g.brushes.border);
             let heading = match self.page {
                 Page::Settings => "Settings",
                 Page::Inbox => "Notifications",
@@ -1354,7 +1354,7 @@ impl Settings {
                 let on = self.hover == Some(SPart::Close)
                     || (self.focus == Some(SPart::Close) && !self.pointer_focus);
                 if on {
-                    fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
                 }
                 icons::draw(
                     dc,
@@ -1416,11 +1416,10 @@ impl Settings {
             // first glyph, so the ring gets extra room at the sides.
             const OUT: f32 = 3.0;
             let (side, radius) = match item.part {
-                SPart::CopyVersion | SPart::Delete => (6.0, 6.0),
-                SPart::ThemeObsidian | SPart::ThemePaper => (OUT, 13.0 + OUT),
+                SPart::CopyVersion | SPart::Delete => (6.0, RADIUS),
+                SPart::ThemeObsidian | SPart::ThemePaper => (OUT, RADIUS_CARD + OUT),
                 SPart::MicTest => (OUT, (h / 2.0).min(16.0) + OUT),
-                p if p.is_button() => (OUT, 9.0 + OUT),
-                _ => (OUT, RADIUS),
+                _ => (OUT, RADIUS + OUT),
             };
             unsafe {
                 dc.DrawRoundedRectangle(
@@ -1507,9 +1506,9 @@ impl Settings {
             SPart::Filter(_) => {
                 let r = rect(x, y, x + w, y + h);
                 if on {
-                    fill_round(dc, r, 6.0, &g.brushes.selected);
+                    fill_round(dc, r, RADIUS_ITEM, &g.brushes.selected);
                 } else if hover {
-                    fill_round(dc, r, 6.0, &g.brushes.hover);
+                    fill_round(dc, r, RADIUS_ITEM, &g.brushes.hover);
                 }
                 let l = g.layout(&gfx::wide(&item.text), &g.formats.dialog_note, 1e6)?;
                 let m = gfx::metrics(&l);
@@ -1531,7 +1530,7 @@ impl Settings {
                     fill_round(
                         dc,
                         rect(x - 8.0, y - 4.0, x + w + 8.0, y + h),
-                        6.0,
+                        RADIUS,
                         &g.brushes.hover,
                     );
                 }
@@ -1547,7 +1546,7 @@ impl Settings {
             }
             SPart::MarkRead(_) => {
                 if hover {
-                    fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
                 }
                 icons::draw(
                     dc,
@@ -1598,7 +1597,7 @@ impl Settings {
                 } else {
                     let b = rect(mx - 8.0, my - 8.0, mx + 8.0, my + 8.0);
                     if on {
-                        fill_round(dc, b, 4.0, &g.solid(crate::theme::terracotta())?);
+                        fill_round(dc, b, RADIUS_SMALL, &g.solid(crate::theme::terracotta())?);
                         icons::draw(
                             dc,
                             Icon::Check,
@@ -1607,7 +1606,7 @@ impl Settings {
                             1.0,
                         );
                     } else {
-                        stroke_round(dc, b, 4.0, &g.solid(ring)?);
+                        stroke_round(dc, b, RADIUS_SMALL, &g.solid(ring)?);
                     }
                 }
                 let l = g.layout(&gfx::wide(&item.text), &g.formats.dialog_note, w - 26.0)?;
@@ -1761,13 +1760,13 @@ fn draw_theme_card(
     } else {
         crate::theme::surface_raised()
     };
-    fill_round(dc, card, 13.0, &g.solid(fill)?);
+    fill_round(dc, card, RADIUS_CARD, &g.solid(fill)?);
     if selected {
         let halo = rect(x - 1.5, y - 1.5, x + w + 1.5, y + h + 1.5);
         let halo_brush = unsafe {
             dc.CreateSolidColorBrush(&gfx::color(crate::theme::terracotta_bright(), 0.28), None)?
         };
-        stroke_round(dc, halo, 14.5, &halo_brush);
+        stroke_round(dc, halo, RADIUS_CARD + 1.5, &halo_brush);
     }
     let border = if selected {
         crate::theme::terracotta_bright()
@@ -1780,16 +1779,16 @@ fn draw_theme_card(
     } else {
         crate::theme::border()
     };
-    stroke_round(dc, card, 13.0, &g.solid(border)?);
+    stroke_round(dc, card, RADIUS_CARD, &g.solid(border)?);
 
     let sx = x + 10.0;
     let sy = y + 10.0;
     let sw = w - 20.0;
     let sh = 52.0;
     let swatch = rect(sx, sy, sx + sw, sy + sh);
-    fill_round(dc, swatch, 9.0, &g.solid(palette.frame)?);
+    fill_round(dc, swatch, RADIUS_CARD - 10.0, &g.solid(palette.frame)?);
     let swatch_border = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x808080, 0.24), None)? };
-    stroke_round(dc, swatch, 9.0, &swatch_border);
+    stroke_round(dc, swatch, RADIUS_CARD - 10.0, &swatch_border);
 
     let ix = sx + 6.0;
     let iy = sy + 6.0;
@@ -1974,12 +1973,12 @@ pub(crate) fn switch(
         crate::theme::surface_raised()
     };
     // Mid-slide colours skip `Gfx::solid`'s lasting cache.
-    fill_round(dc, track, 11.0, &crate::files::alpha(dc, fill, 1.0)?);
+    fill_round(dc, track, RADIUS_PILL, &crate::files::alpha(dc, fill, 1.0)?);
     if hover {
         stroke_round(
             dc,
             track,
-            11.0,
+            RADIUS_PILL,
             &g.solid(crate::theme::terracotta_bright())?,
         );
     }
@@ -3439,7 +3438,7 @@ impl App {
             fill_round(
                 dc,
                 rect(mx - dx, my, mx - dx + mw, my + mh),
-                6.0,
+                RADIUS,
                 &g.brushes.hover,
             );
         }
@@ -3518,7 +3517,7 @@ impl App {
                     if off {
                         let (bx, by, _, bh) = self.foot_button_rect(button);
                         let (cx, _, cw, _) = self.foot_button_rect(chevron);
-                        fill_round(dc, rect(bx - dx, by, cx - dx + cw, by + bh), 6.0, &wash);
+                        fill_round(dc, rect(bx - dx, by, cx - dx + cw, by + bh), RADIUS, &wash);
                     }
                 }
             }
@@ -3539,7 +3538,7 @@ impl App {
                 };
                 if lit {
                     // Over the wash, hover deepens the red instead of greying it.
-                    fill_round(dc, r, 6.0, if on { &wash } else { &g.brushes.hover });
+                    fill_round(dc, r, RADIUS, if on { &wash } else { &g.brushes.hover });
                 }
                 let (icon, inset) = match b {
                     FootButton::DoNotDisturb if paused => (Icon::MoonFill, 5.0),
@@ -3571,7 +3570,7 @@ impl App {
         let gx = gx - if self.is_narrow() { 0.0 } else { RAIL_W };
         let lit = self.gear_hover;
         if lit {
-            fill_round(dc, rect(gx, gy, gx + gw, gy + gh), 6.0, &g.brushes.hover);
+            fill_round(dc, rect(gx, gy, gx + gw, gy + gh), RADIUS, &g.brushes.hover);
         }
         icons::draw(
             dc,
@@ -3643,8 +3642,8 @@ impl App {
         self.settings_p.draw(s, |dc| {
             unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
             let r = rect(0.5, 0.5, mw - 0.5, mh - 0.5);
-            fill_round(dc, r, RADIUS, &g.brushes.surface);
-            stroke_round(dc, r, RADIUS, &g.brushes.border);
+            fill_round(dc, r, RADIUS_POPOVER, &g.brushes.surface);
+            stroke_round(dc, r, RADIUS_POPOVER, &g.brushes.border);
             let mut y = 6.0;
             for (line, label, checked) in &lines {
                 let h = line.height();
@@ -3658,7 +3657,7 @@ impl App {
                     Line::Item(k) => {
                         let (x, w) = (6.0, mw - 12.0);
                         if m.hover == Some(*k) {
-                            fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                            fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
                         }
                         let dnd = m.kind == MenuKind::DoNotDisturb;
                         let brush = if dnd && !can_pause {

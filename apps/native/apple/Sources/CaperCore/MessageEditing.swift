@@ -26,8 +26,8 @@ struct MessageEditorView: View {
                                       mentions: .empty, submit: {}, submitOnReturn: false, editable: !busy,
                                       accessibilityID: "message-edit-text")
                     .frame(minHeight: 150, maxHeight: 280).padding(8)
-                    .background(CaperTheme.composer, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border)).disabled(busy)
+                    .background(CaperTheme.composer, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border)).disabled(busy)
                     .accessibilityLabel("Message").accessibilityIdentifier("message-edit-text")
                 ComposerSuggestionsView(controller: autocomplete)
                 if draft.unicodeScalars.count >= 3000 {

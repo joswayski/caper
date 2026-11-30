@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -98,7 +97,7 @@ private fun klipyRequest(context: Context, url: String, animate: Boolean): Image
     val animate = !still
     var failed by remember(url) { mutableStateOf(false) }
     val request = remember(url, animate) { url?.let { klipyRequest(context, it, animate) } }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = ItemShape
     Box(
         modifier.padding(top = 4.dp).widthIn(max = (gif.width * scale).coerceAtLeast(1f).dp).fillMaxWidth().aspectRatio(ratio)
             .then(if (gif.sticker && !failed) Modifier else Modifier.clip(shape).background(Surface).border(1.dp, Border, shape))
@@ -293,7 +292,7 @@ private fun adRequest(context: Context, gridWidth: Int): KlipyAdRequest {
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val ratio = (item.tile.width.toFloat() / item.tile.height).coerceIn(0.5f, 2f)
-    val shape = MaterialTheme.shapes.small
+    val shape = ItemShape
     Box(
         Modifier.fillMaxWidth().aspectRatio(ratio).clip(shape)
             .background(if (sticker) (if (hovered) SurfaceRaised.copy(alpha = 0.55f) else Color.Transparent) else SurfaceRaised)
@@ -354,7 +353,7 @@ private fun adWebView(context: Context): WebView = WebView(context).apply {
         Text("Sponsored", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         AndroidView(
             factory = { adWebView(it) },
-            modifier = Modifier.fillMaxWidth().height((ad.height ?: 100).dp).clip(MaterialTheme.shapes.small),
+            modifier = Modifier.fillMaxWidth().height((ad.height ?: 100).dp).clip(ItemShape),
             update = { view ->
                 if (view.tag != ad.html) {
                     view.tag = ad.html

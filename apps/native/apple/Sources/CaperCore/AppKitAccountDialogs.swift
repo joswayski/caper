@@ -39,7 +39,7 @@ import AppKit
     override var isEnabled: Bool { didSet { refresh() } }
     override var acceptsFirstResponder: Bool { isEnabled }
     override var focusRingMaskBounds: NSRect { bounds }
-    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill() }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: CaperTheme.Radius.control, yRadius: CaperTheme.Radius.control).fill() }
 
     private func refresh() {
         let symbol = NSImage(systemSymbolName: isSelected ? "largecircle.fill.circle" : "circle", accessibilityDescription: nil)?

@@ -17,7 +17,7 @@ import Observation
         config.baseForegroundColor = CaperTheme.UI.muted
         config.image = UIImage(systemName: "clock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium))
         config.imagePadding = 6
-        config.cornerStyle = .fixed; config.background.cornerRadius = 10
+        config.cornerStyle = .fixed; config.background.cornerRadius = CaperTheme.Radius.control
         config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var attributes = incoming

@@ -8,6 +8,7 @@ use crate::composer::LINE;
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::overlay::{CARD_PAD, Dialog, Kind, Part};
+use crate::theme::{RADIUS, RADIUS_ITEM, RADIUS_PILL};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
@@ -312,7 +313,7 @@ impl Dialog {
                 Part::Close => {
                     let lit = self.hover == Some(Part::Close);
                     if lit {
-                        fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                        fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
                     }
                     icons::draw(
                         dc,
@@ -335,8 +336,8 @@ impl Dialog {
                     } else {
                         g.brushes.border.clone()
                     };
-                    fill_round(dc, body, 7.0, &g.brushes.composer);
-                    stroke_round(dc, body, 7.0, &stroke);
+                    fill_round(dc, body, RADIUS, &g.brushes.composer);
+                    stroke_round(dc, body, RADIUS, &stroke);
                     unsafe {
                         dc.PushAxisAlignedClip(
                             &rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0),
@@ -382,7 +383,7 @@ impl Dialog {
             let full = manage.map_or(x + w, |(mx, _, mw, _)| mx + mw + 8.0);
             let selected = self.switcher() && k == self.switcher_selected();
             if self.hover == Some(*part) || self.hover == Some(Part::ManageRow(k)) || selected {
-                fill_round(dc, rect(x, y, full, y + h), 6.0, &g.brushes.hover);
+                fill_round(dc, rect(x, y, full, y + h), RADIUS, &g.brushes.hover);
             }
             let mark = match row.target {
                 Target::Channel(_) if row.private => "\u{1F512}",
@@ -434,14 +435,19 @@ impl Dialog {
                 fill_round(
                     dc,
                     rect(x + w - 18.0, cy - 3.0, x + w - 12.0, cy + 3.0),
-                    3.0,
+                    RADIUS_PILL,
                     &g.brushes.text,
                 );
             }
             if let Some((mx, my, mw, mh)) = manage {
                 let lit = self.hover == Some(Part::ManageRow(k));
                 if lit {
-                    fill_round(dc, rect(mx, my, mx + mw, my + mh), 6.0, &g.brushes.raised);
+                    fill_round(
+                        dc,
+                        rect(mx, my, mx + mw, my + mh),
+                        RADIUS_ITEM,
+                        &g.brushes.raised,
+                    );
                 }
                 icons::draw(
                     dc,

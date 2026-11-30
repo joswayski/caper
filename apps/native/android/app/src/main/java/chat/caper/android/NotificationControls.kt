@@ -91,7 +91,7 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun LabelTooltip(label: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) = TooltipBox(
     TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-    tooltip = { PlainTooltip { Text(label) } },
+    tooltip = { PlainTooltip(shape = ItemShape) { Text(label) } },
     state = rememberTooltipState(),
     modifier = modifier,
     focusable = false,
@@ -208,7 +208,7 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     var page by remember { mutableStateOf(NotificationMenuPage.Main) }
     val close = { page = NotificationMenuPage.Main; dismiss() }
     val choose = { next: OverrideChange -> close(); change(next) }
-    DropdownMenu(expanded, close, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+    DropdownMenu(expanded, close, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
         if (page == NotificationMenuPage.Mute) MutePage("Mute conversation", 13.sp, { choose(OverrideChange.Mute(it.mutedUntil(Instant.now()))) }, loaded) {
             page = NotificationMenuPage.Main
         } else {
@@ -396,7 +396,7 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
                 Icon(painterResource(R.drawable.lucide_moon), "Do Not Disturb", Modifier.size(18.dp), tint = if (label != null) Text else TextMuted)
             }
         }
-        DropdownMenu(open, { open = false }, Modifier.widthIn(min = 220.dp), containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+        DropdownMenu(open, { open = false }, Modifier.widthIn(min = 220.dp), containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
             val choose = { pausedUntil: String? -> open = false; viewModel.setDoNotDisturb(pausedUntil) }
             Text(if (label == null) "Pause notifications" else "Do Not Disturb · $label",
                 Modifier.padding(horizontal = 12.dp, vertical = 10.dp).semantics { heading() }, fontSize = 13.sp, fontWeight = FontWeight.Bold)

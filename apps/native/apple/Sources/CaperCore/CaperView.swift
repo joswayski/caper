@@ -106,6 +106,18 @@ public enum CaperTheme {
     /// Web's muted/deafened account controls: the icon and its options chevron.
     public static let voiceOff = Color(red: 235/255, green: 82/255, blue: 101/255)
     #endif
+    /// One concentric corner scale (shared/themes/schema.json radii).
+    public enum Radius {
+        public static let small: CGFloat = 4
+        public static let item: CGFloat = 8
+        public static let control: CGFloat = 10
+        public static let popover: CGFloat = 13
+        public static let card: CGFloat = 16
+        public static let canvas: CGFloat = 18
+        public static let dialog: CGFloat = 18
+        public static let composer: CGFloat = 20
+        public static let pill: CGFloat = 999
+    }
     // END GENERATED THEME TOKENS
     /// Shared bottom edge for the account dock and conversation composer.
     static let workspaceBottomInset: CGFloat = 16
@@ -242,8 +254,8 @@ private struct MessageSkeleton: View {
                 HStack(alignment: .top, spacing: 10) {
                     Circle().fill(CaperTheme.border).frame(width: 34, height: 34)
                     VStack(alignment: .leading, spacing: 12) {
-                        RoundedRectangle(cornerRadius: 4).fill(CaperTheme.border).frame(width: 96, height: 12)
-                        RoundedRectangle(cornerRadius: 4).fill(CaperTheme.border)
+                        RoundedRectangle(cornerRadius: CaperTheme.Radius.small).fill(CaperTheme.border).frame(width: 96, height: 12)
+                        RoundedRectangle(cornerRadius: CaperTheme.Radius.small).fill(CaperTheme.border)
                             .frame(width: index.isMultiple(of: 2) ? 180 : 128, height: 10)
                     }
                     Spacer(minLength: 0)
@@ -993,7 +1005,7 @@ private struct WorkspaceView: View {
                             )
                             .frame(width: narrow ? nil : CGFloat(min(liveSidebarWidth, sidebarMaximum(for: geometry.size.width))))
                             .frame(maxWidth: narrow ? .infinity : CGFloat(min(liveSidebarWidth, sidebarMaximum(for: geometry.size.width))))
-                            .clipShape(RoundedRectangle(cornerRadius: narrow ? 16 : 0))
+                            .clipShape(RoundedRectangle(cornerRadius: narrow ? CaperTheme.Radius.canvas : 0))
                             .padding(.top, narrow ? 8 : 0)
                             .padding(.trailing, narrow ? 8 : 0)
                             .overlay(alignment: .trailing) {
@@ -1177,8 +1189,8 @@ private struct WorkspaceView: View {
                         }
                             .frame(width: min(item.id.contains("manage") ? 600 : 560, geometry.size.width - 32))
                             .background(CaperTheme.surface.onTapGesture {})
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+                            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.dialog))
+                            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.dialog).stroke(CaperTheme.border))
                             .shadow(color: .black.opacity(0.3), radius: 24, y: 12)
                             .modifier(Entrance.dialog)
                             .padding(.top, top)
@@ -1331,7 +1343,7 @@ private struct SpaceRail: View {
                     ForEach(model.invitations) { invitation in
                         Button { if !SwipeTapGuard.swiping { openInvitation(invitation) } } label: {
                             SpaceIconTile(name: invitation.name, picture: invitation.iconPicture, size: 40, fill: CaperTheme.surface)
-                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(CaperTheme.terracottaBright, style: StrokeStyle(lineWidth: 1, dash: [3])))
+                                .overlay(RoundedRectangle(cornerRadius: ProfilePicturePolicy.cornerRadius(side: 40)).stroke(CaperTheme.terracottaBright, style: StrokeStyle(lineWidth: 1, dash: [3])))
                         }.buttonStyle(.plain).modifier(ControlHover()).help("Invitation to \(invitation.name)").accessibilityLabel("Invitation to \(invitation.name)")
                     }
                 }
@@ -1339,8 +1351,8 @@ private struct SpaceRail: View {
                     CaperIcon(name: "plus", size: 20).foregroundStyle(CaperTheme.terracottaBright)
                         .frame(width: narrow ? 44 : 40, height: narrow ? 44 : 40)
                         .background(CaperTheme.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(CaperTheme.border, style: StrokeStyle(lineWidth: 1, dash: [4])))
+                        .clipShape(RoundedRectangle(cornerRadius: ProfilePicturePolicy.cornerRadius(side: 40)))
+                        .overlay(RoundedRectangle(cornerRadius: ProfilePicturePolicy.cornerRadius(side: 40)).stroke(CaperTheme.border, style: StrokeStyle(lineWidth: 1, dash: [4])))
                 }
                 // Stays enabled at the space limit: the dialog also joins by invite link.
                 .buttonStyle(.plain).modifier(ControlHover())
@@ -1721,7 +1733,7 @@ private struct ChannelSidebar: View {
                                 .foregroundStyle(selfConversation.map { model.selectedDirectMessageID == $0.id } == true ? CaperTheme.text : CaperTheme.muted)
                                 .padding(.horizontal, 9).frame(height: directRowHeight)
                                 .background(selfConversation.map { model.selectedDirectMessageID == $0.id } == true ? CaperTheme.terracotta.opacity(0.16) : Color.clear)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
                                 .contentShape(Rectangle())
                         }.buttonStyle(.plain).disabled(model.busy)
                             .modifier(NavigationPrefetchModifier {
@@ -1866,7 +1878,7 @@ private struct DirectMessageSidebarRow: View {
             rowButton
         }
         // Selection and hover span the row, trailing options included.
-        .background { RoundedRectangle(cornerRadius: 6).fill(rowFill).allowsHitTesting(false) }
+        .background { RoundedRectangle(cornerRadius: CaperTheme.Radius.control).fill(rowFill).allowsHitTesting(false) }
         .onHover { hovered = $0 }
         .contextMenu { DirectMessageNotificationItems(model: model, conversationID: conversation.id) }
     }
@@ -2023,7 +2035,7 @@ struct ChannelSidebarItem: View {
             }
         }
         // Selection and hover span the line, trailing controls included.
-        .background { RoundedRectangle(cornerRadius: 6).fill(lineFill).allowsHitTesting(false) }
+        .background { RoundedRectangle(cornerRadius: CaperTheme.Radius.control).fill(lineFill).allowsHitTesting(false) }
         .onHover { lineHovered = $0 }
     }
 
@@ -2097,7 +2109,7 @@ private struct QuietJoinButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(LiveNowPalette.quietJoin)
             .background(configuration.isPressed ? CaperTheme.border : .clear)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
             .opacity(enabled ? 1 : 0.45)
             .modifier(ControlHover())
             .onChange(of: configuration.isPressed) { _, pressed in if pressed { prepare() } }
@@ -2140,7 +2152,7 @@ struct SidebarIconButton: ButtonStyle {
             #endif
             // Press feedback on touch as well as with a pointer.
             .background(configuration.isPressed ? CaperTheme.border : .clear)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
             .modifier(ControlHover())
     }
 }
@@ -2551,12 +2563,12 @@ private struct LiveCardSurface: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background {
-                RoundedRectangle(cornerRadius: 10).fill(fill)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.card).fill(fill)
                     .onTapGesture { if !SwipeTapGuard.swiping { open() } }
                     .modifier(ControlPointer())
                     .accessibilityHidden(true)
             }
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(border).allowsHitTesting(false))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).strokeBorder(border).allowsHitTesting(false))
     }
 }
 
@@ -2844,8 +2856,8 @@ private struct CallToggleStyle: ButtonStyle {
             #endif
             .background(on ? CaperTheme.voiceOff.opacity(configuration.isPressed ? 0.28 : 0.16)
                         : configuration.isPressed ? CaperTheme.composer : CaperTheme.raised,
-                        in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(on ? CaperTheme.voiceOff.opacity(0.45) : CaperTheme.border))
+                        in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).strokeBorder(on ? CaperTheme.voiceOff.opacity(0.45) : CaperTheme.border))
             .contentShape(Rectangle())
             .modifier(ControlHover())
     }
@@ -2862,7 +2874,7 @@ private struct CallLeaveButtonStyle: ButtonStyle {
             #else
             .frame(width: 32, height: 32)
             #endif
-            .background(LiveNowPalette.disconnect.opacity(configuration.isPressed ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: 8))
+            .background(LiveNowPalette.disconnect.opacity(configuration.isPressed ? 0.22 : 0.12), in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
             .contentShape(Rectangle())
             .modifier(ControlHover())
     }
@@ -2981,7 +2993,7 @@ private struct VoiceParticipantsList: View {
             if expanded { audioControls(person) }
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(expanded ? CaperTheme.raised : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(expanded ? CaperTheme.raised : Color.clear, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voice-participant-\(person.id)")
     }
@@ -3155,8 +3167,8 @@ private struct LiveJoinLabel: View {
             #else
             .frame(height: 26)
             #endif
-            .background(fill, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(accent ? Color.clear : CaperTheme.border))
+            .background(fill, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).strokeBorder(accent ? Color.clear : CaperTheme.border))
             #if os(iOS)
             // A 40-point control in a 44-point touch target.
             .frame(minHeight: 44)
@@ -3331,7 +3343,7 @@ private struct MemberPresenceView: View {
                             groupLabel("In #\(channelName)", count: top.count, primary: true)
                             presenceSections(top, quiet: false, ring: CaperTheme.sidebarRaised)
                         }.padding(.horizontal, 6).padding(.vertical, 4)
-                            .background(CaperTheme.sidebarRaised, in: RoundedRectangle(cornerRadius: 8))
+                            .background(CaperTheme.sidebarRaised, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
                             .accessibilityElement(children: .contain).accessibilityLabel("In #\(channelName)")
                     }
                     if !rest.isEmpty {
@@ -3457,11 +3469,11 @@ private struct MembersOverlay: View {
                 if shown > 0 || moving { MemberPresenceView(model: model, close: close) } else { Color.clear }
             }
                 .frame(width: width)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.canvas))
                 // Outlined on every side, and lifted by the same shadow the conversation casts over Browse.
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(CaperTheme.border))
+                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.canvas).strokeBorder(CaperTheme.border))
                 .background {
-                    RoundedRectangle(cornerRadius: 16).fill(CaperTheme.sidebar)
+                    RoundedRectangle(cornerRadius: CaperTheme.Radius.canvas).fill(CaperTheme.sidebar)
                         .shadow(color: .black.opacity(0.45), radius: 16, x: -12)
                 }
                 .modifier(MembersSwipe(open: true, enabled: shows, navigate: close))
@@ -3550,7 +3562,7 @@ private struct VoiceJoinButton: ButtonStyle {
             .frame(height: 32)
             #endif
             .background(CaperTheme.terracotta.opacity(configuration.isPressed ? 0.25 : 0.14))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(CaperTheme.terracotta.opacity(0.7))).clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.terracotta.opacity(0.7))).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
             .modifier(ControlHover())
     }
 }
@@ -3579,7 +3591,7 @@ private struct AccountBar: View {
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     Button { voice.error = nil } label: { CaperIcon(name: "x", size: 14) }
                         .buttonStyle(SidebarIconButton()).accessibilityLabel("Dismiss voice error")
-                }.padding(9).background(CaperTheme.raised).clipShape(RoundedRectangle(cornerRadius: 8))
+                }.padding(9).background(CaperTheme.raised).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
                     .accessibilityIdentifier("voice-error")
             }
             // Notifications and the team's Feedback stack above the account
@@ -3655,7 +3667,7 @@ private struct AccountBar: View {
                 .frame(height: CaperTheme.accountBarHeight)
                 .background(CaperTheme.raised)
         }
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(CaperTheme.border)).clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border)).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
         .sheet(isPresented: $model.activityShown) { ActivityInboxView(model: model) }
         .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, CaperTheme.workspaceBottomInset)
         // Browse stays still beneath the sliding conversation. Its identity
@@ -4481,8 +4493,8 @@ private struct ChatView: View {
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     Button { voice.error = nil } label: { CaperIcon(name: "x", size: 14) }
                         .buttonStyle(SidebarIconButton()).accessibilityLabel("Dismiss voice error")
-                }.padding(9).background(CaperTheme.raised).clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+                }.padding(9).background(CaperTheme.raised).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
                     .padding(.horizontal, 18).padding(.top, 8)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("voice-error-inline")
@@ -5448,7 +5460,7 @@ private struct MessageRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         authorProfile("name") { Text(message.author.name).font(CaperTheme.font(13, weight: .bold)) }
                         if message.author.isAdmin { AdminBadge() }
-                        if message.author.isGuest { Text("GUEST").font(CaperTheme.font(9, weight: .bold)).foregroundStyle(CaperTheme.muted).padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: 4).stroke(CaperTheme.border)) }
+                        if message.author.isGuest { Text("GUEST").font(CaperTheme.font(9, weight: .bold)).foregroundStyle(CaperTheme.muted).padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.small).stroke(CaperTheme.border)) }
                         Text(timeLabel(message.createdAt, includingDate: inPins)).font(CaperTheme.font(10)).foregroundStyle(CaperTheme.muted)
                         if edited { editedMarker }
                     }
@@ -5734,7 +5746,7 @@ private struct MessageLinkRenderer: TextRenderer {
             var pending: (id: UUID, rect: CGRect)?
             func paint(_ pill: (id: UUID, rect: CGRect)) {
                 let hot = pill.id == hovered
-                let path = RoundedRectangle(cornerRadius: 4)
+                let path = RoundedRectangle(cornerRadius: CaperTheme.Radius.small)
                     .path(in: pill.rect.insetBy(dx: -2, dy: -1))
                 var glow = context
                 glow.addFilter(.blur(radius: 2))
@@ -6327,7 +6339,7 @@ struct MentionCardView: View {
                     Text(failed == 1 ? "1 file failed to upload. Send will retry it, or you can remove it." : "\(failed) files failed to upload. Send will retry them, or you can remove them.")
                         .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.terracottaBright)
                         .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(CaperTheme.terracotta.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                        .background(CaperTheme.terracotta.opacity(0.12), in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
                 }
                 ForEach(draft.files.filter { $0.uploadError == AttachmentMetadata.refusalMessage }) { file in
                     Text("\(file.spoiler ? "Spoiler attachment" : file.local.name): \(AttachmentMetadata.refusalMessage)")
@@ -6391,8 +6403,8 @@ struct MentionCardView: View {
                 .accessibilityLabel(draft.pending == nil ? "Send" : "Retry send")
                 .accessibilityIdentifier("mention-card-send")
             }
-            .background(CaperTheme.composer).clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+            .background(CaperTheme.composer).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
             .modifier(VoiceLockLayer())
             if let voice = draft.voice, !draft.sending {
                 // A voice message that didn't go stays for Retry; typed text is untouched.
@@ -6689,8 +6701,8 @@ private struct ReactionChip: View {
             }
             .padding(.horizontal, 7).frame(height: 28)
             // Filled in the border's shape: a plain fill's square corners showed outside it.
-            .background(own ? CaperTheme.terracotta.opacity(0.24) : CaperTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(own ? CaperTheme.terracottaBright : CaperTheme.border))
+            .background(own ? CaperTheme.terracotta.opacity(0.24) : CaperTheme.surface, in: Capsule())
+            .overlay(Capsule().stroke(own ? CaperTheme.terracottaBright : CaperTheme.border))
             // A 44pt touch target around the chip, which is drawn at its usual size, as on web.
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -7156,7 +7168,7 @@ struct MessageActionsSheet: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
-        .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+        .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
     }
 
     private var deletedActionList: some View {
@@ -7179,7 +7191,7 @@ struct MessageActionsSheet: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
-        .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+        .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
     }
 
     // The sheet is split into properties and its height is built in typed
@@ -7302,7 +7314,7 @@ struct PinnedMessagesView: View {
                                         .accessibilityIdentifier("go-to-message-\(message.id)")
                                 }.padding(.horizontal, 18).padding(.bottom, 12)
                             }.frame(maxWidth: .infinity, alignment: .leading)
-                                .background(message.pin?.author.id == viewerID ? CaperTheme.terracotta.opacity(0.12) : CaperTheme.pinGold.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                                .background(message.pin?.author.id == viewerID ? CaperTheme.terracotta.opacity(0.12) : CaperTheme.pinGold.opacity(0.06), in: RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
                                 .accessibilityElement(children: .contain)
                                 .accessibilityIdentifier("pinned-message-\(message.id)")
                         }
@@ -7556,8 +7568,8 @@ struct NativeReplyContext: View {
                     .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             }
         }.padding(.horizontal, 12).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 8).fill(CaperTheme.surface))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border.opacity(0.7), lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).fill(CaperTheme.surface))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).stroke(CaperTheme.border.opacity(0.7), lineWidth: 1))
             .padding(.leading, 44).padding(.bottom, 13)
             .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
             .overlay(alignment: .topLeading) {
@@ -7655,7 +7667,7 @@ private struct ReplyExpandButton: ButtonStyle {
             .frame(minHeight: 32)
             #endif
             .contentShape(Rectangle())
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? CaperTheme.terracotta : .clear, lineWidth: 2))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.small).stroke(focused ? CaperTheme.terracotta : .clear, lineWidth: 2))
             .modifier(ControlPointer())
     }
 }
@@ -7678,13 +7690,13 @@ struct ComposerBezelModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(CaperTheme.composer)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer))
             .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.composer)
                     .strokeBorder(Color.white.opacity(0.075), lineWidth: 1)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 19, style: .continuous)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.composer - 1)
                     .inset(by: 1)
                     .strokeBorder(
                         LinearGradient(
@@ -7708,10 +7720,10 @@ struct ComposerBezelModifier: ViewModifier {
                     startPoint: .top,
                     endPoint: .bottom
                 ),
-                in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+                in: RoundedRectangle(cornerRadius: CaperTheme.Radius.composer + 4)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.composer + 4)
                     .stroke(Color.white.opacity(0.055), lineWidth: 1)
             )
     }
@@ -7743,9 +7755,9 @@ struct NativeReplyDraft: View {
             .background {
                 ZStack(alignment: .leading) {
                     CaperTheme.replyDraft
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(CaperTheme.border, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: CaperTheme.Radius.control).strokeBorder(CaperTheme.border, lineWidth: 1)
                     Rectangle().fill(CaperTheme.terracotta).frame(width: 2)
-                }.clipShape(RoundedRectangle(cornerRadius: 8))
+                }.clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
             }
             .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
     }
@@ -7776,7 +7788,7 @@ struct PendingMessageRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(author?.name ?? "Guest").font(CaperTheme.font(13, weight: .bold))
                         if author?.isAdmin == true { AdminBadge() }
-                        if author?.isGuest == true { Text("GUEST").font(CaperTheme.font(9, weight: .bold)).foregroundStyle(CaperTheme.muted).padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: 4).stroke(CaperTheme.border)) }
+                        if author?.isGuest == true { Text("GUEST").font(CaperTheme.font(9, weight: .bold)).foregroundStyle(CaperTheme.muted).padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.small).stroke(CaperTheme.border)) }
                     }
                 }
                 if !pending.text.isEmpty {
@@ -8019,7 +8031,7 @@ private struct AccountPanelRow: View {
                 }
             }.font(CaperTheme.font(13, weight: .medium)).foregroundStyle(CaperTheme.text)
                 .padding(.horizontal, 9).frame(minHeight: 36)
-                .background(selected ? CaperTheme.terracotta.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(selected ? CaperTheme.terracotta.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).modifier(ControlHover())
             .accessibilityLabel(title)
@@ -8192,7 +8204,7 @@ private struct FeedbackReportRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(minHeight: 44)
             .background(selected ? CaperTheme.terracotta.opacity(0.16) : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).modifier(ControlHover())
             .accessibilityLabel(FeedbackInbox.accessibilityLabel(report, now: now, archived: archived))
@@ -8209,8 +8221,8 @@ struct AdminBadge: View {
     var body: some View {
         Text("ADMIN").font(CaperTheme.font(9, weight: .bold)).foregroundStyle(CaperTheme.pinGold)
             .padding(.horizontal, 5)
-            .background(CaperTheme.pinGold.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(CaperTheme.pinGold.opacity(0.55)))
+            .background(CaperTheme.pinGold.opacity(0.1), in: RoundedRectangle(cornerRadius: CaperTheme.Radius.small))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.small).stroke(CaperTheme.pinGold.opacity(0.55)))
             .shadow(color: CaperTheme.pinGold.opacity(0.45), radius: 4)
             .accessibilityLabel("Admin")
     }
@@ -8258,7 +8270,7 @@ struct MessageRequestsList: View {
                         .padding(.horizontal, 9).padding(.vertical, 5)
                         .frame(minHeight: 44)
                         .background(selected ? CaperTheme.terracotta.opacity(0.16) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .modifier(NavigationPrefetchModifier { model.prefetch(directMessage: request) })
@@ -8409,7 +8421,7 @@ private struct ThemePresetCardView: View {
                         .padding(5)
                         .frame(width: sidebarW)
                         .frame(maxHeight: .infinity)
-                        .background(sidebarColor, in: RoundedRectangle(cornerRadius: 5))
+                        .background(sidebarColor, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.small))
 
                         VStack(alignment: .leading, spacing: 4) {
                             Capsule().fill(primaryText.opacity(0.78)).frame(maxWidth: .infinity, maxHeight: 4.5).padding(.trailing, 16)
@@ -8422,13 +8434,13 @@ private struct ThemePresetCardView: View {
                         }
                         .padding(6)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(convoColor, in: RoundedRectangle(cornerRadius: 6))
+                        .background(convoColor, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.small))
                     }
                     .padding(6)
                 }
                 .frame(height: 54)
-                .background(frameColor, in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.gray.opacity(0.24), lineWidth: 1))
+                .background(frameColor, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
+                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).stroke(Color.gray.opacity(0.24), lineWidth: 1))
 
                 HStack(spacing: 6) {
                     Text(preset.name)
@@ -8442,13 +8454,13 @@ private struct ThemePresetCardView: View {
             }
             .padding(11)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(CaperTheme.raised, in: RoundedRectangle(cornerRadius: 13))
+            .background(CaperTheme.raised, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
             .overlay(
-                RoundedRectangle(cornerRadius: 13)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.card)
                     .stroke(selected ? CaperTheme.terracottaBright : CaperTheme.border, lineWidth: selected ? 1.5 : 1)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14)
+                RoundedRectangle(cornerRadius: CaperTheme.Radius.card + 1)
                     .stroke(selected ? CaperTheme.terracottaBright.opacity(0.26) : .clear, lineWidth: 3)
             )
         }
@@ -9076,8 +9088,8 @@ private struct LoginError: View {
     var body: some View {
         Text(message).font(CaperTheme.font(14)).foregroundStyle(CaperTheme.text).padding(.horizontal, 14)
             .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-            .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.terracottaBright))
+            .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.terracottaBright))
     }
 }
 
@@ -9641,8 +9653,8 @@ private struct InviteLinksSection: View {
             Button(pending == link.code ? "Revoking…" : "Revoke", role: .destructive) { revokeTarget = link }
                 .buttonStyle(CaperSecondaryButton()).disabled(pending != nil || loading)
         }
-        .padding(10).background(CaperTheme.composer).clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        .padding(10).background(CaperTheme.composer).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
         .accessibilityIdentifier("invite-link-\(link.code)")
     }
 
@@ -9734,8 +9746,8 @@ private struct InviteOptionPicker<Value: Hashable & Sendable>: View {
                 }.font(CaperTheme.font(12)).foregroundStyle(CaperTheme.text)
                     .padding(.horizontal, 11).frame(minWidth: 140, minHeight: 42)
                     .background(CaperTheme.composer)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+                    .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
                     .opacity(isEnabled ? 1 : 0.45)
             }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                 .accessibilityLabel(title).accessibilityValue(current)
@@ -10231,8 +10243,8 @@ private struct CaperTextFieldStyle: TextFieldStyle {
             .padding(.horizontal, 13)
             .frame(height: 44)
             .background(CaperTheme.composer)
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(CaperTheme.borderSubtle))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.borderSubtle))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
     }
 }
 
@@ -10296,7 +10308,7 @@ private struct ProfileButtonStyle: ButtonStyle {
         configuration.label.foregroundStyle(CaperTheme.text)
             .contentShape(Rectangle())
             .background(configuration.isPressed ? CaperTheme.border.opacity(0.55) : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
             .modifier(ControlHover(isFocused: isFocused))
     }
 }
@@ -10315,12 +10327,12 @@ struct ControlHover: ViewModifier {
     private var ringed: Bool { (isFocused ?? focused) && enabled }
     func body(content: Content) -> some View {
         content.overlay {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: CaperTheme.Radius.control)
                 .fill(Color.white.opacity(wash && hovered && enabled ? 0.06 : 0))
                 .allowsHitTesting(false)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: CaperTheme.Radius.control)
                 .strokeBorder(CaperTheme.terracotta, lineWidth: 2)
                 .opacity(ringed ? 1 : 0)
                 .allowsHitTesting(false)
@@ -10488,8 +10500,8 @@ private struct CaperDevicePicker: View {
                 CaperIcon(name: "chevron-right", size: 12)
             }.font(CaperTheme.font(12)).foregroundStyle(CaperTheme.text)
                 .padding(10).background(CaperTheme.composer)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+                .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border))
                 // Dimmed like the other controls while it can't be changed (during a microphone test).
                 .opacity(isEnabled ? 1 : 0.45)
         }.buttonStyle(.plain)
@@ -10684,7 +10696,7 @@ private struct AudioPreferencesView: View {
                 }.accessibilityElement(children: .contain).accessibilityLabel("Recorded samples")
                 Button("Stop playback") { micTest.stopPlayback() }.disabled(recordedPreview || micTest.playing == nil)
             }
-        }.padding(14).overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+        }.padding(14).overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
     }
 
     private func sampleCard(title: String, enhanced: Bool) -> some View {
@@ -10698,7 +10710,7 @@ private struct AudioPreferencesView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            .background(enhanced ? CaperTheme.raised : .clear).clipShape(RoundedRectangle(cornerRadius: 6))
+            .background(enhanced ? CaperTheme.raised : .clear).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
     }
 
     private var outputGain: Binding<Double> {
@@ -10892,8 +10904,8 @@ private struct IOSCurrentAudioRoute: View {
                     .font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted)
             }
         }.padding(10).background(CaperTheme.composer)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border))
     }
 }
 

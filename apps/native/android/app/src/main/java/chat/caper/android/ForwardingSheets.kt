@@ -41,6 +41,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.math.BigInteger
 import java.util.UUID
+import chat.caper.android.ui.CardShape
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun SharedOriginal(
@@ -94,7 +95,7 @@ import java.util.UUID
     message: ChatMessage, state: MessageRowState? = null, onAttachmentFailed: (ChatAttachment, Int?) -> Unit = { _, _ -> }, open: () -> Unit,
 ) {
     val forward = message.forward ?: return
-    Surface(Modifier.padding(start = 62.dp, end = 18.dp, bottom = 8.dp).fillMaxWidth(), shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+    Surface(Modifier.padding(start = 62.dp, end = 18.dp, bottom = 8.dp).fillMaxWidth(), shape = CardShape, border = BorderStroke(1.dp, Border)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Forwarded", color = TextMuted, fontSize = 11.sp)
             val original = forward.message

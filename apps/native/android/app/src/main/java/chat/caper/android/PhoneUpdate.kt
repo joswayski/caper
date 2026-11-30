@@ -106,7 +106,7 @@ private fun installedFromPlay(context: Context): Boolean = runCatching {
         modifier.fillMaxWidth().heightIn(min = 44.dp)
             .drawWithContent {
                 drawContent()
-                val radius = 10.dp.toPx() // MaterialTheme.shapes.small
+                val radius = RadiusControl.toPx() // MaterialTheme.shapes.small
                 // A soft 4dp glow under a 1dp line, inside the edge.
                 for ((width, alpha) in listOf(4.dp.toPx() to 0.12f, 1.dp.toPx() to 0.75f)) {
                     val inset = width / 2

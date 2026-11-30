@@ -103,8 +103,7 @@ private final class ChipButton: UIControl {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        pill.layer.cornerRadius = 8
-        pill.layer.cornerCurve = .continuous
+        pill.layer.cornerRadius = 14 // A pill: half its 28pt height (layoutSubviews).
         pill.layer.borderWidth = 1
         pill.isUserInteractionEnabled = false
         addSubview(pill)

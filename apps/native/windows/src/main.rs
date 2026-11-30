@@ -4555,8 +4555,8 @@ impl App {
                 &windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F::default(),
             ));
             let r = rect(0.5, 0.5, w - 0.5, h - 0.5);
-            fill_round(dc, r, RADIUS, &g.brushes.surface);
-            stroke_round(dc, r, RADIUS, &g.brushes.border);
+            fill_round(dc, r, RADIUS_POPOVER, &g.brushes.surface);
+            stroke_round(dc, r, RADIUS_POPOVER, &g.brushes.border);
             text::draw(dc, &l, 12.0, 12.0, &g.brushes.text);
             Ok(())
         })
@@ -4884,7 +4884,14 @@ impl App {
                             r.right + 2.0,
                             y + r.bottom + 2.0,
                         );
-                        stroke_round(dc, r, 10.0, &g.brushes.terracotta);
+                        // Concentric with the control: a pill chip, else a
+                        // control's corner 2 DIPs out.
+                        let radius = if matches!(action, list::Action::Chip(_)) {
+                            RADIUS_PILL
+                        } else {
+                            RADIUS + 2.0
+                        };
+                        stroke_round(dc, r, radius, &g.brushes.terracotta);
                     }
                     Ok(())
                 })?;
@@ -5204,7 +5211,7 @@ impl App {
             self.rail.draw(s, |dc| unsafe {
                 dc.Clear(Some(&gfx::color(theme::blackout(), 1.0)));
                 if let Some(p) = &glow_paint {
-                    glow::draw(dc, p, RAIL_W, rail_h, RAIL_ITEM / 2.0, 13.0, s)?;
+                    glow::draw(dc, p, RAIL_W, rail_h, RAIL_ITEM / 2.0, RAIL_TILE_RADIUS, s)?;
                 }
                 for i in order {
                     let space = &c.spaces[i];
@@ -5214,7 +5221,7 @@ impl App {
                     fill_round(
                         dc,
                         r,
-                        12.0,
+                        RAIL_TILE_RADIUS,
                         if hover == Some(i) || selected == Some(i) {
                             &g.brushes.raised
                         } else {
@@ -5222,7 +5229,7 @@ impl App {
                         },
                     );
                     // An uploaded icon fills the tile in place of the initial.
-                    let icon = avatars::draw(dc, &space.icon, r, 13.0);
+                    let icon = avatars::draw(dc, &space.icon, r, RAIL_TILE_RADIUS);
                     // A hovered space shows a quiet offset neutral ring; the
                     // selected one has its glow instead.
                     let lifted = hover == Some(i) && selected != Some(i);
@@ -5230,14 +5237,14 @@ impl App {
                         stroke_round(
                             dc,
                             rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
-                            15.5,
+                            RAIL_TILE_RADIUS + 3.0,
                             &g.brushes.terracotta,
                         );
                     } else if lifted {
                         stroke_round(
                             dc,
                             rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
-                            15.5,
+                            RAIL_TILE_RADIUS + 3.0,
                             &dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.26), None)?,
                         );
                     }
@@ -5258,7 +5265,7 @@ impl App {
                             fill_round(
                                 dc,
                                 r,
-                                13.0,
+                                RAIL_TILE_RADIUS,
                                 &dc.CreateSolidColorBrush(
                                     &gfx::color(theme::blackout(), 0.5),
                                     None,
@@ -5273,7 +5280,7 @@ impl App {
                             &dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.5), None)?,
                         );
                         let b = rect(r.left - 6.0, r.top - 6.0, r.left + 12.0, r.top + 12.0);
-                        fill_round(dc, b, 9.0, &g.solid(theme::blackout())?);
+                        fill_round(dc, b, RADIUS_PILL, &g.solid(theme::blackout())?);
                         icons::draw(
                             dc,
                             icons::Icon::BellOff,
@@ -5288,7 +5295,7 @@ impl App {
                     // bottom-left corner, as web.
                     if space.official {
                         let b = rect(r.left - 6.0, r.bottom - 12.0, r.left + 12.0, r.bottom + 6.0);
-                        fill_round(dc, b, 9.0, &g.brushes.blackout);
+                        fill_round(dc, b, RADIUS_PILL, &g.brushes.blackout);
                         icons::draw(
                             dc,
                             icons::Icon::BadgeCheck,
@@ -5301,12 +5308,12 @@ impl App {
                     // unread and mention badges unchanged.
                     if let Some(connected) = self.space_voice(i) {
                         let b = rect(r.right - 12.0, r.top - 6.0, r.right + 6.0, r.top + 12.0);
-                        fill_round(dc, b, 9.0, &g.brushes.blackout);
+                        fill_round(dc, b, RADIUS_PILL, &g.brushes.blackout);
                         if connected {
                             fill_round(
                                 dc,
                                 rect(b.left + 2.0, b.top + 2.0, b.right - 2.0, b.bottom - 2.0),
-                                7.0,
+                                RADIUS_PILL,
                                 &g.solid(theme::voice_green())?,
                             );
                         }
@@ -5327,7 +5334,7 @@ impl App {
                         fill_round(
                             dc,
                             rect(r.left - 7.0, cy - 3.0, r.left - 1.0, cy + 3.0),
-                            3.0,
+                            RADIUS_PILL,
                             &g.brushes.text,
                         );
                     }
@@ -5346,9 +5353,9 @@ impl App {
                             r.right + 3.0,
                             r.bottom + 3.0,
                         );
-                        fill_round(dc, b, 10.0, &g.solid(theme::blackout())?);
+                        fill_round(dc, b, RADIUS_PILL, &g.solid(theme::blackout())?);
                         let inner = rect(b.left + 2.0, b.top + 2.0, b.right - 2.0, b.bottom - 2.0);
-                        fill_round(dc, inner, 8.0, &g.brushes.terracotta);
+                        fill_round(dc, inner, RADIUS_PILL, &g.brushes.terracotta);
                         n.SetMaxWidth(inner.right - inner.left)?;
                         n.SetMaxHeight(inner.bottom - inner.top)?;
                         text::draw(dc, &n, inner.left, inner.top, &g.solid(0xFFFFFF)?);
@@ -5413,7 +5420,7 @@ impl App {
                     let (x, y, w, h) = self.space_options_rect();
                     let b = rect(x - RAIL_W, y, x - RAIL_W + w, y + h);
                     if lit {
-                        fill_round(dc, b, 6.0, &g.brushes.hover);
+                        fill_round(dc, b, RADIUS, &g.brushes.hover);
                     }
                     icons::draw(
                         dc,
@@ -5491,7 +5498,7 @@ impl App {
                     if *menu && (hover == Some(i) || *shown) {
                         let b = rect(r.right - 30.0, cy - 12.0, r.right - 6.0, cy + 12.0);
                         if (hover == Some(i) && options_hover) || *shown {
-                            fill_round(dc, b, 6.0, &g.brushes.hover);
+                            fill_round(dc, b, RADIUS - 4.0, &g.brushes.hover);
                         }
                         icons::draw(
                             dc,
@@ -5506,7 +5513,7 @@ impl App {
                         let b = rect(r.right - 58.0, cy - 12.0, r.right - 34.0, cy + 12.0);
                         let on = voice_hover == Some(call::VPart::Join(i));
                         if on && enabled {
-                            fill_round(dc, b, 6.0, &g.brushes.hover);
+                            fill_round(dc, b, RADIUS - 4.0, &g.brushes.hover);
                         }
                         icons::draw(
                             dc,
@@ -5528,7 +5535,7 @@ impl App {
                         fill_round(
                             dc,
                             rect(right - 9.0, cy - 3.0, right - 3.0, cy + 3.0),
-                            3.0,
+                            RADIUS_PILL,
                             &g.brushes.text,
                         );
                         right -= 16.0;
@@ -5698,7 +5705,7 @@ impl App {
                 }
                 if let Some((r, active, hover)) = toggle {
                     if active || hover {
-                        fill_round(dc, r, 6.0, &g.brushes.hover);
+                        fill_round(dc, r, RADIUS, &g.brushes.hover);
                     }
                     let icon = rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
                     let color = if active || hover {
@@ -5710,7 +5717,7 @@ impl App {
                 }
                 if let Some((r, lit)) = pins {
                     if lit {
-                        fill_round(dc, r, 6.0, &g.brushes.hover);
+                        fill_round(dc, r, RADIUS, &g.brushes.hover);
                     }
                     let icon = rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
                     let color = if lit {
@@ -5722,7 +5729,7 @@ impl App {
                 }
                 if let Some((r, lit)) = group {
                     if lit {
-                        fill_round(dc, r, 6.0, &g.brushes.hover);
+                        fill_round(dc, r, RADIUS, &g.brushes.hover);
                     }
                     let icon = rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
                     let color = if lit {
@@ -5764,7 +5771,7 @@ impl App {
                         }
                         None => {
                             if *hover && *enabled {
-                                fill_round(dc, *r, 6.0, &g.brushes.hover);
+                                fill_round(dc, *r, RADIUS, &g.brushes.hover);
                             }
                             let icon =
                                 rect(r.left + 6.0, r.top + 6.0, r.right - 6.0, r.bottom - 6.0);
@@ -5793,7 +5800,7 @@ impl App {
                 fill_round(
                     dc,
                     rect(0.0, 0.0, mw, self.members_h()),
-                    if self.is_narrow() { 16.0 } else { 0.0 },
+                    if self.is_narrow() { RADIUS_CARD } else { 0.0 },
                     &g.solid(theme::surface_sidebar())?,
                 );
                 dc.FillRectangle(&rect(0.0, 0.0, 1.0, 100_000.0), &g.brushes.border);
@@ -5927,7 +5934,7 @@ impl App {
                     let m = &c.members[i];
                     let av = rect(16.0, top + 8.0, 46.0, top + 38.0);
                     if !avatars::draw(dc, &m.avatar, av, 30.0 * 0.3) {
-                        fill_round(dc, av, 15.0, &g.solid(m.color)?);
+                        fill_round(dc, av, 30.0 * 0.3, &g.solid(m.color)?);
                     }
                     if m.online {
                         let e = D2D1_ELLIPSE {

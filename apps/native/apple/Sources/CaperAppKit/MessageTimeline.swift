@@ -653,7 +653,7 @@ enum PendingAction { case retry, edit, dismiss }
         self.isAdmin = admin
         self.label = NativeStyle.label(text, size: 9, bold: true)
         super.init()
-        layer?.cornerRadius = 4
+        layer?.cornerRadius = CaperTheme.Radius.small
         layer?.borderWidth = 1
         label.alignment = .center
         label.setAccessibilityElement(false)
@@ -1696,6 +1696,8 @@ enum PendingAction { case retry, edit, dismiss }
         attachments?.frame = NSRect(x: textInset, y: body.frame.maxY, width: textWidth, height: attachmentHeight)
         for (reaction, frame) in zip(reactions, reactionFrames) {
             reaction.frame = frame.offsetBy(dx: textInset, dy: bounds.height - failureHeight - threadHeight - reactionHeight - bottomPadding + 4)
+            // Web's reaction chip is a pill.
+            reaction.layer?.cornerRadius = frame.height / 2
         }
         thread.frame = NSRect(x: textInset - 6, y: bounds.height - threadHeight - bottomPadding + 4,
                               width: min(textWidth + 6, ceil(thread.cell?.cellSize.width ?? 0)), height: 28)
@@ -2042,7 +2044,7 @@ enum PendingAction { case retry, edit, dismiss }
 
     init() {
         super.init(NativeStyle.surface)
-        layer?.cornerRadius = 8; layer?.borderWidth = 1; layer?.borderColor = NativeStyle.border.cgColor
+        layer?.cornerRadius = CaperTheme.Radius.popover; layer?.borderWidth = 1; layer?.borderColor = NativeStyle.border.cgColor
         quick = (0..<3).map { index in
             NativeButton("") { [weak self] in
                 guard let self, self.quickEmoji.indices.contains(index) else { return }

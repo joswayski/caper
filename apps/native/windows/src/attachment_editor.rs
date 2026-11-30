@@ -623,7 +623,7 @@ impl Editor {
                 continue;
             }
             if *p == Part::Field {
-                fill_round(dc, *r, 8.0, &g.brushes.surface);
+                fill_round(dc, *r, crate::theme::RADIUS, &g.brushes.surface);
                 let (x, y) = self.text_origin();
                 unsafe {
                     dc.PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
@@ -640,7 +640,7 @@ impl Editor {
                 fill_round(
                     dc,
                     *r,
-                    8.0,
+                    crate::theme::RADIUS,
                     if *p == Part::Done && self.enabled(*p) {
                         &g.brushes.eggshell
                     } else {
@@ -650,7 +650,7 @@ impl Editor {
                 stroke_round(
                     dc,
                     *r,
-                    8.0,
+                    crate::theme::RADIUS,
                     if self.focus == *p
                         || matches!(
                             (self.tool, p),

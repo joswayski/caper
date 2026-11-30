@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,8 +49,9 @@ import chat.caper.android.ui.Terracotta
 import chat.caper.android.ui.TextMuted
 import chat.caper.android.ui.Text as TextColor
 import kotlin.random.Random
+import chat.caper.android.ui.ControlShape
 
-private val cardShape = RoundedCornerShape(8.dp)
+private val cardShape = ControlShape
 
 /**
  * Covers the conversation while files are dragged over it: a random Caper character hops

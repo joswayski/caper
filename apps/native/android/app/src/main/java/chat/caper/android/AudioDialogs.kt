@@ -132,7 +132,7 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
         IconButton({ open = true }, Modifier.size(width = 32.dp, height = 40.dp)) {
             Icon(painterResource(R.drawable.lucide_chevron_down), if (input) "Input Options" else "Output Options", Modifier.size(12.dp), tint = TextMuted)
         }
-        DropdownMenu(open, { open = false }, Modifier.width(280.dp), containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+        DropdownMenu(open, { open = false }, Modifier.width(280.dp), containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AudioDeviceSelector(input, voice)
                 if (input) {
@@ -479,7 +479,7 @@ private const val MAX_RECORDING_SECONDS = 30
                 listOf(false, true).forEach { enhanced ->
                     val label = if (enhanced) "Enhanced" else "Natural"
                     val playing = playingEnhanced == enhanced
-                    Surface(color = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, if (enhanced) TerracottaBorder else Border)) {
+                    Surface(color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, if (enhanced) TerracottaBorder else Border)) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(label, Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 13.sp)

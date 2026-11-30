@@ -185,7 +185,7 @@ pub fn draw(
         match part {
             Part::Play | Part::Mute | Part::Expand | Part::Link => {
                 if matches!(part, Part::Expand | Part::Link) {
-                    gfx::fill_round(dc, rr, 8.0, &shade);
+                    gfx::fill_round(dc, rr, crate::theme::RADIUS, &shade);
                 }
                 let icon = match part {
                     Part::Play if v.is_some_and(|v| v.playing) => Icon::Pause,
@@ -257,7 +257,7 @@ pub fn draw(
             }
         }
         if focus == Some(part) {
-            gfx::stroke_round(dc, rr, 6.0, &g.brushes.terracotta);
+            gfx::stroke_round(dc, rr, crate::theme::RADIUS, &g.brushes.terracotta);
         }
     }
     Ok(())

@@ -196,7 +196,7 @@ import CaperCore
         moonBadge.setAccessibilityElement(false)
         moonBadge.isHidden = true
         doNotDisturb.setAccessibilityIdentifier("do-not-disturb")
-        accountPanel.layer?.cornerRadius = 10; accountPanel.layer?.borderWidth = 1
+        accountPanel.layer?.cornerRadius = CaperTheme.Radius.control; accountPanel.layer?.borderWidth = 1
         accountPanel.layer?.borderColor = NativeStyle.border.cgColor
         feedbackList.isHidden = true; feedback.isHidden = true
         panelDivider.setAccessibilityElement(false)
@@ -1237,7 +1237,7 @@ private final class NativeDirectRow: NativeView {
         open = NativeButton("", action: action)
         super.init()
         tracksHover = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = CaperTheme.Radius.control
         open.layer?.backgroundColor = NSColor.clear.cgColor
         open.showsDefaultHover = false
         [open, avatar, groupAvatar, name, you, badge, bell, options].forEach { addSubview($0) }
@@ -1326,7 +1326,7 @@ private final class NativeNewMessageRow: NativeView {
         open = NativeButton("", action: action)
         super.init()
         tracksHover = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = CaperTheme.Radius.control
         open.layer?.backgroundColor = NSColor.clear.cgColor
         open.showsDefaultHover = false
         open.setAccessibilityLabel("New message")
@@ -1423,7 +1423,7 @@ final class NavigationRow: NativeView {
         open = NativeButton(name + (unread ? "  •" : ""), action: action)
         super.init(selected ? NativeStyle.accent.withAlphaComponent(0.16) : .clear)
         tracksHover = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = CaperTheme.Radius.control
         open.imagePosition = .imageLeft
         open.alignment = .left
         open.layer?.backgroundColor = NSColor.clear.cgColor
@@ -1523,7 +1523,7 @@ private final class NativeFeedbackEntry: NativeView {
         open.setAccessibilityValue([waiting > 0 ? FeedbackInbox.waitingLabel(waiting) : "", expanded ? "Expanded" : "Collapsed"]
             .filter { !$0.isEmpty }.joined(separator: ", "))
         // Selected while its list is open, as the panel's other selected states.
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = CaperTheme.Radius.control
         layer?.backgroundColor = (expanded ? NativeStyle.accent.withAlphaComponent(0.16) : .clear).cgColor
         needsLayout = true
     }
@@ -1558,7 +1558,7 @@ private final class NativeFeedbackRow: NativeView {
     init() {
         super.init()
         tracksHover = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = CaperTheme.Radius.control
         button.layer?.backgroundColor = NSColor.clear.cgColor
         // The row's own wash covers Archive too; the button's would stop short of it.
         button.showsDefaultHover = false

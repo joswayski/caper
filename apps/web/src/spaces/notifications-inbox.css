@@ -71,7 +71,7 @@
   height: 22px;
   margin: 0;
   border: 1px solid var(--border);
-  border-radius: 11px;
+  border-radius: var(--radius-pill);
   background: var(--border);
   cursor: pointer;
 }
@@ -136,7 +136,7 @@
   width: 100%;
   text-align: left;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   background: transparent;
 }
@@ -217,7 +217,7 @@
   width: 32px;
   height: 32px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   padding: 8px;
@@ -245,7 +245,7 @@
   width: auto;
   padding: 6px 8px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   font-size: 12px;
@@ -336,7 +336,7 @@
   background: transparent;
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 .notifications-entry {
   display: flex;
@@ -345,7 +345,7 @@
   width: 100%;
   padding: 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   text-align: left;
@@ -374,7 +374,7 @@
     max-height: 76dvh;
     margin: auto 0 0;
     border-width: 1px 0 0;
-    border-radius: 22px 22px 0 0;
+    border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
   }
   .notifications-inbox {
     padding: 0 16px max(24px, env(safe-area-inset-bottom));

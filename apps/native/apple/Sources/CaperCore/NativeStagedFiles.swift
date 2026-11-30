@@ -122,7 +122,7 @@ import QuartzCore
     let layer = CALayer()
     private let track = CAShapeLayer(), fill = CAShapeLayer()
     init() {
-        layer.backgroundColor = CGColor(red: 9 / 255, green: 10 / 255, blue: 12 / 255, alpha: 0.45); layer.cornerRadius = 8
+        layer.backgroundColor = CGColor(red: 9 / 255, green: 10 / 255, blue: 12 / 255, alpha: 0.45); layer.cornerRadius = CaperTheme.Radius.item
         for ring in [track, fill] { ring.fillColor = nil; ring.lineWidth = 3; ring.lineCap = .round; layer.addSublayer(ring) }
         track.strokeColor = CGColor(red: 1, green: 1, blue: 1, alpha: 0.25); fill.strokeColor = StagedFace.chalk
     }
@@ -170,7 +170,7 @@ import QuartzCore
     private var task: Task<Void, Never>?
     private var image: CGImage?
     private var hidden = false
-    init() { layer.contentsGravity = .resizeAspectFill; layer.masksToBounds = true; layer.cornerRadius = 8 }
+    init() { layer.contentsGravity = .resizeAspectFill; layer.masksToBounds = true; layer.cornerRadius = CaperTheme.Radius.item }
     isolated deinit { task?.cancel() }
     func update(_ file: NativeStagedFile) {
         hidden = file.spoiler; layer.contents = hidden ? nil : image
@@ -255,7 +255,7 @@ import AppKit
     override var isFlipped: Bool { true }
     init(_ file: NativeStagedFile) {
         self.file = file; super.init(frame: .zero); wantsLayer = true
-        layer?.backgroundColor = AppKitKit.surface.cgColor; layer?.cornerRadius = 8; layer?.borderWidth = 1
+        layer?.backgroundColor = AppKitKit.surface.cgColor; layer?.cornerRadius = CaperTheme.Radius.item; layer?.borderWidth = 1
         layer?.addSublayer(thumbnail.layer)
         layer?.addSublayer(waveform.layer)
         layer?.addSublayer(progress.layer)
@@ -441,7 +441,7 @@ import UIKit
     private let time = UIKitMessageDialog.label("", size: 11)
     private let progress = StagedProgress()
     init(_ file: NativeStagedFile) {
-        self.file = file; super.init(frame: .zero); backgroundColor = UIColor(CaperTheme.surface); layer.cornerRadius = 8; layer.borderWidth = 1
+        self.file = file; super.init(frame: .zero); backgroundColor = UIColor(CaperTheme.surface); layer.cornerRadius = CaperTheme.Radius.item; layer.borderWidth = 1
         layer.addSublayer(thumbnail.layer)
         layer.addSublayer(waveform.layer)
         layer.addSublayer(progress.layer)
@@ -496,7 +496,7 @@ import UIKit
         edit.frame = CGRect(x: 0, y: max(0, bounds.height - 44), width: width, height: 44)
         for (button, face) in [(remove, CGRect(x: 14, y: 6, width: 24, height: 24)), (edit, CGRect(x: 6, y: 14, width: width - 12, height: 24))] {
             button.layer.shadowPath = UIBezierPath(roundedRect: face, cornerRadius: 12).cgPath
-            button.focusEffect = UIFocusHaloEffect(roundedRect: face, cornerRadius: 12, curve: .continuous)
+            button.focusEffect = UIFocusHaloEffect(roundedRect: face, cornerRadius: 12, curve: .circular)
         }
         retry.frame = CGRect(x: bounds.midX - 22, y: bounds.midY - 22, width: 44, height: 44)
         time.frame = CGRect(x: 6, y: bounds.height - 24, width: max(0, bounds.width - 12), height: 20)

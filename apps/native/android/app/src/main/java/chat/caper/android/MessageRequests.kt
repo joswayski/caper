@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -357,8 +356,9 @@ import kotlinx.coroutines.launch
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(13.dp)
-    val swatchShape = RoundedCornerShape(9.dp)
+    val cardShape = CardShape
+    // Concentric: the card's corners less its 11dp padding.
+    val swatchShape = SmallShape
     val convoColor = if (preset.isLight) Color.White else preset.surface
     val sidebarColor = if (preset.isLight) preset.blackout else Color(0xFF0F0F11)
     val borderColor = if (selected) activeTheme.accentBright else activeTheme.border
@@ -391,7 +391,6 @@ import kotlinx.coroutines.launch
                 Modifier
                     .weight(0.28f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(5.dp))
                     .background(sidebarColor)
                     .padding(5.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -404,7 +403,6 @@ import kotlinx.coroutines.launch
                 Modifier
                     .weight(0.72f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(6.dp))
                     .background(convoColor)
                     .padding(6.dp),
                 verticalArrangement = Arrangement.SpaceBetween,

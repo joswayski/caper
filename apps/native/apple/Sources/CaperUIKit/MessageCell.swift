@@ -764,8 +764,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         badge.backgroundColor = fill
         badge.layer.borderColor = stroke.cgColor
         badge.layer.borderWidth = 1
-        badge.layer.cornerRadius = 4
-        badge.layer.cornerCurve = .continuous
+        badge.layer.cornerRadius = CaperTheme.Radius.small
         badge.textAlignment = .center
         badge.setContentHuggingPriority(.required, for: .horizontal)
         badge.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1247,8 +1246,8 @@ final class MessageSkeletonView: UIView {
         var previous: NSLayoutYAxisAnchor = topAnchor
         for index in 0..<rows {
             let avatar = Self.shape(width: 34, height: 34, radius: 17)
-            let name = Self.shape(width: 96, height: 12, radius: 4)
-            let line = Self.shape(width: index.isMultiple(of: 2) ? 180 : 128, height: 10, radius: 4)
+            let name = Self.shape(width: 96, height: 12, radius: CaperTheme.Radius.small)
+            let line = Self.shape(width: index.isMultiple(of: 2) ? 180 : 128, height: 10, radius: CaperTheme.Radius.small)
             [avatar, name, line].forEach(addSubview)
             NSLayoutConstraint.activate([
                 avatar.topAnchor.constraint(equalTo: previous, constant: 10),
@@ -1510,7 +1509,7 @@ final class ThreadLinkButton: UIControl {
         row.isUserInteractionEnabled = false
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
-        layer.cornerRadius = 8
+        layer.cornerRadius = CaperTheme.Radius.control
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),

@@ -61,10 +61,14 @@
     "voiceOffWash": "rgb(214 59 78 / 12%)"
   },
   "radii": {
-    "canvas": 18,
-    "card": 16,
-    "composer": 20,
+    "small": 4,
+    "item": 8,
     "control": 10,
+    "popover": 13,
+    "card": 16,
+    "canvas": 18,
+    "dialog": 18,
+    "composer": 20,
     "pill": 999,
     "avatar": "32%"
   }

@@ -662,12 +662,21 @@ pub fn draw_local<S: Interface>(
     }
 }
 
+/// `radius`, at most half `r`'s shorter side, so `RADIUS_PILL` draws a
+/// pill (or a circle) at any size.
+fn pill_clamp(r: D2D_RECT_F, radius: f32) -> f32 {
+    radius
+        .min((r.right - r.left).min(r.bottom - r.top) / 2.0)
+        .max(0.0)
+}
+
 pub fn fill_round(
     dc: &ID2D1DeviceContext,
     r: D2D_RECT_F,
     radius: f32,
     brush: &ID2D1SolidColorBrush,
 ) {
+    let radius = pill_clamp(r, radius);
     unsafe {
         dc.FillRoundedRectangle(
             &D2D1_ROUNDED_RECT {
@@ -687,6 +696,7 @@ pub fn stroke_round(
     brush: &ID2D1SolidColorBrush,
 ) {
     let r = rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5);
+    let radius = pill_clamp(r, radius);
     unsafe {
         dc.DrawRoundedRectangle(
             &D2D1_ROUNDED_RECT {

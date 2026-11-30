@@ -9,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +53,8 @@ import chat.caper.android.ui.Border
 import chat.caper.android.ui.CaperThemeStore
 import chat.caper.android.ui.LinkBlue
 import kotlinx.coroutines.delay
+import chat.caper.android.ui.ItemShape
+import chat.caper.android.ui.RadiusSmall
 
 /**
  * Visual-only padding preserves source text, wrapping, selection and Compose's link semantics.
@@ -183,7 +184,7 @@ private fun syntaxTokenColor(kind: Int, isLight: Boolean): Color? = if (isLight)
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = palette.surface,
-        shape = RoundedCornerShape(10.dp),
+        shape = ItemShape,
         border = BorderStroke(1.dp, palette.border),
     ) {
         Column(Modifier.fillMaxWidth()) {
@@ -328,7 +329,7 @@ private fun DrawScope.drawPills(result: TextLayoutResult, ranges: List<IntRange>
                 color,
                 Offset(bounds.left - padX, bounds.top - padY),
                 Size(bounds.width + padX * 2, bounds.height + padY * 2),
-                CornerRadius(4.dp.toPx()),
+                CornerRadius(RadiusSmall.toPx()),
             )
         }
     }

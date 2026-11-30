@@ -37,8 +37,7 @@ final class IncomingCallView: UIView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         backgroundColor = UIKitStyle.raised
-        layer.cornerRadius = 18
-        layer.cornerCurve = .continuous
+        layer.cornerRadius = CaperTheme.Radius.card
         layer.borderWidth = 1
         layer.borderColor = UIColor(VoicePresentation.callBorder).cgColor
         layer.shadowColor = UIColor.black.cgColor

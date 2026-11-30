@@ -133,8 +133,8 @@ pub fn slot_rect(k: usize) -> Rect {
 
 pub fn draw_bar(g: &Gfx, dc: &ID2D1DeviceContext, key: &BarKey, x: f32, y: f32) {
     let body = rect(x, y, x + bar_width(key.tools.len()), y + BAR_H);
-    fill_round(dc, body, RADIUS, &g.brushes.surface);
-    stroke_round(dc, body, RADIUS, &g.brushes.border);
+    fill_round(dc, body, RADIUS_POPOVER, &g.brushes.surface);
+    stroke_round(dc, body, RADIUS_POPOVER, &g.brushes.border);
     for (k, t) in key.tools.iter().enumerate() {
         let (sx, sy, sw, sh) = slot_rect(k);
         let r = rect(x + sx, y + sy, x + sx + sw, y + sy + sh);
@@ -148,9 +148,9 @@ pub fn draw_bar(g: &Gfx, dc: &ID2D1DeviceContext, key: &BarKey, x: f32, y: f32) 
                     } else {
                         &g.brushes.raised
                     };
-                    fill_round(dc, r, 5.0, fill);
+                    fill_round(dc, r, RADIUS, fill);
                     if t.on {
-                        stroke_round(dc, r, 5.0, &g.brushes.terracotta);
+                        stroke_round(dc, r, RADIUS, &g.brushes.terracotta);
                     }
                 }
                 if let Some(entry) = emoji::find(&quick(q)) {
@@ -161,9 +161,9 @@ pub fn draw_bar(g: &Gfx, dc: &ID2D1DeviceContext, key: &BarKey, x: f32, y: f32) 
             }
             tool => {
                 if open || (t.enabled && hovered) {
-                    fill_round(dc, r, 5.0, &g.brushes.raised);
+                    fill_round(dc, r, RADIUS, &g.brushes.raised);
                     if open {
-                        stroke_round(dc, r, 5.0, &g.brushes.terracotta);
+                        stroke_round(dc, r, RADIUS, &g.brushes.terracotta);
                     }
                 }
                 let (color, alpha) = if !t.enabled {
@@ -472,15 +472,15 @@ impl Picker {
         unsafe {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             let body = rect(0.0, 0.0, PICKER_W, PICKER_H);
-            fill_round(dc, body, RADIUS, &g.brushes.surface);
-            stroke_round(dc, body, RADIUS, &g.brushes.border);
+            fill_round(dc, body, RADIUS_POPOVER, &g.brushes.surface);
+            stroke_round(dc, body, RADIUS_POPOVER, &g.brushes.border);
             let title = g.layout(&gfx::wide(self.title()), &g.formats.section, 1e6)?;
             let th = gfx::metrics(&title).height;
             crate::text::draw(dc, &title, M, M + (30.0 - th) / 2.0, &g.brushes.text);
             let (cx, cy, cw, ch) = self.local(PPart::Close);
             let close_hover = self.hover == Some(PPart::Close);
             if close_hover {
-                fill_round(dc, rect(cx, cy, cx + cw, cy + ch), 6.0, &g.brushes.hover);
+                fill_round(dc, rect(cx, cy, cx + cw, cy + ch), RADIUS, &g.brushes.hover);
             }
             icons::draw(
                 dc,
@@ -499,7 +499,7 @@ impl Picker {
                     fill_round(
                         dc,
                         rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0),
-                        8.0,
+                        RADIUS_ITEM,
                         &g.brushes.hover,
                     );
                 }
@@ -540,7 +540,7 @@ impl Picker {
             }
             let (sx, sy, sw, sh) = self.local(PPart::Search);
             let field = rect(sx, sy, sx + sw, sy + sh);
-            fill_round(dc, field, 7.0, &g.brushes.composer);
+            fill_round(dc, field, RADIUS, &g.brushes.composer);
             let stroke = if self.search.focused {
                 g.brushes.terracotta.clone()
             } else if self.hover == Some(PPart::Search) {
@@ -548,7 +548,7 @@ impl Picker {
             } else {
                 g.brushes.border.clone()
             };
-            stroke_round(dc, field, 7.0, &stroke);
+            stroke_round(dc, field, RADIUS, &stroke);
             dc.PushAxisAlignedClip(
                 &rect(sx + 2.0, sy + 1.0, sx + sw - 2.0, sy + sh - 1.0),
                 D2D1_ANTIALIAS_MODE_ALIASED,
@@ -586,7 +586,7 @@ impl Picker {
                         fill_round(
                             dc,
                             rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0),
-                            8.0,
+                            RADIUS_ITEM,
                             &g.brushes.hover,
                         );
                     }
@@ -711,15 +711,25 @@ impl ReplyBar {
     }
 
     pub fn draw(&self, g: &Gfx, dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32) -> Result<()> {
-        // A card: 1px border, 8px corners, 3% white over the conversation,
+        // A card: 1px border, card corners, 3% white over the conversation,
         // and a 2px terracotta accent along its rounded left edge.
         let h = self.height;
-        fill_round(dc, rect(x, y, x + w, y + h), 8.0, &g.brushes.terracotta);
-        fill_round(dc, rect(x + 2.0, y, x + w, y + h), 8.0, &g.brushes.border);
+        fill_round(
+            dc,
+            rect(x, y, x + w, y + h),
+            RADIUS_CARD,
+            &g.brushes.terracotta,
+        );
+        fill_round(
+            dc,
+            rect(x + 2.0, y, x + w, y + h),
+            RADIUS_CARD,
+            &g.brushes.border,
+        );
         fill_round(
             dc,
             rect(x + 3.0, y + 1.0, x + w - 1.0, y + h - 1.0),
-            7.0,
+            RADIUS_CARD - 1.0,
             &g.solid(crate::theme::surface_raised())?,
         );
         crate::text::draw(dc, &self.name, x + 10.0, y + 8.0, &g.brushes.muted);
@@ -730,7 +740,12 @@ impl ReplyBar {
         }
         let (cx, cy, s, _) = Self::cancel_rect((x, y, w, h));
         if self.cancel_hover {
-            fill_round(dc, rect(cx, cy, cx + s, cy + s), 6.0, &g.brushes.hover);
+            fill_round(
+                dc,
+                rect(cx, cy, cx + s, cy + s),
+                RADIUS_ITEM,
+                &g.brushes.hover,
+            );
         }
         let icon = (s - 16.0) / 2.0;
         icons::draw(

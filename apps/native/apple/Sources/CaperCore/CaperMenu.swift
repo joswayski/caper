@@ -84,12 +84,12 @@ public struct CaperMenuItem {
     }
 }
 
-/// The menu's measurements (web: 5px padding,
-/// 8px corners, 6px item corners, 8px item inset, 9px icon gap).
+/// The menu's measurements (web: 5px padding, popover corners, concentric
+/// item corners (popover − padding), 8px item inset, 9px icon gap).
 enum CaperMenuMetrics {
     static let padding: CGFloat = 5
-    static let cornerRadius: CGFloat = 8
-    static let itemRadius: CGFloat = 6
+    static let cornerRadius: CGFloat = CaperTheme.Radius.popover
+    static let itemRadius: CGFloat = CaperTheme.Radius.item
     static let itemInset: CGFloat = 8
     static let checkWidth: CGFloat = 16
     /// The leading icon's column, so titles line up when any row has one.

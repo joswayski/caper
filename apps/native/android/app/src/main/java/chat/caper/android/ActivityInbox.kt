@@ -196,7 +196,7 @@ import kotlinx.coroutines.delay
         }
     } else Dialog({ if (closable) shown = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth().fillMaxHeight(0.94f).padding(12.dp).widthIn(max = 620.dp),
-            color = SurfaceConversation, shape = MaterialTheme.shapes.medium) {
+            color = SurfaceConversation, shape = DialogShape) {
             body(Modifier.padding(16.dp))
         }
     }

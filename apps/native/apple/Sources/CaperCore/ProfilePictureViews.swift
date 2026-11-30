@@ -334,7 +334,7 @@ struct PictureEditor<Preview: View>: View {
             .accessibilityIdentifier(avatar ? "change-profile-picture" : "change-space-icon")
         }
         .padding(3)
-        .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .background(CaperTheme.surface, in: Capsule())
         .onHover { hoveredAction = $0 ? .edit : nil }
     }
 
@@ -410,7 +410,7 @@ struct PictureEditor<Preview: View>: View {
                 .accessibilityIdentifier("regenerate-avatar")
             }
             .padding(3)
-            .background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+            .background(CaperTheme.surface, in: Capsule())
             .onHover { hoveredAction = $0 ? .regenerate : nil }
         }
     }
@@ -527,7 +527,7 @@ private struct AvatarHistoryChooser: View {
             Text("Previous pictures").font(CaperTheme.font(20))
             PictureImage(picture: selected?.avatarPicture, size: 144) {
                 Text("Select a picture").foregroundStyle(CaperTheme.muted)
-            }.frame(width: 144, height: 144).background(CaperTheme.raised).clipShape(RoundedRectangle(cornerRadius: 43.2))
+            }.frame(width: 144, height: 144).background(CaperTheme.raised).clipShape(RoundedRectangle(cornerRadius: ProfilePicturePolicy.cornerRadius(side: 144), style: .continuous))
             ScrollView {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
                     ForEach(pictures.indices, id: \.self) { index in
@@ -535,8 +535,8 @@ private struct AvatarHistoryChooser: View {
                         Button { if item.avatarAsset != expected { selected = item } } label: {
                             VStack(spacing: 4) {
                                 PictureImage(picture: item.avatarPicture, size: 76) { Color.clear }
-                                    .frame(width: 76, height: 76).clipShape(RoundedRectangle(cornerRadius: 20))
-                                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(selected == item ? CaperTheme.terracotta : CaperTheme.border, lineWidth: 2))
+                                    .frame(width: 76, height: 76).clipShape(RoundedRectangle(cornerRadius: ProfilePicturePolicy.cornerRadius(side: 76), style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: ProfilePicturePolicy.cornerRadius(side: 76), style: .continuous).stroke(selected == item ? CaperTheme.terracotta : CaperTheme.border, lineWidth: 2))
                                     .overlay(alignment: .topTrailing) {
                                         if selected == item { Image(systemName: "checkmark.circle.fill").foregroundStyle(CaperTheme.terracotta) }
                                     }

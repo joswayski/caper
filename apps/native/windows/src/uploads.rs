@@ -480,13 +480,13 @@ fn chip(
     t: D2D_RECT_F,
 ) -> Result<()> {
     let u = &d.upload;
-    fill_round(dc, t, 8.0, &g.brushes.surface);
+    fill_round(dc, t, RADIUS_ITEM, &g.brushes.surface);
     let edge = if u.error.is_some() {
         &g.brushes.error
     } else {
         &g.brushes.border
     };
-    stroke_round(dc, t, 8.0, edge);
+    stroke_round(dc, t, RADIUS_ITEM, edge);
     let view = view.filter(|v| v.id == crate::playback::staged_id(prepared));
     let playing = view.is_some_and(|v| v.playing);
     let p = chip_play(t);
@@ -592,14 +592,14 @@ pub fn tile(
 ) -> Result<()> {
     let u = &d.upload;
     let (cx, cy) = ((t.left + t.right) / 2.0, (t.top + t.bottom) / 2.0);
-    fill_round(dc, t, RADIUS, &g.brushes.surface);
+    fill_round(dc, t, RADIUS_ITEM, &g.brushes.surface);
     if u.spoiler {
         if let Some(c) = &d.cover {
-            cover(dc, c, t, RADIUS)?;
-            fill_round(dc, t, RADIUS, &alpha(dc, 0, 70.0 / 255.0)?);
+            cover(dc, c, t, RADIUS_ITEM)?;
+            fill_round(dc, t, RADIUS_ITEM, &alpha(dc, 0, 70.0 / 255.0)?);
         }
     } else if let Some(b) = &d.bitmap {
-        cover(dc, b, t, RADIUS)?;
+        cover(dc, b, t, RADIUS_ITEM)?;
     } else if u.kind != AttachmentKind::Video {
         centered_icon(
             dc,
@@ -636,7 +636,7 @@ pub fn tile(
         fill_round(
             dc,
             t,
-            RADIUS,
+            RADIUS_ITEM,
             &alpha(dc, crate::theme::blackout(), 0.45 * opacity)?,
         );
         ring(dc, cx, cy, u.status().1, opacity)?;
@@ -651,7 +651,7 @@ pub fn tile(
     } else {
         &g.brushes.border
     };
-    stroke_round(dc, t, RADIUS, edge);
+    stroke_round(dc, t, RADIUS_ITEM, edge);
     if u.error.is_some() {
         let r = retry_rect(t);
         fill_round(dc, r, RADIUS, &g.brushes.blackout);
@@ -728,7 +728,7 @@ pub fn draw(
         let r = schedule_rect(top, bw, gif.is_some());
         let schedule_hover = hover == Some(Part::Schedule);
         if schedule_hover {
-            fill_round(dc, r, 6.0, &g.brushes.hover);
+            fill_round(dc, r, RADIUS_PILL, &g.brushes.hover);
         }
         centered_icon(
             dc,
@@ -746,7 +746,7 @@ pub fn draw(
     let m = mic_rect(top, bw);
     let mic_hover = recordable && hover == Some(Part::Mic);
     if mic_hover {
-        fill_round(dc, m, 6.0, &g.brushes.hover);
+        fill_round(dc, m, RADIUS_PILL, &g.brushes.hover);
     }
     centered_icon(
         dc,
@@ -765,7 +765,7 @@ pub fn draw(
     let e = emoji_rect(top, bw);
     let emoji_hover = hover == Some(Part::Emoji);
     if emoji_hover {
-        fill_round(dc, e, 6.0, &g.brushes.hover);
+        fill_round(dc, e, RADIUS_PILL, &g.brushes.hover);
     }
     centered_icon(
         dc,
@@ -783,7 +783,7 @@ pub fn draw(
         let r = gif_rect(top, bw);
         let gif_hover = hover == Some(Part::Gif);
         if gif_hover {
-            fill_round(dc, r, 6.0, &g.brushes.hover);
+            fill_round(dc, r, RADIUS_PILL, &g.brushes.hover);
         }
         gif_button(
             dc,
@@ -819,7 +819,7 @@ pub fn draw(
     let a = attach_rect(top);
     let attach_hover = can_attach && hover == Some(Part::Attach);
     if attach_hover {
-        fill_round(dc, a, 6.0, &g.brushes.hover);
+        fill_round(dc, a, RADIUS_PILL, &g.brushes.hover);
     }
     let (cx, cy) = ((a.left + a.right) / 2.0, (a.top + a.bottom) / 2.0);
     let color = if attach_hover {

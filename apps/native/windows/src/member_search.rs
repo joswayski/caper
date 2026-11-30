@@ -671,7 +671,7 @@ pub fn draw(g: &Gfx, dc: &ID2D1DeviceContext, a: &App, x0: f32) -> Result<()> {
         let r = local(r);
         let lit = a.member_search_hover;
         if lit {
-            fill_round(dc, r, 6.0, &g.brushes.hover);
+            fill_round(dc, r, RADIUS, &g.brushes.hover);
         }
         let icon = rect(r.left + 6.0, r.top + 6.0, r.right - 6.0, r.bottom - 6.0);
         icons::draw(
@@ -716,7 +716,7 @@ pub fn draw(g: &Gfx, dc: &ID2D1DeviceContext, a: &App, x0: f32) -> Result<()> {
         let r = local(r);
         let lit = s.hover == Some(Part::Close);
         if lit {
-            fill_round(dc, r, 6.0, &g.brushes.hover);
+            fill_round(dc, r, RADIUS, &g.brushes.hover);
         }
         let icon = rect(r.left + 6.0, r.top + 6.0, r.right - 6.0, r.bottom - 6.0);
         icons::draw(

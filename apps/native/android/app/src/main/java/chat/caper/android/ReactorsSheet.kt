@@ -52,7 +52,7 @@ internal const val ShowReactorsLabel = "Show who reacted"
     toggle: () -> Unit,
     showReactors: () -> Unit,
 ) {
-    val shape = MaterialTheme.shapes.small
+    val shape = PillShape
     val haptics = LocalHapticFeedback.current
     val show by rememberUpdatedState(showReactors)
     val gestures = if (canReact) Modifier.combinedClickable(

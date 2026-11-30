@@ -167,9 +167,9 @@ pub fn format_button(
                 ),
                 None,
             )?;
-            fill_round(dc, bounds, crate::theme::RADIUS, &wash);
+            fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &wash);
         } else if hovered {
-            fill_round(dc, bounds, crate::theme::RADIUS, &g.brushes.border);
+            fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &g.brushes.border);
         }
         let inset = (w - 17.0) / 2.0;
         icons::draw(
@@ -1124,7 +1124,7 @@ impl Composer {
                                 ox + m.left + m.width + 2.0,
                                 oy + m.top + m.height,
                             ),
-                            4.0,
+                            crate::theme::RADIUS_SMALL,
                             &g.brushes.hover,
                         );
                     }
@@ -1139,7 +1139,7 @@ impl Composer {
                                 ox + m.left + m.width + 1.0,
                                 oy + m.top + m.height,
                             ),
-                            4.0,
+                            crate::theme::RADIUS_SMALL,
                             &g.brushes.border,
                         );
                     }
@@ -1259,8 +1259,7 @@ impl Composer {
             // It keeps the 4 px inset the shell took, so its parts stay put.
             dc.Clear(Some(&gfx::color(0, 0.0)));
             let inner_r = rect(4.0, 4.0, w - 4.0, h - 4.0);
-            let inner_radius = 20.0_f32.min((h - 8.0) * 0.5).max(crate::theme::RADIUS);
-            fill_round(dc, inner_r, inner_radius, &g.brushes.composer);
+            fill_round(dc, inner_r, box_radius(h), &g.brushes.composer);
             // The selection's toolbar, as web's: one group of buttons with a
             // gap before Quote; a pressed button (the selection has
             // its style) is washed with the accent, and the hovered one
@@ -1325,6 +1324,14 @@ impl Composer {
         }
         Ok(())
     }
+}
+
+/// The corner of a composer box `h` tall, inside its 4 DIP inset: the
+/// composer step, at most a pill.
+pub fn box_radius(h: f32) -> f32 {
+    crate::theme::RADIUS_COMPOSER
+        .min((h - 8.0) * 0.5)
+        .max(crate::theme::RADIUS)
 }
 
 #[cfg(test)]

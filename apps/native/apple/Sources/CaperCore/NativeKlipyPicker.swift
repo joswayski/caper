@@ -220,7 +220,7 @@ import WebKit
         super.init(frame: .zero)
         orientation = .horizontal; distribution = .fillEqually; spacing = 4
         edgeInsets = NSEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
-        wantsLayer = true; layer?.cornerRadius = 10; layer?.borderWidth = 1
+        wantsLayer = true; layer?.cornerRadius = CaperTheme.Radius.control; layer?.borderWidth = 1
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: 38).isActive = true
         setAccessibilityElement(true); setAccessibilityRole(.group)
@@ -265,7 +265,7 @@ import WebKit
         self.labelText = title; self.onSelect = onSelect
         super.init(frame: .zero)
         self.title = title; isBordered = false; bezelStyle = .regularSquare; focusRingType = .none
-        wantsLayer = true; layer?.cornerRadius = 7; layer?.masksToBounds = true
+        wantsLayer = true; layer?.cornerRadius = CaperTheme.Radius.control - 3; layer?.masksToBounds = true
         indicator.cornerRadius = 1
         layer?.addSublayer(indicator)
         target = self; action = #selector(clicked)
@@ -380,9 +380,9 @@ import WebKit
         self.pick = pick
         super.init(frame: .zero)
         title = ""; isBordered = false; focusRingType = .none
-        wantsLayer = true; layer?.cornerRadius = 8; layer?.masksToBounds = true
-        washLayer.cornerRadius = 8; washLayer.zPosition = 1
-        borderLayer.cornerRadius = 8; borderLayer.zPosition = 2
+        wantsLayer = true; layer?.cornerRadius = CaperTheme.Radius.item; layer?.masksToBounds = true
+        washLayer.cornerRadius = CaperTheme.Radius.item; washLayer.zPosition = 1
+        borderLayer.cornerRadius = CaperTheme.Radius.item; borderLayer.zPosition = 2
         layer?.addSublayer(picture.layer)
         layer?.addSublayer(washLayer)
         layer?.addSublayer(borderLayer)
@@ -572,8 +572,8 @@ import WebKit
         self.isSticker = item.gif.kind == .sticker
         self.picture = NativeKlipyImage(fill: !isSticker)
         super.init(frame: .zero)
-        layer.cornerRadius = 8; layer.cornerCurve = .continuous; layer.masksToBounds = true
-        borderLayer.cornerRadius = 8; borderLayer.cornerCurve = .continuous; borderLayer.zPosition = 2
+        layer.cornerRadius = CaperTheme.Radius.item; layer.masksToBounds = true
+        borderLayer.cornerRadius = CaperTheme.Radius.item; borderLayer.zPosition = 2
         layer.addSublayer(picture.layer)
         layer.addSublayer(borderLayer)
         isPointerInteractionEnabled = true

@@ -693,8 +693,8 @@ impl SignIn {
         };
         unsafe {
             let body = rect(x, y, x + w, y + h);
-            fill_round(dc, body, 7.0, &g.brushes.composer);
-            stroke_round(dc, body, 7.0, &stroke);
+            fill_round(dc, body, crate::theme::RADIUS, &g.brushes.composer);
+            stroke_round(dc, body, crate::theme::RADIUS, &stroke);
             dc.PushAxisAlignedClip(
                 &rect(
                     x + FIELD_INSET - 1.0,
@@ -722,7 +722,12 @@ impl SignIn {
         let fw = width.min(414.0);
         let l = layout(g, error, &g.formats.error, fw - 24.0)?;
         let fh = height(&l) + 28.0;
-        stroke_round(dc, rect(x, y, x + fw, y + fh), 6.0, &g.brushes.terracotta);
+        stroke_round(
+            dc,
+            rect(x, y, x + fw, y + fh),
+            crate::theme::RADIUS_ITEM,
+            &g.brushes.terracotta,
+        );
         crate::text::draw(dc, &l, x + 12.0, y + 14.0, &g.brushes.error);
         Ok(y + fh)
     }
@@ -742,8 +747,8 @@ impl SignIn {
         let label_brush = g.solid(label)?;
         unsafe {
             let body = rect(x, y, x + w, y + h);
-            fill_round(dc, body, 7.0, &g.solid(fill)?);
-            stroke_round(dc, body, 7.0, &g.solid(border)?);
+            fill_round(dc, body, crate::theme::RADIUS, &g.solid(fill)?);
+            stroke_round(dc, body, crate::theme::RADIUS, &g.solid(border)?);
             let l = layout(g, self.primary_label(), &g.formats.action, w)?;
             crate::text::draw(dc, &l, x + 21.0, y + (h - height(&l)) / 2.0, &label_brush);
             let (cx, cy) = (x + w - 22.0, y + h / 2.0);

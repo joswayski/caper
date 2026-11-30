@@ -16,7 +16,7 @@ import UIKit
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidLoad() {
         super.viewDidLoad(); view.backgroundColor = UIColor.black.withAlphaComponent(0.55); view.accessibilityViewIsModal = true
-        card.backgroundColor = UIColor(CaperTheme.surface); card.layer.cornerRadius = 8
+        card.backgroundColor = UIColor(CaperTheme.surface); card.layer.cornerRadius = CaperTheme.Radius.dialog
         card.layer.borderWidth = 1; card.layer.borderColor = UIColor(CaperTheme.border).cgColor; card.clipsToBounds = true
         view.addSubview(card); addChild(content); card.addSubview(content.view); content.didMove(toParent: self)
         let backdrop = UITapGestureRecognizer(target: self, action: #selector(requestClose)); backdrop.delegate = self; view.addGestureRecognizer(backdrop)

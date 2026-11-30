@@ -139,7 +139,7 @@ final class NativeChannelView: UIStackView {
         header.spacing = 2; header.alignment = .center
         for view in [name, muteIcon, countIcon, count, quick, options] { header.addArrangedSubview(view) }
         addArrangedSubview(header); addArrangedSubview(card)
-        layer.cornerRadius = 10
+        layer.cornerRadius = CaperTheme.Radius.control
         name.titleLabel?.font = UIKitStyle.font(13, .medium); name.contentHorizontalAlignment = .leading
         name.titleLabel?.lineBreakMode = .byTruncatingTail
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -217,12 +217,12 @@ final class NativeChannelView: UIStackView {
         card.isHidden = !live
         let pending = own && VoicePresentation.pending(model.voice) != nil
         backgroundColor = live ? UIColor(own ? VoicePresentation.callFill : VoicePresentation.roomFill) : .clear
-        layer.cornerRadius = live ? 14 : 6
+        layer.cornerRadius = live ? CaperTheme.Radius.card : CaperTheme.Radius.control
         layer.masksToBounds = live
         layer.borderWidth = live ? 1 : 0
         layer.borderColor = UIColor(own ? (pending ? VoicePresentation.callAmberBorder : VoicePresentation.callBorder) : VoicePresentation.roomBorder).cgColor
         header.backgroundColor = !own && model.selectedChannelID == id ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
-        header.layer.cornerRadius = 6
+        header.layer.cornerRadius = CaperTheme.Radius.control
         accessibilityIdentifier = own ? "voice-call-card" : live ? "live-room-\(id)" : nil
         accessibilityLabel = own ? (directCall ? "Your call with \(channelName)" : "Your call in #\(channelName)") : nil
     }
@@ -254,7 +254,7 @@ private final class NativeVoiceCard: UIView {
         let button = IconButton(icon: "phone-off", label: "Disconnect", size: 18, side: 44) { [model] in VoicePresentation.leave(model) }
         button.tintColor = UIKitStyle.voiceOff
         button.backgroundColor = UIKitStyle.voiceOff.withAlphaComponent(0.14)
-        button.layer.cornerRadius = 10
+        button.layer.cornerRadius = CaperTheme.Radius.control
         button.layer.borderWidth = 1
         button.layer.borderColor = UIKitStyle.voiceOff.withAlphaComponent(0.22).cgColor
         return button
@@ -285,7 +285,7 @@ private final class NativeVoiceCard: UIView {
         status.accessibilityIdentifier = "voice-call-count"; clock.accessibilityLabel = "Voice session duration"; clock.textAlignment = .right
         clock.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         mute.accessibilityIdentifier = "voice-call-mute"; deafen.accessibilityIdentifier = "voice-call-deafen"; speaker.accessibilityIdentifier = "voice-call-loudspeaker"; leave.accessibilityIdentifier = "voice-call-leave"
-        mute.layer.cornerRadius = 10; deafen.layer.cornerRadius = 10; speaker.layer.cornerRadius = 10
+        mute.layer.cornerRadius = CaperTheme.Radius.control; deafen.layer.cornerRadius = CaperTheme.Radius.control; speaker.layer.cornerRadius = CaperTheme.Radius.control
         join.addAction(UIAction { [weak self] _ in if let self, let channel { model.prepareVoiceJoin(channel: channel) } }, for: .touchDown)
         let tap = UITapGestureRecognizer(target: self, action: #selector(opened)); tap.delegate = self; addGestureRecognizer(tap)
         render()
@@ -529,7 +529,7 @@ private final class NativeParticipantRow: UIStackView {
         localMute.addTarget(self, action: #selector(muted), for: .valueChanged)
         let muteRow = UIStackView(arrangedSubviews: [UIKitStyle.label("Mute for me", size: 12), localMute]); muteRow.alignment = .center
         [volume, slider, muteRow, UIKitStyle.label("Only changes what you hear.", size: 10, color: UIKitStyle.muted)].forEach(controls.addArrangedSubview)
-        accessibilityIdentifier = "voice-participant-\(id)"; audio.accessibilityIdentifier = "participant-audio-\(id)"; layer.cornerRadius = 8
+        accessibilityIdentifier = "voice-participant-\(id)"; audio.accessibilityIdentifier = "participant-audio-\(id)"; layer.cornerRadius = CaperTheme.Radius.control
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func update(_ person: CallPerson, expanded: Bool) {

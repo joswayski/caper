@@ -60,8 +60,8 @@ struct ForwardCardView: View {
                         .buttonStyle(CaperSecondaryButton())
                         .accessibilityIdentifier("open-forward-\(message.id)")
                 } else { Text("Original conversation unavailable.").foregroundStyle(CaperTheme.muted) }
-            }.padding(12).background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay { RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border) }
+            }.padding(12).background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+                .overlay { RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border) }
                 // A container: otherwise the card's identifier replaces its
                 // children's, hiding "View conversation" from VoiceOver and tests.
                 .accessibilityElement(children: .contain)
@@ -91,8 +91,8 @@ struct MessageLinkCardsView: View {
                     Button("Jump to message") { if !SwipeTapGuard.swiping { MessageLinkCards.shared.jump(linked.target) } }
                         .buttonStyle(CaperSecondaryButton())
                         .accessibilityIdentifier("message-link-jump-\(linked.target.messageID)")
-                }.padding(12).background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border) }
+                }.padding(12).background(CaperTheme.surface, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.card))
+                    .overlay { RoundedRectangle(cornerRadius: CaperTheme.Radius.card).stroke(CaperTheme.border) }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("message-link-card-\(linked.target.messageID)")
             }
@@ -160,8 +160,8 @@ struct ForwardPickerView: View {
                     NativeMessageComposer(text: $note, placeholder: "Add a note (optional)", controller: autocomplete,
                                           mentions: .empty, submit: {}, submitOnReturn: false, editable: pending == nil,
                                           accessibilityID: "forward-note")
-                        .padding(6).background(CaperTheme.composer, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border).allowsHitTesting(false))
+                        .padding(6).background(CaperTheme.composer, in: RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+                        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border).allowsHitTesting(false))
                     ComposerSuggestionsView(controller: autocomplete)
                     if let error {
                         Text(error).font(CaperTheme.font(12)).foregroundStyle(CaperTheme.error)

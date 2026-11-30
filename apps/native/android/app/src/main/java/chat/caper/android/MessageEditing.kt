@@ -71,7 +71,7 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
     Dialog(onDismissRequest = { if (!saving) close() }) {
         // Runs in the dialog's own composition, once the field is attached.
         LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
-        Surface(Modifier.swipeCancelsPresses(), color = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+        Surface(Modifier.swipeCancelsPresses(), color = SurfaceRaised, shape = DialogShape, border = BorderStroke(1.dp, Border)) {
             Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Edit message", style = MaterialTheme.typography.titleLarge)
@@ -155,7 +155,7 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
     }
     LaunchedEffect(message.id, message.revision) { load(false) }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.swipeCancelsPresses().fillMaxWidth(.95f).widthIn(max = 880.dp).fillMaxHeight(.9f), color = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+        Surface(Modifier.swipeCancelsPresses().fillMaxWidth(.95f).widthIn(max = 880.dp).fillMaxHeight(.9f), color = SurfaceRaised, shape = DialogShape, border = BorderStroke(1.dp, Border)) {
             Column {
             // The heading stays above its own scrolling body, as in the app's other dialogs.
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -174,7 +174,7 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
                     Text("View previous versions")
                     Box {
                         OutlinedButton({ menu = true }, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) { Text(selected?.let { "Version $it" } ?: "Choose an earlier version…") }
-                        DropdownMenu(menu, { menu = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+                        DropdownMenu(menu, { menu = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
                             DropdownMenuItem(text = { Text("Choose an earlier version…") }, onClick = { selected = null; menu = false }, leadingIcon = { MenuItemIcon(R.drawable.lucide_history) })
                             versions.drop(1).forEach { item ->
                                 DropdownMenuItem(text = { Text(versionLabel(item)) }, onClick = { selected = item.revision; menu = false }, leadingIcon = { MenuItemIcon(R.drawable.lucide_history) })

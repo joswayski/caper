@@ -190,9 +190,14 @@ replaceGeneratedBlock(
     `  --on-danger: ${t.status.onDanger};`,
     `  --voice-off: ${t.status.voiceOff};`,
     `  --voice-off-wash: ${t.status.voiceOffWash};`,
+    `  /* One concentric corner scale (shared/themes/schema.json radii). */`,
+    `  --radius-small: ${t.radii.small}px;`,
+    `  --radius-item: ${t.radii.item}px;`,
     `  --radius: ${t.radii.control}px;`,
-    `  --radius-canvas: ${t.radii.canvas}px;`,
+    `  --radius-popover: ${t.radii.popover}px;`,
     `  --radius-card: ${t.radii.card}px;`,
+    `  --radius-canvas: ${t.radii.canvas}px;`,
+    `  --radius-dialog: ${t.radii.dialog}px;`,
     `  --radius-composer: ${t.radii.composer}px;`,
     `  --radius-pill: ${t.radii.pill}px;`,
     `  --radius-avatar: ${t.radii.avatar};`,
@@ -234,6 +239,9 @@ replaceGeneratedBlock(
     `@define-color caper_error_text ${t.status.errorText};`,
     `@define-color caper_danger ${t.status.danger};`,
     `@define-color caper_danger_hover ${t.status.dangerHover};`,
+    `/* Corner radii (GTK CSS has no length variables; style.css uses these`,
+    `   values): small ${t.radii.small}px, item ${t.radii.item}px, control ${t.radii.control}px, popover ${t.radii.popover}px,`,
+    `   card ${t.radii.card}px, canvas ${t.radii.canvas}px, dialog ${t.radii.dialog}px, composer ${t.radii.composer}px, pill ${t.radii.pill}px. */`,
   ].join("\n"),
 );
 
@@ -269,6 +277,11 @@ replaceGeneratedBlock(
     `pub const VOICE_GREEN: u32 = ${rustHex(t.status.voice)};`,
     `/// \`--surface-hover\`: white at 6%.`,
     `pub const HOVER: (u32, f32) = (0xFFFFFF, ${t.surfaces.hoverAlpha});`,
+    `/// One concentric corner scale (shared/themes/schema.json radii).`,
+    ...["small", "item", "control", "popover", "card", "canvas", "dialog", "composer", "pill"].flatMap((name) => [
+      `#[allow(dead_code)]`,
+      `pub const RADIUS${name === "control" ? "" : `_${name.toUpperCase()}`}: f32 = ${t.radii[name]}.0;`,
+    ]),
   ].join("\n"),
 );
 
@@ -313,6 +326,10 @@ replaceGeneratedBlock(
     `val Idle = ${kotlinColor(t.status.idle)}`,
     `val Danger = ${kotlinColor(t.status.danger)}`,
     `val ErrorText = ${kotlinColor(t.status.errorText)}`,
+    `/** One concentric corner scale (shared/themes/schema.json radii). */`,
+    ...["small", "item", "control", "popover", "card", "canvas", "dialog", "composer", "pill"].map(
+      (name) => `val Radius${name[0].toUpperCase()}${name.slice(1)} = ${t.radii[name]}.dp`,
+    ),
   ].join("\n"),
 );
 
@@ -412,6 +429,12 @@ replaceGeneratedBlock(
     "    #else",
     ...appleLines((name, read, literal) => (literal ? literal[0] : swiftColor(read(t)))),
     "    #endif",
+    "    /// One concentric corner scale (shared/themes/schema.json radii).",
+    "    public enum Radius {",
+    ...["small", "item", "control", "popover", "card", "canvas", "dialog", "composer", "pill"].map(
+      (name) => `        public static let ${name}: CGFloat = ${t.radii[name]}`,
+    ),
+    "    }",
   ].join("\n"),
 );
 

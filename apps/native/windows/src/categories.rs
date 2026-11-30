@@ -371,7 +371,7 @@ impl App {
             let enabled = self.category_enabled(spot);
             let lit = enabled && hover == Some(spot);
             if lit {
-                fill_round(dc, b, 6.0, &g.brushes.hover);
+                fill_round(dc, b, RADIUS, &g.brushes.hover);
             }
             icons::draw(
                 dc,
@@ -393,7 +393,7 @@ impl App {
             let (x, cy) = (x - RAIL_W, y + h / 2.0);
             let lit = hover == Some(spot);
             if lit {
-                fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
             }
             let brush = if lit {
                 &g.brushes.text
@@ -668,13 +668,13 @@ impl Dialog {
                 } else {
                     &g.brushes.composer
                 };
-                fill_round(dc, body, 7.0, fill);
+                fill_round(dc, body, RADIUS, fill);
                 let stroke = if selected {
                     g.solid(terracotta())?
                 } else {
                     g.brushes.border.clone()
                 };
-                stroke_round(dc, body, 7.0, &stroke);
+                stroke_round(dc, body, RADIUS, &stroke);
                 let label = self.category_choice_label(k);
                 let l = layout(g, &label, &g.formats.button, (w - 12.0).max(1.0))?;
                 unsafe { l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)? };
@@ -696,14 +696,14 @@ impl Dialog {
                 fill_round(
                     dc,
                     body,
-                    7.0,
+                    RADIUS,
                     if lit {
                         &g.brushes.raised
                     } else {
                         &g.brushes.composer
                     },
                 );
-                stroke_round(dc, body, 7.0, &g.brushes.border);
+                stroke_round(dc, body, RADIUS, &g.brushes.border);
                 let (cx, cy) = (x + w / 2.0, y + h / 2.0);
                 let alpha = if self.enabled(part) { 1.0 } else { 0.5 };
                 if part == Part::Emoji {

@@ -27,7 +27,7 @@ import AppKit
             let card = AppKitKit.stack([AppKitKit.label("Forwarded", size: 11, color: AppKitKit.muted)], spacing: 8)
             card.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
             card.wantsLayer = true; card.layer?.backgroundColor = AppKitKit.surface.cgColor
-            card.layer?.cornerRadius = 8; card.layer?.borderWidth = 1; card.layer?.borderColor = AppKitKit.border.cgColor
+            card.layer?.cornerRadius = CaperTheme.Radius.card; card.layer?.borderWidth = 1; card.layer?.borderColor = AppKitKit.border.cgColor
             card.setAccessibilityElement(true); card.setAccessibilityRole(.group); card.setAccessibilityLabel("Forwarded message"); card.setAccessibilityIdentifier("forward-card-\(message.id)")
             if let original = forward.message {
                 let preview = AppKitOriginalMessage(original, available: {
@@ -58,7 +58,7 @@ import AppKit
             let card = AppKitKit.stack([AppKitKit.label("Linked message", size: 11, color: AppKitKit.muted)], spacing: 8)
             card.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
             card.wantsLayer = true; card.layer?.backgroundColor = AppKitKit.surface.cgColor
-            card.layer?.cornerRadius = 8; card.layer?.borderWidth = 1; card.layer?.borderColor = AppKitKit.border.cgColor
+            card.layer?.cornerRadius = CaperTheme.Radius.card; card.layer?.borderWidth = 1; card.layer?.borderColor = AppKitKit.border.cgColor
             card.setAccessibilityElement(true); card.setAccessibilityRole(.group); card.setAccessibilityLabel("Linked message")
             card.setAccessibilityIdentifier("message-link-card-\(target.messageID)")
             let preview = AppKitOriginalMessage(original, show: show)
@@ -203,7 +203,7 @@ import UIKit
         }
         let stack = UIStackView(); stack.axis = .vertical; stack.spacing = 8
         stack.isLayoutMarginsRelativeArrangement = true; stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
-        stack.backgroundColor = UIColor(CaperTheme.surface); stack.layer.cornerRadius = 8; stack.layer.borderWidth = 1; stack.layer.borderColor = UIColor(CaperTheme.border).cgColor
+        stack.backgroundColor = UIColor(CaperTheme.surface); stack.layer.cornerRadius = CaperTheme.Radius.card; stack.layer.borderWidth = 1; stack.layer.borderColor = UIColor(CaperTheme.border).cgColor
         stack.accessibilityIdentifier = "message-link-card-\(target.messageID)"
         stack.addArrangedSubview(UIKitMessageDialog.label("Linked message", size: 11))
         stack.addArrangedSubview(UIKitOriginalMessage(source, show: { [weak self] in self?.show($0) }))
@@ -243,7 +243,7 @@ import UIKit
             if forward == nil {
                 let card = UIStackView(); card.axis = .vertical; card.spacing = 8
                 card.isLayoutMarginsRelativeArrangement = true; card.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
-                card.backgroundColor = UIColor(CaperTheme.surface); card.layer.cornerRadius = 8; card.layer.borderWidth = 1; card.layer.borderColor = UIColor(CaperTheme.border).cgColor
+                card.backgroundColor = UIColor(CaperTheme.surface); card.layer.cornerRadius = CaperTheme.Radius.card; card.layer.borderWidth = 1; card.layer.borderColor = UIColor(CaperTheme.border).cgColor
                 card.accessibilityIdentifier = "forward-card-\(message.id)"; forward = card
             }
             if let source = source.message {

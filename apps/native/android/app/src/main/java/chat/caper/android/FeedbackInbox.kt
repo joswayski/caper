@@ -154,7 +154,7 @@ import chat.caper.android.ui.*
                 Icon(painterResource(if (archived) R.drawable.lucide_archive_restore else R.drawable.lucide_archive), actionLabel, Modifier.size(18.dp), tint = TextMuted)
             }
         }
-        DropdownMenu(menuOpen, { menuOpen = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+        DropdownMenu(menuOpen, { menuOpen = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
             DropdownMenuItem(
                 text = { Text(if (archived) "Restore to the inbox" else "Archive", fontSize = 13.sp) },
                 leadingIcon = { MenuItemIcon(if (archived) R.drawable.lucide_archive_restore else R.drawable.lucide_archive) },
@@ -167,7 +167,7 @@ import chat.caper.android.ui.*
 
 /** Marks a Caper feedback team member's message, in the pin gold with a soft glow. The server stamps it, so a look-alike name can't. */
 @Composable internal fun AdminBadge() {
-    Surface(color = PinGold.copy(alpha = 0.10f), border = BorderStroke(1.dp, PinGold.copy(alpha = 0.55f)), shape = MaterialTheme.shapes.extraSmall) {
+    Surface(color = PinGold.copy(alpha = 0.10f), border = BorderStroke(1.dp, PinGold.copy(alpha = 0.55f)), shape = SmallShape) {
         Text(ADMIN_BADGE, Modifier.padding(horizontal = 5.dp, vertical = 2.dp), color = PinGold, fontSize = 8.sp, fontWeight = FontWeight.Bold,
             style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(PinGold.copy(alpha = 0.6f), blurRadius = 8f)))
     }

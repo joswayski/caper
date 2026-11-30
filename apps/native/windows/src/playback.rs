@@ -220,8 +220,8 @@ pub fn draw(
     let playing = view.is_some_and(|v| v.playing);
     let duration = a.duration_ms.unwrap_or(0);
     let bar = rect(r.left, r.top, r.right, r.top + BAR_H);
-    fill_round(dc, bar, 8.0, &g.brushes.surface);
-    stroke_round(dc, bar, 8.0, &g.brushes.border);
+    fill_round(dc, bar, crate::theme::RADIUS_CARD, &g.brushes.surface);
+    stroke_round(dc, bar, crate::theme::RADIUS_CARD, &g.brushes.border);
     let play = play_rect(r);
     let (cx, cy) = (
         (play.left + play.right) / 2.0,

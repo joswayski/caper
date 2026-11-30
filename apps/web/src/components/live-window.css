@@ -39,7 +39,7 @@
 .live-scene {
   --depth: 1;
   --counter-scale: 1.4;
-  --frame-radius: 6px;
+  --frame-radius: var(--radius-canvas);
   touch-action: pan-y pinch-zoom;
   position: absolute;
   left: var(--scene-left, 0);
@@ -290,7 +290,7 @@
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--frame-radius);
   color: inherit;
   background: transparent;
   font: inherit;
@@ -315,7 +315,7 @@
   gap: 9px;
   padding: 11px 20px 11px 15px;
   border: 1px solid var(--btn-primary-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--on-action);
   background-color: var(--action);
   background-image: var(--btn-primary-sheen);

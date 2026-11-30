@@ -71,7 +71,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
                 }
                 if let rect = union, rect.width > 0, rect.height > 0 {
                     let card = rect.insetBy(dx: 0, dy: -3)
-                    let path = CGPath(roundedRect: card, cornerWidth: 8, cornerHeight: 8, transform: nil)
+                    let path = CGPath(roundedRect: card, cornerWidth: CaperTheme.Radius.item, cornerHeight: CaperTheme.Radius.item, transform: nil)
                     context.setFillColor(codeBlockBg)
                     context.addPath(path)
                     context.fillPath()
@@ -135,7 +135,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
                 guard right > left else { return }
                 let rect = CGRect(x: origin.x + left, y: origin.y + used.minY,
                                   width: right - left, height: used.height).insetBy(dx: -2, dy: -1)
-                context.addPath(CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil))
+                context.addPath(CGPath(roundedRect: rect, cornerWidth: CaperTheme.Radius.small, cornerHeight: CaperTheme.Radius.small, transform: nil))
                 context.fillPath()
             }
         }

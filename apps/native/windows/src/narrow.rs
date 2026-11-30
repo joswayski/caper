@@ -550,14 +550,16 @@ impl App {
             return Ok(());
         };
         let g = &self.g;
+        // A labelled row sits in the menu's frame; the rest are icon buttons.
+        let radius = if label.is_some() { RADIUS_ITEM } else { RADIUS };
         if self.narrow.hover == Some(p) {
-            fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
+            fill_round(dc, rect(x, y, x + w, y + h), radius, &g.brushes.hover);
         }
         if self.narrow.focus == Some(p) {
             stroke_round(
                 dc,
                 rect(x + 1.0, y + 1.0, x + w - 1.0, y + h - 1.0),
-                RADIUS,
+                radius,
                 &g.brushes.terracotta,
             );
         }
@@ -829,13 +831,13 @@ impl App {
                 fill_round(
                     dc,
                     rect(4.0, HEADER_H + 4.0, self.w - 4.0, HEADER_H + h),
-                    RADIUS,
+                    RADIUS_POPOVER,
                     &self.g.brushes.surface,
                 );
                 stroke_round(
                     dc,
                     rect(4.5, HEADER_H + 4.5, self.w - 4.5, HEADER_H + h - 0.5),
-                    RADIUS,
+                    RADIUS_POPOVER,
                     &self.g.brushes.border,
                 );
                 self.narrow_button(dc, Part::Pins, Icon::Pin, Some("Pinned messages"))?;

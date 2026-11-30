@@ -106,7 +106,7 @@ export default function InvitePage({ code, state: loadedState }: { code: string;
           <>
             {state.preview.space.iconUrl && (
               <span
-                className="relative mt-14 grid max-[480px]:mt-[42px] size-16 place-items-center overflow-hidden rounded-[30%] border border-border bg-surface-raised text-[1.4rem] font-bold text-content-muted"
+                className="relative mt-14 grid max-[480px]:mt-[42px] size-16 place-items-center overflow-hidden rounded-[var(--radius-avatar)] border border-border bg-surface-raised text-[1.4rem] font-bold text-content-muted"
                 aria-hidden="true"
               >
                 <SpaceIcon space={state.preview.space} />

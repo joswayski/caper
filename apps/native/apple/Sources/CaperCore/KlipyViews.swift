@@ -100,7 +100,7 @@ struct MessageGifView: View {
             }
             .foregroundStyle(CaperTheme.muted)
             .padding(.horizontal, 10).padding(.vertical, 7)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CaperTheme.border))
+            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).stroke(CaperTheme.border))
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("message-gif-unavailable")
         } else {
@@ -112,7 +112,7 @@ struct MessageGifView: View {
                                        maxPixelSize: 600, animationByteLimit: 24 * 1024 * 1024, failed: $failed)
                 }
                 .background(gif.kind == .sticker ? Color.clear : CaperTheme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: gif.kind == .sticker ? 0 : 8))
+                .clipShape(RoundedRectangle(cornerRadius: gif.kind == .sticker ? 0 : CaperTheme.Radius.item))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(gif.accessibilityLabel)
                 .accessibilityAddTraits(.isImage)
@@ -390,7 +390,7 @@ private struct KlipyTileButton: View {
                 }
                 .frame(maxWidth: .infinity)
                 .background(result.gif.kind == .sticker ? Color.clear : CaperTheme.raised)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -519,7 +519,7 @@ private struct KlipyAdRow: View {
             KlipyAdWebView(html: ad.html)
                 .frame(maxWidth: .infinity)
                 .frame(height: CGFloat(ad.height ?? 100))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)

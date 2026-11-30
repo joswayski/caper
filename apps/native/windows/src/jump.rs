@@ -121,14 +121,14 @@ fn paint(g: &gfx::Gfx, dc: &ID2D1DeviceContext, t: &Toast, look: Drawn) -> Resul
     for k in (1..=SHADOW_LAYERS).rev() {
         let s = f32::from(k) * (MARGIN - SHADOW_Y) / f32::from(SHADOW_LAYERS);
         let r = gfx::rect(x - s, y + SHADOW_Y - s, x + t.w + s, y + SHADOW_Y + t.h + s);
-        gfx::fill_round(dc, r, RADIUS_CARD + s, &shade);
+        gfx::fill_round(dc, r, RADIUS_PILL, &shade);
     }
     let r = gfx::rect(x, y, x + t.w, y + t.h);
-    gfx::fill_round(dc, r, RADIUS_CARD, &g.brushes.raised);
+    gfx::fill_round(dc, r, RADIUS_PILL, &g.brushes.raised);
     gfx::stroke_round(
         dc,
         r,
-        RADIUS_CARD,
+        RADIUS_PILL,
         if jump.unread() {
             &g.brushes.terracotta
         } else {
@@ -145,7 +145,7 @@ fn paint(g: &gfx::Gfx, dc: &ID2D1DeviceContext, t: &Toast, look: Drawn) -> Resul
     } else {
         crate::theme::action()
     })?;
-    gfx::fill_round(dc, b, RADIUS, &fill);
+    gfx::fill_round(dc, b, RADIUS_PILL, &fill);
     let th = gfx::metrics(&t.button).height;
     text::draw(
         dc,
@@ -156,7 +156,7 @@ fn paint(g: &gfx::Gfx, dc: &ID2D1DeviceContext, t: &Toast, look: Drawn) -> Resul
     );
     if kb {
         let ring = gfx::rect(b.left - 3.0, b.top - 3.0, b.right + 3.0, b.bottom + 3.0);
-        gfx::stroke_round(dc, ring, RADIUS + 3.0, &g.brushes.terracotta);
+        gfx::stroke_round(dc, ring, RADIUS_PILL, &g.brushes.terracotta);
     }
     Ok(())
 }

@@ -191,11 +191,11 @@ fn paint(
     for k in (1..=8).rev() {
         let s = k as f32 * 2.0;
         let r = gfx::rect(x - s, y + 8.0 - s, x + w + s, y + 8.0 + h + s);
-        gfx::fill_round(dc, r, RADIUS_CARD + 3.0 + s, &shade);
+        gfx::fill_round(dc, r, RADIUS_CARD + s, &shade);
     }
     let r = gfx::rect(x, y, x + w, y + h);
-    gfx::fill_round(dc, r, RADIUS_CARD + 3.0, &g.brushes.raised);
-    gfx::stroke_round(dc, r, RADIUS_CARD + 3.0, &g.brushes.border);
+    gfx::fill_round(dc, r, RADIUS_CARD, &g.brushes.raised);
+    gfx::stroke_round(dc, r, RADIUS_CARD, &g.brushes.border);
     let (fx, fy) = (x + 14.0, y + (h - FACE) / 2.0);
     if !crate::avatars::draw(
         dc,

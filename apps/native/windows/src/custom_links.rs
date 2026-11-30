@@ -519,8 +519,8 @@ impl Dialog {
         let lit = enabled && self.hover == Some(part);
         let boxed = |stroke: &ID2D1SolidColorBrush| {
             let body = rect(x, y, x + w, y + h);
-            fill_round(dc, body, 7.0, &g.brushes.composer);
-            stroke_round(dc, body, 7.0, stroke);
+            fill_round(dc, body, RADIUS, &g.brushes.composer);
+            stroke_round(dc, body, RADIUS, stroke);
         };
         let border = |focused: bool| -> Result<ID2D1SolidColorBrush> {
             Ok(if focused {
@@ -584,8 +584,8 @@ impl Dialog {
                 } else {
                     &g.brushes.composer
                 };
-                fill_round(dc, body, 7.0, fill);
-                stroke_round(dc, body, 7.0, &border(selected)?);
+                fill_round(dc, body, RADIUS, fill);
+                stroke_round(dc, body, RADIUS, &border(selected)?);
                 let label = EXPIRY_UNITS.get(k as usize).map_or("", |(_, l)| *l);
                 let l = layout(g, label, &g.formats.button, w)?;
                 let brush = if selected {
@@ -627,7 +627,7 @@ impl Dialog {
             }
             Part::LandingChoice(k) => {
                 if lit {
-                    fill_round(dc, rect(x, y, x + w, y + h), 6.0, &g.brushes.hover);
+                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
                 }
                 let Some((id, name)) = ip.public.get(k) else {
                     return Ok(());

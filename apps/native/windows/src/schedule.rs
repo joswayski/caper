@@ -552,7 +552,12 @@ impl Dialog {
                 }
                 Part::Close => {
                     if state > 1 {
-                        fill_round(dc, rect(x, y, x + w, y + h), 8.0, &g.brushes.hover);
+                        fill_round(
+                            dc,
+                            rect(x, y, x + w, y + h),
+                            crate::theme::RADIUS,
+                            &g.brushes.hover,
+                        );
                     }
                     icons::draw(
                         dc,
@@ -614,7 +619,7 @@ impl Dialog {
                     };
                     if centred {
                         let field = rect(x, y, x + w, y + h);
-                        stroke_round(dc, field, 10.0, &g.brushes.border);
+                        stroke_round(dc, field, crate::theme::RADIUS, &g.brushes.border);
                     }
                     crate::text::draw(dc, &l, tx, ty, brush);
                 }
@@ -624,15 +629,15 @@ impl Dialog {
                         (k == YOURS && !v.picker.theirs) || (k == THEIRS && v.picker.theirs);
                     let menu_row = k == CUSTOM || (PRESET..PRESET + 3).contains(&k);
                     if state > 1 {
-                        fill_round(dc, r, 10.0, &g.brushes.hover);
+                        fill_round(dc, r, crate::theme::RADIUS, &g.brushes.hover);
                     } else if !menu_row {
-                        fill_round(dc, r, 10.0, &g.brushes.surface);
+                        fill_round(dc, r, crate::theme::RADIUS, &g.brushes.surface);
                     }
                     if !menu_row {
                         stroke_round(
                             dc,
                             r,
-                            10.0,
+                            crate::theme::RADIUS,
                             if selected {
                                 &g.brushes.terracotta
                             } else {
@@ -644,7 +649,7 @@ impl Dialog {
                         stroke_round(
                             dc,
                             rect(x - 2.0, y - 2.0, x + w + 2.0, y + h + 2.0),
-                            12.0,
+                            crate::theme::RADIUS + 2.0,
                             &g.brushes.terracotta,
                         );
                     }

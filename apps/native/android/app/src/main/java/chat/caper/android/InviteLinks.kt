@@ -118,7 +118,7 @@ import kotlinx.coroutines.delay
             shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), colors = ButtonDefaults.outlinedButtonColors(contentColor = Text)) {
             Text("…", fontSize = 18.sp)
         }
-        DropdownMenu(open && enabled, { open = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+        DropdownMenu(open && enabled, { open = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
             DropdownMenuItem(text = { Column {
                 Text("Regenerate link", fontSize = 13.sp)
                 Text("Previous link stops working. Resets to 30 days / 100 joins.", color = TextMuted, fontSize = 11.sp)
@@ -365,7 +365,7 @@ import kotlinx.coroutines.delay
             Spacer(Modifier.width(6.dp))
             Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(14.dp), tint = TextMuted)
         }
-        DropdownMenu(open && enabled, { open = false }, containerColor = SurfaceRaised, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+        DropdownMenu(open && enabled, { open = false }, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
             options.forEach { (option, text) ->
                 DropdownMenuItem(
                     text = { Text(text, fontSize = 13.sp) }, onClick = { open = false; choose(option) },

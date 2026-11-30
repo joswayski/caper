@@ -16,7 +16,7 @@ import CaperCore
     init() {
         super.init(NativeStyle.surface)
         layer?.borderWidth = 1; layer?.borderColor = NativeStyle.border.cgColor
-        layer?.cornerRadius = 6; layer?.masksToBounds = true
+        layer?.cornerRadius = CaperTheme.Radius.popover; layer?.masksToBounds = true
         scroll.documentView = document
         scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
         scroll.drawsBackground = false

@@ -63,7 +63,7 @@ import CaperCore
         self.panels = panels; self.openChat = openChat
         super.init()
         tracksHover = true
-        layer?.cornerRadius = 14
+        layer?.cornerRadius = CaperTheme.Radius.card
         layer?.masksToBounds = true
         washLayer.startPoint = CGPoint(x: 0.1, y: 0)
         washLayer.endPoint = CGPoint(x: 0.55, y: 0.62)
@@ -174,7 +174,7 @@ import CaperCore
         leave.setAccessibilityLabel("Disconnect")
         leave.toolTip = joining ? "Cancel join" : "Disconnect"
         leave.contentTintColor = NSColor(VoicePresentation.disconnect)
-        leave.layer?.cornerRadius = 9
+        leave.layer?.cornerRadius = CaperTheme.Radius.control
         leave.layer?.backgroundColor = NSColor(VoicePresentation.disconnect).withAlphaComponent(0.14).cgColor
         leave.layer?.borderWidth = 1
         leave.layer?.borderColor = NSColor(VoicePresentation.disconnect).withAlphaComponent(0.22).cgColor
@@ -220,7 +220,7 @@ import CaperCore
         mute.setAccessibilityValue(muted ? "Muted" : "On")
         mute.toolTip = muted ? "Unmute microphone" : "Mute microphone"
         mute.contentTintColor = muted ? NativeStyle.voiceOff : NativeStyle.text
-        mute.layer?.cornerRadius = 9
+        mute.layer?.cornerRadius = CaperTheme.Radius.control
         mute.layer?.backgroundColor = (muted ? NativeStyle.voiceOff.withAlphaComponent(0.16) : CaperThemeStore.callControlFillColor).cgColor
         mute.layer?.borderWidth = 1
         mute.layer?.borderColor = (muted ? NativeStyle.voiceOff.withAlphaComponent(0.26) : CaperThemeStore.callControlBorderColor).cgColor
@@ -232,7 +232,7 @@ import CaperCore
         deafen.setAccessibilityValue(deafened ? "Deafened" : "On")
         deafen.toolTip = deafened ? "Undeafen audio" : "Deafen audio"
         deafen.contentTintColor = deafened ? NativeStyle.voiceOff : NativeStyle.text
-        deafen.layer?.cornerRadius = 9
+        deafen.layer?.cornerRadius = CaperTheme.Radius.control
         deafen.layer?.backgroundColor = (deafened ? NativeStyle.voiceOff.withAlphaComponent(0.16) : CaperThemeStore.callControlFillColor).cgColor
         deafen.layer?.borderWidth = 1
         deafen.layer?.borderColor = (deafened ? NativeStyle.voiceOff.withAlphaComponent(0.26) : CaperThemeStore.callControlBorderColor).cgColor
