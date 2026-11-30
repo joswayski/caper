@@ -231,6 +231,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
           {(!stats || totalSquishes !== undefined) && (
             <Stat
               name="Caper squishes"
+              className="stats-squishes"
               value={totalSquishes}
               aside={
                 <SquishyCaper
@@ -277,11 +278,18 @@ function Stat({
   name,
   value,
   aside,
+  className,
   children,
-}: Readonly<{ name: string; value: number | undefined; aside?: ReactNode; children?: ReactNode }>) {
+}: Readonly<{
+  name: string;
+  value: number | undefined;
+  aside?: ReactNode;
+  className?: string;
+  children?: ReactNode;
+}>) {
   if (!shown(value)) return null;
   return (
-    <div className="min-w-0 border-t border-border pt-3">
+    <div className={`min-w-0 border-t border-border pt-3${className ? ` ${className}` : ""}`}>
       <dt className={aside ? "flex items-center text-sm whitespace-nowrap" : "text-sm"}>
         {name}
         {aside}
