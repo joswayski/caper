@@ -641,9 +641,9 @@ fn draw_mouth(cr: &cairo::Context, pt: (f64, f64), mood: Mood, scale: f64, tilt:
             cr.move_to(-5.5 * scale, 3.2 * scale);
             cr.curve_to(
                 -1.8 * scale,
-                -1.0 * scale,
+                -scale,
                 1.8 * scale,
-                -1.0 * scale,
+                -scale,
                 5.5 * scale,
                 3.2 * scale,
             );
