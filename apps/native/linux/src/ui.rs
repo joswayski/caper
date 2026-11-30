@@ -1837,7 +1837,11 @@ impl Ui {
         // window could never shrink to the narrow one (`crate::narrow`).
         let chat_viewport = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         chat_viewport.set_scroll_to_focus(false);
-        chat_viewport.set_child(Some(&chat));
+        // The space glow's spill sits over the sidebar beside the rail.
+        let chat_layer = gtk::Overlay::new();
+        chat_layer.set_child(Some(&chat));
+        rail_glow.spill_into(&chat_layer);
+        chat_viewport.set_child(Some(&chat_layer));
         let chat_width = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)

@@ -35,6 +35,16 @@
   width: 100%;
   pointer-events: none;
 }
+/* The rail edge's line spilling softly into the sidebar: fixed, so the rail's
+   scroll doesn't clip it, and placed beside the rail by SpaceGlow.tsx. */
+.space-rail > .space-glow-spill {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: 16px;
+  pointer-events: none;
+}
 .space-rail::-webkit-scrollbar {
   display: none;
 }

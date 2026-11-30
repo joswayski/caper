@@ -83,6 +83,9 @@ internal object SpaceGlow {
     /** How far above and below the plate the glow reaches, in points: the band drawn. */
     const val REACH = 150f
 
+    /** How far past the rail's edge, into the sidebar, the rim's line spills as a soft halo, in points. */
+    const val SPILL = 16f
+
     /** One frame's inputs. */
     class Frame(
         /** The rail's width, its right edge meeting the sidebar. */
@@ -214,8 +217,26 @@ internal object SpaceGlow {
         return first to if (second < 0) glow(top, 0.15f) else glow(second, 0f)
     }
 
-    /** One point's premultiplied colour: the shader. [tiles] are the ones near the plate. */
-    fun shade(f: Frame, tiles: FloatArray, px: Float, py: Float): FloatArray {
+    /**
+     * One point's premultiplied colour: the shader. [tiles] are the ones near the plate. Points past the
+     * rail's edge (`px > railWidth`) are the spill: the edge's light carried into the sidebar. [pixel] is
+     * a device pixel's size in points, which the rim's line never gets thinner than.
+     */
+    fun shade(f: Frame, tiles: FloatArray, px: Float, py: Float, pixel: Float = 0f): FloatArray {
+        val beyond = px - f.railWidth
+        if (beyond <= 0f) return shadeRail(f, tiles, px, py, pixel).copyOf(4)
+        val edge = shadeRail(f, tiles, f.railWidth, py, pixel)
+        // The line's own falloff, then a long soft halo that is gone by SPILL.
+        val x = soft(beyond, pixel)
+        val s = edge[4] * (0.45f * exp(-x / 1.3f) + 0.55f * exp(-x / 6f)) * (1f - smoothstep(SPILL - 6f, SPILL, x))
+        return floatArrayOf(edge[5] * s, edge[6] * s, edge[7] * s, s)
+    }
+
+    /** |x| rounded off within a device pixel of zero, so a line no thinner than a pixel stays smooth. */
+    private fun soft(x: Float, pixel: Float) = sqrt(x * x + pixel * pixel) - pixel
+
+    /** The rail's colour at a point, then the rim's strength and the light's colour there. */
+    private fun shadeRail(f: Frame, tiles: FloatArray, px: Float, py: Float, pixel: Float): FloatArray {
         val w = f.railWidth
         val h = f.tileHalf
         val cx = w * 0.5f
@@ -238,7 +259,7 @@ internal object SpaceGlow {
         }
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there).
-        if (plate > 16f && px < w - 12f) return FloatArray(4)
+        if (plate > 16f && px < w - 12f) return FloatArray(8)
         var shadow = 1f
         for (t in tiles) {
             // Every other tile casts a soft shadow on the light, from slightly above.
@@ -266,7 +287,7 @@ internal object SpaceGlow {
         val blend = 1f - smoothstep(w - 20f, w - 1f, px)
         val inner = if (d < 0f) max(blend, smoothstep(-2f, 0f, d)) else 1f
         val wash = fill * nearPlate * (0.12f + 0.3f * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52f) * blend
-        val rim = exp(-abs(d) / 1.3f) * edge * 0.95f * breathe * mix(1f, shadow, 0.6f) * inner
+        val rim = exp(-soft(d, pixel) / 1.3f) * edge * 0.95f * breathe * mix(1f, shadow, 0.6f) * inner
         val haze = if (d >= 0f) exp(-d / 10f) * nearPlate * 0.45f * breathe * shadow else 0f
         val sweepAt = -(PI.toFloat() / 2f) + f.sinceSelect * 7f
         val off = atan2(sin(angle - sweepAt), cos(angle - sweepAt))
@@ -278,7 +299,7 @@ internal object SpaceGlow {
         // light themes' near-white sidebars.
         val cover = 1f - min(light, 1f)
         val channel = { i: Int -> min(f.sidebar[i] * fill * cover + c[i] * light + white, alpha) }
-        return floatArrayOf(channel(0), channel(1), channel(2), alpha)
+        return floatArrayOf(channel(0), channel(1), channel(2), alpha, rim, c[0], c[1], c[2])
     }
 
     private fun sdBox(x: Float, y: Float, halfW: Float, halfH: Float, r: Float): Float {
@@ -383,6 +404,13 @@ uniform float3 colorB;
 uniform float3 sidebar;
 
 const float REACH = 150.0;
+const float SPILL = 16.0;
+
+// |x| rounded off within a device pixel of zero, so the rim's line never gets thinner than a pixel.
+float soft(float x) {
+    float p = 1.0 / density;
+    return sqrt(x * x + p * p) - p;
+}
 
 float smoothstepClamped(float e0, float e1, float x) {
     float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
@@ -433,9 +461,11 @@ float fbm(float x0, float y0) {
 }
 
 half4 main(float2 fragCoord) {
-    float px = fragCoord.x / density;
-    float py = fragCoord.y / density;
     float w = railWidth;
+    // Past the rail's edge is the spill: the edge's light, carried into the sidebar.
+    float beyond = max(fragCoord.x / density - w, 0.0);
+    float px = min(fragCoord.x / density, w);
+    float py = fragCoord.y / density;
     float h = tileHalf;
     float cx = w * 0.5;
     float qx = px - cx;
@@ -480,11 +510,16 @@ half4 main(float2 fragCoord) {
     float inner = d < 0.0 ? max(blend, smoothstepClamped(-2.0, 0.0, d)) : 1.0;
     float wash = fill * nearPlate * (0.12 + 0.3 * n) * breathe * shadow * exp(-sqrt(qx * qx + qy * qy) / 52.0)
         * blend;
-    float rim = exp(-abs(d) / 1.3) * edge * 0.95 * breathe * mix(1.0, shadow, 0.6) * inner;
+    float rim = exp(-soft(d) / 1.3) * edge * 0.95 * breathe * mix(1.0, shadow, 0.6) * inner;
     float haze = d >= 0.0 ? exp(-d / 10.0) * nearPlate * 0.45 * breathe * shadow : 0.0;
     float sweepAt = -1.5707964 + sinceSelect * 7.0;
     float off = atan(sin(angle - sweepAt), cos(angle - sweepAt));
     float sweep = exp(-off * off * 5.0) * (1.0 - smoothstepClamped(0.2, 1.1, sinceSelect)) * nearPlate;
+    if (beyond > 0.0) {
+        float x = soft(beyond);
+        float s = rim * (0.45 * exp(-x / 1.3) + 0.55 * exp(-x / 6.0)) * (1.0 - smoothstepClamped(SPILL - 6.0, SPILL, x));
+        return half4(c * s, s);
+    }
     float light = wash + rim + haze;
     float white = sweep * (rim * 1.3 + haze);
     float alpha = clamp(fill + light + sweep * rim, 0.0, 1.0);
@@ -519,7 +554,9 @@ private class GlowShader {
         shader.setFloatUniform("colorA", a.r, a.g, a.b)
         shader.setFloatUniform("colorB", b.r, b.g, b.b)
         shader.setFloatUniform("sidebar", f.sidebar.r, f.sidebar.g, f.sidebar.b)
-        drawRect(brush, Offset(0f, (f.y - SpaceGlow.REACH) * density), Size(size.width, 2 * SpaceGlow.REACH * density))
+        // The rail and the spill past its edge, which the rail's zIndex draws over the sidebar.
+        drawRect(brush, Offset(0f, (f.y - SpaceGlow.REACH) * density),
+            Size(size.width + SpaceGlow.SPILL * density, 2 * SpaceGlow.REACH * density))
     }
 }
 

@@ -35,6 +35,11 @@ pub const DEFAULT_COLORS: [Rgb; 2] = [
 /// [`render`] needs to cover.
 pub const REACH: f32 = 150.0;
 
+/// How far past the rail's edge, into the sidebar, the rim's light spills, in
+/// points: the width [`render_spill`] covers. Only the rail edge's line
+/// spills, as a soft halo; the plate and its texture stay in the rail.
+pub const SPILL: f32 = 16.0;
+
 /// One frame's inputs.
 pub struct Frame<'a> {
     /// The rail's width, its right edge meeting the sidebar.
@@ -219,7 +224,7 @@ pub fn render(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u8> {
     if width == 0 || rows == 0 {
         return out;
     }
-    let scene = Scene::new(frame);
+    let scene = Scene::new(frame, 1.0 / scale);
     let paint = |first: usize, band: &mut [u8]| {
         for (i, line) in band.chunks_exact_mut(width * 4).enumerate() {
             scene.row(scale, top + first + i, line);
@@ -254,16 +259,49 @@ pub fn render(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u8> {
     out
 }
 
-/// One point's premultiplied colour: the shader.
-pub fn shade(f: &Frame, tiles: &[f32], px: f32, py: f32) -> [f32; 4] {
+/// Rasterises the same rows of the sidebar's first [`SPILL`] points, where the
+/// rim's light spills past the rail's edge, `ceil(SPILL * scale)` pixels wide,
+/// as premultiplied RGBA8. Each row's light is the rail edge's, so this costs
+/// one shaded point a row.
+pub fn render_spill(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u8> {
+    let width = (SPILL * scale).ceil() as usize;
+    let mut out = vec![0u8; width * rows * 4];
+    let scene = Scene::new(frame, 1.0 / scale);
+    for (i, line) in out.chunks_exact_mut(width * 4).enumerate() {
+        let l = scene.line((top + i) as f32 / scale + 0.5 / scale);
+        let (_, c, rim) = scene.shade_parts(&l, frame.rail_width);
+        if rim * 255.0 < 0.5 {
+            continue;
+        }
+        for (col, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = scene.spill(c, rim, col as f32 / scale + 0.5 / scale);
+            for (o, v) in px.iter_mut().zip(v) {
+                *o = (v * 255.0 + 0.5) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// One point's premultiplied colour: the shader. Points past the rail's edge
+/// (`px > rail_width`) are the spill. `pixel` is a device pixel's size in
+/// points, which the rim's line never gets thinner than.
+pub fn shade(f: &Frame, tiles: &[f32], px: f32, py: f32, pixel: f32) -> [f32; 4] {
     let frame = Frame { tiles, ..*f };
-    let scene = Scene::new(&frame);
-    scene.shade(&scene.line(py), px)
+    let scene = Scene::new(&frame, pixel);
+    let l = scene.line(py);
+    if px > f.rail_width {
+        let (_, c, rim) = scene.shade_parts(&l, f.rail_width);
+        return scene.spill(c, rim, px - f.rail_width);
+    }
+    scene.shade_parts(&l, px).0
 }
 
 /// What a frame's pixels share, worked out once per frame.
 struct Scene<'a> {
     f: &'a Frame<'a>,
+    /// A device pixel's size in points.
+    pixel: f32,
     cx: f32,
     stretch: f32,
     /// Tiles the moving liquid coats: centre y, half side, radius, lift, blend.
@@ -311,7 +349,7 @@ impl Line {
 }
 
 impl<'a> Scene<'a> {
-    fn new(f: &'a Frame<'a>) -> Self {
+    fn new(f: &'a Frame<'a>, pixel: f32) -> Self {
         let h = f.tile_half;
         let moving = (f.velocity.abs() / 260.0).clamp(0.0, 1.0);
         let stretch = (f.velocity.abs() * 0.02).min(18.0);
@@ -347,6 +385,7 @@ impl<'a> Scene<'a> {
         reach += 3.0 + coats.iter().map(|c| c[4] / 4.0).sum::<f32>();
         Self {
             f,
+            pixel,
             cx: f.rail_width * 0.5,
             stretch,
             coats,
@@ -416,14 +455,16 @@ impl<'a> Scene<'a> {
             .enumerate()
             .skip(start)
         {
-            let c = self.shade(&line, col as f32 / scale + 0.5 / scale);
+            let c = self.shade_parts(&line, col as f32 / scale + 0.5 / scale).0;
             for (o, v) in px.iter_mut().zip(c) {
                 *o = (v * 255.0 + 0.5) as u8;
             }
         }
     }
 
-    fn shade(&self, l: &Line, px: f32) -> [f32; 4] {
+    /// The point's premultiplied colour, with the light's colour and the
+    /// rim's strength there, which the spill carries on.
+    fn shade_parts(&self, l: &Line, px: f32) -> ([f32; 4], [f32; 3], f32) {
         let f = self.f;
         let w = f.rail_width;
         let h = f.tile_half;
@@ -454,7 +495,7 @@ impl<'a> Scene<'a> {
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there), which keeps CPU rendering cheap.
         if plate > 16.0 && px < w - 12.0 {
-            return [0.0; 4];
+            return ([0.0; 4], [0.0; 3], 0.0);
         }
         let mut shadow = 1.0f32;
         for &(t, other) in &l.shadows {
@@ -488,7 +529,12 @@ impl<'a> Scene<'a> {
             * shadow
             * (-(qx * qx + qy * qy).sqrt() / 52.0).exp()
             * blend;
-        let rim = (-d.abs() / 1.3).exp() * edge * 0.95 * breathe * mix(1.0, shadow, 0.6) * inner;
+        let rim = (-soft(d, self.pixel) / 1.3).exp()
+            * edge
+            * 0.95
+            * breathe
+            * mix(1.0, shadow, 0.6)
+            * inner;
         let haze = if d >= 0.0 {
             (-d / 10.0).exp() * near_plate * 0.45 * breathe * shadow
         } else {
@@ -510,8 +556,26 @@ impl<'a> Scene<'a> {
         // light themes' near-white sidebars.
         let cover = 1.0 - light.min(1.0);
         let channel = |i: usize| (f.sidebar[i] * fill * cover + c[i] * light + white).min(alpha);
-        [channel(0), channel(1), channel(2), alpha]
+        ([channel(0), channel(1), channel(2), alpha], c, rim)
     }
+
+    /// The spill `x` points past the rail's edge, from the edge's light colour
+    /// `c` and rim strength: the line's own falloff, then a long soft halo
+    /// that is gone by [`SPILL`].
+    fn spill(&self, c: [f32; 3], rim: f32, x: f32) -> [f32; 4] {
+        let x = soft(x, self.pixel);
+        let s = rim
+            * (0.45 * (-x / 1.3).exp() + 0.55 * (-x / 6.0).exp())
+            * (1.0 - smoothstep(SPILL - 6.0, SPILL, x));
+        [c[0] * s, c[1] * s, c[2] * s, s]
+    }
+}
+
+/// `|x|`, rounded off within a device pixel `pixel` of zero, so a line no
+/// thinner than a pixel stays smooth instead of beading where pixel centres
+/// happen to land on it.
+fn soft(x: f32, pixel: f32) -> f32 {
+    (x * x + pixel * pixel).sqrt() - pixel
 }
 
 fn sd_box(x: f32, y: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
@@ -596,21 +660,45 @@ mod tests {
         let tiles = [34.0, 84.0, 134.0, 184.0];
         let f = frame(&tiles, 134.0, 0.0);
         // Beside the tile, between it and the sidebar: opaque sidebar colour.
-        let beside = shade(&f, &tiles, 55.0, 134.0);
+        let beside = shade(&f, &tiles, 55.0, 134.0, 0.5);
         assert_eq!(beside[3], 1.0);
         // Two tiles up, in the rail's middle: nothing drawn.
-        assert!(shade(&f, &tiles, 30.0, 34.0)[3] < 0.01);
+        assert!(shade(&f, &tiles, 30.0, 34.0, 0.5)[3] < 0.01);
         // The rim just left of the tile glows in the icon's colours.
-        let rim = shade(&f, &tiles, 6.0, 134.0);
+        let rim = shade(&f, &tiles, 6.0, 134.0, 0.5);
         assert!(rim[3] > 0.3 && rim[2] > rim[1], "{rim:?}");
+    }
+
+    #[test]
+    fn only_the_rail_edge_line_spills_into_the_sidebar() {
+        let tiles = [34.0, 84.0, 134.0, 184.0];
+        let f = frame(&tiles, 134.0, 0.0);
+        let edge = shade(&f, &tiles, 59.9, 104.0, 0.5);
+        // Above the tab the edge's line glows a few points into the sidebar,
+        // dimmer than the line, in its colour, and is gone by SPILL.
+        let near = shade(&f, &tiles, 63.0, 104.0, 0.5);
+        assert!(near[3] > 0.1 && near[3] < edge[3], "{near:?} {edge:?}");
+        assert!(near[2] > near[1], "{near:?}");
+        assert!(shade(&f, &tiles, 60.0 + SPILL, 104.0, 0.5)[3] < 0.5 / 255.0);
+        // Beside the tab, where the plate melts into the sidebar, nothing spills.
+        assert!(shade(&f, &tiles, 63.0, 134.0, 0.5)[3] < 0.02);
+        // The spill render matches the shader.
+        let px = render_spill(&f, 2.0, 208, 1);
+        let at = (6.0f32 * 2.0) as usize * 4;
+        let want = shade(&f, &tiles, 66.25, 104.25, 0.5);
+        assert!(
+            (px[at + 3] as f32 / 255.0 - want[3]).abs() < 2.0 / 255.0,
+            "{} {want:?}",
+            px[at + 3]
+        );
     }
 
     #[test]
     fn a_moving_plate_coats_the_tile_it_passes() {
         let tiles = [34.0, 84.0, 134.0];
         // Between tiles, left of centre: bare rail at rest, liquid in motion.
-        let at_rest = shade(&frame(&tiles, 70.0, 0.0), &tiles, 12.0, 98.0);
-        let moving = shade(&frame(&tiles, 70.0, 900.0), &tiles, 12.0, 98.0);
+        let at_rest = shade(&frame(&tiles, 70.0, 0.0), &tiles, 12.0, 98.0, 0.5);
+        let moving = shade(&frame(&tiles, 70.0, 900.0), &tiles, 12.0, 98.0, 0.5);
         assert!(
             at_rest[3] < 0.5 && moving[3] > 0.99,
             "{at_rest:?} {moving:?}"

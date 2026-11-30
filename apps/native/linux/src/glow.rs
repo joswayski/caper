@@ -6,7 +6,9 @@
 //!
 //! The rail sits in an overlay above one picture, placed on the band of the
 //! rail around the plate and rendered on the CPU as a premultiplied texture.
-//! The picture never measures, so it can't hold the rail open.
+//! The picture never measures, so it can't hold the rail open. A second
+//! picture, over the sidebar beside the rail (see [`RailGlow::spill_into`]),
+//! carries the rail edge's line a little past it as a soft halo.
 //! Frames come every display frame while the plate moves or the light sweeps,
 //! then about 15 a second for the slow drift, and stop while the window is in
 //! the background. With animations off the plate jumps, its clock stands
@@ -138,6 +140,9 @@ pub struct RailGlow {
     pub host: gtk::Overlay,
     rail: gtk::Box,
     picture: gtk::Picture,
+    /// The spill over the sidebar, and the overlay it sits in.
+    spill: gtk::Picture,
+    layer: glib::WeakRef<gtk::Overlay>,
     /// Where the picture sits: its top and height in the rail's points.
     band: Rc<Cell<(i32, i32)>>,
     state: RefCell<State>,
@@ -169,10 +174,23 @@ impl RailGlow {
                 gdk::Rectangle::new(0, top, host.width(), height)
             })
         });
+        let spill = gtk::Picture::new();
+        spill.set_can_shrink(true);
+        spill.set_content_fit(gtk::ContentFit::Fill);
+        spill.set_can_target(false);
+        spill.set_visible(false);
+        let hidden = spill.downgrade();
+        host.connect_unmap(move |_| {
+            if let Some(spill) = hidden.upgrade() {
+                spill.set_visible(false);
+            }
+        });
         let glow = Rc::new(Self {
             host,
             rail: rail.clone(),
             picture,
+            spill,
+            layer: glib::WeakRef::new(),
             band,
             state: RefCell::default(),
             watching: Cell::new(false),
@@ -185,6 +203,32 @@ impl RailGlow {
             }
         });
         glow
+    }
+
+    /// Shows the spill in `layer`, an overlay over both the rail and the
+    /// sidebar, so the sidebar beside the rail doesn't paint over it.
+    pub fn spill_into(&self, layer: &gtk::Overlay) {
+        layer.add_overlay(&self.spill);
+        self.layer.set(Some(layer));
+        let (spill, host, at) = (
+            self.spill.downgrade(),
+            self.host.downgrade(),
+            self.band.clone(),
+        );
+        layer.connect_get_child_position(move |layer, child| {
+            let (spill, host) = (spill.upgrade()?, host.upgrade()?);
+            if child != spill.upcast_ref::<gtk::Widget>() {
+                return None;
+            }
+            let bounds = host.compute_bounds(layer)?;
+            let (top, height) = at.get();
+            Some(gdk::Rectangle::new(
+                (bounds.x() + bounds.width()) as i32,
+                bounds.y() as i32 + top,
+                space_glow::SPILL as i32,
+                height,
+            ))
+        });
     }
 
     /// The rail's space tiles, their glow colours and the selected tile.
@@ -321,6 +365,8 @@ impl RailGlow {
         let Some(spring) = state.motion.spring else {
             self.picture.set_visible(false);
             self.picture.set_paintable(None::<&gdk::Paintable>);
+            self.spill.set_visible(false);
+            self.spill.set_paintable(None::<&gdk::Paintable>);
             return Some(pace);
         };
         let frame = space_glow::Frame {
@@ -341,6 +387,7 @@ impl RailGlow {
         let bottom = ((spring.y + space_glow::REACH).ceil() as i32).min(height);
         if bottom <= top {
             self.picture.set_visible(false);
+            self.spill.set_visible(false);
             return Some(pace);
         }
         let scale = self.host.scale_factor().max(1);
@@ -355,10 +402,28 @@ impl RailGlow {
             stride,
         );
         self.picture.set_paintable(Some(&texture));
+        let layer = self.layer.upgrade();
         if self.band.replace((top, bottom - top)) != (top, bottom - top) {
             self.host.queue_allocate();
+            if let Some(layer) = &layer {
+                layer.queue_allocate();
+            }
         }
         self.picture.set_visible(true);
+        if layer.is_some() {
+            let spill_width = (space_glow::SPILL * scale as f32).ceil() as i32;
+            let pixels =
+                space_glow::render_spill(&frame, scale as f32, (top * scale) as usize, rows);
+            let texture = gdk::MemoryTexture::new(
+                spill_width,
+                rows as i32,
+                gdk::MemoryFormat::R8g8b8a8Premultiplied,
+                &glib::Bytes::from_owned(pixels),
+                spill_width as usize * 4,
+            );
+            self.spill.set_paintable(Some(&texture));
+            self.spill.set_visible(true);
+        }
         Some(pace)
     }
 }

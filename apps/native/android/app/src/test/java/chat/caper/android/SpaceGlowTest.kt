@@ -30,6 +30,19 @@ class SpaceGlowTest {
         assertTrue(rim.contentToString(), rim[3] > 0.3f && rim[2] > rim[1])
     }
 
+    @Test fun onlyTheRailEdgeLineSpillsIntoTheSidebar() {
+        val tiles = floatArrayOf(34f, 84f, 134f, 184f)
+        val f = frame(tiles, 134f, 0f)
+        val edge = SpaceGlow.shade(f, tiles, 59.9f, 104f, 0.5f)
+        // Above the tab the edge's line glows a few points into the sidebar, dimmer than the line, in
+        // its colour, and is gone by SPILL.
+        val near = SpaceGlow.shade(f, tiles, 63f, 104f, 0.5f)
+        assertTrue("${near.contentToString()} ${edge.contentToString()}", near[3] > 0.1f && near[3] < edge[3] && near[2] > near[1])
+        assertTrue(SpaceGlow.shade(f, tiles, 60f + SpaceGlow.SPILL, 104f, 0.5f)[3] < 0.5f / 255f)
+        // Beside the tab, where the plate melts into the sidebar, nothing spills.
+        assertTrue(SpaceGlow.shade(f, tiles, 63f, 134f, 0.5f)[3] < 0.02f)
+    }
+
     @Test fun aMovingPlateCoatsTheTileItPasses() {
         val tiles = floatArrayOf(34f, 84f, 134f)
         // Between tiles, left of centre: bare rail at rest, liquid in motion.

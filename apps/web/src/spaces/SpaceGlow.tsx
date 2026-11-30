@@ -19,6 +19,8 @@ const hex = (value: string): Rgb => [1, 3, 5].map((i) => parseInt(value.slice(i,
 const DEFAULT_COLORS: Glow = [hex("#77a659"), hex("#4cc970")];
 /** How far above and below the plate the glow reaches, in CSS pixels. */
 const REACH = 150;
+/** How far the rail edge's line spills into the sidebar, in CSS pixels. */
+const SPILL = 16;
 /** Tiles near the plate that shape it or shade its light. */
 const MAX_TILES = 16;
 const TILE_HALF = 20;
@@ -178,11 +180,15 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uRailW, uHalf, uRadius, uY, uVel, uSince, uTime;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uVel, uSince, uTime;
 uniform vec3 uA, uB, uSidebar;
 uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
 const float REACH = ${REACH.toFixed(1)};
+const float SPILL = ${SPILL.toFixed(1)};
+// |x| rounded off within a device pixel of zero, so the rim's line never gets thinner than a pixel
+// and stays smooth instead of beading where pixel centres land on it.
+float soft(float x) { float p = 1. / uScale; return sqrt(x * x + p * p) - p; }
 float ss(float e0, float e1, float x) { float t = clamp((x - e0) / (e1 - e0), 0., 1.); return t * t * (3. - 2. * t); }
 float sdBox(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - r; }
 float smin(float a, float b, float k) { float h = clamp(.5 + .5 * (b - a) / k, 0., 1.); return mix(b, a, h) - k * h * (1. - h); }
@@ -197,8 +203,11 @@ float fbm(vec2 p) {
   return v;
 }
 void main() {
-  vec2 p = vec2(gl_FragCoord.x, uBuffer - gl_FragCoord.y) / uScale + vec2(0., uTop);
+  vec2 p = vec2(gl_FragCoord.x, uBuffer - gl_FragCoord.y) / uScale + vec2(uLeft, uTop);
   float w = uRailW, h = uHalf, cx = w * .5;
+  // Past the rail's edge is the spill: the edge's light, carried into the sidebar.
+  float beyond = max(p.x - w, 0.);
+  p.x = min(p.x, w);
   float qx = p.x - cx, qy = p.y - uY;
   float moving = clamp(abs(uVel) / 260., 0., 1.);
   float stretch = min(abs(uVel) * .02, 18.);
@@ -243,11 +252,18 @@ void main() {
   float inner = d < 0. ? max(blend, ss(-2., 0., d)) : 1.;
   float wash = fill * nearPlate * (.12 + .3 * n) * breathe * shadow * exp(-length(vec2(qx, qy)) / 52.)
     * blend;
-  float rim = exp(-abs(d) / 1.3) * edge * .95 * breathe * mix(1., shadow, .6) * inner;
+  float rim = exp(-soft(d) / 1.3) * edge * .95 * breathe * mix(1., shadow, .6) * inner;
   float haze = d >= 0. ? exp(-d / 10.) * nearPlate * .45 * breathe * shadow : 0.;
   float sweepAt = -1.5707964 + uSince * 7.;
   float off = atan(sin(angle - sweepAt), cos(angle - sweepAt));
   float sweep = exp(-off * off * 5.) * (1. - ss(.2, 1.1, uSince)) * nearPlate;
+  if (beyond > 0.) {
+    // The line's own falloff, then a long soft halo that is gone by SPILL.
+    float x = soft(beyond);
+    float s = rim * (.45 * exp(-x / 1.3) + .55 * exp(-x / 6.)) * (1. - ss(SPILL - 6., SPILL, x));
+    gl_FragColor = vec4(c * s, s);
+    return;
+  }
   float light = wash + rim + haze;
   float white = sweep * (rim * 1.3 + haze);
   float alpha = clamp(fill + light + sweep * rim, 0., 1.);
@@ -260,6 +276,7 @@ const UNIFORMS = [
   "uBuffer",
   "uScale",
   "uTop",
+  "uLeft",
   "uRailW",
   "uHalf",
   "uRadius",
@@ -317,18 +334,22 @@ function cssColor(value: string, probe: CanvasRenderingContext2D | null): Rgb {
 
 export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; activeSpaceId: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const spillCanvas = useRef<HTMLCanvasElement>(null);
   const kick = useRef<() => void>(() => {});
 
   useEffect(() => {
     const element = canvas.current;
+    const spill = spillCanvas.current;
     const rail = element?.parentElement;
-    if (!element || !rail) return;
+    if (!element || !spill || !rail) return;
     const setup = setUp(element);
     if (!setup) {
       rail.dataset.glow = "off";
       return;
     }
-    const { gl, u } = setup;
+    // The spill draws with its own context of the same shader, over the sidebar beside the rail.
+    const spillSetup = setUp(spill);
+    let spillAt = [0, 0];
     const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     let spring: Glide | undefined;
@@ -353,12 +374,13 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
       const index = items.findIndex((item) => item.dataset.active === "true");
       const id = items[index]?.dataset.spaceId;
       if (index < 0 || !rail.clientWidth) {
-        element.style.visibility = "hidden";
+        element.style.visibility = spill.style.visibility = "hidden";
         spring = undefined;
         selected = undefined;
         return;
       }
       element.style.visibility = "";
+      spill.style.visibility = spillSetup ? "" : "hidden";
       const target = tiles[index];
       if (id !== selected) {
         // The first selection appears in place; later ones travel and sweep.
@@ -390,45 +412,64 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
       // it never lengthens the rail's scroll.
       let content = 1;
       for (const child of rail.children) {
-        if (child !== element && child instanceof HTMLElement) {
+        if (child !== element && child !== spill && child instanceof HTMLElement) {
           content = Math.max(content, child.offsetTop + child.offsetHeight);
         }
       }
       const band = Math.min(REACH * 2, content);
       const top = Math.min(Math.max(0, y - REACH), content - band);
       const width = rail.clientWidth;
-      const scale = Math.min(devicePixelRatio || 1, 2);
-      const bufferWidth = Math.round(width * scale);
-      const bufferHeight = Math.round(band * scale);
-      if (element.width !== bufferWidth || element.height !== bufferHeight) {
-        element.width = bufferWidth;
-        element.height = bufferHeight;
-      }
-      element.style.height = `${band}px`;
-      element.style.transform = `translateY(${top}px)`;
+      // Device pixels, so the line stays crisp at any zoom.
+      const scale = Math.min(devicePixelRatio || 1, 4);
       const near = tiles.filter((tile) => Math.abs(tile - y) < REACH + 60).slice(0, MAX_TILES);
       const list = new Float32Array(MAX_TILES);
       list.set(near);
-      gl.viewport(0, 0, bufferWidth, bufferHeight);
-      gl.uniform1f(u.uBuffer, bufferHeight);
-      gl.uniform1f(u.uScale, scale);
-      gl.uniform1f(u.uTop, top);
-      gl.uniform1f(u.uRailW, width);
-      gl.uniform1f(u.uHalf, TILE_HALF);
-      gl.uniform1f(u.uRadius, TILE_RADIUS);
-      gl.uniform1f(u.uY, y);
-      gl.uniform1f(u.uVel, velocity);
-      gl.uniform1f(u.uSince, since);
-      // A frozen clock under reduced motion; a wrapped one keeps float precision.
-      gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);
-      gl.uniform3fv(u.uA, a);
-      gl.uniform3fv(u.uB, b);
-      gl.uniform3fv(u.uSidebar, sidebar);
-      gl.uniform1fv(u.uTiles, list);
-      gl.uniform1i(u.uCount, near.length);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const paint = (target: HTMLCanvasElement, { gl, u }: NonNullable<typeof setup>, left: number, span: number) => {
+        const bufferWidth = Math.round(span * scale);
+        const bufferHeight = Math.round(band * scale);
+        if (target.width !== bufferWidth || target.height !== bufferHeight) {
+          target.width = bufferWidth;
+          target.height = bufferHeight;
+        }
+        target.style.height = `${band}px`;
+        gl.viewport(0, 0, bufferWidth, bufferHeight);
+        gl.uniform1f(u.uBuffer, bufferHeight);
+        gl.uniform1f(u.uScale, scale);
+        gl.uniform1f(u.uTop, top);
+        gl.uniform1f(u.uLeft, left);
+        gl.uniform1f(u.uRailW, width);
+        gl.uniform1f(u.uHalf, TILE_HALF);
+        gl.uniform1f(u.uRadius, TILE_RADIUS);
+        gl.uniform1f(u.uY, y);
+        gl.uniform1f(u.uVel, velocity);
+        gl.uniform1f(u.uSince, since);
+        // A frozen clock under reduced motion; a wrapped one keeps float precision.
+        gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);
+        gl.uniform3fv(u.uA, a);
+        gl.uniform3fv(u.uB, b);
+        gl.uniform3fv(u.uSidebar, sidebar);
+        gl.uniform1fv(u.uTiles, list);
+        gl.uniform1i(u.uCount, near.length);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      };
+      element.style.transform = `translateY(${top}px)`;
+      paint(element, setup, 0, width);
+      if (spillSetup) {
+        // The spill is fixed, outside the rail's scroll clip: placed beside the rail's edge level
+        // with the band, it follows the rail's scroll by hand and stops at the rail's ends.
+        const box = rail.getBoundingClientRect();
+        const at = spill.getBoundingClientRect();
+        const origin = [at.left - spillAt[0], at.top - spillAt[1]];
+        const bandTop = box.top + rail.clientTop + top - rail.scrollTop;
+        spillAt = [box.left + rail.clientLeft + width - origin[0], bandTop - origin[1]];
+        spill.style.transform = `translate(${spillAt[0]}px, ${spillAt[1]}px)`;
+        const above = Math.max(0, box.top - bandTop);
+        const below = Math.max(0, bandTop + band - box.bottom);
+        spill.style.clipPath = `inset(${above}px 0 ${below}px 0)`;
+        paint(spill, spillSetup, width, SPILL);
+      }
       drawn = now;
 
       // Full rate while the plate moves or the light sweeps; then a slow drift at
@@ -453,6 +494,8 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
     const wake = () => kick.current();
     const resize = new ResizeObserver(wake);
     resize.observe(rail);
+    rail.addEventListener("scroll", wake, { passive: true });
+    window.addEventListener("resize", wake);
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
     reduced.addEventListener("change", wake);
@@ -462,6 +505,8 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();
+      rail.removeEventListener("scroll", wake);
+      window.removeEventListener("resize", wake);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("focus", wake);
       reduced.removeEventListener("change", wake);
@@ -479,5 +524,10 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
     kick.current();
   }, [spaces, activeSpaceId]);
 
-  return <canvas ref={canvas} className="space-glow" aria-hidden="true" />;
+  return (
+    <>
+      <canvas ref={canvas} className="space-glow" aria-hidden="true" />
+      <canvas ref={spillCanvas} className="space-glow-spill" aria-hidden="true" />
+    </>
+  );
 }
