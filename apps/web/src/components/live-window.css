@@ -58,39 +58,51 @@
   cursor: default;
 }
 .live-stage:not([data-demo-state="revealed"]) .live-scene {
-  opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  scale: 0.38;
+  scale: 0.38 0.38 0.38;
   translate: 0 18px -110px;
 }
 .live-stage[data-demo-state="popping"] .live-glow {
   transform: scale(1.12);
 }
 
-/* Reveal, once, as soon as /demo paints its first messages. Animates with
-   backwards fill so no opacity/scale/clip-path layer stays on the 3D scene
-   once it settles. */
+/* Reveal, once, as soon as /demo paints its first messages. Never animate
+   opacity on .live-scene or .live-chassis: opacity < 1 flattens preserve-3d
+   and makes the floating .live-invite pill snap outward in Z when it ends. */
 .live-stage[data-ready][data-demo-state="revealed"] .live-scene {
   animation: live-scene-bloom 0.68s cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 .live-stage[data-ready][data-demo-state="revealed"] .live-window {
   animation: live-window-bloom 0.6s cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
+.live-stage[data-ready][data-demo-state="revealed"] .live-shadow,
+.live-stage[data-ready][data-demo-state="revealed"] .live-chassis::before,
+.live-stage[data-ready][data-demo-state="revealed"] .live-chassis > [data-side],
+.live-stage[data-ready][data-demo-state="revealed"] .live-chassis-corner > span {
+  animation: live-face-in 0.24s ease-out backwards;
+}
 /* Named apart from the app's live-arrive: keyframe names are global, and the
    homepage's stylesheet stays loaded after navigating into the app. */
 @keyframes live-scene-bloom {
   from {
-    opacity: 0;
-    scale: 0.36;
+    scale: 0.36 0.36 0.36;
     translate: 0 18px -110px;
   }
 }
 @keyframes live-window-bloom {
   from {
+    opacity: 0;
     clip-path: circle(14% at 50% 50%);
   }
   to {
+    opacity: 1;
     clip-path: circle(88% at 50% 50%);
+  }
+}
+@keyframes live-face-in {
+  from {
+    opacity: 0;
   }
 }
 
@@ -531,6 +543,10 @@
 @media (prefers-reduced-motion: reduce) {
   .live-stage[data-ready][data-demo-state="revealed"] .live-scene,
   .live-stage[data-ready][data-demo-state="revealed"] .live-window,
+  .live-stage[data-ready][data-demo-state="revealed"] .live-shadow,
+  .live-stage[data-ready][data-demo-state="revealed"] .live-chassis::before,
+  .live-stage[data-ready][data-demo-state="revealed"] .live-chassis > [data-side],
+  .live-stage[data-ready][data-demo-state="revealed"] .live-chassis-corner > span,
   .live-stage[data-demo-state="revealed"] .live-invite,
   .live-invite i::after,
   .live-loader-ring {
