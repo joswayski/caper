@@ -99,7 +99,7 @@ struct CaperMoodCount {
     count: i64,
 }
 
-const ALLOWED_MOODS: [&str; 10] = [
+const ALLOWED_MOODS: [&str; 13] = [
     "happy",
     "giggle",
     "surprised",
@@ -109,6 +109,9 @@ const ALLOWED_MOODS: [&str; 10] = [
     "smug",
     "starry",
     "sleepy",
+    "yay",
+    "wink",
+    "cool",
     "dizzy",
 ];
 

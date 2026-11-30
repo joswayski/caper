@@ -239,6 +239,9 @@ pub enum Mood {
     Giggle,
     Surprised,
     Sleepy,
+    Yay,
+    Wink,
+    Cool,
 }
 
 const RELEASE_MOOD_CYCLE: [Mood; 16] = [
@@ -260,6 +263,27 @@ const RELEASE_MOOD_CYCLE: [Mood; 16] = [
     Mood::Smug,
 ];
 
+/// Faces for a real pull that wasn't hard enough to fling.
+const PULL_MOOD_CYCLE: [Mood; 10] = [
+    Mood::Yay,
+    Mood::Wink,
+    Mood::Cool,
+    Mood::Giggle,
+    Mood::Starry,
+    Mood::Yay,
+    Mood::Surprised,
+    Mood::Wink,
+    Mood::Love,
+    Mood::Cool,
+];
+
+/// Release thresholds in caper radii, matching web: a pull must travel past
+/// `PULL_TRAVEL`, and only a big stretch or a long drag flings.
+const STRETCHED_FACE_STRETCH: f32 = 0.6;
+const PULL_TRAVEL: f32 = 0.4;
+const FLING_STRETCH: f32 = 0.95;
+const FLING_TRAVEL: f32 = 1.6;
+
 const FLING_CALLOUTS: [&str; 4] = ["wheee!", "spinny!", "woozy!", "weee!"];
 const RAPID_DIZZY_CALLOUTS: [&str; 3] = ["whoaaa!", "too fast!", "so dizzy!"];
 
@@ -278,6 +302,9 @@ fn callout_for_mood(mood: Mood, pokes: u32) -> &'static str {
         Mood::Smug => pick_word(&["heh.", "smooth.", "nice."], pokes),
         Mood::Starry => pick_word(&["sparkly!", "ooh!", "shiny!"], pokes),
         Mood::Sleepy => pick_word(&["yawn…", "cozy…", "zzz"], pokes),
+        Mood::Yay => pick_word(&["yay!", "sproing!", "again!"], pokes),
+        Mood::Wink => pick_word(&["wink!", "gotcha~", "hehe ;)"], pokes),
+        Mood::Cool => pick_word(&["cool.", "chill.", "no sweat."], pokes),
         Mood::Dizzy => pick_word(&FLING_CALLOUTS, pokes),
         _ => pick_word(&POKE_CALLOUTS, pokes),
     }
@@ -477,6 +504,9 @@ impl SquishyCaper {
                 Mood::Giggle => "hey, that tickles!".to_owned(),
                 Mood::Surprised => "whoa, boop!".to_owned(),
                 Mood::Sleepy => "five more minutes…".to_owned(),
+                Mood::Yay => "again, again!".to_owned(),
+                Mood::Wink => "you're fun ;)".to_owned(),
+                Mood::Cool => "stretched, not stirred.".to_owned(),
                 _ if self.pokes >= 10 => format!("{} squishes! new record?", self.pokes),
                 _ if self.pokes >= 6 => "okay okay, still loading!".to_owned(),
                 _ if self.pokes >= 3 => "hey, that tickles!".to_owned(),
@@ -512,6 +542,9 @@ impl SquishyCaper {
                 Mood::Smug,
                 Mood::Surprised,
                 Mood::Sleepy,
+                Mood::Yay,
+                Mood::Wink,
+                Mood::Cool,
             ];
             self.mood = cycle[(self.pokes as usize - 1) % cycle.len()];
             self.mood_timer = 1.6;
@@ -548,7 +581,7 @@ impl SquishyCaper {
         self.drag_target_x = next_x;
         self.drag_target_y = next_y;
 
-        self.mood = if next_x.hypot(next_y) > 0.42 {
+        self.mood = if next_x.hypot(next_y) > STRETCHED_FACE_STRETCH {
             Mood::Stretched
         } else {
             Mood::Squished
@@ -573,7 +606,8 @@ impl SquishyCaper {
             return false;
         }
 
-        let flung = stretch > 0.58 || self.drag_travel > 0.72;
+        let flung = stretch > FLING_STRETCH || self.drag_travel > FLING_TRAVEL;
+        let pulled = self.drag_travel > PULL_TRAVEL;
 
         let since_last = self.elapsed - self.last_poke_elapsed;
         self.rapid_pokes = if since_last < 0.85 {
@@ -614,8 +648,14 @@ impl SquishyCaper {
             } else {
                 -1.0
             };
-            let mood = RELEASE_MOOD_CYCLE[(self.pokes as usize - 1) % RELEASE_MOOD_CYCLE.len()];
+            let cycle: &[Mood] = if pulled {
+                &PULL_MOOD_CYCLE
+            } else {
+                &RELEASE_MOOD_CYCLE
+            };
+            let mood = cycle[(self.pokes as usize - 1) % cycle.len()];
             let spin_boost = match mood {
+                _ if pulled => 5.2,
                 Mood::Blep | Mood::Starry => 4.5,
                 Mood::Sleepy => 1.8,
                 _ => 3.2,
@@ -623,15 +663,16 @@ impl SquishyCaper {
             self.spin_v += dir * spin_boost;
             self.mood = mood;
             self.mood_timer = match mood {
+                _ if pulled => 1.9,
                 Mood::Blep | Mood::Love | Mood::Starry => 1.9,
                 _ => 1.6,
             };
             let bias = match mood {
                 Mood::Love | Mood::Shy => Some(ParticleKind::Heart),
-                Mood::Starry => Some(ParticleKind::Star),
+                Mood::Starry | Mood::Yay | Mood::Wink => Some(ParticleKind::Star),
                 _ => None,
             };
-            let count = if matches!(mood, Mood::Love | Mood::Starry) {
+            let count = if matches!(mood, Mood::Love | Mood::Starry | Mood::Yay) {
                 6
             } else {
                 4
@@ -658,9 +699,9 @@ impl SquishyCaper {
         );
         if !self.reduced_motion {
             if fling {
-                self.pull_x = 0.82;
-                self.pull_y = -0.34;
-                self.drag_travel = 0.9;
+                self.pull_x = 1.0;
+                self.pull_y = -0.42;
+                self.drag_travel = 1.8;
             } else {
                 self.squish = 0.36;
                 self.pull_x = if self.pokes.is_multiple_of(2) {
@@ -1025,6 +1066,8 @@ impl SquishyCaper {
                 | Mood::Starry
                 | Mood::Shy
                 | Mood::Giggle
+                | Mood::Yay
+                | Mood::Wink
         )
     }
 }
@@ -1270,6 +1313,34 @@ mod tests {
         }
         assert!(c.blush_opacity() > 0.2);
         assert!(!c.particles.is_empty());
+    }
+
+    #[test]
+    fn medium_pulls_cycle_new_faces_instead_of_always_flinging() {
+        let mut c = SquishyCaper::new(false);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            c.step(0.05);
+            c.elapsed += 1.0; // spaced out, so no rapid-poke burst
+            c.press(0.0, 0.0);
+            // About 0.9 radii: a fling before, an ordinary finger drag on a small mobile caper.
+            c.move_pointer(0.75, -0.5);
+            for _ in 0..20 {
+                c.step(0.016);
+            }
+            assert!(!c.release());
+            seen.push(c.mood);
+        }
+        assert_eq!(
+            seen,
+            [
+                Mood::Yay,
+                Mood::Wink,
+                Mood::Cool,
+                Mood::Giggle,
+                Mood::Starry
+            ]
+        );
     }
 
     #[test]

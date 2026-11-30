@@ -14,6 +14,7 @@ public final class SquishyCaperEngine {
     public enum Mood: Equatable {
         case idle, squished, stretched, happy, blep, dizzy, worried
         case love, starry, smug, shy, giggle, surprised, sleepy
+        case yay, wink, cool
     }
 
     public enum ParticleKind {
@@ -68,6 +69,16 @@ public final class SquishyCaperEngine {
         .happy, .giggle, .surprised, .shy, .blep, .love, .smug, .starry,
         .happy, .shy, .giggle, .sleepy, .starry, .blep, .love, .smug,
     ]
+    /// Faces for a real pull that wasn't hard enough to fling.
+    private static let pullMoodCycle: [Mood] = [
+        .yay, .wink, .cool, .giggle, .starry, .yay, .surprised, .wink, .love, .cool,
+    ]
+    /// Release thresholds in caper radii, matching web: a pull must travel past `pullTravel`,
+    /// and only a big stretch or a long drag flings.
+    static let stretchedFaceStretch: CGFloat = 0.6
+    static let pullTravel: CGFloat = 0.4
+    static let flingStretch: CGFloat = 0.95
+    static let flingTravel: CGFloat = 1.6
     private static let flingCallouts = ["wheee!", "spinny!", "woozy!", "weee!"]
     private static let rapidDizzyCallouts = ["whoaaa!", "too fast!", "so dizzy!"]
 
@@ -86,6 +97,9 @@ public final class SquishyCaperEngine {
         case .smug: return pickWord(["heh.", "smooth.", "nice."], pokes: pokes)
         case .starry: return pickWord(["sparkly!", "ooh!", "shiny!"], pokes: pokes)
         case .sleepy: return pickWord(["yawn…", "cozy…", "zzz"], pokes: pokes)
+        case .yay: return pickWord(["yay!", "sproing!", "again!"], pokes: pokes)
+        case .wink: return pickWord(["wink!", "gotcha~", "hehe ;)"], pokes: pokes)
+        case .cool: return pickWord(["cool.", "chill.", "no sweat."], pokes: pokes)
         case .dizzy: return pickWord(flingCallouts, pokes: pokes)
         default: return pickWord(pokeCallouts, pokes: pokes)
         }
@@ -202,6 +216,7 @@ public final class SquishyCaperEngine {
     public var showBlush: Bool {
         mood == .squished || mood == .happy || mood == .blep || mood == .dizzy
             || mood == .love || mood == .starry || mood == .shy || mood == .giggle
+            || mood == .yay || mood == .wink
     }
     public var blushOpacity: CGFloat {
         if error { return 0 }
@@ -246,6 +261,9 @@ public final class SquishyCaperEngine {
             if mood == .giggle { return "hey, that tickles!" }
             if mood == .surprised { return "whoa, boop!" }
             if mood == .sleepy { return "five more minutes…" }
+            if mood == .yay { return "again, again!" }
+            if mood == .wink { return "you're fun ;)" }
+            if mood == .cool { return "stretched, not stirred." }
             if pokes >= 10 { return "\(pokes) squishes! new record?" }
             if pokes >= 6 { return "okay okay, still loading!" }
             if pokes >= 3 { return "hey, that tickles!" }
@@ -266,7 +284,7 @@ public final class SquishyCaperEngine {
 
         if reducedMotion {
             pokes += 1
-            let cycle: [Mood] = [.happy, .giggle, .blep, .love, .starry, .shy, .smug, .surprised, .sleepy]
+            let cycle: [Mood] = [.happy, .giggle, .blep, .love, .starry, .shy, .smug, .surprised, .sleepy, .yay, .wink, .cool]
             mood = cycle[(pokes - 1) % cycle.count]
             moodTimer = 1.6
             callout = Callout(
@@ -292,7 +310,7 @@ public final class SquishyCaperEngine {
         let nextY = Self.rubberBand(dy * 0.95, limit: 1.15)
         dragTravel = max(dragTravel, hypot(dx, dy))
         dragTarget = CGPoint(x: nextX, y: nextY)
-        mood = hypot(nextX, nextY) > 0.42 ? .stretched : .squished
+        mood = hypot(nextX, nextY) > Self.stretchedFaceStretch ? .stretched : .squished
     }
 
     public func leave() {
@@ -307,7 +325,8 @@ public final class SquishyCaperEngine {
         lastPower = Self.squishPower(stretch: max(stretch, dragTravel * 0.8), holdSec: elapsed - pressedAt)
         if reducedMotion { return false }
 
-        let flung = stretch > 0.58 || dragTravel > 0.72
+        let flung = stretch > Self.flingStretch || dragTravel > Self.flingTravel
+        let pulled = dragTravel > Self.pullTravel
 
         let sinceLast = elapsed - lastPokeElapsed
         rapidPokes = sinceLast < 0.85 ? rapidPokes + 1 : 1
@@ -335,13 +354,15 @@ public final class SquishyCaperEngine {
             )
         } else {
             let dir: CGFloat = pokes.isMultiple(of: 2) ? 1 : -1
-            let nextMood = Self.releaseMoodCycle[(pokes - 1) % Self.releaseMoodCycle.count]
-            let spinBoost: CGFloat = (nextMood == .blep || nextMood == .starry) ? 4.5 : (nextMood == .sleepy ? 1.8 : 3.2)
+            let cycle = pulled ? Self.pullMoodCycle : Self.releaseMoodCycle
+            let nextMood = cycle[(pokes - 1) % cycle.count]
+            let spinBoost: CGFloat = pulled ? 5.2 : (nextMood == .blep || nextMood == .starry) ? 4.5 : (nextMood == .sleepy ? 1.8 : 3.2)
             spinVelocity += dir * spinBoost
             mood = nextMood
-            moodTimer = (nextMood == .blep || nextMood == .love || nextMood == .starry) ? 1.9 : 1.6
-            let bias: ParticleKind? = (nextMood == .love || nextMood == .shy) ? .heart : (nextMood == .starry ? .star : nil)
-            let count = (nextMood == .love || nextMood == .starry) ? 6 : 4
+            moodTimer = (pulled || nextMood == .blep || nextMood == .love || nextMood == .starry) ? 1.9 : 1.6
+            let bias: ParticleKind? = (nextMood == .love || nextMood == .shy)
+                ? .heart : (nextMood == .starry || nextMood == .yay || nextMood == .wink ? .star : nil)
+            let count = (nextMood == .love || nextMood == .starry || nextMood == .yay) ? 6 : 4
             spawnParticles(count: count, bias: bias)
             callout = Callout(
                 text: Self.calloutForMood(nextMood, pokes: pokes),
@@ -364,8 +385,8 @@ public final class SquishyCaperEngine {
         press(nx: fling ? 0.8 : 0, ny: fling ? -0.3 : 0.1)
         if !reducedMotion {
             if fling {
-                pull = CGPoint(x: 0.82, y: -0.34)
-                dragTravel = 0.9
+                pull = CGPoint(x: 1.0, y: -0.42)
+                dragTravel = 1.8
             } else {
                 squish = 0.36
                 pull = CGPoint(x: pokes.isMultiple(of: 2) ? 0.16 : -0.16, y: 0.12)
@@ -700,6 +721,12 @@ public enum SquishyCaperRenderer {
         let isBlinking = engine.mood == .idle && engine.blinkProgress > 0.35
         let eyeScaleY: CGFloat = isBlinking ? max(0.14, 1 - engine.blinkProgress * 0.9) : 1
 
+        if engine.mood == .cool {
+            ctx.setStrokeColor(ink); ctx.setLineWidth(2.3 * scale); ctx.setLineCap(.round)
+            ctx.move(to: leftEye)
+            ctx.addLine(to: rightEye)
+            ctx.strokePath()
+        }
         drawEye(in: ctx, at: leftEye, mood: engine.mood, isLeft: true, scale: scale, eyeScaleY: eyeScaleY, elapsed: engine.elapsed, tilt: tilt, ink: ink, glint: glint)
         drawEye(in: ctx, at: rightEye, mood: engine.mood, isLeft: false, scale: scale, eyeScaleY: eyeScaleY, elapsed: engine.elapsed, tilt: tilt, ink: ink, glint: glint)
         drawMouth(in: ctx, at: mouth, mood: engine.mood, scale: scale, tilt: tilt, ink: ink)
@@ -797,7 +824,35 @@ public enum SquishyCaperRenderer {
                 if i == 0 { ctx.move(to: p) } else { ctx.addLine(to: p) }
             }
             ctx.strokePath()
-        case .blep:
+        case .yay:
+            ctx.rotate(by: tilt)
+            ctx.setFillColor(ink)
+            ctx.fillEllipse(in: CGRect(x: -5.8 * scale, y: -5.6 * scale, width: 11.6 * scale, height: 11.6 * scale))
+            ctx.setFillColor(glint)
+            ctx.fillEllipse(in: CGRect(x: -3.9 * scale, y: -3.8 * scale, width: 4 * scale, height: 4 * scale))
+            ctx.fillEllipse(in: CGRect(x: 0.9 * scale, y: 0.7 * scale, width: 2 * scale, height: 2 * scale))
+        case .cool:
+            // Sunglasses lens; the bridge between the lenses is drawn with the face.
+            ctx.rotate(by: tilt)
+            let lens = CGMutablePath()
+            lens.move(to: CGPoint(x: -6.4 * scale, y: -3.2 * scale))
+            lens.addLine(to: CGPoint(x: 6.4 * scale, y: -3.2 * scale))
+            lens.addCurve(to: CGPoint(x: 0, y: 4.6 * scale), control1: CGPoint(x: 6.4 * scale, y: 2.4 * scale), control2: CGPoint(x: 4.2 * scale, y: 4.6 * scale))
+            lens.addCurve(to: CGPoint(x: -6.4 * scale, y: -3.2 * scale), control1: CGPoint(x: -4.2 * scale, y: 4.6 * scale), control2: CGPoint(x: -6.4 * scale, y: 2.4 * scale))
+            lens.closeSubpath()
+            ctx.addPath(lens)
+            ctx.setFillColor(ink)
+            ctx.fillPath()
+            let shine = CGMutablePath()
+            shine.addLines(between: [
+                CGPoint(x: -4.2 * scale, y: -1.8 * scale), CGPoint(x: -2.4 * scale, y: -1.8 * scale),
+                CGPoint(x: -3.6 * scale, y: 1.6 * scale), CGPoint(x: -4.8 * scale, y: 1.6 * scale),
+            ])
+            shine.closeSubpath()
+            ctx.addPath(shine)
+            ctx.setFillColor(glint)
+            ctx.fillPath()
+        case .blep, .wink:
             if isLeft {
                 ctx.setFillColor(ink)
                 ctx.fillEllipse(in: CGRect(x: -5 * scale, y: -5 * scale, width: 10 * scale, height: 10 * scale))
@@ -965,7 +1020,27 @@ public enum SquishyCaperRenderer {
             ctx.move(to: CGPoint(x: -5.5 * scale, y: 3.2 * scale))
             ctx.addQuadCurve(to: CGPoint(x: 5.5 * scale, y: 3.2 * scale), control: CGPoint(x: 0, y: -2.5 * scale))
             ctx.strokePath()
-        case .smug:
+        case .yay:
+            let open = CGMutablePath()
+            open.move(to: CGPoint(x: -7.8 * scale, y: -1.6 * scale))
+            open.addLine(to: CGPoint(x: 7.8 * scale, y: -1.6 * scale))
+            open.addQuadCurve(to: CGPoint(x: -7.8 * scale, y: -1.6 * scale), control: CGPoint(x: 0, y: 12.4 * scale))
+            open.closeSubpath()
+            ctx.addPath(open)
+            ctx.setFillColor(ink)
+            ctx.fillPath()
+            ctx.setFillColor(CGColor(srgbRed: 232 / 255, green: 114 / 255, blue: 130 / 255, alpha: 1))
+            ctx.fillEllipse(in: CGRect(x: -3.2 * scale, y: 2 * scale, width: 6.4 * scale, height: 3.2 * scale))
+        case .wink:
+            let open = CGMutablePath()
+            open.move(to: CGPoint(x: -6.6 * scale, y: -1.2 * scale))
+            open.addLine(to: CGPoint(x: 7.2 * scale, y: -2.6 * scale))
+            open.addQuadCurve(to: CGPoint(x: -6.6 * scale, y: -1.2 * scale), control: CGPoint(x: 1.6 * scale, y: 9.6 * scale))
+            open.closeSubpath()
+            ctx.addPath(open)
+            ctx.setFillColor(ink)
+            ctx.fillPath()
+        case .smug, .cool:
             ctx.setStrokeColor(ink); ctx.setLineWidth(3.2 * scale)
             ctx.move(to: CGPoint(x: -5.5 * scale, y: 1.6 * scale))
             ctx.addQuadCurve(to: CGPoint(x: 6.8 * scale, y: -2.2 * scale), control: CGPoint(x: 1.2 * scale, y: 3.8 * scale))

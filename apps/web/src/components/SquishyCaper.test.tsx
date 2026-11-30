@@ -267,6 +267,22 @@ test("rapid clicking cycles through diverse emotions instead of spamming dizzy/w
   expect(seenCallouts.size).toBeGreaterThanOrEqual(8);
 });
 
+test("medium pulls cycle new faces instead of always flinging into dizzy", () => {
+  const state = createSquishyState();
+  const seen = new Set<string>();
+  for (let i = 0; i < 5; i++) {
+    stepSquishy(state, 1); // spaced out, so no rapid-poke burst
+    pressSquishy(state, 0, 0);
+    // About 0.9 radii: a fling before, an ordinary finger drag on a small mobile caper.
+    moveSquishy(state, 0.75, -0.5);
+    for (let step = 0; step < 20; step++) stepSquishy(state, 0.016);
+    expect(releaseSquishy(state).flung).toBe(false);
+    seen.add(state.mood);
+  }
+  expect(seen.has("dizzy")).toBe(false);
+  expect([...seen].sort()).toEqual(["cool", "giggle", "starry", "wink", "yay"]);
+});
+
 test("drag release recovers cleanly via window pointerup, blur, lostpointercapture, and buttons===0", async () => {
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");

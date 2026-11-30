@@ -399,6 +399,14 @@ fn draw_caper(cr: &cairo::Context, width: f64, height: f64, state: &SquishyCaper
         1.0
     };
 
+    if state.mood == Mood::Cool {
+        cr.set_source_rgb(22.0 / 255.0, 33.0 / 255.0, 17.0 / 255.0);
+        cr.set_line_width(2.3 * scale);
+        cr.move_to(left_eye.0, left_eye.1);
+        cr.line_to(right_eye.0, right_eye.1);
+        let _ = cr.stroke();
+    }
+
     draw_eye(
         cr,
         left_eye,
@@ -544,7 +552,47 @@ fn draw_eye(
             }
             let _ = cr.stroke();
         }
-        Mood::Blep => {
+        Mood::Yay => {
+            cr.rotate(tilt);
+            cr.arc(0.0, 0.2 * scale, 5.8 * scale, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.set_source_rgb(244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0);
+            cr.arc(-1.9 * scale, -1.8 * scale, 2.0 * scale, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(1.9 * scale, 1.7 * scale, 1.0 * scale, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        Mood::Cool => {
+            cr.rotate(tilt);
+            cr.move_to(-6.4 * scale, -3.2 * scale);
+            cr.line_to(6.4 * scale, -3.2 * scale);
+            cr.curve_to(
+                6.4 * scale,
+                2.4 * scale,
+                4.2 * scale,
+                4.6 * scale,
+                0.0,
+                4.6 * scale,
+            );
+            cr.curve_to(
+                -4.2 * scale,
+                4.6 * scale,
+                -6.4 * scale,
+                2.4 * scale,
+                -6.4 * scale,
+                -3.2 * scale,
+            );
+            cr.close_path();
+            let _ = cr.fill();
+            cr.set_source_rgb(244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0);
+            cr.move_to(-4.2 * scale, -1.8 * scale);
+            cr.line_to(-2.4 * scale, -1.8 * scale);
+            cr.line_to(-3.6 * scale, 1.6 * scale);
+            cr.line_to(-4.8 * scale, 1.6 * scale);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        Mood::Blep | Mood::Wink => {
             if is_left {
                 cr.arc(0.0, 0.0, 5.0 * scale, 0.0, 2.0 * PI);
                 let _ = cr.fill();
@@ -802,7 +850,42 @@ fn draw_mouth(cr: &cairo::Context, pt: (f64, f64), mood: Mood, scale: f64, tilt:
             );
             let _ = cr.stroke();
         }
-        Mood::Smug => {
+        Mood::Yay => {
+            cr.move_to(-7.8 * scale, -1.6 * scale);
+            cr.line_to(7.8 * scale, -1.6 * scale);
+            cr.curve_to(
+                3.6 * scale,
+                10.8 * scale,
+                -3.6 * scale,
+                10.8 * scale,
+                -7.8 * scale,
+                -1.6 * scale,
+            );
+            cr.close_path();
+            let _ = cr.fill();
+            let _ = cr.save();
+            cr.translate(0.0, 3.6 * scale);
+            cr.scale(3.2 * scale, 1.6 * scale);
+            cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * PI);
+            let _ = cr.restore();
+            cr.set_source_rgb(232.0 / 255.0, 114.0 / 255.0, 130.0 / 255.0);
+            let _ = cr.fill();
+        }
+        Mood::Wink => {
+            cr.move_to(-6.6 * scale, -1.2 * scale);
+            cr.line_to(7.2 * scale, -2.6 * scale);
+            cr.curve_to(
+                4.8 * scale,
+                8.0 * scale,
+                -2.4 * scale,
+                8.0 * scale,
+                -6.6 * scale,
+                -1.2 * scale,
+            );
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        Mood::Smug | Mood::Cool => {
             cr.set_line_width(3.2 * scale);
             cr.move_to(-5.5 * scale, 1.6 * scale);
             cr.curve_to(

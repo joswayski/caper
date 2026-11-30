@@ -144,13 +144,9 @@
 }
 .stats-country-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 28px;
-}
-@media (max-width: 640px) {
-  .stats-country-list {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  max-width: 480px;
 }
 .stats-country-list li {
   display: grid;
@@ -203,4 +199,10 @@
   from {
     transform: translateY(0);
   }
+}
+
+/* A live Caper beside its squish count: the canvas's wiggle room overlaps the line instead of growing it. */
+.stats-squishy {
+  flex-shrink: 0;
+  margin: -36px -24px -36px -14px;
 }

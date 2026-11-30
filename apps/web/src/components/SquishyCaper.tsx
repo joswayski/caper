@@ -100,6 +100,9 @@ const REPORTABLE_MOODS = new Set<SquishyMood>([
   "smug",
   "starry",
   "sleepy",
+  "yay",
+  "wink",
+  "cool",
   "dizzy",
 ]);
 
@@ -198,7 +201,32 @@ function buildEyeNode(
         transform: `rotate(${spin} ${x} ${y})`,
       });
     }
-    case "blep": {
+    case "yay": {
+      const g = svgEl("g", { transform: `rotate(${tiltDeg} ${x} ${y})` });
+      g.append(
+        svgEl("circle", { cx: x, cy: y + 0.2, r: 5.8, class: "squishy-caper-face-fill" }),
+        svgEl("circle", { cx: x - 1.9, cy: y - 1.8, r: 2.0, class: "squishy-caper-eye-glint" }),
+        svgEl("circle", { cx: x + 1.9, cy: y + 1.7, r: 1.0, class: "squishy-caper-eye-glint" }),
+      );
+      return g;
+    }
+    case "cool": {
+      // Sunglasses lens; the bridge between the lenses is drawn with the face.
+      const g = svgEl("g", { transform: `rotate(${tiltDeg} ${x} ${y})` });
+      g.append(
+        svgEl("path", {
+          d: `M ${x - 6.4} ${y - 3.2} L ${x + 6.4} ${y - 3.2} C ${x + 6.4} ${y + 2.4}, ${x + 4.2} ${y + 4.6}, ${x} ${y + 4.6} C ${x - 4.2} ${y + 4.6}, ${x - 6.4} ${y + 2.4}, ${x - 6.4} ${y - 3.2} Z`,
+          class: "squishy-caper-face-fill",
+        }),
+        svgEl("path", {
+          d: `M ${x - 4.2} ${y - 1.8} L ${x - 2.4} ${y - 1.8} L ${x - 3.6} ${y + 1.6} L ${x - 4.8} ${y + 1.6} Z`,
+          class: "squishy-caper-eye-glint",
+        }),
+      );
+      return g;
+    }
+    case "blep":
+    case "wink": {
       if (isLeft) {
         const g = svgEl("g", {});
         g.append(
@@ -357,7 +385,25 @@ function buildMouthNode(x: number, y: number, mood: SquishyMood, tiltDeg: number
         class: "squishy-caper-face-stroke-thin",
         transform: `rotate(${tiltDeg} ${x} ${y})`,
       });
+    case "yay": {
+      const g = svgEl("g", { transform: `rotate(${tiltDeg} ${x} ${y})` });
+      g.append(
+        svgEl("path", {
+          d: `M ${x - 7.8} ${y - 1.6} L ${x + 7.8} ${y - 1.6} Q ${x} ${y + 12.4} ${x - 7.8} ${y - 1.6} Z`,
+          class: "squishy-caper-mouth-open",
+        }),
+        svgEl("ellipse", { cx: x, cy: y + 3.6, rx: 3.2, ry: 1.6, class: "squishy-caper-tongue" }),
+      );
+      return g;
+    }
+    case "wink":
+      return svgEl("path", {
+        d: `M ${x - 6.6} ${y - 1.2} L ${x + 7.2} ${y - 2.6} Q ${x + 1.6} ${y + 9.6} ${x - 6.6} ${y - 1.2} Z`,
+        class: "squishy-caper-mouth-open",
+        transform: `rotate(${tiltDeg} ${x} ${y})`,
+      });
     case "smug":
+    case "cool":
       return svgEl("path", {
         d: `M ${x - 5.5} ${y + 1.6} Q ${x + 1.2} ${y + 3.8} ${x + 6.8} ${y - 2.2}`,
         class: "squishy-caper-face-stroke",
@@ -549,6 +595,14 @@ export default function SquishyCaper({
         nodes.push(blushGroup);
       }
 
+      if (state.mood === "cool") {
+        nodes.push(
+          svgEl("path", {
+            d: `M ${leftEye.x} ${leftEye.y} L ${rightEye.x} ${rightEye.y}`,
+            class: "squishy-caper-face-stroke-thin",
+          }),
+        );
+      }
       nodes.push(
         buildEyeNode(leftEye.x, leftEye.y, state.mood, true, eyeScaleY, state.elapsed, tiltDeg),
         buildEyeNode(rightEye.x, rightEye.y, state.mood, false, eyeScaleY, state.elapsed, tiltDeg),

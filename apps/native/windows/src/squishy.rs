@@ -206,6 +206,9 @@ pub fn draw(
             1.0
         };
 
+        if state.mood == Mood::Cool {
+            dc.DrawLine(left_eye, right_eye, &ink, 2.3 * scale, &round_style);
+        }
         draw_eye(
             &factory,
             dc,
@@ -486,7 +489,55 @@ unsafe fn draw_eye(
                 s.Close()?;
                 dc.DrawGeometry(&path, ink, 2.2 * scale, round);
             }
-            Mood::Blep => {
+            Mood::Yay => {
+                dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
+                let dot = |x: f32, y: f32, r: f32| D2D1_ELLIPSE {
+                    point: Vector2 {
+                        X: pt.X + x * scale,
+                        Y: pt.Y + y * scale,
+                    },
+                    radiusX: r * scale,
+                    radiusY: r * scale,
+                };
+                dc.FillEllipse(&dot(0.0, 0.2, 5.8), ink);
+                dc.FillEllipse(&dot(-1.9, -1.8, 2.0), glint);
+                dc.FillEllipse(&dot(1.9, 1.7, 1.0), glint);
+            }
+            Mood::Cool => {
+                // Sunglasses lens; the bridge between the lenses is drawn with the face.
+                dc.SetTransform(&(rotate_around(tilt_deg, pt.X, pt.Y) * *base));
+                let at = |x: f32, y: f32| Vector2 {
+                    X: pt.X + x * scale,
+                    Y: pt.Y + y * scale,
+                };
+                let lens = factory.CreatePathGeometry()?;
+                let s = lens.Open()?;
+                s.BeginFigure(at(-6.4, -3.2), D2D1_FIGURE_BEGIN_FILLED);
+                s.AddLine(at(6.4, -3.2));
+                s.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: at(6.4, 2.4),
+                    point2: at(4.2, 4.6),
+                    point3: at(0.0, 4.6),
+                });
+                s.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: at(-4.2, 4.6),
+                    point2: at(-6.4, 2.4),
+                    point3: at(-6.4, -3.2),
+                });
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                s.Close()?;
+                dc.FillGeometry(&lens, ink, None);
+                let shine = factory.CreatePathGeometry()?;
+                let s = shine.Open()?;
+                s.BeginFigure(at(-4.2, -1.8), D2D1_FIGURE_BEGIN_FILLED);
+                s.AddLine(at(-2.4, -1.8));
+                s.AddLine(at(-3.6, 1.6));
+                s.AddLine(at(-4.8, 1.6));
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                s.Close()?;
+                dc.FillGeometry(&shine, glint, None);
+            }
+            Mood::Blep | Mood::Wink => {
                 if is_left {
                     dc.FillEllipse(
                         &D2D1_ELLIPSE {
@@ -1011,7 +1062,44 @@ unsafe fn draw_mouth(
                 s.Close()?;
                 dc.DrawGeometry(&frown, ink, 2.3 * scale, round);
             }
-            Mood::Smug => {
+            Mood::Yay => {
+                let at = |x: f32, y: f32| Vector2 {
+                    X: pt.X + x * scale,
+                    Y: pt.Y + y * scale,
+                };
+                let open = factory.CreatePathGeometry()?;
+                let s = open.Open()?;
+                s.BeginFigure(at(-7.8, -1.6), D2D1_FIGURE_BEGIN_FILLED);
+                s.AddLine(at(7.8, -1.6));
+                add_quad(&s, at(7.8, -1.6), at(0.0, 12.4), at(-7.8, -1.6));
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                s.Close()?;
+                dc.FillGeometry(&open, ink, None);
+                let pink = dc.CreateSolidColorBrush(&color(0xE87282, 1.0), None)?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: at(0.0, 3.6),
+                        radiusX: 3.2 * scale,
+                        radiusY: 1.6 * scale,
+                    },
+                    &pink,
+                );
+            }
+            Mood::Wink => {
+                let at = |x: f32, y: f32| Vector2 {
+                    X: pt.X + x * scale,
+                    Y: pt.Y + y * scale,
+                };
+                let open = factory.CreatePathGeometry()?;
+                let s = open.Open()?;
+                s.BeginFigure(at(-6.6, -1.2), D2D1_FIGURE_BEGIN_FILLED);
+                s.AddLine(at(7.2, -2.6));
+                add_quad(&s, at(7.2, -2.6), at(1.6, 9.6), at(-6.6, -1.2));
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                s.Close()?;
+                dc.FillGeometry(&open, ink, None);
+            }
+            Mood::Smug | Mood::Cool => {
                 let smirk = factory.CreatePathGeometry()?;
                 let s = smirk.Open()?;
                 let p0 = Vector2 {

@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import AccountNav from "../account/AccountNav";
 import { getAccount, type Account } from "../account/client";
 import { emojiAsset, emojiCode } from "../chat/emoji";
+import SquishyCaper from "../components/SquishyCaper";
 import Wordmark from "../components/Wordmark";
 import "./stats.css";
 
@@ -89,6 +90,8 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
   // Asked from the browser, never during the render: the page is cached publicly.
   const [account, setAccount] = useState<Account | null>();
   const [mySquishes, setMySquishes] = useState<AccountSquishes | null>(null);
+  // Squishes on this page's Caper, counted the moment they happen (it reports them like every Caper).
+  const [pageSquishes, setPageSquishes] = useState(0);
   useEffect(() => {
     setNow(Date.now());
     const interval = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -134,11 +137,15 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
   }, [initial]);
 
   const updatedLabel = stats && now !== null ? formatUpdatedAt(stats.updatedAt, now) : null;
+  const mine =
+    account && (mySquishes || pageSquishes > 0)
+      ? { squishes: (mySquishes?.squishes ?? 0) + pageSquishes, flings: mySquishes?.flings ?? 0 }
+      : mySquishes;
   const totalSquishes =
     stats === null
       ? undefined
-      : stats.caperSquishes !== undefined || (mySquishes?.squishes ?? 0) > 0
-        ? Math.max(stats.caperSquishes ?? 0, mySquishes?.squishes ?? 0)
+      : stats.caperSquishes !== undefined || (mine?.squishes ?? 0) > 0 || pageSquishes > 0
+        ? Math.max((stats.caperSquishes ?? 0) + pageSquishes, mine?.squishes ?? 0)
         : undefined;
 
   return (
@@ -222,8 +229,22 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
             </Stat>
           )}
           {(!stats || totalSquishes !== undefined) && (
-            <Stat name="Caper squishes" value={totalSquishes}>
-              {stats && <Parts parts={squishParts(mySquishes)} />}
+            <Stat
+              name="Caper squishes"
+              value={totalSquishes}
+              aside={
+                <SquishyCaper
+                  size={88}
+                  showCaption={false}
+                  reportClient="web"
+                  className="stats-squishy"
+                  onInteraction={({ type }) => {
+                    if (type === "press" || type === "poke") setPageSquishes((count) => count + 1);
+                  }}
+                />
+              }
+            >
+              {stats && <Parts parts={squishParts(mine)} />}
             </Stat>
           )}
           {stats?.caperCountries && stats.caperCountries.length > 0 && (
@@ -252,11 +273,19 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
   );
 }
 
-function Stat({ name, value, children }: Readonly<{ name: string; value: number | undefined; children?: ReactNode }>) {
+function Stat({
+  name,
+  value,
+  aside,
+  children,
+}: Readonly<{ name: string; value: number | undefined; aside?: ReactNode; children?: ReactNode }>) {
   if (!shown(value)) return null;
   return (
     <div className="min-w-0 border-t border-border pt-3">
-      <dt className="text-sm">{name}</dt>
+      <dt className={aside ? "flex items-center text-sm whitespace-nowrap" : "text-sm"}>
+        {name}
+        {aside}
+      </dt>
       <dd className="stats-value mt-1 font-semibold tracking-[-.02em] text-content tabular-nums">
         {value === undefined ? "–" : <Counter value={value} />}
       </dd>
