@@ -148,6 +148,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         textView.addGestureRecognizer(UIHoverGestureRecognizer(target: textView, action: #selector(ComposerTextView.inspectEmojiHover(_:))))
         suggestions.accepted = { [weak self] in self?.accept($0) }
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneDeactivating(_:)), name: UIScene.willDeactivateNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneActivated(_:)), name: UIScene.didActivateNotification, object: nil)
         textView.accessibilityIdentifier = "message-composer"
         // The text view's own label carries the prompt.
         placeholder.accessibilityElementsHidden = true
@@ -385,7 +387,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     func textViewDidEndEditing(_ textView: UITextView) {
         // Swiped away with the timeline. A camera or picker the drawer opened
         // only covers it; the drawer comes back when that closes.
-        if drawer != nil, !presenting { drawer = nil; textView.inputView = nil; showAttachState(); drawerDidMove(nil) }
+        // Leaving the foreground (a screenshot, too) only takes it away for now.
+        if drawer != nil, !presenting, !away { drawer = nil; textView.inputView = nil; showAttachState(); drawerDidMove(nil) }
         typing.end()
         self.textView.hideEmojiName()
         suggestions.show(nil)
@@ -570,6 +573,20 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// screen, and it resigned; back on screen, the drawer comes back with it.
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        restoreDrawer()
+    }
+
+    /// The scene is out of the foreground: iOS 26's full-screen screenshot
+    /// editor backgrounds the app, as Control Center and the app switcher
+    /// deactivate it. Editing may end meanwhile; the drawer stays and comes
+    /// back with the scene, as the keyboard does.
+    private var away = false
+    @objc private func sceneDeactivating(_ notification: Notification) {
+        if let scene = notification.object as? UIScene, scene === window?.windowScene { away = true }
+    }
+    @objc private func sceneActivated(_ notification: Notification) {
+        guard let scene = notification.object as? UIScene, scene === window?.windowScene else { return }
+        away = false
         restoreDrawer()
     }
 
