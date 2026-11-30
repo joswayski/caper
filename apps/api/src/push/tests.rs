@@ -24,6 +24,7 @@ struct Recorded {
     version: Version,
     headers: axum::http::HeaderMap,
     body: Value,
+    raw: Vec<u8>,
 }
 
 /// One loopback server plays APNs (HTTP/2 without TLS) or FCM and Google's
@@ -87,6 +88,7 @@ async fn provider_endpoint(
         version: parts.version,
         headers: parts.headers,
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+        raw: body.to_vec(),
     });
     let (status, body, retry_after) =
         mock.replies
@@ -370,8 +372,35 @@ fn device_input_checks_platform_token_shape_and_app_id() {
         |body: Value, platforms: &[Platform]| device_input(&body, platforms).unwrap_err().message;
     assert_eq!(
         device_input(&json!({"platform": "apns", "token": APNS_TOKEN.to_uppercase(), "appId": "chat.caper.ios"}), &all).unwrap(),
-        Device { platform: Platform::Apns, token: APNS_TOKEN.into(), app_id: "chat.caper.ios".into() }
+        Device { platform: Platform::Apns, token: APNS_TOKEN.into(), app_id: "chat.caper.ios".into(), keys: None }
     );
+    let (_, p256dh, auth) = webpush::testing::subscription();
+    let endpoint = "https://fcm.googleapis.com/fcm/send/abc:def";
+    assert_eq!(
+        device_input(&json!({"platform": "webPush", "token": endpoint, "keys": {"p256dh": p256dh, "auth": auth}}), &all).unwrap(),
+        Device { platform: Platform::WebPush, token: endpoint.into(), app_id: String::new(), keys: Some((p256dh.clone(), auth.clone())) }
+    );
+    // Only known push services are ever contacted.
+    assert_eq!(
+        error(
+            json!({"platform": "webPush", "token": "https://10.0.0.1/x", "keys": {"p256dh": p256dh, "auth": auth}}),
+            &all
+        ),
+        "invalid push token"
+    );
+    for keys in [
+        json!(null),
+        json!({"p256dh": p256dh}),
+        json!({"p256dh": "AAAA", "auth": auth}),
+    ] {
+        assert_eq!(
+            error(
+                json!({"platform": "webPush", "token": endpoint, "keys": keys}),
+                &all
+            ),
+            "invalid push keys"
+        );
+    }
     assert_eq!(
         error(json!({"platform": "fcm", "token": "t"}), &[Platform::Apns]),
         "push platform unavailable"
@@ -477,6 +506,43 @@ async fn config_requires_an_account_and_lists_only_available_platforms() {
 }
 
 // ---- Providers against mock servers ----------------------------------------
+
+#[tokio::test]
+async fn config_offers_the_vapid_key_with_web_push() {
+    let (vapid, public) = testing::p8();
+    let push = Push::with_providers(Providers {
+        web_push: Some(webpush::WebPush::new(&vapid, "mailto:push@caper.chat").unwrap()),
+        ..Providers::default()
+    });
+    assert_eq!(
+        push.platforms()
+            .iter()
+            .map(|p| p.name())
+            .collect::<Vec<_>>(),
+        ["webPush"]
+    );
+    let mut config = Config::test(false);
+    config.auth_fixture = true;
+    let mut state = AppState::new(config, Arc::new(Cloudflare::new()));
+    state.push = push;
+    let response = crate::app(state)
+        .oneshot(
+            Request::builder()
+                .uri("/api/push/config")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    assert_eq!(
+        body,
+        json!({"platforms": ["webPush"], "webPushKey": URL_SAFE_NO_PAD.encode(public)})
+    );
+    assert!(webpush::WebPush::new(&vapid, "caper.chat").is_err());
+}
 
 #[tokio::test]
 async fn apns_sends_http2_alerts_with_a_cached_es256_token_and_classifies_replies() {
@@ -769,6 +835,7 @@ async fn harness(pool: &PgPool) -> Harness {
         ),
         apns_sandbox: None,
         fcm: Some(fcm::Fcm::new(&fcm_base, &service_account(&fcm_base, &rsa)).unwrap()),
+        web_push: None,
     });
     let broker = redis::Client::open(std::env::var("CHAT_TEST_VALKEY_URL").unwrap()).unwrap();
     let mut config = Config::test(false);
@@ -6016,4 +6083,130 @@ async fn scheduled_replies_and_forwards_send_as_replies_and_forwards(pool: PgPoo
             ("sent".into(), None, None),
         ]
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
+async fn web_push_encrypts_to_closed_browsers_and_waits_out_open_tabs(pool: PgPool) {
+    let mut h = harness(&pool).await;
+    let (base, browser) = mock().await;
+    let (vapid, vapid_public) = testing::p8();
+    h.workers.push = Push::with_providers(Providers {
+        web_push: Some(webpush::WebPush::new(&vapid, "mailto:push@caper.chat").unwrap()),
+        ..Providers::default()
+    });
+    let alice = person(&pool, "alice").await;
+    let bob = person(&pool, "bob").await;
+    let (space_id, _) = space(&pool, &alice, &[&bob]).await;
+    let general = channel(&pool, space_id, "general", false, &[&alice, &bob]).await;
+    // Registration accepts only real push services, so the mock is stored directly.
+    let (private, p256dh, auth) = webpush::testing::subscription();
+    sqlx::query(
+        "INSERT INTO public.notification_devices (user_id,account_session_hash,transport,address,web_push_p256dh,web_push_auth)
+         VALUES ($1,$2,'webPush',$3,$4,$5)",
+    )
+    .bind(bob.id)
+    .bind(&bob.hash)
+    .bind(format!("{base}/push/bob"))
+    .bind(&p256dh)
+    .bind(&auth)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // No Caper tab of Bob's browser is open: the push goes out now.
+    let message = send(&h, &alice, &general, "lunch?", None).await;
+    expand(&h).await;
+    deliver(&h).await;
+    let requests = browser.take();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.path, "/push/bob");
+    assert_eq!(request.headers["content-encoding"], "aes128gcm");
+    assert_eq!(request.headers["ttl"], "86400");
+    assert_eq!(request.headers["urgency"], "high");
+    assert_eq!(request.headers["topic"], message.as_str());
+    let authorization = request.headers["authorization"].to_str().unwrap();
+    let (jwt, key) = authorization
+        .strip_prefix("vapid t=")
+        .and_then(|rest| rest.split_once(", k="))
+        .unwrap();
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    assert_eq!(key, URL_SAFE_NO_PAD.encode(&vapid_public));
+    let (_, claims) = testing::verify(jwt, &vapid_public, true).unwrap();
+    assert_eq!(claims["aud"], base.as_str());
+    assert_eq!(claims["sub"], "mailto:push@caper.chat");
+    let plain = webpush::testing::decrypt(&request.raw, &private, &p256dh, &auth).unwrap();
+    let payload: Value = serde_json::from_slice(&plain).unwrap();
+    assert_eq!(payload["kind"], "channel.message");
+    assert_eq!(payload["title"], "Alice · #general (Studio)");
+    assert_eq!(payload["body"], "lunch?");
+    assert_eq!(payload["messageId"], message.as_str());
+    assert_eq!(payload["accountId"], bob.external_id.as_str());
+    assert_eq!(payload["channelId"], general.as_str());
+
+    // An idle tab of the same browser session shows the feed's alert: the
+    // push waits a minute, then is dropped while that tab is still open.
+    let connection = presence::connection_id(Some(&bob.hash));
+    h.presence
+        .renew(&bob.external_id, &connection, 3_600_000)
+        .await
+        .unwrap();
+    let in_tab = send(&h, &alice, &general, "still there?", None).await;
+    expand(&h).await;
+    deliver(&h).await;
+    assert!(browser.take().is_empty());
+    let state = || async {
+        sqlx::query_as::<_, (bool, bool, Option<String>)>(
+            "SELECT d.held, d.abandoned_at IS NOT NULL, d.last_error FROM public.notification_deliveries d
+             JOIN public.notifications n ON n.id=d.notification_id JOIN public.messages m ON m.id=n.message_id
+             WHERE m.external_id=$1",
+        )
+        .bind(&in_tab)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(state().await, (true, false, None));
+    sqlx::query("UPDATE public.notification_deliveries SET available_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    deliver(&h).await;
+    assert!(browser.take().is_empty());
+    assert_eq!(state().await, (true, true, Some("open in a tab".into())));
+
+    // The tab closed during the hold: the push goes out when it comes due.
+    let closed = send(&h, &alice, &general, "gone?", None).await;
+    expand(&h).await;
+    deliver(&h).await;
+    assert!(browser.take().is_empty());
+    clear_presence(&bob).await;
+    sqlx::query("UPDATE public.notification_deliveries SET available_at=now() WHERE delivered_at IS NULL AND abandoned_at IS NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    deliver(&h).await;
+    let requests = browser.take();
+    assert_eq!(requests.len(), 1);
+    let plain = webpush::testing::decrypt(&requests[0].raw, &private, &p256dh, &auth).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&plain).unwrap()["messageId"],
+        closed.as_str()
+    );
+
+    // A browser that unsubscribed answers 410: the device is revoked.
+    browser.reply(410, json!({}), None);
+    send(&h, &alice, &general, "hello?", None).await;
+    expand(&h).await;
+    deliver(&h).await;
+    assert_eq!(browser.take().len(), 1);
+    let revoked: Option<String> = sqlx::query_scalar(
+        "SELECT revoked_reason FROM public.notification_devices WHERE user_id=$1",
+    )
+    .bind(bob.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(revoked.as_deref(), Some("webpush 410"));
 }

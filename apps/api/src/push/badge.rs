@@ -26,6 +26,7 @@ pub(crate) async fn request(pool: &PgPool, user: i64) {
          FROM public.notification_devices d
          JOIN public.account_sessions a ON a.token_hash=d.account_session_hash
          WHERE d.user_id=$1 AND d.revoked_at IS NULL AND a.revoked_at IS NULL AND a.expires_at>now()
+           AND d.transport<>'webPush'
          ON CONFLICT (device_id) DO UPDATE SET requested_at=now(),
            available_at=CASE WHEN notification_badge_syncs.pending THEN notification_badge_syncs.available_at
                              ELSE EXCLUDED.available_at END,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Merge the APNs and FCM push credentials into the API's Secrets Manager secret
+# Merge the APNs, FCM and Web Push (VAPID) credentials into the API's Secrets Manager secret
 # (production/apps/caper, or staging/apps/caper with --staging), keeping every
 # other field. Secret values are never printed: key files are read by jq
 # directly (--rawfile), so they never appear in arguments or output.
@@ -9,8 +9,15 @@
 #     --apns-key-id KEY1234567 --apns-key ~/Downloads/AuthKey_KEY1234567.p8 \
 #     --apns-sandbox-key-id KEY7654321 --apns-sandbox-key ~/Downloads/AuthKey_KEY7654321.p8 \
 #     --fcm-service-account ~/Downloads/caper-push.json \
-#     --platforms apns,apnsSandbox,fcm --enabled true \
+#     --generate-vapid-key --vapid-subject mailto:you@example.com \
+#     --platforms apns,apnsSandbox,fcm,webPush --enabled true \
 #     --dry-run
+#
+# --generate-vapid-key makes a new P-256 Web Push key inside a private temporary
+# directory and stores it without printing it; --vapid-key FILE stores an
+# existing PEM PKCS#8 key instead. A new key makes browsers resubscribe on their
+# next visit; until then they get no closed-browser alerts. A dry run with
+# --generate-vapid-key reports the field but generates nothing.
 #
 # Every input is optional, so one platform can be added or rotated at a time.
 # --dry-run lists only the field names that would change. Uses the AWS CLI's
@@ -29,6 +36,9 @@ apns_key=""
 sandbox_key_id=""
 sandbox_key=""
 fcm_service_account=""
+vapid_key=""
+generate_vapid=false
+vapid_subject=""
 topic=""
 platforms=""
 enabled=""
@@ -43,6 +53,9 @@ while [[ $# -gt 0 ]]; do
     --apns-sandbox-key-id) sandbox_key_id="${2:-}"; shift 2 ;;
     --apns-sandbox-key) sandbox_key="${2:-}"; shift 2 ;;
     --fcm-service-account) fcm_service_account="${2:-}"; shift 2 ;;
+    --vapid-key) vapid_key="${2:-}"; shift 2 ;;
+    --generate-vapid-key) generate_vapid=true; shift ;;
+    --vapid-subject) vapid_subject="${2:-}"; shift 2 ;;
     --topic) topic="${2:-}"; shift 2 ;;
     --platforms) platforms="${2:-}"; shift 2 ;;
     --enabled) enabled="${2:-}"; shift 2 ;;
@@ -66,7 +79,7 @@ check_key() {
   # A .p8 is a bare PEM PKCS#8 key: its first line is the BEGIN marker.
   [[ "$(head -n 1 "$path" | tr -d '\r')" == "-----BEGIN PRIVATE KEY-----" ]] \
     && grep -q -- "^-----END PRIVATE KEY-----" "$path" \
-    || fail "$option is not an APNs .p8 key (PEM PRIVATE KEY)."
+    || fail "$option is not a PEM PKCS#8 private key (an APNs .p8 or VAPID key)."
 }
 if [[ -n "$apns_key_id$apns_key" ]]; then
   [[ -n "$apns_key_id" && -n "$apns_key" ]] || fail "--apns-key-id and --apns-key go together."
@@ -83,11 +96,31 @@ if [[ -n "$fcm_service_account" ]]; then
     "$fcm_service_account" >/dev/null 2>&1 || fail "--fcm-service-account is not a Firebase service account JSON key."
 fi
 [[ -z "$topic" || "$topic" =~ ^[A-Za-z0-9.-]+$ ]] || fail "--topic must be a bundle ID."
-[[ -z "$platforms" || "$platforms" =~ ^(apns|apnsSandbox|fcm)(,(apns|apnsSandbox|fcm))*$ ]] \
-  || fail "--platforms must be a comma-separated list of apns, apnsSandbox and fcm (no spaces)."
+[[ -z "$platforms" || "$platforms" =~ ^(apns|apnsSandbox|fcm|webPush)(,(apns|apnsSandbox|fcm|webPush))*$ ]] \
+  || fail "--platforms must be a comma-separated list of apns, apnsSandbox, fcm and webPush (no spaces)."
+[[ -z "$vapid_key" || "$generate_vapid" == false ]] || fail "Pass --vapid-key or --generate-vapid-key, not both."
+[[ -z "$vapid_key" ]] || check_key --vapid-key "$vapid_key"
+[[ -z "$vapid_subject" || "$vapid_subject" =~ ^(mailto:|https://)[[:graph:]]+$ ]] \
+  || fail "--vapid-subject must be a mailto: or https:// URL."
+if [[ "$generate_vapid" == true ]]; then
+  command -v openssl >/dev/null || fail "openssl is required for --generate-vapid-key."
+fi
 [[ -z "$enabled" || "$enabled" == true || "$enabled" == false ]] || fail "--enabled must be true or false."
 if [[ -n "$apns_key$sandbox_key" && -z "$team_id" ]]; then
   echo "Note: no --team-id given; the secret must already hold APNS_TEAM_ID." >&2
+fi
+
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+chmod 700 "$workdir"
+if [[ "$generate_vapid" == true ]]; then
+  vapid_key="$workdir/vapid.pem"
+  if [[ "$dry_run" == true ]]; then
+    printf -- '-----BEGIN PRIVATE KEY-----\ndry-run\n-----END PRIVATE KEY-----\n' >"$vapid_key"
+  else
+    (umask 077 && openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null \
+      | openssl pkcs8 -topk8 -nocrypt -out "$vapid_key")
+  fi
 fi
 
 # The new fields, built by jq from the files themselves. The FCM key is stored
@@ -99,6 +132,8 @@ updates="$(jq -n \
   --arg sandbox_key_id "$sandbox_key_id" \
   --rawfile sandbox_key "${sandbox_key:-/dev/null}" \
   --rawfile fcm "${fcm_service_account:-/dev/null}" \
+  --rawfile vapid_key "${vapid_key:-/dev/null}" \
+  --arg vapid_subject "$vapid_subject" \
   --arg topic "$topic" \
   --arg platforms "$platforms" \
   --arg enabled "$enabled" \
@@ -109,6 +144,8 @@ updates="$(jq -n \
      APNS_SANDBOX_KEY_ID: $sandbox_key_id,
      APNS_SANDBOX_PRIVATE_KEY: $sandbox_key,
      FCM_SERVICE_ACCOUNT_JSON: (if $fcm == "" then "" else ($fcm | fromjson | tojson) end),
+     VAPID_PRIVATE_KEY: $vapid_key,
+     VAPID_SUBJECT: $vapid_subject,
      APNS_TOPIC: $topic,
      PUSH_PLATFORMS: $platforms,
      NOTIFICATIONS_ENABLED: $enabled
@@ -133,9 +170,6 @@ if [[ "$dry_run" == true ]]; then
   exit 0
 fi
 
-workdir="$(mktemp -d)"
-trap 'rm -rf "$workdir"' EXIT
-chmod 700 "$workdir"
 (umask 077 && printf '%s\n%s\n' "$current" "$updates" | jq -s '.[0] + .[1]' >"$workdir/secret.json")
 version="$(aws secretsmanager put-secret-value --secret-id "$secret_id" \
   --secret-string "file://$workdir/secret.json" --query VersionId --output text)"

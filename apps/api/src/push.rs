@@ -1,4 +1,4 @@
-//! Phone push (APNs and FCM) for invitations, DMs and channel messages, and the account,
+//! Push (APNs, FCM and browser Web Push) for invitations, DMs and channel messages, and the account,
 //! space, channel and DM notification preferences that govern it.
 //!
 //! A committed account-authored message enqueues one `notification_jobs` row
@@ -35,22 +35,25 @@ mod settings;
 #[cfg(test)]
 mod tests;
 pub(crate) mod voice;
+pub(crate) mod webpush;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Platform {
     Apns,
     ApnsSandbox,
     Fcm,
+    WebPush,
 }
 
 impl Platform {
-    const ALL: [Self; 3] = [Self::Apns, Self::ApnsSandbox, Self::Fcm];
+    const ALL: [Self; 4] = [Self::Apns, Self::ApnsSandbox, Self::Fcm, Self::WebPush];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Apns => "apns",
             Self::ApnsSandbox => "apnsSandbox",
             Self::Fcm => "fcm",
+            Self::WebPush => "webPush",
         }
     }
 
@@ -455,6 +458,7 @@ pub(crate) struct Providers {
     pub(crate) apns: Option<apns::Apns>,
     pub(crate) apns_sandbox: Option<apns::Apns>,
     pub(crate) fcm: Option<fcm::Fcm>,
+    pub(crate) web_push: Option<webpush::WebPush>,
 }
 
 /// Configured providers. `None` while `NOTIFICATIONS_ENABLED` is off.
@@ -502,6 +506,16 @@ impl Push {
                     .ok_or("credentials missing")
                     .and_then(|json| fcm::Fcm::new(fcm::API, &json))
                     .map(|fcm| providers.fcm = Some(fcm)),
+                Platform::WebPush => get("VAPID_PRIVATE_KEY")
+                    .ok_or("credentials missing")
+                    .and_then(|key| {
+                        webpush::WebPush::new(
+                            &key,
+                            &get("VAPID_SUBJECT")
+                                .unwrap_or_else(|| webpush::DEFAULT_SUBJECT.into()),
+                        )
+                    })
+                    .map(|web| providers.web_push = Some(web)),
             };
             if let Err(reason) = loaded {
                 tracing::error!(
@@ -522,6 +536,7 @@ impl Push {
                 Platform::Apns => providers.apns.is_some(),
                 Platform::ApnsSandbox => providers.apns_sandbox.is_some(),
                 Platform::Fcm => providers.fcm.is_some(),
+                Platform::WebPush => providers.web_push.is_some(),
             })
             .collect();
         Self {
@@ -539,9 +554,19 @@ impl Push {
         &self.platforms
     }
 
+    /// The VAPID public key browsers subscribe with, when Web Push is offered.
+    pub(crate) fn web_push_key(&self) -> Option<&str> {
+        self.providers
+            .as_deref()
+            .and_then(|p| p.web_push.as_ref())
+            .map(webpush::WebPush::public_key)
+    }
+
+    /// Phone push. Web Push goes through [`Push::send_web`].
     pub(crate) async fn send(&self, platform: Platform, token: &str, alert: &Alert) -> Outcome {
         let providers = self.providers.as_deref();
         let sent = match platform {
+            Platform::WebPush => return Outcome::Abandon("web push needs its keys".into()),
             Platform::Apns => providers.and_then(|p| p.apns.as_ref()),
             Platform::ApnsSandbox => providers.and_then(|p| p.apns_sandbox.as_ref()),
             Platform::Fcm => {
@@ -557,7 +582,21 @@ impl Push {
         }
     }
 
-    /// A badge refresh (see [`badge`]).
+    /// A browser subscription: `endpoint` and its keys, for `account`.
+    pub(crate) async fn send_web(
+        &self,
+        endpoint: &str,
+        keys: &webpush::Keys<'_>,
+        account: &str,
+        alert: &Alert,
+    ) -> Outcome {
+        match self.providers.as_deref().and_then(|p| p.web_push.as_ref()) {
+            Some(web) => web.send(endpoint, keys, account, alert).await,
+            None => Outcome::Abandon("platform unavailable".into()),
+        }
+    }
+
+    /// A badge refresh (see [`badge`]). Browsers get none.
     pub(crate) async fn send_badge(&self, platform: Platform, token: &str, count: i64) -> Outcome {
         let providers = self.providers.as_deref();
         let unavailable = || Outcome::Abandon("platform unavailable".into());
@@ -574,6 +613,7 @@ impl Push {
                 Some(fcm) => fcm.send_badge(token, count).await,
                 None => unavailable(),
             },
+            Platform::WebPush => unavailable(),
         }
     }
 }
@@ -871,7 +911,11 @@ async fn config(
     Extension(_principal): Extension<Principal>,
 ) -> Json<Value> {
     let platforms: Vec<&str> = state.push.platforms().iter().map(|p| p.name()).collect();
-    Json(json!({ "platforms": platforms }))
+    let mut config = json!({ "platforms": platforms });
+    if let Some(key) = state.push.web_push_key() {
+        config["webPushKey"] = json!(key);
+    }
+    Json(config)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -879,6 +923,8 @@ struct Device {
     platform: Platform,
     token: String,
     app_id: String,
+    /// A browser subscription's `p256dh` and `auth` (base64url).
+    keys: Option<(String, String)>,
 }
 
 fn visible(value: &str, max: usize) -> bool {
@@ -886,7 +932,9 @@ fn visible(value: &str, max: usize) -> bool {
 }
 
 /// `{"platform", "token", "appId"?}`. APNs tokens are 64–200 hex characters
-/// (stored lowercase); FCM tokens are 1–4096 visible characters.
+/// (stored lowercase); FCM tokens are 1–4096 visible characters. Web Push
+/// sends the subscription's endpoint as `token` (an `https` URL on a known
+/// push service) and `keys: {p256dh, auth}`.
 fn device_input(body: &Value, platforms: &[Platform]) -> Result<Device, ApiError> {
     let platform = body["platform"]
         .as_str()
@@ -897,6 +945,7 @@ fn device_input(body: &Value, platforms: &[Platform]) -> Result<Device, ApiError
         .as_str()
         .filter(|token| match platform {
             Platform::Fcm => visible(token, 4096),
+            Platform::WebPush => visible(token, 2048) && webpush::endpoint_allowed(token),
             Platform::Apns | Platform::ApnsSandbox => {
                 (64..=200).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit())
             }
@@ -907,13 +956,26 @@ fn device_input(body: &Value, platforms: &[Platform]) -> Result<Device, ApiError
         Some(Value::String(app_id)) if visible(app_id, 255) => app_id,
         Some(_) => return Err(bad_request("invalid app id")),
     };
+    let keys = match platform {
+        Platform::WebPush => {
+            let key = |name: &str| body["keys"][name].as_str().filter(|v| visible(v, 128));
+            match (key("p256dh"), key("auth")) {
+                (Some(p256dh), Some(auth)) if webpush::keys_valid(p256dh, auth) => {
+                    Some((p256dh.to_owned(), auth.to_owned()))
+                }
+                _ => return Err(bad_request("invalid push keys")),
+            }
+        }
+        _ => None,
+    };
     Ok(Device {
         platform,
         token: match platform {
-            Platform::Fcm => token.to_owned(),
+            Platform::Fcm | Platform::WebPush => token.to_owned(),
             Platform::Apns | Platform::ApnsSandbox => token.to_ascii_lowercase(),
         },
         app_id: app_id.to_owned(),
+        keys,
     })
 }
 
@@ -956,7 +1018,7 @@ async fn register(
     .await
     .map_err(database_error)?;
     let existing: Option<i64> = sqlx::query_scalar(
-        "UPDATE public.notification_devices SET app_id=$4,updated_at=now()
+        "UPDATE public.notification_devices SET app_id=$4,web_push_p256dh=$5,web_push_auth=$6,updated_at=now()
          WHERE revoked_at IS NULL AND transport=$1 AND address=$2 AND account_session_hash=$3
          RETURNING id",
     )
@@ -964,19 +1026,23 @@ async fn register(
     .bind(&device.token)
     .bind(&principal.token_hash)
     .bind(&device.app_id)
+    .bind(device.keys.as_ref().map(|k| &k.0))
+    .bind(device.keys.as_ref().map(|k| &k.1))
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
     if existing.is_none() {
         sqlx::query(
-            "INSERT INTO public.notification_devices (user_id,account_session_hash,transport,app_id,address)
-             VALUES ($1,$2,$3,$4,$5)",
+            "INSERT INTO public.notification_devices (user_id,account_session_hash,transport,app_id,address,web_push_p256dh,web_push_auth)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)",
         )
         .bind(principal.user.id)
         .bind(&principal.token_hash)
         .bind(device.platform.name())
         .bind(&device.app_id)
         .bind(&device.token)
+        .bind(device.keys.as_ref().map(|k| &k.0))
+        .bind(device.keys.as_ref().map(|k| &k.1))
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;

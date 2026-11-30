@@ -18,6 +18,9 @@ struct Claimed {
     device_id: i64,
     transport: String,
     address: String,
+    web_push_p256dh: Option<String>,
+    web_push_auth: Option<String>,
+    recipient: String,
     device_live: bool,
     kind: String,
     message_id: String,
@@ -71,6 +74,7 @@ pub(super) async fn retract_pending(workers: &Workers) -> Result<bool, ()> {
              RETURNING r.id, r.attempts, r.created_at, r.notification_id, r.device_id
          )
          SELECT c.id, c.attempts, c.created_at, c.device_id, dev.transport, dev.address,
+                dev.web_push_p256dh, dev.web_push_auth, recipient.external_id AS recipient,
                 (dev.revoked_at IS NULL) AS device_live,
                 n.kind, m.external_id AS message_id,
                 ch.external_id AS channel_id, ch.name AS channel_name,
@@ -85,6 +89,7 @@ pub(super) async fn retract_pending(workers: &Workers) -> Result<bool, ()> {
          JOIN public.channels ch ON ch.id=m.channel_id
          LEFT JOIN public.spaces s ON s.id=ch.space_id
          LEFT JOIN public.users author ON author.id=n.actor_id AND author.deleted_at IS NULL
+         JOIN public.users recipient ON recipient.id=n.user_id
          ORDER BY c.id",
     )
     .bind(BATCH)
@@ -112,6 +117,17 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Result<Outcome, &'stat
     }
     let platform = Platform::parse(&claimed.transport).ok_or("platform unavailable")?;
     let mut alert = claimed.alert();
+    if platform == Platform::WebPush {
+        // The worker replaces the notification if the browser still shows it.
+        let (Some(p256dh), Some(auth)) = (&claimed.web_push_p256dh, &claimed.web_push_auth) else {
+            return Err("push keys missing");
+        };
+        let keys = super::webpush::Keys { p256dh, auth };
+        return Ok(workers
+            .push
+            .send_web(&claimed.address, &keys, &claimed.recipient, &alert)
+            .await);
+    }
     if matches!(platform, Platform::Apns | Platform::ApnsSandbox) {
         alert.badge_count = super::badge::count(&workers.pool, claimed.recipient_id)
             .await

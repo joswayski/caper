@@ -5220,8 +5220,8 @@ and configuration.
   notifications from an account-wide gateway feed, with sender artwork,
   focused-conversation suppression, reconnect deduplication, click navigation and
   logout cleanup. macOS uses an upload or sender-avatar attachment rather than
-  replacing the app icon. Closed-browser Web Push and macOS APNs are not
-  implemented.
+  replacing the app icon. Browsers without an open tab get Web Push (see
+  docs/notifications.md); macOS APNs is not implemented.
 - Phone and local notifications can preview one image or video through a
   15-minute signed URL: images use their original (up to 50,000,000 bytes); videos
   use only their chat poster (at most 512 KiB), never video bytes. The receiving

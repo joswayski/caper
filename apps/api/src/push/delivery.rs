@@ -29,6 +29,8 @@ struct Claimed {
     device_id: i64,
     transport: String,
     address: String,
+    web_push_p256dh: Option<String>,
+    web_push_auth: Option<String>,
     device_tag: String,
     session_valid: bool,
     conversation_live: bool,
@@ -185,6 +187,7 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
              LEFT JOIN public.spaces s ON s.id=ch.space_id
          )
          SELECT c.id, n.id AS notification_id, c.attempts, c.held, c.device_id, dev.transport, dev.address,
+                dev.web_push_p256dh, dev.web_push_auth,
                 encode(substring(dev.account_session_hash FROM 1 FOR 8), 'hex') AS device_tag,
                 (dev.revoked_at IS NULL AND a.revoked_at IS NULL AND a.expires_at > now()
                  AND a.user_id=dev.user_id AND dev.user_id=n.user_id) AS session_valid,
@@ -320,6 +323,34 @@ async fn attempt(workers: &Workers, claimed: &Claimed) -> Attempt {
     let Some(platform) = Platform::parse(&claimed.transport) else {
         return Attempt::Dropped("platform unavailable");
     };
+    if platform == Platform::WebPush {
+        // A tab of this browser's own session runs the account feed, which
+        // alerts there: wait a minute (the connection may just have closed),
+        // then drop it if a tab is still open. Without presence it goes out.
+        let users = [claimed.recipient.clone()];
+        if let Ok(connected) = expansion::connected_sessions(workers, &users).await
+            && connected
+                .get(&claimed.recipient)
+                .is_some_and(|sessions| sessions.iter().any(|(tag, _)| *tag == claimed.device_tag))
+        {
+            return if claimed.held {
+                Attempt::Dropped("open in a tab")
+            } else {
+                Attempt::Hold
+            };
+        }
+        let (Some(p256dh), Some(auth)) = (&claimed.web_push_p256dh, &claimed.web_push_auth) else {
+            return Attempt::Dropped("push keys missing");
+        };
+        let alert = claimed.alert(workers.cdn.as_deref());
+        let keys = super::webpush::Keys { p256dh, auth };
+        return Attempt::Sent(
+            workers
+                .push
+                .send_web(&claimed.address, &keys, &claimed.recipient, &alert)
+                .await,
+        );
+    }
     let mut alert = claimed.alert(workers.cdn.as_deref());
     if matches!(platform, Platform::Apns | Platform::ApnsSandbox) {
         // A snapshot, not +1: duplicates, retries and multiple devices cannot

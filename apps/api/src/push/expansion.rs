@@ -477,6 +477,21 @@ pub(super) async fn active_sessions(
     Ok(active)
 }
 
+/// Session tags of each user's gateway connections with a live lease,
+/// idle or not: a browser whose own session has one runs the account feed.
+pub(super) async fn connected_sessions(
+    workers: &Workers,
+    users: &[String],
+) -> Result<HashMap<String, crate::presence::Sessions>, ()> {
+    let presence = presence(workers).await?;
+    let mut connected = HashMap::new();
+    for chunk in users.chunks(PRESENCE_CHUNK) {
+        let tags = presence.connected_sessions(chunk).await.map_err(|_| ())?;
+        connected.extend(chunk.iter().cloned().zip(tags));
+    }
+    Ok(connected)
+}
+
 /// `(user, device, held)` for every active device on a platform that is
 /// available now, whose session is still valid. A device is held while its
 /// owner (with `mobile = whenInactive`) used a different session more recently

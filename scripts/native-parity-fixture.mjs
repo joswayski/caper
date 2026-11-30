@@ -433,15 +433,21 @@ function initialState(formatted = 0) {
   };
 }
 
-const pushPlatformNames = ["apns", "apnsSandbox", "fcm"];
+const pushPlatformNames = ["apns", "apnsSandbox", "fcm", "webPush"];
 const notificationLevels = ["all", "mentions", "nothing"];
 const visibleAscii = (value, max) => typeof value === "string" && new RegExp(`^[\\x21-\\x7e]{1,${max}}$`).test(value);
 // Same shapes as push::device_input: APNs tokens are hex, FCM tokens are opaque.
 function pushDeviceProblem(body, platforms) {
   if (!platforms.includes(body?.platform)) return "push platform unavailable";
   const valid =
-    body.platform === "fcm" ? visibleAscii(body.token, 4096) : /^[0-9a-fA-F]{64,200}$/.test(body.token ?? "");
+    body.platform === "fcm"
+      ? visibleAscii(body.token, 4096)
+      : body.platform === "webPush"
+        ? visibleAscii(body.token, 2048) && body.token.startsWith("https://")
+        : /^[0-9a-fA-F]{64,200}$/.test(body.token ?? "");
   if (!valid) return "invalid push token";
+  if (body.platform === "webPush" && !(visibleAscii(body.keys?.p256dh, 128) && visibleAscii(body.keys?.auth, 128)))
+    return "invalid push keys";
   if (body.appId !== undefined && body.appId !== null && !visibleAscii(body.appId, 255)) return "invalid app id";
   return undefined;
 }
@@ -2193,7 +2199,7 @@ export async function startFixture({
         // DELETE still works for a platform that is no longer advertised.
         const problem = pushDeviceProblem(body, method === "POST" ? state.pushPlatforms : pushPlatformNames);
         if (problem) return reject(response, 400, problem);
-        const token = body.platform === "fcm" ? body.token : body.token.toLowerCase();
+        const token = body.platform === "fcm" || body.platform === "webPush" ? body.token : body.token.toLowerCase();
         const device = { platform: body.platform, token, appId: body.appId ?? null, userId: user.id };
         state.pushRequests.push({ method, ...device });
         const same = (entry) => entry.platform === device.platform && entry.token === token;

@@ -2,10 +2,14 @@
 
 Caper notifies people about DMs, channel messages, mentions, feedback, new
 message requests, space/private-channel invitations and voice starting in a quiet
-space. Three transports carry the same decisions:
+space. Four transports carry the same decisions:
 
 - **Phone push**: direct APNs (iPhone/iPad) and FCM HTTP v1 (Android). Gated by
   `NOTIFICATIONS_ENABLED` and loaded provider credentials.
+- **Web Push**: VAPID-authenticated, RFC 8291-encrypted pushes to browsers with
+  no Caper tab open, through the same outbox and deliveries as phone push.
+  Gated by `NOTIFICATIONS_ENABLED`, `webPush` in `PUSH_PLATFORMS` and
+  `VAPID_PRIVATE_KEY`. See [Web Push](#web-push).
 - **Account gateway feed**: open web tabs and running macOS/Windows/Linux apps
   show local OS notifications. Needs no provider credentials.
 - **Notifications inbox**: an account-wide, paginated history on every client,
@@ -13,8 +17,8 @@ space. Three transports carry the same decisions:
 
 Caper talks to Apple and Google directly. There is no SNS or push vendor: the
 Postgres outbox and `SKIP LOCKED` workers already provide queueing and retries,
-and a relay would add a second copy of device state. Closed-browser Web Push,
-macOS APNs and notifications after a desktop app quits are not implemented.
+and a relay would add a second copy of device state. macOS APNs and
+notifications after a desktop app quits are not implemented.
 
 Space/channel unread dots are independent of notification levels, OS permission
 and mutes; see [media.md](media.md#space-and-channel-unread-indicators).
@@ -261,7 +265,47 @@ download, OS timeout) keeps the caption/file description and sender artwork.
   independently of rendering; its reading state is a two-second lease.
 - The tab or app must be running; minimized windows still notify, and desktop
   apps keep running when their window closes (see "Closing the desktop window"
-  in `docs/media.md`). There is no service worker.
+  in `docs/media.md`). With no tab open, browsers get [Web Push](#web-push).
+
+## Web Push
+
+- **Subscribing:** while a signed-in tab runs the account feed, and whenever
+  Settings → Notifications opens, the web client registers
+  `/notifications-sw.js` and, when the browser's permission is granted and
+  **Show desktop notifications** is on, subscribes with `userVisibleOnly` and
+  the `webPushKey` from `GET /api/push/config`, then posts it to
+  `POST /api/push/devices` as `{"platform":"webPush","token":<endpoint>,"keys":{"p256dh","auth"}}`.
+  Turning the switch off or losing permission deletes and unsubscribes it. A
+  subscription made with another server key (a rotation) is replaced. The
+  setting's caption says “and when Caper isn’t open” only once subscribed.
+- **Delivery:** the same expansion, eligibility, DND, preference, read and 24 h
+  checks as phone push. Phone hold doesn't apply; instead, a browser whose own
+  sign-in session has any gateway connection with a live presence lease (an
+  open tab, idle or not) already shows the feed's banner, so its push is held
+  60 s and dropped if a tab is still connected; otherwise it goes out. Without
+  presence it goes out, and the worker skips an alert whose tag a tab already
+  showed. No badge syncs.
+- **Wire:** `POST` to the subscription endpoint with `Authorization: vapid
+  t=<ES256 JWT>, k=<public key>` (JWT `aud` = the endpoint's origin, `sub` =
+  `VAPID_SUBJECT`, 12 h expiry, reused for an hour), `Content-Encoding:
+  aes128gcm` (one 4096-byte record, a fresh sender key and salt each time),
+  `TTL: 86400` (`300` for `voice.started`), `Urgency: high` and, for messages,
+  `Topic: <messageId>`. Payload: the account feed's `notification.created`
+  fields (`kind`, `title`, `body`, `sender`, `senderId`, `senderAvatarId`,
+  `messageId` or `notificationId`, routing IDs, `threadRootId`, attachment
+  fields) plus `accountId`. Over 3993 bytes, the attachment preview is dropped.
+- **Responses:** 2xx delivered; 404/410 revoke the device; 429/5xx retry with
+  the delivery backoff; anything else (403: a subscription from another VAPID
+  key) abandons. Registration accepts only `https` endpoints on
+  `fcm.googleapis.com`, `push.services.mozilla.com`, `notify.windows.com` and
+  `push.apple.com` (and their subdomains), so the API never posts elsewhere.
+- **Worker:** shows the alert with the same tag an open tab uses
+  (`caper:<accountId>:<messageId>`, or `…:invitation|request|voice:<id>`), the
+  bundled sender avatar, the image preview and, for messages, Reply and Mark as
+  read. A deletion (`kind: message.deleted`, `deletedMessageId`) silently
+  replaces a still-shown notification with “This message was deleted.”
+- Safari needs macOS 13+ (or an iOS/iPadOS 16.4+ Home Screen web app); Firefox
+  and Chromium work on desktop and Android.
 
 ## Message-request and invitation alerts
 
@@ -387,7 +431,7 @@ not. Both use the device's saved account session, never a stored chat token.
 | macOS | Same category on local notifications | Same | No: local notifications exist only while Caper runs |
 | Windows | Toast text input with Send, plus Mark as read (foreground activation) | Closes the toast | No: an unpackaged app has no COM activator, so a toast left in Action Center after quitting only opens Caper |
 | Linux | Inline only where the server lists `inline-reply` (KDE Plasma, `NotificationReplied`) | Mark as read action beside Open; servers without actions show neither | No |
-| Web | `type: "text"` action through `/notifications-sw.js` (Chrome and Edge desktop and Android) | Same worker | While a tab has the account feed; the worker survives closing the tab, not the browser |
+| Web | `type: "text"` action through `/notifications-sw.js` (Chrome and Edge desktop and Android) | Same worker | Yes, for Web Push alerts while the browser runs; tab-shown alerts too after the tab closes |
 
 The web worker has no fetch handler and caches nothing. Browsers without
 notification actions (Firefox, Safari) keep plain click-to-open notifications;
@@ -447,13 +491,16 @@ delivery backoff for up to an hour, then wait for the next read.
 All routes need account authentication (guests get 401), use camelCase JSON and
 external IDs, and return errors as `{"error": "..."}`.
 
-- `GET /api/push/config` → `{"platforms": [...]}`: `apns`, `apnsSandbox` and
-  `fcm`, each only when notifications are enabled, it is in `PUSH_PLATFORMS` and
-  its credentials load.
+- `GET /api/push/config` → `{"platforms": [...], "webPushKey"?}`: `apns`,
+  `apnsSandbox`, `fcm` and `webPush`, each only when notifications are enabled,
+  it is in `PUSH_PLATFORMS` and its credentials load. With `webPush`,
+  `webPushKey` is the VAPID public key (base64url, uncompressed P-256).
 - `POST /api/push/devices` `{"platform","token","appId"?}` → 204. An unadvertised
   platform → 400 `push platform unavailable`; APNs tokens must be 64–200 hex
-  characters (stored lowercase) and FCM tokens 1–4096 visible characters, else
-  400 `invalid push token`; a non-string or invisible `appId` → 400
+  characters (stored lowercase), FCM tokens 1–4096 visible characters and Web
+  Push tokens an allowed endpoint URL, else 400 `invalid push token`; Web Push
+  also needs `keys.p256dh` (an uncompressed P-256 point) and `keys.auth` (16
+  bytes), base64url, else 400 `invalid push keys`; a non-string or invisible `appId` → 400
   `invalid app id`. One registration per sign-in session: a new address replaces
   the session's previous one, and an address held by another account or session
   is revoked there.
@@ -520,7 +567,7 @@ alert, never a live provider send.
 
 | Table | Holds |
 | --- | --- |
-| `notification_devices` | One row per signed-in session's push address: transport (`apns`, `apnsSandbox`, `fcm`), `app_id`, raw token, `revoked_at`/reason |
+| `notification_devices` | One row per signed-in session's push address: transport (`apns`, `apnsSandbox`, `fcm`, `webPush`), `app_id`, raw token or endpoint, Web Push `web_push_p256dh`/`web_push_auth`, `revoked_at`/reason |
 | `notification_settings` | Account `default_level` (NULL = `all`), `mobile`, `voice_started`, `paused_until` |
 | `notification_overrides` | Space or channel/DM `level`, `muted_until` (`infinity` = forever) and space `voice_started` |
 | `notification_jobs` | Outbox, one row per message/invitation/request |
@@ -537,12 +584,14 @@ New tables need runtime grants in `db::grant_runtime_access`.
 | Setting | Meaning |
 | --- | --- |
 | `NOTIFICATIONS_ENABLED` | Enables phone provider delivery and advertisement, not expansion or local desktop alerts. Default off. |
-| `PUSH_PLATFORMS` | Comma-separated `apns`, `apnsSandbox`, `fcm`. List only platforms validated on real devices. |
+| `PUSH_PLATFORMS` | Comma-separated `apns`, `apnsSandbox`, `fcm`, `webPush`. List only platforms validated on real devices or browsers. |
 | `APNS_TEAM_ID` | Apple team ID (10 characters). |
 | `APNS_KEY_ID`, `APNS_PRIVATE_KEY` | Production key ID and `.p8` PEM (`apns`). |
 | `APNS_SANDBOX_KEY_ID`, `APNS_SANDBOX_PRIVATE_KEY` | Sandbox key ID and `.p8` PEM (`apnsSandbox`). |
 | `APNS_TOPIC` | Bundle ID; default `chat.caper.ios`. |
 | `FCM_SERVICE_ACCOUNT_JSON` | The Firebase service-account JSON key, as one string (`fcm`). |
+| `VAPID_PRIVATE_KEY` | P-256 PEM PKCS#8 key for Web Push (`webPush`). Its public key is served as `webPushKey`. |
+| `VAPID_SUBJECT` | `mailto:` or `https://` contact for push services; default `https://caper.chat`. |
 | `PRESENCE_IDLE_TIMEOUT_SECONDS` | Shared with the gateway; decides `online` and the hold. Default 600. |
 
 PEM values work with real newlines or literal `\n` escapes. All are read from the
@@ -561,9 +610,15 @@ scripts/store-push-credentials.sh \
   --apns-key-id KEY1234567 --apns-key ~/Downloads/AuthKey_KEY1234567.p8 \
   --apns-sandbox-key-id KEY7654321 --apns-sandbox-key ~/Downloads/AuthKey_KEY7654321.p8 \
   --fcm-service-account ~/Downloads/caper-push.json \
-  --platforms apns,fcm --enabled true \
+  --generate-vapid-key --vapid-subject mailto:you@example.com \
+  --platforms apns,fcm,webPush --enabled true \
   --dry-run   # then run again without it
 ```
+
+`--generate-vapid-key` makes a new P-256 key in a private temporary directory
+and stores it without printing it (`--vapid-key FILE` stores an existing PEM
+instead). Rotating it makes browsers resubscribe on their next visit; until
+then they get no closed-browser alerts.
 
 The script merges fields, keeps every other field, never prints values, and
 `--dry-run` lists only changed field names. Every option is optional, so one key
@@ -629,9 +684,9 @@ uploads; release builds already carry `aps-environment=production`.
   and retraction; local alerts are not used.
 - **Android**: FCM data push with MessagingStyle, OS channels per category,
   previews, launcher badges and retraction. Stops after a force-stop.
-- **Web**: local notifications while a tab is open; message notifications go
-  through a service worker for their actions, but there is no closed-browser
-  Web Push. Mobile browsers rely on the native apps.
+- **Web**: local notifications from the account feed while a tab is open, and
+  Web Push through the service worker while none is (the browser must be
+  running), with previews, actions and retraction. No app-icon badge pushes.
 - **macOS**: local notifications and Dock badge while running; no APNs.
 - **Windows/Linux (Rust desktop)**: local notifications while running,
   including with the window closed to the tray (Windows) or minimized (Linux);

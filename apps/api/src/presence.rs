@@ -370,17 +370,31 @@ impl Presence {
         &self,
         users: &[String],
     ) -> Result<Vec<Sessions>, ApiError> {
+        self.sessions(users, self.idle_timeout_ms).await
+    }
+
+    /// Like [`Presence::active_sessions`], but every connection with a live
+    /// lease counts, however long ago its input was: an idle tab still shows
+    /// the account feed's alerts.
+    pub(crate) async fn connected_sessions(
+        &self,
+        users: &[String],
+    ) -> Result<Vec<Sessions>, ApiError> {
+        // Beyond any stored activity age (renewals cap it at the idle timeout).
+        self.sessions(users, 1 << 50).await
+    }
+
+    async fn sessions(&self, users: &[String], idle_ms: u64) -> Result<Vec<Sessions>, ApiError> {
         if users.is_empty() {
             return Ok(Vec::new());
         }
         let mut broker = self.connection().await;
-        let idle = self.idle_timeout_ms;
         match eval_each::<Vec<Vec<redis::Value>>>(
             &mut broker,
             &ACTIVE_SESSIONS_SCRIPT,
             users,
             |command, user| {
-                command.arg(1).arg(key(user)).arg(idle);
+                command.arg(1).arg(key(user)).arg(idle_ms);
             },
         )
         .await

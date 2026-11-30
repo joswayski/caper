@@ -10,6 +10,7 @@ import {
   browserNotificationPermission,
   browserNotificationsEnabled,
   setBrowserNotificationsEnabled,
+  syncWebPush,
 } from "./browser-notifications";
 import { DoNotDisturbSettings } from "./DoNotDisturb";
 import "./privacy.css";
@@ -27,6 +28,17 @@ export default function NotificationSettings() {
   const [error, setError] = useState<string>();
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("unsupported");
   const [browserEnabled, setBrowserEnabled] = useState(true);
+  // Whether this browser is subscribed to Web Push, so alerts arrive with Caper closed.
+  const [background, setBackground] = useState(false);
+  const pushRequest = useRef(0);
+  const syncPush = () => {
+    const request = ++pushRequest.current;
+    void syncWebPush()
+      .catch(() => false)
+      .then((subscribed) => {
+        if (request === pushRequest.current) setBackground(subscribed);
+      });
+  };
   const name = useId();
   // Only the latest load (initial or a retry) may report an error; unmounting invalidates it.
   const loadRequest = useRef(0);
@@ -46,10 +58,12 @@ export default function NotificationSettings() {
       setBrowserEnabled(browserNotificationsEnabled());
     };
     sync();
+    syncPush();
     window.addEventListener("focus", sync);
     window.addEventListener("storage", sync);
     return () => {
       loadRequest.current++;
+      pushRequest.current++;
       window.removeEventListener("focus", sync);
       window.removeEventListener("storage", sync);
     };
@@ -116,11 +130,16 @@ export default function NotificationSettings() {
               onChange={(event) => {
                 setBrowserEnabled(event.target.checked);
                 setBrowserNotificationsEnabled(event.target.checked);
+                syncPush();
               }}
             />
             <span>
               <strong>Show desktop notifications</strong>
-              <small>While Caper is open, including other conversations.</small>
+              <small>
+                {background
+                  ? "Including other conversations, and when Caper isn’t open."
+                  : "While Caper is open, including other conversations."}
+              </small>
             </span>
           </label>
         ) : permission === "default" ? (
@@ -134,6 +153,7 @@ export default function NotificationSettings() {
                   if (value === "granted") {
                     setBrowserEnabled(true);
                     setBrowserNotificationsEnabled(true);
+                    syncPush();
                   }
                 })
                 .catch(() => setError("Browser notification permission couldn’t be requested."));

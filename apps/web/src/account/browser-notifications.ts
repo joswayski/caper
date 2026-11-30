@@ -48,6 +48,74 @@ function notificationWorker() {
   return worker;
 }
 
+/**
+ * Web Push: while this browser allows notifications and "Show desktop
+ * notifications" is on, it keeps a push subscription registered with the API,
+ * so alerts arrive with no Caper tab open. Turning the switch off (or losing
+ * permission) unsubscribes. Resolves to whether this browser is subscribed.
+ */
+let pushSync: Promise<boolean> = Promise.resolve(false);
+export function syncWebPush(): Promise<boolean> {
+  pushSync = pushSync.catch(() => false).then(syncWebPushNow);
+  return pushSync;
+}
+
+function base64url(bytes: ArrayBuffer | null | undefined) {
+  if (!bytes) return "";
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
+
+async function syncWebPushNow(): Promise<boolean> {
+  if (typeof window === "undefined" || !("PushManager" in window) || !navigator.serviceWorker) return false;
+  const response = await fetch("/api/push/config", { credentials: "same-origin", cache: "no-store" });
+  if (!response.ok) return false;
+  const config = (await response.json()) as { platforms?: unknown; webPushKey?: unknown };
+  const key =
+    Array.isArray(config.platforms) && config.platforms.includes("webPush") && typeof config.webPushKey === "string"
+      ? config.webPushKey
+      : undefined;
+  const wanted = browserNotificationPermission() === "granted" && browserNotificationsEnabled();
+  // Without a key the API is not sending Web Push: leave any subscription for later.
+  if (!key && wanted) return false;
+  await navigator.serviceWorker.register("/notifications-sw.js");
+  const registration = await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+  const device = (value: PushSubscription) => ({
+    platform: "webPush",
+    token: value.endpoint,
+    keys: { p256dh: base64url(value.getKey("p256dh")), auth: base64url(value.getKey("auth")) },
+  });
+  const send = (method: "POST" | "DELETE", value: PushSubscription) =>
+    fetch("/api/push/devices", {
+      method,
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(device(value)),
+    });
+  if (!wanted) {
+    if (subscription) {
+      await send("DELETE", subscription).catch(() => undefined);
+      await subscription.unsubscribe().catch(() => undefined);
+    }
+    return false;
+  }
+  // A subscription made with another server key (a rotation) can't be used.
+  if (subscription && base64url(subscription.options.applicationServerKey) !== key) {
+    await send("DELETE", subscription).catch(() => undefined);
+    await subscription.unsubscribe().catch(() => undefined);
+    subscription = null;
+  }
+  if (!subscription) {
+    const raw = atob(key!.replaceAll("-", "+").replaceAll("_", "/"));
+    const applicationServerKey = Uint8Array.from(raw, (character) => character.charCodeAt(0));
+    subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+  }
+  return (await send("POST", subscription)).ok;
+}
+
 type ActionOptions = NotificationOptions & {
   image?: string;
   actions?: { action: string; title: string; type?: "button" | "text"; placeholder?: string }[];
@@ -312,7 +380,7 @@ export function watchBrowserNotifications(
       };
     } catch {
       if (image) URL.revokeObjectURL(image);
-      /* Some mobile browsers require a service worker; no closed-browser push yet. */
+      /* Some mobile browsers require a service worker for notifications. */
     }
   };
   const subscription = appGateway().subscribe(
@@ -328,6 +396,8 @@ export function watchBrowserNotifications(
     },
   );
   void subscription.ready.catch(() => undefined);
+  // Keeps this browser's push subscription registered for the signed-in account.
+  void syncWebPush().catch(() => undefined);
   // `notification.retracted` arrives on the profiles feed; other tabs close their own.
   const retractions = appGateway().subscribe(
     { kind: "profiles" },
