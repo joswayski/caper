@@ -496,6 +496,13 @@ public actor APIClient {
                                  body: Input(sendAt: ScheduleTime.format(sendAt), timeZone: timeZone))
     }
 
+    /// New text for a scheduled message; its time and status stay. Checked
+    /// like a send, with a send's errors.
+    func editScheduledMessage(id: String, text: String) async throws -> ScheduledMessage {
+        struct Input: Encodable { let text: String }
+        return try await request("api/scheduled-messages/\(try messagePathID(id))", method: "PATCH", body: Input(text: text))
+    }
+
     /// Cancels a scheduled message; its files stay staged for a while.
     func cancelScheduledMessage(id: String) async throws -> ScheduledMessage {
         try await request("api/scheduled-messages/\(try messagePathID(id))", method: "DELETE")

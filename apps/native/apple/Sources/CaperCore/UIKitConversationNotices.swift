@@ -9,8 +9,9 @@ import Observation
     private let inThread: Bool
     private let body = UIStackView()
     private var generation = 0
-    /// The conversation's pending and failed scheduled messages: it opens
-    /// their list. Kept across renders, so an open list stays open.
+    /// The conversation's pending and failed scheduled messages: it shows
+    /// and hides their list under it, open when the conversation opens.
+    /// Both are kept across renders.
     private lazy var scheduledBar: UIButton = {
         var config = UIButton.Configuration.filled()
         config.baseBackgroundColor = CaperTheme.UI.raised
@@ -27,13 +28,31 @@ import Observation
         let button = UIButton(configuration: config)
         button.contentHorizontalAlignment = .leading
         button.accessibilityIdentifier = "scheduled-messages-bar"
-        button.showsMenuAsPrimaryAction = true
-        button.menu = UIMenu(title: "Scheduled messages", children: [UIDeferredMenuElement.uncached { [weak self] completion in
-            completion(self?.scheduledList() ?? [])
-        }])
+        button.addAction(UIAction { [weak self] _ in self?.toggleScheduledList() }, for: .primaryActionTriggered)
         button.isHidden = true
         return button
     }()
+    private let scheduledRows = UIStackView()
+    private lazy var scheduledList: UIKitScheduledListScroll = {
+        let scroll = UIKitScheduledListScroll()
+        scroll.accessibilityIdentifier = "scheduled-messages-list"
+        let rows = self.scheduledRows
+        rows.axis = .vertical; rows.spacing = 10
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(rows)
+        NSLayoutConstraint.activate([
+            rows.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 4),
+            rows.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -4),
+            rows.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            rows.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            rows.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -8),
+        ])
+        scroll.isHidden = true
+        return scroll
+    }()
+    private var scheduledListOpen = true
+    private var scheduledListChannel: String?
+    private var scheduledSignature: [String] = []
     public init(model: AppModel, inThread: Bool = false) {
         self.model = model; self.inThread = inThread
         super.init(nibName: nil, bundle: nil)
@@ -102,29 +121,34 @@ import Observation
             }
             if let notice = chat.scheduleNotice { rows.append(label(notice, id: "schedule-notice")) }
         }
-        // The scheduled bar stays put (last, nearest the composer); the other rows are rebuilt.
-        body.arrangedSubviews.filter { $0 !== scheduledBar }.forEach { body.removeArrangedSubview($0); $0.removeFromSuperview() }
+        // The scheduled bar and its list stay put (last, nearest the composer); the other rows are rebuilt.
+        body.arrangedSubviews.filter { $0 !== scheduledBar && $0 !== scheduledList }.forEach { body.removeArrangedSubview($0); $0.removeFromSuperview() }
         for (index, row) in rows.enumerated() { body.insertArrangedSubview(row, at: index) }
-        if scheduledBar.superview == nil { body.addArrangedSubview(scheduledBar) }
+        if scheduledBar.superview == nil { body.addArrangedSubview(scheduledBar); body.addArrangedSubview(scheduledList) }
         let barTitle = inThread || chat.isPreview ? nil : ScheduleTime.barTitle(chat.scheduledHere, now: Date(), in: .current)
         if scheduledBar.configuration?.title != barTitle { scheduledBar.configuration?.title = barTitle }
         scheduledBar.isHidden = barTitle == nil
+        renderScheduledList(shown: barTitle != nil)
         body.invalidateIntrinsicContentSize()
     }
-    /// The bar's list: each message's Send now, Reschedule, Edit and Delete.
-    private func scheduledList() -> [UIMenuElement] {
+    /// The bar's list, open each time a conversation opens: its rows are
+    /// rebuilt only when what they show changes.
+    private func renderScheduledList(shown: Bool) {
         let chat = model.chat
-        return UIKitSchedule.listMenu(chat: chat, reschedule: { [weak self] message in
-            guard let self else { return }
-            Task { @MainActor [weak self] in
-                await chat.loadConversationTimeZones()
-                guard let self else { return }
-                UIKitSchedule.presentCustomTime(chat: chat, rescheduling: message, from: self)
-            }
-        }, delete: { [weak self] message in
-            guard let self else { return }
-            UIKitSchedule.presentDelete(chat: chat, message: message, from: self)
-        })
+        if chat.channelID != scheduledListChannel { scheduledListChannel = chat.channelID; scheduledListOpen = true }
+        guard shown else { scheduledList.isHidden = true; return }
+        let signature = ScheduleActions.signature(chat.scheduledHere)
+        if signature != scheduledSignature {
+            scheduledSignature = signature
+            scheduledRows.arrangedSubviews.forEach { scheduledRows.removeArrangedSubview($0); $0.removeFromSuperview() }
+            UIKitSchedule.listRows(chat: chat, from: self).forEach { scheduledRows.addArrangedSubview($0) }
+        }
+        scheduledList.isHidden = !scheduledListOpen || signature.isEmpty
+        scheduledBar.accessibilityValue = scheduledListOpen ? "Expanded" : "Collapsed"
+    }
+    private func toggleScheduledList() {
+        scheduledListOpen.toggle()
+        render()
     }
     private func sessionError(_ text: String) -> UIView {
         row([label(text, error: true), UIKitMessageDialog.button("Retry session") { [model] in Task { await model.chat.retrySession() } }])

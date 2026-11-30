@@ -73,6 +73,11 @@ public struct ScheduledMessage: Decodable, Equatable, Sendable, Identifiable {
     public var sendDate: Date? { ScheduleTime.parse(sendAt) }
     /// The zone it was picked in, when this device knows it.
     public var pickedZone: TimeZone? { TimeZone(identifier: timeZone) }
+
+    /// Whether Edit's Save can send `text`: a blank text needs files, or is a forward's note.
+    public func canSave(text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || forward != nil
+    }
 }
 
 struct ScheduledMessageList: Decodable { let scheduled: [ScheduledMessage] }
@@ -83,6 +88,17 @@ public struct ConversationTimeZones: Decodable, Equatable, Sendable {
     public struct Recipient: Decodable, Equatable, Sendable {
         public let name: String
         public let timeZone: String?
+        /// Their Do Not Disturb is on.
+        public let paused: Bool
+
+        private enum CodingKeys: String, CodingKey { case name, timeZone, paused }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            name = try values.decode(String.self, forKey: .name)
+            timeZone = try values.decodeIfPresent(String.self, forKey: .timeZone)
+            paused = try values.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        }
     }
     public struct Zone: Decodable, Equatable, Sendable {
         public let timeZone: String
@@ -110,6 +126,13 @@ public struct ConversationTimeZones: Decodable, Equatable, Sendable {
         recipient = try values.decodeIfPresent(Recipient.self, forKey: .recipient)
         zones = try values.decodeIfPresent([Zone].self, forKey: .zones) ?? []
         unknown = try values.decodeIfPresent(Int.self, forKey: .unknown) ?? 0
+    }
+
+    /// The one-to-one DM recipient's first name while their Do Not Disturb
+    /// is on, so Send now asks first; nil otherwise.
+    public var pausedRecipient: String? {
+        guard let recipient, recipient.paused else { return nil }
+        return recipient.name.split(whereSeparator: \.isWhitespace).first.map(String.init)
     }
 
     /// The one-to-one DM recipient's zone, when they reported one whose
@@ -271,9 +294,23 @@ public enum ScheduleTime {
     /// "Scheduled for tomorrow at 9:00 AM.", shown briefly after scheduling:
     /// today and tomorrow are lower case mid-sentence; weekdays and dates keep their capitals.
     public static func scheduledNotice(_ date: Date, now: Date, in zone: TimeZone, locale: Locale = .current) -> String {
+        "Scheduled for \(whenInSentence(date, now: now, in: zone, locale: locale))."
+    }
+
+    /// `when` mid-sentence: "tomorrow at 9:00 AM"; weekdays and dates keep their capitals.
+    public static func whenInSentence(_ date: Date, now: Date, in zone: TimeZone, locale: Locale = .current) -> String {
         var text = when(date, now: now, in: zone, locale: locale)
         for word in ["Today", "Tomorrow"] where text.hasPrefix(word) { text = word.lowercased() + text.dropFirst(word.count) }
-        return "Scheduled for \(text)."
+        return text
+    }
+
+    /// Send now's question in a one-to-one DM whose recipient (`name`, by
+    /// first name) has Do Not Disturb on.
+    public static func sendNowNotice(name: String, message: ScheduledMessage, now: Date, in zone: TimeZone,
+                                     locale: Locale = .current) -> String {
+        let notice = "\(name) has Do Not Disturb on, so they won’t be notified until it ends."
+        guard let date = message.sendDate else { return notice }
+        return notice + " It was going to send \(whenInSentence(date, now: now, in: zone, locale: locale))."
     }
 
     /// The custom time dialog's subtitle: "Time zone: Pacific Standard Time".
@@ -313,16 +350,29 @@ public enum ScheduleTime {
         return "\(list.count) scheduled messages" + (failed ? " · Not sent" : "")
     }
 
-    /// A row's one-line preview: its text, or its file count without any
-    /// ("Forwarded message" for a forward without a note).
-    public static func rowTitle(_ message: ScheduledMessage) -> String {
+    /// How many characters of a scheduled message its row shows.
+    public static let previewLength = 100
+
+    /// The first `previewLength` characters of `text` (whole characters, so
+    /// an emoji is never split), with trailing whitespace trimmed and `…`
+    /// appended when it was cut.
+    public static func clip(_ text: String) -> String {
+        guard text.count > previewLength else { return text }
+        var head = text.prefix(previewLength)
+        while let last = head.last, last.isWhitespace { head = head.dropLast() }
+        return String(head) + "…"
+    }
+
+    /// A row's text, shown on up to two lines: its first 100 characters
+    /// (with the file count after them when it has both), its file count,
+    /// or nil for a reply or forward with neither (its context says what it is).
+    public static func rowText(_ message: ScheduledMessage) -> String? {
         let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.isEmpty else {
-            let line = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text
-            return line.count > 80 ? String(line.prefix(79)) + "…" : line
-        }
-        if message.forward != nil, message.attachments.isEmpty { return "Forwarded message" }
-        return message.attachments.count == 1 ? "1 file" : "\(message.attachments.count) files"
+        let count = message.attachments.count
+        let files: String? = count == 0 ? nil : count == 1 ? "1 file" : "\(count) files"
+        if !text.isEmpty { return files.map { "\(clip(text)) · \($0)" } ?? clip(text) }
+        if let files { return files }
+        return rowContext(message) == nil ? "Message" : nil
     }
 
     /// What a reply or forward is, shown above its text: "Reply to Bob" or
@@ -332,16 +382,6 @@ public enum ScheduleTime {
         if let forward = message.forward { return forward.authorName.map { "Forward of \($0)'s message" } ?? "Forward" }
         if let reply = message.replyTo { return reply.authorName.map { "Reply to \($0)" } ?? "Reply" }
         return nil
-    }
-
-    /// A list row's heading and the line under it: a reply or forward's
-    /// context over its text (none for a forward without a note), or a plain
-    /// message's text alone.
-    public static func rowHeading(_ message: ScheduledMessage) -> (title: String, preview: String?) {
-        guard let context = rowContext(message) else { return (rowTitle(message), nil) }
-        let note = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let empty = message.forward != nil && note.isEmpty && message.attachments.isEmpty
-        return (context, empty ? nil : rowTitle(message))
     }
 
     /// A row's second line: when it sends in your time, with the picked

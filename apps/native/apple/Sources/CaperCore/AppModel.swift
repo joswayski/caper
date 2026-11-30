@@ -6358,20 +6358,18 @@ public final class ChatModel {
         receiveScheduled(try await api.cancelScheduledMessage(id: message.id))
     }
 
-    /// Edit is offered only for plain messages: no files, reply or forward.
-    public func canEditScheduled(_ message: ScheduledMessage) -> Bool {
-        message.attachments.isEmpty && message.replyTo == nil && message.forward == nil
+    /// Edit: new text in place, keeping its time and status; the response
+    /// replaces it. A blank text needs files, or is a forward's note.
+    public func editScheduled(_ message: ScheduledMessage, text: String) async throws {
+        guard message.canSave(text: text) else { throw UserFacingError(message: "Write a message, or delete it.") }
+        receiveScheduled(try await api.editScheduledMessage(id: message.id, text: text))
     }
 
-    /// Edit: cancels it and puts its text in the empty composer.
-    public func editScheduled(_ message: ScheduledMessage) async throws {
-        guard canEditScheduled(message), message.channelId == channelID else { return }
-        guard draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachmentFiles().isEmpty else {
-            throw UserFacingError(message: "Send or clear the message you're writing first.")
-        }
-        receiveScheduled(try await api.cancelScheduledMessage(id: message.id))
-        guard message.channelId == channelID, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        draft = message.text
+    /// Send now's question when the open conversation is a one-to-one DM
+    /// whose recipient has Do Not Disturb on; nil sends without asking.
+    public func sendNowNotice(_ message: ScheduledMessage, now: Date = Date(), zone: TimeZone = .current) -> String? {
+        guard message.channelId == channelID, let name = conversationTimeZones?.pausedRecipient else { return nil }
+        return ScheduleTime.sendNowNotice(name: name, message: message, now: now, in: zone)
     }
 
     private func draftContent(_ key: DraftKey) -> DraftContent {
