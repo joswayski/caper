@@ -27,8 +27,9 @@ enum MessageGrouping {
     /// A "joined the space" line (`JoinRuns`) never groups either way.
     static func isGrouped(_ message: ChatMessage, after previous: ChatMessage?, inThread: Bool,
                           calendar: Calendar = .current) -> Bool {
+        // A DM call record is a system row: it never groups, and the next message starts afresh.
         guard let previous, message.replyTo == nil, inThread || message.threadRootId == nil,
-              !message.isJoin, !previous.isJoin else { return false }
+              !message.isJoin, !previous.isJoin, message.call == nil, previous.call == nil else { return false }
         return follows(authorID: message.author.id, at: ChatTimestamp.date(message.createdAt),
                        previousAuthorID: previous.author.id, previousDate: ChatTimestamp.date(previous.createdAt),
                        calendar: calendar)
@@ -36,7 +37,7 @@ enum MessageGrouping {
 
     static func isGrouped(_ pending: PendingMessage, author: ChatAuthor?, after previous: ChatMessage?, inThread: Bool,
                           calendar: Calendar = .current) -> Bool {
-        guard let previous, pending.replyTo == nil, inThread || pending.threadRootId == nil, !previous.isJoin else { return false }
+        guard let previous, pending.replyTo == nil, inThread || pending.threadRootId == nil, !previous.isJoin, previous.call == nil else { return false }
         return follows(authorID: author?.id, at: ChatTimestamp.date(pending.createdAt),
                        previousAuthorID: previous.author.id, previousDate: ChatTimestamp.date(previous.createdAt),
                        calendar: calendar)
@@ -55,13 +56,13 @@ enum MessageGrouping {
             // A join line stands alone: nothing groups under it.
             if message.isJoin { previous = nil; return }
             let date = ChatTimestamp.date(message.createdAt)
-            if let previous, message.replyTo == nil, inThread || message.threadRootId == nil,
+            if let previous, message.replyTo == nil, inThread || message.threadRootId == nil, message.call == nil,
                follows(authorID: message.author.id, at: date, previousAuthorID: previous.authorID,
                        previousDate: previous.date, calendar: calendar) {
                 result.grouped.insert(message.id)
                 result.continued.insert(previous.id)
             }
-            previous = (message.id, message.author.id, date)
+            previous = message.call == nil ? (message.id, message.author.id, date) : nil
         }
         for entry in entries {
             switch entry {

@@ -1252,6 +1252,10 @@ fn row_name(c: &crate::model::Conversation, i: usize, text: Option<String>) -> S
     if m.unread {
         name.push_str("New messages. ");
     }
+    if let Some(call) = &m.call {
+        name.push_str(&format!("{} {}", call.text(), m.time));
+        return name;
+    }
     if let Some(r) = &m.reply {
         if r.deleted {
             name.push_str("Replying to a deleted message. ");

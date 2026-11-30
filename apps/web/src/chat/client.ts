@@ -1643,6 +1643,7 @@ export class ChatClient {
         pin: (event) => this.receiveEvent(event),
         forward: (event) => this.receiveEvent(event),
         edit: (event) => this.receiveEvent(event),
+        call: (event) => this.receiveEvent(event),
         embeds: (event) => {
           if (this.timeline.applyEmbeds(event))
             this.update({ messages: this.timeline.messages, pinnedMessages: this.timeline.pinnedMessages });

@@ -1979,6 +1979,36 @@ pub struct Message {
     /// empty content, delivered as an edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<String>,
+    /// A DM call's record (its author started the call): drawn as a system
+    /// row, never edited or acted on. See [`crate::calls::call_line`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<CallRecord>,
+}
+
+/// `call` on a DM call's record message.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CallRecord {
+    /// RFC 3339 once the room emptied; never goes back to `None`.
+    #[serde(default)]
+    pub ended_at: Option<String>,
+    /// Someone other than the caller joined; final once ended.
+    #[serde(default)]
+    pub answered: bool,
+}
+
+/// `message.call`: a call record's final state when the call ended.
+/// Sequenced like reactions.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CallUpdate {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub schema_version: u8,
+    pub channel_id: String,
+    pub seq: String,
+    pub message_id: String,
+    pub call: CallRecord,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -2573,6 +2603,30 @@ impl Timeline {
             self.unseen_attachments.clear();
         }
         Ok(applied)
+    }
+
+    /// A call record's final state, on the loaded message only (a page
+    /// carries it for one not loaded yet); sequenced like reactions.
+    pub fn apply_call(&mut self, update: CallUpdate) -> Result<Apply, String> {
+        sequence(&update.seq)?;
+        if update.kind != "message.call"
+            || update.schema_version != 1
+            || update.channel_id.is_empty()
+            || update.message_id.is_empty()
+        {
+            return Err("invalid call update".into());
+        }
+        if let Some(message) = self
+            .ids
+            .get(&update.message_id)
+            .and_then(|seq| self.messages.get_mut(seq))
+        {
+            if message.channel_id != update.channel_id {
+                return Err("call update is for another channel".into());
+            }
+            message.call = Some(update.call);
+        }
+        self.apply_sequence(&update.seq)
     }
 
     /// Replace a message's files when the update is newer than its
@@ -3205,6 +3259,18 @@ impl Timeline {
                 message.pin_seq = existing.pin_seq.take();
             }
             overlay_forward(&mut message, existing);
+            // An ended call never reopens from an older copy.
+            if existing
+                .call
+                .as_ref()
+                .is_some_and(|call| call.ended_at.is_some())
+                && message
+                    .call
+                    .as_ref()
+                    .is_none_or(|call| call.ended_at.is_none())
+            {
+                message.call = existing.call.take();
+            }
             // A page or replay read before the cards were stored keeps the
             // ones this revision already has; one that carries them fills
             // them in.
@@ -3831,6 +3897,7 @@ mod tests {
             edited_at: None,
             edit_seq: None,
             deleted_at: None,
+            call: None,
         }
     }
 
@@ -5422,6 +5489,133 @@ mod tests {
         let mut wrong = attachment_update("one", 3, "ready");
         wrong.kind = "message.reactions".into();
         assert!(timeline.apply_attachments(wrong).is_err());
+    }
+
+    fn call_record(id: &str, seq: u64, ended_at: Option<&str>, answered: bool) -> Message {
+        let mut record = message(id, seq);
+        record.reactions = vec![Reaction {
+            emoji: "👍".into(),
+            author_ids: vec!["author".into()],
+        }];
+        record.reaction_seq = Some(seq.to_string());
+        record.call = Some(CallRecord {
+            ended_at: ended_at.map(Into::into),
+            answered,
+        });
+        record
+    }
+
+    fn call_update(id: &str, seq: u64) -> CallUpdate {
+        serde_json::from_value(serde_json::json!({
+            "type":"message.call", "schemaVersion":1, "channelId":"channel",
+            "seq":seq.to_string(), "messageId":id,
+            "call":{"endedAt":"2026-01-01T00:20:00Z", "answered":true}
+        }))
+        .unwrap()
+    }
+
+    fn call_of(timeline: &Timeline, id: &str) -> Option<CallRecord> {
+        timeline
+            .messages()
+            .find(|message| message.id == id)
+            .unwrap()
+            .call
+            .clone()
+    }
+
+    #[test]
+    fn call_records_parse_and_omit_call_on_other_messages() {
+        let record: Message = serde_json::from_value(serde_json::json!({
+            "id":"one", "channelId":"dm", "seq":"1", "createdAt":"2026-11-30T21:22:00+00:00",
+            "clientMessageId":"c", "author":{"id":"a", "name":"A", "isGuest":false},
+            "content":{"version":1,"type":"text","text":"started a call."},
+            "call":{"endedAt":null, "answered":false}
+        }))
+        .unwrap();
+        assert_eq!(
+            record.call,
+            Some(CallRecord {
+                ended_at: None,
+                answered: false
+            })
+        );
+        let plain = message("two", 2);
+        assert!(plain.call.is_none());
+        assert!(serde_json::to_value(&plain).unwrap().get("call").is_none());
+    }
+
+    #[test]
+    fn call_updates_replace_only_the_call_and_are_sequenced_like_reactions() {
+        let mut timeline = Timeline::default();
+        timeline
+            .reset(vec![call_record("one", 1, None, false)], "1")
+            .unwrap();
+        assert_eq!(
+            timeline.apply_call(call_update("one", 2)),
+            Ok(Apply::Applied)
+        );
+        assert_eq!(timeline.cursor(), "2");
+        let loaded = timeline.messages().next().unwrap();
+        assert_eq!(
+            loaded.call,
+            Some(CallRecord {
+                ended_at: Some("2026-01-01T00:20:00Z".into()),
+                answered: true
+            })
+        );
+        assert_eq!(loaded.reactions.len(), 1, "reactions stay");
+        assert_eq!(loaded.content.text, "one");
+        assert_eq!(
+            timeline.apply_call(call_update("one", 2)),
+            Ok(Apply::Duplicate)
+        );
+        // A record that is not loaded is ignored, but the cursor moves.
+        assert_eq!(
+            timeline.apply_call(call_update("unloaded", 3)),
+            Ok(Apply::Applied)
+        );
+        assert_eq!(timeline.cursor(), "3");
+        assert_eq!(
+            timeline.apply_call(call_update("one", 9)),
+            Ok(Apply::Resync)
+        );
+        let mut wrong = call_update("one", 4);
+        wrong.kind = "message.reactions".into();
+        assert!(timeline.apply_call(wrong).is_err());
+        let mut elsewhere = call_update("one", 4);
+        elsewhere.channel_id = "other".into();
+        assert!(timeline.apply_call(elsewhere).is_err());
+    }
+
+    #[test]
+    fn an_ended_call_wins_over_an_older_open_copy() {
+        let ended = Some("2026-01-01T00:20:00Z");
+        let mut timeline = Timeline::default();
+        timeline
+            .reset(vec![call_record("one", 1, ended, true)], "1")
+            .unwrap();
+        timeline
+            .prepend(vec![call_record("one", 1, None, false)])
+            .unwrap();
+        assert_eq!(
+            call_of(&timeline, "one").unwrap().ended_at.as_deref(),
+            ended
+        );
+        // A refetched ended copy replaces an open one.
+        let mut timeline = Timeline::default();
+        timeline
+            .reset(vec![call_record("one", 1, None, false)], "1")
+            .unwrap();
+        timeline
+            .prepend(vec![call_record("one", 1, ended, false)])
+            .unwrap();
+        assert_eq!(
+            call_of(&timeline, "one"),
+            Some(CallRecord {
+                ended_at: ended.map(Into::into),
+                answered: false
+            })
+        );
     }
 
     #[test]

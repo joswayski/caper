@@ -6567,6 +6567,11 @@ impl App {
                 channel,
                 update,
             } if fresh(generation, &channel) => state.timeline.apply_attachments(update),
+            GatewayEvent::Call {
+                generation,
+                channel,
+                update,
+            } if fresh(generation, &channel) => state.timeline.apply_call(update),
             GatewayEvent::Embeds {
                 generation,
                 channel,
@@ -8077,6 +8082,7 @@ fn last_editable<'a>(
                 && !message.is_deleted()
                 && message.forward.is_none()
                 && !caper_client::joins::is_join(message)
+                && message.call.is_none()
         })
         .last()
 }

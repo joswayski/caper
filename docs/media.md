@@ -4626,8 +4626,33 @@ no space ("Name is calling you.", or "Name started a call." titled
 within 15 seconds of the last ring does not ring again. DM calls follow the
 DM's notification settings (account `nothing`, pauses, DM mutes and blocks
 silence them); the space voice-start toggle does not apply. There is no
-decline, cancel or missed-call record: Decline only dismisses the ring on that
-device.
+decline or cancel: Decline only dismisses the ring on that device.
+
+**Call records.** The same first join also posts the call's record in the DM
+(`apps/api/src/direct/calls.rs`), in the transaction that rings: a message by
+the caller whose text is "started a call." (what builds without records show)
+and whose payload has `call: {endedAt: null, answered: false}`. A later join by
+anyone but the caller sets `answered` without an event. When the room empties
+(the voice log's leave diff, `voice_log.rs`), the open record gets `endedAt`
+and one sequenced `message.call` event
+`{type, schemaVersion: 1, channelId, seq, messageId, call}`; clients replace
+only that message's `call`, ignore it for records they have not loaded, and
+never let an open copy replace an ended one. The voice-log reconciler ends
+records whose room is gone after a process exit, and a new call first ends any
+record a lost room left open. Records are never edited (403), notify nothing
+beyond the ring, and mark the caller's read cursor.
+
+Every client draws a record as one system line with a phone glyph and the time,
+with no avatar, actions or reactions, never grouped with its neighbours:
+
+| State | Text | Glyph |
+| --- | --- | --- |
+| Live | "Name started a call." | emerald |
+| Ended, answered | "Name started a call that lasted 20 minutes." | muted |
+| Ended, unanswered, your call | "Name started a call. No answer." | muted |
+| Ended, unanswered, theirs | "You missed a call from Name." | danger red |
+
+Durations are whole minutes ("a few seconds" under one, "1 hour 5 minutes").
 
 While a call you started rings and nobody has joined, your call controls say
 "Calling…" and play a gentle ring pulse (unless deafened), then switch to
@@ -4647,7 +4672,9 @@ no CallKit, PushKit or ConnectionService integration.
 
 The parity fixture rings a call with
 `POST /__fixture/control {"call":{"conversationId":"dm0000000004"}}` (default:
-Alex's DM); its media still answers `no live SFU`.
+Alex's DM; `"fromSelf": true` posts the owner's record instead), which also
+posts the open record; `{"callEnded":{"answered":true,"durationSeconds":1200}}`
+ends it with `message.call`. Its media still answers `no live SFU`.
 
 ### Message requests, blocking and DM privacy
 

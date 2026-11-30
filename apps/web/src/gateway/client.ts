@@ -461,7 +461,8 @@ export class AppGateway {
         value.type === "message.attachments" ||
         value.type === "message.pin" ||
         value.type === "message.forward" ||
-        value.type === "message.edited"
+        value.type === "message.edited" ||
+        value.type === "message.call"
       ) {
         if (typeof value.seq !== "string") throw new Error("Invalid chat event.");
         const next = sequence(value.seq);

@@ -695,6 +695,7 @@ async fn mark_read(
     Ok(())
 }
 
+pub(crate) mod calls;
 mod groups;
 #[cfg(test)]
 mod tests;

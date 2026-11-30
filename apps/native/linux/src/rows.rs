@@ -144,6 +144,9 @@ pub struct Row {
     /// It just arrived at the live end while you watched: it fades and
     /// rises into place (`mark_arrivals`).
     pub arriving: bool,
+    /// A DM call's record: drawn as one compact system line (phone, text,
+    /// time) with no avatar or actions, never grouped with its neighbours.
+    pub call: Option<caper_client::calls::CallLine>,
 }
 
 /// "Ana, Ben and 3 others joined the space.": the people in the run, the
@@ -409,6 +412,9 @@ impl Row {
         if let Some(join) = &self.join {
             return format!("{}, {}", join.text, self.time);
         }
+        if let Some(call) = &self.call {
+            return format!("{} {}", call.text(), self.time);
+        }
         let text = self.markup.plain();
         let files = self.content.attachments.len() + usize::from(self.content.gif.is_some());
         let mut parts = vec![self.author.clone(), self.time.clone()];
@@ -485,6 +491,7 @@ impl Row {
             forward: None,
             links: Vec::new(),
             arriving: false,
+            call: None,
         }
     }
 
@@ -914,7 +921,9 @@ pub fn build<'a>(
                     row: Row,
                     this_day: Option<String>,
                     separate: bool| {
-        if separate {
+        // A call record never joins a group, and the row after it starts one.
+        let call = row.call.is_some();
+        if separate || call {
             previous = None;
         }
         let first_of_day = this_day.is_some() && this_day != day;
@@ -926,7 +935,7 @@ pub fn build<'a>(
         let header = row.reply.is_some() || row.pinned_by.is_some() || row.broadcast;
         let current = grouping::Row::new(&author.id, created_at, header);
         let grouped = grouping::grouped(previous.as_ref(), &current);
-        previous = Some(current);
+        previous = (!call).then_some(current);
         rows.push(Row {
             id: id.to_owned(),
             day: this_day.filter(|_| first_of_day),
@@ -1076,6 +1085,7 @@ pub fn build<'a>(
             forward: None,
             links: Vec::new(),
             arriving: false,
+            call: None,
         };
         let separate = std::mem::take(&mut separate_next);
         push(
@@ -1098,7 +1108,10 @@ pub fn build<'a>(
 fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &Viewer<'_>) -> Row {
     let avatar = author_avatar(&message.author);
     let deleted = message.is_deleted();
-    let act = viewer.joined && !deleted;
+    let call =
+        caper_client::calls::call_line(message, &message.author.name, viewer.author.or(viewer.me));
+    // A call record offers nothing: no reply, reaction, pin, edit or menu.
+    let act = viewer.joined && !deleted && call.is_none();
     let replies_to_me = viewer.me.is_some_and(|me| {
         message.author.id != me
             && message
@@ -1256,6 +1269,7 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
         join: None,
         blocked,
         arriving: false,
+        call,
         forward: message
             .forward
             .as_ref()
@@ -1452,6 +1466,12 @@ struct Widgets {
     join: gtk::Box,
     join_text: gtk::Label,
     join_time: gtk::Label,
+    /// A call record's line, in place of `card`: its phone, sentence and
+    /// time.
+    call: gtk::Box,
+    call_icon: gtk::Box,
+    call_text: gtk::Label,
+    call_time: gtk::Label,
     row: RefCell<Option<Row>>,
 }
 
@@ -1837,6 +1857,25 @@ fn build_widgets() -> Widgets {
     reply.append(&quote_more);
     message.append(&thread_context);
     message.append(&overlay);
+    // The phone sits centred in the avatar's 34px column and the text
+    // where message text starts, 10px on.
+    let call = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    call.add_css_class("call-record");
+    let call_icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    call_icon.set_width_request(34);
+    call_icon.set_halign(gtk::Align::Start);
+    call_icon.set_valign(gtk::Align::Center);
+    let call_text = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .build();
+    let call_time = gtk::Label::builder().css_classes(["time"]).build();
+    call.append(&call_icon);
+    call.append(&call_text);
+    call.append(&call_time);
+    call.set_visible(false);
+    message.append(&call);
     {
         let (area, quote, quote_avatar, avatar) = (
             connector.downgrade(),
@@ -1865,6 +1904,10 @@ fn build_widgets() -> Widgets {
         join,
         join_text,
         join_time,
+        call,
+        call_icon,
+        call_text,
+        call_time,
         notice,
         card: overlay.clone(),
         root,
@@ -2388,6 +2431,31 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row) {
     });
 }
 
+/// A call record's line: the DM call button's phone (live green while the
+/// call goes on, danger red for a call you missed, else muted), the
+/// sentence with the caller's name in the name style, then the time.
+fn fill_call(widgets: &Widgets, images: &Images, call: &caper_client::calls::CallLine, time: &str) {
+    use caper_client::calls::CallTone;
+    let color = match call.tone {
+        CallTone::Live => "#4cc970",
+        CallTone::Ended => "#b9bcbe",
+        CallTone::Missed => "#ff6e7f",
+    };
+    while let Some(child) = widgets.call_icon.first_child() {
+        widgets.call_icon.remove(&child);
+    }
+    widgets
+        .call_icon
+        .append(&images.icon_image(Icon::Phone, color, 16));
+    widgets.call_text.set_markup(&format!(
+        "<span foreground=\"#b9bcbe\">{}</span><b>{}</b><span foreground=\"#b9bcbe\">{}</span>",
+        glib::markup_escape_text(&call.before),
+        glib::markup_escape_text(&call.name),
+        glib::markup_escape_text(&call.after),
+    ));
+    widgets.call_time.set_label(time);
+}
+
 fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     let mut classes = vec!["message"];
     if row.grouped {
@@ -2404,6 +2472,9 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     }
     if row.join.is_some() {
         classes.push("join");
+    }
+    if row.call.is_some() {
+        classes.push("call");
     }
     // Kept while it arrives: the same entrance continues through re-fills.
     // Kept while it arrives: the same entrance continues through re-fills.
@@ -2442,9 +2513,10 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     widgets.beginning.set_visible(row.beginning);
     widgets.blocked.set_visible(row.blocked_run.is_some());
     widgets.join.set_visible(row.join.is_some());
+    widgets.call.set_visible(row.call.is_some());
     widgets
         .card
-        .set_visible(row.blocked_run.is_none() && row.join.is_none());
+        .set_visible(row.blocked_run.is_none() && row.join.is_none() && row.call.is_none());
     if let Some(join) = &row.join {
         // One quiet line: no avatar, actions, reactions or replies.
         widgets.join_text.set_markup(&join.markup);
@@ -2460,6 +2532,9 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         widgets.footer.set_visible(false);
         widgets.thread_context.set_visible(false);
         return;
+    }
+    if let Some(call) = &row.call {
+        fill_call(widgets, images, call, &row.time);
     }
     if let Some((_, label, shown)) = &row.blocked_run {
         widgets.blocked_label.set_label(&format!("⊘ {label} —"));
@@ -2965,6 +3040,7 @@ mod tests {
             forward: None,
             links: Vec::new(),
             arriving: false,
+            call: None,
         }
     }
 
@@ -2994,6 +3070,22 @@ mod tests {
                 remove: 0,
                 insert: 2..3
             }]
+        );
+    }
+
+    #[test]
+    fn a_call_record_is_named_by_its_sentence_and_time() {
+        let mut message = row("a", "started a call.");
+        message.time = "9:22 PM".into();
+        message.call = Some(caper_client::calls::CallLine {
+            before: "You missed a call from ".into(),
+            name: "Maya".into(),
+            after: ".".into(),
+            tone: caper_client::calls::CallTone::Missed,
+        });
+        assert_eq!(
+            message.accessible_label(),
+            "You missed a call from Maya. 9:22 PM"
         );
     }
 

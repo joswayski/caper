@@ -37,6 +37,8 @@ pub(super) fn stays(r: &Registry) -> Vec<Stay> {
 pub(super) struct Changes {
     joined: Vec<Stay>,
     left: Vec<Stay>,
+    /// The last stay ended: the room's call is over.
+    emptied: bool,
 }
 impl Changes {
     pub(super) fn between(before: &[Stay], after: &Registry) -> Self {
@@ -50,6 +52,7 @@ impl Changes {
         Self {
             joined: missing(&after, before),
             left: missing(before, &after),
+            emptied: !before.is_empty() && after.is_empty(),
         }
     }
 }
@@ -64,6 +67,18 @@ impl AppState {
         else {
             return;
         };
+        if changes.emptied {
+            let (pool, chat, channel) = (pool.clone(), self.chat.clone(), channel.clone());
+            let ended = chrono::Utc::now();
+            tokio::spawn(async move {
+                if crate::direct::calls::finish(&pool, chat.as_ref(), &channel, ended)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("call record end deferred to reconciliation");
+                }
+            });
+        }
         let now = Timestamp::now();
         let rows: Vec<_> = changes
             .joined
@@ -113,10 +128,12 @@ async fn write(
 
 /// Makes `voice_sessions` match the live rooms: records stays whose join write
 /// failed and closes open rows whose participant is gone (a process exit ends
-/// in-memory calls without a leave). Closed rows end at the pass time.
+/// in-memory calls without a leave). Closed rows end at the pass time. DM call
+/// records left open the same way end too.
 pub(super) async fn reconcile(state: &AppState, pool: &PgPool) -> Result<(), ()> {
     let cutoff = Timestamp::now() - RECONCILE_MARGIN;
     let mut active = Vec::new();
+    let mut live = Vec::new();
     for room in state.media_rooms().await.map_err(|_| ())? {
         let Some(channel) = &room.media_channel else {
             continue;
@@ -129,6 +146,7 @@ pub(super) async fn reconcile(state: &AppState, pool: &PgPool) -> Result<(), ()>
         let rows: Vec<_> = stays.iter().map(|s| (*s, None)).collect();
         write(pool, channel, &rows).await.map_err(|_| ())?;
         active.extend(stays.iter().map(|s| s.participant));
+        live.push(channel.clone());
     }
     sqlx::query(
         "UPDATE public.voice_sessions SET left_at=greatest(joined_at, now())
@@ -140,6 +158,10 @@ pub(super) async fn reconcile(state: &AppState, pool: &PgPool) -> Result<(), ()>
     .execute(pool)
     .await
     .map_err(|_| ())?;
+    let cutoff = chrono::DateTime::from_timestamp_millis(cutoff.millis()).ok_or(())?;
+    crate::direct::calls::reconcile(pool, state.chat.as_ref(), &live, cutoff)
+        .await
+        .map_err(|_| ())?;
     Ok(())
 }
 

@@ -4528,6 +4528,7 @@ public final class ChatModel {
     private var delivery = ChatDeliveryState()
     private var reactionSnapshots = ReactionSnapshots()
     private var attachmentSnapshots = AttachmentSnapshots()
+    private var callSnapshots = CallSnapshots()
     private var embedSnapshots = EmbedSnapshots()
     /// The channel composer's last fetched card and the link it is for (web `useLinkPreview`).
     private var shownPreview: (url: String, embed: ChatEmbed?)?
@@ -4932,7 +4933,7 @@ public final class ChatModel {
                     // discard snapshots for rows no longer in the fresh window.
                     seedSnapshots(history.messages)
                     messages = history.messages.map { overlaySnapshots($0) }
-                    reactionSnapshots.reset(); attachmentSnapshots.reset(); threadSummaries.reset()
+                    reactionSnapshots.reset(); attachmentSnapshots.reset(); callSnapshots.reset(); threadSummaries.reset()
                     seedSnapshots(messages + pinnedMessages)
                 }
                 delivery.reset(cursor: history.cursor, preservingPending: preservingPending)
@@ -5811,6 +5812,22 @@ public final class ChatModel {
             }
             return
         }
+        if type == "message.call" {
+            guard let data = try? JSONSerialization.data(withJSONObject: event),
+                  let callEvent = try? JSONDecoder().decode(MessageCallEvent.self, from: data),
+                  callEvent.isValid, callEvent.channelId == eventChannelID,
+                  delivery.receive(seq: callEvent.seq) else {
+                requestResync(generation: eventGeneration, channelID: eventChannelID)
+                return
+            }
+            applyCall(callEvent)
+            onReadCursor?()
+            if let subscriptionID {
+                let cursor = delivery.cursor
+                Task { await gateway.updateCursor(subscription: subscriptionID, after: cursor) }
+            }
+            return
+        }
         if type == "message.edited" {
             guard let message = EditEvent.message(event, channelID: eventChannelID),
                   let seq = message.editSeq, delivery.receive(seq: seq) else {
@@ -6198,7 +6215,7 @@ public final class ChatModel {
         typingTask = nil; typingIdleTask = nil; typingExpiryTask = nil
         typers = [:]; typingNames = []; typingActive = false; typingSent = false
         delivery.reset(preservingPending: preservingPending)
-        reactionSnapshots.reset(); attachmentSnapshots.reset(); pendingReactions = [:]; reactionWorkers = []; reactionErrors = [:]; failedReactions = [:]
+        reactionSnapshots.reset(); attachmentSnapshots.reset(); callSnapshots.reset(); pendingReactions = [:]; reactionWorkers = []; reactionErrors = [:]; failedReactions = [:]
         embedSnapshots.reset()
         if !preservingPending { shownPreview = nil; removedPreviewLink = nil; threadShownPreview = nil; removedThreadPreviewLinks = [:] }
         if !preservingPending {
@@ -6272,6 +6289,7 @@ public final class ChatModel {
     private func seedSnapshots(_ incoming: [ChatMessage]) {
         reactionSnapshots.seed(incoming)
         attachmentSnapshots.seed(incoming)
+        callSnapshots.seed(incoming)
     }
 
     /// Every per-message snapshot over a timeline row. Attachments go last so
@@ -6279,7 +6297,8 @@ public final class ChatModel {
     private func overlaySnapshots(_ message: ChatMessage) -> ChatMessage {
         // Link previews go after edits: they belong to the revision the edit overlay settles on.
         let overlaid = attachmentSnapshots.overlay(forwardSnapshots.overlay(editSnapshots.overlay(pinSnapshots.overlay(reactionSnapshots.overlay(message)))))
-        return embedSnapshots.overlay(overlaid)
+        // An ended call wins over a copy that still shows it open.
+        return callSnapshots.overlay(embedSnapshots.overlay(overlaid))
     }
 
     /// Pinned-list rows: the same snapshots as timeline rows, so pinned
@@ -6298,6 +6317,20 @@ public final class ChatModel {
         for attachment in event.attachments where attachment.status != .processing || attachment.unavailable {
             attachmentProgress[attachment.id] = nil
             if let local = localAttachmentCopies.removeValue(forKey: attachment.id) { AttachmentStaging.remove(local) }
+        }
+    }
+
+    /// A call record's call ended: replaces only its `call`. A record not
+    /// loaded is ignored; its history page carries the final state.
+    private func applyCall(_ event: MessageCallEvent) {
+        let loaded = messageSnapshots.contains { $0.id == event.messageId && $0.call != nil }
+            || pinnedMessageSnapshots.contains { $0.id == event.messageId && $0.call != nil }
+        guard loaded, callSnapshots.apply(messageID: event.messageId, call: event.call) else { return }
+        if let index = messageSnapshots.firstIndex(where: { $0.id == event.messageId }) {
+            messageSnapshots[index] = callSnapshots.overlay(messageSnapshots[index])
+        }
+        if let index = pinnedMessageSnapshots.firstIndex(where: { $0.id == event.messageId }) {
+            pinnedMessageSnapshots[index] = callSnapshots.overlay(pinnedMessageSnapshots[index])
         }
     }
 

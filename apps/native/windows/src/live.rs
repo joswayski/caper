@@ -395,10 +395,10 @@ impl Ids {
         // new local day; it also ends the group above.
         let date = date_label(&m.created_at, dates::current())
             .filter(|(key, _)| self.last_date.as_ref() != Some(key));
-        // A join announcement never groups with the messages around it.
-        let join = caper_client::joins::is_join(m);
-        let grouped = !join && date.is_none() && grouping::grouped(self.last.as_ref(), &row);
-        self.last = (!join).then_some(row);
+        // Join announcements and call records never group with the messages around them.
+        let system = caper_client::joins::is_join(m) || m.call.is_some();
+        let grouped = !system && date.is_none() && grouping::grouped(self.last.as_ref(), &row);
+        self.last = (!system).then_some(row);
         let date = date.map(|(key, label)| {
             self.last_date = Some(key);
             label
@@ -7110,6 +7110,16 @@ impl Live {
                 let applied = self.timeline.apply_attachments(update);
                 self.publish(old, applied, &id, out);
             }
+            Event::Gateway(gateway::GatewayEvent::Call {
+                generation,
+                channel,
+                update,
+            }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
+                let id = update.message_id.clone();
+                let old = self.seq();
+                let applied = self.timeline.apply_call(update);
+                self.publish(old, applied, &id, out);
+            }
             Event::Gateway(gateway::GatewayEvent::Pin {
                 generation,
                 channel,
@@ -8029,12 +8039,13 @@ pub fn last_editable<'a>(
             Some(root) => m.id == root || m.thread_root_id.as_deref() == Some(root),
             None => m.is_channel_message(),
         })
-        // A join announcement can't be edited.
+        // Join announcements and call records can't be edited.
         .filter(|m| {
             m.author.id == me
                 && !m.is_deleted()
                 && m.forward.is_none()
                 && !caper_client::joins::is_join(m)
+                && m.call.is_none()
         })
         .last()
 }
@@ -8048,6 +8059,9 @@ pub fn message(
     me: Option<&str>,
 ) -> model::Message {
     let deleted = m.is_deleted();
+    if let Some(call) = caper_client::calls::call_line(m, &m.author.name, me) {
+        return call_row(m, author, call);
+    }
     // As in the egui client: a deleted message keeps its place as a muted
     // notice without reactions; an edit marks the time, or follows the text
     // of a grouped row.
@@ -8142,6 +8156,48 @@ pub fn message(
         forward: m.forward.clone().filter(|_| !deleted),
         forward_revealed: Default::default(),
         links: link_cards(m),
+        join: None,
+        call: None,
+    }
+}
+
+/// A DM call record's row: its sentence (the caller's name bold) and then
+/// its time, never grouped, with nothing to react to, reply to or open.
+fn call_row(
+    m: &core::Message,
+    author: usize,
+    call: caper_client::calls::CallLine,
+) -> model::Message {
+    let time = caper_client::grouping::header_time(&m.created_at);
+    model::Message {
+        id: m.id.clone(),
+        author,
+        spans: vec![
+            Span::Text(call.before.clone()),
+            Span::Bold(call.name.clone()),
+            Span::Text(call.after.clone()),
+            Span::Text(format!("  {time}")),
+        ],
+        time,
+        grouped: false,
+        picture: None,
+        reactions: Vec::new(),
+        edited_inline: false,
+        unread: false,
+        deleted: false,
+        reply: None,
+        thread_replies: None,
+        thread_context: false,
+        reaction_error: None,
+        date: None,
+        pinned_by: None,
+        attachments: Vec::new(),
+        revealed: Default::default(),
+        embeds: Vec::new(),
+        forward: None,
+        forward_revealed: Default::default(),
+        links: Vec::new(),
+        call: Some(call),
         join: None,
     }
 }
@@ -9074,6 +9130,43 @@ mod tests {
         assert!(label.contains("October 2, 2026"), "{label}");
         assert!(!next_day.1, "a divider ends the group");
         assert!(ids.place(&at("c", "2026-10-02T12:03:00Z")).is_none());
+    }
+
+    #[test]
+    fn call_records_are_compact_ungrouped_rows_without_actions() {
+        let at = |id: &str, time: &str, call: serde_json::Value| {
+            core_message(
+                serde_json::json!({ "id": id, "createdAt": time, "call": call,
+                "reactions": [{ "emoji": "👍", "authorIds": ["member000002"] }] }),
+            )
+        };
+        let open = at(
+            "b",
+            "2026-10-01T12:01:00Z",
+            serde_json::json!({ "endedAt": null }),
+        );
+        let mut ids = Ids::default();
+        ids.place(&at("a", "2026-10-01T12:00:00Z", serde_json::Value::Null))
+            .unwrap();
+        assert!(!ids.place(&open).unwrap().1, "a call never joins a group");
+        let after = ids
+            .place(&at("c", "2026-10-01T12:02:00Z", serde_json::Value::Null))
+            .unwrap();
+        assert!(!after.1, "the row after a call starts a new group");
+        let row = message(&open, 0, true, Some("member000001"));
+        let call = row.call.as_ref().unwrap();
+        assert_eq!(call.text(), "Alex started a call.");
+        assert!(!row.grouped && row.reactions.is_empty());
+        let ended = at(
+            "b",
+            "2026-10-01T12:01:00Z",
+            serde_json::json!({ "endedAt": "2026-10-01T12:03:30Z", "answered": false }),
+        );
+        let missed = message(&ended, 0, false, Some("member000001"));
+        assert_eq!(missed.call.unwrap().text(), "You missed a call from Alex.");
+        let own = message(&ended, 0, false, Some("member000002"));
+        assert_eq!(own.call.unwrap().text(), "Alex started a call. No answer.");
+        assert!(last_editable([&ended], "member000002", None).is_none());
     }
 
     #[test]

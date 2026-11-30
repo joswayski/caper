@@ -822,6 +822,13 @@ enum PendingAction { case retry, edit, dismiss }
     private var pendingUploadFailed = false
     private var pendingCanEdit = true
     private var grouped = false
+    /// A DM call record's line: a compact system row, no header or actions.
+    private var callLine: CallRecord.Line?
+    /// "Message actions" for VoiceOver; call records have none.
+    private lazy var messageActions: NSAccessibilityCustomAction = NSAccessibilityCustomAction(name: "Message actions") { [weak self] in
+        guard let self, self.message != nil, self.callLine == nil else { return false }
+        self.controls.showMenu(); return true
+    }
     /// The next row groups under this one.
     private var continued = false
     private var viewerID: String?
@@ -831,7 +838,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var dividerHeight: CGFloat { dayHeight + unreadHeight }
     /// Inter-group breathing room sits outside `messageBounds` so hover, mention,
     /// reply and pin highlights stay vertically symmetric on every row.
-    private var groupGap: CGFloat { (grouped || blockedRun != nil || joinRun != nil || dividerHeight > 0) ? 0 : 12 }
+    private var groupGap: CGFloat { ((grouped && callLine == nil) || blockedRun != nil || joinRun != nil || dividerHeight > 0) ? 0 : 12 }
     private var topInset: CGFloat { dividerHeight + groupGap }
     private var messageBounds: NSRect {
         NSRect(x: 0, y: topInset, width: bounds.width, height: max(0, bounds.height - topInset))
@@ -936,15 +943,12 @@ enum PendingAction { case retry, edit, dismiss }
         controls.menuOpened = { [weak self] menu in self?.trackMenu(menu) }
         controls.focusChanged = { [weak self] in self?.updateControlsVisibility() }
         body.messageMenu = { [weak self] in
-            guard let self, let message = self.message else { return nil }
+            guard let self, let message = self.message, self.callLine == nil else { return nil }
             return self.messageMenu?(message, self)
         }
         body.menuOpened = { [weak self] menu in self?.trackMenu(menu) }
         body.revealSpoilers = { [weak self] in self?.revealSpoilers($0) }
-        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Message actions") { [weak self] in
-            guard let self, self.message != nil else { return false }
-            self.controls.showMenu(); return true
-        }])
+        setAccessibilityCustomActions([messageActions])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -1107,6 +1111,9 @@ enum PendingAction { case retry, edit, dismiss }
         self.pendingUploadFailed = uploadFailed
         self.pendingCanEdit = canEdit
         self.message = nil
+        self.callLine = nil
+        setAccessibilityLabel(nil)
+        setAccessibilityCustomActions([messageActions])
         self.blockedRun = nil
         self.revealedBlocked = false
         self.grouped = grouped
@@ -1165,6 +1172,9 @@ enum PendingAction { case retry, edit, dismiss }
 
     func configure(_ message: ChatMessage, grouped: Bool, continued: Bool = false, day: String?, newMessages: Bool = false, viewerID: String?, revealedBlocked: Bool, canInteract: Bool, inThread: Bool, inPins: Bool = false, reactionError: String?, pinError: String?, pinPending: Bool, react: ((String, String) -> Void)?) {
         let wasPending = self.pending != nil
+        // A call record has no header of its own: the glyph and line stand in for it.
+        let callLine = message.isDeleted ? nil : CallRecord.line(message, viewerID: viewerID)
+        let grouped = grouped || callLine != nil
         let linkCards = MessageLinkCards.shared.cards(for: message).map { $0.card }
         let wasJoin = joinRun != nil
         guard wasPending || wasJoin || self.message != message || self.linkCards != linkCards || self.grouped != grouped || self.continued != continued || self.day.stringValue != (day ?? "") || unread.isHidden == newMessages || self.viewerID != viewerID || self.revealedBlocked != revealedBlocked || self.canInteract != canInteract || reactionFailure.stringValue != (reactionError ?? "") || pinFailure.stringValue != (pinError ?? "") || self.pinPending != pinPending else { return }
@@ -1198,6 +1208,7 @@ enum PendingAction { case retry, edit, dismiss }
         self.pendingCanEdit = true
         for item in [pendingFailure, retrySend, editPending, dismissPending] { item.isHidden = true }
         self.message = message; self.grouped = grouped; self.continued = continued; self.viewerID = viewerID
+        self.callLine = callLine
         self.linkCards = linkCards
         self.canInteract = canInteract
         self.pinPending = pinPending
@@ -1206,10 +1217,14 @@ enum PendingAction { case retry, edit, dismiss }
         blockedRun = nil; self.revealedBlocked = revealedBlocked
         blockedToggle.isHidden = true; body.isHidden = false
         setAccessibilityIdentifier("message-row-\(message.id)")
-        controls.isHidden = false
+        // No hover toolbar, menu or actions on a call record.
+        controls.isHidden = callLine != nil
+        setAccessibilityCustomActions(callLine == nil ? [messageActions] : [])
+        setAccessibilityLabel(callLine.map { CallRecord.accessibilityLabel($0, time: NativePresentation.time(message.createdAt, includingDate: inPins)) })
+        if callLine != nil { hovered = false; menuOpen = false; actionActive = false; activeMenu = nil }
         controls.configure(message, canInteract: canInteract, viewerID: viewerID)
         updateControlsVisibility()
-        thread.isHidden = inThread || (message.threadRootId == nil && (message.thread?.replyCount ?? 0) == 0)
+        thread.isHidden = inThread || callLine != nil || (message.threadRootId == nil && (message.thread?.replyCount ?? 0) == 0)
         let count = message.thread?.replyCount ?? 0
         thread.title = message.threadRootId != nil ? "View thread" : "\(count) \(count == 1 ? "reply" : "replies")"
         thread.setAccessibilityLabel(thread.title)
@@ -1263,7 +1278,7 @@ enum PendingAction { case retry, edit, dismiss }
         guestBadge.isHidden = grouped || !showsGuest
         timestamp.stringValue = NativePresentation.time(message.createdAt, includingDate: inPins)
         body.textStorage?.setAttributedString(bodyText(message))
-        body.configureMentions(message.isDeleted ? [] : message.content.mentions)
+        body.configureMentions(message.isDeleted || callLine != nil ? [] : message.content.mentions)
         body.setAccessibilityIdentifier("message-\(message.id)")
         if NSMaxRange(range) <= body.string.utf16.count { body.setSelectedRange(range) }
         avatar.update(
@@ -1272,7 +1287,7 @@ enum PendingAction { case retry, edit, dismiss }
             picture: grouped ? nil : message.author.avatarPicture
         )
         let previousReactions = reactions
-        reactions = (message.isDeleted ? [] : message.reactions ?? []).map { reaction in
+        reactions = (message.isDeleted || callLine != nil ? [] : message.reactions ?? []).map { reaction in
             let id = "reaction-\(message.id)-\(reaction.emoji)"
             let button = previousReactions.first { $0.accessibilityIdentifier() == id }
                 ?? NativeButton("") { react?(message.id, reaction.emoji) }
@@ -1336,6 +1351,7 @@ enum PendingAction { case retry, edit, dismiss }
 
     /// The message's text: spoilers the reader has not revealed stay hidden.
     private func bodyText(_ message: ChatMessage) -> NSAttributedString {
+        if let callLine { return Self.callText(callLine, time: timestamp.stringValue) }
         let text = NSMutableAttributedString(attributedString: NativePresentation.messageText(
             message.isDeleted ? MessageDeletion.placeholder : message.content.text,
             mentions: message.isDeleted ? [] : message.content.mentions))
@@ -1359,9 +1375,40 @@ enum PendingAction { case retry, edit, dismiss }
         return text
     }
 
+    /// A call record's one line: the DM call button's phone, the author's
+    /// name in the name style, the rest muted, then the time as in headers.
+    private static func callText(_ line: CallRecord.Line, time: String) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = 20; paragraph.maximumLineHeight = 20
+        let muted: [NSAttributedString.Key: Any] = [.font: NativeStyle.font(13), .foregroundColor: NativeStyle.muted]
+        let text = NSMutableAttributedString()
+        let tint = switch line.tone {
+        case .live: NativeStyle.voiceSessionGreen
+        case .neutral: NativeStyle.muted
+        case .missed: NativeStyle.error
+        }
+        let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+        if let glyph = NSImage(systemSymbolName: "phone", accessibilityDescription: nil)?.withSymbolConfiguration(configuration) {
+            let attachment = NSTextAttachment()
+            attachment.image = glyph
+            attachment.bounds = NSRect(x: 0, y: -2, width: glyph.size.width, height: glyph.size.height)
+            text.append(NSAttributedString(attachment: attachment))
+            text.append(NSAttributedString(string: "  ", attributes: muted))
+        }
+        text.append(NSAttributedString(string: line.lead, attributes: muted))
+        text.append(NSAttributedString(string: line.name, attributes: [.font: NativeStyle.font(13, bold: true), .foregroundColor: NativeStyle.text]))
+        text.append(NSAttributedString(string: line.trail, attributes: muted))
+        if !time.isEmpty {
+            text.append(NSAttributedString(string: "  \(time)", attributes: [.font: NativeStyle.font(10), .foregroundColor: NativeStyle.muted]))
+        }
+        text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+        return text
+    }
+
     /// Shows the spoiler groups in place: the same glyphs, so the row keeps its height.
     private func revealSpoilers(_ groups: Set<Int>) {
-        guard let message, !message.isDeleted, !groups.isSubset(of: revealedSpoilers) else { return }
+        guard let message, !message.isDeleted, callLine == nil, !groups.isSubset(of: revealedSpoilers) else { return }
         revealedSpoilers.formUnion(groups)
         let range = body.selectedRange()
         body.textStorage?.setAttributedString(bodyText(message))
@@ -1374,7 +1421,8 @@ enum PendingAction { case retry, edit, dismiss }
         toggleBlocked = toggle
         guard blockedRun != run || self.day.stringValue != (day ?? "") || pending != nil || joinRun != nil else { return }
         leaveJoin()
-        blockedRun = run; message = nil; pending = nil; pendingAuthor = nil; pendingErrorText = nil
+        blockedRun = run; message = nil; callLine = nil; pending = nil; pendingAuthor = nil; pendingErrorText = nil
+        setAccessibilityLabel(nil)
         grouped = true; continued = false; showsAdmin = false; showsGuest = false
         self.day.stringValue = day ?? ""; self.day.isHidden = day == nil
         self.day.setAccessibilityIdentifier("date-\(run.id)")
@@ -1417,7 +1465,7 @@ enum PendingAction { case retry, edit, dismiss }
         guard joinRun != run || joinFolded != folded || self.day.stringValue != (shownDay ?? "") || pending != nil
             || message != nil || blockedRun != nil else { return }
         joinRun = run; joinFolded = folded
-        message = nil; pending = nil; pendingAuthor = nil; pendingErrorText = nil; blockedRun = nil; revealedBlocked = false
+        message = nil; callLine = nil; pending = nil; pendingAuthor = nil; pendingErrorText = nil; blockedRun = nil; revealedBlocked = false
         grouped = true; continued = false; showsAdmin = false; showsGuest = false
         linkCards = []
         self.day.stringValue = shownDay ?? ""; self.day.isHidden = shownDay == nil
@@ -1519,7 +1567,7 @@ enum PendingAction { case retry, edit, dismiss }
             : max(20, max(coreTextHeight, ceil(nativeHeight))) + (editedFrame(width: textWidth)?.ownLine == true ? 18 : 0)
         let avatarMinHeight = grouped ? 0 : topInset + pinHeight + quoteHeight + 4 + 36 + bottomPadding
         let height = max(avatarMinHeight, textTop + textHeight + attachmentHeight + reactionHeight + failureHeight + threadHeight + bottomPadding)
-        guard pending == nil else { return height }
+        guard pending == nil, callLine == nil else { return height }
         let controlsWidth = min(controls.preferredWidth, max(30, width - 30))
         // A wrapped hover bar must not steal the next grouped row's hit area.
         return controlsWidth < controls.preferredWidth
@@ -1743,7 +1791,7 @@ enum PendingAction { case retry, edit, dismiss }
     /// still pointer, so its scroll view re-reads the pointer after each move.
     func refreshHover() {
         guard let window, window.isKeyWindow else { return }
-        guard message != nil else { clearHover(); return }
+        guard message != nil, callLine == nil else { clearHover(); return }
         // A row's visibleRect can be the whole visible history (views need
         // not clip to their bounds), so keep to the message area itself.
         let location = window.mouseLocationOutsideOfEventStream
@@ -1772,7 +1820,7 @@ enum PendingAction { case retry, edit, dismiss }
         CATransaction.commit()
     }
     override func rightMouseDown(with event: NSEvent) {
-        guard let message, let menu = messageMenu?(message, self) else { super.rightMouseDown(with: event); return }
+        guard let message, callLine == nil, let menu = messageMenu?(message, self) else { super.rightMouseDown(with: event); return }
         if let shown = CaperMenu.show(menu, at: convert(event.locationInWindow, from: nil), in: self) {
             trackMenu(shown)
         }

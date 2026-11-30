@@ -92,6 +92,8 @@ struct MessageRowState: Equatable {
     /// The reader's date format the time and pin date are shown in: another
     /// choice changes every row, so each reconfigures.
     var dateFormat = CaperDates.current
+    /// A DM call record's line: a compact system row, no avatar or actions.
+    var call: CallRecord.Line?
 
     @MainActor
     init(message: ChatMessage, grouped: Bool, continued: Bool, viewerID: String?, focused: Bool = false, inPins: Bool = false,
@@ -130,14 +132,16 @@ struct MessageRowState: Equatable {
         }
         jumpAt = focused && !inPins ? context?.focusedAt : nil
         self.inPins = inPins
-        if !message.isDeleted {
+        let call = message.isDeleted ? nil : CallRecord.line(message, viewerID: viewerID)
+        self.call = call
+        if !message.isDeleted, call == nil {
             reactions = (message.reactions ?? []).map { reaction in
                 .init(emoji: reaction.emoji, count: reaction.authorIds.count, own: viewerID.map(reaction.authorIds.contains) ?? false)
             }
         }
         self.inThread = inThread
         replyTo = message.isDeleted ? nil : message.replyTo
-        if !inThread && !inPins {
+        if !inThread && !inPins && call == nil {
             if message.threadRootId == nil, let summary = message.thread, summary.replyCount > 0 {
                 thread = ThreadLink(rootID: message.id, replyCount: summary.replyCount,
                                     participants: summary.participants, unread: context?.unreadThreads.contains(message.id) ?? false)
@@ -439,7 +443,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         // The wash is the hold's own: it shows only while the hold can still fire.
         hold.waiting = { [weak self, weak hold] waiting in
             guard let self, let hold else { return }
-            self.press.isHidden = !(waiting && self.state.map { !$0.pending && !$0.messageID.isEmpty } == true
+            self.press.isHidden = !(waiting && self.state.map { !$0.pending && !$0.messageID.isEmpty && $0.call == nil } == true
                 && self.gestureRecognizerShouldBegin(hold))
         }
         addGestureRecognizer(hold)
@@ -555,7 +559,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         if state?.id != row.id || state?.text != row.text { revealedSpoilers = [] }
         if state?.id != row.id || row.pending { hover.isHidden = true }
         state = row
-        authorTaps.forEach { $0.isEnabled = row.authorProfile && !row.pending }
+        authorTaps.forEach { $0.isEnabled = row.authorProfile && !row.pending && row.call == nil }
         // Inter-group spacing stays outside the highlight/tint layers so every
         // row has symmetric vertical padding when hovered, pressed or tinted.
         tintTop.constant = (row.grouped || row.inPins) ? 0 : 12
@@ -584,9 +588,10 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
             pinBadge.accessibilityHint = "Opens their profile"
             pinBadge.accessibilityIdentifier = "pinned-by-\(row.messageID)"
         }
-        header.isHidden = row.grouped
-        avatar.isHidden = row.grouped
-        if !row.grouped { avatar.show(name: row.authorName, avatarID: row.avatarID, picture: row.picture) }
+        // A call record has no header or avatar: its glyph and line stand in.
+        header.isHidden = row.grouped || row.call != nil
+        avatar.isHidden = row.grouped || row.call != nil
+        if !avatar.isHidden { avatar.show(name: row.authorName, avatarID: row.avatarID, picture: row.picture) }
         name.text = row.authorName
         let timeText = row.inPins ? Self.fullDate(row.createdAt, format: row.dateFormat) : NativePresentation.time(row.createdAt, format: row.dateFormat)
         time.text = row.pending ? (row.pendingError == nil ? "Sending…" : "") : timeText
@@ -644,7 +649,12 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
         errors.isHidden = errorText.text == nil
         errorRetry.isEnabled = row.canInteract || row.pending
 
-        if row.deleted {
+        if let call = row.call {
+            body.isHidden = false
+            body.attributedText = Self.callText(call, time: timeText)
+            note.isHidden = true
+            note.text = nil
+        } else if row.deleted {
             body.isHidden = true
             // A reused cell's old text would otherwise lend this row its links' actions.
             body.attributedText = nil
@@ -673,19 +683,21 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
     private func describeBody(_ row: MessageRowState, timeText: String) {
         let shown = body.attributedText ?? NSAttributedString()
         let spoken = LinkPills.plain(NativePresentation.spokenText(shown))
-        body.accessibilityLabel = row.grouped ? "\(row.authorName), \(timeText): \(spoken)" : spoken
+        body.accessibilityLabel = row.call.map { CallRecord.accessibilityLabel($0, time: timeText) }
+            ?? (row.grouped ? "\(row.authorName), \(timeText): \(spoken)" : spoken)
         // UITextView would otherwise read its whole text, hidden spoilers included.
         body.accessibilityValue = NativePresentation.hiddenSpoilers(in: shown).isEmpty ? nil : ""
         // "Message actions" and the rest belong to the whole row, as SwiftUI's:
         // every element that can stand for it carries them, so rows without
         // text (files, voice, GIFs, deleted) keep them too.
-        let rowActions = actions(for: row)
+        // A call record offers none.
+        let rowActions = row.call == nil ? actions(for: row) : []
         [header, body, note, gutter].forEach { $0.accessibilityCustomActions = rowActions }
     }
 
     /// Shows the spoiler groups, in place: the same glyphs, so the row keeps its height.
     private func reveal(_ groups: Set<Int>) {
-        guard let state, !state.deleted, !state.text.isEmpty, !groups.isSubset(of: revealedSpoilers) else { return }
+        guard let state, !state.deleted, state.call == nil, !state.text.isEmpty, !groups.isSubset(of: revealedSpoilers) else { return }
         revealedSpoilers.formUnion(groups)
         body.attributedText = Self.render(state, revealed: revealedSpoilers)
         let timeText = state.inPins ? Self.fullDate(state.createdAt, format: state.dateFormat) : NativePresentation.time(state.createdAt, format: state.dateFormat)
@@ -762,7 +774,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func pointerHovered(_ gesture: UIHoverGestureRecognizer) {
-        let canHighlight = state.map { !$0.pending && !$0.messageID.isEmpty } == true
+        let canHighlight = state.map { !$0.pending && !$0.messageID.isEmpty && $0.call == nil } == true
         let active = canHighlight && (gesture.state == .began || gesture.state == .changed)
         hover.isHidden = !active
     }
@@ -770,7 +782,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
     @objc private func held(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
         press.isHidden = true
-        guard let state, !state.pending, !state.messageID.isEmpty else { return }
+        guard let state, !state.pending, !state.messageID.isEmpty, state.call == nil else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         host?.actions(state.messageID, false)
     }
@@ -833,6 +845,31 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
             result.append(NSAttributedString(string: " "))
         }
         result.append(NSAttributedString(string: text))
+        return result
+    }
+
+    /// A call record's one line: the call button's phone, the author's name
+    /// in the name style, the rest muted, then the time as in headers.
+    private static func callText(_ line: CallRecord.Line, time: String) -> NSAttributedString {
+        let muted: [NSAttributedString.Key: Any] = [.font: UIKitStyle.font(13), .foregroundColor: UIKitStyle.muted]
+        let tint: UIColor = switch line.tone {
+        case .live: CaperTheme.UI.voiceSessionGreen
+        case .neutral: UIKitStyle.muted
+        case .missed: UIKitStyle.error
+        }
+        let result = NSMutableAttributedString()
+        if let icon = UIKitStyle.icon("phone")?.resized(to: 14).withTintColor(tint, renderingMode: .alwaysOriginal) {
+            let attachment = NSTextAttachment(image: icon)
+            attachment.bounds = CGRect(x: 0, y: -2, width: 14, height: 14)
+            result.append(NSAttributedString(attachment: attachment))
+            result.append(NSAttributedString(string: "  ", attributes: muted))
+        }
+        result.append(NSAttributedString(string: line.lead, attributes: muted))
+        result.append(NSAttributedString(string: line.name, attributes: [.font: UIKitStyle.font(13, .bold), .foregroundColor: UIKitStyle.text]))
+        result.append(NSAttributedString(string: line.trail, attributes: muted))
+        if !time.isEmpty {
+            result.append(NSAttributedString(string: "  \(time)", attributes: [.font: UIKitStyle.font(10), .foregroundColor: UIKitStyle.muted]))
+        }
         return result
     }
 

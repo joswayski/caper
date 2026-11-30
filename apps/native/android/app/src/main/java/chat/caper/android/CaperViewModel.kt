@@ -4115,6 +4115,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             onPin = { value -> viewModelScope.launch { if (generation == request) receivePin(value) } },
             onForward = { value -> viewModelScope.launch { if (generation == request) receiveForward(value) } },
             onEdit = { value -> viewModelScope.launch { if (generation == request) receiveEdit(value) } },
+            onCall = { value -> viewModelScope.launch { if (generation == request) receiveCall(value) } },
             onTyping = { author, active, revision -> viewModelScope.launch { if (participating && generation == request) receiveTyping(author, active, revision) } },
             onPresence = { snapshot -> viewModelScope.launch {
                 if (participating && generation == request) {
@@ -4329,6 +4330,23 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * `message.call`: sequenced like attachments, replacing only a loaded call record's `call`.
+     * An unloaded record is ignored; its history page carries the final state.
+     */
+    private fun receiveCall(update: MessageCallUpdate) {
+        if (update.channelId != mutable.value.selectedChannel?.id) return
+        durableReplayCursor = update.seq
+        markConversationRead(update.channelId, update.seq)
+        pinSnapshots[update.messageId]?.let { pinSnapshots[update.messageId] = mergeCall(it, update) }
+        editSnapshots[update.messageId]?.let { editSnapshots[update.messageId] = mergeCall(it, update) }
+        authoritativeReactionMessages[update.messageId]?.let { authoritativeReactionMessages[update.messageId] = mergeCall(it, update) }
+        mutable.value = mutable.value.copy(
+            messages = mutable.value.messages.map { mergeCall(it, update) },
+            pinnedMessages = mutable.value.pinnedMessages.map { mergeCall(it, update) },
+        )
+    }
+
+    /**
      * `message.embeds`: link cards for one revision, unsequenced. Applied only to that revision of a
      * live message (and its pinned copies); a message not loaded yet takes them when it arrives.
      */
@@ -4386,7 +4404,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun canEdit(message: ChatMessage): Boolean = message.forward == null && message.deletedAt == null && mutable.value.canParticipate &&
+    fun canEdit(message: ChatMessage): Boolean = message.forward == null && message.deletedAt == null && message.call == null && mutable.value.canParticipate &&
         mutable.value.selectedChannel?.id == message.channelId &&
         chatAuthor?.let { !it.isGuest && it.id == message.author.id } == true
 

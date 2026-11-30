@@ -1160,7 +1160,7 @@ import CaperCore
 
     private func messageAction(_ message: ChatMessage, action: MessageAction, anchor: NSView) {
         let chat = model.chat
-        guard let current = dialogs.currentMessage(message) else { return }
+        guard let current = dialogs.currentMessage(message), current.call == nil else { return }
         if current.isDeleted { guard case .openThread = action else { return } }
         let context = dialogs.messageContext
         switch action {
@@ -1204,7 +1204,8 @@ import CaperCore
         reactionTooltip.close()
         let chat = model.chat, context = dialogs.messageContext
         let root = chat.threadRootID
-        guard let current = dialogs.currentMessage(message) else { return nil }
+        // A DM call record offers no actions.
+        guard message.call == nil, let current = dialogs.currentMessage(message) else { return nil }
         // A menu can outlive navigation or an incoming edit. Resolve again
         // on activation instead of applying the snapshot that opened it.
         func perform(_ action: @escaping (ChatMessage) -> Void) -> () -> Void {

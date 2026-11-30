@@ -336,6 +336,7 @@ function initialState(formatted = 0) {
       ]),
     ),
     reactionEvents: new Map(),
+    callEvents: new Map(),
     pinEvents: new Map(),
     forwardEvents: new Map(),
     forwardSources: new Map(),
@@ -799,6 +800,7 @@ export async function startFixture({
       ...(state.forwardEvents.get(channelId) ?? []),
       ...(state.editEvents.get(channelId) ?? []),
       ...(state.attachmentEvents.get(channelId) ?? []),
+      ...(state.callEvents.get(channelId) ?? []),
     ].sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : 1));
   const channelHead = (channelId) => channelEvents(channelId).at(-1)?.seq ?? "0";
   const groupDTO = (group, viewer) => ({
@@ -1595,6 +1597,44 @@ export async function startFixture({
             createdAt: new Date().toISOString(),
             conversationId,
           });
+          // Like direct::calls::start: the caller's record, open until `callEnded`.
+          // `fromSelf: true` posts it as the owner's own call instead (no ring needed).
+          const recordAuthor = body.call.fromSelf ? state.account : caller;
+          const messages = state.messages.get(conversationId) ?? [];
+          const record = {
+            id: `call${randomUUID().replaceAll("-", "").slice(0, 11)}`,
+            channelId: conversationId,
+            seq: String(BigInt(channelHead(conversationId)) + 1n),
+            author: author(recordAuthor),
+            content: { version: 1, type: "text", text: "started a call." },
+            clientMessageId: randomUUID(),
+            createdAt: new Date().toISOString(),
+            call: { endedAt: null, answered: false },
+          };
+          messages.push(record);
+          state.messages.set(conversationId, messages);
+          created(record);
+        }
+        if (body.callEnded) {
+          // Ends the DM's open call record as `message.call`; `durationSeconds`
+          // dates the end that long after the record (default: now).
+          const conversationId = body.callEnded.conversationId ?? ids.direct;
+          const record = (state.messages.get(conversationId) ?? []).find((message) => message.call?.endedAt === null);
+          if (!record) return reject(response, 404, "No open fixture call.");
+          const { durationSeconds, answered = false } = body.callEnded;
+          const ended =
+            durationSeconds === undefined ? Date.now() : Date.parse(record.createdAt) + durationSeconds * 1000;
+          record.call = { endedAt: new Date(ended).toISOString(), answered: !!answered };
+          const event = {
+            type: "message.call",
+            schemaVersion: 1,
+            channelId: conversationId,
+            seq: String(BigInt(channelHead(conversationId)) + 1n),
+            messageId: record.id,
+            call: clone(record.call),
+          };
+          state.callEvents.set(conversationId, [...(state.callEvents.get(conversationId) ?? []), event]);
+          broadcast("chat", conversationId, event);
         }
         if (body.group && !state.groups.some((group) => group.id === ids.group)) {
           // A group DM Maya started with the owner and Alex, with one message waiting.

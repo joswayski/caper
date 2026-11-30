@@ -2078,7 +2078,8 @@ impl App {
         in_thread: bool,
     ) -> Option<(String, Vec<Item>)> {
         let live = self.live.as_ref()?;
-        let m = live.message(id)?;
+        // A call record offers no actions.
+        let m = live.message(id).filter(|m| m.call.is_none())?;
         let mut items = Vec::new();
         if live.can_react() && !m.is_deleted() {
             items.push(Item::Reply);

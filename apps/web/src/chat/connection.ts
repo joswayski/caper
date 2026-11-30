@@ -19,6 +19,7 @@ import {
   type ChatReactionEvent,
   type ChatTypingEvent,
 } from "./types.ts";
+import { isChatCallEvent, type ChatCallEvent } from "./calls.ts";
 import { isChatEmbedsEvent, type ChatEmbedsEvent } from "./embeds.ts";
 
 type ApplyResult = "applied" | "buffered" | "duplicate" | "overflow";
@@ -35,6 +36,7 @@ export interface ChatConnectionCallbacks {
   pin?: (event: ChatPinEvent) => ApplyResult;
   forward?: (event: ChatForwardEvent) => ApplyResult;
   edit?: (event: ChatEditEvent) => ApplyResult;
+  call?: (event: ChatCallEvent) => ApplyResult;
   embeds?: (event: ChatEmbedsEvent) => void;
 }
 
@@ -50,6 +52,7 @@ function parseEvent(value: unknown): ChatEvent {
   if (isChatPinEvent(event)) return event;
   if (isChatForwardEvent(event)) return event;
   if (isChatEditEvent(event)) return event;
+  if (isChatCallEvent(event)) return event;
   if (isChatEmbedsEvent(event)) return event;
   if (
     event.type === "typing.updated" &&
@@ -155,6 +158,10 @@ export class ChatConnection {
           }
           if (event.type === "message.edited" && event.channelId === this.channelId && this.callbacks.edit) {
             if (this.callbacks.edit(event) === "overflow") this.callbacks.resync();
+            return;
+          }
+          if (event.type === "message.call" && event.channelId === this.channelId && this.callbacks.call) {
+            if (this.callbacks.call(event) === "overflow") this.callbacks.resync();
             return;
           }
           if (event.type !== "message.created" || event.channelId !== this.channelId) {

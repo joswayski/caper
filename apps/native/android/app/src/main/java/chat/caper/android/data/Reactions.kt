@@ -95,7 +95,9 @@ internal fun mergeMessages(
             // Reactions, edits, forwards and files advance independently: each keeps its newer snapshot.
             val merged = newerAttachments(newerAttachments(mergeEdit(mergeEdit(forward, current), candidate), current), candidate)
             // Link cards follow the revision: keep the ones a same-revision copy lacks, and take a refetch's.
-            sameRevisionEmbeds(sameRevisionEmbeds(merged, current), candidate)
+            val embedded = sameRevisionEmbeds(sameRevisionEmbeds(merged, current), candidate)
+            // A call record's ended state wins over an open copy, whichever arrived first.
+            newerCall(newerCall(embedded, current), candidate)
         }
     }
     val summaries = threadSummaries(loaded + incoming, emptiedThreads)

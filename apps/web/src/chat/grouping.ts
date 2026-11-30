@@ -14,6 +14,8 @@ interface Groupable {
   threadRootId?: string | null;
   replyTo?: object;
   content?: { event?: string };
+  /** A DM call record stands alone: it never joins, or is joined by, a neighbour. */
+  call?: unknown;
 }
 
 export function groupsWithPrevious(
@@ -22,7 +24,7 @@ export function groupsWithPrevious(
   { inThread = false }: { inThread?: boolean } = {},
 ) {
   if (!previous?.author || !message.author || previous.author.id !== message.author.id) return false;
-  if (message.replyTo || isJoin(previous) || isJoin(message)) return false;
+  if (message.replyTo || isJoin(previous) || isJoin(message) || previous.call || message.call) return false;
   // A "Replied to a thread" broadcast keeps its own header above its context line.
   if (!inThread && message.threadRootId) return false;
   const before = new Date(previous.createdAt);

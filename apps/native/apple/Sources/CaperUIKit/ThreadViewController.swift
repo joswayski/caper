@@ -532,7 +532,7 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
     }
 
     private func openActions(_ id: String, picker: Bool) {
-        guard let message = chat.messages.first(where: { $0.id == id }) else { return }
+        guard let message = chat.messages.first(where: { $0.id == id }), message.call == nil else { return }
         view.endEditing(true)
         if picker {
             let chat = chat

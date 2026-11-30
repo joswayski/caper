@@ -530,6 +530,19 @@ object MentionListSerializer : JsonTransformingSerializer<List<MessageMention>>(
     val replyTo: MessageReply? = null,
     /** Set once the author deleted it: a tombstone with empty content, kept in place. */
     val deletedAt: String? = null,
+    /** A DM call record (`data/CallRecords.kt`): rendered as a system row, never edited or acted on. */
+    val call: MessageCall? = null,
+)
+/** [endedAt] is null while the call is live and never returns to null; [answered] is final once it ended. */
+@Serializable data class MessageCall(val endedAt: String? = null, val answered: Boolean = false)
+/** `message.call`: a call record's final state, sequenced like `message.reactions`. */
+@Serializable data class MessageCallUpdate(
+    val type: String,
+    val schemaVersion: Int,
+    val channelId: String,
+    val seq: String,
+    val messageId: String,
+    val call: MessageCall,
 )
 /** [mentions]: the quoted message's resolved `content.mentions`; absent on deleted quotes and older servers. */
 @Serializable data class MessageReply(

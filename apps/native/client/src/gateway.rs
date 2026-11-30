@@ -1,7 +1,7 @@
 use crate::media_gateway::{CATCHUP_DEADLINE, Connection, ConnectionAttempt, Failure};
 use crate::model::{
-    AttachmentUpdate, Author, EditUpdate, EmbedsUpdate, ForwardUpdate, Message, PinUpdate,
-    Presence, ReactionUpdate, VoiceOccupant, sequence,
+    AttachmentUpdate, Author, CallUpdate, EditUpdate, EmbedsUpdate, ForwardUpdate, Message,
+    PinUpdate, Presence, ReactionUpdate, VoiceOccupant, sequence,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +55,12 @@ pub enum GatewayEvent {
         generation: u64,
         channel: String,
         update: AttachmentUpdate,
+    },
+    /// A DM call record's final state (`message.call`), sequenced.
+    Call {
+        generation: u64,
+        channel: String,
+        update: CallUpdate,
     },
     /// Ephemeral media-worker progress for a processing attachment.
     AttachmentProgress {
@@ -802,6 +808,45 @@ fn receive_frame(
                     }
                     *cursor = update.seq.clone();
                     let _ = events.send(GatewayEvent::Attachments {
+                        generation,
+                        channel: channel.into(),
+                        update,
+                    });
+                }
+                Some("message.call") => {
+                    let update: CallUpdate =
+                        serde::Deserialize::deserialize(event).map_err(|_| {
+                            Failure::Retry("The gateway returned an invalid call.".into())
+                        })?;
+                    if update.channel_id != channel
+                        || update.kind != "message.call"
+                        || update.schema_version != 1
+                        || update.message_id.is_empty()
+                    {
+                        return Err(Failure::Retry(
+                            "The gateway returned an invalid call.".into(),
+                        ));
+                    }
+                    let previous = sequence(cursor).map_err(Failure::Retry)?;
+                    let next = sequence(&update.seq).map_err(Failure::Retry)?;
+                    let position = sequence(&stream.cursor).map_err(Failure::Retry)?;
+                    if next > position.saturating_add(1) || next > previous.saturating_add(1) {
+                        if !replacement {
+                            let _ = events.send(GatewayEvent::Resync {
+                                generation,
+                                channel: channel.into(),
+                            });
+                        }
+                        return Err(Failure::Retry("Non-contiguous gateway replay.".into()));
+                    }
+                    if next > position {
+                        stream.cursor = update.seq.clone();
+                    }
+                    if next <= previous {
+                        return Ok(false);
+                    }
+                    *cursor = update.seq.clone();
+                    let _ = events.send(GatewayEvent::Call {
                         generation,
                         channel: channel.into(),
                         update,
@@ -1864,6 +1909,88 @@ mod tests {
             events,
         );
         thread::sleep(Duration::from_millis(250));
+        control.stop();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn call_events_advance_the_chat_cursor_like_other_sequenced_events() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        fn send(socket: &mut tungstenite::WebSocket<std::net::TcpStream>, frame: Value) {
+            socket
+                .send(WsMessage::Text(frame.to_string().into()))
+                .unwrap();
+        }
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            send(&mut socket, json!({"type":"hello"}));
+            let WsMessage::Text(subscribe) = socket.read().unwrap() else {
+                panic!("expected subscription")
+            };
+            let id = serde_json::from_str::<Value>(&subscribe).unwrap()["id"].clone();
+            send(&mut socket, json!({"type":"subscribed", "id":id}));
+            send(
+                &mut socket,
+                json!({"type":"event", "id":id, "event":{"type":"ready", "cursor":"37"}}),
+            );
+            send(
+                &mut socket,
+                json!({"type":"event", "id":id, "event":{
+                    "type":"message.call", "schemaVersion":1, "channelId":"text", "seq":"38",
+                    "messageId":"record", "call":{"endedAt":"2026-11-30T21:42:00+00:00", "answered":true}
+                }}),
+            );
+            // A replay of the same event is a duplicate, not a gap.
+            send(
+                &mut socket,
+                json!({"type":"event", "id":id, "event":{
+                    "type":"message.call", "schemaVersion":1, "channelId":"text", "seq":"38",
+                    "messageId":"record", "call":{"endedAt":"2026-11-30T21:42:00+00:00", "answered":true}
+                }}),
+            );
+            send(
+                &mut socket,
+                json!({"type":"event", "id":id, "event":{
+                    "type":"message.created", "seq":"39", "message":{
+                        "id":"after", "channelId":"text", "seq":"39",
+                        "clientMessageId":"client-39", "createdAt":"2026-11-30T21:43:00Z",
+                        "author":{"id":"author", "name":"Author", "isGuest":false},
+                        "content":{"version":1,"type":"text","text":"hi"}
+                    }
+                }}),
+            );
+            let _ = socket.read();
+        });
+        let (events, incoming) = mpsc::channel();
+        let control = spawn(
+            &url::Url::parse(&format!("http://{address}")).unwrap(),
+            Some("account-secret".into()),
+            4,
+            "text".into(),
+            "37".into(),
+            None,
+            MediaWatch::default(),
+            events,
+        );
+        let mut calls = vec![];
+        loop {
+            match incoming.recv_timeout(Duration::from_secs(5)).unwrap() {
+                GatewayEvent::Call { update, .. } => {
+                    assert_eq!(update.message_id, "record");
+                    assert!(update.call.answered);
+                    calls.push(update.seq);
+                }
+                GatewayEvent::Message { message, .. } => {
+                    assert_eq!(message.seq, "39");
+                    break;
+                }
+                GatewayEvent::Status { .. } => {}
+                other => panic!("a call event must not resync: {other:?}"),
+            }
+        }
+        assert_eq!(calls, ["38"]);
         control.stop();
         server.join().unwrap();
     }

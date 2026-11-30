@@ -936,6 +936,21 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
         }
         _ => None,
     };
+    // A call record: a muted sentence with the caller's name in the name
+    // colour, then its time in the header's small time size.
+    if let Some(call) = &m.call {
+        let before = call.before.encode_utf16().count();
+        let name = call.name.encode_utf16().count();
+        let sentence = before + name + call.after.encode_utf16().count();
+        unsafe {
+            text.SetDrawingEffect(&g.brushes.muted, text_range(0, plain16.len()))?;
+            text.SetDrawingEffect(&g.brushes.text, text_range(before, name))?;
+            text.SetFontSize(
+                10.0,
+                text_range(sentence, plain16.len().saturating_sub(sentence)),
+            )?;
+        }
+    }
     emoji::apply(&text, &plain, 15.0, INLINE_EMOJI_SCALE)?;
     if !quotes.is_empty() {
         gfx::indent_quotes(&text, &plain16, &quotes)?;
@@ -947,7 +962,7 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
     } else {
         None
     };
-    let header = if m.grouped {
+    let header = if m.grouped || m.call.is_some() {
         None
     } else {
         let author = &c.members[m.author];
@@ -1288,7 +1303,8 @@ fn place(row: &mut Row, m: &crate::model::Message) {
     if row.error.is_some() {
         y += 4.0 + ERROR_H;
     }
-    let body = y.max(row.header_y + if m.grouped { 18.0 } else { AVATAR });
+    let compact = m.grouped || m.call.is_some();
+    let body = y.max(row.header_y + if compact { 18.0 } else { AVATAR });
     let bottom = if m.grouped { 3.0 } else { 4.0 };
     let pad = if row.join.is_some() { JOIN_PAD } else { 0.0 };
     row.height = (top + body + bottom + pad).ceil();
@@ -1933,6 +1949,29 @@ fn draw_content(
                 BODY_X + h.name_w + 8.0,
                 hy + 4.0,
                 &g.brushes.muted,
+            );
+        }
+        // A call record's phone, as the DM header's Call button draws it,
+        // centred in the avatar's column on the text's first line.
+        if let Some(call) = &m.call {
+            use caper_client::calls::CallTone;
+            let line = gfx::range_rects(&row.text, 0, 1)
+                .first()
+                .map_or(20.0, |r| r.height);
+            let size = 16.0;
+            let x = PAD_X + (AVATAR - size) / 2.0;
+            let iy = top + row.text_y + (line - size) / 2.0;
+            let color = match call.tone {
+                CallTone::Live => crate::theme::voice_green(),
+                CallTone::Ended => crate::theme::text_muted(),
+                CallTone::Missed => crate::theme::voice_off(),
+            };
+            crate::icons::draw(
+                dc,
+                crate::icons::Icon::Phone,
+                rect(x, iy, x + size, iy + size),
+                color,
+                1.0,
             );
         }
         // Drawn last so its sockets sit over the panel and the avatar.

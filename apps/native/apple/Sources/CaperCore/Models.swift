@@ -792,6 +792,28 @@ public struct MessagePin: Codable, Equatable, Sendable {
     public let createdAt: String
 }
 
+/// A DM call record's state (`call` next to `content`): the server posts the
+/// record, authored by the caller, when the first person joins an empty DM
+/// call. `endedAt` is set once the room empties and never clears; `answered`
+/// is final then. Malformed fields read as an open, unanswered call.
+public struct MessageCall: Codable, Equatable, Sendable {
+    public var endedAt: String?
+    public var answered: Bool
+
+    public init(endedAt: String? = nil, answered: Bool = false) {
+        self.endedAt = endedAt; self.answered = answered
+    }
+
+    private enum CodingKeys: String, CodingKey { case endedAt, answered }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        endedAt = (try? values.decodeIfPresent(String.self, forKey: .endedAt)) ?? nil
+        answered = (try? values.decodeIfPresent(Bool.self, forKey: .answered)) ?? false
+    }
+
+    public var ended: Bool { endedAt != nil }
+}
+
 /// Local presentation only. Never seed revision caches or history with these values.
 struct MessageMutations {
     struct PinIntent { let message: ChatMessage; let pin: MessagePin? }
@@ -848,7 +870,10 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     /// Set once the author deleted it: a tombstone with empty content that
     /// keeps its place, author and thread summary.
     public var deletedAt: String? = nil
+    /// Set on a DM call record (`CallRecord`): a system row with no actions.
+    public var call: MessageCall? = nil
     public var isChannelMessage: Bool { threadRootId == nil || broadcast == true }
+    public var isCallRecord: Bool { call != nil }
     public var isDeleted: Bool { deletedAt != nil }
     /// A "joined the space" announcement by its author (`JoinRuns`).
     public var isJoin: Bool { content.event == JoinRuns.joinedEvent }
@@ -951,7 +976,7 @@ enum LastEditableMessage {
         guard let viewerID else { return nil }
         return messages.last { message in
             let here = threadRootID.map { message.id == $0 || message.threadRootId == $0 } ?? message.isChannelMessage
-            return here && message.author.id == viewerID && !message.isDeleted && message.forward == nil
+            return here && message.author.id == viewerID && !message.isDeleted && message.forward == nil && message.call == nil
         }
     }
 }
@@ -1211,6 +1236,47 @@ public struct MessageAttachmentsEvent: Decodable, Equatable, Sendable {
         type == "message.attachments" && schemaVersion == 1 && !channelId.isEmpty && !messageId.isEmpty
             && (try? Sequence.compare(seq, "0")) != nil
     }
+}
+
+/// `message.call`: a DM call record's call ended. Sequenced like
+/// `message.reactions`; replaces only that message's `call`.
+public struct MessageCallEvent: Codable, Equatable, Sendable {
+    public let type: String
+    public let schemaVersion: Int
+    public let channelId: String
+    public let seq: String
+    public let messageId: String
+    public let call: MessageCall
+
+    public var isValid: Bool {
+        type == "message.call" && schemaVersion == 1 && !channelId.isEmpty && !messageId.isEmpty
+            && (try? Sequence.compare(seq, "0")) != nil
+    }
+}
+
+/// Each loaded call record's `call`, so a refetched or late copy that still
+/// shows the call open never replaces an ended one (`endedAt` never clears).
+struct CallSnapshots: Sendable {
+    private var values: [String: MessageCall] = [:]
+
+    @discardableResult mutating func apply(messageID: String, call: MessageCall) -> Bool {
+        if let current = values[messageID], current == call || (current.ended && !call.ended) { return false }
+        values[messageID] = call
+        return true
+    }
+
+    mutating func seed(_ messages: [ChatMessage]) {
+        for message in messages { if let call = message.call { apply(messageID: message.id, call: call) } }
+    }
+
+    func overlay(_ message: ChatMessage) -> ChatMessage {
+        guard message.call != nil, let call = values[message.id], call != message.call else { return message }
+        var result = message
+        result.call = call
+        return result
+    }
+
+    mutating func reset() { values.removeAll(keepingCapacity: false) }
 }
 
 public struct ChatHistory: Codable, Sendable {

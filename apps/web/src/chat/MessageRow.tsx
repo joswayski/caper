@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Ban, MoreHorizontal, Pin, SmilePlus, UserPlus } from "lucide-react";
+import { Ban, MoreHorizontal, Phone, Pin, SmilePlus, UserPlus } from "lucide-react";
 import { Reply, Thread } from "../../../../shared/message-icons.ts";
 import MessageReactions, { type ReactionSave } from "./MessageReactions.tsx";
 import { preloadReactionPicker, useQuickReactions } from "./MessageActions.tsx";
@@ -33,6 +33,7 @@ import { MessageAttachments, type LocalPreview } from "./Attachments.tsx";
 import { MessageEmbeds } from "./Embeds.tsx";
 import { MessageLinkCards } from "./MessageLinkCards.tsx";
 import { embedsOf } from "./embeds.ts";
+import { callLine, callOf } from "./calls.ts";
 import MessageGif from "./MessageGif.tsx";
 import type { ViewAttachment } from "./MediaViewer.tsx";
 import Avatar from "../components/Avatar";
@@ -494,6 +495,41 @@ function MessageRowView({
   }
   const emojiOpen = actionMode === "emoji";
   const groupStart = !grouped && !divider && !newMessages && run?.first !== message.clientMessageId;
+  const call = "content" in message && !deleted ? callOf(message) : undefined;
+  if (call && "content" in message) {
+    // A call record is a system line: no avatar, actions or reactions.
+    const line = callLine(message, call, viewerId);
+    const when = hydrated ? timeLabel(message.createdAt, timeFormatter) : "";
+    return (
+      <div data-motion-key={message.clientMessageId} className={groupStart ? "chat-message-group-start" : undefined}>
+        {divider && (
+          <div className="chat-date-divider">
+            <time dateTime={message.createdAt}>{divider}</time>
+          </div>
+        )}
+        {newMessages && (
+          <div className="chat-date-divider chat-new-messages" role="separator" aria-label="New messages">
+            <span>New messages</span>
+          </div>
+        )}
+        <article
+          ref={row}
+          className={`chat-call-record${arriving ? " chat-message-arrive" : ""}${jumpAt !== undefined ? " chat-message-jump-target" : ""}`}
+          data-tone={line.tone}
+          data-message-key={message.clientMessageId}
+          data-message-id={message.id}
+          aria-label={`${line.before}${message.author.name}${line.after} ${when}`}
+        >
+          <Phone className="chat-call-record-icon" size={18} aria-hidden="true" />
+          <p aria-hidden="true">
+            {line.before}
+            <strong>{message.author.name}</strong>
+            {line.after} <time dateTime={message.createdAt}>{when}</time>
+          </p>
+        </article>
+      </div>
+    );
+  }
   return (
     <div data-motion-key={message.clientMessageId} className={groupStart ? "chat-message-group-start" : undefined}>
       {divider && (!run || run.first === message.clientMessageId) && (

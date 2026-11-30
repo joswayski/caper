@@ -31,7 +31,8 @@ internal fun recoverHistory(
             fresh.copy(reactions = old.reactions, reactionSeq = old.reactionSeq)
         } else fresh
         // Likewise for files: a newer `message.attachments` snapshot already applied stays.
-        byId[fresh.id] = if (old != null) newerAttachments(merged, old) else merged
+        // And an ended call record never reopens from an older copy.
+        byId[fresh.id] = if (old != null) newerCall(newerAttachments(merged, old), old) else merged
     }
     return refreshed.copy(
         messages = byId.values.sortedBy { BigInteger(it.seq) },

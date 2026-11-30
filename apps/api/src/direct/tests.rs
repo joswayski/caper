@@ -1881,3 +1881,110 @@ async fn groups_admit_known_people_reuse_matching_members_and_end_access_on_leav
     assert_eq!(kept, 2);
     assert_eq!(remove("ann", "cy").await, StatusCode::NO_CONTENT);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL"]
+async fn call_records_start_answer_and_end_once(pool: PgPool) {
+    let mut users = Vec::new();
+    for name in ["caller", "callee"] {
+        let user: i64 = sqlx::query_scalar(
+            "INSERT INTO users (external_id,username,display_name) VALUES ($1,$2,$2) RETURNING id",
+        )
+        .bind(random_id(12))
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        users.push(user);
+    }
+    let id = create_conversation(&pool, users[0], "callee")
+        .await
+        .unwrap();
+    let channel: i64 = sqlx::query_scalar("SELECT id FROM channels WHERE external_id=$1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let records = || async {
+        sqlx::query_as::<_, (i64, Value)>(
+            "SELECT channel_seq,payload FROM messages WHERE channel_id=$1 ORDER BY channel_seq",
+        )
+        .bind(channel)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let events = || async {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT payload FROM channel_events WHERE channel_id=$1 ORDER BY seq",
+        )
+        .bind(channel)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+
+    let mut tx = pool.begin().await.unwrap();
+    calls::start(&mut tx, channel, users[0]).await.unwrap();
+    // The caller rejoining from another device answers nothing.
+    calls::answered(&mut tx, channel, users[0]).await.unwrap();
+    tx.commit().await.unwrap();
+    let [(seq, record)] = &records().await[..] else {
+        panic!("one record")
+    };
+    assert_eq!(record["content"]["text"], calls::TEXT);
+    assert_eq!(record["author"]["name"], "caller");
+    assert_eq!(record["call"], json!({"endedAt": null, "answered": false}));
+    let read: i64 =
+        sqlx::query_scalar("SELECT seq FROM direct_reads WHERE channel_id=$1 AND user_id=$2")
+            .bind(channel)
+            .bind(users[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(read, *seq);
+
+    let mut tx = pool.begin().await.unwrap();
+    calls::answered(&mut tx, channel, users[1]).await.unwrap();
+    tx.commit().await.unwrap();
+    // A room that emptied before this record was posted belongs to an older call.
+    let before = chrono::Utc::now() - chrono::Duration::minutes(5);
+    calls::finish(&pool, None, &id, before).await.unwrap();
+    assert!(records().await[0].1["call"]["endedAt"].is_null());
+
+    let ended = chrono::Utc::now() + chrono::Duration::minutes(20);
+    calls::finish(&pool, None, &id, ended).await.unwrap();
+    calls::finish(&pool, None, &id, ended).await.unwrap();
+    let record = &records().await[0].1;
+    assert_eq!(record["call"]["answered"], true);
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(record["call"]["endedAt"].as_str().unwrap()).unwrap(),
+        ended.with_timezone(&chrono::FixedOffset::east_opt(0).unwrap())
+    );
+    let events = events().await;
+    let types: Vec<_> = events
+        .iter()
+        .map(|event| event["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["message.created", "message.call"]);
+    assert_eq!(events[1]["seq"], "2");
+    assert_eq!(events[1]["messageId"], record["id"]);
+    assert_eq!(events[1]["call"], record["call"]);
+
+    // A new call ends a record a lost room left open, then posts its own.
+    let mut tx = pool.begin().await.unwrap();
+    calls::start(&mut tx, channel, users[1]).await.unwrap();
+    calls::start(&mut tx, channel, users[0]).await.unwrap();
+    tx.commit().await.unwrap();
+    let records = records().await;
+    assert_eq!(records.len(), 3);
+    assert!(records[1].1["call"]["endedAt"].is_string());
+    assert_eq!(records[1].1["call"]["answered"], false);
+    assert!(records[2].1["call"]["endedAt"].is_null());
+    let last: i64 = sqlx::query_scalar("SELECT last_seq FROM channels WHERE id=$1")
+        .bind(channel)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(last, records[2].0);
+}

@@ -154,6 +154,12 @@ async fn persist_edit_with(
     .map_err(database_error)?;
     let (message_id, mut payload, author) =
         row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
+    if payload.get("call").is_some() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "call records can't be edited",
+        ));
+    }
     // A text-only edit keeps the message's files as they are. Files can be
     // replaced or spoilered, never removed, so whether there are any holds.
     // A GIF stays too: editing changes only its caption.

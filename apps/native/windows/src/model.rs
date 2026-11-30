@@ -111,6 +111,9 @@ pub struct Message {
     pub forward_revealed: std::collections::HashSet<String>,
     /// Cards for the message links in its text, as web's `MessageLinkCards`.
     pub links: Vec<LinkCard>,
+    /// A DM call's record: one compact line (phone, sentence, time) with no
+    /// avatar, header or actions; `spans` hold its sentence and time.
+    pub call: Option<caper_client::calls::CallLine>,
     /// A "joined the space" announcement in the channel
     /// (`caper_client::joins`): drawn as one quiet line, never a message.
     pub join: Option<Join>,
@@ -730,6 +733,7 @@ impl Conversation {
             forward_revealed: Default::default(),
             links: Vec::new(),
             join: None,
+            call: None,
         });
     }
 }
@@ -769,6 +773,7 @@ impl Conversation {
             forward_revealed: Default::default(),
             links: Vec::new(),
             join: None,
+            call: None,
         });
     }
 }

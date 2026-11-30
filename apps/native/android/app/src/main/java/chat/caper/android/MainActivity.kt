@@ -218,6 +218,8 @@ import chat.caper.android.data.isJoin
 import chat.caper.android.data.joinRuns
 import chat.caper.android.data.currentMemberPages
 import chat.caper.android.data.shownMembers
+import chat.caper.android.data.CallRecordTone
+import chat.caper.android.data.callRecordLine
 import chat.caper.android.data.messageLinkRanges
 import chat.caper.android.data.resendLabel
 import chat.caper.android.data.resendSecondsLeft
@@ -3802,6 +3804,8 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     openMessage: (() -> Unit)? = null,
     openActions: (ChatMessage) -> Unit,
 ) {
+    val call = message.call
+    if (call != null) { CallRecordRow(message, call, state, inPins); return }
     val own = state.chatAuthorId ?: state.account?.id
     val canReact = state.canParticipate && own != null
     val view = LocalView.current
@@ -3899,6 +3903,42 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     }
 }
 
+/**
+ * A DM call record: a compact system row (phone glyph, one line, the time) with no avatar,
+ * actions or long-press sheet. Text and colours follow `data/CallRecords.kt`.
+ */
+@Composable private fun CallRecordRow(message: ChatMessage, call: MessageCall, state: MessageRowState, inPins: Boolean) {
+    val context = LocalContext.current
+    val hour24 = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
+    val line = remember(call, message.author.name, message.author.id, state.chatAuthorId, state.account?.id, message.createdAt) {
+        callRecordLine(call, message.author.name, message.author.id, state.chatAuthorId ?: state.account?.id, message.createdAt)
+    }
+    val time = timeLabel(message.createdAt, hour24)
+    val tint = when (line.tone) {
+        CallRecordTone.LIVE -> VoiceSessionGreen
+        CallRecordTone.ENDED -> TextMuted
+        CallRecordTone.MISSED -> ErrorText
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(top = if (inPins) 0.dp else 12.dp).heightIn(min = 32.dp)
+            .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 4.dp)
+            .clearAndSetSemantics { contentDescription = listOf(line.sentence, time).filter { it.isNotEmpty() }.joinToString(", ") },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // The DM call button's phone, in the avatar column.
+        Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.lucide_phone), null, Modifier.size(16.dp), tint = tint)
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(buildAnnotatedString {
+            withStyle(SpanStyle(color = TextMuted)) { append(line.before) }
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(line.name) }
+            withStyle(SpanStyle(color = TextMuted)) { append(line.after) }
+            if (time.isNotEmpty()) withStyle(SpanStyle(color = TextMuted, fontSize = 10.sp)) { append("  "); append(time) }
+        }, fontSize = 14.sp, lineHeight = 21.sp)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun MessageActionsSheet(
     message: ChatMessage,
@@ -3921,6 +3961,8 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     /** Moves the read position to just before this message; null when not offered. */
     onMarkUnread: (() -> Unit)? = null,
 ) {
+    // Call records offer no actions.
+    if (message.call != null) { LaunchedEffect(message.id) { onDismiss() }; return }
     val context = LocalContext.current
     val view = LocalView.current
     val clipboard = context.getSystemService(ClipboardManager::class.java)

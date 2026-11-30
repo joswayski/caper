@@ -2,7 +2,7 @@
 //! what the call is called, and an incoming call's ring. A DM's call is its
 //! voice room on the per-channel media API, with the DM's ID as the channel.
 
-use crate::model::{DirectConversation, DirectStatus};
+use crate::model::{DirectConversation, DirectStatus, Message};
 use crate::os_notifications::Alert;
 use crate::state::CallContext;
 use std::time::{Duration, Instant};
@@ -126,10 +126,185 @@ impl Ring {
     }
 }
 
+/// What a call record's row says and how its phone glyph is coloured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallTone {
+    /// Still going: the live voice/presence green.
+    Live,
+    /// Ended, answered or unanswered by your own call: muted.
+    Ended,
+    /// Someone else's call nobody answered: the danger red.
+    Missed,
+}
+
+/// A call record's one line: `before`, then the author's `name` in the
+/// emphasized name style, then `after` (both muted).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallLine {
+    pub before: String,
+    pub name: String,
+    pub after: String,
+    pub tone: CallTone,
+}
+
+impl CallLine {
+    pub fn text(&self) -> String {
+        format!("{}{}{}", self.before, self.name, self.after)
+    }
+}
+
+/// The row for `message` when it is a call record (and not deleted).
+/// `name` is the author's display name as shown on messages; `me` the
+/// viewer's account.
+pub fn call_line(message: &Message, name: &str, me: Option<&str>) -> Option<CallLine> {
+    let call = message.call.as_ref().filter(|_| !message.is_deleted())?;
+    let line = |before: &str, after: String, tone| CallLine {
+        before: before.into(),
+        name: name.into(),
+        after,
+        tone,
+    };
+    Some(match &call.ended_at {
+        None => line("", " started a call.".into(), CallTone::Live),
+        Some(ended) if call.answered => line(
+            "",
+            format!(
+                " started a call that lasted {}.",
+                call_duration(&message.created_at, ended)
+            ),
+            CallTone::Ended,
+        ),
+        Some(_) if me == Some(message.author.id.as_str()) => {
+            line("", " started a call. No answer.".into(), CallTone::Ended)
+        }
+        Some(_) => line("You missed a call from ", ".".into(), CallTone::Missed),
+    })
+}
+
+/// How long a call lasted, from two RFC 3339 times: "a few seconds",
+/// "1 minute", "2 hours 5 minutes". Unreadable times read as no time.
+pub fn call_duration(started: &str, ended: &str) -> String {
+    let seconds = match (
+        chrono::DateTime::parse_from_rfc3339(started),
+        chrono::DateTime::parse_from_rfc3339(ended),
+    ) {
+        (Ok(start), Ok(end)) => (end - start).num_milliseconds().max(0) / 1000,
+        _ => 0,
+    };
+    duration_words(seconds)
+}
+
+fn duration_words(seconds: i64) -> String {
+    let plural = |count: i64, unit: &str| {
+        if count == 1 {
+            format!("1 {unit}")
+        } else {
+            format!("{count} {unit}s")
+        }
+    };
+    if seconds < 60 {
+        return "a few seconds".into();
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return plural(minutes, "minute");
+    }
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    if rest == 0 {
+        plural(hours, "hour")
+    } else {
+        format!("{} {}", plural(hours, "hour"), plural(rest, "minute"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn record(author: &str, call: serde_json::Value) -> Message {
+        serde_json::from_value(json!({
+            "id": "m1", "channelId": "dm0000000001", "seq": "4",
+            "createdAt": "2026-11-30T21:22:00+00:00", "clientMessageId": "c1",
+            "author": {"id": author, "name": "Maya", "isGuest": false},
+            "content": {"version": 1, "type": "text", "text": "started a call."},
+            "call": call
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn call_records_read_by_state_and_viewer() {
+        let live = record("maya", json!({"endedAt": null, "answered": false}));
+        let line = call_line(&live, "Maya", Some("me")).unwrap();
+        assert_eq!(line.text(), "Maya started a call.");
+        assert_eq!((line.before.as_str(), line.tone), ("", CallTone::Live));
+        let answered = record(
+            "maya",
+            json!({"endedAt": "2026-11-30T21:42:00+00:00", "answered": true}),
+        );
+        let line = call_line(&answered, "Maya", Some("maya")).unwrap();
+        assert_eq!(line.text(), "Maya started a call that lasted 20 minutes.");
+        assert_eq!(line.tone, CallTone::Ended);
+        let unanswered = record(
+            "maya",
+            json!({"endedAt": "2026-11-30T21:23:00+00:00", "answered": false}),
+        );
+        let mine = call_line(&unanswered, "Maya", Some("maya")).unwrap();
+        assert_eq!(mine.text(), "Maya started a call. No answer.");
+        assert_eq!(mine.tone, CallTone::Ended);
+        let missed = call_line(&unanswered, "Maya", Some("me")).unwrap();
+        assert_eq!(missed.text(), "You missed a call from Maya.");
+        assert_eq!(
+            (
+                missed.before.as_str(),
+                missed.name.as_str(),
+                missed.after.as_str()
+            ),
+            ("You missed a call from ", "Maya", ".")
+        );
+        assert_eq!(missed.tone, CallTone::Missed);
+        let mut plain = live.clone();
+        plain.call = None;
+        assert_eq!(call_line(&plain, "Maya", None), None);
+        let mut deleted = live;
+        deleted.deleted_at = Some("2026-11-30T21:30:00Z".into());
+        assert_eq!(call_line(&deleted, "Maya", None), None);
+    }
+
+    #[test]
+    fn call_durations_round_down_to_whole_units() {
+        for (seconds, words) in [
+            (-5, "a few seconds"),
+            (0, "a few seconds"),
+            (59, "a few seconds"),
+            (60, "1 minute"),
+            (119, "1 minute"),
+            (120, "2 minutes"),
+            (3599, "59 minutes"),
+            (3600, "1 hour"),
+            (3660, "1 hour 1 minute"),
+            (3900, "1 hour 5 minutes"),
+            (7200, "2 hours"),
+            (7320, "2 hours 2 minutes"),
+        ] {
+            assert_eq!(duration_words(seconds), words, "{seconds}");
+        }
+        let start = "2026-11-30T21:22:00+00:00";
+        assert_eq!(
+            call_duration(start, "2026-11-30T21:22:59.900Z"),
+            "a few seconds"
+        );
+        assert_eq!(
+            call_duration(start, "2026-11-30T22:27:00Z"),
+            "1 hour 5 minutes"
+        );
+        assert_eq!(
+            call_duration(start, "2026-11-30T21:00:00Z"),
+            "a few seconds"
+        );
+        assert_eq!(call_duration(start, "soon"), "a few seconds");
+    }
 
     fn direct(value: serde_json::Value) -> DirectConversation {
         let mut row = json!({"id": "dm0000000001", "lastSeq": "0", "readSeq": "0"});

@@ -1301,7 +1301,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
 
     /// The long-press sheet for a loaded message; `picker` opens its emoji grid.
     private func openActions(_ id: String, picker: Bool) {
-        guard let message = model.chat.messages.first(where: { $0.id == id }) else { return }
+        guard let message = model.chat.messages.first(where: { $0.id == id }), message.call == nil else { return }
         view.endEditing(true)
         if picker {
             let chat = model.chat

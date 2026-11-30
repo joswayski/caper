@@ -135,7 +135,8 @@ async fn activate(state: &AppState, participant: Uuid) -> Result<bool, ApiError>
         .await
 }
 
-/// The first working join of a DM's empty call rings its other members once.
+/// The first working join of a DM's empty call rings its other members once
+/// and posts the call's record; a later one marks the record answered.
 /// Joins in one DM serialize on its channel row; a quick hang-up and redial
 /// within 15 seconds does not ring again.
 async fn direct_call(
@@ -153,6 +154,14 @@ async fn direct_call(
         .map_err(super::database_error)?;
     let occupied = occupied_by_others(state, participant).await?;
     let activated = activate(state, participant).await?;
+    if activated {
+        if occupied {
+            crate::direct::calls::answered(&mut tx, channel, actor).await
+        } else {
+            crate::direct::calls::start(&mut tx, channel, actor).await
+        }
+        .map_err(super::database_error)?;
+    }
     if activated && !occupied {
         let recipients: Vec<i64> = sqlx::query_scalar(
             "SELECT u.id FROM public.users u
@@ -182,5 +191,9 @@ async fn direct_call(
         .await
         .map_err(super::database_error)?;
     }
-    tx.commit().await.map_err(super::database_error)
+    tx.commit().await.map_err(super::database_error)?;
+    if let (true, Some(chat)) = (activated, &state.chat) {
+        chat.wake.notify_one();
+    }
+    Ok(())
 }

@@ -61,6 +61,7 @@ class GatewayClient(
     private val onPin: (PinUpdate) -> Unit = {},
     private val onForward: (ForwardUpdate) -> Unit = {},
     private val onEdit: (EditUpdate) -> Unit = {},
+    private val onCall: (MessageCallUpdate) -> Unit = {},
     private val onTyping: (ChatAuthor, Boolean, String) -> Unit = { _, _, _ -> },
     private val onPresence: (PresenceSnapshot) -> Unit = {},
     /** A snapshot of one [watchExtraPresence] subscription: members past the space's first page, by id. */
@@ -267,6 +268,20 @@ class GatewayClient(
                     val update = json.decodeFromJsonElement(AttachmentsUpdate.serializer(), event).validated(channelId)
                     cursor = next
                     onAttachments(update)
+                } else if (n > applied) error("Logical delivery gap")
+                maybePromote(s)
+            }
+            // A DM call record's final state, sequenced exactly like `message.attachments`.
+            "message.call" -> {
+                val next = callSequence(event, channelId)
+                val n = next.toBigIntegerOrNull() ?: error("Invalid sequence")
+                val local = s.chatPosition.toBigIntegerOrNull() ?: error("Invalid cursor")
+                if (n == local + BigInteger.ONE) s.chatPosition = next else if (n > local) error("Non-contiguous replay")
+                val applied = cursor.toBigIntegerOrNull() ?: error("Invalid cursor")
+                if (n == applied + BigInteger.ONE) {
+                    val update = json.decodeFromJsonElement(MessageCallUpdate.serializer(), event).validated(channelId)
+                    cursor = next
+                    onCall(update)
                 } else if (n > applied) error("Logical delivery gap")
                 maybePromote(s)
             }

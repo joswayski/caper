@@ -544,6 +544,12 @@ listview.messages > row:focus-within .message > overlay > .body,
   background-image: linear-gradient(@caper_surface_hover, @caper_surface_hover);
 }
 
+/* A call record is a system line with no actions: hover leaves it alone. */
+listview.messages > row:hover .message.call > overlay > .body,
+listview.messages > row:focus-within .message.call > overlay > .body {
+  background-image: none;
+}
+
 /* Washes, as desktop: 8% for a mention of you, 12% for a reply to you,
    each with a 2px edge. */
 .message.mentioned > overlay > .body,

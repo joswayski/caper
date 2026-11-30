@@ -49,7 +49,7 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
     return messages.lastOrNull { message ->
         val here = if (threadRootId != null) message.id == threadRootId || message.threadRootId == threadRootId
             else message.threadRootId == null || message.broadcast
-        here && message.author.id == authorId && message.deletedAt == null && message.forward == null
+        here && message.author.id == authorId && message.deletedAt == null && message.forward == null && message.call == null
     }
 }
 

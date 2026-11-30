@@ -1,4 +1,5 @@
 import type { PersonPicture } from "../account/pictures.ts";
+import type { ChatCall, ChatCallEvent } from "./calls.ts";
 import type { ChatEmbedsEvent } from "./embeds.ts";
 
 export interface ChatAuthor extends PersonPicture {
@@ -182,6 +183,8 @@ export interface ChatMessage {
   /** Set once the author deleted it: `content` is then empty and stays so. */
   deletedAt?: string;
   replyTo?: ChatReplyReference;
+  /** A DM call record; read through `callOf`. */
+  call?: ChatCall;
 }
 
 export interface ChatHistory {
@@ -224,6 +227,7 @@ export type ChatEvent =
   | ChatPinEvent
   | ChatForwardEvent
   | ChatEditEvent
+  | ChatCallEvent
   | ChatEmbedsEvent
   | { type: "message.created"; channelId: string; seq: string; message: ChatMessage }
   | { type: "ready"; cursor: string }

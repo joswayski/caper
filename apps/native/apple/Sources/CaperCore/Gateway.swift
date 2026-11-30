@@ -347,7 +347,7 @@ public actor Gateway {
                 await failed(stream)
                 return
             }
-            if let eventType = event["type"] as? String, ["message.created", "message.reactions", "message.attachments", "message.pin", "message.edited", "message.forward"].contains(eventType) {
+            if let eventType = event["type"] as? String, ["message.created", "message.reactions", "message.attachments", "message.pin", "message.edited", "message.forward", "message.call"].contains(eventType) {
                 guard let next = sequence(event["seq"]) else { throw URLError(.cannotParseResponse) }
                 if let position = streamState.position, next > position &+ 1 { throw URLError(.cannotParseResponse) }
                 streamState.position = max(streamState.position ?? 0, next)

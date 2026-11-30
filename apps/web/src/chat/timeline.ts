@@ -10,6 +10,7 @@ import {
 } from "./types.ts";
 import { mergeEditedContent, withNewerAttachments } from "./edits.ts";
 import { withEmbeds, type ChatEmbedsEvent } from "./embeds.ts";
+import { callOf, laterCall, type ChatCallEvent } from "./calls.ts";
 
 const MAX_PENDING_EVENTS = 256;
 type DurableEvent =
@@ -18,7 +19,8 @@ type DurableEvent =
   | ChatAttachmentsEvent
   | ChatPinEvent
   | ChatForwardEvent
-  | ChatEditEvent;
+  | ChatEditEvent
+  | ChatCallEvent;
 
 export type ChatTimelineEvent = DurableEvent;
 
@@ -166,6 +168,16 @@ export class ChatTimeline {
       this.unseenEmbeds.set(event.messageId, event);
     }
     return changed;
+  }
+
+  /** A call ended. Unloaded records are left to history, which carries the end. */
+  private mergeCall(messageId: string, update: ChatCallEvent["call"]) {
+    const existing = this.byId.get(messageId);
+    if (!existing) return;
+    const call = laterCall(callOf(existing), update);
+    if (call === callOf(existing)) return;
+    this.byId.set(messageId, { ...existing, call });
+    this.sortedMessages = undefined;
   }
 
   /** Same revision rule as reactions: a replayed older event (for example a
@@ -368,6 +380,7 @@ export class ChatTimeline {
       else if (message.type === "message.forward") this.mergeForwardMessage(message.message);
       else if (message.type === "message.edited") this.mergeEdit(message.message);
       else if (message.type === "message.attachments") this.mergeAttachments(message);
+      else if (message.type === "message.call") this.mergeCall(message.messageId, message.call);
       else this.mergeReactions(message);
       return;
     }
@@ -394,6 +407,8 @@ export class ChatTimeline {
         next = { ...next, reactions: message.reactions, reactionSeq: message.reactionSeq };
       }
       if (summary && summary !== existing.thread) next = { ...next, thread: summary };
+      const call = laterCall(callOf(next), callOf(message));
+      if (call !== callOf(next)) next = { ...next, call };
       // A replay or refetch of the same revision may carry cards it lacked.
       if (
         (message.revision ?? 1) === (next.revision ?? 1) &&

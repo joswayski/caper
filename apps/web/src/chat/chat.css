@@ -7550,3 +7550,36 @@ a.chat-draft-preview {
 .chat-message-link-card .chat-embeds:empty {
   display: none;
 }
+
+/* A DM call record: one muted system line aligned with message text. */
+.chat-call-record {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 6px 18px;
+}
+.chat-call-record-icon {
+  justify-self: center;
+  color: var(--text-muted);
+}
+.chat-call-record[data-tone="live"] .chat-call-record-icon {
+  color: var(--voice-session-green);
+}
+.chat-call-record[data-tone="missed"] .chat-call-record-icon {
+  color: var(--danger);
+}
+.chat-call-record > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-size: 0.86rem;
+}
+.chat-call-record strong {
+  color: var(--text);
+  font-weight: 650;
+}
+.chat-call-record time {
+  margin-left: 4px;
+  font-size: 0.65rem;
+}

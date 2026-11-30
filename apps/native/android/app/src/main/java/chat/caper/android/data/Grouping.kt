@@ -20,6 +20,7 @@ internal val GROUP_WINDOW: Duration = Duration.ofMinutes(5)
  * - A thread's root never starts a group: its first reply ([threadRootId] is the row above) keeps its header.
  * - The jump target ([jumpTarget], the highlighted message) keeps the row below it separate.
  * - A "joined the space" line ([isJoin]) never groups with the messages around it.
+ * - A call record ([ChatMessage.call]) is a system row: it never groups, and the row below it starts a new group.
  */
 internal fun groupsWithPrevious(
     previous: ChatMessage?,
@@ -30,7 +31,7 @@ internal fun groupsWithPrevious(
     jumpTarget: String? = null,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): Boolean {
-    if (previous == null || authorId == null || previous.author.id != authorId || isJoin(previous)) return false
+    if (previous == null || authorId == null || previous.author.id != authorId || isJoin(previous) || previous.call != null) return false
     if (threadContext || previous.id == threadRootId || previous.id == jumpTarget) return false
     val before = instant(previous.createdAt) ?: return false
     val after = instant(createdAt) ?: return false
@@ -45,7 +46,7 @@ internal fun groupsWithPrevious(
     inThread: Boolean,
     jumpTarget: String? = null,
     zoneId: ZoneId = ZoneId.systemDefault(),
-): Boolean = !isJoin(current) && groupsWithPrevious(
+): Boolean = !isJoin(current) && current.call == null && groupsWithPrevious(
     previous, current.author.id, current.createdAt, current.threadRootId,
     threadContext = current.replyTo != null || !inThread && current.threadRootId != null, jumpTarget, zoneId,
 )
