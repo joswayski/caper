@@ -2390,6 +2390,10 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                                 | crate::call::VPart::LocalMute
                                 | crate::call::VPart::Previous
                                 | crate::call::VPart::Next
+                                | crate::call::VPart::Share
+                                | crate::call::VPart::Screen(_)
+                                | crate::call::VPart::KeepSharing
+                                | crate::call::VPart::StopCheck
                         )
                         | Id::DmItem(_)
                         | Id::Bar(
@@ -3830,7 +3834,8 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
             | crate::call::VPart::Mute
             | crate::call::VPart::Deafen
             | crate::call::VPart::Leave
-            | crate::call::VPart::Dismiss,
+            | crate::call::VPart::Dismiss
+            | crate::call::VPart::Share,
         )
         | Id::Rec(crate::recording::RPart::Discard | crate::recording::RPart::Done)
         | Id::Settings(SPart::Close)

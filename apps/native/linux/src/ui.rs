@@ -1295,6 +1295,8 @@ pub struct Ui {
     /// "in #channel" or "with Name", under "Thread".
     pub thread_place: gtk::Label,
     pub conversation: gtk::Box,
+    /// Screen shares in your call, above its conversation (`app::screens`).
+    pub screen_shares: gtk::Box,
     pub drop: crate::file_drop::Overlay,
     pub thread_drop: crate::file_drop::Overlay,
     pub thread_close: gtk::Button,
@@ -1850,6 +1852,10 @@ impl Ui {
             .sync_create()
             .build();
         conversation.append(&error_bar);
+        let screen_shares = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        screen_shares.add_css_class("screen-shares");
+        screen_shares.set_visible(false);
+        conversation.append(&screen_shares);
         let list = List::new("Messages", images, main_rows, 64);
         // As desktop: a short conversation sits by the composer.
         list.view.set_valign(gtk::Align::End);
@@ -2300,6 +2306,7 @@ impl Ui {
             stage,
             thread_place,
             conversation,
+            screen_shares,
             drop,
             thread_drop,
             thread_close,

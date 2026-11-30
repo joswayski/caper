@@ -2302,6 +2302,108 @@ button.space-header .space-name {
   color: #ffffff;
 }
 
+.call-card button.call-toggle.sharing {
+  background: alpha(@caper_voice_green, 0.16);
+  border-color: alpha(@caper_voice_green, 0.3);
+}
+
+.call-card button.call-toggle.dimmed {
+  opacity: 0.45;
+}
+
+/* Screen shares above the call's conversation, as web's `.screen-shares`. */
+.screen-shares {
+  padding: 12px 18px 0;
+}
+
+.screen-share-notice {
+  color: @caper_text_muted;
+}
+
+.screen-share-card {
+  padding: 10px 12px;
+  border: 1px solid @caper_border;
+  border-radius: 16px;
+  background: @caper_surface_raised;
+}
+
+.screen-share-text {
+  color: @caper_text_muted;
+}
+
+.screen-share-text b {
+  color: @caper_text;
+}
+
+.screen-share-icon {
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 10px;
+  background: alpha(@caper_voice_green, 0.14);
+}
+
+.screen-share-card button,
+.share-check button {
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-weight: 650;
+}
+
+.screen-share-card button.secondary,
+.share-check button.secondary {
+  background: @caper_surface_hover;
+  border: 1px solid @caper_border;
+  color: @caper_text;
+}
+
+.screen-view {
+  border: 1px solid @caper_border;
+  border-radius: 16px;
+  background: #000000;
+}
+
+.screen-view-caption {
+  padding: 8px 10px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.62));
+  border-radius: 0 0 16px 16px;
+  color: #ffffff;
+}
+
+.screen-view-caption button {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 8px;
+}
+
+.live-dot {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 999px;
+  background: @caper_voice_green;
+}
+
+.participant-live {
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: @caper_surface_conversation;
+  background: @caper_voice_green;
+  font-size: 0.6rem;
+  font-weight: 800;
+}
+
+.share-check {
+  padding: 12px 14px;
+  border: 1px solid @caper_border;
+  border-radius: 16px;
+  background: @caper_surface_raised;
+}
+
+window.screen-full {
+  background: #000000;
+}
+
 /* Menus look like web's (`.space-actions`): a hairline-bordered obsidian
    panel with 5px of padding, compact 8px-radius rows with a soft hover wash,
    16px muted icons 9px before the label, hairline separators, and no drop

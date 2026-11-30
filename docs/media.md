@@ -330,6 +330,18 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   says so. iPhone and iPad watch only (sharing would need a broadcast upload
   extension). Both pull a share only while it is open, play its sound with the
   call's audio, and show it full screen on request.
+- **Rust desktop (Windows and Linux).** The voice engine pulls microphones
+  automatically and a share's `screen`/`screenAudio` tracks only while it is
+  watched; other track kinds are listed and never pulled. Share your screen sits
+  in the call card's deck: Windows lists screens and windows (Caper's own
+  excluded) and captures through Windows Graphics Capture; Linux uses the
+  desktop portal's picker and PipeWire on Wayland, or lists screens and windows
+  on X11. Frames are scaled to the join's `maxHeight`, paced at `maxFrameRate`
+  and sent at up to `maxBitrateKbps`. Desktop shares carry no computer sound yet
+  and say so. Linux shows shares above the call's conversation, with a viewer
+  (Full screen, Stop watching) that leaving the conversation closes; Windows
+  lists them in the call card and opens each watched share in a window of its
+  own (double-click or F11 for full screen; closing it stops watching).
 
 Shares and views are recorded like voice stays (see Voice history):
 `screen_shares` has one row per share (sharer, channel, whether it carried

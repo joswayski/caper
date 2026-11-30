@@ -46,6 +46,7 @@ mod reactors;
 mod recording;
 mod ring;
 mod schedule;
+mod screen_view;
 mod settings;
 mod space_emoji;
 mod space_order;
@@ -422,6 +423,8 @@ pub struct App {
     /// A channel row's Join or a call card button under the pointer.
     voice_hover: Option<call::VPart>,
     call_ui: call::People,
+    /// A window per watched screen share (`call::sync_screen_views`).
+    screen_views: Vec<screen_view::Viewer>,
     /// The request bar's hovered and pressed buttons.
     bar_hover: Option<directs::BarPart>,
     bar_pressed: Option<directs::BarPart>,
@@ -957,6 +960,7 @@ impl App {
                 hover_channel_options: false,
                 voice_hover: None,
                 call_ui: Default::default(),
+                screen_views: Vec::new(),
                 space_options_hover: false,
                 hover_member: None,
                 member_more_hover: false,
@@ -6471,6 +6475,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if with_app(App::close_to_tray) == Some(true) {
                     return LRESULT(0);
                 }
+            }
+            // Share your screen's menu runs its modal loop outside the app borrow.
+            call::WM_SHARE_MENU => {
+                let choices = with_app(|a| a.share_choices()).unwrap_or_default();
+                let chosen = match choices.as_slice() {
+                    [] => None,
+                    _ => call::share_menu(hwnd, &choices),
+                };
+                let none = choices.is_empty();
+                with_app(|a| a.share_screen(chosen, none));
+                return LRESULT(0);
             }
             tray::WM_TRAY => {
                 // The menu's modal loop runs outside the app borrow.

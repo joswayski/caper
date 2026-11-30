@@ -38,6 +38,8 @@ icons! {
     ChevronLeft => "chevron-left.svg",
     ChevronRight => "chevron-right.svg",
     Close => "x.svg",
+    ScreenShare => "screen-share.svg",
+    ScreenShareOff => "screen-share-off.svg",
     Copy => "copy.svg",
     Download => "download.svg",
     Eye => "eye.svg",

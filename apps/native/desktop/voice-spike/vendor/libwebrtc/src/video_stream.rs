@@ -30,7 +30,7 @@ pub mod native {
         native::packet_trailer::PacketTrailerHandler, video_frame::BoxVideoFrame,
         video_track::RtcVideoTrack,
     };
-    use tokio_stream::Stream;
+    use tokio_stream::{Stream, StreamExt};
 
     const DEFAULT_QUEUE_SIZE_FRAMES: usize = 1;
 
@@ -97,6 +97,12 @@ pub mod native {
 
         pub fn track(&self) -> RtcVideoTrack {
             self.handle.track()
+        }
+
+        /// Receive the next decoded frame without exposing WebRTC's internal
+        /// video sink across the application boundary.
+        pub async fn next_frame(&mut self) -> Option<BoxVideoFrame> {
+            self.next().await
         }
 
         pub fn close(&mut self) {

@@ -42,4 +42,12 @@ fn main() {
         "CAPER_RELEASE_SHA/source revision must be 40 lowercase hexadecimal characters"
     );
     println!("cargo:rustc-env=CAPER_SOURCE_REVISION={revision}");
+    // Screen sharing's capture on Linux asks the desktop portal over GDBus.
+    // The GTK client links GIO anyway; this covers everything else linking
+    // the core, such as its own tests.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        for library in ["gio-2.0", "gobject-2.0", "glib-2.0"] {
+            println!("cargo:rustc-link-lib=dylib={library}");
+        }
+    }
 }

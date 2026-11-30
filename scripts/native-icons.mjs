@@ -69,6 +69,8 @@ const names = {
   "redo-2": "Redo2",
   reply: "Reply",
   "rotate-ccw": "RotateCcw",
+  "screen-share": "ScreenShare",
+  "screen-share-off": "ScreenShareOff",
   search: "Search",
   send: "Send",
   settings: "Settings",

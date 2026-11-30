@@ -830,6 +830,9 @@ pub struct VoiceOccupant {
     pub name: String,
     pub muted: bool,
     pub deafened: bool,
+    /// Sharing their screen; rosters without screen sharing omit it.
+    #[serde(default)]
+    pub sharing: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -3797,6 +3800,7 @@ mod tests {
             name: "Maya".into(),
             muted: true,
             deafened: false,
+            sharing: false,
         };
         occupant.apply_person(&update);
         assert_eq!((occupant.name.as_str(), occupant.muted), ("Maya R", true));

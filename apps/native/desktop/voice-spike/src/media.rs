@@ -8,6 +8,8 @@ mod dpdfnet_dsp;
 mod input_processing;
 #[path = "mic_test.rs"]
 pub mod mic_test;
+#[path = "screen_share.rs"]
+pub mod screen_share;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "sfu_smoke.rs"]
@@ -18,6 +20,7 @@ pub use self::input_processing::AudioProcessingDiagnostics;
 use self::input_processing::VoiceProcessor;
 use self::input_processing::{InputProcessing, ProcessedVoice};
 use self::mic_test::{MicTest, MicTestControl};
+use self::screen_share::{Capture, CaptureFailure, ShareSource};
 use crate::state::AudioIntent;
 use libwebrtc::MediaType;
 use libwebrtc::audio_frame::AudioFrame;
@@ -30,16 +33,24 @@ use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::peer_connection_factory::{
     ContinualGatheringPolicy, IceServer as RtcIceServer, PeerConnectionFactory, RtcConfiguration,
 };
+use libwebrtc::rtp_parameters::RtpEncodingParameters;
 use libwebrtc::rtp_sender::RtpSender;
+use libwebrtc::rtp_transceiver::RtpTransceiver;
 use libwebrtc::rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit};
 use libwebrtc::session_description::{SdpType, SessionDescription};
 use libwebrtc::stats::{IceCandidatePairState, IceCandidateType, RtcStats};
+use libwebrtc::video_frame::native::VideoFrameBufferExt;
+use libwebrtc::video_frame::{VideoBuffer, VideoFormatType};
+use libwebrtc::video_source::VideoResolution;
+use libwebrtc::video_source::native::NativeVideoSource;
+use libwebrtc::video_stream::native::NativeVideoStream;
+use libwebrtc::video_track::RtcVideoTrack;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -62,7 +73,34 @@ const OPERATIONS: &[&str] = &[
     "turn",
     "restart-ice",
     "restart-ice-ack",
+    "share",
+    "share-confirm",
+    "share-stop",
 ];
+
+/// Track kinds in rosters. Others may appear later: they are listed, never pulled.
+pub const MICROPHONE: &str = "microphone";
+/// A screen share's video.
+pub const SCREEN: &str = "screen";
+/// A screen share's computer sound.
+pub const SCREEN_AUDIO: &str = "screenAudio";
+
+/// What the API sets for every screen share in a call (the join response's
+/// `screenShare`): how many may share at once, the quality cap, and the
+/// "Still sharing?" timing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareSettings {
+    /// Simultaneous shares per call; 0 means sharing is off.
+    pub max_shares: u32,
+    pub max_height: u32,
+    pub max_frame_rate: u32,
+    pub max_bitrate_kbps: u32,
+    /// "Still sharing?" appears this long after starting or last answering,
+    pub check_after_seconds: u64,
+    /// and the share stops if nobody answers within this.
+    pub answer_within_seconds: u64,
+}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,6 +149,9 @@ pub struct JoinResponse {
     pub id: String,
     pub ice_servers: Vec<IceServer>,
     pub turn: Option<TurnGeneration>,
+    /// Absent from APIs without screen sharing.
+    #[serde(default)]
+    pub screen_share: Option<ShareSettings>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -142,6 +183,13 @@ pub struct Participant {
     pub muted: bool,
     pub deafened: bool,
     pub tracks: Vec<Track>,
+}
+
+impl Participant {
+    /// Sharing their screen: the roster lists their screen track.
+    pub fn sharing(&self) -> bool {
+        self.tracks.iter().any(|track| track.kind == SCREEN)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -564,6 +612,56 @@ pub struct NativeSession {
     previous_stats: Option<(Instant, u64, u64)>,
     join_timing: Option<JoinTiming>,
     checks: Option<String>,
+    share_settings: Option<ShareSettings>,
+    /// Participants whose screen share this call pulls.
+    watching: BTreeSet<String>,
+    share: Option<OwnShare>,
+}
+
+/// A screen being captured, ready to publish.
+pub struct CapturedShare {
+    capture: Capture,
+    video: NativeVideoSource,
+}
+
+/// Your screen share: its capture and the senders that carry it.
+struct OwnShare {
+    capture: Capture,
+    transceivers: Vec<RtpTransceiver>,
+}
+
+/// Stops a share's senders without renegotiating. The server closed their
+/// MIDs; a later offer (ICE restart, the next share) lists them inactive.
+fn retire(transceivers: &[RtpTransceiver]) {
+    for transceiver in transceivers {
+        let _ = transceiver.sender().set_track(None);
+        let _ = transceiver.set_direction(RtpTransceiverDirection::Inactive);
+    }
+}
+
+/// A decoded frame as BGRA rows: width, height and pixels.
+fn bgra_picture(buffer: &dyn VideoBuffer) -> Option<(u32, u32, Vec<u8>)> {
+    let converted;
+    let i420 = match buffer.as_i420() {
+        Some(i420) => i420,
+        None => {
+            converted = buffer.as_native()?.to_i420();
+            &converted
+        }
+    };
+    let (width, height) = (i420.width(), i420.height());
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut pixels = vec![0; width as usize * height as usize * 4];
+    i420.to_argb(
+        VideoFormatType::ARGB,
+        &mut pixels,
+        width * 4,
+        width as i32,
+        height as i32,
+    );
+    Some((width, height, pixels))
 }
 
 struct PendingRestart {
@@ -701,9 +799,22 @@ pub struct JoinControl {
     /// Runs once with the media token as soon as the server admits the join,
     /// so the caller can open its live updates while media is still connecting.
     issued: Arc<Mutex<Option<IssuedHook>>>,
+    /// The latest picture of each pulled screen, by track.
+    screens: Arc<Mutex<BTreeMap<String, ScreenFrame>>>,
 }
 
 type IssuedHook = Box<dyn FnOnce(&str) + Send>;
+
+/// A watched screen's latest picture: `width * 4` bytes per row, in BGRA
+/// byte order (Windows' and GDK's native 32-bit layout).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenFrame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Arc<Vec<u8>>,
+    /// Counts this track's frames, so a view uploads each picture once.
+    pub sequence: u64,
+}
 
 #[derive(Default, Debug, PartialEq, Eq)]
 struct DeviceIntent {
@@ -723,6 +834,8 @@ struct PlaybackState {
     per_track: BTreeMap<String, TrackPlayback>,
     per_participant: BTreeMap<String, TrackPlayback>,
     track_owners: BTreeMap<String, String>,
+    /// Each listed track's kind (`MICROPHONE`, `SCREEN`, …).
+    track_kinds: BTreeMap<String, String>,
     tracks: BTreeMap<String, MediaStreamTrack>,
     roster_reconciled: bool,
     silenced: bool,
@@ -749,11 +862,14 @@ impl PlaybackState {
     }
 
     fn apply(&self, id: &str, track: &MediaStreamTrack) {
+        let MediaStreamTrack::Audio(audio) = track else {
+            // A screen plays muted in its viewer whatever its sound does.
+            track.set_enabled(true);
+            return;
+        };
         let volume = self.effective_volume(id);
-        if let MediaStreamTrack::Audio(audio) = track {
-            // This is WebRTC's per-source software volume, not system volume.
-            audio.set_volume(volume);
-        }
+        // This is WebRTC's per-source software volume, not system volume.
+        audio.set_volume(volume);
         track.set_enabled(volume > 0.0);
     }
 }
@@ -853,12 +969,79 @@ impl JoinControl {
                 per_track: BTreeMap::new(),
                 per_participant: BTreeMap::new(),
                 track_owners: BTreeMap::new(),
+                track_kinds: BTreeMap::new(),
                 tracks: BTreeMap::new(),
                 roster_reconciled: false,
                 silenced: true,
             })),
             activity: Arc::new(Mutex::new(ActivityLog::default())),
             issued: Arc::new(Mutex::new(None)),
+            screens: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
+    /// The latest picture of `participant`'s screen, while it is pulled.
+    pub fn screen_frame(&self, participant: &str) -> Option<ScreenFrame> {
+        let track = {
+            let playback = self.playback.lock().ok()?;
+            playback
+                .track_owners
+                .iter()
+                .find(|(track, owner)| {
+                    owner.as_str() == participant
+                        && playback.track_kinds.get(*track).map(String::as_str) == Some(SCREEN)
+                })
+                .map(|(track, _)| track.clone())?
+        };
+        self.screens.lock().ok()?.get(&track).cloned()
+    }
+
+    fn track_kind(&self, id: &str) -> Option<String> {
+        self.playback.lock().ok()?.track_kinds.get(id).cloned()
+    }
+
+    /// Converts a pulled screen's decoded frames for the viewer. Ends with
+    /// the call or once the track is no longer pulled.
+    async fn render_remote_video(self, id: String, track: RtcVideoTrack) {
+        let mut stream = NativeVideoStream::new(track);
+        let mut stopped = self.stop.subscribe();
+        let mut sequence = 0;
+        while !*stopped.borrow() {
+            let frame = tokio::select! {
+                biased;
+                _ = stopped.changed() => continue,
+                frame = stream.next_frame() => frame,
+            };
+            let Some(frame) = frame else {
+                break;
+            };
+            if !self
+                .playback
+                .lock()
+                .is_ok_and(|playback| playback.tracks.contains_key(&id))
+            {
+                break;
+            }
+            let Some(picture) = bgra_picture(frame.buffer.as_ref()) else {
+                continue;
+            };
+            sequence += 1;
+            let (width, height, pixels) = picture;
+            if let Ok(mut screens) = self.screens.lock() {
+                screens.insert(
+                    id.clone(),
+                    ScreenFrame {
+                        width,
+                        height,
+                        pixels: Arc::new(pixels),
+                        sequence,
+                    },
+                );
+            }
+        }
+        stream.close();
+        if let Ok(mut screens) = self.screens.lock() {
+            screens.remove(&id);
         }
     }
 
@@ -1269,6 +1452,12 @@ impl JoinControl {
                     .map(move |track| (track.id.clone(), participant.id.clone()))
             })
             .collect();
+        playback.track_kinds = snapshot
+            .participants
+            .iter()
+            .flat_map(|participant| participant.tracks.iter())
+            .map(|track| (track.id.clone(), track.kind.clone()))
+            .collect();
         let previous = std::mem::take(&mut playback.track_owners);
         playback.tracks.retain(|id, track| {
             if owners.contains_key(id) && owners.get(id) == previous.get(id) {
@@ -1316,6 +1505,9 @@ impl JoinControl {
             if let MediaStreamTrack::Audio(audio) = track {
                 audio.set_volume(0.0);
             }
+        }
+        if let Ok(mut screens) = self.screens.lock() {
+            screens.remove(id);
         }
     }
 
@@ -1524,14 +1716,22 @@ impl NativeSession {
         let arrival_control = control.clone();
         tokio::spawn(async move {
             while let Some((track_id, track)) = arrivals.recv().await {
-                let audio = match &track {
-                    MediaStreamTrack::Audio(audio) => Some(audio.clone()),
-                    _ => None,
-                };
-                if arrival_control.add_remote_track(track_id.clone(), track)
-                    && let Some(audio) = audio
-                {
-                    tokio::spawn(arrival_control.clone().meter_remote_track(track_id, audio));
+                let arrived = track.clone();
+                if !arrival_control.add_remote_track(track_id.clone(), track) {
+                    continue;
+                }
+                match arrived {
+                    // Speaking rings follow microphones, never shared sound.
+                    MediaStreamTrack::Audio(audio)
+                        if arrival_control.track_kind(&track_id).as_deref()
+                            != Some(SCREEN_AUDIO) =>
+                    {
+                        tokio::spawn(arrival_control.clone().meter_remote_track(track_id, audio));
+                    }
+                    MediaStreamTrack::Video(video) => {
+                        tokio::spawn(arrival_control.clone().render_remote_video(track_id, video));
+                    }
+                    MediaStreamTrack::Audio(_) => {}
                 }
             }
         });
@@ -1819,6 +2019,9 @@ impl NativeSession {
             previous_stats: None,
             join_timing,
             checks: None,
+            share_settings: joined.screen_share,
+            watching: BTreeSet::new(),
+            share: None,
         })
     }
 
@@ -2063,13 +2266,14 @@ impl NativeSession {
         // Install participant intent before subscribe can attach replacement
         // tracks; the UI receives Report::Roster only after reconciliation.
         self.local_control.reconcile_participants(&snapshot)?;
-        let available: BTreeMap<_, _> = snapshot
-            .participants
-            .iter()
-            .filter(|participant| participant.id != self.self_id)
-            .flat_map(|participant| participant.tracks.iter())
-            .map(|track| (track.id.clone(), track.kind.clone()))
-            .collect();
+        // A share that ended is not watched again when its sharer shares later.
+        self.watching.retain(|id| {
+            snapshot
+                .participants
+                .iter()
+                .any(|participant| &participant.id == id && participant.sharing())
+        });
+        let wanted = wanted_tracks(&snapshot, &self.self_id, &self.watching);
         let subscribed: Vec<_> = self
             .subscriptions
             .lock()
@@ -2080,22 +2284,21 @@ impl NativeSession {
         // One track that fails for a moment must not skip the others or end the
         // call; the next poll (3 s, or sooner on a pushed snapshot) retries it.
         for track in subscribed {
-            if !available.contains_key(&track)
+            if !wanted.contains(&track)
                 && let Err(error) = self.unsubscribe(&track).await
                 && error.terminal()
             {
                 return Err(error);
             }
         }
-        for (track, kind) in available {
+        for track in wanted {
             // Release the lock before subscribing: subscribe takes it again.
             let subscribed = self
                 .subscriptions
                 .lock()
                 .map_err(|_| "voice subscription state unavailable")?
                 .contains_key(&track);
-            if kind == "microphone"
-                && !subscribed
+            if !subscribed
                 && let Err(error) = self.subscribe(&track).await
                 && error.terminal()
             {
@@ -2103,6 +2306,171 @@ impl NativeSession {
             }
         }
         Ok(snapshot)
+    }
+
+    /// What the call shares at, from the join; absent from APIs without
+    /// screen sharing.
+    pub fn share_settings(&self) -> Option<ShareSettings> {
+        self.share_settings
+    }
+
+    /// Starts or stops pulling `participant`'s screen share (and its sound);
+    /// the next snapshot does it.
+    pub fn set_watching(&mut self, participant: &str, watching: bool) {
+        if watching {
+            self.watching.insert(participant.to_owned());
+        } else {
+            self.watching.remove(participant);
+        }
+    }
+
+    /// Your share's screen or window went away, or the desktop stopped it.
+    pub fn share_ended(&self) -> bool {
+        self.share
+            .as_ref()
+            .is_some_and(|share| share.capture.ended())
+    }
+
+    /// Captures `source` at the call's cap, returning once it has a first
+    /// picture to send. None when the desktop's picker was dismissed. Runs
+    /// apart from the session, since a picker may stay open for a while.
+    pub async fn capture_share(
+        settings: ShareSettings,
+        source: ShareSource,
+    ) -> Result<Option<CapturedShare>, VoiceError> {
+        let height = settings.max_height.max(2);
+        let video = NativeVideoSource::new(
+            VideoResolution {
+                width: height * 16 / 9,
+                height,
+            },
+            true,
+        );
+        match Capture::start(source, video.clone(), height, settings.max_frame_rate).await {
+            Ok(capture) => Ok(Some(CapturedShare { capture, video })),
+            Err(CaptureFailure::Cancelled) => Ok(None),
+            Err(CaptureFailure::Failed(detail)) => Err(VoiceError::Local(detail)),
+        }
+    }
+
+    /// Publishes a captured share: adds a send-only video transceiver to the
+    /// call's connection and sends `share`. A refused share (limit, sharing
+    /// off, no permission) is rolled back without touching the microphone.
+    pub async fn publish_share(&mut self, captured: CapturedShare) -> Result<(), VoiceError> {
+        let settings = self
+            .share_settings
+            .filter(|settings| settings.max_shares > 0)
+            .ok_or("Screen sharing is turned off.")?;
+        if self.share.is_some() {
+            return Ok(());
+        }
+        let CapturedShare { capture, video } = captured;
+        let track = self.factory.create_video_track("caper-screen", video);
+        let transceiver = self
+            .peer
+            .add_transceiver(
+                track.into(),
+                RtpTransceiverInit {
+                    direction: RtpTransceiverDirection::SendOnly,
+                    stream_ids: vec!["caper-screen".into()],
+                    send_encodings: vec![RtpEncodingParameters {
+                        max_bitrate: Some(u64::from(settings.max_bitrate_kbps) * 1_000),
+                        max_framerate: Some(f64::from(settings.max_frame_rate)),
+                        ..RtpEncodingParameters::default()
+                    }],
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        let transceivers = vec![transceiver.clone()];
+        let offered = async {
+            let offer = self
+                .peer
+                .create_offer(OfferOptions::default())
+                .await
+                .map_err(|error| error.to_string())?;
+            self.peer
+                .set_local_description(offer)
+                .await
+                .map_err(|error| error.to_string())?;
+            let mid = transceiver
+                .mid()
+                .ok_or("native WebRTC did not assign a media identifier")?;
+            Ok::<_, String>(json!({"mid":mid,"sessionDescription":local_sdp(&self.peer)?}))
+        }
+        .await;
+        let body = match offered {
+            Ok(body) => body,
+            Err(detail) => {
+                retire(&transceivers);
+                return Err(VoiceError::Local(detail));
+            }
+        };
+        let response: SignalingResponse =
+            match self.api.post("share", Some(&self.token), body).await {
+                Ok(response) => response,
+                Err(error) => {
+                    retire(&transceivers);
+                    // Refused before reaching the provider: the offer was never
+                    // answered, so roll it back. A provider failure ended this
+                    // participant on the server, as a failed publication does.
+                    if error
+                        .status
+                        .is_some_and(|status| status < 500 && status != 408)
+                    {
+                        if let Ok(rollback) = SessionDescription::parse("", SdpType::Rollback) {
+                            let _ = self.peer.set_local_description(rollback).await;
+                        }
+                        return Err(VoiceError::Media(error));
+                    }
+                    return Err(self.fail_closed(error));
+                }
+            };
+        let answered = match response.session_description {
+            Some(answer) => match answer.parse(SdpType::Answer) {
+                Ok(answer) => self
+                    .peer
+                    .set_remote_description(answer)
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error),
+            },
+            None => Err("The media service did not answer the screen share.".into()),
+        };
+        if let Err(detail) = answered {
+            retire(&transceivers);
+            return Err(VoiceError::Local(detail));
+        }
+        self.share = Some(OwnShare {
+            capture,
+            transceivers,
+        });
+        Ok(())
+    }
+
+    /// Stops your screen share (the server's too, even with nothing running
+    /// here: a stop whose response was lost); the call and microphone carry
+    /// on. A transient failure is left for the next roster to ask again.
+    pub async fn stop_share(&mut self) -> Result<(), VoiceError> {
+        if let Some(share) = self.share.take() {
+            retire(&share.transceivers);
+        }
+        match self
+            .api
+            .post_empty("share-stop", &self.token, json!({}))
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(error) if error.retryable() => Ok(()),
+            Err(error) => Err(self.fail_closed(error)),
+        }
+    }
+
+    /// Answers "Still sharing?": the share runs another check period.
+    pub async fn confirm_share(&mut self) -> Result<(), VoiceError> {
+        self.api
+            .post_empty("share-confirm", &self.token, json!({}))
+            .await
+            .map_err(VoiceError::Media)
     }
 
     async fn subscribe(&mut self, track_id: &str) -> Result<(), VoiceError> {
@@ -2307,16 +2675,47 @@ fn restart_offer_options(peer: &PeerConnection) -> OfferOptions {
     // The binding maps false to legacy offerToReceiveAudio=0, which removes
     // receive directions. Keep existing receivers, but do not add an unused
     // receive MID when this participant only publishes.
+    let receiving = |transceiver: &RtpTransceiver| {
+        matches!(
+            transceiver.direction(),
+            RtpTransceiverDirection::RecvOnly | RtpTransceiverDirection::SendRecv
+        )
+    };
+    let transceivers = peer.transceivers();
     OfferOptions {
         ice_restart: true,
-        offer_to_receive_audio: peer.transceivers().iter().any(|transceiver| {
-            matches!(
-                transceiver.direction(),
-                RtpTransceiverDirection::RecvOnly | RtpTransceiverDirection::SendRecv
-            )
+        offer_to_receive_audio: transceivers.iter().any(receiving),
+        // A watched screen's video keeps receiving too.
+        offer_to_receive_video: transceivers.iter().any(|transceiver| {
+            receiving(transceiver)
+                && matches!(
+                    transceiver.receiver().track(),
+                    Some(MediaStreamTrack::Video(_))
+                )
         }),
-        ..OfferOptions::default()
     }
+}
+
+/// Tracks a call pulls: every microphone, plus the shares it is watching.
+/// Kinds this client doesn't know are listed, never pulled.
+fn wanted_tracks(
+    snapshot: &Snapshot,
+    self_id: &str,
+    watching: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    snapshot
+        .participants
+        .iter()
+        .filter(|participant| participant.id != self_id)
+        .flat_map(|participant| {
+            let watched = watching.contains(&participant.id);
+            participant.tracks.iter().filter(move |track| {
+                track.kind == MICROPHONE
+                    || (watched && (track.kind == SCREEN || track.kind == SCREEN_AUDIO))
+            })
+        })
+        .map(|track| track.id.clone())
+        .collect()
 }
 
 fn local_sdp(peer: &PeerConnection) -> Result<Sdp, String> {
@@ -2389,6 +2788,33 @@ mod tests {
         let mut two = vec![0; 1_536];
         two.extend(std::iter::repeat_n(-400, 1_536));
         assert_eq!(window.push(&two), Some(true), "any loud window counts");
+    }
+
+    #[test]
+    fn calls_pull_every_microphone_and_only_watched_shares() {
+        let snapshot: Snapshot = serde_json::from_value(json!({"participants": [
+            {"id": "me", "name": "Me", "muted": false, "deafened": false, "tracks": [
+                {"id": "my-mic", "kind": "microphone"}, {"id": "my-screen", "kind": "screen"}]},
+            {"id": "ana", "name": "Ana", "muted": false, "deafened": false, "tracks": [
+                {"id": "ana-mic", "kind": "microphone"}, {"id": "ana-screen", "kind": "screen"},
+                {"id": "ana-sound", "kind": "screenAudio"}, {"id": "ana-new", "kind": "hologram"}]},
+            {"id": "sam", "name": "Sam", "muted": false, "deafened": false, "tracks": [
+                {"id": "sam-mic", "kind": "microphone"}, {"id": "sam-screen", "kind": "screen"}]}
+        ]}))
+        .unwrap();
+        assert!(snapshot.participants[1].sharing());
+        let pulled = |watching: &[&str]| {
+            let watching = watching.iter().map(|id| (*id).to_owned()).collect();
+            wanted_tracks(&snapshot, "me", &watching)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pulled(&[]), ["ana-mic", "sam-mic"]);
+        assert_eq!(
+            pulled(&["ana", "me"]),
+            ["ana-mic", "ana-screen", "ana-sound", "sam-mic"],
+            "a watched share brings its sound; unknown kinds and your own stay unpulled"
+        );
     }
 
     #[test]
@@ -3873,6 +4299,9 @@ mod tests {
             previous_stats: None,
             join_timing: None,
             checks: None,
+            share_settings: None,
+            watching: BTreeSet::new(),
+            share: None,
         };
         session.local_control.set_local_audio(true, false).unwrap();
         session.set_muted(true).await.unwrap();
@@ -3956,6 +4385,9 @@ mod tests {
             previous_stats: None,
             join_timing: None,
             checks: None,
+            share_settings: None,
+            watching: BTreeSet::new(),
+            share: None,
         };
         session.subscribe("not-ready").await.unwrap();
         assert_eq!(session.token, "media-token");
@@ -4047,6 +4479,9 @@ mod tests {
             previous_stats: None,
             join_timing: None,
             checks: None,
+            share_settings: None,
+            watching: BTreeSet::new(),
+            share: None,
         };
         let error = session.snapshot_owned(&[]).await.unwrap_err();
         assert!(

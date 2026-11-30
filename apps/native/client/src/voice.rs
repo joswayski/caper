@@ -4,9 +4,10 @@
 
 use crate::{media_gateway, state, voice_media as media};
 use media::mic_test::{self, MicTest, MicTestControl, PlaybackToken, SpeakerTestControl};
+use media::screen_share::{ShareChoice, ShareSource};
 use media::{
-    JoinControl, MediaApi, NativeSession, Participant, Snapshot, TrackPlayback, VoiceActivity,
-    VoiceError,
+    JoinControl, MediaApi, NativeSession, Participant, ScreenFrame, ShareSettings, Snapshot,
+    TrackPlayback, VoiceActivity, VoiceError,
 };
 use serde::{Deserialize, Serialize};
 use state::{CallContext, CallState, Phase};
@@ -76,6 +77,29 @@ pub const MICROPHONE_DISCONNECTED: &str = "Microphone disconnected";
 /// What the call says when it mutes for a lost input, or cannot unmute.
 pub const MICROPHONE_DISCONNECTED_DETAIL: &str =
     "Your microphone disconnected. Connect a microphone or choose another input and try again.";
+/// Said once a share is live: desktop shares carry no computer sound yet.
+/// Sound may only be shared once Caper's own output (the call) can be left
+/// out of it (Windows process loopback, PipeWire without Caper's streams).
+pub const SHARE_WITHOUT_SOUND: &str = "Your screen is shared without sound: Caper can\u{2019}t share this computer\u{2019}s sound yet.";
+/// Said when nobody answered "Still sharing?" in time.
+pub const SHARE_UNANSWERED: &str =
+    "Your screen share stopped because nobody answered \u{201c}Still sharing?\u{201d}.";
+/// Said when your share stopped without you stopping it.
+pub const SHARE_ENDED: &str = "Your screen share ended.";
+/// A roster sent just before your share committed can arrive after it.
+const SHARE_ROSTER_GRACE: Duration = Duration::from_secs(5);
+
+/// Your screen share, from Share until it stops.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnShare {
+    /// The API accepted it: until then the picker or publication is pending.
+    pub published: Option<Instant>,
+    /// When \u{201c}Still sharing?\u{201d} next appears.
+    check_at: Option<Instant>,
+    /// \u{201c}Still sharing?\u{201d} is showing, and the share stops at this time.
+    pub check_deadline: Option<Instant>,
+}
+
 /// An input reopened after a loss that goes again this soon is not reopened
 /// a second time (web's rule), so a dying device cannot reopen forever.
 const MICROPHONE_RECOVERY_WINDOW: Duration = Duration::from_secs(10);
@@ -331,6 +355,15 @@ pub struct Voice {
     pub microphone_lost: bool,
     /// When this call last replaced a lost input (or opened one to unmute).
     input_reopened: Option<Instant>,
+    /// What the call shares at; None out of a call or from an API without
+    /// screen sharing.
+    pub share_settings: Option<ShareSettings>,
+    /// Your screen share.
+    pub share: Option<OwnShare>,
+    /// Why a share stopped or was refused, or that it has no sound.
+    pub share_notice: Option<String>,
+    /// People whose screen share this call pulls (click to watch).
+    pub watching: BTreeSet<String>,
     /// The listed device that was the system default when the call opened
     /// the default, so its leaving the list can be noticed.
     call_default_input: Option<String>,
@@ -363,6 +396,10 @@ pub struct Voice {
 enum Operation {
     Mute(bool),
     Deafen(bool),
+    Watch(String, bool),
+    Share(ShareSource),
+    StopShare,
+    ConfirmShare,
 }
 
 enum Report {
@@ -388,6 +425,12 @@ enum Report {
     MicPlayed(u64, Recorded),
     MicPrepared(u64, Recorded),
     SpeakerFailed(u64),
+    ShareSettings(u64, Option<ShareSettings>),
+    /// Your share is live, or not: Ok(false) when the picker was dismissed.
+    Shared(u64, Result<bool, VoiceError>),
+    /// Your shared screen or window went away and the share stopped.
+    ShareEnded(u64),
+    ShareConfirmed(u64, Result<(), VoiceError>),
 }
 
 impl Voice {
@@ -430,6 +473,10 @@ impl Voice {
             speaker_failed: false,
             microphone_lost: false,
             input_reopened: None,
+            share_settings: None,
+            share: None,
+            share_notice: None,
+            watching: BTreeSet::new(),
             call_default_input: None,
             replace_input: JoinControl::replace_lost_input,
             microphone_generation: 0,
@@ -672,6 +719,10 @@ impl Voice {
             let mut next_turn = session
                 .turn_refresh_delay()
                 .map(|delay| Instant::now() + delay);
+            // A share's capture, while its picker or first frame is pending.
+            let mut capturing: Option<
+                tokio::task::JoinHandle<Result<Option<media::CapturedShare>, VoiceError>>,
+            > = None;
             while !control.is_cancelled() {
                 while let Ok(event) = gateway_incoming.try_recv() {
                     if !ready {
@@ -700,13 +751,67 @@ impl Voice {
                 }
                 // Until the call is ready, check its readiness often.
                 let wait = Duration::from_millis(if ready { 100 } else { 10 });
+                if capturing.as_ref().is_some_and(|task| task.is_finished()) {
+                    let captured = runtime
+                        .block_on(capturing.take().unwrap())
+                        .unwrap_or_else(|_| Err("Your screen couldn't be captured.".into()));
+                    let result = match captured {
+                        Ok(Some(captured)) => runtime
+                            .block_on(session.publish_share(captured))
+                            .map(|()| true),
+                        Ok(None) => Ok(false),
+                        Err(error) => Err(error),
+                    };
+                    // A provider failure removed you from the call on the
+                    // server; the next roster poll finds that and ends it.
+                    report(&events, &repaint, Report::Shared(generation, result));
+                    next_snapshot = Instant::now();
+                }
+                if session.share_ended() {
+                    let _ = runtime.block_on(session.stop_share());
+                    report(&events, &repaint, Report::ShareEnded(generation));
+                }
                 match receiver.recv_timeout(wait) {
+                    Ok(Operation::Watch(participant, watching)) => {
+                        session.set_watching(&participant, watching);
+                        next_snapshot = Instant::now();
+                    }
+                    Ok(Operation::Share(source)) => {
+                        if let Some(settings) = session.share_settings()
+                            && capturing.is_none()
+                        {
+                            capturing =
+                                Some(runtime.spawn(NativeSession::capture_share(settings, source)));
+                        }
+                    }
+                    Ok(Operation::ConfirmShare) => {
+                        let result = runtime.block_on(session.confirm_share());
+                        report(
+                            &events,
+                            &repaint,
+                            Report::ShareConfirmed(generation, result),
+                        );
+                    }
+                    Ok(Operation::StopShare) => {
+                        // A capture still waiting on its picker is dropped too.
+                        if let Some(task) = capturing.take() {
+                            task.abort();
+                        }
+                        if let Err(error) = runtime.block_on(session.stop_share()) {
+                            if error.terminal() {
+                                control.cancel();
+                            }
+                            report(&events, &repaint, Report::Failed(generation, error));
+                        }
+                        next_snapshot = Instant::now();
+                    }
                     Ok(command) => {
                         let result = match command {
                             Operation::Mute(value) => runtime.block_on(session.set_muted(value)),
                             Operation::Deafen(value) => {
                                 runtime.block_on(session.set_deafened(value))
                             }
+                            _ => Ok(()),
                         };
                         let result = result.and_then(|()| {
                             control.enforce_local_audio().map_err(VoiceError::Local)
@@ -800,6 +905,11 @@ impl Voice {
                                     session.output_devices(),
                                 ),
                             );
+                            report(
+                                &events,
+                                &repaint,
+                                Report::ShareSettings(generation, session.share_settings()),
+                            );
                         }
                         Err(error) => {
                             control.cancel();
@@ -845,6 +955,9 @@ impl Voice {
                     next_diagnostics = Instant::now() + Duration::from_secs(3);
                 }
             }
+            if let Some(task) = capturing.take() {
+                task.abort();
+            }
             gateway.stop();
             session.leave();
             // The loop also ends when the media side gives up on its own (a
@@ -884,6 +997,10 @@ impl Voice {
         self.participant_playback.clear();
         self.clear_lost_microphone();
         self.input_reopened = None;
+        self.share_settings = None;
+        self.share = None;
+        self.share_notice = None;
+        self.watching.clear();
         self.call_default_input = None;
         self.state.leave_now();
         self.listen();
@@ -1440,6 +1557,185 @@ impl Voice {
         self.session_started_at = snapshot.session_started_at;
         self.participants = snapshot.participants;
         self.apply_playback();
+        self.reconcile_share(Instant::now());
+    }
+
+    /// Keeps your share and the roster in agreement after missed responses,
+    /// and forgets watching shares that ended (watching one again is a click).
+    fn reconcile_share(&mut self, now: Instant) {
+        let participants = &self.participants;
+        self.watching
+            .retain(|id| participants.iter().any(|p| &p.id == id && p.sharing()));
+        if !matches!(self.state.phase, Phase::Connected(_)) {
+            return;
+        }
+        let listed = self
+            .participants
+            .iter()
+            .any(|p| p.id == self.self_id && p.sharing());
+        match &self.share {
+            // A stop whose response was lost.
+            None if listed => self.send(Operation::StopShare),
+            Some(OwnShare {
+                published: Some(at),
+                ..
+            }) if !listed && now.saturating_duration_since(*at) > SHARE_ROSTER_GRACE => {
+                self.stop_share(Some(SHARE_ENDED));
+            }
+            _ => {}
+        }
+    }
+
+    fn send(&self, operation: Operation) {
+        if let Some(sender) = &self.commands {
+            let _ = sender.send(operation);
+        }
+    }
+
+    /// People sharing their screen in your call, in roster order.
+    pub fn sharers(&self) -> Vec<&Participant> {
+        if !matches!(self.state.phase, Phase::Connected(_)) {
+            return vec![];
+        }
+        self.participants.iter().filter(|p| p.sharing()).collect()
+    }
+
+    /// Whether this call offers Share your screen.
+    pub fn can_share(&self) -> bool {
+        matches!(self.state.phase, Phase::Connected(_))
+            && self.share_settings.is_some_and(|s| s.max_shares > 0)
+    }
+
+    /// The call has as many shares as it allows, none of them yours.
+    pub fn shares_full(&self) -> bool {
+        self.share.is_none()
+            && self.sharers().len() >= self.share_settings.map_or(0, |s| s.max_shares) as usize
+    }
+
+    /// The share button's tooltip, as web words it.
+    pub fn share_tooltip(&self) -> String {
+        if self.share.is_some() {
+            "Stop sharing".into()
+        } else if self.shares_full() {
+            match self.share_settings.map_or(0, |s| s.max_shares) {
+                1 => "Someone is already sharing".into(),
+                n => format!("{n} people are already sharing"),
+            }
+        } else {
+            "Share your screen".into()
+        }
+    }
+
+    /// The screens and windows this computer can share. Blocks briefly
+    /// while the platform lists them.
+    pub fn share_choices(&self) -> Vec<ShareChoice> {
+        media::screen_share::share_choices()
+    }
+
+    /// Shares `source`; the share shows as pending until it is live.
+    pub fn share_screen(&mut self, source: ShareSource) {
+        if !self.can_share() || self.share.is_some() || self.shares_full() {
+            return;
+        }
+        self.share_notice = None;
+        self.share = Some(OwnShare {
+            published: None,
+            check_at: None,
+            check_deadline: None,
+        });
+        self.send(Operation::Share(source));
+    }
+
+    /// Stops your screen share; the call and microphone carry on.
+    pub fn stop_sharing(&mut self) {
+        self.stop_share(None);
+    }
+
+    fn stop_share(&mut self, notice: Option<&str>) {
+        if self.share.take().is_some() {
+            self.send(Operation::StopShare);
+        }
+        self.share_notice = notice.map(str::to_owned);
+    }
+
+    /// Answers \u{201c}Still sharing?\u{201d} with Keep sharing.
+    pub fn keep_sharing(&mut self) {
+        if self
+            .share
+            .as_ref()
+            .is_some_and(|share| share.published.is_some())
+        {
+            self.send(Operation::ConfirmShare);
+        }
+    }
+
+    /// Starts pulling `participant`'s screen share and its sound.
+    pub fn watch(&mut self, participant: &str) {
+        if participant != self.self_id
+            && self.sharers().iter().any(|p| p.id == participant)
+            && self.watching.insert(participant.to_owned())
+        {
+            self.send(Operation::Watch(participant.to_owned(), true));
+        }
+    }
+
+    /// Stops pulling `participant`'s screen share.
+    pub fn unwatch(&mut self, participant: &str) {
+        if self.watching.remove(participant) {
+            self.send(Operation::Watch(participant.to_owned(), false));
+        }
+    }
+
+    /// Stops watching every share, as when you leave the call's channel.
+    pub fn unwatch_all(&mut self) {
+        for id in std::mem::take(&mut self.watching) {
+            self.send(Operation::Watch(id, false));
+        }
+    }
+
+    /// The latest picture of a watched screen.
+    pub fn screen_frame(&self, participant: &str) -> Option<ScreenFrame> {
+        self.control.as_ref()?.screen_frame(participant)
+    }
+
+    /// The call's media, for a viewer that reads watched screens' pictures
+    /// on its own (`JoinControl::screen_frame`).
+    pub fn screen_control(&self) -> Option<JoinControl> {
+        self.control.clone()
+    }
+
+    /// Shows \u{201c}Still sharing?\u{201d} on time and stops an unanswered share.
+    fn tick_share(&mut self, now: Instant) {
+        let Some(settings) = self.share_settings else {
+            return;
+        };
+        let Some(share) = &mut self.share else {
+            return;
+        };
+        if let Some(deadline) = share.check_deadline {
+            if now >= deadline {
+                self.stop_share(Some(SHARE_UNANSWERED));
+                return;
+            }
+            self.repaint.request_repaint_after(deadline - now);
+        } else if let Some(at) = share.check_at {
+            if now >= at {
+                let deadline = now + Duration::from_secs(settings.answer_within_seconds);
+                share.check_deadline = Some(deadline);
+                self.repaint.request_repaint_after(deadline - now);
+            } else {
+                self.repaint.request_repaint_after(at - now);
+            }
+        }
+    }
+
+    fn share_checked(&mut self, now: Instant) {
+        let after =
+            Duration::from_secs(self.share_settings.map_or(1_800, |s| s.check_after_seconds));
+        if let Some(share) = &mut self.share {
+            share.check_at = Some(now + after);
+            share.check_deadline = None;
+        }
     }
 
     pub fn revoke_channel(&mut self, id: &str) {
@@ -1650,6 +1946,40 @@ impl Voice {
                 Report::MicPrepared(g, recorded) if g == self.microphone_generation => {
                     self.prepared(recorded);
                 }
+                Report::ShareSettings(g, settings) if g == self.state.generation => {
+                    self.share_settings = settings;
+                }
+                Report::Shared(g, result) if g == self.state.generation => match result {
+                    Ok(true) if self.share.is_some() => {
+                        let now = Instant::now();
+                        if let Some(share) = &mut self.share {
+                            share.published = Some(now);
+                        }
+                        self.share_checked(now);
+                        self.share_notice = Some(SHARE_WITHOUT_SOUND.into());
+                    }
+                    // Stopped while its picker was open: the stop covered it.
+                    Ok(true) => self.send(Operation::StopShare),
+                    Ok(false) => self.share = None,
+                    Err(error) => {
+                        self.share = None;
+                        self.share_notice = Some(share_failure(&error));
+                    }
+                },
+                Report::ShareEnded(g) if g == self.state.generation => {
+                    self.share = None;
+                }
+                Report::ShareConfirmed(g, result) if g == self.state.generation => match result {
+                    Ok(()) => self.share_checked(Instant::now()),
+                    // The share already ended on the server.
+                    Err(VoiceError::Media(error))
+                        if error.code.as_deref() == Some("not_sharing") =>
+                    {
+                        self.share = None;
+                        self.share_notice = Some(SHARE_ENDED.into());
+                    }
+                    Err(error) => self.share_notice = Some(error.to_string()),
+                },
                 Report::SpeakerFailed(g) if g == self.speaker_generation => {
                     self.stop_speaker_test();
                     self.speaker_failed = true;
@@ -1681,6 +2011,7 @@ impl Voice {
             }
         }
         let now = Instant::now();
+        self.tick_share(now);
         self.send_due_prepare(now);
         if let Some(release) = self.next_speaking_release(now) {
             self.repaint.request_repaint_after(release);
@@ -1702,6 +2033,20 @@ pub enum VoiceOperation {
     Output(String),
     DefaultInput,
     DefaultOutput,
+}
+
+/// Why a share was refused, worded for whoever pressed Share.
+fn share_failure(error: &VoiceError) -> String {
+    match error {
+        VoiceError::Media(error) => match (error.status, error.code.as_deref()) {
+            (_, Some("already_sharing")) => "You\u{2019}re already sharing your screen.".into(),
+            (_, Some("share_off")) => "Screen sharing is turned off.".into(),
+            (Some(403), _) => "You don\u{2019}t have permission to share your screen here.".into(),
+            // share_limit's message names the limit.
+            _ => error.detail.clone(),
+        },
+        VoiceError::Local(detail) => detail.clone(),
+    }
 }
 
 /// Why Join failed, worded for whoever pressed it. A missing or busy device
@@ -2162,6 +2507,98 @@ mod tests {
         voice.receive();
         roster(&mut voice, &["me"]);
         assert_eq!(voice.ring_status(Instant::now()), None);
+    }
+
+    #[test]
+    fn screen_shares_follow_the_roster_and_an_unanswered_check_stops_yours() {
+        let mut voice = Voice::new(
+            Url::parse("http://127.0.0.1:9/").unwrap(),
+            Repaint::new(|_| ()),
+        );
+        let (sender, commands) = mpsc::channel();
+        let generation = voice.state.join(context("general"));
+        voice.commands = Some(sender);
+        let settings = ShareSettings {
+            max_shares: 1,
+            max_height: 1080,
+            max_frame_rate: 60,
+            max_bitrate_kbps: 8_000,
+            check_after_seconds: 0,
+            answer_within_seconds: 0,
+        };
+        for report in [
+            Report::Connected(generation, "me".into(), vec![], vec![]),
+            Report::ShareSettings(generation, Some(settings)),
+        ] {
+            voice.events.send(report).unwrap();
+        }
+        let roster = |voice: &mut Voice, revision: u64, sharer: Option<&str>| {
+            let participants: Vec<_> = ["me", "ana"]
+                .iter()
+                .map(|id| {
+                    let mut tracks = vec![
+                        serde_json::json!({"id": format!("{id}-mic"), "kind": "microphone"}),
+                        // A kind this client doesn't know is listed, never pulled.
+                        serde_json::json!({"id": format!("{id}-x"), "kind": "hologram"}),
+                    ];
+                    if sharer == Some(*id) {
+                        tracks.push(serde_json::json!({"id": format!("{id}-screen"), "kind": "screen"}));
+                    }
+                    serde_json::json!({"id": id, "name": id, "muted": false, "deafened": false, "tracks": tracks})
+                })
+                .collect();
+            let snapshot = serde_json::from_value::<Snapshot>(
+                serde_json::json!({"revision": revision, "participants": participants}),
+            )
+            .unwrap();
+            voice
+                .events
+                .send(Report::Roster(generation, snapshot))
+                .unwrap();
+            voice.receive();
+        };
+        roster(&mut voice, 1, Some("ana"));
+        assert_eq!(voice.participants.len(), 2, "unknown kinds keep the roster");
+        let sharers: Vec<_> = voice.sharers().iter().map(|p| p.id.clone()).collect();
+        assert_eq!(sharers, ["ana"]);
+        assert!(voice.can_share() && voice.shares_full());
+        assert_eq!(voice.share_tooltip(), "Someone is already sharing");
+        voice.share_screen(ShareSource::Screen(1));
+        assert!(voice.share.is_none(), "a full call refuses before asking");
+        voice.watch("me");
+        voice.watch("ana");
+        assert!(matches!(commands.try_recv(), Ok(Operation::Watch(id, true)) if id == "ana"));
+        assert!(commands.try_recv().is_err(), "you never watch yourself");
+
+        // Ana stops: watching her is forgotten, and sharing is free again.
+        roster(&mut voice, 2, None);
+        assert!(voice.watching.is_empty() && !voice.shares_full());
+        voice.share_screen(ShareSource::Screen(1));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Operation::Share(ShareSource::Screen(1)))
+        ));
+        voice
+            .events
+            .send(Report::Shared(generation, Ok(true)))
+            .unwrap();
+        voice.receive();
+        assert_eq!(voice.share_notice.as_deref(), Some(SHARE_WITHOUT_SOUND));
+        assert!(
+            voice
+                .share
+                .as_ref()
+                .is_some_and(|s| s.check_deadline.is_some()),
+            "\u{201c}Still sharing?\u{201d} shows once its period ends"
+        );
+        voice.receive();
+        assert!(voice.share.is_none());
+        assert_eq!(voice.share_notice.as_deref(), Some(SHARE_UNANSWERED));
+        assert!(matches!(commands.try_recv(), Ok(Operation::StopShare)));
+
+        // A roster still listing your share after it stopped asks again.
+        roster(&mut voice, 3, Some("me"));
+        assert!(matches!(commands.try_recv(), Ok(Operation::StopShare)));
     }
 
     #[test]

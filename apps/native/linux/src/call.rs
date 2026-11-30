@@ -565,6 +565,7 @@ impl App {
                         name: participant.name.clone(),
                         muted: participant.muted,
                         deafened: participant.deafened,
+                        sharing: participant.sharing(),
                     }
                 })
                 .collect();
@@ -773,6 +774,12 @@ impl App {
         name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         name.set_hexpand(true);
         row.append(&name);
+        if person.sharing {
+            let live = label("Live", &["participant-live"]);
+            live.set_tooltip_text(Some("Sharing their screen"));
+            live.set_valign(gtk::Align::Center);
+            row.append(&live);
+        }
         if person.deafened {
             let icon = self.images.icon_image(Icon::HeadphoneOff, "#e5735a", 13);
             icon.set_tooltip_text(Some("Deafened"));
@@ -946,17 +953,20 @@ impl App {
             .map(|context| self.voice_people(&state, &context.channel_id))
             .unwrap_or_default();
         let key = format!(
-            "{:?}|{:?}|{:?}|{}|{:?}|{}",
+            "{:?}|{:?}|{:?}|{}|{:?}|{}|{}|{}|{}",
             voice.state.phase,
             error,
             toggles,
             voice.microphone_lost,
             voice.ring_status(now),
+            voice.can_share(),
+            voice.share.is_some(),
+            voice.shares_full(),
             people
                 .iter()
                 .map(|person| format!(
-                    "{}:{}:{}:{:?}",
-                    person.id, person.muted, person.deafened, person.avatar_asset
+                    "{}:{}:{}:{:?}:{}",
+                    person.id, person.muted, person.deafened, person.avatar_asset, person.sharing
                 ))
                 .collect::<Vec<_>>()
                 .join(",")
@@ -992,6 +1002,7 @@ impl App {
         if let Some(label) = self.voice_timer.borrow().as_ref() {
             label.set_label(timer.as_deref().unwrap_or_default());
         }
+        self.render_screens();
         if *self.rendered_card.borrow() == key {
             return;
         }
@@ -1230,6 +1241,9 @@ impl App {
                 }
             });
             buttons.append(&deafen);
+            if let Some(share) = self.share_button() {
+                buttons.append(&share);
+            }
         }
         // Disconnect is icon-only while connected, or Cancel while joining.
         let leave: gtk::Button =

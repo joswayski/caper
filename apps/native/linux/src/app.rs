@@ -89,6 +89,8 @@ mod recording;
 mod requests;
 #[path = "scheduling.rs"]
 mod scheduling;
+#[path = "screens.rs"]
+mod screens;
 #[path = "settings.rs"]
 mod settings;
 #[path = "switcher.rs"]
@@ -804,6 +806,8 @@ pub struct App {
     /// `render_voice` toggles in place: the avatar, its person and muted.
     speaking_rings: RefCell<Vec<(gtk::Widget, String, bool)>>,
     voice_timer: RefCell<Option<gtk::Label>>,
+    /// Screen shares above the call's conversation (`screens`).
+    screens: RefCell<screens::Screens>,
     audio: RefCell<Option<audio::AudioDialog>>,
     /// The sidebar's live room timers and their session starts.
     room_timers: RefCell<Vec<(gtk::Label, u64)>>,
@@ -1022,6 +1026,7 @@ pub fn start(
         rendered_card: RefCell::default(),
         speaking_rings: RefCell::default(),
         voice_timer: RefCell::default(),
+        screens: RefCell::default(),
         audio: RefCell::default(),
         room_timers: RefCell::default(),
         room_ticking: Cell::new(false),

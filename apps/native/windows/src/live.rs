@@ -809,6 +809,19 @@ pub struct CallView {
     pub timer: Option<String>,
     pub muted: bool,
     pub deafened: bool,
+    /// Share your screen: None where this call can't share, else whether
+    /// you are sharing (or starting to).
+    pub share: Option<bool>,
+    /// The call has as many shares as it allows, none of them yours.
+    pub shares_full: bool,
+    /// The share button's tooltip, as web words it.
+    pub share_tooltip: String,
+    /// Who is sharing: id, name, whether it is you, and whether you watch it.
+    pub sharers: Vec<(String, String, bool, bool)>,
+    /// Why a share stopped or was refused, or that it has no sound.
+    pub share_notice: Option<String>,
+    /// "Still sharing your screen?" is showing, with this many seconds left.
+    pub share_check: Option<u64>,
 }
 
 /// What a send with composer files did.
@@ -4816,6 +4829,7 @@ impl Live {
                     } else {
                         p.deafened
                     },
+                    sharing: p.sharing(),
                 }
             })
             .collect()
@@ -6262,6 +6276,34 @@ impl Live {
                 .map(|started| caper_client::voice::session_duration(started, now)),
             muted: self.voice.state.audio.muted,
             deafened: self.voice.state.audio.deafened,
+            share: self.voice.can_share().then_some(self.voice.share.is_some()),
+            shares_full: self.voice.shares_full(),
+            share_tooltip: self.voice.share_tooltip(),
+            sharers: self
+                .voice
+                .sharers()
+                .iter()
+                .map(|p| {
+                    (
+                        p.id.clone(),
+                        p.name.clone(),
+                        p.id == self.voice.self_id,
+                        self.voice.watching.contains(&p.id),
+                    )
+                })
+                .collect(),
+            share_notice: self.voice.share_notice.clone(),
+            share_check: self
+                .voice
+                .share
+                .as_ref()
+                .and_then(|share| share.check_deadline)
+                .map(|deadline| {
+                    deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .as_secs_f64()
+                        .ceil() as u64
+                }),
         })
     }
 
