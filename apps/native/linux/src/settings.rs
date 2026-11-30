@@ -291,6 +291,14 @@ impl App {
                 }
             });
             root.append(&check);
+            if format == DateFormat::Auto {
+                let note = label(
+                    "Uses your system locale’s region (LC_TIME, or LANG).",
+                    &["muted", "small"],
+                );
+                note.set_margin_start(28);
+                root.append(&note);
+            }
         }
 
         {

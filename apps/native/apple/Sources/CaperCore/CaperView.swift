@@ -8430,6 +8430,10 @@ private struct PrivacySheet: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(option.title).font(CaperTheme.font(14)).foregroundStyle(CaperTheme.text)
                             Text(option.example()).font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+                            if option == .auto {
+                                Text(CaperDateFormat.automaticNote).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Spacer(minLength: 0)
                     }.padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())

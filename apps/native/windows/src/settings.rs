@@ -830,6 +830,12 @@ impl Builder<'_> {
                 SPart::DateFormat(k),
                 &format!("{} \u{b7} {}", format.label(), format.example(today)),
             );
+            if format == DateFormat::Auto {
+                b.text(
+                    "Uses the short date format from Windows Region settings.",
+                    Style::Detail,
+                )?;
+            }
         }
         if snap.account {
             b.separator();

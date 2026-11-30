@@ -58,7 +58,7 @@ import UIKit
         // Date format: this device's date order, each choice showing today in
         // it. Open timelines redraw in the new one; render marks the choice.
         dateChoices = CaperDateFormat.allCases.map { format in
-            let choice = UIKitSettingsChoice(title: format.title, detail: format.example()) {
+            let choice = UIKitSettingsChoice(title: format.title, detail: format.settingsDetail()) {
                 CaperDateFormatStore.shared.select(format)
             }
             choice.accessibilityIdentifier = "date-format-\(format.rawValue)"

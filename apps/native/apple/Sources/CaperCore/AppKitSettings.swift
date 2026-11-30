@@ -394,7 +394,7 @@ import ServiceManagement
     private let dateFormat = CaperDateFormatStore.shared
     /// This device's date order, each choice showing today in it.
     private lazy var dateChoices: [AppKitKitChoiceRow] = CaperDateFormat.allCases.map { format in
-        let row = AppKitKitChoiceRow(title: format.title, detail: format.example()) { [weak self] in self?.dateFormat.select(format) }
+        let row = AppKitKitChoiceRow(title: format.title, detail: format.settingsDetail()) { [weak self] in self?.dateFormat.select(format) }
         row.setAccessibilityIdentifier("date-format-\(format.rawValue)")
         return row
     }

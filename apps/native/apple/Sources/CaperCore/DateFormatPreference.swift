@@ -22,6 +22,14 @@ public enum CaperDateFormat: String, CaseIterable, Identifiable, Sendable {
     public func example(_ date: Date = Date(), locale: Locale = .current, timeZone: TimeZone = .current) -> String {
         CaperDates.numericDate(date, format: self, locale: locale, timeZone: timeZone)
     }
+
+    /// Where Automatic gets its order, shown under it in Settings.
+    public static let automaticNote = "Uses the date format from your device’s Language & Region settings."
+
+    /// A settings row's detail: today in this choice, plus where Automatic gets its order.
+    public func settingsDetail(_ date: Date = Date()) -> String {
+        self == .auto ? "\(example(date))\n\(Self.automaticNote)" : example(date)
+    }
 }
 
 /// Every user-visible date goes through here, so the reader's date order

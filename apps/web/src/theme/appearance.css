@@ -131,3 +131,9 @@
 .appearance-date-card .appearance-card-meta span {
   font-variant-numeric: tabular-nums;
 }
+.appearance-date-card .appearance-card-meta .appearance-date-note {
+  margin-top: 2px;
+  font-size: 0.68rem;
+  font-variant-numeric: normal;
+  line-height: 1.35;
+}

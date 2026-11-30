@@ -216,6 +216,9 @@ import kotlinx.coroutines.launch
                 Column(Modifier.weight(1f)) {
                     Text(option.label, fontSize = 13.sp)
                     Text(numericDate(today, option), color = activeTheme.textMuted, fontSize = 11.sp)
+                    if (option == DateOrder.Auto) {
+                        Text("Uses your phone’s language and region settings.", color = activeTheme.textMuted, fontSize = 11.sp)
+                    }
                 }
             }
         }

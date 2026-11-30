@@ -70,6 +70,9 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
             <span className="appearance-card-meta">
               <strong>{format.label}</strong>
               <span suppressHydrationWarning>{dateFormatter({ dateStyle: "short" }, format.id).format(today)}</span>
+              {format.id === "auto" && (
+                <span className="appearance-date-note">Uses your browser’s language and region settings.</span>
+              )}
             </span>
           </button>
         ))}
