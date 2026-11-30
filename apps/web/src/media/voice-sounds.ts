@@ -2,13 +2,25 @@ import deafenSound from "../../../../shared/sounds/voice-deafen.wav";
 import joinSound from "../../../../shared/sounds/voice-join.wav";
 import leaveSound from "../../../../shared/sounds/voice-leave.wav";
 import muteSound from "../../../../shared/sounds/voice-mute.wav";
+import noAnswerSound from "../../../../shared/sounds/voice-no-answer.wav";
 import peerJoinSound from "../../../../shared/sounds/voice-peer-join.wav";
 import peerLeaveSound from "../../../../shared/sounds/voice-peer-leave.wav";
+import ringSound from "../../../../shared/sounds/voice-ring.wav";
 import undeafenSound from "../../../../shared/sounds/voice-undeafen.wav";
 import unmuteSound from "../../../../shared/sounds/voice-unmute.wav";
 import type { CallPhase, Participant } from "./types.ts";
 
-export type VoiceSound = "join" | "leave" | "peer-join" | "peer-leave" | "mute" | "unmute" | "deafen" | "undeafen";
+export type VoiceSound =
+  | "join"
+  | "leave"
+  | "peer-join"
+  | "peer-leave"
+  | "mute"
+  | "unmute"
+  | "deafen"
+  | "undeafen"
+  | "ring"
+  | "no-answer";
 
 const sounds: Record<VoiceSound, string> = {
   join: joinSound,
@@ -19,15 +31,61 @@ const sounds: Record<VoiceSound, string> = {
   unmute: unmuteSound,
   deafen: deafenSound,
   undeafen: undeafenSound,
+  ring: ringSound,
+  "no-answer": noAnswerSound,
 };
 
 /** A short voice chime on the chosen speaker ("" is the system default), at the call's output volume (percent). */
-export function playVoiceSound(sound: VoiceSound, output = "", volume = 100) {
-  if (typeof Audio === "undefined" || volume <= 0) return;
+export function playVoiceSound(sound: VoiceSound, output = "", volume = 100): () => void {
+  if (typeof Audio === "undefined" || volume <= 0) return () => undefined;
+  let stopped = false;
   const audio = new Audio(sounds[sound]);
   audio.volume = Math.min(1, volume / 100);
   const routed = output && "setSinkId" in audio ? audio.setSinkId(output).catch(() => undefined) : Promise.resolve();
-  void routed.then(() => audio.play()).catch(() => undefined);
+  void routed
+    .then(() => {
+      if (!stopped) return audio.play();
+    })
+    .catch(() => undefined);
+  return () => {
+    stopped = true;
+    audio.pause();
+    audio.currentTime = 0;
+  };
+}
+
+/**
+ * Repeats the gentle ring pulse until the returned stopper is called (accept,
+ * decline, someone joining, hangup or timeout).
+ */
+export function startVoiceRing({
+  output = "",
+  volume = 100,
+  initialDelayMs = 0,
+  intervalMs = 3_000,
+}: {
+  output?: string;
+  volume?: number;
+  initialDelayMs?: number;
+  intervalMs?: number;
+} = {}): () => void {
+  if (typeof Audio === "undefined" || volume <= 0) return () => undefined;
+  let stopped = false;
+  let stopPulse: () => void = () => undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ring = () => {
+    if (stopped) return;
+    stopPulse();
+    stopPulse = playVoiceSound("ring", output, volume);
+    timer = setTimeout(ring, intervalMs);
+  };
+  if (initialDelayMs > 0) timer = setTimeout(ring, initialDelayMs);
+  else ring();
+  return () => {
+    stopped = true;
+    if (timer !== undefined) clearTimeout(timer);
+    stopPulse();
+  };
 }
 
 export interface VoiceSoundState {

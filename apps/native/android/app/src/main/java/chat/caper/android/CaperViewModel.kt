@@ -661,7 +661,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         (mutable.value.attachmentDrafts.values.flatten() + parkedDrafts.releaseAll()).forEach { abandonDraft(it) }
         mutable.value = mutable.value.copy(attachmentDrafts = emptyMap(), attachmentErrors = emptyMap(), pictureSaves = emptyMap(),
             incomingCall = null, callJoinRequest = null)
-        incomingTimeout?.cancel(); callJoinTimeout?.cancel()
+        incomingTimeout?.cancel(); stopIncomingRingAudio(); callJoinTimeout?.cancel()
         pictureJobs.values.forEach { it.cancel() }; pictureJobs.clear()
         accountToken = null
         syncProfileFeed()
@@ -2234,7 +2234,19 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var incomingTimeout: Job? = null
+    private var incomingRingJob: Job? = null
+    private var incomingRingStream: Int = 0
     private var callJoinTimeout: Job? = null
+
+    private fun stopIncomingRingAudio() {
+        val hadJob = incomingRingJob != null
+        incomingRingJob?.cancel()
+        incomingRingJob = null
+        if (hadJob || incomingRingStream != 0) {
+            VoiceCallService.existingSounds()?.stop(incomingRingStream, chat.caper.android.voice.VoiceSound.RING)
+            incomingRingStream = 0
+        }
+    }
 
     /**
      * Rings [call] in the app until it is answered, declined or its ring ends. Not for a call you
@@ -2250,9 +2262,24 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (remaining <= 0) return
         mutable.value = state.copy(incomingCall = call)
         incomingTimeout?.cancel()
+        stopIncomingRingAudio()
+        incomingRingJob = viewModelScope.launch {
+            val soundPlayer = VoiceCallService.sharedSounds(getApplication())
+            while (isActive && mutable.value.incomingCall == call) {
+                soundPlayer?.stop(incomingRingStream, chat.caper.android.voice.VoiceSound.RING)
+                incomingRingStream = soundPlayer?.playStream(
+                    chat.caper.android.voice.VoiceSound.RING,
+                    VoiceCallService.state.value.outputVolume,
+                ) ?: 0
+                delay(3_000L)
+            }
+        }
         incomingTimeout = viewModelScope.launch {
             delay(remaining)
-            if (mutable.value.incomingCall == call) mutable.value = mutable.value.copy(incomingCall = null)
+            if (mutable.value.incomingCall == call) {
+                stopIncomingRingAudio()
+                mutable.value = mutable.value.copy(incomingCall = null)
+            }
         }
     }
 
@@ -2260,6 +2287,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private fun answerIncoming() {
         val call = mutable.value.incomingCall ?: return
         incomingTimeout?.cancel(); incomingTimeout = null
+        stopIncomingRingAudio()
         mutable.value = mutable.value.copy(incomingCall = null)
         IncomingCalls.cancel(getApplication(), call.conversationId)
     }
@@ -5255,6 +5283,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        stopIncomingRingAudio()
         gateway?.close()
         profileFeed?.close()
         ForegroundConversation.id = null

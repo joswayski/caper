@@ -12,7 +12,7 @@ use caper_client::gateway::{GatewayEvent, MAX_MEDIA_CHANNELS, MediaChannel, Medi
 use caper_client::model::VoiceOccupant;
 use caper_client::os_notifications::Alert;
 use caper_client::state::{CallContext, Phase};
-use caper_client::voice::{self, Preferences, Voice, VoiceOperation};
+use caper_client::voice::{self, Preferences, Voice, VoiceOperation, VoiceSound};
 use caper_client::worker::{Command, LoadError};
 use gtk::{glib, prelude::*};
 use std::collections::{HashMap, HashSet};
@@ -932,6 +932,17 @@ impl App {
             });
         drop(voice);
         drop(state);
+        {
+            let mut voice = self.voice.borrow_mut();
+            if let Some(sound) = voice.poll_ring_sound(now) {
+                let volume = if sound == VoiceSound::Ring {
+                    voice.preferences.master_percent * 3 / 4
+                } else {
+                    voice.preferences.master_percent
+                };
+                sound.play(volume);
+            }
+        }
         if let Some(label) = self.voice_timer.borrow().as_ref() {
             label.set_label(timer.as_deref().unwrap_or_default());
         }
@@ -1435,6 +1446,30 @@ impl App {
         });
         card.append(&accept);
         card.set_visible(true);
+        // Play the gentle ring chime immediately and repeat while this card stays up.
+        let shown_at = ring.at;
+        let master = self.voice.borrow().preferences.master_percent;
+        VoiceSound::Ring.play(master);
+        let weak_ring = Rc::downgrade(self);
+        glib::timeout_add_local(calls::INCOMING_RING_INTERVAL, move || {
+            let Some(app) = weak_ring.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let active = app
+                .state
+                .borrow()
+                .calls
+                .ring
+                .as_ref()
+                .is_some_and(|current| {
+                    current.at == shown_at && current.remaining(Instant::now()).is_some()
+                });
+            if !active {
+                return glib::ControlFlow::Break;
+            }
+            VoiceSound::Ring.play(app.voice.borrow().preferences.master_percent);
+            glib::ControlFlow::Continue
+        });
         // It goes on its own once it has rung long enough.
         if let Some(left) = ring.remaining(now) {
             let weak = Rc::downgrade(self);

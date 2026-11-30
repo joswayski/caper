@@ -65,7 +65,7 @@ import { PublicCallClient, prepareVoiceJoin } from "../media/client";
 import { hasWarmVoice, keepVoiceWarm, stopVoiceWarm } from "../media/warm";
 import { watchPresence } from "../media/presence";
 import { sessionDuration } from "../media/session-duration";
-import { playVoiceSound, voiceSoundFor, type VoiceSoundState } from "../media/voice-sounds";
+import { playVoiceSound, startVoiceRing, voiceSoundFor, type VoiceSoundState } from "../media/voice-sounds";
 import type { CallViewState, Participant } from "../media/types";
 import { DEFAULT_VOICE_PROCESSING_STRENGTH } from "../media/voice-processing";
 import MicPlayback, { SpeakerTest } from "./MicPlayback";
@@ -1854,6 +1854,23 @@ export default function Call({
     );
     return () => window.clearTimeout(timer);
   }, [ring]);
+  const prevRingRef = useRef(ring);
+  useEffect(() => {
+    const previous = prevRingRef.current;
+    prevRingRef.current = ring;
+    if (previous && !previous.over && ring && ring.id === previous.id && ring.over && !state.deafened) {
+      playVoiceSound("no-answer", output, outputVolume);
+    }
+  }, [ring, state.deafened, output, outputVolume]);
+  useEffect(() => {
+    if (!connected || state.deafened || !ring || ring.over || ring.id !== voiceChannel?.id) return;
+    return startVoiceRing({
+      output,
+      volume: Math.round(outputVolume * 0.75),
+      initialDelayMs: 1_000,
+      intervalMs: 3_200,
+    });
+  }, [connected, state.deafened, ring, voiceChannel?.id, output, outputVolume]);
   const ringText = ring && ring.id === voiceChannel?.id ? (ring.over ? "No answer" : "Calling…") : undefined;
   const callStatusText = () =>
     connected

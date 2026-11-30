@@ -136,7 +136,13 @@ public final class VoiceClient {
         }
     }
     public var muted = false
-    public var deafened = false
+    public var deafened = false {
+        didSet {
+            guard deafened != oldValue else { return }
+            if deafened { sounds.stopRing() }
+            else if ring == .calling && phase == .connected { startOutgoingRing() }
+        }
+    }
     public var participants: [VoiceParticipant] = [] {
         didSet {
             // Others coming and going while you are in. A reconnect changes your
@@ -532,9 +538,15 @@ public final class VoiceClient {
     /// someone is already in never shows "Calling…". Reconnecting keeps it.
     private func updateRing() {
         switch phase {
-        case .reconnecting: return
-        case .connected: break
-        default: ringDecided = false; setRing(nil); return
+        case .reconnecting:
+            sounds.stopRing()
+            return
+        case .connected:
+            if ring == .calling && !deafened && !sounds.isRinging { startOutgoingRing() }
+        default:
+            ringDecided = false
+            setRing(nil)
+            return
         }
         let others = participants.filter { $0.id != selfID }.count
         if !ringDecided, context?.direct == true, let selfID, participants.contains(where: { $0.id == selfID }) {
@@ -547,13 +559,31 @@ public final class VoiceClient {
 
     private func setRing(_ value: DirectCall.Ring?) {
         guard ring != value else { return }
+        let previous = ring
         ring = value
         ringTimeout?.cancel()
+        sounds.stopRing()
+        if value == .noAnswer {
+            if previous == .calling && !deafened {
+                sounds.play(.noAnswer, gain: outputGain)
+            }
+            return
+        }
         guard value == .calling else { return }
+        if !deafened && phase == .connected {
+            startOutgoingRing()
+        }
         ringTimeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(DirectCall.ringSeconds))
             guard !Task.isCancelled, let self, self.ring == .calling else { return }
-            self.ring = .noAnswer
+            self.setRing(.noAnswer)
+        }
+    }
+
+    private func startOutgoingRing() {
+        sounds.startRing(initialDelay: 1.0, interval: 3.2) { [weak self] in
+            guard let self, self.ring == .calling, self.phase == .connected, !self.deafened else { return 0 }
+            return Int(Double(self.outputGain) * 0.75)
         }
     }
 

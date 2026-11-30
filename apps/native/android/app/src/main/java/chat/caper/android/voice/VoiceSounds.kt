@@ -14,12 +14,15 @@ internal enum class VoiceSound(val asset: String) {
     UNMUTE("voice-unmute.wav"),
     DEAFEN("voice-deafen.wav"),
     UNDEAFEN("voice-undeafen.wav"),
+    RING("voice-ring.wav"),
+    NO_ANSWER("voice-no-answer.wav"),
 }
 
 /**
  * The chime one call update plays: yours when you get in or leave (a cancelled join stays silent),
- * subtle foley when you toggle mute or deafen while active, and distinct quieter cues as others
- * join or leave while you are in and not deafened. A reconnect keeps quiet.
+ * subtle foley when you toggle mute or deafen while active, distinct quieter cues as others
+ * join or leave while you are in and not deafened, and a calm settle when an outgoing DM call
+ * transitions from Calling… to No answer. A reconnect keeps quiet.
  */
 internal fun voiceSound(before: VoiceState, after: VoiceState): VoiceSound? {
     fun inCall(phase: VoiceState.Phase) = phase == VoiceState.Phase.CONNECTED || phase == VoiceState.Phase.RECONNECTING
@@ -30,6 +33,7 @@ internal fun voiceSound(before: VoiceState, after: VoiceState): VoiceSound? {
         if (before.deafened != after.deafened) return if (after.deafened) VoiceSound.DEAFEN else VoiceSound.UNDEAFEN
         if (before.muted != after.muted) return if (after.muted) VoiceSound.MUTE else VoiceSound.UNMUTE
     }
+    if (before.ring == CallRing.CALLING && after.ring == CallRing.NO_ANSWER && !after.deafened) return VoiceSound.NO_ANSWER
     if (before.phase != VoiceState.Phase.CONNECTED || after.phase != VoiceState.Phase.CONNECTED || after.deafened) return null
     val self = after.selfId ?: return null
     if (before.selfId != self) return null
@@ -44,17 +48,50 @@ internal fun voiceSound(before: VoiceState, after: VoiceState): VoiceSound? {
 
 /** Plays the chimes on the call's route (signalling, so they follow the earpiece or speaker). */
 internal class VoiceSounds(context: Context) {
+    private val lock = Any()
+    private val loaded = HashSet<Int>()
+    private val pending = HashMap<Int, Float>()
     private val pool = SoundPool.Builder().setMaxStreams(3).setAudioAttributes(
         AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build(),
-    ).build()
+    ).build().apply {
+        setOnLoadCompleteListener { pool, sampleId, status ->
+            if (status != 0) return@setOnLoadCompleteListener
+            val volume = synchronized(lock) {
+                loaded.add(sampleId)
+                pending.remove(sampleId)
+            }
+            if (volume != null && volume > 0f) pool.play(sampleId, volume, volume, 1, 0, 1f)
+        }
+    }
     private val ids = VoiceSound.entries.associateWith { sound -> context.assets.openFd(sound.asset).use { pool.load(it, 1) } }
 
     /** At the call's output volume (percent, capped at full volume). */
     fun play(sound: VoiceSound, volumePercent: Int) {
+        playStream(sound, volumePercent)
+    }
+
+    /** Plays [sound] and returns its SoundPool stream ID (0 if deferred until load completes). */
+    fun playStream(sound: VoiceSound, volumePercent: Int): Int {
         val volume = volumePercent.coerceIn(0, 100) / 100f
-        if (volume > 0f) pool.play(ids.getValue(sound), volume, volume, 1, 0, 1f)
+        if (volume <= 0f) return 0
+        val id = ids.getValue(sound)
+        synchronized(lock) {
+            if (id !in loaded) {
+                pending[id] = volume
+                return 0
+            }
+        }
+        return pool.play(id, volume, volume, 1, 0, 1f)
+    }
+
+    /** Stops an active ring pulse and cancels any pending play for [sound]. */
+    fun stop(streamId: Int, sound: VoiceSound? = null) {
+        if (sound != null) {
+            synchronized(lock) { pending.remove(ids.getValue(sound)) }
+        }
+        if (streamId != 0) pool.stop(streamId)
     }
 }

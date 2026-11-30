@@ -666,8 +666,19 @@ class VoiceCallService : Service() {
         val state: StateFlow<VoiceState> = mutableState
         /** Outlives the service, so Leave still chimes as the call's service stops. */
         @Volatile private var sounds: VoiceSounds? = null
+        internal fun existingSounds(): VoiceSounds? = sounds
+        internal fun sharedSounds(context: Context): VoiceSounds? =
+            sounds ?: runCatching { VoiceSounds(context.applicationContext) }.getOrNull()?.also { sounds = it }
         /** Turns your call's "Calling…" into "No answer" once it stops ringing the others. */
         private var ringTimeout: Job? = null
+        private var ringPulse: Job? = null
+        private var ringStream: Int = 0
+        private fun stopRingPulse() {
+            ringPulse?.cancel()
+            ringPulse = null
+            sounds?.stop(ringStream, VoiceSound.RING)
+            ringStream = 0
+        }
         private fun update(block: (VoiceState) -> VoiceState) {
             var change: Pair<VoiceState, VoiceState>? = null
             mutableState.update { before -> ringing(block(before)).also { change = before to it } }
@@ -680,6 +691,25 @@ class VoiceCallService : Service() {
                         delay(chat.caper.android.push.IncomingCall.RING_MS)
                         update { if (it.ring == CallRing.CALLING && it.channelId == call) it.copy(ring = CallRing.NO_ANSWER) else it }
                     }
+                    stopRingPulse()
+                    ringPulse = active?.scope?.launch {
+                        delay(1_000L)
+                        while (isActive && state.value.ring == CallRing.CALLING && state.value.channelId == call) {
+                            val current = state.value
+                            if (!current.deafened && current.phase == VoiceState.Phase.CONNECTED) {
+                                sounds?.stop(ringStream, VoiceSound.RING)
+                                ringStream = sounds?.playStream(VoiceSound.RING, (current.outputVolume * 3) / 4) ?: 0
+                            }
+                            delay(3_200L)
+                        }
+                    }
+                } else if (after.ring != CallRing.CALLING && before.ring == CallRing.CALLING) {
+                    ringTimeout?.cancel()
+                    ringTimeout = null
+                    stopRingPulse()
+                } else if (after.deafened && !before.deafened) {
+                    sounds?.stop(ringStream, VoiceSound.RING)
+                    ringStream = 0
                 }
             }
         }

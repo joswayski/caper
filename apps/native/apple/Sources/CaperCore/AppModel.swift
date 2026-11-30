@@ -639,6 +639,7 @@ public final class AppModel {
     /// or it rings out (`DirectCall.ringSeconds`).
     public private(set) var incomingCall: IncomingCall?
     @ObservationIgnored private var incomingCallTimeout: Task<Void, Never>?
+    @ObservationIgnored private let incomingSounds = VoiceSounds()
     /// Calls that already rang here, by notification id: the gateway event and
     /// the push for one call ring once.
     @ObservationIgnored private var rungCalls: [String] = []
@@ -3994,10 +3995,14 @@ extension AppModel {
         guard !voice.isActive(channelID: call.conversationID), pendingVoiceChannelID != call.conversationID else { return }
         incomingCall = call
         incomingCallTimeout?.cancel()
+        incomingSounds.startRing(initialDelay: 0, interval: 3.0) { [weak self] in
+            self?.voice.outputGain ?? 100
+        }
         let id = call.notificationID
         incomingCallTimeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(remaining))
             guard !Task.isCancelled, let self, self.incomingCall?.notificationID == id else { return }
+            self.incomingSounds.stopRing()
             self.incomingCall = nil
         }
     }
@@ -4005,6 +4010,7 @@ extension AppModel {
     /// Decline, a timeout or joining: the card goes. Nobody else is told.
     public func dismissIncomingCall() {
         incomingCallTimeout?.cancel(); incomingCallTimeout = nil
+        incomingSounds.stopRing()
         incomingCall = nil
     }
 

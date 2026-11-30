@@ -5865,9 +5865,9 @@ impl Live {
         }
     }
 
-    /// Joins an accepted call once its DM is known, and stops the ring
-    /// after `calls::RING_FOR`, once you are in that call, or when the DM's
-    /// call is seen empty.
+    /// Joins an accepted call once its DM is known, plays outgoing/incoming DM
+    /// ring cues on schedule, and stops the ring after `calls::RING_FOR`, once
+    /// you are in that call, or when the DM's call is seen empty.
     fn check_ring(&mut self, out: &mut Vec<Update>) {
         if let Some(id) = self
             .call_answer
@@ -5879,8 +5879,22 @@ impl Live {
             out.push(Update::Voice);
         }
         let now = Instant::now();
-        let active = self.voice.state.active_channel();
-        let Some(ring) = &self.ring else {
+        if let Some(sound) = self.voice.poll_ring_sound(now) {
+            let volume = if sound == caper_client::voice::VoiceSound::Ring {
+                self.voice.preferences.master_percent * 3 / 4
+            } else {
+                self.voice.preferences.master_percent
+            };
+            sound.play(volume);
+            if sound == caper_client::voice::VoiceSound::NoAnswer {
+                out.push(Update::Voice);
+            }
+        }
+        if let Some(wait) = self.voice.until_next_ring_sound(now) {
+            self.host.wake_after(wait);
+        }
+        let active = self.voice.state.active_channel().map(str::to_owned);
+        let Some(ring) = self.ring.as_mut() else {
             return;
         };
         let ended = self
@@ -5888,8 +5902,15 @@ impl Live {
             .get(&ring.conversation)
             .is_some_and(|(people, _)| people.is_empty());
         match ring.remaining(now) {
-            Some(left) if self.token.is_some() && ring.wanted(active) && !ended => {
-                self.host.wake_after(left)
+            Some(left) if self.token.is_some() && ring.wanted(active.as_deref()) && !ended => {
+                if ring.take_ring_sound(now) {
+                    caper_client::voice::VoiceSound::Ring
+                        .play(self.voice.preferences.master_percent);
+                }
+                let wake = ring
+                    .until_next_sound(now)
+                    .map_or(left, |wait| left.min(wait));
+                self.host.wake_after(wake);
             }
             _ => {
                 self.ring = None;

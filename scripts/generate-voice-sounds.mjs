@@ -200,6 +200,31 @@ const sounds = {
     0.6,
     0.062,
   ),
+  // Incoming/outgoing DM call ring: small gentle double-pulse rosewood chime (D5 -> A5, D5 -> A5).
+  "voice-ring.wav": wood(
+    [
+      { f: 587.33, start: 0.0, gain: 0.84, decay: 0.068, attack: 0.008 },
+      { f: 880.0, start: 0.072, gain: 0.92, decay: 0.088, attack: 0.008 },
+      { f: 587.33, start: 0.285, gain: 0.72, decay: 0.068, attack: 0.008 },
+      { f: 880.0, start: 0.357, gain: 0.8, decay: 0.095, attack: 0.008 },
+    ],
+    0.76,
+    0.24,
+    0.84,
+    0.11,
+  ),
+  // Unanswered DM call: soft, calm descending settle (E5 -> D5 -> A4) when "Calling…" becomes "No answer".
+  "voice-no-answer.wav": wood(
+    [
+      { f: 659.26, start: 0.0, gain: 0.76, decay: 0.085, attack: 0.009 },
+      { f: 587.33, start: 0.11, gain: 0.72, decay: 0.095, attack: 0.009 },
+      { f: 440.0, start: 0.225, gain: 0.64, decay: 0.115, attack: 0.01, drop: -0.012 },
+    ],
+    0.68,
+    0.22,
+    0.52,
+    0.115,
+  ),
 };
 
 mkdirSync(directory, { recursive: true });

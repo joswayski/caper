@@ -2590,13 +2590,23 @@
   color: var(--text);
   background: var(--live-ctrl-bg);
 }
+.live-controls :is(.voice-icon-button, .voice-leave) svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
 .live-controls .live-mute-wide {
   width: auto;
   flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   gap: 6px;
   padding: 0 10px;
   font-size: 0.72rem;
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
 }
 .live-controls .voice-icon-button.active {
   color: var(--voice-off);
@@ -2614,10 +2624,15 @@
 }
 .live-controls .voice-leave.live-leave-cancel {
   width: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   gap: 6px;
   padding: 0 10px;
   font-size: 0.72rem;
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
 }
 @media (hover: hover) {
   .live-controls .voice-icon-button:not([aria-disabled="true"]):hover {
@@ -2853,6 +2868,10 @@
   .live-controls .voice-leave {
     width: 44px;
     height: 44px;
+  }
+  .live-controls :is(.voice-icon-button, .voice-leave) svg {
+    width: 17px;
+    height: 17px;
   }
   .live-controls .live-mute-wide,
   .live-controls .voice-leave.live-leave-cancel {

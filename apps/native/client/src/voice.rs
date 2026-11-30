@@ -179,7 +179,7 @@ enum MicCommand {
 
 /// A voice chime (`shared/sounds`): yours as you join or leave, distinct
 /// quieter cues as others come and go while you are in and not deafened,
-/// and subtle mute/deafen toggle foley.
+/// subtle mute/deafen toggle foley, plus DM call ring and no-answer cues.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoiceSound {
     Join,
@@ -190,6 +190,8 @@ pub enum VoiceSound {
     Unmute,
     Deafen,
     Undeafen,
+    Ring,
+    NoAnswer,
 }
 
 impl VoiceSound {
@@ -205,6 +207,8 @@ impl VoiceSound {
             Self::Unmute => include_bytes!("../../../../shared/sounds/voice-unmute.wav"),
             Self::Deafen => include_bytes!("../../../../shared/sounds/voice-deafen.wav"),
             Self::Undeafen => include_bytes!("../../../../shared/sounds/voice-undeafen.wav"),
+            Self::Ring => include_bytes!("../../../../shared/sounds/voice-ring.wav"),
+            Self::NoAnswer => include_bytes!("../../../../shared/sounds/voice-no-answer.wav"),
         };
         std::thread::spawn(move || {
             let Ok(stream) = rodio::OutputStreamBuilder::open_default_stream() else {
@@ -281,6 +285,10 @@ pub struct Voice {
     /// When your DM call started ringing the others, while nobody has joined
     /// it; see [`Voice::ring_status`].
     ring: Option<Instant>,
+    /// Next scheduled outgoing ring pulse while `ring` is still calling.
+    ring_next_sound: Option<Instant>,
+    /// Whether the one-shot no-answer chime has played for the current ring.
+    ring_no_answer_played: bool,
     /// Whether this call's ring was decided: it rings only when you joined it
     /// empty, and stops for good once someone joins.
     ring_decided: bool,
@@ -412,6 +420,8 @@ impl Voice {
             active_space: None,
             direct: false,
             ring: None,
+            ring_next_sound: None,
+            ring_no_answer_played: false,
             ring_decided: false,
             heard: Heard::default(),
             sound: None,
@@ -827,6 +837,8 @@ impl Voice {
         self.active_space = None;
         self.direct = false;
         self.ring = None;
+        self.ring_next_sound = None;
+        self.ring_no_answer_played = false;
         self.ring_decided = false;
         self.participants.clear();
         self.snapshot_revision = None;
@@ -858,6 +870,44 @@ impl Voice {
         )
     }
 
+    /// The outgoing ring pulse or one-shot no-answer chime due at `now`,
+    /// advancing the schedule. Silent while deafened or not connected.
+    pub fn poll_ring_sound(&mut self, now: Instant) -> Option<VoiceSound> {
+        let at = self.ring?;
+        if !matches!(self.state.phase, Phase::Connected(_)) || self.state.audio.deafened {
+            return None;
+        }
+        if now.saturating_duration_since(at) >= crate::calls::RING_FOR {
+            self.ring_next_sound = None;
+            if !self.ring_no_answer_played {
+                self.ring_no_answer_played = true;
+                return Some(VoiceSound::NoAnswer);
+            }
+            return None;
+        }
+        if self.ring_next_sound.is_some_and(|next| now >= next) {
+            self.ring_next_sound = Some(now + Duration::from_millis(3_200));
+            return Some(VoiceSound::Ring);
+        }
+        None
+    }
+
+    /// How long until the next outgoing ring pulse or no-answer timeout at `now`.
+    pub fn until_next_ring_sound(&self, now: Instant) -> Option<Duration> {
+        let at = self.ring?;
+        if !matches!(self.state.phase, Phase::Connected(_)) || self.ring_no_answer_played {
+            return None;
+        }
+        let end = at + crate::calls::RING_FOR;
+        let until_end = end.saturating_duration_since(now);
+        match self.ring_next_sound {
+            Some(next) if !self.state.audio.deafened => {
+                Some(next.saturating_duration_since(now).min(until_end))
+            }
+            _ => Some(until_end),
+        }
+    }
+
     /// The chime the latest updates call for, once; clients play it.
     pub fn take_sound(&mut self) -> Option<VoiceSound> {
         self.sound.take()
@@ -887,9 +937,20 @@ impl Voice {
             && !self.ring_decided
         {
             self.ring_decided = true;
-            self.ring = heard.others.is_empty().then(Instant::now);
+            if heard.others.is_empty() {
+                let now = Instant::now();
+                self.ring = Some(now);
+                self.ring_next_sound = Some(now + Duration::from_secs(1));
+                self.ring_no_answer_played = false;
+            } else {
+                self.ring = None;
+                self.ring_next_sound = None;
+                self.ring_no_answer_played = false;
+            }
         } else if !heard.others.is_empty() {
             self.ring = None;
+            self.ring_next_sound = None;
+            self.ring_no_answer_played = false;
         }
         if let Some(sound) = voice_sound(&self.heard, &heard, self.state.audio.deafened) {
             self.sound = Some(sound);
@@ -2034,11 +2095,19 @@ mod tests {
         roster(&mut voice, &["me"]);
         let now = Instant::now();
         assert_eq!(voice.ring_status(now), Some(CALLING));
+        assert_eq!(voice.poll_ring_sound(now), None, "waits for join chime");
+        let pulse = now + Duration::from_secs(2);
+        assert_eq!(voice.poll_ring_sound(pulse), Some(VoiceSound::Ring));
+        assert_eq!(voice.poll_ring_sound(pulse + Duration::from_secs(1)), None);
+        assert!(voice.until_next_ring_sound(pulse).is_some());
         let over = now + crate::calls::RING_FOR + Duration::from_secs(1);
         assert_eq!(voice.ring_status(over), Some(NO_ANSWER));
+        assert_eq!(voice.poll_ring_sound(over), Some(VoiceSound::NoAnswer));
+        assert_eq!(voice.poll_ring_sound(over), None, "plays no-answer once");
         // Someone answers; their leaving later is not "No answer" again.
         roster(&mut voice, &["me", "maya"]);
         assert_eq!(voice.ring_status(over), None);
+        assert_eq!(voice.poll_ring_sound(over), None);
         roster(&mut voice, &["me"]);
         assert_eq!(voice.ring_status(over), None);
 

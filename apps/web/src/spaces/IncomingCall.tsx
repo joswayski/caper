@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { Phone, PhoneOff } from "lucide-react";
 import Avatar, { type AvatarPerson } from "../components/Avatar";
 import { watchPresence } from "../media/presence";
+import { startVoiceRing } from "../media/voice-sounds";
 
 /** A DM call ringing for you, from a `voice.started` notification without a space. */
 export interface Ringing {
@@ -77,6 +78,7 @@ export default function IncomingCall({
   const decline = useRef(onDecline);
   decline.current = onDecline;
   useEffect(() => {
+    const stopRing = startVoiceRing({ initialDelayMs: 0, intervalMs: 3_000 });
     const timer = setTimeout(() => decline.current(), Math.max(0, call.at + RING_MS - Date.now()));
     // Stop ringing when everyone has left. The caller joined before it rang,
     // so an empty room right away is a call that already ended.
@@ -90,6 +92,7 @@ export default function IncomingCall({
       `/api/channels/${encodeURIComponent(call.conversationId)}/media`,
     );
     return () => {
+      stopRing();
       clearTimeout(timer);
       stop();
     };

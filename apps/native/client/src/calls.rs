@@ -47,6 +47,9 @@ pub fn in_call(count: usize) -> String {
     format!("{count} in call")
 }
 
+/// Cadence between subtle incoming ring pulses.
+pub const INCOMING_RING_INTERVAL: Duration = Duration::from_secs(3);
+
 /// An incoming DM call, from its `voice.started` notification.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ring {
@@ -58,6 +61,7 @@ pub struct Ring {
     pub caller_id: Option<String>,
     pub avatar_id: Option<i32>,
     pub at: Instant,
+    next_sound: Option<Instant>,
 }
 
 impl Ring {
@@ -84,6 +88,7 @@ impl Ring {
             caller_id: alert.sender_id.clone(),
             avatar_id: alert.sender_avatar_id,
             at: now,
+            next_sound: Some(now),
         })
     }
 
@@ -92,6 +97,27 @@ impl Ring {
         RING_FOR
             .checked_sub(now.saturating_duration_since(self.at))
             .filter(|left| !left.is_zero())
+    }
+
+    /// Whether an incoming ring pulse is due at `now`, advancing the schedule.
+    pub fn take_ring_sound(&mut self, now: Instant) -> bool {
+        if self.remaining(now).is_none() {
+            self.next_sound = None;
+            return false;
+        }
+        if self.next_sound.is_some_and(|next| now >= next) {
+            self.next_sound = Some(now + INCOMING_RING_INTERVAL);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// How long until the next incoming ring pulse, if still ringing.
+    pub fn until_next_sound(&self, now: Instant) -> Option<Duration> {
+        let left = self.remaining(now)?;
+        let next = self.next_sound?;
+        Some(next.saturating_duration_since(now).min(left))
     }
 
     /// Whether to show it: not while you are already in that call.
@@ -153,13 +179,21 @@ mod tests {
         }))
         .unwrap();
         let now = Instant::now();
-        let ring = Ring::from_alert(&alert, now).unwrap();
+        let mut ring = Ring::from_alert(&alert, now).unwrap();
         assert_eq!(ring.conversation, "dm0000000005");
         assert_eq!(ring.caller, "Maya");
         assert_eq!(ring.avatar_id, Some(31));
         assert_eq!(ring.remaining(now), Some(RING_FOR));
+        assert!(ring.take_ring_sound(now));
+        assert!(!ring.take_ring_sound(now + Duration::from_secs(1)));
+        assert_eq!(
+            ring.until_next_sound(now + Duration::from_secs(1)),
+            Some(Duration::from_secs(2))
+        );
+        assert!(ring.take_ring_sound(now + INCOMING_RING_INTERVAL));
         assert!(ring.remaining(now + Duration::from_secs(44)).is_some());
         assert_eq!(ring.remaining(now + RING_FOR), None);
+        assert!(!ring.take_ring_sound(now + RING_FOR));
         assert!(ring.wanted(None));
         assert!(ring.wanted(Some("chan00000001")));
         assert!(!ring.wanted(Some("dm0000000005")));

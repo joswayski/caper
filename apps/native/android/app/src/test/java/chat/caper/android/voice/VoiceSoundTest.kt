@@ -12,12 +12,14 @@ class VoiceSoundTest {
         deafened: Boolean = false,
         self: String? = "me",
         muted: Boolean = false,
+        ring: CallRing? = null,
     ) =
         VoiceState(
             phase = phase,
             selfId = self,
             muted = muted,
             deafened = deafened,
+            ring = ring,
             participants = ids.map { Participant(it, it, muted = false, deafened = false, tracks = emptyList()) },
         )
 
@@ -42,5 +44,21 @@ class VoiceSoundTest {
         assertEquals(VoiceSound.UNMUTE, voiceSound(call(VoiceState.Phase.CONNECTED, muted = true), call(VoiceState.Phase.CONNECTED, muted = false)))
         assertEquals(VoiceSound.DEAFEN, voiceSound(call(VoiceState.Phase.CONNECTED), call(VoiceState.Phase.CONNECTED, deafened = true, muted = true)))
         assertEquals(VoiceSound.UNDEAFEN, voiceSound(call(VoiceState.Phase.CONNECTED, deafened = true, muted = true), call(VoiceState.Phase.CONNECTED)))
+    }
+
+    @Test fun `plays no-answer cue when an outgoing DM call stops ringing unanswered`() {
+        assertEquals(
+            VoiceSound.NO_ANSWER,
+            voiceSound(
+                call(VoiceState.Phase.CONNECTED, ring = CallRing.CALLING),
+                call(VoiceState.Phase.CONNECTED, ring = CallRing.NO_ANSWER),
+            ),
+        )
+        assertNull(
+            voiceSound(
+                call(VoiceState.Phase.CONNECTED, deafened = true, ring = CallRing.CALLING),
+                call(VoiceState.Phase.CONNECTED, deafened = true, ring = CallRing.NO_ANSWER),
+            ),
+        )
     }
 }

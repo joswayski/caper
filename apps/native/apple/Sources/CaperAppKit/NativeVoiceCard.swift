@@ -34,10 +34,12 @@ import CaperCore
     private var hovering = false
     private var tracking: NSTrackingArea?
     private lazy var mute: NativeButton = {
-        let button = NativeButton("Mute") { [weak self] in
+        let button = NativeButton(" Mute") { [weak self] in
             guard let self else { return }; VoicePresentation.toggleMute(self.model.voice)
         }
-        button.imagePosition = .imageLeft
+        button.imagePosition = .imageLeading
+        button.imageHugsTitle = true
+        button.alignment = .center
         button.font = NativeStyle.font(11, bold: true)
         return button
     }()
@@ -56,7 +58,7 @@ import CaperCore
             ?? (model.directCallChannel?.id == channelID ? model.directCallChannel : nil)
     }
     private var isJoining: Bool { own && model.voice.phase == .joining }
-    private var isPending: Bool { own && VoicePresentation.pending(model.voice) != nil }
+    private var hasStatusLine: Bool { own && (VoicePresentation.pending(model.voice) != nil || model.voice.ring != nil) }
 
     init(model: AppModel, channelID: String, heading: NSView, panels: NativeVoicePanels, openChat: @escaping () -> Void) {
         self.model = model; self.channelID = channelID; self.heading = heading
@@ -165,9 +167,11 @@ import CaperCore
 
         updateMuteButton(muted: model.voice.muted)
         updateDeafenButton(deafened: model.voice.deafened)
-        leave.title = joining ? "Cancel" : ""
+        leave.title = joining ? " Cancel" : ""
         leave.image = NSImage(systemSymbolName: "phone.down.fill", accessibilityDescription: nil)
-        leave.imagePosition = joining ? .imageLeft : .imageOnly
+        leave.imagePosition = joining ? .imageLeading : .imageOnly
+        leave.imageHugsTitle = true
+        leave.alignment = .center
         leave.setAccessibilityLabel("Disconnect")
         leave.toolTip = joining ? "Cancel join" : "Disconnect"
         leave.contentTintColor = NSColor(VoicePresentation.disconnect)
@@ -208,9 +212,11 @@ import CaperCore
     }
 
     private func updateMuteButton(muted: Bool) {
-        mute.title = muted ? "Muted" : "Mute"
+        mute.title = muted ? " Muted" : " Mute"
         mute.image = NSImage(systemSymbolName: muted ? "mic.slash" : "mic", accessibilityDescription: nil)
-        mute.imagePosition = .imageLeft
+        mute.imagePosition = .imageLeading
+        mute.imageHugsTitle = true
+        mute.alignment = .center
         mute.setAccessibilityLabel(muted ? "Unmute microphone" : "Mute microphone")
         mute.setAccessibilityValue(muted ? "Muted" : "On")
         mute.toolTip = muted ? "Unmute microphone" : "Mute microphone"
@@ -238,8 +244,8 @@ import CaperCore
         guard own else { return 104 }
         if isJoining { return 34 + 24 + 48 }
         let rows = max(1, faceRows(width: width))
-        let pendingExtra: CGFloat = isPending ? 20 : 0
-        return 34 + pendingExtra + 8 + CGFloat(rows) * 42 + 6 + 48
+        let statusExtra: CGFloat = hasStatusLine ? 20 : 0
+        return 34 + statusExtra + 8 + CGFloat(rows) * 42 + 6 + 48
     }
 
     private func faceRows(width: CGFloat) -> Int {
@@ -332,7 +338,7 @@ import CaperCore
         let overflowWidth: CGFloat = roomOverflow.isHidden ? 0 : (roomOverflow.cell?.cellSize.width ?? 0) + 12
         let roomWidth = max(0, bounds.width - 84 - 12 - 8)
         let roomPitch = min(26, max(0, (roomWidth - 32 - (overflowWidth > 0 ? overflowWidth + 4 : 0)) / CGFloat(max(1, faceOrder.count - 1))))
-        let faceTop: CGFloat = own ? (isPending ? 24 : 6) : 24
+        let faceTop: CGFloat = own ? (hasStatusLine ? 24 : 6) : 24
         for (index, face) in faceOrder.enumerated() {
             if face.superview == nil { body.addSubview(face) }
             // Avatar inside NativeVoiceFace is inset 2pt, so x = 10 aligns avatar edge strictly to the 12pt rail.
