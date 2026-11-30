@@ -42,8 +42,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private lazy var attach = IconButton(icon: "plus", label: "Attach files", size: 18, side: 42) { [weak self] in self?.attachTapped?() }
     private lazy var emoji = IconButton(icon: "smile", label: "Emojis, GIFs and stickers", size: 18, side: 42) { [weak self] in self?.emojiTapped?() }
     private lazy var send = IconButton(icon: "send", label: "Send message", size: 16, side: 42) { [weak self] in self?.submit() }
-    /// Schedule message, beside Send while there is something to send and no
-    /// reply is set: its menu has the presets and Custom time….
+    /// Schedule message, beside Send while there is something to send (with
+    /// or without a reply set): its menu has the presets and Custom time….
     private lazy var schedule: IconButton = {
         let button = IconButton(icon: "clock", label: "Schedule message", size: 18, side: 42) {}
         button.tintColor = UIKitStyle.muted

@@ -255,6 +255,48 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertEqual(list.scheduled.map(\.id), [messageID])
     }
 
+    func testScheduledRepliesAndForwardsDecodeAndRead() throws {
+        func decode(_ text: String, _ extra: String) throws -> ScheduledMessage {
+            let json = String(scheduledJSON(text: text).dropLast()) + ",\(extra)}"
+            return try JSONDecoder().decode(ScheduledMessage.self, from: Data(json.utf8))
+        }
+        let reply = try decode("See you", #""replyTo":{"id":"Message00000001","authorName":"Bob"}"#)
+        XCTAssertEqual(reply.replyTo, ScheduledMessage.ReplyTo(id: "Message00000001", authorName: "Bob"))
+        XCTAssertNil(reply.forward)
+        XCTAssertEqual(ScheduleTime.rowContext(reply), "Reply to Bob")
+        XCTAssertEqual(ScheduleTime.rowHeading(reply).title, "Reply to Bob")
+        XCTAssertEqual(ScheduleTime.rowHeading(reply).preview, "See you")
+        let deletedReply = try decode("See you", #""replyTo":{"id":"Message00000001","authorName":null}"#)
+        XCTAssertNil(deletedReply.replyTo?.authorName)
+        XCTAssertEqual(ScheduleTime.rowContext(deletedReply), "Reply")
+
+        let forward = try decode("", #""forward":{"channelId":"chan00000002","messageId":"Message00000002","authorName":"Dana"}"#)
+        XCTAssertEqual(forward.forward, ScheduledMessage.Forward(channelId: "chan00000002", messageId: "Message00000002", authorName: "Dana"))
+        XCTAssertEqual(ScheduleTime.rowContext(forward), "Forward of Dana's message")
+        XCTAssertEqual(ScheduleTime.rowTitle(forward), "Forwarded message", "the bar's preview of a forward without a note")
+        XCTAssertNil(ScheduleTime.rowHeading(forward).preview, "nothing under a forward without a note")
+        let noted = try decode("Look", #""forward":{"channelId":"chan00000002","messageId":"Message00000002","authorName":null}"#)
+        XCTAssertEqual(ScheduleTime.rowContext(noted), "Forward")
+        XCTAssertEqual(ScheduleTime.rowHeading(noted).preview, "Look")
+
+        let plain = try scheduled()
+        XCTAssertNil(plain.replyTo); XCTAssertNil(plain.forward)
+        XCTAssertNil(ScheduleTime.rowContext(plain))
+        XCTAssertEqual(ScheduleTime.rowHeading(plain).title, "See you")
+        XCTAssertNil(ScheduleTime.rowHeading(plain).preview)
+    }
+
+    @MainActor
+    func testEditIsOfferedOnlyForPlainMessages() throws {
+        let chat = ChatModel(api: client())
+        XCTAssertTrue(chat.canEditScheduled(try scheduled()))
+        for extra in [#""replyTo":{"id":"Message00000001","authorName":"Bob"}"#,
+                      #""forward":{"channelId":"chan00000002","messageId":"Message00000002","authorName":"Dana"}"#] {
+            let json = String(scheduledJSON().dropLast()) + ",\(extra)}"
+            XCTAssertFalse(chat.canEditScheduled(try JSONDecoder().decode(ScheduledMessage.self, from: Data(json.utf8))))
+        }
+    }
+
     func testScheduledUpdatedEventsParse() throws {
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(scheduledJSON().utf8)) as? [String: Any])
         XCTAssertEqual(ProfileFeedEvent.parse(["type": "scheduled.updated", "scheduled": raw]), .scheduledUpdated(try scheduled()))
@@ -327,11 +369,34 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertEqual(create["text"] as? String, "See you")
         XCTAssertEqual(create["attachmentIds"] as? [String], ["Asset0000001"])
         XCTAssertNil(create["spoilerAttachmentIds"]); XCTAssertNil(create["suppressEmbeds"])
+        XCTAssertNil(create["replyToId"]); XCTAssertNil(create["forward"])
         XCTAssertEqual((create["sendAt"] as? String).flatMap(ScheduleTime.parse), sendAt)
         XCTAssertEqual(create["timeZone"] as? String, "America/New_York")
         let move = try XCTUnwrap(bodies["PATCH /api/scheduled-messages/\(messageID)"])
         XCTAssertEqual(move["timeZone"] as? String, "Europe/London")
         XCTAssertNil(headers["PATCH /api/scheduled-messages/\(messageID)"])
+    }
+
+    func testSchedulingAForwardSendsItsSourceAndNote() async throws {
+        var path = ""
+        var body: [String: Any] = [:]
+        ScheduleMockURLProtocol.handler = { [one = self.scheduledJSON()] request in
+            path = request.url!.path; body = scheduleBody(request)
+            return (200, Data(one.utf8))
+        }
+        let source = try JSONDecoder().decode(ChatMessage.self, from: Data(#"""
+            {"id":"source000000001","channelId":"private00001","seq":"89","clientMessageId":"source-key",
+             "author":{"id":"alice","name":"Alice","isGuest":false},"content":{"version":1,"type":"text","text":"hello"},"createdAt":"2026-10-06T12:00:00Z"}
+            """#.utf8))
+        _ = try await client().scheduleMessage(channelID: "chan00000002", sessionToken: "chat-secret", clientMessageID: "client-2", text: "Look",
+                                               attachmentIDs: [], spoilerAttachmentIDs: [], suppressEmbeds: false, forwarding: source,
+                                               sendAt: at("2026-12-01T14:00:00Z"), timeZone: "America/New_York")
+        XCTAssertEqual(path, "/api/chat/channels/chan00000002/scheduled", "posted to the destination")
+        XCTAssertEqual(body["text"] as? String, "Look", "the note")
+        let forward = try XCTUnwrap(body["forward"] as? [String: Any])
+        XCTAssertEqual(forward["sourceChannelId"] as? String, "private00001")
+        XCTAssertEqual(forward["sourceMessageId"] as? String, "source000000001")
+        XCTAssertNil(body["attachmentIds"]); XCTAssertNil(body["replyToId"]); XCTAssertNil(body["suppressEmbeds"])
     }
 
     @MainActor
@@ -395,16 +460,18 @@ final class ScheduledMessagesTests: XCTestCase {
         XCTAssertTrue(chat.showsSchedule)
         chat.replyTargets["channel"] = try JSONDecoder().decode(MessageReply.self, from: Data(
             #"{"id":"Message00000001","author":{"id":"u","name":"U","isGuest":false},"text":"hi","hasAttachments":false}"#.utf8))
-        XCTAssertFalse(chat.showsSchedule, "a scheduled message is never a reply")
-        chat.replyTargets["channel"] = nil
+        XCTAssertTrue(chat.showsSchedule, "a reply can be scheduled")
 
         let when = Date().addingTimeInterval(3600)
         try await chat.schedule(at: when, zone: newYork)
         XCTAssertEqual(token, "chat-secret")
         XCTAssertEqual(created?["text"] as? String, "See you")
         XCTAssertEqual(created?["timeZone"] as? String, "America/New_York")
+        XCTAssertEqual(created?["replyToId"] as? String, "Message00000001")
+        XCTAssertNil(created?["forward"])
         XCTAssertNotNil(created?["clientMessageId"] as? String)
         XCTAssertEqual(chat.draft, "", "scheduling clears the composer")
+        XCTAssertNil(chat.replyTargets["channel"], "and its reply")
         XCTAssertEqual(chat.scheduledHere.map(\.id), [messageID])
         XCTAssertEqual(chat.scheduleNotice?.hasPrefix("Scheduled for "), true)
 

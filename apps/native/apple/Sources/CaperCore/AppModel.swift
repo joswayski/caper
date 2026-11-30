@@ -6199,11 +6199,10 @@ public final class ChatModel {
     }
 
     /// The clock button shows beside the conversation's composer while it
-    /// holds something to send and no reply is set: a scheduled message is
-    /// never a reply. Signed-in accounts only.
+    /// holds something to send, with or without a reply set. Signed-in
+    /// accounts only.
     public var showsSchedule: Bool {
-        !isPreview && channelID != nil && session?.author.isGuest == false && replyTargets["channel"] == nil
-            && hasSendableDraft(inThread: false)
+        !isPreview && channelID != nil && session?.author.isGuest == false && hasSendableDraft(inThread: false)
     }
 
     /// Scheduling waits for staged files to finish uploading.
@@ -6229,18 +6228,18 @@ public final class ChatModel {
         ScheduleMenu.build(now: now, viewer: viewer, zones: conversationTimeZones, recipientTime: scheduleInRecipientZone)
     }
 
-    /// Schedules the conversation composer's text and staged files for
-    /// `date`, picked in `zone`, with the conversation's chat token. Then the
-    /// composer and its synced draft clear (its uploads stay staged for the
-    /// scheduled message) and `scheduleNotice` shows briefly. Errors are a
-    /// send's, to show in place.
+    /// Schedules the conversation composer's text and staged files (as a
+    /// reply when one is set) for `date`, picked in `zone`, with the
+    /// conversation's chat token. Then the composer, its synced draft and its
+    /// reply clear (its uploads stay staged for the scheduled message) and
+    /// `scheduleNotice` shows briefly. Errors are a send's, to show in place.
     public func schedule(at date: Date, zone: TimeZone) async throws {
         guard !scheduling else { return }
         guard let channelID, let session, showsSchedule else { throw UserFacingError(message: "Messaging session is unavailable.") }
         if let problem = ScheduleTime.problem(date, now: Date()) { throw UserFacingError(message: problem) }
         let files = attachmentFiles()
         guard files.allSatisfy({ $0.attachment != nil }) else { throw UserFacingError(message: "Wait for your files to finish uploading.") }
-        let text = draft, target = composerTarget(), expected = generation
+        let text = draft, target = composerTarget(), expected = generation, reply = replyTargets["channel"]?.id
         let ids = files.compactMap { $0.attachment?.id }
         let spoilers = files.filter(\.spoiler).compactMap { $0.attachment?.id }
         // Removing the composer's card schedules it without previews, as a send.
@@ -6251,12 +6250,13 @@ public final class ChatModel {
         let scheduled = try await api.scheduleMessage(channelID: channelID, sessionToken: session.token,
                                                       clientMessageID: UUID().uuidString.lowercased(), text: text,
                                                       attachmentIDs: ids, spoilerAttachmentIDs: spoilers, suppressEmbeds: suppressEmbeds,
-                                                      sendAt: date, timeZone: zone.identifier)
+                                                      replyToID: reply, sendAt: date, timeZone: zone.identifier)
         receiveScheduled(scheduled)
         showScheduleNotice(ScheduleTime.scheduledNotice(scheduled.sendDate ?? date, now: Date(), in: .current))
         // Cleared only while the composer still holds what was scheduled.
         guard generation == expected, self.channelID == channelID, draft == text, composerTarget() == target,
-              attachmentFiles().map(\.id) == files.map(\.id) else { return }
+              attachmentFiles().map(\.id) == files.map(\.id), replyTargets["channel"]?.id == reply else { return }
+        replyTargets["channel"] = nil
         if let target, !files.isEmpty {
             stagedFiles[target] = nil; attachmentNotices[target] = nil
             // Before the text clears, so clearing both is one save.
@@ -6267,7 +6267,35 @@ public final class ChatModel {
         draft = ""
     }
 
-    private func showScheduleNotice(_ text: String) {
+    /// Who a message in `channelID` reaches by time zone, for the forward
+    /// picker's one destination; nil when it can't load.
+    func timeZones(of channelID: String) async -> ConversationTimeZones? {
+        try? await api.conversationTimeZones(channelID: channelID)
+    }
+
+    /// Schedules a forward of `message` into `destinationID` for `date`,
+    /// picked in `zone`, with `text` as its note and `key` as its retry key,
+    /// with the chat token a forward is sent with.
+    func scheduleForward(message: ChatMessage, destinationID: String, key: String, text: String, at date: Date, zone: TimeZone) async throws {
+        if let problem = ScheduleTime.problem(date, now: Date()) { throw UserFacingError(message: problem) }
+        let requestGeneration = generation, epoch = scheduledEpoch
+        guard await api.isSignedIn else { throw APIError(status: 401, message: "Sign in required.") }
+        let capability: ChatSession
+        if let session { capability = session }
+        else {
+            capability = try await api.chatSession(name: "Forward")
+            guard generation == requestGeneration else { throw CancellationError() }
+            session = capability
+        }
+        guard !capability.author.isGuest else { throw APIError(status: 401, message: "Sign in required.") }
+        let scheduled = try await api.scheduleMessage(channelID: destinationID, sessionToken: capability.token, clientMessageID: key,
+                                                      text: text, attachmentIDs: [], spoilerAttachmentIDs: [], suppressEmbeds: false,
+                                                      forwarding: message, sendAt: date, timeZone: zone.identifier)
+        guard scheduledEpoch == epoch else { return }
+        receiveScheduled(scheduled)
+    }
+
+    func showScheduleNotice(_ text: String) {
         let token = UUID()
         scheduleNoticeToken = token; scheduleNotice = text
         Task { [weak self] in
@@ -6306,8 +6334,10 @@ public final class ChatModel {
         receiveScheduled(try await api.cancelScheduledMessage(id: message.id))
     }
 
-    /// Edit is offered only for messages without files.
-    public func canEditScheduled(_ message: ScheduledMessage) -> Bool { message.attachments.isEmpty }
+    /// Edit is offered only for plain messages: no files, reply or forward.
+    public func canEditScheduled(_ message: ScheduledMessage) -> Bool {
+        message.attachments.isEmpty && message.replyTo == nil && message.forward == nil
+    }
 
     /// Edit: cancels it and puts its text in the empty composer.
     public func editScheduled(_ message: ScheduledMessage) async throws {
