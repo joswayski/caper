@@ -163,14 +163,30 @@ test("StatsPage renders aggregate Caper squishes and dizzy flings and tolerates 
     topReactions: [],
     updatedAt: "2026-11-30T00:00:00Z",
   };
-  const withSquishes = renderToStaticMarkup(<StatsPage initial={{ ...base, caperSquishes: 1234, caperFlings: 56 }} />);
+  const withSquishes = renderToStaticMarkup(
+    <StatsPage
+      initial={{
+        ...base,
+        caperSquishes: 1234,
+        caperFlings: 56,
+        caperMoods: [
+          { mood: "love", count: 42 },
+          { mood: "starry", count: 19 },
+        ],
+      }}
+    />,
+  );
   expect(withSquishes).toContain("Caper squishes");
   expect(withSquishes).toContain("1,234");
   expect(withSquishes).toContain("dizzy flings");
   expect(withSquishes).toContain("56");
+  expect(withSquishes).toContain("Caper moods");
+  expect(withSquishes).toContain("heart-eyes");
+  expect(withSquishes).toContain("star-struck");
 
   const legacy = renderToStaticMarkup(<StatsPage initial={base} />);
   expect(legacy).not.toContain("Caper squishes");
+  expect(legacy).not.toContain("Caper moods");
 });
 
 test("empty-state SquishyCaper omits loading captions and reports squishes to /api/squishes on poke", async () => {
@@ -205,7 +221,12 @@ test("empty-state SquishyCaper omits loading captions and reports squishes to /a
     const [, init] = squishCalls[0];
     expect(init?.method).toBe("POST");
     expect(init?.credentials).toBe("include");
-    expect(JSON.parse(String(init?.body))).toEqual({ squishes: 2, flings: 1, client: "web" });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      squishes: 2,
+      flings: 1,
+      client: "web",
+      moods: { happy: 1, dizzy: 1 },
+    });
   } finally {
     container.remove();
     fetchSpy.mockRestore();

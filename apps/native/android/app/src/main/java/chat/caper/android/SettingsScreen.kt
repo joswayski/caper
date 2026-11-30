@@ -80,7 +80,7 @@ internal enum class SettingsPage(val title: String) {
                             SettingsPage.Notifications -> if (signedIn) NotificationSettingsSection(state, viewModel)
                             SettingsPage.Audio -> VoiceAudioSettings(state, voice, openAudioPanel)
                             SettingsPage.Privacy -> if (signedIn) PrivacySettingsSection(state, viewModel)
-                            SettingsPage.About -> AboutSettings(openWhatsNew)
+                            SettingsPage.About -> AboutSettings(openWhatsNew, viewModel::reportSquishes)
                         }
                     }
                 }

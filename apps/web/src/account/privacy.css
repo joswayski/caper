@@ -255,3 +255,42 @@
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
 }
+.settings-about-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.settings-caper-secret {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+  opacity: 0.34;
+  transition:
+    opacity var(--motion-fast, 140ms) var(--ease-out, ease-out),
+    transform var(--motion-fast, 140ms) var(--ease-out, ease-out);
+}
+.settings-caper-secret.is-unlocked,
+.settings-caper-secret:hover,
+.settings-caper-secret:focus-visible {
+  opacity: 0.92;
+}
+.settings-caper-secret:hover img {
+  transform: rotate(-10deg) scale(1.12);
+}
+.settings-caper-secret img {
+  display: block;
+  transition: transform var(--motion-fast, 140ms) var(--ease-out, ease-out);
+}
+.settings-caper-whisper {
+  color: var(--accent-soft-text, #77a659);
+  font-weight: 600;
+}

@@ -49,6 +49,8 @@ const POP_ANTICIPATION_MS = 180;
 const READY_FALLBACK_MS = 4_000;
 /** Remove the overlay and particle canvas once the burst settles. */
 const FX_CLEANUP_MS = 820;
+/** Brief buffer after the demo reveals before the Join pill pops up and accepts clicks. */
+const ACTIVATOR_DELAY_MS = 3_000;
 
 function drawStar(ctx: CanvasRenderingContext2D, r: number) {
   ctx.beginPath();
@@ -89,6 +91,7 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
 
   const [phase, setPhase] = useState<DemoPhase>("loading");
   const [fxVisible, setFxVisible] = useState(true);
+  const [activatorReady, setActivatorReady] = useState(false);
   const phaseRef = useRef<DemoPhase>("loading");
   phaseRef.current = phase;
 
@@ -416,8 +419,25 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     };
   }, [fxVisible]);
 
+  // Brief 3-second buffer after the demo reveals before the Join pill pops up and accepts clicks,
+  // so fast clicking on the intro Squishy Caper never clicks straight through to /login or /spaces.
+  useEffect(() => {
+    if (phase !== "revealed") {
+      setActivatorReady(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setActivatorReady(true), ACTIVATOR_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
+
   return (
-    <div className="live-stage" data-demo-state={phase} ref={stageRef} suppressHydrationWarning>
+    <div
+      className="live-stage"
+      data-demo-state={phase}
+      data-activator-ready={activatorReady ? "true" : "false"}
+      ref={stageRef}
+      suppressHydrationWarning
+    >
       <div className="live-glow" aria-hidden="true" />
       <div className="live-scene" ref={sceneRef} suppressHydrationWarning>
         <div className="live-shadow" aria-hidden="true" />
@@ -451,7 +471,12 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
           to={joinTo}
           preload={joinTo === "/spaces" ? "intent" : false}
           aria-label={joinTo === "/spaces" ? "Open Caper" : joinTo === "/profile" ? "Finish setup" : "Join Caper"}
+          aria-hidden={!activatorReady}
+          tabIndex={activatorReady ? 0 : -1}
           draggable={false}
+          onClick={(event) => {
+            if (!activatorReady) event.preventDefault();
+          }}
         >
           <span className="live-invite">
             <i aria-hidden="true" />

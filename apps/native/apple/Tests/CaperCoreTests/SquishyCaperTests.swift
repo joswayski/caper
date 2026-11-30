@@ -72,4 +72,22 @@ final class SquishyCaperTests: XCTestCase {
         XCTAssertEqual(dizzyCount, 1)
         XCTAssertGreaterThanOrEqual(seen.count, 8)
     }
+
+    @MainActor func testCaperClickerEngineProgression() {
+        let engine = CaperClickerEngine(loadSaved: false)
+        for _ in 0..<15 {
+            engine.squish(flung: false)
+        }
+        XCTAssertGreaterThanOrEqual(engine.capers, 15)
+        XCTAssertTrue(engine.unlockedAchievements.contains("first-squish"))
+        let dropper = CaperClickerEngine.generators[0]
+        XCTAssertTrue(engine.buyGenerator(dropper))
+        XCTAssertEqual(engine.owned[dropper.id], 1)
+        let before = engine.capers
+        engine.tick(dt: 10)
+        XCTAssertGreaterThan(engine.capers, before)
+        let flingReward = engine.squish(flung: true)
+        XCTAssertGreaterThanOrEqual(flingReward, 5)
+        XCTAssertTrue(engine.unlockedAchievements.contains("dizzy-spinner"))
+    }
 }

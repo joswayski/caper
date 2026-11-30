@@ -76,4 +76,21 @@ class SquishyCaperPhysicsTest {
         assertEquals(1, dizzyCount)
         assertTrue("expected at least 8 distinct moods, got $seen", seen.size >= 8)
     }
+
+    @Test
+    fun caperClickerEngineProgression() {
+        val engine = CaperClickerEngine()
+        repeat(15) { engine.squish(flung = false) }
+        assertTrue(engine.capers >= 15.0)
+        assertTrue("first-squish" in engine.unlockedAchievements)
+        val dropper = CaperClickerEngine.GENERATORS[0]
+        assertTrue(engine.buyGenerator(dropper))
+        assertEquals(1, engine.owned[dropper.id])
+        val before = engine.capers
+        engine.tick(10.0)
+        assertTrue(engine.capers > before)
+        val reward = engine.squish(flung = true)
+        assertTrue(reward >= 5.0)
+        assertTrue("dizzy-spinner" in engine.unlockedAchievements)
+    }
 }

@@ -68,10 +68,59 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
         MenuButton("Audio diagnostics") { open(AudioPanel.Diagnostics) }
 }
 
-/** Settings → About: the installed version (a tap copies it) and What’s new. */
-@Composable internal fun AboutSettings(openWhatsNew: () -> Unit) {
-    InstalledVersionControl()
+/** Settings → About: the installed version (a tap copies it), What’s new, and a hidden Caper Clicker Easter egg. */
+@Composable internal fun AboutSettings(
+    openWhatsNew: () -> Unit,
+    onReportSquishes: (Int, Int) -> Unit,
+) {
+    val context = LocalContext.current
+    var unlocked by remember { mutableStateOf(CaperClickerEngine.isEasterEggUnlocked(context)) }
+    var taps by remember { mutableIntStateOf(0) }
+    var showClicker by remember { mutableStateOf(false) }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { InstalledVersionControl() }
+        if (taps > 0 && !unlocked) {
+            Text(
+                if (taps == 1) "psst…" else "one more…",
+                fontSize = 11.sp,
+                color = chat.caper.android.ui.TerracottaBright,
+                modifier = Modifier.padding(end = 6.dp),
+            )
+        }
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(MaterialTheme.shapes.small)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (unlocked) "Open Caper Clicker" else "Suspicious caper",
+                ) {
+                    if (unlocked) {
+                        showClicker = true
+                    } else {
+                        taps++
+                        if (taps >= 3) {
+                            taps = 0
+                            unlocked = true
+                            CaperClickerEngine.setEasterEggUnlocked(context, true)
+                            showClicker = true
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "●",
+                fontSize = 11.sp,
+                color = chat.caper.android.ui.CaperGreen.copy(alpha = if (unlocked) 0.72f else 0.34f),
+            )
+        }
+    }
     MenuButton("What’s new", action = openWhatsNew)
+    if (showClicker) {
+        CaperClickerDialog(onReportSquishes = onReportSquishes, onDismiss = { showClicker = false })
+    }
 }
 
 /** Web's Input Options / Output Options menus beside mute and deafen. */

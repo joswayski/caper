@@ -52,6 +52,9 @@ struct Totals {
     caper_squishes: i64,
     /// Fast flings that made the Caper dizzy across all clients.
     caper_flings: i64,
+    /// Triggered Caper emotions across all clients, most frequent first.
+    #[sqlx(skip)]
+    caper_moods: Vec<CaperMoodCount>,
     /// The five most used emoji, most first.
     #[sqlx(skip)]
     top_reactions: Vec<TopReaction>,
@@ -63,6 +66,25 @@ struct TopReaction {
     emoji: String,
     count: i64,
 }
+
+#[derive(Clone, Serialize, sqlx::FromRow)]
+struct CaperMoodCount {
+    mood: String,
+    count: i64,
+}
+
+const ALLOWED_MOODS: [&str; 10] = [
+    "happy",
+    "giggle",
+    "surprised",
+    "shy",
+    "blep",
+    "love",
+    "smug",
+    "starry",
+    "sleepy",
+    "dizzy",
+];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -98,6 +120,8 @@ struct SquishInput {
     flings: u32,
     #[serde(default)]
     client: SquishClient,
+    #[serde(default)]
+    moods: HashMap<String, u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, sqlx::FromRow, PartialEq, Eq)]
@@ -205,7 +229,14 @@ async fn stats(State(state): State<AppState>) -> Result<Response, ApiError> {
     Ok(response)
 }
 
-fn validate_squish_input(input: &SquishInput) -> Result<(i64, i64), ApiError> {
+#[derive(Debug, PartialEq, Eq)]
+struct ValidatedSquishInput {
+    squishes: i64,
+    flings: i64,
+    moods: Vec<(&'static str, i64)>,
+}
+
+fn validate_squish_input(input: &SquishInput) -> Result<ValidatedSquishInput, ApiError> {
     if input.squishes == 0 && input.flings == 0 {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -218,7 +249,30 @@ fn validate_squish_input(input: &SquishInput) -> Result<(i64, i64), ApiError> {
             "squish batch too large",
         ));
     }
-    Ok((i64::from(input.squishes), i64::from(input.flings)))
+    let mut mood_total: u32 = 0;
+    let mut moods = Vec::new();
+    for (name, &count) in &input.moods {
+        let Some(&canonical) = ALLOWED_MOODS.iter().find(|&&allowed| allowed == name) else {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "unknown caper mood"));
+        };
+        if count == 0 {
+            continue;
+        }
+        mood_total = mood_total.saturating_add(count);
+        if mood_total > MAX_SQUISHES_PER_BATCH {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "squish mood batch too large",
+            ));
+        }
+        moods.push((canonical, i64::from(count)));
+    }
+    moods.sort_unstable_by_key(|(mood, _)| *mood);
+    Ok(ValidatedSquishInput {
+        squishes: i64::from(input.squishes),
+        flings: i64::from(input.flings),
+        moods,
+    })
 }
 
 async fn record_squishes(
@@ -226,7 +280,11 @@ async fn record_squishes(
     headers: HeaderMap,
     Json(input): Json<SquishInput>,
 ) -> Result<StatusCode, ApiError> {
-    let (squishes, flings) = validate_squish_input(&input)?;
+    let ValidatedSquishInput {
+        squishes,
+        flings,
+        moods,
+    } = validate_squish_input(&input)?;
     let pool = state.database.as_ref().ok_or_else(unavailable)?;
     // Optional session: signed-in callers credit both the global client total
     // and their own per-account counter; signed-out callers still count globally.
@@ -277,6 +335,21 @@ async fn record_squishes(
     .execute(&mut *tx)
     .await
     .map_err(|_| unavailable())?;
+
+    for (mood, count) in moods {
+        sqlx::query(
+            "INSERT INTO public.caper_squish_moods (mood, total, updated_at)
+             VALUES ($1, $2, now())
+             ON CONFLICT (mood) DO UPDATE
+             SET total = public.caper_squish_moods.total + EXCLUDED.total,
+                 updated_at = now()",
+        )
+        .bind(mood)
+        .bind(count)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| unavailable())?;
+    }
 
     if let Some(user_id) = user_id {
         sqlx::query(
@@ -387,6 +460,14 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
     ))
     .fetch_all(pool)
     .await?;
+    totals.caper_moods = sqlx::query_as(
+        "SELECT mood, total AS count
+         FROM public.caper_squish_moods
+         WHERE total > 0
+         ORDER BY total DESC, mood ASC",
+    )
+    .fetch_all(pool)
+    .await?;
     Ok(totals)
 }
 
@@ -402,12 +483,37 @@ mod tests {
     fn squish_input_validates_bounds_and_defaults_client() {
         let parsed: SquishInput = serde_json::from_str(r#"{"squishes": 5}"#).unwrap();
         assert_eq!(parsed.client, SquishClient::Web);
-        assert_eq!(validate_squish_input(&parsed).unwrap(), (5, 0));
+        assert_eq!(
+            validate_squish_input(&parsed).unwrap(),
+            ValidatedSquishInput {
+                squishes: 5,
+                flings: 0,
+                moods: vec![],
+            }
+        );
+
+        let with_moods: SquishInput =
+            serde_json::from_str(r#"{"squishes": 3, "moods": {"love": 2, "starry": 1}}"#).unwrap();
+        assert_eq!(
+            validate_squish_input(&with_moods).unwrap(),
+            ValidatedSquishInput {
+                squishes: 3,
+                flings: 0,
+                moods: vec![("love", 2), ("starry", 1)],
+            }
+        );
 
         let fling_only: SquishInput =
             serde_json::from_str(r#"{"flings": 1, "client": "ios"}"#).unwrap();
         assert_eq!(fling_only.client, SquishClient::Ios);
-        assert_eq!(validate_squish_input(&fling_only).unwrap(), (0, 1));
+        assert_eq!(
+            validate_squish_input(&fling_only).unwrap(),
+            ValidatedSquishInput {
+                squishes: 0,
+                flings: 1,
+                moods: vec![],
+            }
+        );
 
         let empty: SquishInput = serde_json::from_str(r#"{"squishes": 0, "flings": 0}"#).unwrap();
         assert_eq!(
@@ -418,6 +524,21 @@ mod tests {
         let oversized: SquishInput = serde_json::from_str(r#"{"squishes": 201}"#).unwrap();
         assert_eq!(
             validate_squish_input(&oversized).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let bad_mood: SquishInput =
+            serde_json::from_str(r#"{"squishes": 1, "moods": {"grumpy": 1}}"#).unwrap();
+        assert_eq!(
+            validate_squish_input(&bad_mood).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let oversized_moods: SquishInput =
+            serde_json::from_str(r#"{"squishes": 1, "moods": {"love": 150, "starry": 60}}"#)
+                .unwrap();
+        assert_eq!(
+            validate_squish_input(&oversized_moods).unwrap_err().status,
             StatusCode::BAD_REQUEST
         );
 

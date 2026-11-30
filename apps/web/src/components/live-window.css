@@ -335,14 +335,14 @@
     color 0.2s ease,
     transform 0.2s var(--ease-out);
 }
-.live-stage:not([data-demo-state="revealed"]) .live-invite {
+.live-stage:not([data-activator-ready="true"]) .live-invite {
   opacity: 0;
   pointer-events: none;
 }
-.live-stage[data-demo-state="revealed"] .live-invite {
+.live-stage[data-activator-ready="true"] .live-invite {
   /* Let the base styles own the final pose rather than retaining an animated
      opacity/transform layer inside the moving 3D scene. */
-  animation: live-invite-in 0.55s 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: live-invite-in 0.55s cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 .live-activator:focus-visible .live-invite {
   outline: calc(2px * var(--counter-scale)) solid var(--terracotta);

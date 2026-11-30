@@ -441,12 +441,65 @@ impl App {
     }
 
     /// Settings' About section: the version, Check for updates and What's
-    /// new.
+    /// new, plus a tiny hidden Caper Clicker Easter egg tucked beside the heading.
     pub(super) fn updates_section(self: &Rc<Self>, root: &gtk::Box) -> UpdatesRow {
         let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
         rule.add_css_class("settings-rule");
         root.append(&rule);
-        root.append(&label("About", &["settings-section"]));
+
+        let about_head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let about_lbl = label("About", &["settings-section"]);
+        about_lbl.set_hexpand(true);
+        about_lbl.set_xalign(0.0);
+        about_head.append(&about_lbl);
+
+        let hint = label("", &["muted", "small"]);
+        hint.set_visible(false);
+        about_head.append(&hint);
+
+        let unlocked = Rc::new(std::cell::Cell::new(crate::clicker::is_unlocked()));
+        let taps = Rc::new(std::cell::Cell::new(0_u8));
+        let secret = gtk::Button::with_label("●");
+        secret.add_css_class("flat");
+        secret.set_opacity(if unlocked.get() { 0.72 } else { 0.34 });
+        secret.set_tooltip_text(Some(if unlocked.get() {
+            "Caper Clicker"
+        } else {
+            "…"
+        }));
+        {
+            let app = Rc::downgrade(self);
+            let unlocked = unlocked.clone();
+            let taps = taps.clone();
+            let hint = hint.clone();
+            let secret_ref = secret.clone();
+            secret.connect_clicked(move |_| {
+                let Some(app) = app.upgrade() else {
+                    return;
+                };
+                if unlocked.get() {
+                    crate::clicker::open_window(&app.dialog_parent(), app.squish_reporter());
+                    return;
+                }
+                let next = taps.get().saturating_add(1);
+                if next >= 3 {
+                    taps.set(0);
+                    unlocked.set(true);
+                    crate::clicker::mark_unlocked();
+                    hint.set_visible(false);
+                    secret_ref.set_opacity(0.72);
+                    secret_ref.set_tooltip_text(Some("Caper Clicker"));
+                    crate::clicker::open_window(&app.dialog_parent(), app.squish_reporter());
+                } else {
+                    taps.set(next);
+                    hint.set_text(if next == 1 { "psst…" } else { "one more…" });
+                    hint.set_visible(true);
+                }
+            });
+        }
+        about_head.append(&secret);
+        root.append(&about_head);
+
         root.append(&version_control());
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let check = gtk::Button::with_label("Check for updates");

@@ -2,6 +2,7 @@
 import AppKit
 import Observation
 import ServiceManagement
+import SwiftUI
 
 /// "Keep Caper running when the window closes": a per-device setting, on by
 /// default. On, closing the window hides it as Mac apps do, so a call and
@@ -454,6 +455,18 @@ import ServiceManagement
     private var scroll: NSScrollView!
     private var page: NSView?
     private var profile: AppKitProfilePresentation?
+    private var clickerHost: NSViewController?
+    private var clickerTaps = 0
+    private let clickerHint = AppKitKit.label("", size: 11, color: AppKitKit.muted)
+    private lazy var clickerSecret: NSButton = {
+        let btn = NSButton(title: "●", target: self, action: #selector(handleClickerSecret))
+        btn.isBordered = false
+        btn.font = .systemFont(ofSize: 10, weight: .bold)
+        btn.contentTintColor = NSColor(CaperTheme.green).withAlphaComponent(CaperClickerEngine.isEasterEggUnlocked ? 0.72 : 0.34)
+        btn.toolTip = CaperClickerEngine.isEasterEggUnlocked ? "Caper Clicker" : "…"
+        btn.setAccessibilityIdentifier("settings-caper-clicker-easter-egg")
+        return btn
+    }()
 
     init(model: AppModel, whatsNew: WhatsNewModel, loginItem: CaperLoginItem, updater: AppUpdater?, onClose: @escaping () -> Void) {
         self.model = model; self.whatsNew = whatsNew; self.loginItem = loginItem; self.updater = updater; self.onClose = onClose
@@ -515,7 +528,14 @@ import ServiceManagement
         let voice = section("Voice & audio", [sendOnStop, row([audioTest, connection, diagnostics])])
         let privacySection = section("Privacy & blocked accounts", [privacy])
         let buttons = row([check, notes])
-        let about = section("About", [version, buttons, status])
+        let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted)
+        clickerHint.isHidden = true
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let aboutHeadRow = row([aboutHeading, clickerHint, spacer, clickerSecret])
+        aboutHeadRow.alignment = .centerY
+        let about = AppKitKit.stack([aboutHeadRow, version, buttons, status], spacing: 12)
+        AppKitKit.fillWidth(aboutHeadRow, of: about)
         let dividers = (0..<7).map { _ in AppKitKit.divider() }
         accountViews = [profile, dividers[0], notifications, dividers[2], privacySection, dividers[5], dividers[6], logOut]
         let content = AppKitKit.stack([
@@ -589,11 +609,41 @@ import ServiceManagement
         self.profile = profile
     }
 
+    @objc private func handleClickerSecret() {
+        if CaperClickerEngine.isEasterEggUnlocked {
+            openClicker()
+            return
+        }
+        clickerTaps += 1
+        if clickerTaps >= 3 {
+            clickerTaps = 0
+            clickerHint.stringValue = ""
+            clickerHint.isHidden = true
+            CaperClickerEngine.isEasterEggUnlocked = true
+            clickerSecret.contentTintColor = NSColor(CaperTheme.green).withAlphaComponent(0.72)
+            clickerSecret.toolTip = "Caper Clicker"
+            openClicker()
+        } else {
+            clickerHint.stringValue = clickerTaps == 1 ? "psst…" : "one more…"
+            clickerHint.isHidden = false
+        }
+    }
+
+    private func openClicker() {
+        let host = NSHostingController(rootView: CaperClickerView(model: model) { [weak self] in
+            self?.closePage()
+        })
+        addChild(host)
+        showPage(host.view)
+        self.clickerHost = host
+    }
+
     /// Back to Settings from a page; nothing when none is open.
     func closePage() {
         guard let page else { return }
         self.page = nil
         if let profile { profile.stop(); profile.removeFromParent(); self.profile = nil }
+        if let clickerHost { clickerHost.removeFromParent(); self.clickerHost = nil }
         page.removeFromSuperview()
         scroll.isHidden = false; header.isHidden = false
     }

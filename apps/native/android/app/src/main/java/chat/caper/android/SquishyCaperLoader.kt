@@ -703,6 +703,7 @@ internal fun SquishyCaperMascot(
     error: Boolean = false,
     modifier: Modifier = Modifier,
     onReportSquishes: ((Int, Int) -> Unit)? = null,
+    onSquish: ((Boolean) -> Unit)? = null,
     engine: SquishyCaperEngine = remember { SquishyCaperEngine() },
 ) {
     val reduce = reducedMotion()
@@ -710,6 +711,7 @@ internal fun SquishyCaperMascot(
     val context = LocalContext.current
     var frameTick by remember { mutableIntStateOf(0) }
     val latestReport by rememberUpdatedState(onReportSquishes)
+    val latestSquish by rememberUpdatedState(onSquish)
     val pending = remember { intArrayOf(0, 0) }
     var reportSignal by remember { mutableIntStateOf(0) }
 
@@ -790,8 +792,9 @@ internal fun SquishyCaperMascot(
                         }
                     } finally {
                         if (engine.pressed) {
-                            engine.release()
+                            val flung = engine.release()
                             if (engine.mood == SquishyMood.Dizzy) recordEvent(0, 1)
+                            latestSquish?.invoke(flung)
                             Haptics.tap(view)
                             SquishyCaperSounds.play(context, SquishyCaperSounds.releaseKind(engine.mood), engine.pokes)
                             frameTick++

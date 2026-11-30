@@ -14,6 +14,7 @@ pub mod background;
 pub mod bench;
 pub mod blocking;
 pub mod calls;
+pub mod clicker;
 pub mod compress;
 pub mod credentials;
 pub mod daily_icon;

@@ -3418,6 +3418,7 @@ impl App {
                 }
                 settings::TIMER_INBOX => self.inbox_tick(),
                 settings::TIMER_VERSION_COPIED => self.version_copied_tick(),
+                settings::clicker::TIMER_CLICKER => self.clicker_tick(),
                 settings::TIMER_SWITCH => {
                     self.dirty.settings = true;
                     self.need = true;

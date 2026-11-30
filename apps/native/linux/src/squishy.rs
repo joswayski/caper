@@ -18,7 +18,18 @@ const CANVAS_SIZE: i32 = 164;
 /// reporting). Frame ticks only run while the widget is mapped & visible, and
 /// pending squishes flush automatically on idle or unmap.
 pub fn build_squishy_area(size: i32, on_report: Rc<dyn Fn(u32, u32)>) -> gtk::DrawingArea {
-    let (area, _engine) = build_squishy_area_with_caption(size, None, on_report);
+    let (area, _engine) = build_squishy_area_with_caption(size, None, on_report, None);
+    area
+}
+
+/// Interactive Squishy Caper canvas with an extra per-squish callback (`flung`)
+/// used by the hidden Caper Clicker minigame.
+pub fn build_squishy_area_interactive(
+    size: i32,
+    on_report: Rc<dyn Fn(u32, u32)>,
+    on_squish: Rc<dyn Fn(bool)>,
+) -> gtk::DrawingArea {
+    let (area, _engine) = build_squishy_area_with_caption(size, None, on_report, Some(on_squish));
     area
 }
 
@@ -26,6 +37,7 @@ fn build_squishy_area_with_caption(
     size: i32,
     sub: Option<gtk::Label>,
     on_report: Rc<dyn Fn(u32, u32)>,
+    on_squish: Option<Rc<dyn Fn(bool)>>,
 ) -> (gtk::DrawingArea, Rc<RefCell<SquishyCaper>>) {
     let engine = Rc::new(RefCell::new(SquishyCaper::new(!crate::images::motion())));
     let batcher = Rc::new(RefCell::new(SquishBatcher::default()));
@@ -86,6 +98,7 @@ fn build_squishy_area_with_caption(
         let eng = engine.clone();
         let batch = batcher.clone();
         let report = on_report.clone();
+        let squish_cb = on_squish.clone();
         let area_ref = area.clone();
         drag.connect_drag_end(move |_, _, _| {
             let mut state = eng.borrow_mut();
@@ -103,6 +116,9 @@ fn build_squishy_area_with_caption(
                 );
             }
             drop(state);
+            if was_pressed && let Some(cb) = &squish_cb {
+                cb(flung);
+            }
             if let Some((squishes, flings)) = flush {
                 report(squishes, flings);
             }
@@ -149,11 +165,13 @@ fn build_squishy_area_with_caption(
         let eng = engine.clone();
         let batch = batcher.clone();
         let report = on_report.clone();
+        let squish_cb = on_squish;
         let area_ref = area.clone();
         keys.connect_key_pressed(move |_, key, _, mods| {
             if matches!(key, gdk::Key::space | gdk::Key::Return | gdk::Key::KP_Enter) {
                 let mut state = eng.borrow_mut();
-                state.poke(mods.contains(gdk::ModifierType::SHIFT_MASK));
+                let flung = mods.contains(gdk::ModifierType::SHIFT_MASK);
+                state.poke(flung);
                 let flush = batch
                     .borrow_mut()
                     .record(1, u32::from(state.mood == Mood::Dizzy));
@@ -162,6 +180,9 @@ fn build_squishy_area_with_caption(
                     state.pokes,
                 );
                 drop(state);
+                if let Some(cb) = &squish_cb {
+                    cb(flung);
+                }
                 if let Some((squishes, flings)) = flush {
                     report(squishes, flings);
                 }
@@ -249,7 +270,7 @@ pub fn build_loading_page(on_report: Rc<dyn Fn(u32, u32)>) -> gtk::Box {
     sub.set_opacity(0.0);
 
     let (area, _engine) =
-        build_squishy_area_with_caption(CANVAS_SIZE, Some(sub.clone()), on_report);
+        build_squishy_area_with_caption(CANVAS_SIZE, Some(sub.clone()), on_report, None);
 
     page.append(&area);
     page.append(&status);

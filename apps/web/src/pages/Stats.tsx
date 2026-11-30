@@ -20,9 +20,10 @@ export type Stats = {
   voiceCallMinutes?: number;
   /** The longest single call in whole minutes; absent from older APIs. */
   longestVoiceCallMinutes?: number;
-  /** Caper squishes and dizzy flings across all clients; absent from older APIs. */
+  /** Caper squishes, dizzy flings, and triggered moods across all clients; absent from older APIs. */
   caperSquishes?: number;
   caperFlings?: number;
+  caperMoods?: { mood: string; count: number }[];
   /** The most used emoji, most first; at most five. */
   topReactions: { emoji: string; count: number }[];
   updatedAt: string;
@@ -31,6 +32,19 @@ export type Stats = {
 export type AccountSquishes = {
   squishes: number;
   flings: number;
+};
+
+const MOOD_LABELS: Record<string, string> = {
+  happy: "happy",
+  giggle: "giggle",
+  surprised: "surprised",
+  shy: "shy",
+  blep: "blep",
+  love: "heart-eyes",
+  smug: "smug",
+  starry: "star-struck",
+  sleepy: "sleepy",
+  dizzy: "dizzy",
 };
 
 /** Nothing to count yet (new kinds of activity start at 0): leave the line out. */
@@ -114,6 +128,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
       : stats.caperSquishes !== undefined || (mySquishes?.squishes ?? 0) > 0
         ? Math.max(stats.caperSquishes ?? 0, mySquishes?.squishes ?? 0)
         : undefined;
+  const moods = (stats?.caperMoods ?? []).filter((entry) => entry.count > 0);
 
   return (
     <main className="grid min-h-dvh justify-items-center px-6 pt-[clamp(48px,10vh,96px)] pb-16 max-[480px]:px-5 max-[480px]:pt-8">
@@ -187,6 +202,14 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
             <Stat name="Caper squishes" value={totalSquishes}>
               {stats && <Parts parts={squishParts(stats, mySquishes)} />}
             </Stat>
+          )}
+          {moods.length > 0 && (
+            <div className="min-w-0 border-t border-border pt-3">
+              <dt className="text-sm">Caper moods</dt>
+              <dd>
+                <Parts parts={moods.map(({ mood, count }) => [count, MOOD_LABELS[mood] ?? mood] as [number, string])} />
+              </dd>
+            </div>
           )}
         </dl>
       </article>

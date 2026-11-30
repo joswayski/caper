@@ -37,6 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 pub mod audio;
+pub mod clicker;
 pub mod preferences;
 pub mod support;
 
@@ -220,6 +221,15 @@ pub enum SPart {
     DateFormat(usize),
     /// A time format, by its place in `TimeFormat::ALL`.
     TimeFormat(usize),
+    /// Hidden Caper Clicker Easter egg tucked in Settings → About.
+    ClickerSecret,
+    /// Interactive Squishy Caper canvas inside `Page::Clicker`.
+    ClickerMascot,
+    ClickerGolden,
+    ClickerUpgrade(usize),
+    ClickerGenerator(usize),
+    ClickerReset,
+    ClickerResetCancel,
 }
 
 impl SPart {
@@ -287,6 +297,13 @@ impl SPart {
             Self::Pause(k) => 63 + k,
             Self::DateFormat(k) => 70 + k,
             Self::TimeFormat(k) => 76 + k,
+            Self::ClickerSecret => 80,
+            Self::ClickerMascot => 81,
+            Self::ClickerGolden => 82,
+            Self::ClickerReset => 83,
+            Self::ClickerResetCancel => 84,
+            Self::ClickerUpgrade(k) => 5000 + k,
+            Self::ClickerGenerator(k) => 5100 + k,
             Self::FeedbackOpen(k) => 2_000_000 + 2 * k,
             Self::FeedbackArchive(k) => 2_000_001 + 2 * k,
             Self::ReleaseRevision(k) => 4000 + k,
@@ -364,6 +381,11 @@ impl SPart {
                 | Self::Pause(_)
                 | Self::PauseOff
                 | Self::Logout
+                | Self::ClickerGolden
+                | Self::ClickerUpgrade(_)
+                | Self::ClickerGenerator(_)
+                | Self::ClickerReset
+                | Self::ClickerResetCancel
         )
     }
 
@@ -498,6 +520,7 @@ pub enum Page {
     WhatsNew,
     Feedback,
     Connection,
+    Clicker,
 }
 
 pub struct Settings {
@@ -528,6 +551,9 @@ pub struct Settings {
     /// The version reads "Copied" until `TIMER_VERSION_COPIED`.
     pub version_copied: bool,
     pub slides: Slides<SPart>,
+    pub clicker_taps: u8,
+    pub clicker_unlocked: bool,
+    pub clicker: Option<clicker::ClickerState>,
 }
 
 impl Settings {
@@ -552,6 +578,9 @@ impl Settings {
             notice: String::new(),
             version_copied: false,
             slides: Slides::default(),
+            clicker_taps: 0,
+            clicker_unlocked: clicker::is_unlocked(),
+            clicker: None,
         }
     }
 
@@ -600,6 +629,17 @@ impl Settings {
             SPart::Sample(e) => {
                 audio.is_some_and(|a| a.mic == Mic::Ready || a.mic == Mic::Playing(e))
             }
+            SPart::ClickerUpgrade(k) => self.clicker.as_ref().is_some_and(|c| {
+                c.game
+                    .visible_upgrades()
+                    .get(k)
+                    .is_some_and(|u| c.game.capers >= u.cost)
+            }),
+            SPart::ClickerGenerator(k) => self.clicker.as_ref().is_some_and(|c| {
+                caper_client::clicker::GENERATORS
+                    .get(k)
+                    .is_some_and(|g| c.game.capers >= c.game.generator_cost(g))
+            }),
             SPart::Meter => false,
             _ => true,
         }
@@ -639,7 +679,15 @@ impl Settings {
             SPart::Close if self.page == Page::WhatsNew => "Close What’s new".into(),
             SPart::Close if self.page == Page::Feedback => "Close feedback".into(),
             SPart::Close if self.page == Page::Connection => "Close connection details".into(),
+            SPart::Close if self.page == Page::Clicker => "Close Caper Clicker".into(),
             SPart::Close => "Close settings".into(),
+            SPart::ClickerSecret => {
+                if self.clicker_unlocked {
+                    "Open Caper Clicker".into()
+                } else {
+                    "Suspicious caper".into()
+                }
+            }
             SPart::CopyVersion if !self.snap.version_copied => {
                 caper_client::updates::InstalledVersion::current().accessible_name
             }
@@ -752,7 +800,14 @@ impl Settings {
         if let (Page::Inbox, Some(inbox)) = (self.page, &snap.inbox) {
             b.inbox(inbox)?;
         } else if self.page == Page::Settings {
-            b.settings(&snap, &self.notice)?;
+            b.settings(
+                &snap,
+                &self.notice,
+                self.clicker_taps,
+                self.clicker_unlocked,
+            )?;
+        } else if let (Page::Clicker, Some(clicker)) = (self.page, &self.clicker) {
+            b.clicker(clicker)?;
         } else if let (Page::WhatsNew, Some(history)) = (self.page, &snap.highlights) {
             b.highlights(history)?;
         } else if let Some(support) = &snap.support {
@@ -791,7 +846,13 @@ impl Settings {
 
 impl Builder<'_> {
     /// Settings' sections, in every client's order.
-    fn settings(&mut self, snap: &Snapshot, notice: &str) -> Result<()> {
+    fn settings(
+        &mut self,
+        snap: &Snapshot,
+        notice: &str,
+        clicker_taps: u8,
+        clicker_unlocked: bool,
+    ) -> Result<()> {
         let b = self;
         let inner = b.inner;
         if snap.account {
@@ -1013,7 +1074,35 @@ impl Builder<'_> {
             b.y += dh;
         }
         b.separator();
+        let about_y = b.y;
         b.text("About", Style::Section)?;
+        let secret_size = 22.0;
+        b.items.push(Item {
+            part: SPart::ClickerSecret,
+            rect: (
+                (b.inner - secret_size).max(0.0),
+                about_y - 3.0,
+                secret_size,
+                secret_size,
+            ),
+            text: if clicker_unlocked {
+                "Open Caper Clicker".into()
+            } else {
+                "Suspicious caper".into()
+            },
+            style: Style::Label,
+            face: None,
+        });
+        if clicker_taps > 0 && !clicker_unlocked {
+            b.text(
+                if clicker_taps == 1 {
+                    "psst…"
+                } else {
+                    "one more…"
+                },
+                Style::Detail,
+            )?;
+        }
         b.y += 6.0;
         let installed = caper_client::updates::InstalledVersion::current();
         if installed.copy_text.is_none() {
@@ -1263,6 +1352,7 @@ impl Settings {
                 }
                 Page::Feedback => "Feedback",
                 Page::Connection => "Connection details",
+                Page::Clicker => "Caper Clicker",
             };
             let title = g.layout(&gfx::wide(heading), &g.formats.dialog_title, 1e6)?;
             text::draw(dc, &title, cx + PAD, cy + 22.0, &g.brushes.text);
@@ -1571,6 +1661,26 @@ impl Settings {
                 let pressed = self.pressed == Some(part) && hover;
                 draw_theme_card(g, dc, r, is_paper, selected, hover, pressed)?;
             }
+            SPart::ClickerSecret => {
+                let alpha = if hover {
+                    0.9
+                } else if self.clicker_unlocked {
+                    0.72
+                } else {
+                    0.34
+                };
+                let cx = x + w / 2.0;
+                let cy = y + h / 2.0;
+                unsafe {
+                    let dot = dc.CreateSolidColorBrush(&gfx::color(0x638E46, alpha), None)?;
+                    fill_round(dc, rect(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5), 4.5, &dot);
+                }
+            }
+            SPart::ClickerMascot => {
+                if let Some(c) = &self.clicker {
+                    crate::squishy::draw(g, dc, r, &c.squishy)?;
+                }
+            }
             part if part.is_button() => {
                 let state = if !enabled {
                     0
@@ -1583,7 +1693,7 @@ impl Settings {
                 };
                 let (label, tone) = match part {
                     SPart::Sample(e) => (self.sample_label(e), Tone::Secondary),
-                    SPart::MicTest => (item.text.as_str(), Tone::Primary),
+                    SPart::MicTest | SPart::ClickerGolden => (item.text.as_str(), Tone::Primary),
                     _ => (item.text.as_str(), Tone::Secondary),
                 };
                 if let Some(icon) = part.icon() {
@@ -2144,7 +2254,7 @@ impl App {
         let back = self
             .settings
             .as_ref()
-            .filter(|s| s.page == Page::Connection)
+            .filter(|s| matches!(s.page, Page::Connection | Page::Clicker))
             .and(self.settings_back);
         self.close_settings();
         if let Some(part) = back {
@@ -2160,9 +2270,20 @@ impl App {
     }
 
     pub fn close_settings(&mut self) {
-        if let Some(s) = self.settings.take() {
-            if s.page == Page::Connection {
+        if let Some(mut s) = self.settings.take() {
+            if matches!(s.page, Page::Connection | Page::Clicker) {
                 self.settings_back = None;
+            }
+            if s.page == Page::Clicker {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
+                }
+                if let Some(c) = &mut s.clicker {
+                    c.save();
+                    if let (Some((squishes, flings)), Some(live)) = (c.flush(), &self.live) {
+                        live.report_squishes(squishes, flings);
+                    }
+                }
             }
             if matches!(s.page, Page::Feedback | Page::Connection) {
                 unsafe {
@@ -2418,6 +2539,68 @@ impl App {
                 }
                 return;
             }
+            SPart::ClickerSecret => {
+                if s.clicker_unlocked {
+                    return self.open_clicker();
+                }
+                s.clicker_taps = s.clicker_taps.saturating_add(1);
+                if s.clicker_taps >= 3 {
+                    s.clicker_taps = 0;
+                    s.clicker_unlocked = true;
+                    clicker::mark_unlocked();
+                    return self.open_clicker();
+                }
+            }
+            SPart::ClickerMascot => {
+                let flung = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let flush = s.clicker.as_mut().and_then(|c| c.poke(flung));
+                if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
+                    live.report_squishes(squishes, flings);
+                }
+            }
+            SPart::ClickerGolden => {
+                if let Some(c) = &mut s.clicker
+                    && let Some((msg, _)) = c.game.claim_golden()
+                {
+                    c.banner = msg;
+                    c.save();
+                }
+            }
+            SPart::ClickerUpgrade(k) => {
+                if let Some(c) = &mut s.clicker
+                    && let Some(up_id) = c.game.visible_upgrades().get(k).map(|u| u.id)
+                    && c.game.buy_upgrade(up_id)
+                {
+                    c.banner.clear();
+                    c.save();
+                }
+            }
+            SPart::ClickerGenerator(k) => {
+                if let Some(c) = &mut s.clicker
+                    && let Some(def) = caper_client::clicker::GENERATORS.get(k)
+                    && c.game.buy_generator(def.id)
+                {
+                    c.save();
+                }
+            }
+            SPart::ClickerResetCancel => {
+                if let Some(c) = &mut s.clicker {
+                    c.confirm_reset = false;
+                }
+            }
+            SPart::ClickerReset => {
+                if let Some(c) = &mut s.clicker {
+                    if c.confirm_reset {
+                        c.confirm_reset = false;
+                        c.game.reset_game();
+                        c.banner = "Jar rinsed clean. Fresh brine!".into();
+                        c.last_earned.clear();
+                        c.save();
+                    } else {
+                        c.confirm_reset = true;
+                    }
+                }
+            }
             SPart::Text(_) => {}
             _ => {
                 let voice = !s.snap.voice_started;
@@ -2456,6 +2639,37 @@ impl App {
         self.settings_changed();
     }
 
+    fn open_clicker(&mut self) {
+        self.settings_back = Some(SPart::ClickerSecret);
+        if let Some(s) = &mut self.settings {
+            s.page = Page::Clicker;
+            s.scroll = 0.0;
+            s.top = None;
+            s.hover = None;
+            s.pressed = None;
+            s.focus = Some(SPart::Close);
+            s.clicker = Some(clicker::ClickerState::load());
+        }
+        unsafe {
+            SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
+        }
+        self.settings_changed();
+    }
+
+    pub fn clicker_tick(&mut self) {
+        let Some(s) = self.settings.as_mut().filter(|s| s.page == Page::Clicker) else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
+            }
+            return;
+        };
+        let flush = s.clicker.as_mut().and_then(clicker::ClickerState::step);
+        if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
+            live.report_squishes(squishes, flings);
+        }
+        self.settings_changed();
+    }
+
     /// Settings' version reads its label again after "Copied".
     pub fn version_copied_tick(&mut self) {
         unsafe {
@@ -2486,6 +2700,22 @@ impl App {
                     }
                     return done;
                 }
+                if s.page == Page::Clicker
+                    && let Some(bounds) = s.part_rect(SPart::ClickerMascot)
+                    && let Some(c) = &mut s.clicker
+                {
+                    if c.dragging || contains(bounds, x, y) {
+                        let (nx, ny) = crate::squishy::to_normalized(x, y, bounds);
+                        c.move_pointer(nx, ny);
+                        self.dirty.settings = true;
+                        self.need = true;
+                        if c.dragging {
+                            return done;
+                        }
+                    } else {
+                        c.squishy.leave_pointer();
+                    }
+                }
                 let hover = s.hit(x, y);
                 if hover != s.hover {
                     s.hover = hover;
@@ -2507,6 +2737,19 @@ impl App {
                     }
                     return done;
                 }
+                if part == Some(SPart::ClickerMascot)
+                    && let Some(bounds) = s.part_rect(SPart::ClickerMascot)
+                {
+                    let (nx, ny) = crate::squishy::to_normalized(x, y, bounds);
+                    let flush = s.clicker.as_mut().and_then(|c| c.press(nx, ny));
+                    unsafe { SetCapture(self.hwnd) };
+                    if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
+                        live.report_squishes(squishes, flings);
+                    }
+                    self.dirty.settings = true;
+                    self.need = true;
+                    return done;
+                }
                 if part.is_none() && !s.on_card(x, y) {
                     self.close_settings_refocus();
                 } else {
@@ -2526,11 +2769,31 @@ impl App {
                     }
                     return done;
                 }
+                if pressed == Some(SPart::ClickerMascot) {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    let flush = s.clicker.as_mut().and_then(clicker::ClickerState::release);
+                    if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
+                        live.report_squishes(squishes, flings);
+                    }
+                    self.settings_changed();
+                    return done;
+                }
                 self.dirty.settings = true;
                 self.need = true;
                 if let Some(p) = pressed.filter(|p| s.hit(x, y) == Some(*p)) {
                     self.settings_activate(p);
                 }
+                done
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE if s.pressed == Some(SPart::ClickerMascot) => {
+                s.pressed = None;
+                let flush = s.clicker.as_mut().and_then(clicker::ClickerState::release);
+                if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
+                    live.report_squishes(squishes, flings);
+                }
+                self.settings_changed();
                 done
             }
             WM_MOUSEWHEEL => {

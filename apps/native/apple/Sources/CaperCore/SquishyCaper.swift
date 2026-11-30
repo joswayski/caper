@@ -1168,6 +1168,7 @@ private final class WeakDisplayLinkProxy: NSObject {
 @MainActor public final class UIKitSquishyCaperView: UIView {
     public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public var onSquish: ((Bool) -> Void)?
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }
     }
@@ -1308,14 +1309,19 @@ private final class WeakDisplayLinkProxy: NSObject {
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let wasPressed = engine.pressed
         let flung = engine.release()
-        if flung {
-            reporter.record(squishes: 0, flings: 1)
-            mediumImpact.impactOccurred(intensity: 0.85)
-        } else {
-            lightImpact.impactOccurred(intensity: 0.7)
+        let dizzy = flung || engine.mood == .dizzy
+        if wasPressed {
+            if dizzy {
+                reporter.record(squishes: 0, flings: 1)
+                mediumImpact.impactOccurred(intensity: 0.85)
+            } else {
+                lightImpact.impactOccurred(intensity: 0.7)
+            }
+            onSquish?(dizzy)
+            SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         }
-        SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         setNeedsDisplay()
     }
 
@@ -1334,26 +1340,31 @@ public struct SquishyCaperView: UIViewRepresentable {
     public var error: Bool
     public var onReportSquishes: ((Int, Int) -> Void)?
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public var onSquish: ((Bool) -> Void)?
     public init(
         error: Bool = false,
         onReportSquishes: ((Int, Int) -> Void)? = nil,
-        onCaptionChange: ((String?, CGFloat) -> Void)? = nil
+        onCaptionChange: ((String?, CGFloat) -> Void)? = nil,
+        onSquish: ((Bool) -> Void)? = nil
     ) {
         self.error = error
         self.onReportSquishes = onReportSquishes
         self.onCaptionChange = onCaptionChange
+        self.onSquish = onSquish
     }
     public func makeUIView(context: Context) -> UIKitSquishyCaperView {
         let view = UIKitSquishyCaperView()
         view.setError(error)
         view.onReportSquishes = onReportSquishes
         view.onCaptionChange = onCaptionChange
+        view.onSquish = onSquish
         return view
     }
     public func updateUIView(_ uiView: UIKitSquishyCaperView, context: Context) {
         uiView.setError(error)
         uiView.onReportSquishes = onReportSquishes
         uiView.onCaptionChange = onCaptionChange
+        uiView.onSquish = onSquish
     }
 }
 #else
@@ -1395,6 +1406,7 @@ public struct SquishyCaperView: UIViewRepresentable {
 @MainActor public final class AppKitSquishyCaperView: NSView {
     public let engine = SquishyCaperEngine(reducedMotion: CaperAccessibility.reduceMotion)
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public var onSquish: ((Bool) -> Void)?
     public var onReportSquishes: ((Int, Int) -> Void)? {
         didSet { reporter.onFlush = onReportSquishes }
     }
@@ -1535,8 +1547,10 @@ public struct SquishyCaperView: UIViewRepresentable {
 
     private func finishRelease() {
         guard engine.pressed else { return }
-        engine.release()
-        if engine.mood == .dizzy { reporter.record(squishes: 0, flings: 1) }
+        let flung = engine.release()
+        let dizzy = flung || engine.mood == .dizzy
+        if dizzy { reporter.record(squishes: 0, flings: 1) }
+        onSquish?(dizzy)
         SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         needsDisplay = true
     }
@@ -1581,7 +1595,9 @@ public struct SquishyCaperView: UIViewRepresentable {
     public override func keyDown(with event: NSEvent) {
         if event.characters == " " || event.keyCode == 36 {
             engine.poke(fling: event.modifierFlags.contains(.shift))
-            reporter.record(squishes: 1, flings: engine.mood == .dizzy ? 1 : 0)
+            let dizzy = engine.mood == .dizzy
+            reporter.record(squishes: 1, flings: dizzy ? 1 : 0)
+            onSquish?(dizzy)
             SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
             needsDisplay = true
         } else {
@@ -1599,26 +1615,31 @@ public struct SquishyCaperView: NSViewRepresentable {
     public var error: Bool
     public var onReportSquishes: ((Int, Int) -> Void)?
     public var onCaptionChange: ((String?, CGFloat) -> Void)?
+    public var onSquish: ((Bool) -> Void)?
     public init(
         error: Bool = false,
         onReportSquishes: ((Int, Int) -> Void)? = nil,
-        onCaptionChange: ((String?, CGFloat) -> Void)? = nil
+        onCaptionChange: ((String?, CGFloat) -> Void)? = nil,
+        onSquish: ((Bool) -> Void)? = nil
     ) {
         self.error = error
         self.onReportSquishes = onReportSquishes
         self.onCaptionChange = onCaptionChange
+        self.onSquish = onSquish
     }
     public func makeNSView(context: Context) -> AppKitSquishyCaperView {
         let view = AppKitSquishyCaperView()
         view.setError(error)
         view.onReportSquishes = onReportSquishes
         view.onCaptionChange = onCaptionChange
+        view.onSquish = onSquish
         return view
     }
     public func updateNSView(_ nsView: AppKitSquishyCaperView, context: Context) {
         nsView.setError(error)
         nsView.onReportSquishes = onReportSquishes
         nsView.onCaptionChange = onCaptionChange
+        nsView.onSquish = onSquish
     }
 }
 #endif

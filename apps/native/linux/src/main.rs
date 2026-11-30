@@ -4,6 +4,7 @@
 mod animate;
 mod app;
 mod autoscroll;
+mod clicker;
 mod composing;
 mod content;
 mod file_drop;

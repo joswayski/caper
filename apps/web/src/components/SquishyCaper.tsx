@@ -52,6 +52,7 @@ export interface SquishyInteractionEvent {
   type: "hover" | "leave" | "press" | "release" | "poke";
   pokes: number;
   flung?: boolean;
+  mood?: SquishyMood;
 }
 
 export interface SquishyCaperProps {
@@ -87,27 +88,46 @@ const REPORT_IDLE_MS = 2_000;
 const MAX_REPORT_BATCH = 200;
 const WINDOW_GAZE_IDLE_MS = 1_600;
 
+const REPORTABLE_MOODS = new Set<SquishyMood>([
+  "happy",
+  "giggle",
+  "surprised",
+  "shy",
+  "blep",
+  "love",
+  "smug",
+  "starry",
+  "sleepy",
+  "dizzy",
+]);
+
 function releaseSoundFor(mood: SquishyMood): SquishySoundKind {
   if (mood === "dizzy") return "dizzy";
   if (mood === "blep") return "blep";
   return "boing";
 }
 
-function sendSquishBatch(client: "web", squishes: number, flings: number) {
+function sendSquishBatch(client: "web", squishes: number, flings: number, moods: Record<string, number>) {
   if (typeof fetch !== "function" || (squishes <= 0 && flings <= 0)) return;
   let remainingSquishes = squishes;
   let remainingFlings = flings;
+  let pendingMoods: Record<string, number> | null = Object.keys(moods).length > 0 ? moods : null;
   while (remainingSquishes > 0 || remainingFlings > 0) {
     const batchSquishes = Math.min(remainingSquishes, MAX_REPORT_BATCH);
     const batchFlings = Math.min(remainingFlings, MAX_REPORT_BATCH);
     remainingSquishes -= batchSquishes;
     remainingFlings -= batchFlings;
+    const body: Record<string, unknown> = { squishes: batchSquishes, flings: batchFlings, client };
+    if (pendingMoods) {
+      body.moods = pendingMoods;
+      pendingMoods = null;
+    }
     void fetch("/api/squishes", {
       method: "POST",
       credentials: "include",
       keepalive: true,
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ squishes: batchSquishes, flings: batchFlings, client }),
+      body: JSON.stringify(body),
     }).catch(() => {});
   }
 }
@@ -422,6 +442,7 @@ export default function SquishyCaper({
   reportClientRef.current = reportClient;
   const pendingSquishesRef = useRef(0);
   const pendingFlingsRef = useRef(0);
+  const pendingMoodsRef = useRef<Record<string, number>>({});
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const flushPendingSquishes = () => {
@@ -432,17 +453,27 @@ export default function SquishyCaper({
     const client = reportClientRef.current;
     const squishes = pendingSquishesRef.current;
     const flings = pendingFlingsRef.current;
+    const moods = pendingMoodsRef.current;
     pendingSquishesRef.current = 0;
     pendingFlingsRef.current = 0;
+    pendingMoodsRef.current = {};
     if (!client || (squishes === 0 && flings === 0)) return;
-    sendSquishBatch(client, squishes, flings);
+    sendSquishBatch(client, squishes, flings, moods);
   };
 
-  const recordSquishEvent = (squishes: number, flings: number) => {
-    if (!reportClientRef.current || (squishes === 0 && flings === 0)) return;
+  const recordSquishEvent = (squishes: number, flings: number, mood?: SquishyMood) => {
+    if (!reportClientRef.current || (squishes === 0 && flings === 0 && !mood)) return;
     pendingSquishesRef.current += squishes;
     pendingFlingsRef.current += flings;
-    if (pendingSquishesRef.current >= MAX_REPORT_BATCH || pendingFlingsRef.current >= MAX_REPORT_BATCH) {
+    if (mood && REPORTABLE_MOODS.has(mood)) {
+      pendingMoodsRef.current[mood] = (pendingMoodsRef.current[mood] ?? 0) + 1;
+    }
+    const moodSum = Object.values(pendingMoodsRef.current).reduce((a, b) => a + b, 0);
+    if (
+      pendingSquishesRef.current >= MAX_REPORT_BATCH ||
+      pendingFlingsRef.current >= MAX_REPORT_BATCH ||
+      moodSum >= MAX_REPORT_BATCH
+    ) {
       flushPendingSquishes();
       return;
     }
@@ -717,8 +748,8 @@ export default function SquishyCaper({
     const state = stateRef.current;
     if (!state || !state.pressed) return;
     const result = releaseSquishy(state);
-    if (state.mood === "dizzy") recordSquishEvent(0, 1);
-    onInteractionRef.current?.({ type: "release", pokes: result.pokes, flung: result.flung });
+    recordSquishEvent(0, state.mood === "dizzy" ? 1 : 0, state.mood);
+    onInteractionRef.current?.({ type: "release", pokes: result.pokes, flung: result.flung, mood: state.mood });
     playSquishySound(releaseSoundFor(state.mood), state.pokes, mutedRef.current);
     syncDomRef.current();
   };
@@ -875,10 +906,11 @@ export default function SquishyCaper({
     if (event.key === " " || event.key === "Enter") {
       event.preventDefault();
       pokeSquishy(stateRef.current!, event.shiftKey);
-      const flung = stateRef.current!.mood === "dizzy";
-      recordSquishEvent(1, flung ? 1 : 0);
-      onInteractionRef.current?.({ type: "poke", pokes: stateRef.current!.pokes, flung });
-      playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
+      const mood = stateRef.current!.mood;
+      const flung = mood === "dizzy";
+      recordSquishEvent(1, flung ? 1 : 0, mood);
+      onInteractionRef.current?.({ type: "poke", pokes: stateRef.current!.pokes, flung, mood });
+      playSquishySound(releaseSoundFor(mood), stateRef.current!.pokes, mutedRef.current);
       syncDomRef.current();
     }
   };

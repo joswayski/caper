@@ -1,4 +1,5 @@
 #if os(iOS)
+import SwiftUI
 import UIKit
 
 /// iPhone Settings, opened from the account gear: one full-screen page with
@@ -20,6 +21,8 @@ import UIKit
     private var dateChoices: [UIKitSettingsChoice] = []
     private var timeChoices: [UIKitSettingsChoice] = []
     private var leaving = false
+    private var clickerTaps = 0
+    private let clickerHint = UIKitMessageDialog.label("", size: 11)
 
     init(model: AppModel, close: @escaping () -> Void) {
         self.model = model
@@ -115,10 +118,26 @@ import UIKit
         privacy.accessibilityIdentifier = "open-privacy"
         section("Privacy & blocked accounts", [privacy])
 
-        // About
+        // About (with a tiny hidden Caper Clicker Easter egg tucked in the heading)
         let whatsNew = Self.button("What’s new") { [weak self] in self?.model.whatsNew.open() }
         whatsNew.accessibilityIdentifier = "open-whats-new"
-        section("About", [version, whatsNew])
+        let aboutHeading = Self.label("About", size: 12, bold: true)
+        aboutHeading.textColor = UIColor(CaperTheme.muted); aboutHeading.accessibilityTraits = .header
+        clickerHint.textColor = UIColor(CaperTheme.terracottaBright)
+        clickerHint.isHidden = true
+        let secret = UIButton(type: .system)
+        secret.setTitle("●", for: .normal)
+        secret.titleLabel?.font = .systemFont(ofSize: 10, weight: .bold)
+        secret.tintColor = UIColor(CaperTheme.green).withAlphaComponent(CaperClickerEngine.isEasterEggUnlocked ? 0.72 : 0.34)
+        secret.accessibilityLabel = CaperClickerEngine.isEasterEggUnlocked ? "Open Caper Clicker" : "Suspicious caper"
+        secret.accessibilityIdentifier = "settings-caper-clicker-easter-egg"
+        secret.addAction(UIAction { [weak self] _ in self?.tapClickerSecret(secret) }, for: .touchUpInside)
+        let aboutHeader = UIStackView(arrangedSubviews: [aboutHeading, clickerHint, UIView(), secret])
+        aboutHeader.axis = .horizontal; aboutHeader.spacing = 6; aboutHeader.alignment = .center
+        let aboutStack = UIStackView(arrangedSubviews: [aboutHeader, version, whatsNew])
+        aboutStack.axis = .vertical; aboutStack.spacing = 8
+        body.addArrangedSubview(aboutStack)
+        body.setCustomSpacing(22, after: aboutStack)
 
         // Log out: Settings closes first, so it never stays over sign-in.
         let logOut = Self.button("Log out") { [weak self] in self?.logOut() }
@@ -179,6 +198,35 @@ import UIKit
     private func open(_ item: WorkspaceSheet) {
         guard let navigation = navigationController, navigation.presentedViewController == nil else { return }
         navigation.present(UIKitHosting.workspaceDialog(model: model, item), animated: false)
+    }
+
+    private func tapClickerSecret(_ button: UIButton) {
+        if CaperClickerEngine.isEasterEggUnlocked {
+            openClicker()
+            return
+        }
+        clickerTaps += 1
+        if clickerTaps >= 3 {
+            clickerTaps = 0
+            clickerHint.text = nil
+            clickerHint.isHidden = true
+            CaperClickerEngine.isEasterEggUnlocked = true
+            button.tintColor = UIColor(CaperTheme.green).withAlphaComponent(0.72)
+            button.accessibilityLabel = "Open Caper Clicker"
+            openClicker()
+        } else {
+            clickerHint.text = clickerTaps == 1 ? "psst…" : "one more…"
+            clickerHint.isHidden = false
+        }
+    }
+
+    private func openClicker() {
+        guard let navigation = navigationController, navigation.presentedViewController == nil else { return }
+        let host = UIHostingController(rootView: CaperClickerView(model: model) { [weak navigation] in
+            navigation?.dismiss(animated: !CaperAccessibility.reduceMotion)
+        })
+        host.modalPresentationStyle = .pageSheet
+        navigation.present(host, animated: !CaperAccessibility.reduceMotion)
     }
 
     private func logOut() {
