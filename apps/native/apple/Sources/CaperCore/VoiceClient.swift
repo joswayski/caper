@@ -829,6 +829,13 @@ public final class VoiceClient {
                 subscribed[track.id] = mid
                 participantByMID[mid] = participant.id
                 kindByMID[mid] = track.kind
+                // Watching a share again can reuse its MID, whose transceiver
+                // never reports receiving again: take the receiver's track.
+                let receiver = peer.transceivers.first { $0.mid == mid }?.receiver.track
+                if let video = receiver as? RTCVideoTrack, remoteVideoByMID[mid] == nil { remoteVideoByMID[mid] = video }
+                if let audio = receiver as? RTCAudioTrack, remoteAudioByMID[mid] == nil, track.kind != "microphone" {
+                    remoteAudio.append(audio); remoteAudioByMID[mid] = audio
+                }
                 if let audio = remoteAudioByMID[mid] { applyLocalPlayback(to: audio, participantID: participant.id) }
                 updateScreenVideo()
             }

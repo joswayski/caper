@@ -54,14 +54,14 @@ final class ScreenCapture: NSObject, SCContentSharingPickerObserver, SCStreamOut
     func start(_ filter: SCContentFilter) async throws {
         let stream = SCStream(filter: filter, configuration: configuration(for: filter), delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        lock.lock(); self.stream = stream; lock.unlock()
+        lock.withLock { self.stream = stream }
         try await stream.startCapture()
         // ScreenCaptureKit sends nothing while the screen is still; repeat the
         // last picture each second so someone who starts watching sees it.
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in self?.repeatStill() }
-        lock.lock(); repeater = timer; lock.unlock()
+        lock.withLock { repeater = timer }
         timer.resume()
     }
 

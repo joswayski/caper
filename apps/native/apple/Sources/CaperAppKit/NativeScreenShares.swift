@@ -53,7 +53,7 @@ import CaperCore
                 nextCards[sharer.id] = card; order.append(card)
             }
         }
-        for view in Array(cards.values) + Array(viewers.values) where !order.contains(where: { $0 === view }) {
+        for view in cards.values.map({ $0 as NSView }) + viewers.values.map({ $0 as NSView }) where !order.contains(where: { $0 === view }) {
             (view as? NativeScreenViewer)?.detach()
             view.removeFromSuperview()
         }
