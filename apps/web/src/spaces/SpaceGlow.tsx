@@ -5,9 +5,9 @@ import type { Space } from "./client";
 /*
  * The selected space's liquid glow in the space rail: a plate in the sidebar's
  * colour that melts out of the sidebar around the selected tile, rimmed in the
- * space icon's own colours. Switching spaces flows the plate to the new tile
- * on a spring, coating each tile it passes and picking up its colours; a light
- * sweeps the rim once on arrival. A port of the native clients' reference,
+ * space icon's own colours. Switching spaces is a liquid merge: a drop pulls out
+ * of the tab, glides to the new tile picking up the colours it passes, and sinks
+ * into a tab welling up there; a light sweeps the rim once on arrival. A port of the native clients' reference,
  * apps/native/client/src/space_glow.rs; keep them in step.
  */
 
@@ -23,44 +23,38 @@ const REACH = 150;
 const SPILL = 16;
 /** How wide the gooey necks between the liquid's shapes are. */
 const GOO = 16;
-/** How far around the trailing end its blob reaches. */
-const TAIL_REACH = 60;
-/** The share of a glide the trailing end waits before following. */
-const TAIL_WAIT = 0.12;
+/** How far around the tabs a glide leaves and gathers into their light reaches. */
+const TAB_REACH = 60;
 /** Tiles near the plate that shape it or shade its light. */
 const MAX_TILES = 16;
 const TILE_HALF = 20;
 const TILE_RADIUS = 13;
 
 /**
- * The liquid's motion toward the selected tile. Its leading end glides eased out: it leaves at
- * speed and settles without overshoot, longer for longer trips (about 0.28 s to the next tile, at
- * most 0.42 s). Its trailing end holds back, then eases in and out behind it, so the liquid
- * stretches out of one tile and gathers into the next. A new target mid-flight starts a new glide
- * from where both ends are, the leading end keeping its speed when it already heads that way. A
+ * The liquid's motion toward the selected tile. A drop glides eased out from the tab it leaves
+ * (`from`) to the tab it gathers into (`to`): it leaves at speed and settles without overshoot,
+ * longer for longer trips (about 0.28 s to the next tile, at most 0.42 s). A new target mid-flight
+ * starts a new glide from where the drop is, keeping its speed when it already heads that way. A
  * step covers at most 1/30 s, so a frame the page was too busy to draw slows the glide rather than
  * making it jump.
  */
 export class Glide {
   velocity = 0;
-  /** The trailing end. */
-  tail: number;
-  private from: number;
-  private to: number;
-  private tailFrom: number;
+  /** Where the glide started and where it ends. */
+  from: number;
+  to: number;
   private startVelocity = 0;
   private elapsed = 0;
   private duration = 0;
 
   constructor(public y: number) {
-    this.from = this.to = this.tail = this.tailFrom = y;
+    this.from = this.to = y;
   }
 
   /** Advances `dt` seconds toward `target`. Returns false once settled. */
   step(target: number, dt: number): boolean {
     if (target !== this.to) {
       const span = target - this.y;
-      this.tailFrom = this.tail;
       this.duration = Math.min(0.24 + Math.abs(span) * 0.0008, 0.42);
       // Leaves at twice the average speed (an ease-out), or faster if it is already moving that
       // way; three times is the most that never overshoots.
@@ -82,9 +76,6 @@ export class Glide {
     this.y =
       this.from + span * (3 * t * t - 2 * t ** 3) + this.startVelocity * this.duration * (t ** 3 - 2 * t * t + t);
     this.velocity = (span * (6 * t - 6 * t * t)) / this.duration + this.startVelocity * (3 * t * t - 4 * t + 1);
-    // The trailing end waits a moment, then follows eased in and out.
-    const u = Math.min(1, Math.max(0, (t - TAIL_WAIT) / (1 - TAIL_WAIT)));
-    this.tail = this.tailFrom + (this.to - this.tailFrom) * u * u * (3 - 2 * u);
     return true;
   }
 }
@@ -93,6 +84,18 @@ const smooth = (e0: number, e1: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
 };
+
+/**
+ * How big the glide's three parts are, 0 to 1: the tab it leaves, the drop travelling between,
+ * and the tab it gathers into. The left tab drains back into the sidebar as the drop pulls away
+ * from it; the drop swells out of it and sinks into the new tab, which wells up out of the sidebar
+ * to meet it. At rest only the new tab is left, at full size.
+ */
+export function merge({ y, from, to }: Glide): Rgb {
+  const span = to - from;
+  const p = Math.abs(span) < 0.5 ? 1 : Math.min(1, Math.max(0, (y - from) / span));
+  return [1 - smooth(0, 0.6, p), smooth(0, 0.2, p) * (1 - smooth(0.8, 1, p)), smooth(0.35, 1, p)];
+}
 
 /** The glow colours at plate position `y`, blending between the two nearest tiles. */
 export function colorsAt(tiles: number[], colors: Glow[], y: number): Glow {
@@ -195,8 +198,8 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uTail, uSince, uTime;
-uniform vec3 uA, uB, uSidebar;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uVelocity, uFrom, uTo, uSince, uTime;
+uniform vec3 uA, uB, uSidebar, uMerge;
 uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
 const float REACH = ${REACH.toFixed(1)};
@@ -225,26 +228,25 @@ void main() {
   float beyond = max(p.x - w, 0.);
   p.x = min(p.x, w);
   float qx = p.x - cx, qy = p.y - uY;
-  // The liquid wraps the tiles the whole way: a plate-sized blob at each end, from just inside the
-  // rail's left edge out under the sidebar, and a body between them, joined by gooey necks. As it
-  // stretches the ends slim a little and the body pinches in from the left.
-  float len = abs(uY - uTail);
-  float stretch = ss(0., 40., len);
-  float k = GOO * min(len / 20., 1.) + .01;
-  float left = 6., right = w + 10.;
-  vec2 end = vec2((right - left) * .5, h + 5. - 5. * stretch);
-  float endR = min(uRadius + 2., end.y);
-  float plate = sdBox(vec2(p.x - (left + right) * .5, p.y - uY), end, endR);
-  plate = smin(plate, sdBox(vec2(p.x - (left + right) * .5, p.y - uTail), end, endR), k);
-  float neck = left + 14. * stretch * len / (len + 40.);
-  vec2 body = vec2((right - neck) * .5, len * .5);
-  plate = smin(plate, sdBox(vec2(p.x - (neck + right) * .5, p.y - (uY + uTail) * .5), body, min(uRadius + 2., body.y)), k);
+  // A liquid merge: the tab, from just inside the rail's left edge out under the sidebar, pulls a
+  // drop out of itself that glides to the new tile and sinks into a tab welling up there, joined by
+  // gooey necks while they are close. The tabs grow and shrink toward a point out in the sidebar,
+  // so they melt in and out of it; the drop grows and shrinks about its own centre, inside the
+  // tabs, and stretches as it speeds.
+  vec2 tab = vec2((w + 4.) * .5, h + 5.);
+  float r = uRadius + 2., right = w + 10., sink = w + 40., cTab = right - tab.x;
+  float sl = uMerge.x, sd = uMerge.y, sg = uMerge.z;
+  float plate = sdBox(vec2(p.x - sink - (cTab - sink) * sl, p.y - uFrom), tab * sl, r * sl);
+  vec2 drop = vec2(tab.x, tab.y * (1. + .15 * ss(0., 800., abs(uVelocity)))) * sd;
+  plate = smin(plate, sdBox(vec2(p.x - cTab, p.y - uY), drop, min(r * sd, drop.y)), GOO);
+  plate = smin(plate, sdBox(vec2(p.x - sink - (cTab - sink) * sg, p.y - uTo), tab * sg, r * sg), GOO);
   if (plate > 16. && p.x < w - 12.) { gl_FragColor = vec4(0.); return; }
   float shadow = 1.;
   for (int i = 0; i < ${MAX_TILES}; i++) {
     if (i >= uCount) break;
     float t = uTiles[i];
-    float away = (t - uY) / 22.;
+    // The tiles the glide leaves and gathers into, and those the drop covers, cast none.
+    float away = min(max(abs(t - uY) - tab.y * sd, 0.), min(abs(t - uFrom), abs(t - uTo))) / 22.;
     float other = 1. - exp(-away * away);
     float s = sdBox(vec2(p.x - cx - 1., p.y - t - 3.), vec2(h), uRadius);
     shadow = min(shadow, 1. - .7 * other * exp(-max(s, 0.) / 5.));
@@ -296,7 +298,10 @@ const UNIFORMS = [
   "uHalf",
   "uRadius",
   "uY",
-  "uTail",
+  "uVelocity",
+  "uFrom",
+  "uTo",
+  "uMerge",
   "uSince",
   "uTime",
   "uA",
@@ -411,7 +416,8 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         since += step;
       }
       fast = moving || since < 1.2;
-      const { y, tail } = spring;
+      const { y, velocity, from, to } = spring;
+      const sizes = merge(spring);
 
       const colors = items.map((item) => {
         const url = item.dataset.icon;
@@ -431,12 +437,18 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
           content = Math.max(content, child.offsetTop + child.offsetHeight);
         }
       }
-      // REACH around the leading end, and the trailing end with the plate it drains; whole 64px
-      // steps, so a stretching liquid seldom resizes the canvas.
-      const from = Math.min(y - REACH, tail - TAIL_REACH);
-      const to = Math.max(y + REACH, tail + TAIL_REACH);
-      const band = Math.min(Math.ceil((to - from) / 64) * 64, content);
-      const top = Math.min(Math.max(0, from), content - band);
+      // REACH around the drop, and the tabs it leaves and gathers into while they show; whole 64px
+      // steps, so a gliding liquid seldom resizes the canvas.
+      let [bandTop, bandBottom] = [y - REACH, y + REACH];
+      for (const [tab, size] of [
+        [from, sizes[0]],
+        [to, sizes[2]],
+      ]) {
+        if (size > 0)
+          [bandTop, bandBottom] = [Math.min(bandTop, tab - TAB_REACH), Math.max(bandBottom, tab + TAB_REACH)];
+      }
+      const band = Math.min(Math.ceil((bandBottom - bandTop) / 64) * 64, content);
+      const top = Math.min(Math.max(0, bandTop), content - band);
       const width = rail.clientWidth;
       // Device pixels, so the line stays crisp at any zoom.
       const scale = Math.min(devicePixelRatio || 1, 4);
@@ -460,7 +472,10 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         gl.uniform1f(u.uHalf, TILE_HALF);
         gl.uniform1f(u.uRadius, TILE_RADIUS);
         gl.uniform1f(u.uY, y);
-        gl.uniform1f(u.uTail, tail);
+        gl.uniform1f(u.uVelocity, velocity);
+        gl.uniform1f(u.uFrom, from);
+        gl.uniform1f(u.uTo, to);
+        gl.uniform3fv(u.uMerge, sizes);
         gl.uniform1f(u.uSince, since);
         // A frozen clock under reduced motion; a wrapped one keeps float precision.
         gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);

@@ -89,11 +89,8 @@ internal object SpaceGlow {
     /** How wide the gooey necks between the liquid's shapes are, in points. */
     private const val GOO = 16f
 
-    /** How far around the trailing end its blob reaches. */
-    const val TAIL_REACH = 60f
-
-    /** The share of a glide the trailing end waits before following. */
-    private const val TAIL_WAIT = 0.12f
+    /** How far around the tabs a glide leaves and gathers into their light reaches. */
+    const val TAB_REACH = 60f
 
     /** One frame's inputs. */
     class Frame(
@@ -105,8 +102,8 @@ internal object SpaceGlow {
         /** Every space tile's centre y, top to bottom; tiles sit centred in the rail. */
         val tiles: FloatArray,
         /**
-         * The liquid's leading end and its velocity (points per second), from [Spring]; [tail]
-         * below completes it.
+         * The travelling drop's centre and its velocity (points per second), from [Spring]; [from]
+         * and [to] below complete it.
          */
         val y: Float,
         val velocity: Float,
@@ -118,28 +115,27 @@ internal object SpaceGlow {
         val colors: Pair<Rgb, Rgb>,
         /** The sidebar's colour, which the plate is filled with. */
         val sidebar: Rgb,
-        /** The liquid's trailing end: it parts from [y] as the liquid stretches between tiles. */
-        val tail: Float = y,
+        /** The glide's start and end: the tab it leaves and the tab it gathers into. All meet [y] at rest. */
+        val from: Float = y,
+        val to: Float = y,
     )
 
     /**
-     * The liquid's motion toward the selected tile. Its leading end glides eased out: it leaves at
-     * speed and settles without overshoot, longer for longer trips (about 0.28 s to the next tile, at
-     * most 0.42 s). Its trailing end holds back, then eases in and out behind it, so the liquid
-     * stretches out of one tile and gathers into the next. A new target mid-flight starts a new glide
-     * from where both ends are, the leading end keeping its speed when it already heads that way.
+     * The liquid's motion toward the selected tile. A drop glides eased out from the tab it leaves
+     * ([from]) to the tab it gathers into ([to]): it leaves at speed and settles without overshoot,
+     * longer for longer trips (about 0.28 s to the next tile, at most 0.42 s). A new target mid-flight
+     * starts a new glide from where the drop is, keeping its speed when it already heads that way.
      */
     class Spring private constructor(start: Float) {
         var y = start
             private set
         var velocity = 0f
             private set
-        /** The trailing end. */
-        var tail = start
+        /** Where the glide started and where it ends. */
+        var from = start
             private set
-        private var from = start
-        private var tailFrom = start
-        private var to = start
+        var to = start
+            private set
         private var startVelocity = 0f
         private var elapsed = 0f
         private var duration = 0f
@@ -154,7 +150,6 @@ internal object SpaceGlow {
                 val average = abs(span / duration)
                 val toward = velocity * sign(span)
                 startVelocity = sign(span) * toward.coerceIn(2f * average, 3f * average)
-                tailFrom = tail
                 from = y
                 to = target
                 elapsed = 0f
@@ -164,7 +159,7 @@ internal object SpaceGlow {
             elapsed = min(elapsed + dt.coerceIn(0f, 1f / 30f), duration)
             val t = if (duration > 0f) elapsed / duration else 1f
             if (t >= 1f) {
-                y = target; velocity = 0f; tail = target; from = target; tailFrom = target
+                y = target; velocity = 0f; from = target
                 startVelocity = 0f; elapsed = 0f; duration = 0f
                 return false
             }
@@ -173,15 +168,38 @@ internal object SpaceGlow {
             val (t2, t3) = t * t to t * t * t
             y = from + span * (3f * t2 - 2f * t3) + startVelocity * duration * (t3 - 2f * t2 + t)
             velocity = span * (6f * t - 6f * t2) / duration + startVelocity * (3f * t2 - 4f * t + 1f)
-            // The trailing end waits a moment, then follows eased in and out.
-            val u = ((t - TAIL_WAIT) / (1f - TAIL_WAIT)).coerceIn(0f, 1f)
-            tail = tailFrom + (to - tailFrom) * u * u * (3f - 2f * u)
             return true
         }
 
         companion object {
             fun at(y: Float) = Spring(y)
         }
+    }
+
+    /**
+     * How big the glide's three parts are, 0 to 1: the tab it leaves, the drop travelling between, and
+     * the tab it gathers into. The left tab drains back into the sidebar as the drop pulls away from
+     * it; the drop swells out of it and sinks into the new tab, which wells up out of the sidebar to
+     * meet it. At rest only the new tab is left, at full size.
+     */
+    fun merge(f: Frame): FloatArray {
+        val span = f.to - f.from
+        val p = if (abs(span) < 0.5f) 1f else ((f.y - f.from) / span).coerceIn(0f, 1f)
+        return floatArrayOf(
+            1f - smoothstep(0f, 0.6f, p),
+            smoothstep(0f, 0.2f, p) * (1f - smoothstep(0.8f, 1f, p)),
+            smoothstep(0.35f, 1f, p),
+        )
+    }
+
+    /** The rows of the rail a frame draws, in points: [REACH] around the drop, and the tabs it leaves and gathers into while they show. */
+    fun band(f: Frame): Pair<Float, Float> {
+        val (left, _, gather) = merge(f)
+        var top = f.y - REACH
+        var bottom = f.y + REACH
+        if (left > 0f) { top = min(top, f.from - TAB_REACH); bottom = max(bottom, f.from + TAB_REACH) }
+        if (gather > 0f) { top = min(top, f.to - TAB_REACH); bottom = max(bottom, f.to + TAB_REACH) }
+        return top to bottom
     }
 
     /**
@@ -266,29 +284,30 @@ internal object SpaceGlow {
         val cx = w * 0.5f
         val qx = px - cx
         val qy = py - f.y
-        // The liquid wraps the tiles the whole way: a plate-sized blob at each end, from just inside
-        // the rail's left edge out under the sidebar, and a body between them, joined by gooey necks.
-        // As it stretches the ends slim a little and the body pinches in from the left.
-        val length = abs(f.y - f.tail)
-        val stretch = smoothstep(0f, 40f, length)
-        val k = GOO * min(length / 20f, 1f) + 0.01f
-        val left = 6f
+        // A liquid merge: the tab, from just inside the rail's left edge out under the sidebar, pulls a
+        // drop out of itself that glides to the new tile and sinks into a tab welling up there, joined
+        // by gooey necks while they are close. The tabs grow and shrink toward a point out in the
+        // sidebar, so they melt in and out of it; the drop grows and shrinks about its own centre,
+        // inside the tabs, and stretches as it speeds.
+        val (sl, sd, sg) = merge(f)
+        val halfW = (w + 4f) * 0.5f
+        val halfH = h + 5f
+        val r = f.tileRadius + 2f
         val right = w + 10f
-        val endH = h + 5f - 5f * stretch
-        val endR = min(f.tileRadius + 2f, endH)
-        var plate = sdBox(px - (left + right) * 0.5f, py - f.y, (right - left) * 0.5f, endH, endR)
-        plate = smin(plate, sdBox(px - (left + right) * 0.5f, py - f.tail, (right - left) * 0.5f, endH, endR), k)
-        val neck = left + 14f * stretch * length / (length + 40f)
-        val halfLen = length * 0.5f
-        plate = smin(plate, sdBox(px - (neck + right) * 0.5f, py - (f.y + f.tail) * 0.5f, (right - neck) * 0.5f, halfLen,
-            min(f.tileRadius + 2f, halfLen)), k)
+        val sink = w + 40f
+        val cTab = right - halfW
+        var plate = sdBox(px - sink - (cTab - sink) * sl, py - f.from, halfW * sl, halfH * sl, r * sl)
+        val dh = halfH * (1f + 0.15f * smoothstep(0f, 800f, abs(f.velocity))) * sd
+        plate = smin(plate, sdBox(px - cTab, py - f.y, halfW * sd, dh, min(r * sd, dh)), GOO)
+        plate = smin(plate, sdBox(px - sink - (cTab - sink) * sg, py - f.to, halfW * sg, halfH * sg, r * sg), GOO)
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there).
         if (plate > 16f && px < w - 12f) return FloatArray(8)
         var shadow = 1f
         for (t in tiles) {
-            // Every other tile casts a soft shadow on the light, from slightly above.
-            val away = (t - f.y) / 22f
+            // Every other tile casts a soft shadow on the light, from slightly above; the tiles the
+            // glide leaves and gathers into, and those the drop covers, do not.
+            val away = min(max(abs(t - f.y) - halfH * sd, 0f), min(abs(t - f.from), abs(t - f.to))) / 22f
             val other = 1f - exp(-away * away)
             val s = sdBox(px - cx - 1f, py - t - 3f, h, h, f.tileRadius)
             shadow = min(shadow, 1f - 0.7f * other * exp(-max(s, 0f) / 5f))
@@ -421,7 +440,10 @@ uniform float tileHalf;
 uniform float tileRadius;
 uniform float tiles[$MAX_TILES];
 uniform float plateY;
-uniform float tail;
+uniform float velocity;
+uniform float fromY;
+uniform float toY;
+uniform float3 mergeSizes;
 uniform float sinceSelect;
 uniform float time;
 uniform float3 colorA;
@@ -497,26 +519,26 @@ half4 main(float2 fragCoord) {
     float cx = w * 0.5;
     float qx = px - cx;
     float qy = py - plateY;
-    float len = abs(plateY - tail);
-    float stretch = smoothstepClamped(0.0, 40.0, len);
-    float k = GOO * min(len / 20.0, 1.0) + 0.01;
-    float left = 6.0;
+    float sl = mergeSizes.x;
+    float sd = mergeSizes.y;
+    float sg = mergeSizes.z;
+    float halfW = (w + 4.0) * 0.5;
+    float halfH = h + 5.0;
+    float r = tileRadius + 2.0;
     float right = w + 10.0;
-    float endH = h + 5.0 - 5.0 * stretch;
-    float endR = min(tileRadius + 2.0, endH);
-    float plate = sdBox(px - (left + right) * 0.5, py - plateY, (right - left) * 0.5, endH, endR);
-    plate = smin(plate, sdBox(px - (left + right) * 0.5, py - tail, (right - left) * 0.5, endH, endR), k);
-    float neck = left + 14.0 * stretch * len / (len + 40.0);
-    float halfLen = len * 0.5;
-    plate = smin(plate, sdBox(px - (neck + right) * 0.5, py - (plateY + tail) * 0.5, (right - neck) * 0.5, halfLen,
-        min(tileRadius + 2.0, halfLen)), k);
+    float sink = w + 40.0;
+    float cTab = right - halfW;
+    float plate = sdBox(px - sink - (cTab - sink) * sl, py - fromY, halfW * sl, halfH * sl, r * sl);
+    float dh = halfH * (1.0 + 0.15 * smoothstepClamped(0.0, 800.0, abs(velocity))) * sd;
+    plate = smin(plate, sdBox(px - cTab, py - plateY, halfW * sd, dh, min(r * sd, dh)), GOO);
+    plate = smin(plate, sdBox(px - sink - (cTab - sink) * sg, py - toY, halfW * sg, halfH * sg, r * sg), GOO);
     if (plate > 16.0 && px < w - 12.0) {
         return half4(0.0);
     }
     float shadow = 1.0;
     for (int i = 0; i < $MAX_TILES; i++) {
         float t = tiles[i];
-        float away = (t - plateY) / 22.0;
+        float away = min(max(abs(t - plateY) - halfH * sd, 0.0), min(abs(t - fromY), abs(t - toY))) / 22.0;
         float other = 1.0 - exp(-away * away);
         float s = sdBox(px - cx - 1.0, py - t - 3.0, h, h, tileRadius);
         shadow = min(shadow, 1.0 - 0.7 * other * exp(-max(s, 0.0) / 5.0));
@@ -574,16 +596,18 @@ private class GlowShader {
         shader.setFloatUniform("tileRadius", f.tileRadius)
         shader.setFloatUniform("tiles", near)
         shader.setFloatUniform("plateY", f.y)
-        shader.setFloatUniform("tail", f.tail)
+        shader.setFloatUniform("velocity", f.velocity)
+        shader.setFloatUniform("fromY", f.from)
+        shader.setFloatUniform("toY", f.to)
+        val sizes = SpaceGlow.merge(f)
+        shader.setFloatUniform("mergeSizes", sizes[0], sizes[1], sizes[2])
         shader.setFloatUniform("sinceSelect", f.sinceSelect)
         shader.setFloatUniform("time", f.time)
         shader.setFloatUniform("colorA", a.r, a.g, a.b)
         shader.setFloatUniform("colorB", b.r, b.g, b.b)
         shader.setFloatUniform("sidebar", f.sidebar.r, f.sidebar.g, f.sidebar.b)
         // The rail and the spill past its edge, which the rail's zIndex draws over the sidebar.
-        // REACH around the leading end, and the trailing end with the plate it drains.
-        val top = min(f.y - SpaceGlow.REACH, f.tail - SpaceGlow.TAIL_REACH)
-        val bottom = max(f.y + SpaceGlow.REACH, f.tail + SpaceGlow.TAIL_REACH)
+        val (top, bottom) = SpaceGlow.band(f)
         drawRect(brush, Offset(0f, top * density), Size(size.width + SpaceGlow.SPILL * density, (bottom - top) * density))
     }
 }
@@ -640,7 +664,8 @@ private class SpaceGlowMotion {
     var placed by mutableStateOf(false)
     var y by mutableFloatStateOf(0f)
     var velocity by mutableFloatStateOf(0f)
-    var tail by mutableFloatStateOf(0f)
+    var from by mutableFloatStateOf(0f)
+    var to by mutableFloatStateOf(0f)
     var sinceSelect by mutableFloatStateOf(SWEEP_DONE)
     var time by mutableFloatStateOf(0f)
     private var selection: String? = null
@@ -671,7 +696,8 @@ private class SpaceGlowMotion {
             if (!placed || still) {
                 y = goal
                 velocity = 0f
-                tail = goal
+                from = goal
+                to = goal
                 glide = SpaceGlow.Spring.at(goal)
                 placed = true
             }
@@ -691,7 +717,8 @@ private class SpaceGlowMotion {
                 glide.step(goal, dt)
                 y = glide.y
                 velocity = glide.velocity
-                tail = glide.tail
+                from = glide.from
+                to = glide.to
             }
             sinceSelect = min(sinceSelect + dt, SWEEP_DONE)
             time += dt
@@ -731,7 +758,8 @@ private class SpaceGlowMotion {
             y = y, velocity = motion.velocity, sinceSelect = motion.sinceSelect, time = motion.time,
             colors = SpaceGlow.colorsAt(tiles, placed.map { SpaceGlowColors[it.iconAsset] }, y),
             sidebar = SpaceGlow.Rgb(SurfaceSidebar.red, SurfaceSidebar.green, SurfaceSidebar.blue),
-            tail = motion.tail,
+            from = motion.from,
+            to = motion.to,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) shader.draw(this, frame) else drawStaticGlow(frame)
     }

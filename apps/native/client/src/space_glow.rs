@@ -1,9 +1,9 @@
 //! The selected space's liquid glow in the space rail, as web's
 //! `apps/web/src/spaces/spaceGlow.ts` shader: a plate in the sidebar's colour
 //! that melts out of the sidebar around the selected tile, rimmed in the space
-//! icon's own colours. Switching spaces flows the plate to the new tile on a
-//! spring, coating each tile it passes and picking up its colours; a light
-//! sweeps the rim once on arrival. Tiles cast soft shadows on the light.
+//! icon's own colours. Switching spaces is a liquid merge: a drop pulls out
+//! of the tab, glides to the new tile picking up the colours it passes, and
+//! sinks into a tab welling up there; a light sweeps the rim once on arrival. Tiles cast soft shadows on the light.
 //!
 //! [`render`] rasterises one frame into premultiplied RGBA for the band of the
 //! rail around the plate, so callers only redraw a small image. Coordinates are
@@ -52,12 +52,13 @@ pub struct Frame<'a> {
     pub tile_radius: f32,
     /// Every space tile's centre y, top to bottom; tiles sit centred in the rail.
     pub tiles: &'a [f32],
-    /// The liquid's leading end and its velocity (points per second), and
-    /// its trailing end, from [`Spring`]: they part as the liquid stretches
-    /// from one tile to the next and meet again at rest.
+    /// The travelling drop's centre and its velocity (points per second), and
+    /// the glide's start and end, from [`Spring`]: the tab it leaves and the
+    /// tab it gathers into. All three meet at rest.
     pub y: f32,
     pub velocity: f32,
-    pub tail: f32,
+    pub from: f32,
+    pub to: f32,
     /// Seconds since the selection changed, for the rim's light sweep.
     pub since_select: f32,
     /// A free-running clock in seconds, for the glow's slow drift and breathing.
@@ -68,31 +69,25 @@ pub struct Frame<'a> {
     pub sidebar: Rgb,
 }
 
-/// The liquid's motion toward the selected tile. Its leading end glides
-/// eased out: it leaves at speed and settles without overshoot, longer for
-/// longer trips (about 0.28 s to the next tile, at most 0.42 s). Its
-/// trailing end holds back, then eases in and out behind it, so the liquid
-/// stretches out of one tile and gathers into the next. A new target
-/// mid-flight starts a new glide from where both ends are, the leading end
-/// keeping its speed when it already heads that way. A step covers at most [`MAX_STEP`], so a frame the
+/// The liquid's motion toward the selected tile. A drop glides eased out
+/// from the tab it leaves (`from`) to the tab it gathers into (`to`): it
+/// leaves at speed and settles without overshoot, longer for longer trips
+/// (about 0.28 s to the next tile, at most 0.42 s). A new target mid-flight
+/// starts a new glide from where the drop is, keeping its speed when it
+/// already heads that way. A step covers at most [`MAX_STEP`], so a frame the
 /// app was too busy to draw slows the glide rather than making it jump.
 pub const MAX_STEP: f32 = 1.0 / 30.0;
 
-/// How far around the trailing end its body and the plate it drains reach.
-const TAIL_REACH: f32 = 60.0;
-
-/// The share of a glide the trailing end waits before following.
-const TAIL_WAIT: f32 = 0.12;
+/// How far around the tabs a glide leaves and gathers into their light reaches.
+const TAB_REACH: f32 = 60.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pub y: f32,
     pub velocity: f32,
-    /// The trailing end.
-    pub tail: f32,
-    from: f32,
-    tail_from: f32,
-    to: f32,
+    /// Where the glide started and where it ends.
+    pub from: f32,
+    pub to: f32,
     start_velocity: f32,
     elapsed: f32,
     duration: f32,
@@ -103,9 +98,7 @@ impl Spring {
         Self {
             y,
             velocity: 0.0,
-            tail: y,
             from: y,
-            tail_from: y,
             to: y,
             start_velocity: 0.0,
             elapsed: 0.0,
@@ -130,7 +123,6 @@ impl Spring {
             };
             *self = Self {
                 from: self.y,
-                tail_from: self.tail,
                 to: target,
                 start_velocity,
                 elapsed: 0.0,
@@ -156,9 +148,6 @@ impl Spring {
             + self.start_velocity * self.duration * (t3 - 2.0 * t2 + t);
         self.velocity = span * (6.0 * t - 6.0 * t2) / self.duration
             + self.start_velocity * (3.0 * t2 - 4.0 * t + 1.0);
-        // The trailing end waits a moment, then follows eased in and out.
-        let u = ((t - TAIL_WAIT) / (1.0 - TAIL_WAIT)).clamp(0.0, 1.0);
-        self.tail = mix(self.tail_from, self.to, u * u * (3.0 - 2.0 * u));
         true
     }
 }
@@ -237,14 +226,36 @@ pub fn icon_colors(rgba: &[u8]) -> Option<[Rgb; 2]> {
     ])
 }
 
+/// How big the glide's three parts are, 0 to 1: the tab it leaves, the drop
+/// travelling between, and the tab it gathers into. The left tab drains back
+/// into the sidebar as the drop pulls away from it; the drop swells out of it
+/// and sinks into the new tab, which wells up out of the sidebar to meet it.
+/// At rest only the new tab is left, at full size.
+fn merge(f: &Frame) -> [f32; 3] {
+    let span = f.to - f.from;
+    let p = if span.abs() < 0.5 {
+        1.0
+    } else {
+        ((f.y - f.from) / span).clamp(0.0, 1.0)
+    };
+    [
+        1.0 - smoothstep(0.0, 0.6, p),
+        smoothstep(0.0, 0.2, p) * (1.0 - smoothstep(0.8, 1.0, p)),
+        smoothstep(0.35, 1.0, p),
+    ]
+}
+
 /// The rows of the rail a frame draws, in points from its top: [`REACH`]
-/// around the leading end, and the trailing end with the plate around it.
+/// around the drop, and the tabs it leaves and gathers into while they show.
 pub fn band(frame: &Frame) -> (f32, f32) {
-    let tail = TAIL_REACH;
-    (
-        (frame.y - REACH).min(frame.tail - tail),
-        (frame.y + REACH).max(frame.tail + tail),
-    )
+    let [left, _, gather] = merge(frame);
+    let mut band = (frame.y - REACH, frame.y + REACH);
+    for (tab, size) in [(frame.from, left), (frame.to, gather)] {
+        if size > 0.0 {
+            band = (band.0.min(tab - TAB_REACH), band.1.max(tab + TAB_REACH));
+        }
+    }
+    band
 }
 
 /// Rasterises rows `top..top + rows` (in device pixels, `scale` per point) of
@@ -382,46 +393,46 @@ impl Line {
 impl<'a> Scene<'a> {
     fn new(f: &'a Frame<'a>, pixel: f32) -> Self {
         let (h, w) = (f.tile_half, f.rail_width);
-        // The liquid wraps the tiles the whole way: a plate-sized blob at each
-        // end, from just inside the rail's left edge out under the sidebar,
-        // and a body between them, joined by gooey necks. As it stretches the
-        // ends slim a little and the body pinches in from the left, so it
-        // parts and gathers like a drop rather than sliding.
-        let length = (f.y - f.tail).abs();
-        let stretch = smoothstep(0.0, 40.0, length);
-        let k = GOO * (length / 20.0).min(1.0) + 0.01;
-        let (left, right) = (6.0, w + 10.0);
-        let end = |t: f32| {
-            let half_h = h + 5.0 - 5.0 * stretch;
+        // A liquid merge: the tab, from just inside the rail's left edge out
+        // under the sidebar, pulls a drop out of itself that glides to the new
+        // tile and sinks into a tab welling up there, joined by gooey necks
+        // while they are close. The tabs grow and shrink toward a point out in
+        // the sidebar, so they melt in and out of it; the drop grows and shrinks
+        // about its own centre, inside the tabs, and stretches as it speeds.
+        let [left, drop, gather] = merge(f);
+        let (half_w, half_h, r) = ((w + 4.0) * 0.5, h + 5.0, f.tile_radius + 2.0);
+        let right = w + 10.0;
+        let sink = w + 40.0;
+        let tab = |y: f32, s: f32| {
             [
-                (left + right) * 0.5,
-                t,
-                (right - left) * 0.5,
-                half_h,
-                (f.tile_radius + 2.0).min(half_h),
+                sink + (right - half_w - sink) * s,
+                y,
+                half_w * s,
+                half_h * s,
+                r * s,
             ]
         };
-        let neck = left + 14.0 * stretch * length / (length + 40.0);
-        let half_len = length * 0.5;
+        let q = smoothstep(0.0, 800.0, f.velocity.abs());
+        let dh = half_h * (1.0 + 0.15 * q) * drop;
         let blobs = vec![
-            (end(f.y), 0.0),
-            (end(f.tail), k),
+            (tab(f.from, left), 0.0),
             (
-                [
-                    (neck + right) * 0.5,
-                    (f.y + f.tail) * 0.5,
-                    (right - neck) * 0.5,
-                    half_len,
-                    (f.tile_radius + 2.0).min(half_len),
-                ],
-                k,
+                [right - half_w, f.y, half_w * drop, dh, (r * drop).min(dh)],
+                GOO,
             ),
+            (tab(f.to, gather), GOO),
         ];
         let mut shadows = Vec::new();
         // Only tiles near the liquid shade its light.
         for &t in f.tiles.iter().filter(|&&t| (t - f.y).abs() < REACH + 60.0) {
-            // Every other tile casts a soft shadow on the light, from slightly above.
-            let away = (t - f.y) / 22.0;
+            // Every other tile casts a soft shadow on the light, from slightly
+            // above; the tiles the glide leaves and gathers into, and those the
+            // drop covers, do not.
+            let away = ((t - f.y).abs() - half_h * drop)
+                .max(0.0)
+                .min((t - f.from).abs())
+                .min((t - f.to).abs())
+                / 22.0;
             let other = 1.0 - (-away * away).exp();
             if other > 1e-4 {
                 shadows.push((t, other));
@@ -675,7 +686,8 @@ mod tests {
             tiles,
             y,
             velocity,
-            tail: y,
+            from: y,
+            to: y,
             since_select: 5.0,
             time: 1.0,
             colors: [[0.2, 0.3, 1.0], [1.0, 0.2, 0.3]],
@@ -722,24 +734,26 @@ mod tests {
     }
 
     #[test]
-    fn the_liquid_stretches_across_the_tiles_it_passes() {
-        let tiles = [34.0, 84.0, 134.0, 184.0];
-        // Mid-glide from the first tile to the last: the leading end near the
-        // target, the trailing end just out of the source.
-        let f = Frame {
-            tail: 60.0,
-            ..frame(&tiles, 150.0, 600.0)
+    fn a_drop_carries_the_liquid_from_one_tab_into_the_next() {
+        let tiles = [34.0, 84.0, 134.0, 184.0, 234.0, 284.0, 334.0];
+        let glide = |from: f32, y: f32, to: f32| Frame {
+            from,
+            to,
+            ..frame(&tiles, y, 600.0)
         };
-        // It wraps the tiles between its ends, left of them as at rest,
-        // rather than running down the gutter by the rail's edge.
-        assert!(shade(&f, &tiles, 8.0, 134.0, 0.5)[3] > 0.99);
-        assert!(shade(&f, &tiles, 20.0, 84.0, 0.5)[3] > 0.99);
-        // Between its ends it pinches in from the left, a neck.
-        assert!(shade(&f, &tiles, 8.0, 109.0, 0.5)[3] < 0.5);
-        assert!(shade(&f, &tiles, 20.0, 109.0, 0.5)[3] > 0.99);
-        // Nothing past its ends.
-        assert!(shade(&f, &tiles, 8.0, 205.0, 0.5)[3] < 0.1);
-        assert!(shade(&f, &tiles, 8.0, 15.0, 0.5)[3] < 0.1);
+        // Halfway to the next tile the two tabs are one drop across both
+        // tiles, left of them as at rest.
+        let next = glide(84.0, 109.0, 134.0);
+        for y in [92.0, 109.0, 126.0] {
+            assert!(shade(&next, &tiles, 8.0, y, 0.5)[3] > 0.99, "{y}");
+        }
+        // Halfway down a long jump only the drop wraps a tile: no body
+        // stretches back to the tab it left or ahead to the next.
+        let far = glide(34.0, 184.0, 334.0);
+        assert!(shade(&far, &tiles, 8.0, 184.0, 0.5)[3] > 0.99);
+        for y in [34.0, 109.0, 259.0, 334.0] {
+            assert!(shade(&far, &tiles, 8.0, y, 0.5)[3] < 0.1, "{y}");
+        }
     }
 
     #[test]
@@ -750,7 +764,8 @@ mod tests {
             for i in 0..80 {
                 spring.step(to, if i == 0 { 0.0 } else { 1.0 / 120.0 });
                 let f = Frame {
-                    tail: spring.tail,
+                    from: spring.from,
+                    to: spring.to,
                     since_select: i as f32 / 120.0,
                     ..frame(&tiles, spring.y, spring.velocity)
                 };
@@ -827,24 +842,14 @@ mod tests {
         let steps: Vec<f32> = path.windows(2).map(|w| w[1] - w[0]).collect();
         assert!(steps.windows(2).all(|w| w[1] <= w[0] + 1e-3), "{steps:?}");
         assert!(steps[steps.len() - 1] < steps[0] / 8.0, "{steps:?}");
-        // The trailing end waits, then follows behind and meets it at the end.
-        let mut spring = Spring::at(0.0);
-        let mut tails = vec![];
-        while spring.step(200.0, 1.0 / 60.0) {
-            assert!(spring.tail <= spring.y, "{} {}", spring.tail, spring.y);
-            tails.push(spring.tail);
-        }
-        assert_eq!(tails[1], 0.0);
-        assert!(tails.windows(2).all(|w| w[1] >= w[0]), "{tails:?}");
-        assert_eq!(spring.tail, 200.0);
         // A new target mid-flight carries on from there without a jump.
         let mut spring = Spring::at(0.0);
         for _ in 0..5 {
             spring.step(200.0, 1.0 / 60.0);
         }
-        let (y, tail) = (spring.y, spring.tail);
+        let y = spring.y;
         spring.step(300.0, 0.0);
-        assert_eq!((spring.y, spring.tail), (y, tail));
+        assert_eq!((spring.y, spring.from), (y, y));
         // A long-stalled frame advances it no further than a 30 fps one.
         let (mut stalled, mut paced) = (spring, spring);
         stalled.step(300.0, 0.5);

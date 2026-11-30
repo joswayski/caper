@@ -43,24 +43,21 @@ class SpaceGlowTest {
         assertTrue(SpaceGlow.shade(f, tiles, 63f, 134f, 0.5f)[3] < 0.02f)
     }
 
-    @Test fun theLiquidStretchesAcrossTheTilesItPasses() {
-        val tiles = floatArrayOf(34f, 84f, 134f, 184f)
-        // Mid-glide from the first tile to the last: the leading end near the target, the trailing
-        // end just out of the source.
-        val f = Frame(
-            railWidth = 60f, tileHalf = 20f, tileRadius = 13f, tiles = tiles, y = 150f, velocity = 600f,
+    @Test fun aDropCarriesTheLiquidFromOneTabIntoTheNext() {
+        val tiles = floatArrayOf(34f, 84f, 134f, 184f, 234f, 284f, 334f)
+        fun glide(from: Float, y: Float, to: Float) = Frame(
+            railWidth = 60f, tileHalf = 20f, tileRadius = 13f, tiles = tiles, y = y, velocity = 600f,
             sinceSelect = 5f, time = 1f, colors = Rgb(0.2f, 0.3f, 1f) to Rgb(1f, 0.2f, 0.3f), sidebar = sidebar,
-            tail = 60f,
+            from = from, to = to,
         )
-        // It wraps the tiles between its ends rather than running down the gutter by the rail's edge.
-        assertTrue(SpaceGlow.shade(f, tiles, 8f, 134f, 0.5f)[3] > 0.99f)
-        assertTrue(SpaceGlow.shade(f, tiles, 20f, 84f, 0.5f)[3] > 0.99f)
-        // Between its ends it pinches in from the left, a neck.
-        assertTrue(SpaceGlow.shade(f, tiles, 8f, 109f, 0.5f)[3] < 0.5f)
-        assertTrue(SpaceGlow.shade(f, tiles, 20f, 109f, 0.5f)[3] > 0.99f)
-        // Nothing past its ends.
-        assertTrue(SpaceGlow.shade(f, tiles, 8f, 205f, 0.5f)[3] < 0.1f)
-        assertTrue(SpaceGlow.shade(f, tiles, 8f, 15f, 0.5f)[3] < 0.1f)
+        // Halfway to the next tile the two tabs are one drop across both tiles, left of them as at rest.
+        val next = glide(84f, 109f, 134f)
+        for (y in listOf(92f, 109f, 126f)) assertTrue("$y", SpaceGlow.shade(next, tiles, 8f, y, 0.5f)[3] > 0.99f)
+        // Halfway down a long jump only the drop wraps a tile: no body stretches back to the tab it left
+        // or ahead to the next.
+        val far = glide(34f, 184f, 334f)
+        assertTrue(SpaceGlow.shade(far, tiles, 8f, 184f, 0.5f)[3] > 0.99f)
+        for (y in listOf(34f, 109f, 259f, 334f)) assertTrue("$y", SpaceGlow.shade(far, tiles, 8f, y, 0.5f)[3] < 0.1f)
     }
 
     @Test fun colorsBlendBetweenTheTilesThePlatePasses() {
@@ -110,16 +107,6 @@ class SpaceGlowTest {
         val steps = path.zipWithNext { a, b -> b - a }
         assertTrue("$steps", steps.zipWithNext().all { (a, b) -> b <= a + 1e-3f })
         assertTrue("$steps", steps.last() < steps.first() / 8f)
-        // The trailing end waits, then follows behind and meets it at the end.
-        val follow = Spring.at(0f)
-        val tails = mutableListOf<Float>()
-        while (follow.step(200f, 1f / 60f)) {
-            assertTrue("${follow.tail} ${follow.y}", follow.tail <= follow.y)
-            tails += follow.tail
-        }
-        assertEquals(0f, tails[1])
-        assertTrue("$tails", tails.zipWithNext().all { (a, b) -> b >= a })
-        assertEquals(200f, follow.tail)
         // A long-stalled frame advances it no further than a 30 fps one.
         val (stalled, paced) = Spring.at(0f) to Spring.at(0f)
         for (glide in listOf(stalled, paced)) repeat(5) { glide.step(200f, 1f / 60f) }
