@@ -1,0 +1,446 @@
+import Foundation
+#if os(iOS)
+import SwiftUI
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+// Scheduled messages' native surfaces (docs/media.md, "Scheduled messages >
+// Clients"): the clock button's Schedule message menu, the list behind the bar
+// above the composer, the custom time dialog and Delete's confirmation. The
+// rules and wording come from `ScheduleTime`, `ScheduleMenu` and `ChatModel`.
+
+@MainActor enum ScheduleActions {
+    /// Runs one list action; a refusal shows where the conversation's errors do.
+    static func run(_ chat: ChatModel, _ work: @escaping () async throws -> Void) {
+        Task { @MainActor in
+            do { try await work() } catch { chat.error = FriendlyError.message(for: error) }
+        }
+    }
+
+    /// Whether a rescheduled message was picked in the DM recipient's zone, so the dialog starts there.
+    static func recipientTime(chat: ChatModel, rescheduling message: ScheduledMessage?) -> Bool {
+        guard let message else { return chat.scheduleInRecipientZone }
+        let zones = ScheduleMenu.build(now: Date(), viewer: .current, zones: chat.conversationTimeZones, recipientTime: true)
+        return zones.recipientZone?.identifier == message.timeZone
+    }
+
+    static let deleteTitle = "Delete scheduled message?"
+    static let deleteDetail = "It won’t be sent."
+
+    /// Minute precision: pickers can carry seconds from when they were set.
+    static func minute(_ date: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
+    }
+}
+
+#if os(iOS)
+/// The iPhone's Schedule message menu, list, dialog and confirmation.
+@MainActor public enum UIKitSchedule {
+    /// The clock button's menu: what time it is for a DM recipient across
+    /// zones and the Your time / their time switch, the spread notice, the
+    /// presets and Custom time…. `toggled` refreshes the open menu after the switch.
+    public static func scheduleMenu(chat: ChatModel, toggled: @escaping () -> Void, custom: @escaping () -> Void) -> [UIMenuElement] {
+        let menu = chat.scheduleMenu()
+        var elements: [UIMenuElement] = []
+        let notes: [UIMenuElement] = [menu.heading, menu.notice].compactMap { $0 }.map { note -> UIMenuElement in
+            UIAction(title: note, attributes: .disabled) { _ in }
+        }
+        if !notes.isEmpty { elements.append(UIMenu(options: .displayInline, children: notes)) }
+        if let theirs = menu.recipientTimeLabel {
+            let mine = UIAction(title: menu.yourTimeLabel, attributes: .keepsMenuPresented, state: menu.usesRecipientZone ? .off : .on) { _ in
+                chat.scheduleInRecipientZone = false; toggled()
+            }
+            let other = UIAction(title: theirs, attributes: .keepsMenuPresented, state: menu.usesRecipientZone ? .on : .off) { _ in
+                chat.scheduleInRecipientZone = true; toggled()
+            }
+            elements.append(UIMenu(options: [.displayInline, .singleSelection], children: [mine, other]))
+        }
+        var choices: [UIMenuElement] = menu.choices.map { choice -> UIMenuElement in
+            UIAction(title: choice.label) { _ in ScheduleActions.run(chat) { try await chat.schedule(at: choice.date, zone: menu.zone) } }
+        }
+        choices.append(UIAction(title: "Custom time…", image: UIImage(systemName: "calendar")) { _ in custom() })
+        elements.append(UIMenu(options: .displayInline, children: choices))
+        return elements
+    }
+
+    /// The bar's list: a row per message (its text or file count, then when
+    /// it sends or why it was not sent) with Send now, Reschedule, Edit and Delete.
+    public static func listMenu(chat: ChatModel, reschedule: @escaping (ScheduledMessage) -> Void,
+                                delete: @escaping (ScheduledMessage) -> Void) -> [UIMenuElement] {
+        let now = Date(), zone = TimeZone.current
+        return chat.scheduledHere.map { message -> UIMenuElement in
+            var actions: [UIMenuElement] = [
+                UIAction(title: "Send now", image: UIImage(systemName: "paperplane")) { _ in
+                    ScheduleActions.run(chat) { try await chat.sendScheduledNow(message) }
+                },
+                UIAction(title: "Reschedule", image: UIImage(systemName: "clock")) { _ in reschedule(message) },
+            ]
+            if chat.canEditScheduled(message) {
+                actions.append(UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
+                    ScheduleActions.run(chat) { try await chat.editScheduled(message) }
+                })
+            }
+            actions.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in delete(message) })
+            let row = UIMenu(title: ScheduleTime.rowTitle(message), children: actions)
+            row.subtitle = ScheduleTime.rowDetail(message, now: now, in: zone)
+            return row
+        }
+    }
+
+    /// Custom time… (or Reschedule for `message`) as a sheet over `presenter`.
+    public static func presentCustomTime(chat: ChatModel, rescheduling message: ScheduledMessage? = nil, from presenter: UIViewController) {
+        guard presenter.presentedViewController == nil else { return }
+        let dialog = UIKitScheduleDialog(chat: chat, message: message, close: { [weak presenter] in
+            presenter?.presentedViewController?.dismiss(animated: true)
+        })
+        UIKitHosting.sheet(dialog, background: CaperTheme.raised)
+        // The inline calendar needs the full sheet.
+        dialog.sheetPresentationController?.detents = [.large()]
+        presenter.present(dialog, animated: true)
+    }
+
+    /// Delete asks first.
+    public static func presentDelete(chat: ChatModel, message: ScheduledMessage, from presenter: UIViewController) {
+        guard presenter.presentedViewController == nil else { return }
+        let confirmation = UIKitConfirmationDialog(title: ScheduleActions.deleteTitle, detail: ScheduleActions.deleteDetail, action: "Delete",
+                                                   pendingLabel: "Deleting…",
+                                                   close: { [weak presenter] in presenter?.presentedViewController?.dismiss(animated: false) },
+                                                   perform: { try await chat.deleteScheduled(message) })
+        UIKitHosting.sheet(confirmation, background: CaperTheme.surface)
+        presenter.present(confirmation, animated: false)
+    }
+}
+
+/// Schedule message: the zone's long name, a DM recipient's time and the
+/// Your time / their time switch, the spread notice, a date and time, then
+/// Cancel and Schedule message. A past time is refused in place.
+@MainActor final class UIKitScheduleDialog: UIKitMessageDialog {
+    private let chat: ChatModel
+    private let message: ScheduledMessage?
+    private var recipientTime: Bool
+    private let picker = UIDatePicker()
+    private let zoneLabel = UIKitMessageDialog.label("")
+    private let heading = UIKitMessageDialog.label("", size: 13, bold: true)
+    private let notice = UIKitMessageDialog.label("")
+    private let other = UIKitMessageDialog.label("")
+    private let status = UIKitMessageDialog.label("", error: true)
+    private var submit: UIButton?
+    private var pending = false
+    override var dismissDisabled: Bool { pending }
+    private var actionTitle: String { message == nil ? "Schedule message" : "Reschedule" }
+
+    init(chat: ChatModel, message: ScheduledMessage?, close: @escaping () -> Void) {
+        self.chat = chat; self.message = message
+        recipientTime = ScheduleActions.recipientTime(chat: chat, rescheduling: message)
+        super.init(title: message == nil ? "Schedule message" : "Reschedule message", close: close)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func menu() -> ScheduleMenu {
+        ScheduleMenu.build(now: Date(), viewer: .current, zones: chat.conversationTimeZones, recipientTime: recipientTime)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.accessibilityIdentifier = "schedule-message-dialog"
+        let current = menu()
+        zoneLabel.textColor = CaperTheme.UI.muted
+        notice.textColor = CaperTheme.UI.muted
+        other.textColor = CaperTheme.UI.muted
+        body.addArrangedSubview(zoneLabel)
+        body.addArrangedSubview(heading)
+        if let theirs = current.recipientTimeLabel {
+            let control = UISegmentedControl(items: [current.yourTimeLabel, theirs])
+            control.selectedSegmentIndex = recipientTime ? 1 : 0
+            control.accessibilityIdentifier = "schedule-zone-switch"
+            control.addAction(UIAction { [weak self, weak control] _ in
+                guard let self, let control else { return }
+                self.recipientTime = control.selectedSegmentIndex == 1
+                self.chat.scheduleInRecipientZone = self.recipientTime
+                self.zoneChanged()
+            }, for: .valueChanged)
+            body.addArrangedSubview(control)
+        }
+        body.addArrangedSubview(notice)
+        picker.datePickerMode = .dateAndTime
+        picker.preferredDatePickerStyle = .inline
+        picker.tintColor = CaperTheme.UI.text
+        picker.accessibilityIdentifier = "schedule-date-time"
+        let now = Date()
+        picker.minimumDate = now
+        picker.maximumDate = ScheduleTime.latest(from: now)
+        let start = message?.sendDate.flatMap { $0 > now ? $0 : nil }
+            ?? ScheduleTime.time(hour: 9, daysAfter: 1, from: now, in: current.zone) ?? now.addingTimeInterval(3600)
+        picker.date = start
+        picker.addAction(UIAction { [weak self] _ in
+            self?.status.text = nil
+            self?.render()
+        }, for: .valueChanged)
+        body.addArrangedSubview(picker)
+        body.addArrangedSubview(other)
+        body.addArrangedSubview(status)
+        let cancel = Self.button("Cancel") { [weak self] in if self?.pending == false { self?.close() } }
+        let submit = Self.button(actionTitle, primary: true) { [weak self] in self?.run() }
+        submit.accessibilityIdentifier = "schedule-message-submit"
+        self.submit = submit
+        let actions = UIStackView(arrangedSubviews: [cancel, submit]); actions.spacing = 8
+        body.addArrangedSubview(actions)
+        zoneChanged()
+    }
+
+    /// The picked zone drives the picker, its subtitle and the other side's time.
+    private func zoneChanged() {
+        let current = menu()
+        picker.timeZone = current.zone
+        zoneLabel.text = ScheduleTime.zoneSubtitle(current.zone, at: picker.date)
+        heading.text = current.heading; heading.isHidden = current.heading == nil
+        notice.text = current.notice; notice.isHidden = current.notice == nil
+        render()
+    }
+
+    override func render() {
+        let side = menu().otherSide(ScheduleActions.minute(picker.date), viewer: .current)
+        other.text = side; other.isHidden = side == nil
+        status.isHidden = status.text?.isEmpty != false
+        submit?.configuration?.title = pending ? (message == nil ? "Scheduling…" : "Saving…") : actionTitle
+        submit?.isEnabled = !pending
+        updateDismissGuard()
+    }
+
+    private func run() {
+        guard !pending else { return }
+        let date = ScheduleActions.minute(picker.date), zone = menu().zone
+        if let problem = ScheduleTime.problem(date, now: Date()) { status.text = problem; render(); return }
+        pending = true; status.text = nil; render()
+        Task { [weak self, chat, message] in
+            do {
+                if let message { try await chat.reschedule(message, to: date, zone: zone) } else { try await chat.schedule(at: date, zone: zone) }
+                self?.pending = false
+                self?.close()
+            } catch {
+                self?.pending = false
+                self?.status.text = FriendlyError.message(for: error)
+                self?.render()
+            }
+        }
+    }
+}
+#endif
+
+#if os(macOS)
+/// The Mac's Schedule message menu, list, dialog and confirmation.
+@MainActor public enum AppKitSchedule {
+    /// The clock button's menu (see `UIKitSchedule.scheduleMenu`). `reopen`
+    /// shows it again after the Your time / their time switch.
+    public static func menuItems(chat: ChatModel, reopen: @escaping () -> Void, custom: @escaping () -> Void) -> [CaperMenuItem] {
+        let menu = chat.scheduleMenu()
+        var items: [CaperMenuItem] = [.note("Schedule message")]
+        if let heading = menu.heading { items.append(.note(heading)) }
+        if let notice = menu.notice { items.append(.note(notice)) }
+        if let theirs = menu.recipientTimeLabel {
+            items.append(.separator)
+            items.append(.action(menu.yourTimeLabel, selected: !menu.usesRecipientZone, identifier: "schedule-your-time") {
+                chat.scheduleInRecipientZone = false; reopen()
+            })
+            items.append(.action(theirs, selected: menu.usesRecipientZone, identifier: "schedule-their-time") {
+                chat.scheduleInRecipientZone = true; reopen()
+            })
+        }
+        items.append(.separator)
+        for choice in menu.choices {
+            items.append(.action(choice.label) { ScheduleActions.run(chat) { try await chat.schedule(at: choice.date, zone: menu.zone) } })
+        }
+        items.append(.action("Custom time…", identifier: "schedule-custom-time", custom))
+        return items
+    }
+
+    /// The bar's list (see `UIKitSchedule.listMenu`).
+    public static func listItems(chat: ChatModel, reschedule: @escaping (ScheduledMessage) -> Void,
+                                 delete: @escaping (ScheduledMessage) -> Void) -> [CaperMenuItem] {
+        let now = Date(), zone = TimeZone.current
+        return chat.scheduledHere.map { message -> CaperMenuItem in
+            var actions: [CaperMenuItem] = [.note(ScheduleTime.rowDetail(message, now: now, in: zone))]
+            actions.append(.action("Send now") { ScheduleActions.run(chat) { try await chat.sendScheduledNow(message) } })
+            actions.append(.action("Reschedule") { reschedule(message) })
+            if chat.canEditScheduled(message) {
+                actions.append(.action("Edit") { ScheduleActions.run(chat) { try await chat.editScheduled(message) } })
+            }
+            actions.append(.action("Delete", destructive: true) { delete(message) })
+            return .submenu(ScheduleTime.rowTitle(message), actions)
+        }
+    }
+
+    /// Custom time… (or Reschedule for `message`) as a sheet on `parent`'s window.
+    public static func presentCustomTime(chat: ChatModel, rescheduling message: ScheduledMessage? = nil, in parent: NSView) {
+        present(in: parent, width: 420) { close in AppKitScheduleDialog(chat: chat, message: message, close: close) }
+    }
+
+    /// Delete asks first.
+    public static func presentDelete(chat: ChatModel, message: ScheduledMessage, in parent: NSView) {
+        present(in: parent, width: 500) { close in
+            AppKitConfirmationDialog(title: ScheduleActions.deleteTitle, detail: ScheduleActions.deleteDetail, action: "Delete",
+                                     close: close, perform: { try await chat.deleteScheduled(message) })
+        }
+    }
+
+    /// As the workspace's confirmations: a sheet sized to its content, starting on its initial focus.
+    private static func present(in parent: NSView, width: CGFloat, _ make: (@escaping () -> Void) -> AppKitDialogContent) {
+        guard let window = parent.window, window.attachedSheet == nil else { return }
+        let sheet = NSWindow()
+        let content = make({ [weak sheet] in
+            guard let sheet else { return }
+            sheet.sheetParent?.endSheet(sheet); sheet.orderOut(nil)
+        })
+        let fitted = min(width, max(1, window.contentLayoutRect.width - 32))
+        content.widthAnchor.constraint(equalToConstant: fitted).isActive = true
+        sheet.contentView = content; content.layoutSubtreeIfNeeded()
+        sheet.setContentSize(NSSize(width: fitted, height: ceil(content.fittingSize.height)))
+        sheet.initialFirstResponder = content.initialFocus
+        window.beginSheet(sheet)
+        if let focus = content.initialFocus { sheet.makeFirstResponder(focus) }
+    }
+}
+
+/// Schedule message on the Mac (see `UIKitScheduleDialog`): a calendar for
+/// the date and a time field, in the picked zone.
+@MainActor final class AppKitScheduleDialog: NSView, AppKitDialogContent {
+    private let chat: ChatModel
+    private let message: ScheduledMessage?
+    private let close: () -> Void
+    private let header: AppKitDialogHeader
+    private var recipientTime: Bool
+    private let day = NSDatePicker()
+    private let clock = NSDatePicker()
+    private let heading = AppKitKit.label("", size: 13, weight: .bold)
+    private let notice = AppKitKit.label("", size: 12, color: AppKitKit.muted)
+    private let other = AppKitKit.label("", size: 12, color: AppKitKit.muted)
+    private let error = AppKitKit.label("", size: 12, color: AppKitKit.error)
+    private var cancel: AppKitKitButton!
+    private var submit: AppKitKitButton!
+    private(set) var dismissDisabled = false
+    var initialFocus: NSView? { clock }
+    private var actionTitle: String { message == nil ? "Schedule message" : "Reschedule" }
+
+    init(chat: ChatModel, message: ScheduledMessage?, close: @escaping () -> Void) {
+        self.chat = chat; self.message = message; self.close = close
+        recipientTime = ScheduleActions.recipientTime(chat: chat, rescheduling: message)
+        var dismiss: () -> Void = {}
+        header = AppKitDialogHeader(title: message == nil ? "Schedule message" : "Reschedule message", detail: " ") { dismiss() }
+        super.init(frame: .zero)
+        dismiss = { [weak self] in if self?.dismissDisabled == false { close() } }
+        setAccessibilityIdentifier("schedule-message-dialog")
+        let current = menu()
+        var rows: [NSView] = [heading]
+        if let theirs = current.recipientTimeLabel {
+            let control = NSSegmentedControl(labels: [current.yourTimeLabel, theirs], trackingMode: .selectOne,
+                                             target: self, action: #selector(zoneSwitched(_:)))
+            control.selectedSegment = recipientTime ? 1 : 0
+            control.setAccessibilityIdentifier("schedule-zone-switch")
+            rows.append(control)
+        }
+        rows.append(notice)
+        let now = Date()
+        let start = message?.sendDate.flatMap { $0 > now ? $0 : nil }
+            ?? ScheduleTime.time(hour: 9, daysAfter: 1, from: now, in: current.zone) ?? now.addingTimeInterval(3600)
+        day.datePickerStyle = .clockAndCalendar
+        day.datePickerElements = .yearMonthDay
+        day.setAccessibilityLabel("Date")
+        clock.datePickerStyle = .textFieldAndStepper
+        clock.datePickerElements = .hourMinute
+        clock.setAccessibilityLabel("Time")
+        clock.setAccessibilityIdentifier("schedule-time")
+        for picker in [day, clock] {
+            picker.dateValue = start
+            picker.target = self; picker.action = #selector(pickerChanged(_:))
+        }
+        error.isHidden = true
+        rows += [day, clock, other, error]
+        cancel = AppKitKitButton("Cancel") { [weak self] in if self?.dismissDisabled == false { close() } }
+        cancel.keyEquivalent = "\u{1b}"
+        submit = AppKitKitButton(actionTitle, kind: .primary) { [weak self] in self?.run() }
+        submit.setAccessibilityIdentifier("schedule-message-submit")
+        let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let buttons = NSStackView(views: [spacer, cancel, submit]); buttons.orientation = .horizontal; buttons.spacing = 8
+        rows.append(buttons)
+        let body = AppKitKit.stack(rows, spacing: 12)
+        for row in [heading, notice, other, error, buttons] { AppKitKit.fillWidth(row, of: body) }
+        addSubview(header); addSubview(body)
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: leadingAnchor), header.trailingAnchor.constraint(equalTo: trailingAnchor),
+            header.topAnchor.constraint(equalTo: topAnchor),
+            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
+            body.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 22),
+            body.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -22),
+        ])
+        zoneChanged()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func menu() -> ScheduleMenu {
+        ScheduleMenu.build(now: Date(), viewer: .current, zones: chat.conversationTimeZones, recipientTime: recipientTime)
+    }
+
+    /// The date from the calendar and the time from the field, in the picked zone.
+    private var picked: Date {
+        ScheduleActions.minute(ScheduleTime.combine(day: day.dateValue, time: clock.dateValue, in: menu().zone) ?? clock.dateValue)
+    }
+
+    @objc private func zoneSwitched(_ sender: NSSegmentedControl) {
+        // The same moment, shown in the other zone.
+        let date = picked
+        recipientTime = sender.selectedSegment == 1
+        chat.scheduleInRecipientZone = recipientTime
+        zoneChanged()
+        day.dateValue = date; clock.dateValue = date
+        render()
+    }
+
+    @objc private func pickerChanged(_ sender: NSDatePicker) {
+        error.isHidden = true
+        render()
+    }
+
+    private func zoneChanged() {
+        let current = menu(), now = Date()
+        for picker in [day, clock] { picker.timeZone = current.zone }
+        day.minDate = ScheduleTime.calendar(current.zone).startOfDay(for: now)
+        day.maxDate = ScheduleTime.latest(from: now)
+        header.detailLabel?.stringValue = ScheduleTime.zoneSubtitle(current.zone, at: picked)
+        heading.stringValue = current.heading ?? ""; heading.isHidden = current.heading == nil
+        notice.stringValue = current.notice ?? ""; notice.isHidden = current.notice == nil
+        render()
+    }
+
+    private func render() {
+        let side = menu().otherSide(picked, viewer: .current)
+        other.stringValue = side ?? ""; other.isHidden = side == nil
+        submit.title = dismissDisabled ? (message == nil ? "Scheduling…" : "Saving…") : actionTitle
+        submit.isEnabled = !dismissDisabled; cancel.isEnabled = !dismissDisabled; header.close.isEnabled = !dismissDisabled
+    }
+
+    private func run() {
+        guard !dismissDisabled else { return }
+        let date = picked, zone = menu().zone
+        if let problem = ScheduleTime.problem(date, now: Date()) { show(problem); return }
+        dismissDisabled = true; error.isHidden = true; render()
+        Task { [weak self, chat, message, close] in
+            do {
+                if let message { try await chat.reschedule(message, to: date, zone: zone) } else { try await chat.schedule(at: date, zone: zone) }
+                self?.dismissDisabled = false
+                close()
+            } catch {
+                self?.dismissDisabled = false
+                self?.show(FriendlyError.message(for: error))
+            }
+        }
+    }
+
+    private func show(_ problem: String) {
+        error.stringValue = problem; error.isHidden = false
+        render()
+    }
+}
+#endif

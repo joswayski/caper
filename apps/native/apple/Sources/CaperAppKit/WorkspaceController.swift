@@ -193,6 +193,11 @@ import CaperCore
     /// The style web carries between typed keys (shared/messages/composer.rs).
     private var typing = ComposerTyping()
     private lazy var send = NativeButton("Send") { [weak self] in self?.submit() }
+    /// Schedule message, beside the composer's tools while there is something
+    /// to send and no reply is set (the conversation's composer only).
+    private lazy var schedule = NativeButton.icon("Schedule message", symbol: "clock") { [weak self] in self?.showScheduleMenu() }
+    /// The conversation's pending and failed scheduled messages: opens their list.
+    private lazy var scheduledBar = NativeButton("") { [weak self] in self?.showScheduledList() }
     private var joiningChannelID: String?
     private lazy var join = NativeButton("Join channel", primary: true) { [weak self] in
         guard let self, self.joiningChannelID == nil, let channel = self.model.selectedChannel else { return }
@@ -230,6 +235,16 @@ import CaperCore
         else { [navigation, stage, members, threadDivider, membersResize, sidebarResize].forEach { view.addSubview($0) } }
         if inThread { view.setAccessibilityIdentifier("thread-pane") }
         [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
+        stage.addSubview(schedule, positioned: .below, relativeTo: send)
+        stage.addSubview(scheduledBar, positioned: .below, relativeTo: suggestions)
+        schedule.isHidden = true
+        schedule.setAccessibilityIdentifier("schedule-message")
+        scheduledBar.isHidden = true
+        scheduledBar.setAccessibilityIdentifier("scheduled-messages-bar")
+        scheduledBar.font = NativeStyle.font(12)
+        scheduledBar.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
+        scheduledBar.imagePosition = .imageLeading
+        scheduledBar.contentInset(10)
         emptyState.isHidden = true
         emptyState.setAccessibilityElement(false)
         emptyCaper.imageScaling = .scaleProportionallyUpOrDown
@@ -750,13 +765,15 @@ import CaperCore
             emoji.frame.origin.x = gif.isHidden ? fieldX + 6 + toolStep : fieldX + 6 + toolStep * 2
             send.frame.origin.x = rightEdge
             voiceComposer.button.frame.origin.x = voiceX
+            schedule.frame.origin.x = voiceX - toolStep
             // The draft starts in line with the attach glyph below it.
             editorX = fieldX + 10; editorRight = fieldRight - 6
         } else {
             attach.frame.origin.x = fieldX + 5
             send.frame.origin.x = rightEdge
             voiceComposer.button.frame.origin.x = voiceX
-            emoji.frame.origin.x = voiceComposer.button.frame.minX - toolStep
+            schedule.frame.origin.x = voiceComposer.button.frame.minX - toolStep
+            emoji.frame.origin.x = (schedule.isHidden ? voiceComposer.button.frame.minX : schedule.frame.minX) - toolStep
             gif.frame.origin.x = emoji.frame.minX - toolStep
             editorRight = (gif.isHidden ? emoji.frame.minX : gif.frame.minX) - 8
         }
@@ -777,6 +794,7 @@ import CaperCore
         let toolY = stackedActions || !oneLine ? fieldBottom - 37 : (fieldBottom - fieldHeight / 2 - toolSide / 2).rounded()
         let toolSize = NSSize(width: toolSide, height: toolSide)
         send.frame.origin.y = toolY; send.frame.size = toolSize
+        schedule.frame.origin.y = toolY; schedule.frame.size = toolSize
         voiceComposer.button.frame.origin.y = toolY; voiceComposer.button.frame.size = toolSize
         if stackedActions {
             for tool in [attach, gif, emoji] { tool.frame.origin.y = toolY - 36; tool.frame.size = toolSize }
@@ -806,7 +824,11 @@ import CaperCore
         // Directly over the field, the row takes the 4 points its ring used
         // to, as web's typing row sits 2 above the field: the field then has
         // as much room above it as below.
-        let stackTop = quoteBottom - quoteHeight - recoveryHeight
+        // The scheduled bar sits on top of what stacks over the field.
+        let barHeight: CGFloat = scheduledBar.isHidden ? 0 : 32
+        scheduledBar.frame = NSRect(x: 20, y: quoteBottom - quoteHeight - recoveryHeight - barHeight,
+                                    width: min(max(0, center - 40), ceil(scheduledBar.fittingSize.width) + 20), height: 28)
+        let stackTop = quoteBottom - quoteHeight - recoveryHeight - barHeight
         let ringOverlap: CGFloat = stackTop == fieldTop && !composerField.isHidden ? 4 : 0
         let statusY = directBar.isHidden ? stackTop + ringOverlap - (roomyStatus ? 24 : 18) : height - max(138, directBar.preferredHeight(width: center - 40) + 32) + 6
         let top: CGFloat = 48
@@ -994,6 +1016,20 @@ import CaperCore
             view.needsLayout = true
             if !hideSend { SendArrival.play(send) }
         }
+        let hideSchedule = inThread || composerScroll.isHidden || !chat.showsSchedule
+        if schedule.isHidden != hideSchedule {
+            schedule.isHidden = hideSchedule
+            view.needsLayout = true
+            if !hideSchedule { SendArrival.play(schedule) }
+        }
+        schedule.isEnabled = composer.isEditable && chat.canSchedule
+        // "Scheduled for …" shows on the bar for a moment, then its summary.
+        let barTitle = inThread || hidden ? nil
+            : chat.scheduleNotice ?? ScheduleTime.barTitle(chat.scheduledHere, now: Date(), in: .current)
+        if scheduledBar.isHidden != (barTitle == nil) { scheduledBar.isHidden = barTitle == nil; view.needsLayout = true }
+        if let barTitle, scheduledBar.title != barTitle {
+            scheduledBar.title = barTitle; scheduledBar.setAccessibilityLabel(barTitle); view.needsLayout = true
+        }
         attach.isHidden = composerScroll.isHidden
         attach.isEnabled = chat.canAttach && composer.isEditable
         attach.toolTip = chat.canAttach ? "Attach files" : chat.attachUnavailableReason
@@ -1137,6 +1173,42 @@ import CaperCore
     }
 
     @objc private func pickFiles() { media.pickFiles(inThread: inThread) }
+
+    /// Schedule message: who the conversation reaches loads first.
+    private func showScheduleMenu() {
+        let chat = model.chat
+        Task { [weak self] in
+            await chat.loadConversationTimeZones()
+            guard let self, !self.schedule.isHidden else { return }
+            CaperMenu.show(self.scheduleItems(), below: self.schedule)
+        }
+    }
+
+    private func scheduleItems() -> [CaperMenuItem] {
+        AppKitSchedule.menuItems(chat: model.chat, reopen: { [weak self] in
+            guard let self, !self.schedule.isHidden else { return }
+            CaperMenu.show(self.scheduleItems(), below: self.schedule)
+        }, custom: { [weak self] in
+            guard let self else { return }
+            AppKitSchedule.presentCustomTime(chat: self.model.chat, in: self.view)
+        })
+    }
+
+    /// The scheduled bar's list: Send now, Reschedule, Edit and Delete for each.
+    private func showScheduledList() {
+        let chat = model.chat
+        guard !chat.scheduledHere.isEmpty else { return }
+        CaperMenu.show(AppKitSchedule.listItems(chat: chat, reschedule: { [weak self] message in
+            Task { [weak self] in
+                await chat.loadConversationTimeZones()
+                guard let self else { return }
+                AppKitSchedule.presentCustomTime(chat: chat, rescheduling: message, in: self.view)
+            }
+        }, delete: { [weak self] message in
+            guard let self else { return }
+            AppKitSchedule.presentDelete(chat: chat, message: message, in: self.view)
+        }), below: scheduledBar)
+    }
 
     private func configurePin(_ row: MessageCell) {
         row.openAuthor = { [weak self] author, anchor in

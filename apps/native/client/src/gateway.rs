@@ -161,8 +161,12 @@ pub enum ProfileEvent {
     /// `draft.updated`: one of this account's drafts was saved, on any of
     /// its devices (this one too). `saved_drafts` decides whether it applies.
     Draft(crate::saved_drafts::ServerDraft),
+    /// `scheduled.updated`: one of this account's scheduled messages was
+    /// scheduled, moved, canceled, sent or failed, on any device.
+    Scheduled(crate::scheduled::ScheduledMessage),
     /// The subscription is ready, at startup and after every reconnect.
-    /// Nothing is replayed, so clients reload what it carries (drafts).
+    /// Nothing is replayed, so clients reload what it carries (drafts and
+    /// scheduled messages).
     Ready,
 }
 
@@ -198,6 +202,12 @@ pub fn profiles_event(frame: &Value) -> Option<ProfileEvent> {
                 .ok()
                 .filter(|draft| !draft.channel_id.is_empty() && !draft.updated_at.is_empty())
                 .map(ProfileEvent::Draft)
+        }
+        "scheduled.updated" => {
+            serde_json::from_value::<crate::scheduled::ScheduledMessage>(event["scheduled"].clone())
+                .ok()
+                .filter(|item| !item.id.is_empty() && !item.channel_id.is_empty())
+                .map(ProfileEvent::Scheduled)
         }
         _ => None,
     }
@@ -1281,7 +1291,28 @@ mod tests {
             (draft.text.as_str(), draft.updated_at.as_str()),
             ("half a reply", "2026-11-27T18:04:05.123456Z")
         );
+        let Some(ProfileEvent::Scheduled(scheduled)) = profiles_event(&frame(json!({
+            "type":"scheduled.updated",
+            "scheduled":{"id":"sch1","channelId":"chan00000001","spaceId":null,
+                "conversationName":"Bob","text":"later","attachments":[],"suppressEmbeds":false,
+                "sendAt":"2026-12-02T14:00:00.000Z","timeZone":"Europe/Berlin","status":"pending"}
+        }))) else {
+            panic!("scheduled.updated parses")
+        };
+        assert_eq!(
+            (
+                scheduled.id.as_str(),
+                scheduled.time_zone.as_str(),
+                scheduled.open()
+            ),
+            ("sch1", "Europe/Berlin", true)
+        );
         for ignored in [
+            frame(json!({"type":"scheduled.updated","scheduled":{"id":"s","channelId":"c"}})),
+            frame(
+                json!({"type":"scheduled.updated","scheduled":{"id":"","channelId":"c",
+                "sendAt":"t","timeZone":"UTC","status":"pending"}}),
+            ),
             frame(json!({"type":"draft.updated","draft":{"channelId":"c","text":"x"}})),
             frame(json!({"type":"draft.updated","draft":{"channelId":"","updatedAt":"t"}})),
             frame(json!({"type":"notifications.updated","settings":{"pausedUntil":null}})),

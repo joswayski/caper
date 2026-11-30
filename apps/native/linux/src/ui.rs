@@ -457,6 +457,12 @@ pub struct Composer {
     pub mic_busy: gtk::Spinner,
     /// Insert emoji, as on desktop.
     pub emoji: gtk::Button,
+    /// Schedule message's clock (the channel's composer only): shown while
+    /// there is something to send and scheduling is allowed (no reply or
+    /// edit set, a joined conversation; `Composer::set_schedule_allowed`).
+    pub schedule: gtk::Button,
+    schedule_allowed: Rc<Cell<bool>>,
+    schedule_check: Rc<dyn Fn()>,
     pub recording: RecordingBar,
     /// A failed dictation (Retry, Keep as voice note, Discard), above the
     /// input. While transcribing the microphone spins instead.
@@ -671,6 +677,34 @@ impl Composer {
         mic.add_css_class("flat");
         mic.add_css_class("composer-tool");
         line.append(&mic);
+        let schedule: gtk::Button = crate::app::named("GtkButton", "Schedule message");
+        schedule.set_child(Some(&images.icon_image(Icon::Clock, "#b9bcbe", 18)));
+        schedule.set_tooltip_text(Some("Schedule message"));
+        schedule.set_valign(gtk::Align::End);
+        schedule.add_css_class("flat");
+        schedule.add_css_class("composer-tool");
+        schedule.set_visible(false);
+        // It fades in when there is something to schedule.
+        arrive(&schedule);
+        line.append(&schedule);
+        let schedule_allowed = Rc::new(Cell::new(false));
+        let schedule_check: Rc<dyn Fn()> = {
+            let (button, field, shown, allowed) = (
+                schedule.clone(),
+                view.clone(),
+                chips.clone(),
+                schedule_allowed.clone(),
+            );
+            Rc::new(move || {
+                button.set_visible(
+                    !thread && allowed.get() && (has_text(&field.buffer()) || shown.is_visible()),
+                );
+            })
+        };
+        let check = schedule_check.clone();
+        view.buffer().connect_changed(move |_| check());
+        let check = schedule_check.clone();
+        chips.connect_visible_notify(move |_| check());
         let empty = placeholder.clone();
         view.buffer()
             .connect_changed(move |buffer| empty.set_visible(buffer.char_count() == 0));
@@ -769,9 +803,20 @@ impl Composer {
             mic_face,
             mic_busy,
             emoji,
+            schedule,
+            schedule_allowed,
+            schedule_check,
             recording,
             dictation,
             sends,
+        }
+    }
+
+    /// Whether the clock may show: a joined conversation's own composer
+    /// with no reply or edit set (a scheduled message is never a reply).
+    pub fn set_schedule_allowed(&self, allowed: bool) {
+        if self.schedule_allowed.replace(allowed) != allowed {
+            (self.schedule_check)();
         }
     }
 
@@ -1053,6 +1098,13 @@ pub struct Ui {
     pub compose_reload: gtk::Button,
     pub composer: Composer,
     pub composer_error: gtk::Label,
+    /// `Scheduled for tomorrow at 9:00 AM.`, briefly, after scheduling.
+    pub schedule_note: gtk::Label,
+    /// Above the composer while the conversation has pending or failed
+    /// scheduled messages (`1 scheduled message · Tomorrow at 9:00 AM`);
+    /// it opens their list.
+    pub scheduled_bar: gtk::Button,
+    pub scheduled_label: gtk::Label,
     pub typing: gtk::Label,
     /// A jump's window short of the live end: "Load newer messages" at the
     /// end of the list, clear of the toast floating over it.
@@ -1684,6 +1736,23 @@ impl Ui {
         let composer_error = label("", &["error", "composer-error"]);
         composer_error.set_wrap(true);
         backdrop.append(&composer_error);
+        let schedule_note = label("", &["muted", "small", "schedule-note"]);
+        schedule_note.set_wrap(true);
+        schedule_note.set_visible(false);
+        backdrop.append(&schedule_note);
+        let scheduled_bar: gtk::Button = crate::app::named("GtkButton", "Scheduled messages");
+        scheduled_bar.add_css_class("scheduled-bar");
+        let scheduled_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        scheduled_line.append(&images.icon_image(Icon::Clock, "#b9bcbe", 14));
+        let scheduled_label = label("", &[]);
+        scheduled_label.set_ellipsize(pango::EllipsizeMode::End);
+        scheduled_label.set_xalign(0.0);
+        scheduled_label.set_hexpand(true);
+        scheduled_line.append(&scheduled_label);
+        scheduled_line.append(&images.icon_image(Icon::ChevronDown, "#b9bcbe", 14));
+        scheduled_bar.set_child(Some(&scheduled_line));
+        scheduled_bar.set_visible(false);
+        backdrop.append(&scheduled_bar);
         let compose_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         compose_bar.add_css_class("compose-bar");
         let (compose_column, compose_label, compose_excerpt) = compose_text();
@@ -2026,6 +2095,9 @@ impl Ui {
             compose_reload,
             composer,
             composer_error,
+            schedule_note,
+            scheduled_bar,
+            scheduled_label,
             typing,
             newer_bar,
             load_newer,

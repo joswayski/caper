@@ -169,6 +169,29 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
 )
 @Serializable data class ServerDraftList(val drafts: List<ServerDraft>)
 /**
+ * A message written now and sent later by the API (docs/media.md "Scheduled messages"). [status] is `pending`,
+ * `sent`, `failed` or `canceled`; [failure] says why a failed one was not sent. [attachments] are its still-staged
+ * files, signed like a draft's. [sendAt] is RFC 3339; [timeZone] the IANA zone it was picked in.
+ * [conversationName] is the channel's name, the other person's display name or the group's title.
+ */
+@Serializable data class ScheduledMessage(
+    val id: String, val channelId: String, val spaceId: String? = null, val conversationName: String = "",
+    val text: String = "", val attachments: List<ChatAttachment> = emptyList(), val suppressEmbeds: Boolean = false,
+    val sendAt: String, val timeZone: String, val status: String, val failure: String? = null, val messageId: String? = null,
+)
+@Serializable data class ScheduledMessageList(val scheduled: List<ScheduledMessage>)
+/** `GET /api/conversations/{id}/time-zones`' one-to-one DM recipient; [timeZone] is null until their device reports one. */
+@Serializable data class TimeZoneRecipient(val name: String, val timeZone: String? = null)
+/** [members] readers (not you) in [timeZone]. */
+@Serializable data class TimeZoneMembers(val timeZone: String, val members: Int)
+/**
+ * Who a message in a conversation reaches, not counting you: the [recipient] of a one-to-one DM, the other
+ * readers by zone (largest first) and [unknown] readers whose devices have not reported a zone.
+ */
+@Serializable data class ConversationTimeZones(
+    val recipient: TimeZoneRecipient? = null, val zones: List<TimeZoneMembers> = emptyList(), val unknown: Int = 0,
+)
+/**
  * `GET /api/notifications/settings`: the account [level] (`all`, `mentions` or `nothing`),
  * [mobile] (`whenInactive` or `always`), Do Not Disturb's [pausedUntil] (null when off,
  * `forever`, or a whole-second RFC 3339 UTC time) and the overrides that still set something.

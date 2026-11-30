@@ -45,6 +45,7 @@ mod rail_drag;
 mod reactors;
 mod recording;
 mod ring;
+mod schedule;
 mod settings;
 mod space_order;
 mod space_settings;
@@ -546,6 +547,11 @@ pub struct App {
     /// "Waiting for @x to accept" above your own request's composer: its
     /// text and height.
     pub note: Option<(String, f32)>,
+    /// The note is the scheduled messages bar (`schedule`), which opens
+    /// their list.
+    pub note_bar: bool,
+    /// `Scheduled for <when>.`, briefly, after scheduling.
+    pub schedule_note: Option<String>,
     note_p: Panel,
     /// Who is typing, in the 16 px band above the composer, reply and note.
     typing_p: Panel,
@@ -1007,6 +1013,8 @@ impl App {
                 reply: None,
                 reply_p,
                 note: None,
+                note_bar: false,
+                schedule_note: None,
                 note_p,
                 typing_p,
                 backdrop_p,
@@ -1163,6 +1171,23 @@ impl App {
         for u in updates {
             match u {
                 // Draft sync, with the rules in `caper_client::saved_drafts`.
+                live::Update::Scheduled => self.scheduled_changed(),
+                live::Update::ScheduledDone { channel, text, at } => {
+                    self.scheduled_done(&channel, &text, at);
+                }
+                live::Update::ScheduledEdit { channel, text } => {
+                    self.scheduled_edit(&channel, &text);
+                }
+                live::Update::ScheduleFailed(error) => {
+                    // An open card says why in place; otherwise the composer does.
+                    if let Some(d) = self.dialog.as_mut().filter(|d| d.schedule.is_some()) {
+                        d.error = Some(error);
+                        self.dialog_changed();
+                    } else {
+                        self.attach_error = Some(error);
+                        self.scheduled_changed();
+                    }
+                }
                 live::Update::DraftsReady => {
                     self.open_saved_drafts();
                     self.drafts.reconnected();
@@ -3340,6 +3365,7 @@ impl App {
                 TIMER_TYPING => self.typing_tick(),
                 member_search::TIMER_MEMBER_SEARCH => self.member_search_tick(),
                 TIMER_DRAFT_SYNC => self.sync_drafts(),
+                schedule::TIMER_SCHEDULE_NOTE => self.schedule_note_done(),
                 settings::audio::TIMER_AUDIO => self.audio_tick(),
                 playback::TIMER_PLAYBACK => self.playback_tick(),
                 recording::TIMER_RECORDING => self.recording_tick(),
@@ -3449,7 +3475,7 @@ impl App {
                         if let Some(t) = self.tools(i).get(k) {
                             self.tool_activate(i, t.tool);
                         }
-                    } else if self.reply_click(x, y) {
+                    } else if self.reply_click(x, y) || self.scheduled_bar_click(x, y) {
                     } else if let Some(i) = self.thread_link_at(x, y) {
                         self.open_thread_of(i);
                     } else if self.on_head_button(x, y) {
@@ -5827,12 +5853,15 @@ impl App {
             let bar = self.dm_bar();
             let rec = self.rec().is_some();
             let mic = (bw, self.mic_blocked().is_none());
+            let schedule = self.schedule_shown();
             let voice = self.playback.view();
             let card = self.preview_card().cloned();
             let (bar_hover, bar_pressed) = (self.bar_hover, self.bar_pressed);
             let box_hover = self.box_hover;
             if let Some((note, _)) = &self.note {
-                self.note_p.draw(s, |dc| Self::draw_note(g, dc, note, bw))?;
+                let bar = self.note_bar;
+                self.note_p
+                    .draw(s, |dc| Self::draw_note(g, dc, note, bw, bar))?;
             }
             self.composer_p.draw(s, |dc| {
                 if let Some(bar) = &bar {
@@ -5857,6 +5886,7 @@ impl App {
                         live.can_attach(),
                         gif,
                         emoji,
+                        schedule,
                         mic,
                         voice.as_ref(),
                         box_hover,
@@ -6189,6 +6219,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     with_app(|a| a.tray_choice(choice));
                 }
                 return LRESULT(0);
+            }
+            // The device's time zone changed: it is reported again.
+            WM_TIMECHANGE => {
+                with_app(|a| {
+                    if let Some(live) = &mut a.live {
+                        live.report_zone();
+                    }
+                    a.scheduled_changed();
+                });
             }
             WM_ENDSESSION if wp.0 != 0 => {
                 with_app(App::save_placement);

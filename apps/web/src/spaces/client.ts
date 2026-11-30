@@ -1,5 +1,6 @@
 import type { PersonPicture, SpaceIcon } from "../account/pictures.ts";
 import { serverDraft, type DraftSave, type ServerDraft } from "../chat/draft-sync.ts";
+import { conversationTimeZones, scheduledMessage, type ScheduledMessage } from "../chat/scheduled.ts";
 import { observeProfiles, profileRevision } from "../account/profiles.ts";
 import { unreadChanged, unreadChanges } from "../account/app-badge";
 import { directMessageErrors } from "./direct-errors.ts";
@@ -489,6 +490,52 @@ export async function putServerDraft({ threadRootId, ...draft }: DraftSave) {
   );
   if (!saved) throw new Error("The saved draft was not understood.");
   return saved;
+}
+
+const SCHEDULED_ID = /^[A-Za-z0-9]{1,32}$/;
+function scheduledPath(id: string) {
+  if (!SCHEDULED_ID.test(id)) throw new Error("Invalid scheduled message ID.");
+  return `/api/scheduled-messages/${encodeURIComponent(id)}`;
+}
+function scheduledReply(value: unknown) {
+  const item = scheduledMessage(value);
+  if (!item) throw new Error("The scheduled message was not understood.");
+  return item;
+}
+
+/** The account's pending and failed scheduled messages. Malformed rows are skipped. */
+export async function listScheduledMessages(): Promise<ScheduledMessage[]> {
+  const body = await request<{ scheduled?: unknown }>("/api/scheduled-messages", {
+    signal: AbortSignal.timeout(10_000),
+  });
+  return Array.isArray(body.scheduled) ? body.scheduled.flatMap((value) => scheduledMessage(value) ?? []) : [];
+}
+
+/** Moves a pending or failed message; the current time sends it now. */
+export async function rescheduleMessage(id: string, sendAt: number, timeZone: string) {
+  return scheduledReply(
+    await request<unknown>(scheduledPath(id), {
+      method: "PATCH",
+      body: JSON.stringify({ sendAt: new Date(sendAt).toISOString(), timeZone }),
+    }),
+  );
+}
+
+export async function cancelScheduledMessage(id: string) {
+  return scheduledReply(await request<unknown>(scheduledPath(id), { method: "DELETE" }));
+}
+
+/** Who a message in the conversation reaches, by time zone. */
+export async function getConversationTimeZones(channelId: string) {
+  return conversationTimeZones(
+    await request<unknown>(`/api/conversations/${encodeURIComponent(channelId)}/time-zones`, {
+      signal: AbortSignal.timeout(10_000),
+    }),
+  );
+}
+
+export async function setAccountTimeZone(timeZone: string) {
+  await request<unknown>("/api/account/time-zone", { method: "PUT", body: JSON.stringify({ timeZone }) });
 }
 
 export async function setSpaceNotifications(spaceId: string, change: NotificationChange) {

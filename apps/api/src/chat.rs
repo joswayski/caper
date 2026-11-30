@@ -215,9 +215,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(forwarding::routes())
         .merge(message_links::routes())
         .merge(thread_reads::routes())
+        .merge(crate::scheduled::chat_routes())
 }
 
-fn enabled(state: &AppState) -> Result<&Chat, ApiError> {
+pub(crate) fn enabled(state: &AppState) -> Result<&Chat, ApiError> {
     state.chat.as_ref().ok_or_else(unavailable)
 }
 
@@ -871,7 +872,7 @@ pub(crate) async fn with_pictures(pool: &PgPool, payload: Value) -> Value {
     payload
 }
 
-fn sender_token(headers: &HeaderMap) -> Result<&str, ApiError> {
+pub(crate) fn sender_token(headers: &HeaderMap) -> Result<&str, ApiError> {
     headers
         .get("x-caper-chat-token")
         .and_then(|v| v.to_str().ok())
@@ -879,20 +880,10 @@ fn sender_token(headers: &HeaderMap) -> Result<&str, ApiError> {
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "guest session required"))
 }
 
-async fn authorize_sender(
+pub(crate) async fn authorize_sender(
     connection: &mut sqlx::PgConnection,
     token: &str,
-) -> Result<
-    (
-        i64,
-        String,
-        String,
-        Option<i64>,
-        Option<i16>,
-        Option<String>,
-    ),
-    ApiError,
-> {
+) -> Result<Sender, ApiError> {
     sqlx::query_as(
         "SELECT s.id, COALESCE(u.external_id, s.external_id), COALESCE(u.display_name, s.name), s.user_id, u.avatar_id, u.avatar_asset FROM public.chat_sessions s LEFT JOIN public.users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND (s.user_id IS NULL OR (u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL AND EXISTS (SELECT 1 FROM public.account_sessions a WHERE a.token_hash = s.account_session_hash AND a.user_id = s.user_id AND a.revoked_at IS NULL AND a.expires_at > now())))")
         .bind(Sha256::digest(token.as_bytes()).as_slice()).fetch_optional(connection).await.map_err(database_error)?
@@ -1108,6 +1099,67 @@ pub(crate) async fn send_message_with_gif(
     gif: Option<Value>,
     suppress_embeds: bool,
 ) -> Result<Value, ApiError> {
+    let mut tx = pool.begin().await.map_err(database_error)?;
+    let sender = authorize_sender(&mut tx, token).await?;
+    let (payload, written, read_by) = send_as(
+        &mut tx,
+        sender,
+        channel,
+        client_id,
+        text,
+        attachment_ids,
+        spoiler_attachment_ids,
+        root,
+        broadcast,
+        reply_to,
+        gif,
+        suppress_embeds,
+    )
+    .await?;
+    tx.commit().await.map_err(database_error)?;
+    after_send(pool, written, read_by).await;
+    Ok(payload)
+}
+
+/// Who a message is written as: chat session, author ID, display name,
+/// account, avatar and custom picture.
+pub(crate) type Sender = (
+    i64,
+    String,
+    String,
+    Option<i64>,
+    Option<i16>,
+    Option<String>,
+);
+
+/// After a commit of `send_as`: `written` is false when a retry returned the
+/// message sent before; `read_by` is a DM author whose read position moved.
+pub(crate) async fn after_send(pool: &PgPool, written: bool, read_by: Option<i64>) {
+    if written {
+        tracing::info!(event_name = "chat_committed", "message committed");
+    }
+    if let Some(user) = read_by {
+        crate::push::badge::request(pool, user).await;
+    }
+}
+
+/// Writes one message as `sender` inside `tx`; the caller commits, then calls
+/// `after_send` with the returned flags.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_as(
+    tx: &mut sqlx::PgConnection,
+    sender: Sender,
+    channel: &str,
+    client_id: Uuid,
+    text: &str,
+    attachment_ids: &[String],
+    spoiler_attachment_ids: &[String],
+    root: Option<&str>,
+    broadcast: bool,
+    reply_to: Option<&str>,
+    gif: Option<Value>,
+    suppress_embeds: bool,
+) -> Result<(Value, bool, Option<i64>), ApiError> {
     if gif.is_some() && !attachment_ids.is_empty() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -1148,9 +1200,7 @@ pub(crate) async fn send_message_with_gif(
             "only thread replies can also be sent to the channel",
         ));
     }
-    let mut tx = pool.begin().await.map_err(database_error)?;
-    let (session_id, author_id, name, user_id, avatar_id, _) =
-        authorize_sender(&mut tx, token).await?;
+    let (session_id, author_id, name, user_id, avatar_id, _) = sender;
     let space_id: Option<i64> =
         sqlx::query_scalar("SELECT space_id FROM public.channels WHERE external_id=$1")
             .bind(channel)
@@ -1193,7 +1243,7 @@ pub(crate) async fn send_message_with_gif(
     let (channel_id, head) =
         row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     if let (None, Some(user_id)) = (space_id, user_id) {
-        crate::direct::authorize_send(&mut tx, channel_id, user_id).await?;
+        crate::direct::authorize_send(&mut *tx, channel_id, user_id).await?;
     }
     // Preserve all existing nonspoiler retry hashes; replies are also bound to
     // their destination and broadcast choice below, and files to their ids.
@@ -1232,10 +1282,10 @@ pub(crate) async fn send_message_with_gif(
             && payload["broadcast"].as_bool().unwrap_or(false) == broadcast
             && payload["replyTo"]["id"].as_str() == reply_to
         {
-            Ok(enrich_author(
-                payload,
-                avatar_id,
-                user_id.map(|_| name.as_str()),
+            Ok((
+                enrich_author(payload, avatar_id, user_id.map(|_| name.as_str())),
+                false,
+                None,
             ))
         } else {
             Err(ApiError::new(
@@ -1305,7 +1355,7 @@ pub(crate) async fn send_message_with_gif(
         let owner =
             user_id.ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "sign in to send files"))?;
         content["attachments"] =
-            Value::Array(assets::attach(&mut tx, attachment_ids, owner, channel_id).await?);
+            Value::Array(assets::attach(&mut *tx, attachment_ids, owner, channel_id).await?);
         for file in content["attachments"]
             .as_array_mut()
             .expect("attachment array")
@@ -1318,7 +1368,7 @@ pub(crate) async fn send_message_with_gif(
             }
         }
     }
-    let admin = crate::feedback::team_member(&mut tx, user_id).await?;
+    let admin = crate::feedback::team_member(&mut *tx, user_id).await?;
     let mut found = mentions::parse(text, space_id.is_some());
     // Only accounts can ask the team for help; a guest's @feedback is text.
     // In the Caper DM, every new top-level message is feedback by itself.
@@ -1327,14 +1377,14 @@ pub(crate) async fn send_message_with_gif(
             || (!admin
                 && root.is_none()
                 && space_id.is_none()
-                && crate::feedback::team_conversation(&mut tx, channel_id).await?));
+                && crate::feedback::team_conversation(&mut *tx, channel_id).await?));
     if user_id.is_none() {
         found.retain(|mention| *mention != Mention::Feedback);
     } else if reported && !found.contains(&Mention::Feedback) {
         // Every client then marks it "Caper team has been notified".
         found.push(Mention::Feedback);
     }
-    let content = with_mentions(&mut tx, content, &found).await?;
+    let content = with_mentions(&mut *tx, content, &found).await?;
     let seq = head + 1;
     let id = random_id(15);
     let mut payload = json!({"id":id,"channelId":channel,"seq":seq.to_string(),"author":{"id":author_id,"name":name,"isGuest":user_id.is_none(),"avatarId":avatar_id},"content":content,"createdAt":Utc::now().to_rfc3339(),"clientMessageId":client_id});
@@ -1376,14 +1426,14 @@ pub(crate) async fn send_message_with_gif(
     }
     let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages (external_id, channel_id, session_id, client_message_id, request_hash, channel_seq, payload, thread_root_id, broadcast) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id")
         .bind(id).bind(channel_id).bind(session_id).bind(client_id).bind(hash).bind(seq).bind(&payload).bind(thread_root.as_ref().map(|row| row.0)).bind(broadcast).fetch_one(&mut *tx).await.map_err(database_error)?;
-    assets::link(&mut tx, attachment_ids, message_id).await?;
+    assets::link(&mut *tx, attachment_ids, message_id).await?;
     if let (true, Some(reporter)) = (reported, user_id) {
         let thread = thread_root.as_ref().map_or(message_id, |row| row.0);
-        crate::feedback::record(&mut tx, message_id, channel_id, thread, reporter).await?;
+        crate::feedback::record(&mut *tx, message_id, channel_id, thread, reporter).await?;
     }
     // Notifications are decided later from this outbox row; edits never add one.
     if user_id.is_some() {
-        crate::push::enqueue(&mut tx, message_id)
+        crate::push::enqueue(&mut *tx, message_id)
             .await
             .map_err(database_error)?;
     }
@@ -1402,15 +1452,9 @@ pub(crate) async fn send_message_with_gif(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-    tx.commit().await.map_err(database_error)?;
-    tracing::info!(event_name = "chat_committed", "message committed");
     // Sending in a DM read it up to here: the sender's phones follow.
-    if let Some(user) = user_id
-        && space_id.is_none()
-    {
-        crate::push::badge::request(pool, user).await;
-    }
-    Ok(payload)
+    let read_by = user_id.filter(|_| space_id.is_none());
+    Ok((payload, true, read_by))
 }
 
 /// What older clients show for a join message: they render it as text.

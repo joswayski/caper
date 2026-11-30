@@ -766,6 +766,10 @@ public final class AppModel {
     /// Keeps opening and closing the feed in order across sign-in and logout.
     @ObservationIgnored private var profileFeedTask: Task<Void, Never>?
     private var directMessageRefreshTask: Task<Void, Never>?
+    /// The IANA zone this device last reported for the signed-in account
+    /// (docs/media.md, "Scheduled messages"), and the system zone's observer.
+    @ObservationIgnored private var reportedTimeZone: String?
+    @ObservationIgnored private var timeZoneObserver: NSObjectProtocol?
     /// The account's gateway notifications feed is live: its events refresh
     /// unread state about a second after they happen, so the shell polls
     /// only as a backstop (`shellPollInterval`).
@@ -835,6 +839,13 @@ public final class AppModel {
         chatModel.reactionAdded = { [weak self] in self?.refreshQuickReactions() }
         chatModel.profileDirectory = { [weak self] in self?.profileUpdates ?? ProfileDirectory() }
         chatModel.onOpenForward = { [weak self] message in await self?.openForwardedConversation(message) ?? false }
+        // A device that moves zones reports its new one.
+        timeZoneObserver = NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                NSTimeZone.resetSystemTimeZone()
+                self?.reportTimeZone()
+            }
+        }
         // Message link cards ask this account's API and jump like an opened link.
         let cards = MessageLinkCards.shared
         cards.resolve = { [api] target in try await api.messageLink(target) }
@@ -1081,6 +1092,19 @@ public final class AppModel {
         }
     }
 
+    /// Reports this device's IANA zone once the profiles feed is live and whenever it changes, so
+    /// people scheduling a message for this account see their time. A device
+    /// without an IANA zone sends nothing; a failed report goes again next time.
+    func reportTimeZone() {
+        guard let account, let zone = ScheduleTime.reportableZone(TimeZone.current.identifier), zone != reportedTimeZone else { return }
+        reportedTimeZone = zone
+        let api = self.api, accountID = account.id
+        Task { [weak self] in
+            do { try await api.setTimeZone(zone) }
+            catch { if let self, self.account?.id == accountID, self.reportedTimeZone == zone { self.reportedTimeZone = nil } }
+        }
+    }
+
     func receiveProfileConnection(_ state: GatewayState) {
         guard account != nil else { return }
         profileConnection = state
@@ -1122,7 +1146,12 @@ public final class AppModel {
         case .notificationRetracted(let messageID): retractNotification?(messageID)
         case .notificationsUpdated(let settings): applyNotificationsUpdate(settings)
         case .draftUpdated(let draft): chat.receiveServerDraft(draft)
-        case .ready: Task { await chat.reloadServerDrafts() }
+        case .scheduledUpdated(let scheduled): chat.receiveScheduled(scheduled)
+        case .ready:
+            // Startup and every reconnect: a report that failed goes again.
+            reportTimeZone()
+            Task { await chat.reloadServerDrafts() }
+            Task { await chat.reloadScheduledMessages() }
         }
     }
 
@@ -1229,6 +1258,7 @@ public final class AppModel {
         profileMessageDrafts = [:]
         activityExpanded = [:]
         stopProfileUpdates()
+        reportedTimeZone = nil
         account = nil; spaces = []; invitations = []; pendingMembers = []; detail = nil
         notificationInvitation = nil; notificationChannelInvitation = nil
         officialSpaceOffer = nil; spaceNoticeClear?.cancel(); spaceNoticeClear = nil; spaceNotice = nil
@@ -4421,6 +4451,21 @@ public final class ChatModel {
     /// Set while text changes that are not edits here (restoring a draft on
     /// opening its conversation, clearing, applying a server draft).
     @ObservationIgnored private var syncingDraft = false
+    /// Scheduled messages (docs/media.md, "Scheduled messages"): the account's
+    /// pending and failed ones, soonest first, from `GET` and `scheduled.updated`.
+    public private(set) var scheduledMessages: [ScheduledMessage] = []
+    /// Readers by time zone of the conversation they were loaded for.
+    private var loadedTimeZones: (channelID: String, value: ConversationTimeZones)?
+    @ObservationIgnored private var timeZonesLoad: (channelID: String, at: Date)?
+    /// The menu's Your time / their time switch: true picks a DM recipient's zone.
+    public var scheduleInRecipientZone = false
+    /// A schedule request is under way; the clock button waits for it.
+    public private(set) var scheduling = false
+    /// "Scheduled for tomorrow at 9:00 AM.", for a few seconds after scheduling.
+    public private(set) var scheduleNotice: String?
+    @ObservationIgnored private var scheduleNoticeToken = UUID()
+    /// Changes on sign-out, so a list load from before never lands.
+    @ObservationIgnored private var scheduledEpoch = 0
     /// A picker owns its original composer even if selection finishes after
     /// navigation. Access IDs invalidate old callbacks after sign-out/revocation.
     struct AttachmentTarget: Hashable {
@@ -5759,6 +5804,8 @@ public final class ChatModel {
             drafts = [:]; threadDrafts = [:]; threadBroadcasts = [:]
             resetDraftSync()
             discardStagedFiles(keepingUploads: true)
+            scheduledMessages = []; loadedTimeZones = nil; timeZonesLoad = nil
+            scheduleInRecipientZone = false; scheduleNotice = nil; scheduledEpoch += 1
         }
         if let oldSubscription { await gateway.unsubscribe(oldSubscription) }
     }
@@ -6076,6 +6123,142 @@ public final class ChatModel {
         let missing = DraftSync.deviceOnly(device, server: server)
         if !missing.isSubset(of: draftSync.dirty) { draftSync.dirty.formUnion(missing); saveDrafts() }
         for key in draftSync.dirty { saveDraft(key) }
+    }
+
+    // MARK: Scheduled messages
+
+    /// The open conversation's pending and failed scheduled messages, soonest first.
+    public var scheduledHere: [ScheduledMessage] {
+        guard let channelID else { return [] }
+        return scheduledMessages.filter { $0.channelId == channelID }
+    }
+
+    /// The open conversation's readers by time zone, once loaded.
+    public var conversationTimeZones: ConversationTimeZones? {
+        guard let loadedTimeZones, loadedTimeZones.channelID == channelID else { return nil }
+        return loadedTimeZones.value
+    }
+
+    /// The clock button shows beside the conversation's composer while it
+    /// holds something to send and no reply is set: a scheduled message is
+    /// never a reply. Signed-in accounts only.
+    public var showsSchedule: Bool {
+        !isPreview && channelID != nil && session?.author.isGuest == false && replyTargets["channel"] == nil
+            && hasSendableDraft(inThread: false)
+    }
+
+    /// Scheduling waits for staged files to finish uploading.
+    public var canSchedule: Bool {
+        showsSchedule && !scheduling && attachmentFiles().allSatisfy { $0.attachment != nil }
+    }
+
+    /// Loads who the open conversation reaches by time zone, at most once a
+    /// minute per conversation; the menu reads `conversationTimeZones`.
+    public func loadConversationTimeZones() async {
+        guard let channelID, !isPreview else { return }
+        if let last = timeZonesLoad, last.channelID == channelID, Date().timeIntervalSince(last.at) < 60 { return }
+        timeZonesLoad = (channelID, Date())
+        let epoch = scheduledEpoch
+        guard let zones = try? await api.conversationTimeZones(channelID: channelID), scheduledEpoch == epoch else { return }
+        // Each conversation starts on your own time.
+        if loadedTimeZones?.channelID != channelID { scheduleInRecipientZone = false }
+        loadedTimeZones = (channelID, zones)
+    }
+
+    /// The Schedule message menu (and custom time dialog) for the open conversation, now.
+    public func scheduleMenu(now: Date = Date(), viewer: TimeZone = .current) -> ScheduleMenu {
+        ScheduleMenu.build(now: now, viewer: viewer, zones: conversationTimeZones, recipientTime: scheduleInRecipientZone)
+    }
+
+    /// Schedules the conversation composer's text and staged files for
+    /// `date`, picked in `zone`, with the conversation's chat token. Then the
+    /// composer and its synced draft clear (its uploads stay staged for the
+    /// scheduled message) and `scheduleNotice` shows briefly. Errors are a
+    /// send's, to show in place.
+    public func schedule(at date: Date, zone: TimeZone) async throws {
+        guard !scheduling else { return }
+        guard let channelID, let session, showsSchedule else { throw UserFacingError(message: "Messaging session is unavailable.") }
+        if let problem = ScheduleTime.problem(date, now: Date()) { throw UserFacingError(message: problem) }
+        let files = attachmentFiles()
+        guard files.allSatisfy({ $0.attachment != nil }) else { throw UserFacingError(message: "Wait for your files to finish uploading.") }
+        let text = draft, target = composerTarget(), expected = generation
+        let ids = files.compactMap { $0.attachment?.id }
+        let spoilers = files.filter(\.spoiler).compactMap { $0.attachment?.id }
+        // Removing the composer's card schedules it without previews, as a send.
+        let removed = removedLink(inThread: false)
+        let suppressEmbeds = removed != nil && LinkEmbeds.previewLink(in: text) == removed
+        scheduling = true
+        defer { scheduling = false }
+        let scheduled = try await api.scheduleMessage(channelID: channelID, sessionToken: session.token,
+                                                      clientMessageID: UUID().uuidString.lowercased(), text: text,
+                                                      attachmentIDs: ids, spoilerAttachmentIDs: spoilers, suppressEmbeds: suppressEmbeds,
+                                                      sendAt: date, timeZone: zone.identifier)
+        receiveScheduled(scheduled)
+        showScheduleNotice(ScheduleTime.scheduledNotice(scheduled.sendDate ?? date, now: Date(), in: .current))
+        // Cleared only while the composer still holds what was scheduled.
+        guard generation == expected, self.channelID == channelID, draft == text, composerTarget() == target,
+              attachmentFiles().map(\.id) == files.map(\.id) else { return }
+        if let target, !files.isEmpty {
+            stagedFiles[target] = nil; attachmentNotices[target] = nil
+            // Before the text clears, so clearing both is one save.
+            filesEdited(target)
+            // Local copies go; the uploads stay staged for the scheduled message.
+            for file in files { abandon(file, keepingUpload: true) }
+        }
+        draft = ""
+    }
+
+    private func showScheduleNotice(_ text: String) {
+        let token = UUID()
+        scheduleNoticeToken = token; scheduleNotice = text
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, self.scheduleNoticeToken == token else { return }
+            self.scheduleNotice = nil
+        }
+    }
+
+    /// `scheduled.updated` (and every response): upserts by ID; sent and
+    /// canceled ones leave the list.
+    public func receiveScheduled(_ message: ScheduledMessage) {
+        scheduledMessages = ScheduledList.upsert(message, into: scheduledMessages)
+    }
+
+    /// `GET /api/scheduled-messages` once the profiles feed is live (startup
+    /// and every reconnect): the feed has no replay.
+    public func reloadScheduledMessages() async {
+        let epoch = scheduledEpoch
+        guard let list = try? await api.scheduledMessages(), scheduledEpoch == epoch else { return }
+        scheduledMessages = ScheduledList.sorted(list.filter(\.isListed))
+    }
+
+    /// Send now: moved to the current time (a failed one goes pending again).
+    public func sendScheduledNow(_ message: ScheduledMessage) async throws {
+        receiveScheduled(try await api.rescheduleMessage(id: message.id, sendAt: Date(), timeZone: message.timeZone))
+    }
+
+    public func reschedule(_ message: ScheduledMessage, to date: Date, zone: TimeZone) async throws {
+        if let problem = ScheduleTime.problem(date, now: Date()) { throw UserFacingError(message: problem) }
+        receiveScheduled(try await api.rescheduleMessage(id: message.id, sendAt: date, timeZone: zone.identifier))
+    }
+
+    /// Delete (after asking): canceled, it leaves the list.
+    public func deleteScheduled(_ message: ScheduledMessage) async throws {
+        receiveScheduled(try await api.cancelScheduledMessage(id: message.id))
+    }
+
+    /// Edit is offered only for messages without files.
+    public func canEditScheduled(_ message: ScheduledMessage) -> Bool { message.attachments.isEmpty }
+
+    /// Edit: cancels it and puts its text in the empty composer.
+    public func editScheduled(_ message: ScheduledMessage) async throws {
+        guard canEditScheduled(message), message.channelId == channelID else { return }
+        guard draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachmentFiles().isEmpty else {
+            throw UserFacingError(message: "Send or clear the message you're writing first.")
+        }
+        receiveScheduled(try await api.cancelScheduledMessage(id: message.id))
+        guard message.channelId == channelID, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        draft = message.text
     }
 
     private func draftContent(_ key: DraftKey) -> DraftContent {

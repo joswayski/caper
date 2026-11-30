@@ -53,6 +53,41 @@ pub enum Command {
         token: String,
         save: crate::saved_drafts::DraftSave,
     },
+    /// `PUT /api/account/time-zone`: the device's IANA zone, at startup
+    /// and when it changes.
+    ReportTimeZone {
+        epoch: u64,
+        token: String,
+        zone: String,
+    },
+    /// The account's scheduled messages (`GET /api/scheduled-messages`),
+    /// after the profiles subscription is ready.
+    LoadScheduled {
+        epoch: u64,
+        token: String,
+    },
+    /// Who a message in `channel` reaches, by time zone, for the schedule
+    /// menu.
+    LoadTimeZones {
+        epoch: u64,
+        token: String,
+        channel: String,
+    },
+    /// Schedules the composer's message with the conversation's chat token.
+    Schedule {
+        epoch: u64,
+        token: Option<String>,
+        chat_token: String,
+        channel: String,
+        request: crate::scheduled::ScheduleRequest,
+    },
+    /// Send now, Reschedule, Delete or Edit on one scheduled message.
+    ChangeScheduled {
+        epoch: u64,
+        token: String,
+        id: String,
+        change: crate::scheduled::Change,
+    },
     /// A synced draft file's tile picture (`Upload::thumbnail_url`), which
     /// arrives as that tile's `UploadUpdate::Thumbnail`.
     DraftThumbnail {
@@ -861,6 +896,35 @@ pub enum Event {
         epoch: u64,
         save: crate::saved_drafts::DraftSave,
         result: Result<crate::saved_drafts::ServerDraft, crate::saved_drafts::SaveFailure>,
+    },
+    /// `Command::ReportTimeZone` answered (`ok` false: report it again).
+    TimeZoneReported {
+        epoch: u64,
+        zone: String,
+        ok: bool,
+    },
+    ScheduledLoaded {
+        epoch: u64,
+        result: Result<Vec<crate::scheduled::ScheduledMessage>, String>,
+    },
+    TimeZonesLoaded {
+        epoch: u64,
+        channel: String,
+        result: Result<crate::scheduled::ConversationZones, String>,
+    },
+    /// `Command::Schedule` answered: the scheduled message, or why not.
+    Scheduled {
+        epoch: u64,
+        channel: String,
+        request: crate::scheduled::ScheduleRequest,
+        result: Result<crate::scheduled::ScheduledMessage, String>,
+    },
+    /// `Command::ChangeScheduled` answered.
+    ScheduledChanged {
+        epoch: u64,
+        id: String,
+        change: crate::scheduled::Change,
+        result: Result<crate::scheduled::ScheduledMessage, String>,
     },
     /// `Command::DownloadDraftFile`'s copy, or that it failed.
     DraftFileDownloaded {
@@ -2316,6 +2380,55 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
                 )
             }),
             save,
+        },
+        Command::ReportTimeZone { epoch, token, zone } => Event::TimeZoneReported {
+            epoch,
+            ok: api.report_time_zone(&token, &zone).is_ok(),
+            zone,
+        },
+        Command::LoadScheduled { epoch, token } => Event::ScheduledLoaded {
+            epoch,
+            result: api
+                .scheduled_messages(&token)
+                .map_err(|error| error.to_string()),
+        },
+        Command::LoadTimeZones {
+            epoch,
+            token,
+            channel,
+        } => Event::TimeZonesLoaded {
+            epoch,
+            result: api
+                .conversation_time_zones(&token, &channel)
+                .map_err(|error| error.to_string()),
+            channel,
+        },
+        Command::Schedule {
+            epoch,
+            token,
+            chat_token,
+            channel,
+            request,
+        } => Event::Scheduled {
+            epoch,
+            result: api
+                .schedule(token.as_deref(), &chat_token, &channel, &request)
+                .map_err(|error| error.to_string()),
+            channel,
+            request,
+        },
+        Command::ChangeScheduled {
+            epoch,
+            token,
+            id,
+            change,
+        } => Event::ScheduledChanged {
+            epoch,
+            result: api
+                .change_scheduled(&token, &id, &change)
+                .map_err(|error| error.to_string()),
+            id,
+            change,
         },
         Command::DraftThumbnail { key, token, url } => {
             let Some(image) = api

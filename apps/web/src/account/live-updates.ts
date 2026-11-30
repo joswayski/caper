@@ -2,7 +2,15 @@ import { appGateway } from "../gateway/client.ts";
 import { getRememberedAccount, rememberSavedAccount } from "./client.ts";
 import { liveUpdate, receiveProfile, withProfile, type SpaceUpdate } from "./profiles.ts";
 import { connectDraftSync, receiveServerDraft } from "../chat/drafts.ts";
-import { listServerDrafts, notificationSettings, putServerDraft, type NotificationSettings } from "../spaces/client.ts";
+import {
+  listScheduledMessages,
+  listServerDrafts,
+  notificationSettings,
+  putServerDraft,
+  setAccountTimeZone,
+  type NotificationSettings,
+} from "../spaces/client.ts";
+import { clearScheduled, deviceTimeZone, loadScheduled, receiveScheduled } from "../chat/scheduled.ts";
 import { receiveAccountNotificationSettings } from "../spaces/notifications.ts";
 
 /** Routes one `profiles` event: your own profile updates the signed-in account
@@ -11,8 +19,9 @@ import { receiveAccountNotificationSettings } from "../spaces/notifications.ts";
  * on another device update this tab's, and so do drafts. Unknown or malformed
  * events are ignored. */
 export function applyLiveUpdate(value: unknown, onSpace: (space: SpaceUpdate) => void) {
-  const event = value as { type?: unknown; settings?: unknown; draft?: unknown } | null;
+  const event = value as { type?: unknown; settings?: unknown; draft?: unknown; scheduled?: unknown } | null;
   if (event?.type === "draft.updated") return receiveServerDraft(event.draft);
+  if (event?.type === "scheduled.updated") return receiveScheduled(event.scheduled);
   if (event?.type === "notifications.updated" && event.settings && typeof event.settings === "object")
     return receiveAccountNotificationSettings(
       notificationSettings({ ...(event.settings as NotificationSettings), overrides: [] }),
@@ -30,8 +39,29 @@ export function applyLiveUpdate(value: unknown, onSpace: (space: SpaceUpdate) =>
  * page refetches then is the repair: drafts reload each time the subscription
  * is ready. An older gateway refuses the kind: the error just means live
  * updates are unavailable, and nothing retries or disconnects. */
+let reportedZone: string | undefined;
+/** Tells the server this device's time zone when it differs from the last report. */
+function reportTimeZone() {
+  const zone = deviceTimeZone();
+  if (!zone || zone === reportedZone) return;
+  reportedZone = zone;
+  setAccountTimeZone(zone).catch(() => {
+    if (reportedZone === zone) reportedZone = undefined;
+  });
+}
+
 export function watchLiveUpdates(onSpace: (space: SpaceUpdate) => void, accountId: string) {
   const drafts = connectDraftSync(accountId, { save: putServerDraft });
+  let scheduledLoad = 0;
+  const reloadScheduled = async () => {
+    const load = ++scheduledLoad;
+    try {
+      const items = await listScheduledMessages();
+      if (load === scheduledLoad) loadScheduled(items);
+    } catch {
+      /* The next reconnect loads them again. */
+    }
+  };
   let loading = false;
   let again = false;
   const reloadDrafts = async () => {
@@ -57,14 +87,23 @@ export function watchLiveUpdates(onSpace: (space: SpaceUpdate) => void, accountI
     {
       event: (value) => applyLiveUpdate(value, onSpace),
       status: (online) => {
-        if (online) void reloadDrafts();
+        if (!online) return;
+        void reloadDrafts();
+        void reloadScheduled();
+        reportTimeZone();
       },
       error: () => undefined,
     },
   );
   void subscription.ready.catch(() => undefined);
+  // A device that moves (or changes its clock's zone) reports the new one.
+  const onVisible = () => document.visibilityState === "visible" && reportTimeZone();
+  document.addEventListener("visibilitychange", onVisible);
   return () => {
     subscription.unsubscribe();
     drafts.disconnect();
+    document.removeEventListener("visibilitychange", onVisible);
+    clearScheduled();
+    reportedZone = undefined;
   };
 }

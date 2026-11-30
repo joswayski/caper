@@ -97,6 +97,24 @@ impl Host for WinHost {
 pub const RESEND_NOTE: &str = "Your message will be sent again when the connection returns.";
 
 pub enum Update {
+    /// Scheduled messages changed (`Live::scheduled`): the list, a
+    /// conversation's time zones or the bar.
+    Scheduled,
+    /// A schedule was accepted: the composer clears if it still holds its
+    /// text, and `Scheduled for <when>.` shows.
+    ScheduledDone {
+        channel: String,
+        text: String,
+        at: caper_client::scheduled::Timestamp,
+    },
+    /// Edit canceled a scheduled message: its text goes back in that
+    /// conversation's empty composer.
+    ScheduledEdit {
+        channel: String,
+        text: String,
+    },
+    /// Scheduling or changing a scheduled message failed, with why.
+    ScheduleFailed(String),
     /// Draft sync (`caper_client::saved_drafts`, kept by the window): the
     /// profiles subscription is ready (startup and every reconnect), so
     /// failed saves go again and the server's drafts reload.
@@ -674,6 +692,11 @@ pub struct Live {
     /// notifications and inbox results carry (`generation` moves on with
     /// every navigation).
     account_epoch: u64,
+    /// The account's pending and failed scheduled messages, and each
+    /// conversation's readers' zones (`caper_client::scheduled`).
+    pub scheduled: caper_client::scheduled::Scheduled,
+    /// The schedule on its way, by client message id (one at a time).
+    schedule_pending: Option<String>,
     /// Other spaces' details for the open quick switcher, read again each
     /// time it opens (as on web).
     switcher_spaces: Vec<core::SpaceDetail>,
@@ -996,6 +1019,8 @@ impl Live {
             pause_error: false,
             unread_due: None,
             account_epoch: 0,
+            scheduled: Default::default(),
+            schedule_pending: None,
             activity: Default::default(),
             focus: None,
             rosters: HashMap::new(),
@@ -1828,6 +1853,9 @@ impl Live {
         self.load_notifications();
         // Mentions and DMs toast while the window isn't showing them.
         self.account_epoch = self.generation;
+        // Another account's scheduled messages never show.
+        self.scheduled.clear();
+        self.schedule_pending = None;
         // Another account's answers say nothing about this one's access.
         LINK_CARDS.with(|cards| cards.borrow_mut().clear());
         self.voice_spaces.clear();
@@ -4312,6 +4340,133 @@ impl Live {
                 key,
                 url,
                 name: d.upload.name.clone(),
+            });
+        }
+    }
+
+    /// The profiles subscription is ready (startup and every reconnect):
+    /// the scheduled list reloads and the device's zone is reported.
+    fn scheduled_ready(&mut self) {
+        if let Some(token) = self.token.clone() {
+            self.worker.send(Command::LoadScheduled {
+                epoch: self.account_epoch,
+                token,
+            });
+        }
+        self.report_zone();
+    }
+
+    /// `PUT /api/account/time-zone` when the device's zone was never
+    /// reported or changed since.
+    pub fn report_zone(&mut self) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        if let Some(zone) = self
+            .scheduled
+            .zone_to_report(caper_client::scheduled::device_zone())
+        {
+            self.worker.send(Command::ReportTimeZone {
+                epoch: self.account_epoch,
+                token,
+                zone,
+            });
+        }
+    }
+
+    /// The open conversation, when messages can be scheduled there.
+    pub fn schedule_channel(&self) -> Option<&str> {
+        self.token.as_ref()?;
+        self.chat_token.as_ref()?;
+        self.channel.as_deref()
+    }
+
+    /// Who a message in the open conversation reaches, by time zone, for
+    /// the schedule menu (`Update::Scheduled` when it answers).
+    pub fn load_time_zones(&self) {
+        if let (Some(token), Some(channel)) = (self.token.clone(), self.channel.clone()) {
+            self.worker.send(Command::LoadTimeZones {
+                epoch: self.account_epoch,
+                token,
+                channel,
+            });
+        }
+    }
+
+    /// The schedule menu's picker for `channel`.
+    pub fn schedule_picker(&self, channel: &str) -> caper_client::scheduled::Picker {
+        caper_client::scheduled::Picker::new(
+            caper_client::scheduled::device_zone(),
+            self.scheduled.zones(channel),
+            caper_client::scheduled::Timestamp::now(),
+        )
+    }
+
+    /// Schedules the composer's `text` and staged files for `at`, picked
+    /// in `zone`, with the conversation's chat token. Files must have
+    /// finished uploading first; the error says what to do otherwise.
+    pub fn schedule(
+        &mut self,
+        text: String,
+        at: caper_client::scheduled::Timestamp,
+        zone: String,
+    ) -> Result<(), &'static str> {
+        if self.schedule_pending.is_some() {
+            return Err("Wait for your last message to be scheduled first.");
+        }
+        let drafts = self.composer_drafts(None);
+        if drafts
+            .iter()
+            .any(|d| d.upload.uploading || d.upload.needs_upload())
+        {
+            return Err("Wait for your files to finish uploading.");
+        }
+        if drafts.iter().any(|d| d.upload.error.is_some()) {
+            return Err("Retry or remove the files that failed to upload.");
+        }
+        let files: Vec<_> = drafts
+            .iter()
+            .filter_map(|d| d.upload.send_attachment())
+            .collect();
+        if text.is_empty() && files.is_empty() {
+            return Ok(());
+        }
+        let (Some(channel), Some(chat_token)) = (self.channel.clone(), self.chat_token.clone())
+        else {
+            return Err("Messages can\u{2019}t be scheduled here.");
+        };
+        let request = caper_client::scheduled::ScheduleRequest {
+            client_id: uuid::Uuid::new_v4().to_string(),
+            spoiler_attachment_ids: files
+                .iter()
+                .filter(|f| f.spoiler)
+                .map(|f| f.id.clone())
+                .collect(),
+            attachment_ids: files.into_iter().map(|f| f.id).collect(),
+            suppress_embeds: self.preview.removed(&text),
+            text,
+            send_at: at,
+            time_zone: zone,
+        };
+        self.schedule_pending = Some(request.client_id.clone());
+        self.worker.send(Command::Schedule {
+            epoch: self.account_epoch,
+            token: self.token.clone(),
+            chat_token,
+            channel,
+            request,
+        });
+        Ok(())
+    }
+
+    /// Send now, Reschedule, Delete or Edit on one scheduled message.
+    pub fn change_scheduled(&self, id: String, change: caper_client::scheduled::Change) {
+        if let Some(token) = self.token.clone() {
+            self.worker.send(Command::ChangeScheduled {
+                epoch: self.account_epoch,
+                token,
+                id,
+                change,
             });
         }
     }
@@ -7662,7 +7817,89 @@ impl Live {
             Event::Profiles {
                 epoch,
                 event: gateway::ProfileEvent::Ready,
-            } if epoch == self.account_epoch => out.push(Update::DraftsReady),
+            } if epoch == self.account_epoch => {
+                // Scheduled messages reload with the drafts.
+                self.scheduled_ready();
+                out.push(Update::DraftsReady);
+            }
+            Event::Profiles {
+                epoch,
+                event: gateway::ProfileEvent::Scheduled(item),
+            } if epoch == self.account_epoch => {
+                if self.scheduled.apply(item) {
+                    out.push(Update::Scheduled);
+                }
+            }
+            Event::ScheduledLoaded {
+                epoch,
+                result: Ok(items),
+            } if epoch == self.account_epoch => {
+                self.scheduled.loaded(items);
+                out.push(Update::Scheduled);
+            }
+            Event::TimeZonesLoaded {
+                epoch,
+                channel,
+                result: Ok(zones),
+            } if epoch == self.account_epoch => {
+                self.scheduled.set_zones(channel, zones);
+                out.push(Update::Scheduled);
+            }
+            Event::TimeZoneReported {
+                epoch,
+                zone,
+                ok: false,
+            } if epoch == self.account_epoch => self.scheduled.report_failed(&zone),
+            Event::Scheduled {
+                epoch,
+                channel,
+                request,
+                result,
+            } if epoch == self.account_epoch
+                && self.schedule_pending.as_deref() == Some(request.client_id.as_str()) =>
+            {
+                self.schedule_pending = None;
+                match result {
+                    Ok(item) => {
+                        let at = item.at().unwrap_or(request.send_at);
+                        self.scheduled.apply(item);
+                        // The scheduled message owns its files now: they
+                        // leave the composer without being cancelled.
+                        self.drafts.retain(|d| {
+                            d.upload
+                                .attachment
+                                .as_ref()
+                                .is_none_or(|a| !request.attachment_ids.contains(&a.id))
+                        });
+                        out.push(Update::Drafts);
+                        out.push(Update::Scheduled);
+                        out.push(Update::ScheduledDone {
+                            channel,
+                            text: request.text,
+                            at,
+                        });
+                    }
+                    Err(error) => out.push(Update::ScheduleFailed(error)),
+                }
+            }
+            Event::ScheduledChanged {
+                epoch,
+                change,
+                result,
+                ..
+            } if epoch == self.account_epoch => match result {
+                Ok(item) => {
+                    if change == caper_client::scheduled::Change::Edit {
+                        out.push(Update::ScheduledEdit {
+                            channel: item.channel_id.clone(),
+                            text: item.text.clone(),
+                        });
+                    }
+                    self.scheduled.apply(item);
+                    out.push(Update::Scheduled);
+                }
+                Err(error) => out.push(Update::ScheduleFailed(error)),
+            },
             Event::Profiles {
                 epoch,
                 event: gateway::ProfileEvent::Draft(draft),

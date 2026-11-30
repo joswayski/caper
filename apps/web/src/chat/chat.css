@@ -7583,3 +7583,293 @@ a.chat-draft-preview {
   margin-left: 4px;
   font-size: 0.65rem;
 }
+
+/* Scheduled messages: room for the clock button beside the composer's tools. */
+.chat-composer form[data-schedule] .chat-rich-input {
+  padding-right: 86px;
+}
+.chat-composer form[data-schedule][data-voice] .chat-rich-input {
+  padding-right: 126px;
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .chat-composer form[data-schedule] .chat-rich-input {
+    padding-right: 126px;
+  }
+  .chat-composer form[data-schedule][data-voice] .chat-rich-input {
+    padding-right: 164px;
+  }
+}
+@media (pointer: coarse) {
+  .chat-composer form[data-schedule] .chat-rich-input {
+    padding-right: 140px;
+  }
+  .chat-composer form[data-schedule][data-voice] .chat-rich-input {
+    padding-right: 184px;
+  }
+}
+.chat-schedule-menu {
+  z-index: 60;
+  display: grid;
+  width: min(320px, calc(100vw - 24px));
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card, 16px);
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: var(--dialog-shadow);
+  animation: chat-schedule-in var(--motion-fast) var(--ease-out);
+}
+@keyframes chat-schedule-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-schedule-menu {
+    animation: none;
+  }
+}
+.chat-schedule-heading {
+  margin: 0;
+  padding: 8px 10px 6px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.chat-schedule-menu > button {
+  display: grid;
+  gap: 2px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-schedule-menu > button small,
+.chat-schedule-other,
+.chat-schedule-spread {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+.chat-schedule-menu > button:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .chat-schedule-menu > button:hover {
+    background: var(--surface-hover);
+  }
+}
+.chat-schedule-menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.chat-schedule-spread {
+  margin: 6px 10px 4px;
+  line-height: 1.4;
+}
+.chat-schedule-recipient {
+  display: grid;
+  gap: 8px;
+  margin: 0 10px 6px;
+}
+.chat-schedule-dialog .chat-schedule-recipient {
+  margin: 0 0 16px;
+}
+.chat-schedule-recipient p {
+  margin: 0;
+  font-size: 0.82rem;
+}
+.chat-schedule-switch {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+}
+.chat-schedule-switch button {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.chat-schedule-switch button[aria-checked="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.chat-schedule-dialog {
+  width: min(460px, calc(100vw - 28px));
+}
+.chat-schedule-dialog header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.chat-schedule-dialog .chat-schedule-close {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -4px -6px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.chat-schedule-fields {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  gap: 10px;
+}
+.chat-schedule-dialog .chat-schedule-fields label span {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+.chat-schedule-fields input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--blackout);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+}
+.chat-schedule-fields input:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: -1px;
+}
+.chat-schedule-other {
+  margin: 10px 0 0;
+}
+.chat-schedule-dialog .chat-schedule-spread {
+  margin: 10px 0 0;
+}
+.chat-schedule-dialog .chat-edit-buttons {
+  margin-top: 20px;
+}
+.chat-scheduled {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+.chat-scheduled-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: start;
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.chat-scheduled[data-failed] .chat-scheduled-summary {
+  color: var(--danger);
+}
+.chat-scheduled-summary span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-scheduled-summary [data-open] {
+  rotate: 180deg;
+}
+@media (hover: hover) {
+  .chat-scheduled-summary:hover {
+    color: var(--text);
+  }
+}
+.chat-scheduled-summary:focus-visible,
+.chat-scheduled-actions button:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 1px;
+}
+.chat-scheduled-list {
+  display: grid;
+  gap: 1px;
+  max-height: min(280px, 35dvh);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card, 16px);
+  background: var(--border);
+  list-style: none;
+  animation: chat-schedule-in var(--motion-fast) var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-scheduled-list {
+    animation: none;
+  }
+}
+.chat-scheduled-list li {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--surface-raised);
+}
+.chat-scheduled-list p {
+  margin: 0;
+}
+.chat-scheduled-text {
+  overflow: hidden;
+  font-size: 0.86rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-scheduled-when {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+.chat-scheduled-list li[data-failed] .chat-scheduled-when {
+  color: var(--danger);
+}
+.chat-scheduled-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.chat-scheduled-actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.chat-scheduled-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+@media (hover: hover) {
+  .chat-scheduled-actions button:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+}

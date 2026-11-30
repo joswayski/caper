@@ -5542,3 +5542,269 @@ async fn draft_files_sync_survive_cleanup_and_still_send(pool: PgPool) {
     .await;
     assert!(ids(&cleared).is_empty());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
+async fn scheduled_messages_send_once_when_due_and_show_time_zones(pool: PgPool) {
+    let h = harness(&pool).await;
+    let alice = person(&pool, "alice").await;
+    let bob = person(&pool, "bob").await;
+    let carol = person(&pool, "carol").await;
+    let (space_id, _) = space(&pool, &alice, &[&bob, &carol]).await;
+    let general = channel(&pool, space_id, "general", false, &[&alice, &bob, &carol]).await;
+    let secret = channel(&pool, space_id, "secret", true, &[&alice]).await;
+    let dm = direct(&h, &alice, "bob").await;
+    let chat = Chat::new(
+        pool.clone(),
+        redis::Client::open(std::env::var("CHAT_TEST_VALKEY_URL").unwrap()).unwrap(),
+    );
+
+    // Devices report IANA zones; abbreviations and unknown names are refused.
+    for (who, zone) in [(&alice, "America/New_York"), (&bob, "Europe/Madrid")] {
+        let (status, body) = call(
+            &h.app,
+            "PUT",
+            "/api/account/time-zone",
+            Some(&who.token),
+            None,
+            json!({"timeZone": zone}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    for zone in ["EST", "Mars/Olympus", "", "America/New_York; DROP"] {
+        let (status, _) = call(
+            &h.app,
+            "PUT",
+            "/api/account/time-zone",
+            Some(&alice.token),
+            None,
+            json!({"timeZone": zone}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{zone}");
+    }
+
+    // A DM names the recipient's zone; a channel counts everyone else's.
+    let zones = |channel: String| {
+        let app = h.app.clone();
+        let token = alice.token.clone();
+        async move {
+            let (status, body) = call(
+                &app,
+                "GET",
+                &format!("/api/conversations/{channel}/time-zones"),
+                Some(&token),
+                None,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    assert_eq!(
+        zones(dm.clone()).await,
+        json!({"recipient": {"name": "Bob", "timeZone": "Europe/Madrid"},
+               "zones": [{"timeZone": "Europe/Madrid", "members": 1}], "unknown": 0})
+    );
+    assert_eq!(
+        zones(general.clone()).await,
+        json!({"recipient": null, "zones": [{"timeZone": "Europe/Madrid", "members": 1}], "unknown": 1})
+    );
+    let (status, _) = call(
+        &h.app,
+        "GET",
+        &format!("/api/conversations/{secret}/time-zones"),
+        Some(&bob.token),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let schedule = |who: &Person, channel: &str, body: Value| {
+        let app = h.app.clone();
+        let chat = who.chat.clone();
+        let path = format!("/api/chat/channels/{channel}/scheduled");
+        async move { call(&app, "POST", &path, None, Some(&chat), body).await }
+    };
+    let at = Utc::now() + TimeDelta::hours(3);
+    let key = Uuid::new_v4();
+    let body = json!({"clientMessageId": key, "text": "standup in 5", "sendAt": at.to_rfc3339(),
+                      "timeZone": "Europe/Madrid"});
+    let (status, first) = schedule(&alice, &general, body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["status"], "pending");
+    assert_eq!(first["conversationName"], "general");
+    assert_eq!(first["timeZone"], "Europe/Madrid");
+    // Retrying returns the first; another author can't reuse the key.
+    assert_eq!(schedule(&alice, &general, body.clone()).await.1, first);
+    assert_eq!(schedule(&bob, &general, body).await.0, StatusCode::CONFLICT);
+    // Checked like a send: no access, no text, past or too far ahead.
+    for (channel, body, expected) in [
+        (&secret, json!({"text": "x"}), StatusCode::NOT_FOUND),
+        (&general, json!({"text": "  "}), StatusCode::BAD_REQUEST),
+        (
+            &general,
+            json!({"text": "x", "sendAt": (Utc::now() - TimeDelta::hours(1)).to_rfc3339()}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &general,
+            json!({"text": "x", "sendAt": (Utc::now() + TimeDelta::days(121)).to_rfc3339()}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &general,
+            json!({"text": "x", "timeZone": "EST"}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let mut request = json!({"clientMessageId": Uuid::new_v4(), "sendAt": at.to_rfc3339(),
+                                 "timeZone": "America/New_York"});
+        for (k, v) in body.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        let (status, response) = schedule(&bob, channel, request).await;
+        assert_eq!(status, expected, "{response}");
+    }
+    // Nothing was written by the checks.
+    let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM public.messages")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // A DM message and one to cancel.
+    let (_, to_bob) = schedule(
+        &alice,
+        &dm,
+        json!({"clientMessageId": Uuid::new_v4(), "text": "buenos días", "sendAt": at.to_rfc3339(),
+               "timeZone": "Europe/Madrid"}),
+    )
+    .await;
+    assert_eq!(to_bob["conversationName"], "Bob");
+    let (_, dropped) = schedule(
+        &alice,
+        &general,
+        json!({"clientMessageId": Uuid::new_v4(), "text": "never mind", "sendAt": at.to_rfc3339(),
+               "timeZone": "America/New_York"}),
+    )
+    .await;
+    let (status, canceled) = call(
+        &h.app,
+        "DELETE",
+        &format!(
+            "/api/scheduled-messages/{}",
+            dropped["id"].as_str().unwrap()
+        ),
+        Some(&alice.token),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (status, canceled["status"].clone()),
+        (StatusCode::OK, json!("canceled"))
+    );
+    // Bob can't cancel Alice's.
+    let (status, _) = call(
+        &h.app,
+        "DELETE",
+        &format!("/api/scheduled-messages/{}", first["id"].as_str().unwrap()),
+        Some(&bob.token),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, listed) = call(
+        &h.app,
+        "GET",
+        "/api/scheduled-messages",
+        Some(&alice.token),
+        None,
+        Value::Null,
+    )
+    .await;
+    let ids: Vec<&str> = listed["scheduled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2, "{listed}");
+    assert!(!ids.contains(&dropped["id"].as_str().unwrap()));
+
+    // Nothing is due yet.
+    assert!(!crate::scheduled::send_due(&chat).await.unwrap());
+
+    // Reschedule to now: it sends, once, even after the device signs out.
+    let (status, moved) = call(
+        &h.app,
+        "PATCH",
+        &format!("/api/scheduled-messages/{}", first["id"].as_str().unwrap()),
+        Some(&alice.token),
+        None,
+        json!({"sendAt": Utc::now().to_rfc3339(), "timeZone": "America/New_York"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    sqlx::query("UPDATE public.chat_sessions SET expires_at=now() WHERE user_id=$1")
+        .bind(alice.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Bob blocks Alice before her DM is due: it fails with the reason.
+    sqlx::query("INSERT INTO public.user_blocks (blocker_id,blocked_id) VALUES ($1,$2)")
+        .bind(bob.id)
+        .bind(alice.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE public.scheduled_messages SET send_at=now() - interval '1 second' WHERE external_id=$1")
+        .bind(to_bob["id"].as_str().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(crate::scheduled::send_due(&chat).await.unwrap());
+    assert!(crate::scheduled::send_due(&chat).await.unwrap());
+    assert!(!crate::scheduled::send_due(&chat).await.unwrap());
+
+    let rows: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT text, status, failure, message_id IS NOT NULL FROM public.scheduled_messages ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows[0], ("standup in 5".into(), "sent".into(), None, true));
+    assert_eq!(rows[1].1, "failed");
+    assert!(rows[1].2.is_some());
+    assert_eq!(rows[2].1, "canceled");
+    let sent: Vec<(String, String)> = sqlx::query_as(
+        "SELECT m.payload->'content'->>'text', m.payload->'author'->>'name' FROM public.messages m
+         JOIN public.channel_events e ON e.channel_id=m.channel_id AND e.seq=m.channel_seq",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sent, vec![("standup in 5".into(), "Alice".into())]);
+    // The failed one stays listed for Alice to fix; the sent one leaves the list.
+    let (_, listed) = call(
+        &h.app,
+        "GET",
+        "/api/scheduled-messages",
+        Some(&alice.token),
+        None,
+        Value::Null,
+    )
+    .await;
+    let statuses: Vec<&str> = listed["scheduled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, vec!["failed"]);
+}

@@ -373,6 +373,44 @@ class CaperApiTest {
         assertTrue(requests.all { it.headers["Authorization"] == "Bearer account-secret" })
     }
 
+    @Test fun `scheduled messages use the chat token to schedule and the account token to list, move and cancel`() = runTest {
+        val item = """{"id":"sched0000000001","channelId":"channel00001","spaceId":"space0000001","conversationName":"general","text":"hi",
+            "attachments":[],"suppressEmbeds":false,"sendAt":"2026-12-03T14:00:00.000Z","timeZone":"America/New_York","status":"pending","future":1}"""
+        server.enqueue(MockResponse().setBody(item))
+        server.enqueue(MockResponse().setBody("""{"scheduled":[$item,{"id":"sched0000000002","channelId":"direct000001","spaceId":null,"conversationName":"Bob",
+            "text":"","attachments":[],"suppressEmbeds":true,"sendAt":"2026-12-02T14:00:00.000Z","timeZone":"Europe/Paris","status":"failed","failure":"You were blocked."}]}"""))
+        server.enqueue(MockResponse().setBody(item.replace("2026-12-03T14:00:00.000Z", "2026-12-04T14:00:00.000Z")))
+        server.enqueue(MockResponse().setBody(item.replace("\"pending\"", "\"canceled\"")))
+        server.enqueue(MockResponse().setBody("""{"timeZone":"America/New_York"}"""))
+        server.enqueue(MockResponse().setBody("""{"recipient":{"name":"Bob","timeZone":null},"zones":[{"timeZone":"Europe/Paris","members":2}],"unknown":1}"""))
+        val api = CaperApi(baseUrl = server.url("/").toString())
+        val key = UUID.fromString("00000000-0000-4000-8000-000000000001")
+        val scheduled = api.scheduleMessage("account-secret", "chat-secret", "channel00001", key, "hi", listOf("File000000000001"), listOf("File000000000001"),
+            suppressEmbeds = true, sendAt = java.time.Instant.parse("2026-12-03T14:00:00Z"), timeZone = "America/New_York")
+        assertEquals("sched0000000001", scheduled.id); assertEquals("pending", scheduled.status); assertNull(scheduled.failure)
+        val list = api.scheduledMessages("account-secret").scheduled
+        assertEquals(listOf("pending", "failed"), list.map { it.status })
+        assertEquals("You were blocked.", list[1].failure); assertNull(list[1].spaceId); assertTrue(list[1].suppressEmbeds)
+        assertEquals("2026-12-04T14:00:00.000Z", api.rescheduleMessage("account-secret", "sched0000000001", java.time.Instant.parse("2026-12-04T14:00:00Z"), "Europe/Paris").sendAt)
+        assertEquals("canceled", api.cancelScheduledMessage("account-secret", "sched0000000001").status)
+        api.setTimeZone("account-secret", "America/New_York")
+        val zones = api.conversationTimeZones("account-secret", "direct000001")
+        assertEquals("Bob", zones.recipient?.name); assertNull(zones.recipient?.timeZone)
+        assertEquals(2, zones.zones.single().members); assertEquals(1, zones.unknown)
+        assertTrue(runCatching { api.cancelScheduledMessage("account-secret", "../x") }.exceptionOrNull() is IllegalArgumentException)
+
+        val requests = (1..6).map { server.takeRequest() }
+        assertEquals(listOf("POST /api/chat/channels/channel00001/scheduled", "GET /api/scheduled-messages", "PATCH /api/scheduled-messages/sched0000000001",
+            "DELETE /api/scheduled-messages/sched0000000001", "PUT /api/account/time-zone", "GET /api/conversations/direct000001/time-zones"),
+            requests.map { "${it.method} ${it.path}" })
+        assertEquals("chat-secret", requests[0].headers["x-caper-chat-token"])
+        assertEquals("""{"clientMessageId":"00000000-0000-4000-8000-000000000001","text":"hi","attachmentIds":["File000000000001"],"spoilerAttachmentIds":["File000000000001"],"suppressEmbeds":true,"sendAt":"2026-12-03T14:00:00Z","timeZone":"America/New_York"}""",
+            requests[0].body.readUtf8())
+        assertEquals("""{"sendAt":"2026-12-04T14:00:00Z","timeZone":"Europe/Paris"}""", requests[2].body.readUtf8())
+        assertEquals("""{"timeZone":"America/New_York"}""", requests[4].body.readUtf8())
+        assertTrue(requests.all { it.headers["Authorization"] == "Bearer account-secret" })
+    }
+
     @Test fun `drafts are an authenticated list and a PUT per conversation or thread`() = runTest {
         server.enqueue(MockResponse().setBody("""{"drafts":[{"channelId":"channel00001","threadRootId":null,"text":"hi","updatedAt":"2026-11-27T18:04:05.123456Z"}]}"""))
         server.enqueue(MockResponse().setBody("""{"channelId":"channel00001","threadRootId":"message00000001","text":"a reply","updatedAt":"2026-11-27T18:04:06.000000Z"}"""))

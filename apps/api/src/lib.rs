@@ -112,6 +112,7 @@ mod pictures;
 mod presence;
 mod profiles;
 mod push;
+mod scheduled;
 mod spaces;
 mod stats;
 mod updates;
@@ -867,7 +868,8 @@ impl AppState {
     pub async fn enable_chat(&mut self, environment: &RuntimeEnvironment) -> Result<(), String> {
         self.chat = chat::Chat::from_env(self.database.as_ref(), environment).await?;
         if let Some(chat) = self.chat.clone() {
-            chat::spawn_publisher(chat);
+            chat::spawn_publisher(chat.clone());
+            scheduled::spawn_sender(chat);
         }
         Ok(())
     }
@@ -1190,6 +1192,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .merge(pictures::routes())
         .merge(direct::routes())
         .merge(drafts::routes())
+        .merge(scheduled::routes())
         .merge(feedback::routes())
         .merge(embeds::routes())
         .merge(push::routes())

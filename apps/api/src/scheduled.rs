@@ -1,0 +1,726 @@
+//! Messages written now and sent later, and the time zones that help pick
+//! when. A scheduled message is checked like a send when it is scheduled, then
+//! sent by whichever API replica claims it once it is due, through the same
+//! send path and in the same transaction that marks it sent. It is sent even
+//! if the device that scheduled it has since signed out, as long as the
+//! account can still send there; otherwise it is marked failed with the
+//! reason. Message text is never logged.
+use crate::{
+    ApiError, AppState,
+    assets::{self, CdnSigner},
+    auth::{Principal, random_id},
+    chat::{self, Chat, PROFILE_TOPIC},
+    drafts::READABLE,
+};
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, patch, post, put},
+};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::{collections::HashMap, time::Duration};
+use uuid::Uuid;
+
+/// Pending messages an account may have at once.
+const MAX_PENDING: i64 = 100;
+/// How far ahead a message may be scheduled, as in Slack.
+const MAX_AHEAD_DAYS: i64 = 120;
+/// Busy or rate-limited sends are retried this many times before failing.
+const MAX_ATTEMPTS: i16 = 8;
+/// How often each replica looks for due messages.
+const POLL: Duration = Duration::from_secs(2);
+
+/// Scheduling needs the conversation's chat session, like sending.
+pub(crate) fn chat_routes() -> Router<AppState> {
+    Router::new().route("/api/chat/channels/{channel}/scheduled", post(create))
+}
+
+/// Account routes, behind sign-in.
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/scheduled-messages", get(list))
+        .route(
+            "/api/scheduled-messages/{id}",
+            patch(reschedule).delete(cancel),
+        )
+        .route("/api/conversations/{channel}/time-zones", get(time_zones))
+        .route("/api/account/time-zone", put(set_time_zone))
+}
+
+fn unavailable() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "scheduled messages unavailable",
+    )
+}
+
+fn database_error(_: sqlx::Error) -> ApiError {
+    tracing::error!(
+        event_name = "scheduled_database_failed",
+        "scheduled message database operation failed"
+    );
+    unavailable()
+}
+
+fn not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "scheduled message not found")
+}
+
+fn pool(state: &AppState) -> Result<&PgPool, ApiError> {
+    state.database.as_ref().ok_or_else(unavailable)
+}
+
+/// An IANA zone name Postgres knows, such as "America/New_York". Abbreviations
+/// and POSIX offsets ("EST", "UTC+3") are refused: they ignore daylight time.
+async fn known_zone(pool: &PgPool, zone: &str) -> Result<bool, ApiError> {
+    if zone.is_empty()
+        || zone.len() > 64
+        || !zone
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
+    {
+        return Ok(false);
+    }
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name=$1)")
+        .bind(zone)
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)
+}
+
+async fn require_zone(pool: &PgPool, zone: &str) -> Result<(), ApiError> {
+    if known_zone(pool, zone).await? {
+        Ok(())
+    } else {
+        Err(ApiError::new(StatusCode::BAD_REQUEST, "unknown time zone"))
+    }
+}
+
+/// From now (a minute of clock skew allowed) to `MAX_AHEAD_DAYS` ahead.
+fn check_time(at: DateTime<Utc>) -> Result<(), ApiError> {
+    let now = Utc::now();
+    if at < now - TimeDelta::minutes(1) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "pick a time in the future",
+        ));
+    }
+    if at > now + TimeDelta::days(MAX_AHEAD_DAYS) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "schedule up to 120 days ahead",
+        ));
+    }
+    Ok(())
+}
+
+fn timestamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// A scheduled message as the API returns it, with its conversation.
+#[derive(sqlx::FromRow)]
+struct Row {
+    external_id: String,
+    channel: String,
+    space: Option<String>,
+    conversation: String,
+    text: String,
+    attachment_ids: Vec<String>,
+    spoiler_ids: Vec<String>,
+    suppress_embeds: bool,
+    send_at: DateTime<Utc>,
+    time_zone: String,
+    status: String,
+    failure: Option<String>,
+    message: Option<String>,
+}
+
+/// `$1` is the author. The conversation is named as the author sees it: a
+/// channel's name, the other person in a DM, or a group's title.
+const SELECT: &str = "SELECT sm.external_id, c.external_id AS channel, sp.external_id AS space,
+        COALESCE(CASE WHEN c.space_id IS NOT NULL THEN c.name END,
+                 (SELECT u.display_name FROM public.direct_conversations d JOIN public.users u
+                    ON u.id = CASE WHEN d.low_user_id=$1 THEN d.high_user_id ELSE d.low_user_id END
+                  WHERE d.channel_id=c.id),
+                 (SELECT public.direct_group_title(g.channel_id,$1) FROM public.direct_groups g WHERE g.channel_id=c.id),
+                 c.name) AS conversation,
+        sm.text, sm.attachment_ids, sm.spoiler_ids, sm.suppress_embeds, sm.send_at, sm.time_zone,
+        sm.status, sm.failure, m.external_id AS message
+    FROM public.scheduled_messages sm
+    JOIN public.channels c ON c.id=sm.channel_id
+    LEFT JOIN public.spaces sp ON sp.id=c.space_id
+    LEFT JOIN public.messages m ON m.id=sm.message_id";
+
+/// Describes rows with their still-staged files, signed like a message's.
+async fn describe(
+    pool: &PgPool,
+    user: i64,
+    rows: Vec<Row>,
+    signer: Option<&CdnSigner>,
+) -> Result<Vec<Value>, ApiError> {
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.status != "sent")
+        .flat_map(|row| row.attachment_ids.iter().cloned())
+        .collect();
+    let staged: HashMap<String, Value> = assets::staged(pool, user, None, &ids)
+        .await
+        .map_err(database_error)?
+        .into_iter()
+        .collect();
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let mut files: Vec<Value> = row
+                .attachment_ids
+                .iter()
+                .filter_map(|id| {
+                    let mut file = staged.get(id)?.clone();
+                    if row.spoiler_ids.contains(id) {
+                        file["spoiler"] = json!(true);
+                    }
+                    Some(file)
+                })
+                .collect();
+            assets::sign_files(&mut files, signer);
+            let mut item = json!({
+                "id": row.external_id,
+                "channelId": row.channel,
+                "spaceId": row.space,
+                "conversationName": row.conversation,
+                "text": row.text,
+                "attachments": files,
+                "suppressEmbeds": row.suppress_embeds,
+                "sendAt": timestamp(row.send_at),
+                "timeZone": row.time_zone,
+                "status": row.status,
+            });
+            if let Some(failure) = row.failure {
+                item["failure"] = json!(failure);
+            }
+            if let Some(message) = row.message {
+                item["messageId"] = json!(message);
+            }
+            item
+        })
+        .collect())
+}
+
+/// One of the author's scheduled messages, whatever its status.
+async fn one(
+    pool: &PgPool,
+    user: i64,
+    id: &str,
+    signer: Option<&CdnSigner>,
+) -> Result<Value, ApiError> {
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "{SELECT} WHERE sm.user_id=$1 AND sm.external_id=$2"
+    ))
+    .bind(user)
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    describe(pool, user, rows, signer)
+        .await?
+        .pop()
+        .ok_or_else(not_found)
+}
+
+/// The author's other devices hear every change as `scheduled.updated`.
+/// Best effort: devices also reload the list when they reconnect.
+async fn announce(chat: Option<&Chat>, user: i64, item: &Value) {
+    if let Some(chat) = chat {
+        chat.publish(
+            PROFILE_TOPIC,
+            &json!({"audience":[user],"event":{"type":"scheduled.updated","scheduled":item}}),
+        )
+        .await;
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct CreateInput {
+    client_message_id: Uuid,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    attachment_ids: Vec<String>,
+    #[serde(default)]
+    spoiler_attachment_ids: Vec<String>,
+    #[serde(default)]
+    suppress_embeds: bool,
+    send_at: DateTime<Utc>,
+    /// The zone the time was picked in, shown back to the author.
+    time_zone: String,
+}
+
+/// `POST /api/chat/channels/{channel}/scheduled` with the conversation's chat
+/// token → the scheduled message. Everything a send checks (access, blocks,
+/// text, files, rate) is checked now by sending it in a savepoint that is
+/// rolled back, so what is accepted would have sent. Retrying with the same
+/// `clientMessageId` returns the message scheduled the first time.
+async fn create(
+    State(state): State<AppState>,
+    Path(channel): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<CreateInput>,
+) -> Result<Json<Value>, ApiError> {
+    let chat = chat::enabled(&state)?;
+    let pool = &chat.pool;
+    check_time(input.send_at)?;
+    require_zone(pool, &input.time_zone).await?;
+    let mut tx = pool.begin().await.map_err(database_error)?;
+    let sender = chat::authorize_sender(&mut tx, chat::sender_token(&headers)?).await?;
+    let session = sender.0;
+    let user = sender
+        .3
+        .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "sign in to schedule messages"))?;
+    // One account's schedules are written one at a time, so the cap holds.
+    sqlx::query("SELECT id FROM public.users WHERE id=$1 FOR UPDATE")
+        .bind(user)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    let existing: Option<(String, i64)> = sqlx::query_as(
+        "SELECT external_id, user_id FROM public.scheduled_messages WHERE client_message_id=$1",
+    )
+    .bind(input.client_message_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if let Some((id, owner)) = existing {
+        if owner != user {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "retry key already used for a different message",
+            ));
+        }
+        drop(tx);
+        return Ok(Json(one(pool, user, &id, chat.cdn.as_deref()).await?));
+    }
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.scheduled_messages WHERE user_id=$1 AND status='pending'",
+    )
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if pending >= MAX_PENDING {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "you can have up to 100 scheduled messages",
+        ));
+    }
+    let mut trial = sqlx::Acquire::begin(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    chat::send_as(
+        &mut trial,
+        sender,
+        &channel,
+        Uuid::new_v4(),
+        &input.text,
+        &input.attachment_ids,
+        &input.spoiler_attachment_ids,
+        None,
+        false,
+        None,
+        None,
+        input.suppress_embeds,
+    )
+    .await?;
+    trial.rollback().await.map_err(database_error)?;
+    let id = random_id(15);
+    sqlx::query(
+        "INSERT INTO public.scheduled_messages
+           (external_id,user_id,session_id,channel_id,client_message_id,text,attachment_ids,spoiler_ids,suppress_embeds,send_at,time_zone)
+         SELECT $1,$2,$3,c.id,$5,$6,$7,$8,$9,$10,$11 FROM public.channels c WHERE c.external_id=$4",
+    )
+    .bind(&id)
+    .bind(user)
+    .bind(session)
+    .bind(&channel)
+    .bind(input.client_message_id)
+    .bind(&input.text)
+    .bind(&input.attachment_ids)
+    .bind(
+        input
+            .attachment_ids
+            .iter()
+            .filter(|id| input.spoiler_attachment_ids.contains(id))
+            .collect::<Vec<_>>(),
+    )
+    .bind(input.suppress_embeds)
+    .bind(input.send_at)
+    .bind(&input.time_zone)
+    .execute(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
+    let item = one(pool, user, &id, chat.cdn.as_deref()).await?;
+    announce(Some(chat), user, &item).await;
+    Ok(Json(item))
+}
+
+/// `{"scheduled": [...]}`: the account's pending and failed messages in
+/// conversations it can still read, soonest first.
+async fn list(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = pool(&state)?;
+    let user = principal.user.id;
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "{SELECT} WHERE sm.user_id=$1 AND sm.status IN ('pending','failed') AND {READABLE}
+         ORDER BY sm.send_at, sm.id LIMIT 200"
+    ))
+    .bind(user)
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    let signer = state.chat.as_ref().and_then(|chat| chat.cdn.as_deref());
+    Ok(Json(
+        json!({"scheduled": describe(pool, user, rows, signer).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RescheduleInput {
+    send_at: DateTime<Utc>,
+    time_zone: String,
+}
+
+/// `PATCH /api/scheduled-messages/{id}` `{"sendAt","timeZone"}` → the message.
+/// Moves a pending or failed message to a new time; the current time sends
+/// it now. A failed one is tried again from the start.
+async fn reschedule(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(input): Json<RescheduleInput>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = pool(&state)?;
+    check_time(input.send_at)?;
+    require_zone(pool, &input.time_zone).await?;
+    let user = principal.user.id;
+    let changed = sqlx::query(
+        "UPDATE public.scheduled_messages SET send_at=$3, time_zone=$4, status='pending',
+           retry_at=NULL, attempts=0, failure=NULL, updated_at=now()
+         WHERE user_id=$1 AND external_id=$2 AND status IN ('pending','failed')",
+    )
+    .bind(user)
+    .bind(&id)
+    .bind(input.send_at)
+    .bind(&input.time_zone)
+    .execute(pool)
+    .await
+    .map_err(database_error)?
+    .rows_affected();
+    if changed == 0 {
+        return Err(not_found());
+    }
+    let signer = state.chat.as_ref().and_then(|chat| chat.cdn.as_deref());
+    let item = one(pool, user, &id, signer).await?;
+    announce(state.chat.as_ref(), user, &item).await;
+    Ok(Json(item))
+}
+
+/// `DELETE /api/scheduled-messages/{id}` → the canceled message. Its files
+/// stay staged, so a client can put the message back in the composer.
+async fn cancel(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = pool(&state)?;
+    let user = principal.user.id;
+    let changed = sqlx::query(
+        "UPDATE public.scheduled_messages SET status='canceled', updated_at=now()
+         WHERE user_id=$1 AND external_id=$2 AND status IN ('pending','failed')",
+    )
+    .bind(user)
+    .bind(&id)
+    .execute(pool)
+    .await
+    .map_err(database_error)?
+    .rows_affected();
+    if changed == 0 {
+        return Err(not_found());
+    }
+    let signer = state.chat.as_ref().and_then(|chat| chat.cdn.as_deref());
+    let item = one(pool, user, &id, signer).await?;
+    announce(state.chat.as_ref(), user, &item).await;
+    Ok(Json(item))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TimeZoneInput {
+    time_zone: String,
+}
+
+/// `PUT /api/account/time-zone` `{"timeZone"}`: devices report their zone
+/// when they start and when it changes.
+async fn set_time_zone(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Json(input): Json<TimeZoneInput>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = pool(&state)?;
+    require_zone(pool, &input.time_zone).await?;
+    sqlx::query(
+        "UPDATE public.users SET time_zone=$2 WHERE id=$1 AND time_zone IS DISTINCT FROM $2",
+    )
+    .bind(principal.user.id)
+    .bind(&input.time_zone)
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    Ok(Json(json!({"timeZone": input.time_zone})))
+}
+
+/// `GET /api/conversations/{channel}/time-zones` → who a message here
+/// reaches, by time zone, not counting the viewer:
+/// `{"recipient": {"name","timeZone"}|null, "zones": [{"timeZone","members"}],
+///   "unknown": n}`. `recipient` is the other person in a one-to-one DM;
+/// `zones` counts everyone else who can read the conversation, largest first,
+/// and `unknown` those whose devices have not reported a zone yet.
+async fn time_zones(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(channel): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = pool(&state)?;
+    let user = principal.user.id;
+    let channel_id: i64 = sqlx::query_scalar(&format!(
+        "SELECT c.id FROM public.channels c WHERE {READABLE} AND c.external_id=$2"
+    ))
+    .bind(user)
+    .bind(&channel)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "conversation not found"))?;
+    let zones: Vec<(Option<String>, i64)> = sqlx::query_as(
+        "WITH readers AS (
+           SELECT sm.user_id FROM public.channels c
+             JOIN public.spaces s ON s.id=c.space_id AND s.deleted_at IS NULL
+             JOIN public.space_members sm ON sm.space_id=s.id AND sm.deleted_at IS NULL
+           WHERE c.id=$1 AND (s.owner_id=sm.user_id OR NOT c.private OR EXISTS(SELECT 1 FROM public.channel_members cm
+               WHERE cm.channel_id=c.id AND cm.user_id=sm.user_id AND cm.deleted_at IS NULL))
+           UNION SELECT low_user_id FROM public.direct_conversations WHERE channel_id=$1
+           UNION SELECT high_user_id FROM public.direct_conversations WHERE channel_id=$1
+           UNION SELECT user_id FROM public.direct_group_members WHERE channel_id=$1 AND deleted_at IS NULL)
+         SELECT u.time_zone, count(*) FROM readers r JOIN public.users u ON u.id=r.user_id AND u.deleted_at IS NULL
+         WHERE u.id<>$2 GROUP BY u.time_zone ORDER BY count(*) DESC, u.time_zone",
+    )
+    .bind(channel_id)
+    .bind(user)
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    let recipient: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT u.display_name, u.time_zone FROM public.direct_conversations d JOIN public.users u
+           ON u.id = CASE WHEN d.low_user_id=$2 THEN d.high_user_id ELSE d.low_user_id END
+         WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id) AND u.deleted_at IS NULL",
+    )
+    .bind(channel_id)
+    .bind(user)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?;
+    let unknown: i64 = zones
+        .iter()
+        .filter(|(zone, _)| zone.is_none())
+        .map(|(_, count)| count)
+        .sum();
+    let zones: Vec<Value> = zones
+        .into_iter()
+        .filter_map(|(zone, members)| Some(json!({"timeZone": zone?, "members": members})))
+        .collect();
+    Ok(Json(json!({
+        "recipient": recipient.map(|(name, zone)| json!({"name": name, "timeZone": zone})),
+        "zones": zones,
+        "unknown": unknown,
+    })))
+}
+
+/// Each API replica sends the messages that are due, claiming them one at a
+/// time so replicas never send the same one.
+pub(crate) fn spawn_sender(chat: Chat) {
+    tokio::spawn(async move {
+        loop {
+            match send_due(&chat).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(()) => tracing::warn!(
+                    event_name = "scheduled_send_retry",
+                    "scheduled send will retry"
+                ),
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    });
+}
+
+type Due = (
+    i64,
+    String,
+    i64,
+    i64,
+    String,
+    Uuid,
+    String,
+    Vec<String>,
+    Vec<String>,
+    bool,
+    i16,
+);
+
+/// Sends the most overdue message, if any is due. `Ok(true)` when one was
+/// handled (sent, failed or put off), so the caller looks for the next.
+pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
+    let mut tx = chat.pool.begin().await.map_err(|_| ())?;
+    let due: Option<Due> = sqlx::query_as(
+        "SELECT sm.id, sm.external_id, sm.user_id, sm.session_id, c.external_id, sm.client_message_id,
+                sm.text, sm.attachment_ids, sm.spoiler_ids, sm.suppress_embeds, sm.attempts
+         FROM public.scheduled_messages sm JOIN public.channels c ON c.id=sm.channel_id
+         WHERE sm.status='pending' AND COALESCE(sm.retry_at, sm.send_at) <= now()
+         ORDER BY COALESCE(sm.retry_at, sm.send_at) LIMIT 1
+         FOR UPDATE OF sm SKIP LOCKED",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| ())?;
+    let Some((
+        row,
+        id,
+        user,
+        session,
+        channel,
+        client_id,
+        text,
+        files,
+        spoilers,
+        suppress,
+        attempts,
+    )) = due
+    else {
+        return Ok(false);
+    };
+    // The send gets its own savepoint: a refusal leaves the claim usable to
+    // record why.
+    let mut attempt = sqlx::Acquire::begin(&mut *tx).await.map_err(|_| ())?;
+    let sent = match author(&mut attempt, session, user).await {
+        Ok(sender) => {
+            chat::send_as(
+                &mut attempt,
+                sender,
+                &channel,
+                client_id,
+                &text,
+                &files,
+                &spoilers,
+                None,
+                false,
+                None,
+                None,
+                suppress,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    let outcome = match sent {
+        Ok(sent) => {
+            attempt.commit().await.map_err(|_| ())?;
+            sqlx::query(
+                "UPDATE public.scheduled_messages sm SET status='sent', retry_at=NULL, failure=NULL, updated_at=now(),
+                   message_id=(SELECT m.id FROM public.messages m WHERE m.channel_id=sm.channel_id AND m.client_message_id=sm.client_message_id)
+                 WHERE sm.id=$1",
+            )
+            .bind(row)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ())?;
+            Some(sent)
+        }
+        Err(error) => {
+            attempt.rollback().await.map_err(|_| ())?;
+            let busy = matches!(
+                error.status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            );
+            if busy && attempts + 1 < MAX_ATTEMPTS {
+                // 15 s, 30 s, 1 min … up to 10 min.
+                let wait = (15_i64 << attempts).min(600);
+                sqlx::query(
+                    "UPDATE public.scheduled_messages SET attempts=attempts+1, updated_at=now(),
+                       retry_at=now() + make_interval(secs => $2) WHERE id=$1",
+                )
+                .bind(row)
+                .bind(wait as f64)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| ())?;
+                tx.commit().await.map_err(|_| ())?;
+                return Ok(true);
+            }
+            sqlx::query(
+                "UPDATE public.scheduled_messages SET status='failed', attempts=attempts+1,
+                   retry_at=NULL, failure=$2, updated_at=now() WHERE id=$1",
+            )
+            .bind(row)
+            .bind(error.message)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ())?;
+            None
+        }
+    };
+    tx.commit().await.map_err(|_| ())?;
+    if let Some((_, written, read_by)) = outcome {
+        chat.wake.notify_one();
+        chat::after_send(&chat.pool, written, read_by).await;
+        tracing::info!(event_name = "scheduled_sent", "scheduled message sent");
+    } else {
+        tracing::info!(
+            event_name = "scheduled_failed",
+            "scheduled message could not be sent"
+        );
+    }
+    if let Ok(item) = one(&chat.pool, user, &id, chat.cdn.as_deref()).await {
+        announce(Some(chat), user, &item).await;
+    }
+    Ok(true)
+}
+
+/// The author as a send writes them, from the chat session the message was
+/// scheduled in. Unlike a live send, an expired or signed-out session still
+/// counts: the account scheduled it, not the device. A deleted account does
+/// not send.
+async fn author(
+    connection: &mut sqlx::PgConnection,
+    session: i64,
+    user: i64,
+) -> Result<chat::Sender, ApiError> {
+    sqlx::query_as(
+        "SELECT s.id, u.external_id, u.display_name, u.id, u.avatar_id, u.avatar_asset
+         FROM public.chat_sessions s JOIN public.users u ON u.id=s.user_id
+         WHERE s.id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL",
+    )
+    .bind(session)
+    .bind(user)
+    .fetch_optional(connection)
+    .await
+    .map_err(|_| chat::unavailable())?
+    .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "your account can no longer send this"))
+}

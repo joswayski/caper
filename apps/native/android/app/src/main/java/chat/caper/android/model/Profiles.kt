@@ -40,6 +40,8 @@ sealed interface ProfileEvent {
     data class NotificationsChanged(val settings: NotificationSettings) : ProfileEvent
     /** `draft.updated`: one of your drafts was saved, on another device or (an echo) this one. */
     data class DraftUpdated(val draft: ServerDraft) : ProfileEvent
+    /** `scheduled.updated`: one of your scheduled messages was scheduled, moved, canceled, sent or failed, anywhere. */
+    data class ScheduledUpdated(val scheduled: ScheduledMessage) : ProfileEvent
 }
 
 fun Account.profile(): ProfilePerson = ProfilePerson(id, username, displayName, avatarId, avatarAsset, avatarUrl)

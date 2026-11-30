@@ -1,0 +1,164 @@
+package chat.caper.android
+
+import chat.caper.android.model.ConversationTimeZones
+import chat.caper.android.model.ScheduledMessage
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+import java.util.Locale
+
+// Scheduled messages (docs/media.md "Scheduled messages"): the Schedule menu's presets, times in a zone, who a
+// message reaches, and the account's pending and failed scheduled messages kept live from the profiles feed.
+
+/** A message can be scheduled up to this many days ahead (the API's limit). */
+internal const val SCHEDULE_MAX_DAYS = 120L
+
+/** One of the Schedule menu's choices: its words and the moment it means. */
+internal data class SchedulePreset(val label: String, val at: ZonedDateTime)
+
+/** "9:00 AM", or "09:00" with the device's 24-hour setting, as message times are written. */
+internal fun scheduleClock(at: ZonedDateTime, hour24: Boolean, locale: Locale = Locale.getDefault()): String =
+    DateTimeFormatter.ofPattern(if (hour24) "HH:mm" else "h:mm a", locale).format(at)
+
+/**
+ * Up to three presets in [now]'s zone: Later today at the first of 9:00 AM, 1:00 PM and 6:00 PM at least an hour
+ * away (if any), Tomorrow at 9:00 AM, and Monday at 9:00 AM unless Monday is tomorrow. A time a daylight-saving jump
+ * skips moves forward by the jump, as clocks do; one shown twice is its first.
+ */
+internal fun schedulePresets(now: ZonedDateTime, hour24: Boolean, locale: Locale = Locale.getDefault()): List<SchedulePreset> {
+    val today = now.toLocalDate()
+    fun at(date: LocalDate, hour: Int) = ZonedDateTime.of(date, LocalTime.of(hour, 0), now.zone)
+    val soonest = now.toInstant().plus(Duration.ofHours(1))
+    val presets = mutableListOf<SchedulePreset>()
+    listOf(9, 13, 18).map { at(today, it) }.firstOrNull { !it.toInstant().isBefore(soonest) }
+        ?.let { presets += SchedulePreset("Later today at ${scheduleClock(it, hour24, locale)}", it) }
+    val tomorrow = at(today.plusDays(1), 9)
+    presets += SchedulePreset("Tomorrow at ${scheduleClock(tomorrow, hour24, locale)}", tomorrow)
+    val monday = today.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
+    // On a Monday it is a week away: "Next Monday".
+    val mondayLabel = if (today.dayOfWeek == DayOfWeek.MONDAY) "Next Monday" else "Monday"
+    if (monday != today.plusDays(1)) at(monday, 9).let { presets += SchedulePreset("$mondayLabel at ${scheduleClock(it, hour24, locale)}", it) }
+    return presets
+}
+
+/** The confirmation: "Scheduled for tomorrow at 9:00 AM.", today/tomorrow lower-cased mid-sentence; weekdays and dates keep their capitals. */
+internal fun scheduledConfirmation(at: Instant, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String {
+    val whenText = scheduleWhen(at, zone, hour24, now, locale)
+    val sentence = listOf("Today ", "Tomorrow ").firstOrNull { whenText.startsWith(it) }?.let { whenText.replaceFirstChar { c -> c.lowercaseChar() } } ?: whenText
+    return "Scheduled for $sentence."
+}
+
+/** "Today at 9:00 AM", "Tomorrow at …", "Friday at …" within a week, else "Dec 14 at …" (with the year when another). */
+internal fun scheduleWhen(at: Instant, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String {
+    val time = at.atZone(zone)
+    val today = now.atZone(zone).toLocalDate()
+    val clock = scheduleClock(time, hour24, locale)
+    return when (val days = ChronoUnit.DAYS.between(today, time.toLocalDate())) {
+        0L -> "Today at $clock"
+        1L -> "Tomorrow at $clock"
+        in 2L..6L -> "${time.dayOfWeek.getDisplayName(TextStyle.FULL, locale)} at $clock"
+        else -> "${DateTimeFormatter.ofPattern(if (time.year == today.year) "MMM d" else "MMM d, yyyy", locale).format(time)} at $clock"
+    }
+}
+
+/** "Eastern Time" for `America/New_York`, else the ID with spaces. */
+internal fun zoneLongName(zone: ZoneId, locale: Locale = Locale.getDefault()): String =
+    zone.getDisplayName(TextStyle.FULL, locale).takeIf { it.isNotBlank() && it != zone.id } ?: zone.id.replace('_', ' ')
+
+/** This device's zone as the API takes it: an IANA name (`Europe/Paris`, `UTC`), never a bare offset. */
+internal fun deviceTimeZone(zone: ZoneId = ZoneId.systemDefault()): String? =
+    zone.id.takeIf { zone !is ZoneOffset && ('/' in it || it == "UTC") }
+
+private fun zoneOrNull(id: String?): ZoneId? = id?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+
+/** How many different UTC offsets [zones] have at [now]; unknown names are skipped. */
+internal fun offsetCount(zones: Collection<String>, now: Instant): Int =
+    zones.mapNotNullTo(HashSet()) { zoneOrNull(it)?.rules?.getOffset(now) }.size
+
+/**
+ * Who a message reaches, for the Schedule menu and dialog: in a one-to-one DM whose recipient reported a zone
+ * with another offset than [own], their [recipientName] and [recipientZone]; elsewhere, how many UTC offsets
+ * the readers ([own] included) span now, [zoneCount].
+ */
+internal data class ScheduleAudience(val recipientName: String? = null, val recipientZone: ZoneId? = null, val zoneCount: Int = 1) {
+    /** "This will notify people across N time zones.", for two or more offsets. */
+    val notice: String? get() = if (recipientZone == null && zoneCount >= 2) "This will notify people across $zoneCount time zones." else null
+}
+
+internal fun scheduleAudience(zones: ConversationTimeZones?, own: ZoneId, now: Instant): ScheduleAudience {
+    zones ?: return ScheduleAudience()
+    zones.recipient?.let { recipient ->
+        val theirs = zoneOrNull(recipient.timeZone)?.takeIf { it.rules.getOffset(now) != own.rules.getOffset(now) }
+        return ScheduleAudience(recipient.name.takeIf { theirs != null }, theirs)
+    }
+    return ScheduleAudience(zoneCount = offsetCount(zones.zones.map { it.timeZone } + own.id, now))
+}
+
+/** Pending and failed messages are listed; sent and canceled ones leave. */
+internal fun ScheduledMessage.listed() = status == "pending" || status == "failed"
+
+private fun ScheduledMessage.sendInstant(): Instant = runCatching { Instant.parse(sendAt) }.getOrDefault(Instant.MAX)
+
+/** Soonest first, as the API lists them. */
+private fun List<ScheduledMessage>.ordered() = sortedWith(compareBy<ScheduledMessage>({ it.sendInstant() }, { it.id }))
+
+/**
+ * [item] (a `scheduled.updated` event or a change made here) replaces the message with its id. A listed one is
+ * kept in order; one that was [finished] (sent or canceled, which never come back) stays out.
+ */
+internal fun upsertScheduled(list: List<ScheduledMessage>, item: ScheduledMessage, finished: Set<String> = emptySet()): List<ScheduledMessage> {
+    val rest = list.filter { it.id != item.id }
+    return if (item.listed() && item.id !in finished) (rest + item).ordered() else rest
+}
+
+/** `GET /api/scheduled-messages` replaces the list; changes [heard] while it was on its way apply over it. */
+internal fun mergeScheduledReload(fetched: List<ScheduledMessage>, heard: List<ScheduledMessage>, finished: Set<String>): List<ScheduledMessage> =
+    heard.fold(fetched.filter { it.listed() && it.id !in finished }.ordered()) { list, item -> upsertScheduled(list, item, finished) }
+
+/**
+ * The bar above a conversation's composer: `1 scheduled message · Tomorrow at 9:00 AM`, or `N scheduled
+ * messages`, with `Not sent` when one failed. Null without any.
+ */
+internal fun scheduledSummary(items: List<ScheduledMessage>, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String? {
+    val first = items.firstOrNull() ?: return null
+    val failed = items.any { it.status == "failed" }
+    return if (items.size == 1) "1 scheduled message · ${if (failed) "Not sent" else scheduleWhen(first.sendInstant(), zone, hour24, now, locale)}"
+        else "${items.size} scheduled messages" + if (failed) " · Not sent" else ""
+}
+
+/**
+ * A list row's when: `Tomorrow at 9:00 AM` in your [zone], with the picked zone's time when its offset differs
+ * (`Tomorrow at 9:00 AM (3:00 PM Central European Time)`), or `Not sent: <failure>`.
+ */
+internal fun scheduledRowWhen(item: ScheduledMessage, zone: ZoneId, hour24: Boolean, now: Instant = Instant.now(), locale: Locale = Locale.getDefault()): String {
+    if (item.status == "failed") return "Not sent: ${item.failure ?: "Try again."}"
+    val at = item.sendInstant()
+    if (at == Instant.MAX) return item.sendAt
+    val mine = scheduleWhen(at, zone, hour24, now, locale)
+    val picked = zoneOrNull(item.timeZone)?.takeIf { it.rules.getOffset(at) != zone.rules.getOffset(at) } ?: return mine
+    return "$mine (${scheduleClock(at.atZone(picked), hour24, locale)} ${zoneLongName(picked, locale)})"
+}
+
+/** What a list row says when a message has no text: its file count. */
+internal fun scheduledPreview(item: ScheduledMessage): String = item.text.ifBlank {
+    when (val count = item.attachments.size) { 0 -> "Empty message"; 1 -> "1 file"; else -> "$count files" }
+}
+
+/** The account's pending and failed scheduled messages, and what is in flight for them. */
+internal data class ScheduledState(
+    val items: List<ScheduledMessage> = emptyList(),
+    /** Ids whose Send now, Reschedule, Edit or Delete is on its way. */
+    val busy: Set<String> = emptySet(),
+    /** A composer's message is being scheduled. */
+    val scheduling: Boolean = false,
+    val error: String? = null,
+)

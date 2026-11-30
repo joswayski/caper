@@ -36,6 +36,8 @@ const ROW_H: f32 = 32.0;
 const PITCH: f32 = 34.0;
 /// The gap between the waiting note and what is under it.
 const NOTE_GAP: f32 = 6.0;
+/// The scheduled messages bar's inner padding.
+const BAR_PAD: f32 = 12.0;
 /// The gap above the section and its label's height.
 const GAP: f32 = 14.0;
 const LABEL_H: f32 = 28.0;
@@ -977,18 +979,41 @@ impl App {
 
     /// Lays out the waiting note for the composer `bw` wide: its text and
     /// height, or None without one.
+    /// Without one, the same place shows `Scheduled for <when>.` briefly
+    /// after scheduling, else the scheduled messages bar (`schedule`).
     pub fn layout_note(&mut self, bw: f32) -> Result<()> {
-        self.note = match self
+        let waiting = self
             .live
             .as_ref()
             .filter(|_| self.c.is_live())
-            .and_then(Live::waiting_note)
-        {
+            .and_then(Live::waiting_note);
+        let bar_label = waiting
+            .is_none()
+            .then(|| self.schedule_note.clone())
+            .flatten()
+            .map(|t| (t, false))
+            .or_else(|| {
+                waiting
+                    .is_none()
+                    .then(|| self.scheduled_bar_label())
+                    .flatten()
+                    .map(|t| (t, true))
+            });
+        let (text, bar) = match (waiting, bar_label) {
+            (Some(t), _) => (Some(t), false),
+            (None, Some((t, bar))) => (Some(t), bar),
+            (None, None) => (None, false),
+        };
+        self.note_bar = bar;
+        self.note = match text {
             Some(t) => {
+                // The bar is a 32-DIP button with its clock and chevron.
+                let width = if bar { bw - 2.0 * BAR_PAD - 40.0 } else { bw };
                 let l = self
                     .g
-                    .layout(&gfx::wide(&t), &self.g.formats.dialog_note, bw)?;
-                Some((t, gfx::metrics(&l).height))
+                    .layout(&gfx::wide(&t), &self.g.formats.dialog_note, width)?;
+                let h = gfx::metrics(&l).height;
+                Some((t, if bar { (h + 12.0).max(32.0) } else { h }))
             }
             None => None,
         };
@@ -1008,10 +1033,52 @@ impl App {
     }
 
     /// Draws the waiting note `w` wide over a clear surface.
-    pub fn draw_note(g: &Gfx, dc: &ID2D1DeviceContext, note: &str, w: f32) -> Result<()> {
+    /// The scheduled messages bar (`bar`) is a neutral raised button with a
+    /// clock before its label and a chevron after.
+    pub fn draw_note(
+        g: &Gfx,
+        dc: &ID2D1DeviceContext,
+        note: &str,
+        w: f32,
+        bar: bool,
+    ) -> Result<()> {
         unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
-        let l = g.layout(&gfx::wide(note), &g.formats.dialog_note, w)?;
-        text::draw(dc, &l, 0.0, 0.0, &g.brushes.muted);
+        if !bar {
+            let l = g.layout(&gfx::wide(note), &g.formats.dialog_note, w)?;
+            text::draw(dc, &l, 0.0, 0.0, &g.brushes.muted);
+            return Ok(());
+        }
+        let l = g.layout(
+            &gfx::wide(note),
+            &g.formats.dialog_note,
+            w - 2.0 * BAR_PAD - 40.0,
+        )?;
+        let h = (gfx::metrics(&l).height + 12.0).max(32.0);
+        let r = rect(0.5, 0.5, w - 0.5, h - 0.5);
+        fill_round(dc, r, 10.0, &g.brushes.surface);
+        stroke_round(dc, r, 10.0, &g.brushes.border);
+        let cy = h / 2.0;
+        crate::icons::draw(
+            dc,
+            crate::icons::Icon::Clock,
+            rect(BAR_PAD, cy - 7.0, BAR_PAD + 14.0, cy + 7.0),
+            text_muted(),
+            1.0,
+        );
+        text::draw(
+            dc,
+            &l,
+            BAR_PAD + 22.0,
+            cy - gfx::metrics(&l).height / 2.0,
+            &g.brushes.text,
+        );
+        crate::icons::draw(
+            dc,
+            crate::icons::Icon::ChevronDown,
+            rect(w - BAR_PAD - 14.0, cy - 7.0, w - BAR_PAD, cy + 7.0),
+            text_muted(),
+            1.0,
+        );
         Ok(())
     }
 

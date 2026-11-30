@@ -38,6 +38,7 @@ All builds are on the [latest release](https://github.com/joswayski/caper/releas
 - Spaces with text and voice channels, private channels, and invite links
 - Direct messages, group DMs of up to 10 people, and a Notifications inbox for unread messages, mentions, replies, reactions, and invitations
 - Threads, pins, forwarding, editing, and deleting messages
+- Scheduled messages, with the recipient's local time in DMs
 - File and media attachments, with an editor to crop, draw, and add text
 - Link previews for X, TikTok, YouTube, Instagram, and most other sites, with video playing in Caper
 - Voice messages with automatic transcripts, and AI dictation into any composer

@@ -85,6 +85,8 @@ mod reactors;
 mod recording;
 #[path = "requests.rs"]
 mod requests;
+#[path = "scheduling.rs"]
+mod scheduling;
 #[path = "settings.rs"]
 mod settings;
 #[path = "switcher.rs"]
@@ -458,6 +460,9 @@ struct State {
     admin: admin::Admin,
     /// Voice rosters, availability and a join's membership check.
     calls: call::Calls,
+    /// The account's pending and failed scheduled messages, and who each
+    /// conversation reaches by time zone.
+    scheduled: caper_client::scheduled::Scheduled,
 }
 
 impl State {
@@ -767,6 +772,8 @@ pub struct App {
     group_dialog: RefCell<group::Dialogs>,
     /// The open Pins view: its list and the rows it shows.
     pins: RefCell<Option<PinsView>>,
+    /// Schedule message's open menu and list (`scheduling`).
+    scheduling: RefCell<scheduling::View>,
     /// The open profile card's widgets.
     profile: RefCell<Option<profile::Card>>,
     forwarding: RefCell<forward::Forwarding>,
@@ -1052,6 +1059,7 @@ pub fn start(
         direct_dialog: RefCell::default(),
         group_dialog: RefCell::default(),
         pins: RefCell::default(),
+        scheduling: RefCell::default(),
         profile: RefCell::default(),
         forwarding: RefCell::default(),
         switcher: RefCell::default(),
@@ -1077,6 +1085,7 @@ pub fn start(
         });
         app.suggestions.borrow_mut().push(popup);
     }
+    app.connect_scheduling();
     // Insert emoji at the caret, as on desktop.
     for composer in [&app.ui.composer, &app.ui.thread_composer] {
         let weak = Rc::downgrade(&app);
@@ -1800,6 +1809,8 @@ impl App {
 
     fn establish(&self, state: &mut State, token: String, account: Account, spaces: Spaces) {
         state.epoch += 1;
+        // A schedule sent before signing in again is never answered here.
+        *self.scheduling.borrow_mut() = scheduling::View::default();
         // Another account's answers say nothing about this one's access.
         state.link_cards.clear();
         state.token = Some(token);
@@ -3897,6 +3908,8 @@ impl App {
                     if let Some(token) = state.token.clone() {
                         self.worker.send(Command::LoadDrafts { epoch, token });
                     }
+                    // Scheduled messages reload then too.
+                    self.scheduled_ready(&mut state);
                     Vec::new()
                 }
                 Event::Profiles {
@@ -5045,8 +5058,14 @@ impl App {
                     | Event::DraftsLoaded { .. }
                     | Event::DraftSaved { .. }
                     | Event::DraftFileDownloaded { .. }
+                    | Event::TimeZoneReported { .. }
+                    | Event::ScheduledLoaded { .. }
+                    | Event::TimeZonesLoaded { .. }
+                    | Event::Scheduled { .. }
+                    | Event::ScheduledChanged { .. }
                     | Event::Profiles {
-                        event: ProfileEvent::Ready | ProfileEvent::Draft(_),
+                        event:
+                            ProfileEvent::Ready | ProfileEvent::Draft(_) | ProfileEvent::Scheduled(_),
                         ..
                     }) => deferred.push(event),
                     event => self.handle(&mut state, event),
@@ -5098,6 +5117,15 @@ impl App {
                     items,
                     result,
                 } if epoch == self.state.borrow().epoch => self.inbox_read(items, result),
+                event @ (Event::TimeZoneReported { .. }
+                | Event::ScheduledLoaded { .. }
+                | Event::TimeZonesLoaded { .. }
+                | Event::Scheduled { .. }
+                | Event::ScheduledChanged { .. }
+                | Event::Profiles {
+                    event: ProfileEvent::Scheduled(_),
+                    ..
+                }) => self.scheduled_event(event),
                 event @ (Event::DraftsLoaded { .. }
                 | Event::DraftSaved { .. }
                 | Event::DraftFileDownloaded { .. }
@@ -6886,6 +6914,7 @@ impl App {
             .root
             .set_visible(joined && state.channel.is_some());
         ui.composer.view.set_sensitive(can_send);
+        self.render_scheduled(&state, joined && can_send && state.channel.is_some());
         let attach = Self::can_attach(&state);
         let editing = matches!(state.compose, Some(Compose::Edit { .. }));
         ui.composer.attach.set_sensitive(attach && !editing);

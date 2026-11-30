@@ -289,6 +289,9 @@ pub fn focused(a: &App) -> Option<Id> {
         if let Some(v) = &d.reactors {
             return Some(Id::Dialog(v.focus));
         }
+        if let Some(v) = &d.schedule {
+            return Some(Id::Dialog(v.focus));
+        }
         if let Some(k) = d.number_focus() {
             return Some(Id::Dialog(DPart::Number(k)));
         }
@@ -1118,6 +1121,9 @@ fn name(a: &App, id: Id) -> String {
             if d.kind == Kind::Reactions {
                 return d.reactor_name(p);
             }
+            if d.schedule.is_some() {
+                return d.schedule_name(p);
+            }
             match p {
                 DPart::Title => d.title(),
                 DPart::Note => d.note(),
@@ -1582,6 +1588,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
                 crate::uploads::Part::Mic => 1000,
                 crate::uploads::Part::RemovePreview => 1001,
                 crate::uploads::Part::Emoji => 1002,
+                crate::uploads::Part::Schedule => 1011,
                 crate::uploads::Part::Format(crate::composer::Style::Bold) => 1003,
                 crate::uploads::Part::Format(crate::composer::Style::Italic) => 1004,
                 crate::uploads::Part::Format(crate::composer::Style::Underline) => 1005,
@@ -1952,6 +1959,9 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
         let ok = match self.id {
             Id::Resize(_) => pattern == UIA_RangeValuePatternId,
             Id::Narrow(_) => pattern == UIA_InvokePatternId,
+            Id::Waiting => {
+                pattern == UIA_InvokePatternId && crate::with_app(|a| a.note_bar).unwrap_or(false)
+            }
             Id::Space(_) | Id::Channel(_) | Id::Direct(_) => {
                 pattern == UIA_InvokePatternId || pattern == UIA_SelectionItemPatternId
             }
@@ -2074,6 +2084,9 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 pattern == UIA_InvokePatternId && Viewer::focusable(p) && p != MPart::Seek
             }
             Id::Dialog(DPart::Number(_)) => pattern == UIA_ValuePatternId,
+            Id::Dialog(DPart::Schedule(k)) => {
+                pattern == UIA_InvokePatternId && !crate::schedule::is_text(k)
+            }
             Id::Dialog(DPart::Field) => {
                 pattern == UIA_ValuePatternId
                     || pattern == UIA_TextPatternId
@@ -2156,6 +2169,13 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             }
             Ok(match property {
                 UIA_NamePropertyId => VARIANT::from(BSTR::from(name(a, id))),
+                // The scheduled messages bar opens their list.
+                UIA_ControlTypePropertyId if id == Id::Waiting && a.note_bar => {
+                    VARIANT::from(UIA_ButtonControlTypeId.0)
+                }
+                UIA_ControlTypePropertyId if matches!(id, Id::Dialog(DPart::Schedule(k)) if crate::schedule::is_text(k)) => {
+                    VARIANT::from(UIA_TextControlTypeId.0)
+                }
                 UIA_ControlTypePropertyId => VARIANT::from(control_type(id).0),
                 UIA_AutomationIdPropertyId => VARIANT::from(BSTR::from(match id {
                     Id::Row(i) => format!("message-{}", a.c.messages[i].id),
@@ -2214,6 +2234,17 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                     ) && a.dialog.as_ref().is_some_and(|d| d.kind == Kind::Reactions) =>
                 {
                     VARIANT::from(true)
+                }
+                UIA_IsKeyboardFocusablePropertyId
+                    if a.dialog.as_ref().is_some_and(|d| d.schedule.is_some())
+                        && matches!(id, Id::Dialog(_)) =>
+                {
+                    VARIANT::from(
+                        matches!(
+                            id,
+                            Id::Dialog(DPart::Close | DPart::Cancel | DPart::Primary)
+                        ) || matches!(id, Id::Dialog(DPart::Schedule(k)) if !crate::schedule::is_text(k)),
+                    )
                 }
                 UIA_IsKeyboardFocusablePropertyId
                     if matches!(id, Id::Dialog(DPart::Cancel | DPart::Primary))
@@ -2668,6 +2699,7 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::Pick(part) => a.picker_activate(part),
                 Id::Gif(part) => a.gifs_activate(part),
                 Id::ReplyCancel => a.cancel_reply(),
+                Id::Waiting if a.note_bar => a.open_scheduled_list(),
                 Id::Older => a.load_older(),
                 Id::MemberMore => a.load_more_members(),
                 Id::Newer => a.foot_activate(),
@@ -3720,6 +3752,7 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
             | crate::uploads::Part::Attach
             | crate::uploads::Part::Gif
             | crate::uploads::Part::Emoji
+            | crate::uploads::Part::Schedule
             | crate::uploads::Part::Mic
             | crate::uploads::Part::RemovePreview
             | crate::uploads::Part::Spoiler(_)

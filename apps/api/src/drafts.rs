@@ -18,7 +18,7 @@ const LIMIT: i64 = 500;
 
 /// `c` (a channel) is one the account (`$1`) can read: a channel of a space
 /// it belongs to (a private one needs ownership or a grant), or its DM.
-const READABLE: &str = "c.deleted_at IS NULL AND (
+pub(crate) const READABLE: &str = "c.deleted_at IS NULL AND (
     (c.space_id IS NOT NULL AND EXISTS(SELECT 1 FROM public.spaces s
         WHERE s.id=c.space_id AND s.deleted_at IS NULL AND NOT s.demo
           AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$1 AND sm.deleted_at IS NULL)

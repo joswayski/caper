@@ -1,0 +1,375 @@
+import Foundation
+
+// Scheduled messages (docs/media.md, "Scheduled messages"): the API's shapes,
+// and the pure rules every composer follows (presets, labels, time zones and
+// the list's upserts). `ChatModel` holds the account's list and schedules the
+// composer's draft; the menus and dialogs only present these.
+
+/// A message written now and sent later by the API: `GET /api/scheduled-messages`,
+/// what scheduling, moving and cancelling return, and `scheduled.updated`.
+public struct ScheduledMessage: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let channelId: String
+    public let spaceId: String?
+    /// The channel's name, the other person's display name or the group's title.
+    public let conversationName: String
+    public let text: String
+    /// The still-staged files, signed like a draft's.
+    public let attachments: [ChatAttachment]
+    public let suppressEmbeds: Bool
+    /// RFC 3339, UTC.
+    public let sendAt: String
+    /// The IANA zone the time was picked in.
+    public let timeZone: String
+    /// `pending`, `sent`, `failed` or `canceled`.
+    public let status: String
+    /// Why a failed one was not sent.
+    public let failure: String?
+    public let messageId: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, channelId, spaceId, conversationName, text, attachments, suppressEmbeds, sendAt, timeZone, status, failure, messageId
+    }
+
+    /// A malformed file is skipped, never the message.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        channelId = try values.decode(String.self, forKey: .channelId)
+        spaceId = try values.decodeIfPresent(String.self, forKey: .spaceId)
+        conversationName = try values.decodeIfPresent(String.self, forKey: .conversationName) ?? ""
+        text = try values.decodeIfPresent(String.self, forKey: .text) ?? ""
+        attachments = values.decodeLossyAttachments(forKey: .attachments) ?? []
+        suppressEmbeds = try values.decodeIfPresent(Bool.self, forKey: .suppressEmbeds) ?? false
+        sendAt = try values.decode(String.self, forKey: .sendAt)
+        timeZone = try values.decodeIfPresent(String.self, forKey: .timeZone) ?? ""
+        status = try values.decode(String.self, forKey: .status)
+        failure = try values.decodeIfPresent(String.self, forKey: .failure)
+        messageId = try values.decodeIfPresent(String.self, forKey: .messageId)
+    }
+
+    public var isFailed: Bool { status == "failed" }
+    /// Pending and failed ones are listed; sent and canceled ones leave the list.
+    public var isListed: Bool { status == "pending" || isFailed }
+    public var sendDate: Date? { ScheduleTime.parse(sendAt) }
+    /// The zone it was picked in, when this device knows it.
+    public var pickedZone: TimeZone? { TimeZone(identifier: timeZone) }
+}
+
+struct ScheduledMessageList: Decodable { let scheduled: [ScheduledMessage] }
+
+/// `GET /api/conversations/{channelId}/time-zones`: who a message there
+/// reaches, not counting the viewer.
+public struct ConversationTimeZones: Decodable, Equatable, Sendable {
+    public struct Recipient: Decodable, Equatable, Sendable {
+        public let name: String
+        public let timeZone: String?
+    }
+    public struct Zone: Decodable, Equatable, Sendable {
+        public let timeZone: String
+        public let members: Int
+    }
+    /// The other person of a one-to-one DM.
+    public let recipient: Recipient?
+    /// Everyone else who can read the conversation, largest first.
+    public let zones: [Zone]
+    /// Readers whose devices have not reported a zone.
+    public let unknown: Int
+
+    private enum CodingKeys: String, CodingKey { case recipient, zones, unknown }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        recipient = try values.decodeIfPresent(Recipient.self, forKey: .recipient)
+        zones = try values.decodeIfPresent([Zone].self, forKey: .zones) ?? []
+        unknown = try values.decodeIfPresent(Int.self, forKey: .unknown) ?? 0
+    }
+
+    /// The one-to-one DM recipient's zone, when they reported one whose
+    /// offset differs from yours right now.
+    public func recipientZone(viewer: TimeZone, now: Date) -> TimeZone? {
+        guard let id = recipient?.timeZone, let zone = TimeZone(identifier: id),
+              zone.secondsFromGMT(for: now) != viewer.secondsFromGMT(for: now) else { return nil }
+        return zone
+    }
+
+    /// Distinct UTC offsets right now among readers with a known zone, you
+    /// included: New York and Toronto count once.
+    public func offsetCount(viewer: TimeZone, now: Date) -> Int {
+        var offsets: Set<Int> = [viewer.secondsFromGMT(for: now)]
+        for zone in zones {
+            if let known = TimeZone(identifier: zone.timeZone) { offsets.insert(known.secondsFromGMT(for: now)) }
+        }
+        return offsets.count
+    }
+
+    /// Channels and group DMs spanning more than one offset.
+    public func spreadNotice(viewer: TimeZone, now: Date) -> String? {
+        guard recipient == nil else { return nil }
+        let count = offsetCount(viewer: viewer, now: now)
+        return count > 1 ? "This will notify people across \(count) time zones." : nil
+    }
+}
+
+/// One of the Schedule message menu's presets.
+public struct SchedulePreset: Equatable, Sendable {
+    /// `nextMonday`: today is Monday, so it is a week away.
+    public enum Kind: Equatable, Sendable { case laterToday, tomorrow, monday, nextMonday }
+    public let kind: Kind
+    public let date: Date
+}
+
+/// Times and wording for scheduling, in a given zone and locale.
+public enum ScheduleTime {
+    /// The latest a message can be scheduled, in days from now.
+    public static let maxDays = 120
+    /// "Later today" needs at least this long before its time.
+    static let laterTodayLead: TimeInterval = 3600
+
+    private static let fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private static let whole: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    public static func parse(_ text: String) -> Date? { fractional.date(from: text) ?? whole.date(from: text) }
+    /// RFC 3339 in UTC with milliseconds, as `sendAt` is sent.
+    public static func format(_ date: Date) -> String { fractional.string(from: date) }
+
+    static func calendar(_ zone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar
+    }
+
+    /// `hour`:00 on the day `days` after `now`'s day in `zone`. Days step
+    /// from noon, so a daylight-saving change never lands on the wrong day.
+    public static func time(hour: Int, daysAfter days: Int, from now: Date, in zone: TimeZone) -> Date? {
+        let calendar = Self.calendar(zone)
+        var day = calendar.dateComponents([.year, .month, .day], from: now)
+        day.hour = 12
+        guard let noon = calendar.date(from: day), let target = calendar.date(byAdding: .day, value: days, to: noon) else { return nil }
+        return calendar.date(bySettingHour: hour, minute: 0, second: 0, of: target)
+    }
+
+    /// Up to three presets in `zone`: Later today (the first of 9:00 AM,
+    /// 1:00 PM and 6:00 PM at least an hour away), Tomorrow at 9:00 AM, and
+    /// Monday at 9:00 AM unless Monday is tomorrow (Next Monday on a Monday).
+    public static func presets(now: Date, zone: TimeZone) -> [SchedulePreset] {
+        var presets: [SchedulePreset] = []
+        let later = [9, 13, 18].compactMap { time(hour: $0, daysAfter: 0, from: now, in: zone) }
+            .first { $0.timeIntervalSince(now) >= laterTodayLead }
+        if let later { presets.append(SchedulePreset(kind: .laterToday, date: later)) }
+        if let tomorrow = time(hour: 9, daysAfter: 1, from: now, in: zone) { presets.append(SchedulePreset(kind: .tomorrow, date: tomorrow)) }
+        // Gregorian weekdays run 1 (Sunday) to 7 (Saturday); Monday is 2.
+        let untilMonday = (9 - calendar(zone).component(.weekday, from: now)) % 7
+        if untilMonday != 1, let monday = time(hour: 9, daysAfter: untilMonday == 0 ? 7 : untilMonday, from: now, in: zone) {
+            presets.append(SchedulePreset(kind: untilMonday == 0 ? .nextMonday : .monday, date: monday))
+        }
+        return presets
+    }
+
+    /// One moment from a date picker's day and a time picker's hour and
+    /// minute, both read in `zone`.
+    public static func combine(day: Date, time: Date, in zone: TimeZone) -> Date? {
+        let calendar = Self.calendar(zone)
+        var parts = calendar.dateComponents([.year, .month, .day], from: day)
+        let clock = calendar.dateComponents([.hour, .minute], from: time)
+        parts.hour = clock.hour; parts.minute = clock.minute; parts.second = 0
+        return calendar.date(from: parts)
+    }
+
+    /// "9:00 AM" or "09:00", as the device's 12- or 24-hour setting says.
+    public static func clock(_ date: Date, in zone: TimeZone, locale: Locale = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = zone
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
+    }
+
+    public static func title(_ preset: SchedulePreset, in zone: TimeZone, locale: Locale = .current) -> String {
+        let clock = Self.clock(preset.date, in: zone, locale: locale)
+        switch preset.kind {
+        case .laterToday: return "Later today at \(clock)"
+        case .tomorrow: return "Tomorrow at \(clock)"
+        case .monday: return "Monday at \(clock)"
+        case .nextMonday: return "Next Monday at \(clock)"
+        }
+    }
+
+    /// "Today at 1:00 PM", "Tomorrow at 9:00 AM", "Friday at 9:00 AM" within
+    /// the week, then "Dec 14 at 9:00 AM" (with the year when it differs).
+    public static func when(_ date: Date, now: Date, in zone: TimeZone, locale: Locale = .current) -> String {
+        let calendar = Self.calendar(zone)
+        let clock = Self.clock(date, in: zone, locale: locale)
+        if calendar.isDate(date, inSameDayAs: now) { return "Today at \(clock)" }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: tomorrow) {
+            return "Tomorrow at \(clock)"
+        }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        let day = DateFormatter()
+        day.locale = locale
+        day.timeZone = zone
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        day.setLocalizedDateFormatFromTemplate(days > 1 && days < 7 ? "EEEE" : sameYear ? "MMMd" : "yMMMd")
+        return "\(day.string(from: date)) at \(clock)"
+    }
+
+    /// "Scheduled for tomorrow at 9:00 AM.", shown briefly after scheduling:
+    /// today and tomorrow are lower case mid-sentence; weekdays and dates keep their capitals.
+    public static func scheduledNotice(_ date: Date, now: Date, in zone: TimeZone, locale: Locale = .current) -> String {
+        var text = when(date, now: now, in: zone, locale: locale)
+        for word in ["Today", "Tomorrow"] where text.hasPrefix(word) { text = word.lowercased() + text.dropFirst(word.count) }
+        return "Scheduled for \(text)."
+    }
+
+    /// The custom time dialog's subtitle: "Time zone: Pacific Standard Time".
+    public static func zoneSubtitle(_ zone: TimeZone, at date: Date, locale: Locale = .current) -> String {
+        let style: NSTimeZone.NameStyle = zone.isDaylightSavingTime(for: date) ? .daylightSaving : .standard
+        return "Time zone: \(zone.localizedName(for: style, locale: locale) ?? zone.identifier)"
+    }
+
+    /// Why `date` can't be scheduled, said in place; nil when it can.
+    public static func problem(_ date: Date, now: Date) -> String? {
+        if date <= now { return "Pick a time in the future." }
+        if date > latest(from: now) { return "Schedule up to \(maxDays) days ahead." }
+        return nil
+    }
+
+    /// The IANA name a device reports (`PUT /api/account/time-zone`), or nil
+    /// for one without: offsets such as "GMT+0300" and odd names are not sent.
+    public static func reportableZone(_ identifier: String) -> String? {
+        guard !identifier.isEmpty, identifier.count <= 64,
+              identifier.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "/_+-".contains($0)) }),
+              !(identifier.hasPrefix("GMT") && identifier.count > 3), TimeZone(identifier: identifier) != nil else { return nil }
+        return identifier
+    }
+
+    public static func latest(from now: Date) -> Date { now.addingTimeInterval(TimeInterval(maxDays) * 86_400) }
+
+    /// The bar above the composer: "1 scheduled message · Tomorrow at 9:00 AM"
+    /// or "3 scheduled messages", ending "· Not sent" when one failed. Nil
+    /// without any.
+    public static func barTitle(_ list: [ScheduledMessage], now: Date, in zone: TimeZone, locale: Locale = .current) -> String? {
+        guard let first = list.first else { return nil }
+        let failed = list.contains(where: \.isFailed)
+        if list.count == 1 {
+            if failed { return "1 scheduled message · Not sent" }
+            return "1 scheduled message" + (first.sendDate.map { " · \(when($0, now: now, in: zone, locale: locale))" } ?? "")
+        }
+        return "\(list.count) scheduled messages" + (failed ? " · Not sent" : "")
+    }
+
+    /// A row's first line: its text, or its file count without any.
+    public static func rowTitle(_ message: ScheduledMessage) -> String {
+        let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.isEmpty else {
+            let line = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text
+            return line.count > 80 ? String(line.prefix(79)) + "…" : line
+        }
+        return message.attachments.count == 1 ? "1 file" : "\(message.attachments.count) files"
+    }
+
+    /// A row's second line: when it sends in your time, with the picked
+    /// zone's time when that differs ("Tomorrow at 9:00 AM · 3:00 PM in
+    /// London"), or "Not sent: <failure>".
+    public static func rowDetail(_ message: ScheduledMessage, now: Date, in zone: TimeZone, locale: Locale = .current) -> String {
+        if message.isFailed { return message.failure.map { "Not sent: \($0)" } ?? "Not sent" }
+        guard let date = message.sendDate else { return "" }
+        var detail = when(date, now: now, in: zone, locale: locale)
+        if let picked = message.pickedZone, picked.secondsFromGMT(for: date) != zone.secondsFromGMT(for: date) {
+            detail += " · \(clock(date, in: picked, locale: locale)) in \(place(picked))"
+        }
+        return detail
+    }
+
+    /// "London" for Europe/London, "New York" for America/New_York.
+    static func place(_ zone: TimeZone) -> String {
+        (zone.identifier.split(separator: "/").last.map(String.init) ?? zone.identifier).replacingOccurrences(of: "_", with: " ")
+    }
+}
+
+/// What the Schedule message menu (and its custom time dialog) shows for one
+/// conversation, now: the DM recipient's time and switch, the notice for
+/// conversations spanning several offsets, and the presets in the picked zone.
+public struct ScheduleMenu: Equatable {
+    public struct Choice: Equatable {
+        /// "Tomorrow at 9:00 AM".
+        public let title: String
+        /// The other side's time in a DM across zones: "3:00 PM for Bob" or "3:00 AM for you".
+        public let detail: String?
+        public let date: Date
+        /// What the menu shows: "Tomorrow at 9:00 AM · 3:00 PM for Bob".
+        public var label: String { detail.map { "\(title) · \($0)" } ?? title }
+    }
+
+    /// "It's 3:12 PM for Bob".
+    public let heading: String?
+    /// "This will notify people across 3 time zones."
+    public let notice: String?
+    /// The DM recipient across zones; the Your time / their time switch shows with one.
+    public let recipientName: String?
+    public let recipientZone: TimeZone?
+    /// The switch's choice: true picks the recipient's zone.
+    public let usesRecipientZone: Bool
+    /// The zone the presets and dialog use, and the one stored.
+    public let zone: TimeZone
+    public let choices: [Choice]
+
+    public var yourTimeLabel: String { "Your time" }
+    public var recipientTimeLabel: String? { recipientName.map { "\($0)'s time" } }
+
+    public static func build(now: Date, viewer: TimeZone, zones: ConversationTimeZones?, recipientTime: Bool,
+                             locale: Locale = .current) -> ScheduleMenu {
+        let recipientZone = zones?.recipientZone(viewer: viewer, now: now)
+        let name = recipientZone == nil ? nil : zones?.recipient?.name
+        let usesRecipient = recipientTime && recipientZone != nil
+        let picked = usesRecipient ? recipientZone ?? viewer : viewer
+        let heading = recipientZone.flatMap { zone in name.map { "It's \(ScheduleTime.clock(now, in: zone, locale: locale)) for \($0)" } }
+        let choices = ScheduleTime.presets(now: now, zone: picked).map { preset in
+            Choice(title: ScheduleTime.title(preset, in: picked, locale: locale),
+                   detail: otherSide(preset.date, recipientZone: recipientZone, name: name, usesRecipient: usesRecipient, viewer: viewer, locale: locale),
+                   date: preset.date)
+        }
+        return ScheduleMenu(heading: heading, notice: zones?.spreadNotice(viewer: viewer, now: now), recipientName: name,
+                            recipientZone: name == nil ? nil : recipientZone, usesRecipientZone: usesRecipient, zone: picked, choices: choices)
+    }
+
+    /// A time's other side in a DM across zones, for the dialog's picked time as for presets.
+    public func otherSide(_ date: Date, viewer: TimeZone, locale: Locale = .current) -> String? {
+        Self.otherSide(date, recipientZone: recipientZone, name: recipientName,
+                       usesRecipient: usesRecipientZone, viewer: viewer, locale: locale)
+    }
+
+    private static func otherSide(_ date: Date, recipientZone: TimeZone?, name: String?, usesRecipient: Bool,
+                                  viewer: TimeZone, locale: Locale) -> String? {
+        guard let recipientZone, let name else { return nil }
+        return usesRecipient ? "\(ScheduleTime.clock(date, in: viewer, locale: locale)) for you"
+            : "\(ScheduleTime.clock(date, in: recipientZone, locale: locale)) for \(name)"
+    }
+}
+
+/// The account's scheduled-message list, kept from `GET` and `scheduled.updated`.
+public enum ScheduledList {
+    /// Soonest first; a time this device can't read goes last.
+    public static func sorted(_ list: [ScheduledMessage]) -> [ScheduledMessage] {
+        list.sorted { a, b in
+            let left = a.sendDate ?? Date.distantFuture, right = b.sendDate ?? Date.distantFuture
+            return left == right ? a.id < b.id : left < right
+        }
+    }
+
+    /// Upserts by `id`: pending and failed ones replace or join, sent and canceled ones leave.
+    public static func upsert(_ message: ScheduledMessage, into list: [ScheduledMessage]) -> [ScheduledMessage] {
+        var next = list.filter { $0.id != message.id }
+        if message.isListed { next.append(message) }
+        return sorted(next)
+    }
+}

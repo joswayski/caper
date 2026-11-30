@@ -241,6 +241,9 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
         format!(
             "GRANT SELECT, INSERT, UPDATE ON public.message_drafts, public.notification_badge_syncs TO {role}"
         ),
+        // Scheduled messages are sent, failed and canceled in place; rows are kept.
+        format!("GRANT SELECT, INSERT, UPDATE ON public.scheduled_messages TO {role}"),
+        format!("GRANT USAGE ON SEQUENCE public.scheduled_messages_id_seq TO {role}"),
         format!("GRANT SELECT ON public.notification_invitation_sources TO {role}"),
         format!("GRANT SELECT ON public.notification_request_sources TO {role}"),
         format!("GRANT SELECT ON public.notification_voice_sources TO {role}"),
@@ -524,6 +527,9 @@ mod tests {
             ("public.thread_reads", "SELECT"),
             ("public.thread_reads", "INSERT"),
             ("public.thread_reads", "UPDATE"),
+            ("public.scheduled_messages", "SELECT"),
+            ("public.scheduled_messages", "INSERT"),
+            ("public.scheduled_messages", "UPDATE"),
         ] {
             assert!(
                 sqlx::query_scalar::<_, bool>("SELECT has_table_privilege($1, $2, $3)")
@@ -558,6 +564,7 @@ mod tests {
             "public.feedback_reports",
             "public.channel_reads",
             "public.thread_reads",
+            "public.scheduled_messages",
         ] {
             assert!(
                 !sqlx::query_scalar::<_, bool>("SELECT has_table_privilege($1, $2, 'DELETE')")

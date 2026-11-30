@@ -209,6 +209,51 @@ class CaperApi(
         }.toString())
     }
 
+    /** Reports this device's IANA zone (`America/New_York`) for scheduling (docs/media.md "Scheduled messages"). */
+    suspend fun setTimeZone(token: String, timeZone: String) {
+        request<Unit>("/api/account/time-zone", "PUT", token, buildJsonObject { put("timeZone", timeZone) }.toString())
+    }
+    /** Who a message in [channel] reaches, by time zone, not counting you. */
+    suspend fun conversationTimeZones(token: String, channel: String): ConversationTimeZones =
+        get("/api/conversations/${channel.pathId()}/time-zones", token)
+    /**
+     * Schedules a message for [sendAt] with the conversation's chat token, like a send: the API checks it as a send
+     * now and sends it then. [timeZone] is the zone the time was picked in. Retrying with the same
+     * [clientMessageId] returns the first.
+     */
+    suspend fun scheduleMessage(
+        token: String, chatToken: String, channel: String, clientMessageId: UUID, text: String,
+        attachmentIds: List<String>, spoilerAttachmentIds: List<String>, suppressEmbeds: Boolean,
+        sendAt: java.time.Instant, timeZone: String,
+    ): ScheduledMessage {
+        require(attachmentIds.size <= AttachmentPolicy.MAX_ATTACHMENTS) { "Attach up to 10 files." }
+        require(attachmentIds.containsAll(spoilerAttachmentIds)) { "Spoilers must be attached files." }
+        return post<ScheduledMessage>(
+            "/api/chat/channels/${channel.pathId()}/scheduled",
+            buildJsonObject {
+                put("clientMessageId", clientMessageId.toString()); put("text", text)
+                if (attachmentIds.isNotEmpty()) putJsonArray("attachmentIds") { attachmentIds.forEach { add(it.assetPathId()) } }
+                if (spoilerAttachmentIds.isNotEmpty()) putJsonArray("spoilerAttachmentIds") { spoilerAttachmentIds.forEach { add(it.assetPathId()) } }
+                if (suppressEmbeds) put("suppressEmbeds", true)
+                put("sendAt", sendAt.toString()); put("timeZone", timeZone)
+            },
+            token, mapOf("x-caper-chat-token" to chatToken),
+        ).also { require(it.channelId == channel) { "Scheduled in another conversation." } }
+    }
+    /** The account's pending and failed scheduled messages, soonest first. */
+    suspend fun scheduledMessages(token: String): ScheduledMessageList = get("/api/scheduled-messages", token)
+    /** Moves a scheduled message to [sendAt] (now sends it now); a failed one is pending again. */
+    suspend fun rescheduleMessage(token: String, id: String, sendAt: java.time.Instant, timeZone: String): ScheduledMessage {
+        require(messageId.matches(id)) { "Invalid scheduled message ID." }
+        return request("/api/scheduled-messages/$id", "PATCH", token,
+            buildJsonObject { put("sendAt", sendAt.toString()); put("timeZone", timeZone) }.toString())
+    }
+    /** Cancels a scheduled message; its files stay staged for a while, so Edit can put it back. */
+    suspend fun cancelScheduledMessage(token: String, id: String): ScheduledMessage {
+        require(messageId.matches(id)) { "Invalid scheduled message ID." }
+        return request("/api/scheduled-messages/$id", "DELETE", token)
+    }
+
     /**
      * Downloads a signed file URL (a synced draft's file, to edit it) into [target], with no Caper credentials.
      * Fails rather than keep more than [maxBytes] or an empty file.

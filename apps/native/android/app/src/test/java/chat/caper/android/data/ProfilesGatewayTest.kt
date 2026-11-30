@@ -40,6 +40,21 @@ class ProfilesGatewayTest {
         assertNull(profileEvent(event("""{"type":{"nested":true}}""")))
     }
 
+    @Test fun `scheduled updates carry the message, and malformed ones are dropped`() {
+        val failed = profileEvent(event("""{"type":"scheduled.updated","scheduled":{"id":"sched0000000001","channelId":"channel00001","spaceId":"space0000001",
+            "conversationName":"general","text":"hi","attachments":[],"suppressEmbeds":false,"sendAt":"2026-12-03T14:00:00.000Z",
+            "timeZone":"America/New_York","status":"failed","failure":"You left this space.","future":1}}"""))
+        val item = (failed as ProfileEvent.ScheduledUpdated).scheduled
+        assertEquals("sched0000000001", item.id); assertEquals("failed", item.status); assertEquals("You left this space.", item.failure)
+        val sent = profileEvent(event("""{"type":"scheduled.updated","scheduled":{"id":"sched0000000001","channelId":"channel00001","spaceId":null,
+            "conversationName":"general","text":"hi","attachments":[],"suppressEmbeds":false,"sendAt":"2026-12-03T14:00:00.000Z",
+            "timeZone":"America/New_York","status":"sent","messageId":"message00000001"}}"""))
+        assertEquals("message00000001", (sent as ProfileEvent.ScheduledUpdated).scheduled.messageId)
+        assertNull(profileEvent(event("""{"type":"scheduled.updated"}""")))
+        assertNull(profileEvent(event("""{"type":"scheduled.updated","scheduled":{"id":"sched0000000001","channelId":"channel00001","status":"pending"}}""")))
+        assertNull(profileEvent(event("""{"type":"scheduled.updated","scheduled":{"id":"","channelId":"channel00001","sendAt":"2026-12-03T14:00:00.000Z","timeZone":"UTC","status":"pending"}}""")))
+    }
+
     @Test fun `draft updates carry the saved draft, and malformed ones are dropped`() {
         val thread = profileEvent(event("""{"type":"draft.updated","draft":{"channelId":"channel00001","threadRootId":"message00000001",
             "text":"half a reply","updatedAt":"2026-11-27T18:04:05.123456Z","future":1}}"""))

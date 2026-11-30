@@ -43,6 +43,9 @@ pub const GIF_W: f32 = 36.0;
 pub const EMOJI_W: f32 = 36.0;
 /// The text's room before Dictate, the line's last button.
 pub const MIC_W: f32 = 36.0;
+/// The text's room before Schedule message, shown while there is
+/// something to schedule (`App::schedule_shown`).
+pub const SCHEDULE_W: f32 = 36.0;
 const NOTICE_H: f32 = 18.0;
 /// A staged recording's chip (egui's `voice_chip`).
 pub const CHIP_W: f32 = 236.0;
@@ -138,6 +141,8 @@ pub enum Part {
     Gif,
     /// Insert emoji: opens the emoji picker for the draft.
     Emoji,
+    /// Schedule message: opens its menu (`crate::schedule`).
+    Schedule,
     /// Dictate: records in the composer's place.
     Mic,
     /// The link card's Remove: send without previews.
@@ -210,6 +215,21 @@ pub fn attach_rect(top: f32) -> D2D_RECT_F {
 pub fn gif_rect(top: f32, bw: f32) -> D2D_RECT_F {
     let e = emoji_rect(top, bw);
     rect(e.left - GIF_W, e.top, e.right - EMOJI_W, e.bottom)
+}
+
+/// Schedule message, before Send a GIF (or Insert emoji without GIFs).
+pub fn schedule_rect(top: f32, bw: f32, gif: bool) -> D2D_RECT_F {
+    let before = if gif {
+        gif_rect(top, bw)
+    } else {
+        emoji_rect(top, bw)
+    };
+    rect(
+        before.left - SCHEDULE_W,
+        before.top,
+        before.right - SCHEDULE_W,
+        before.bottom,
+    )
 }
 
 /// Insert emoji, before Dictate on the first line in a box `bw` wide.
@@ -299,7 +319,12 @@ pub fn part_rect(tiles: &[D2D_RECT_F], top: f32, part: Part) -> Option<D2D_RECT_
     Some(match part {
         Part::Attach => attach_rect(top),
         // Placed by the box's width (`App::box_part_rect`).
-        Part::Format(_) | Part::Gif | Part::Emoji | Part::Mic | Part::RemovePreview => return None,
+        Part::Format(_)
+        | Part::Gif
+        | Part::Emoji
+        | Part::Schedule
+        | Part::Mic
+        | Part::RemovePreview => return None,
         Part::Play(k) => chip_play(*tiles.get(k)?),
         Part::Remove(k) if is_chip(*tiles.get(k)?) => chip_remove(tiles[k]),
         Part::Retry(k) if is_chip(*tiles.get(k)?) => chip_status(tiles[k]),
@@ -693,11 +718,31 @@ pub fn draw(
     can_attach: bool,
     gif: Option<(f32, bool)>,
     emoji: bool,
+    schedule: bool,
     mic: (f32, bool),
     voice: Option<&crate::playback::View>,
     hover: Option<Part>,
 ) -> Result<()> {
     let (bw, recordable) = mic;
+    if schedule {
+        let r = schedule_rect(top, bw, gif.is_some());
+        let schedule_hover = hover == Some(Part::Schedule);
+        if schedule_hover {
+            fill_round(dc, r, 6.0, &g.brushes.hover);
+        }
+        centered_icon(
+            dc,
+            Icon::Clock,
+            (r.left + r.right) / 2.0,
+            (r.top + r.bottom) / 2.0,
+            16.0,
+            if schedule_hover {
+                crate::theme::text()
+            } else {
+                crate::theme::text_muted()
+            },
+        );
+    }
     let m = mic_rect(top, bw);
     let mic_hover = recordable && hover == Some(Part::Mic);
     if mic_hover {
@@ -1010,6 +1055,10 @@ impl App {
             (true, true) => MIC_W + EMOJI_W + GIF_W,
             (true, false) => MIC_W + EMOJI_W,
             _ => 0.0,
+        } + if self.schedule_shown() {
+            SCHEDULE_W
+        } else {
+            0.0
         };
         self.composer.inset = (left, top);
         Ok(top
@@ -1064,6 +1113,10 @@ impl App {
         if self.gif_shown() && inside(gif_rect(top, bw), x - bx, y - by) {
             return Some(Part::Gif);
         }
+        if self.schedule_shown() && inside(schedule_rect(top, bw, self.gif_shown()), x - bx, y - by)
+        {
+            return Some(Part::Schedule);
+        }
         part_at(&tiles, &drafts, top, x - bx, y - by)
     }
 
@@ -1101,6 +1154,9 @@ impl App {
             out.extend([Part::Spoiler(k), Part::Remove(k)]);
         }
         out.push(Part::Attach);
+        if self.schedule_shown() {
+            out.push(Part::Schedule);
+        }
         if self.gif_shown() {
             out.push(Part::Gif);
         }
@@ -1123,6 +1179,8 @@ impl App {
         let (_, tiles, top, _) = self.box_files(bw);
         let r = match part {
             Part::Gif => gif_rect(top, bw),
+            Part::Schedule if self.schedule_shown() => schedule_rect(top, bw, self.gif_shown()),
+            Part::Schedule => return None,
             Part::Emoji => emoji_rect(top, bw),
             Part::Mic => mic_rect(top, bw),
             Part::RemovePreview => {
@@ -1146,6 +1204,7 @@ impl App {
             },
             Part::Gif => "Send a GIF".into(),
             Part::Emoji => "Insert emoji".into(),
+            Part::Schedule => "Schedule message".into(),
             Part::Mic => "Dictate".into(),
             Part::RemovePreview => "Remove link preview".into(),
             Part::Play(k) => {
@@ -1198,6 +1257,7 @@ impl App {
             Part::Attach => return self.pick_files(),
             Part::Gif => return self.toggle_gifs(None),
             Part::Emoji => return self.toggle_composer_emoji(None),
+            Part::Schedule => return self.open_schedule_menu(),
             Part::Mic => return self.start_recording(),
             Part::RemovePreview => return self.remove_preview(),
             _ => {}
@@ -1216,6 +1276,7 @@ impl App {
             | Part::Attach
             | Part::Gif
             | Part::Emoji
+            | Part::Schedule
             | Part::Mic
             | Part::Play(_)
             | Part::RemovePreview => return,
@@ -1250,6 +1311,7 @@ impl App {
             | Part::Attach
             | Part::Gif
             | Part::Emoji
+            | Part::Schedule
             | Part::Mic
             | Part::Play(_)
             | Part::RemovePreview => {}

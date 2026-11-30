@@ -9,6 +9,31 @@ import Observation
     private let inThread: Bool
     private let body = UIStackView()
     private var generation = 0
+    /// The conversation's pending and failed scheduled messages: it opens
+    /// their list. Kept across renders, so an open list stays open.
+    private lazy var scheduledBar: UIButton = {
+        var config = UIButton.Configuration.filled()
+        config.baseBackgroundColor = CaperTheme.UI.raised
+        config.baseForegroundColor = CaperTheme.UI.muted
+        config.image = UIImage(systemName: "clock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium))
+        config.imagePadding = 6
+        config.cornerStyle = .fixed; config.background.cornerRadius = 10
+        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var attributes = incoming
+            attributes.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont(name: "Figtree-Regular", size: 12) ?? .systemFont(ofSize: 12))
+            return attributes
+        }
+        let button = UIButton(configuration: config)
+        button.contentHorizontalAlignment = .leading
+        button.accessibilityIdentifier = "scheduled-messages-bar"
+        button.showsMenuAsPrimaryAction = true
+        button.menu = UIMenu(title: "Scheduled messages", children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.scheduledList() ?? [])
+        }])
+        button.isHidden = true
+        return button
+    }()
     public init(model: AppModel, inThread: Bool = false) {
         self.model = model; self.inThread = inThread
         super.init(nibName: nil, bundle: nil)
@@ -75,10 +100,31 @@ import Observation
                 rows.append(row([label(chat.sendRejected ? "A thread reply wasn’t sent." : "A thread reply couldn’t be confirmed.", error: true),
                     UIKitMessageDialog.button("Review reply") { Task { await chat.openThread(root) } }]))
             }
+            if let notice = chat.scheduleNotice { rows.append(label(notice, id: "schedule-notice")) }
         }
-        body.arrangedSubviews.forEach { body.removeArrangedSubview($0); $0.removeFromSuperview() }
-        rows.forEach(body.addArrangedSubview)
+        // The scheduled bar stays put (last, nearest the composer); the other rows are rebuilt.
+        body.arrangedSubviews.filter { $0 !== scheduledBar }.forEach { body.removeArrangedSubview($0); $0.removeFromSuperview() }
+        for (index, row) in rows.enumerated() { body.insertArrangedSubview(row, at: index) }
+        if scheduledBar.superview == nil { body.addArrangedSubview(scheduledBar) }
+        let barTitle = inThread || chat.isPreview ? nil : ScheduleTime.barTitle(chat.scheduledHere, now: Date(), in: .current)
+        if scheduledBar.configuration?.title != barTitle { scheduledBar.configuration?.title = barTitle }
+        scheduledBar.isHidden = barTitle == nil
         body.invalidateIntrinsicContentSize()
+    }
+    /// The bar's list: each message's Send now, Reschedule, Edit and Delete.
+    private func scheduledList() -> [UIMenuElement] {
+        let chat = model.chat
+        return UIKitSchedule.listMenu(chat: chat, reschedule: { [weak self] message in
+            guard let self else { return }
+            Task { @MainActor [weak self] in
+                await chat.loadConversationTimeZones()
+                guard let self else { return }
+                UIKitSchedule.presentCustomTime(chat: chat, rescheduling: message, from: self)
+            }
+        }, delete: { [weak self] message in
+            guard let self else { return }
+            UIKitSchedule.presentDelete(chat: chat, message: message, from: self)
+        })
     }
     private func sessionError(_ text: String) -> UIView {
         row([label(text, error: true), UIKitMessageDialog.button("Retry session") { [model] in Task { await model.chat.retrySession() } }])

@@ -306,6 +306,22 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     /** Keys of drafts another device changed; the composer showing one takes its new text. */
     internal val draftsApplied: SharedFlow<String> = draftsAppliedMutable
     internal val profileDrafts = ProfileMessageDrafts(api)
+    // Scheduled messages (docs/media.md "Scheduled messages").
+    private val scheduledMutable = MutableStateFlow(ScheduledState())
+    /** The account's pending and failed scheduled messages, soonest first. */
+    internal val scheduledMessages: StateFlow<ScheduledState> = scheduledMutable
+    /** Sent and canceled ones never come back, even from a list read before they finished. */
+    private val scheduledFinished = mutableSetOf<String>()
+    /** Changes heard while the list reloads, applied over its answer. */
+    private var scheduledHeard: MutableList<ScheduledMessage>? = null
+    private var scheduledReload = 0L
+    private var reportedTimeZone: String? = null
+    private val timeZoneChanges = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: android.content.Intent) { reportTimeZone() }
+    }.also {
+        ContextCompat.registerReceiver(application, it, android.content.IntentFilter(android.content.Intent.ACTION_TIMEZONE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
     internal val spaceAccessEpoch: Long get() = spaceAccessGeneration
     private var voiceAuthorizationRequest = 0L
     private val pendingSends = PendingSendTracker()
@@ -519,6 +535,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 if (requestAccountGeneration != accountGeneration) return@launch
                 checkUploads(requestAccountGeneration)
                 checkKlipy(requestAccountGeneration)
+                reportTimeZone()
                 shortcutsRefreshedAt = 0L
                 refreshShareShortcuts()
                 startDirectRefresh()
@@ -679,6 +696,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         draftSaveTimers.values.forEach { it.cancel() }; draftSaveTimers.clear()
         draftSaves.values.forEach { it.cancel() }; draftSaves.clear()
         drafts.clear()
+        ++scheduledReload; scheduledHeard = null; scheduledFinished.clear(); reportedTimeZone = null
+        scheduledMutable.value = ScheduledState()
         profileDrafts.clear().forEach { draft ->
             draft.attachment?.id?.let { id -> if (token != null) viewModelScope.launch(NonCancellable) { api.cancelAsset(token, id) } }
             discardDraftFiles(draft.key)
@@ -2208,6 +2227,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (!active) { refreshShareShortcuts(); drafts.dirtyKeys().forEach(::flushDraft); return }
         refreshDirectConversations()
         refreshExpiringUrls()
+        // The zone may have changed while away.
+        reportTimeZone()
         mutable.value.selectedChannel?.id?.let { renewDraftUploads(it) }
         if (mutable.value.pendingMessage?.uploadFailed == true) retryPending()
         refreshMembership()
@@ -2720,10 +2741,150 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 if (!live) notificationsDropped = true
                 notificationsLive.value = live
             } },
-            onProfilesReady = { viewModelScope.launch { if (profileFeed === feed && request == accountGeneration) reloadDrafts() } },
+            onProfilesReady = { viewModelScope.launch { if (profileFeed === feed && request == accountGeneration) { reloadDrafts(); reloadScheduled() } } },
         )
         profileFeed = feed.also { it.start() }
     }
+
+    // --- Scheduled messages (docs/media.md "Scheduled messages") -------------------------------
+
+    /** A change from `scheduled.updated` or made here: upserted by id; sent and canceled ones leave the list. */
+    private fun applyScheduled(item: ScheduledMessage) {
+        if (!item.listed()) scheduledFinished += item.id
+        scheduledHeard?.add(item)
+        scheduledMutable.value = scheduledMutable.value.let { it.copy(items = upsertScheduled(it.items, item, scheduledFinished)) }
+    }
+
+    /** `scheduled.updated` has no replay: once the profiles subscription is ready, the server's list fills in what it missed. */
+    private fun reloadScheduled() {
+        val token = accountToken ?: return
+        val account = accountGeneration
+        val request = ++scheduledReload
+        val heard = mutableListOf<ScheduledMessage>().also { scheduledHeard = it }
+        viewModelScope.launch {
+            val list = try { api.scheduledMessages(token) } catch (error: CancellationException) { throw error } catch (_: Throwable) {
+                if (request == scheduledReload) scheduledHeard = null
+                return@launch
+            }
+            if (account != accountGeneration || request != scheduledReload) return@launch
+            scheduledHeard = null
+            scheduledMutable.value = scheduledMutable.value.copy(items = mergeScheduledReload(list.scheduled, heard, scheduledFinished))
+        }
+    }
+
+    /** Tells the API this device's zone at startup and whenever it changes; a device without an IANA zone says nothing. */
+    private fun reportTimeZone() {
+        val token = accountToken ?: return
+        val zone = deviceTimeZone() ?: return
+        if (zone == reportedTimeZone) return
+        reportedTimeZone = zone
+        val account = accountGeneration
+        viewModelScope.launch {
+            try { api.setTimeZone(token, zone) }
+            catch (error: CancellationException) { throw error }
+            catch (_: Throwable) { if (account == accountGeneration && reportedTimeZone == zone) reportedTimeZone = null }
+        }
+    }
+
+    /** Who a message in [channelId] reaches, by time zone; null when unknown. */
+    internal suspend fun conversationTimeZones(channelId: String): ConversationTimeZones? {
+        val token = accountToken ?: return null
+        return try { api.conversationTimeZones(token, channelId) } catch (error: CancellationException) { throw error } catch (_: Throwable) { null }
+    }
+
+    /**
+     * Schedules the open conversation's composer, [text] and its uploaded files, for [at] picked in [zone]. Its files
+     * leave the composer without being cancelled (they stay staged for the scheduled message); [scheduled] runs once
+     * the API accepts it, so the composer clears, and the cleared draft saves at once. False when nothing went.
+     */
+    internal fun scheduleDraft(text: String, at: Instant, zone: String, suppressEmbeds: Boolean, scheduled: () -> Unit): Boolean {
+        val channel = mutable.value.selectedChannel?.takeIf { it.joined } ?: return false
+        val token = accountToken ?: return false
+        if (scheduledMutable.value.scheduling) return false
+        val target = AttachmentDraftTarget(channel.id)
+        val files = mutable.value.attachmentDrafts[target].orEmpty()
+        if (text.isBlank() && files.isEmpty()) return false
+        if (files.any { it.attachment == null || it.error != null }) {
+            scheduledMutable.value = scheduledMutable.value.copy(error = "Wait for your files to finish uploading.")
+            return false
+        }
+        val ids = files.mapNotNull { it.attachment?.id }
+        val keys = files.map { it.key }.toSet()
+        val account = accountGeneration
+        val key = UUID.randomUUID()
+        scheduledMutable.value = scheduledMutable.value.copy(scheduling = true, error = null)
+        viewModelScope.launch {
+            try {
+                val capability = chatToken ?: createChatSession(account) ?: throw IOException("Chat session is unavailable.")
+                val item = try {
+                    api.scheduleMessage(token, capability, channel.id, key, text, ids, files.filter { it.spoiler }.mapNotNull { it.attachment?.id }, suppressEmbeds, at, zone)
+                } catch (error: IOException) {
+                    // An unknown outcome is retried once with the same key, which returns the first.
+                    if (error is ApiException) throw error
+                    delay(250)
+                    api.scheduleMessage(token, capability, channel.id, key, text, ids, files.filter { it.spoiler }.mapNotNull { it.attachment?.id }, suppressEmbeds, at, zone)
+                }
+                if (account != accountGeneration) return@launch
+                applyScheduled(item)
+                // The files are the scheduled message's now: off the composer (and its synced draft), not cancelled.
+                setAttachmentDrafts(target, mutable.value.attachmentDrafts[target].orEmpty().filter { it.key !in keys })
+                keys.forEach(::discardDraftFiles)
+                scheduled()
+                flushDraft(ConversationDrafts.key(target))
+                val hour24 = android.text.format.DateFormat.is24HourFormat(getApplication())
+                android.widget.Toast.makeText(getApplication(), scheduledConfirmation(Instant.parse(item.sendAt), java.time.ZoneId.systemDefault(), hour24), android.widget.Toast.LENGTH_SHORT).show()
+            } catch (error: CancellationException) { throw error }
+            catch (error: Throwable) {
+                if (error is ApiException && error.status == 401) chatToken = null
+                if (account == accountGeneration) scheduledMutable.value = scheduledMutable.value.copy(error = message(error))
+            } finally {
+                if (account == accountGeneration) scheduledMutable.value = scheduledMutable.value.copy(scheduling = false)
+            }
+        }
+        return true
+    }
+
+    /** Send now: moved to the current time, which the API sends at once. */
+    internal fun sendScheduledNow(item: ScheduledMessage) = rescheduleScheduled(item, Instant.now(), item.timeZone)
+    internal fun rescheduleScheduled(item: ScheduledMessage, at: Instant, zone: String) = scheduledAction(item) { api.rescheduleMessage(it, item.id, at, zone) }
+    internal fun deleteScheduled(item: ScheduledMessage) = scheduledAction(item) { api.cancelScheduledMessage(it, item.id) }
+
+    /** Edit: cancels a message without files and puts its text in its conversation's empty composer. */
+    internal fun editScheduled(item: ScheduledMessage) {
+        if (item.attachments.isNotEmpty()) return
+        if (drafts[item.channelId].isNotBlank()) {
+            scheduledMutable.value = scheduledMutable.value.copy(error = "Clear your current draft to edit this message.")
+            return
+        }
+        scheduledAction(item) { token ->
+            api.cancelScheduledMessage(token, item.id).also {
+                if (drafts[item.channelId].isBlank()) { drafts[item.channelId] = item.text; draftsAppliedMutable.tryEmit(item.channelId) }
+            }
+        }
+    }
+
+    private fun scheduledAction(item: ScheduledMessage, call: suspend (String) -> ScheduledMessage) {
+        val token = accountToken ?: return
+        if (item.id in scheduledMutable.value.busy) return
+        val account = accountGeneration
+        scheduledMutable.value = scheduledMutable.value.let { it.copy(busy = it.busy + item.id, error = null) }
+        viewModelScope.launch {
+            try {
+                val result = call(token)
+                if (account == accountGeneration) applyScheduled(result)
+            } catch (error: CancellationException) { throw error }
+            catch (error: Throwable) {
+                if (account != accountGeneration) return@launch
+                scheduledMutable.value = scheduledMutable.value.copy(error = message(error))
+                // Already sent, canceled or gone elsewhere: the server's list says which.
+                if (error is ApiException && error.status == 404) reloadScheduled()
+            } finally {
+                if (account == accountGeneration) scheduledMutable.value = scheduledMutable.value.let { it.copy(busy = it.busy - item.id) }
+            }
+        }
+    }
+
+    internal fun dismissScheduledError() { scheduledMutable.value = scheduledMutable.value.copy(error = null) }
 
     /** `draft.updated` has no replay: once the profiles subscription is ready, the server's drafts fill in what it missed. */
     private fun reloadDrafts() {
@@ -4826,6 +4987,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             }
             // Saved on another device (this device's own echo changes nothing): a composer showing it takes the text.
             is ProfileEvent.DraftUpdated -> drafts.apply(event.draft)?.let(::showServerDraft) ?: refreshSyncedUrls(event.draft)
+            is ProfileEvent.ScheduledUpdated -> applyScheduled(event.scheduled)
         }
     }
     fun deleteCurrentSpace(done: () -> Unit = {}) = launchAction { request ->
@@ -5419,6 +5581,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        runCatching { getApplication<Application>().unregisterReceiver(timeZoneChanges) }
         stopIncomingRingAudio()
         gateway?.close()
         profileFeed?.close()

@@ -102,6 +102,8 @@ import Avatar, { type AvatarPerson } from "../components/Avatar";
 import GroupAvatar from "../components/GroupAvatar";
 import DailyCaper from "../components/DailyCaper";
 import Composer, { type ComposerHandle } from "./Composer.tsx";
+import { ScheduledBar } from "./ScheduleMessage.tsx";
+import { deviceTimeZone, receiveScheduled, scheduleWhenInSentence } from "./scheduled.ts";
 import { useTimelineKeyboardDismiss } from "./useTimelineKeyboardDismiss.ts";
 import {
   applyServerFiles,
@@ -1738,6 +1740,55 @@ export default function Chat({
     return sent;
   };
 
+  // One retry key per scheduled message, so a retried request returns the first.
+  const scheduleKey = useRef<{ fingerprint: string; key: string } | undefined>(undefined);
+  /** Schedules the channel composer's text and files; its files then belong
+   * to the scheduled message, so they leave the composer without being cancelled. */
+  const scheduleDraft = async (text: string, at: number, timeZone: string, options: { suppressEmbeds?: boolean }) => {
+    const client = clientRef.current;
+    if (!client || state.pendingSend) throw new Error("Wait for the last message to send.");
+    if (uploadWaits.current.has("channel")) throw new Error("Wait for your files to finish uploading.");
+    const files = drafts.filter((draft) => !draft.threadRootId);
+    const sources = files.map((draft) => uploads.current.get(draft.key)!);
+    const waits = sources.some((upload) => !upload.state.attachment || upload.stale);
+    if (waits) {
+      uploadWaits.current.add("channel");
+      setUploadWaiting((current) => ({ ...current, channel: true }));
+    }
+    let attachments: ChatAttachment[];
+    try {
+      attachments = (await Promise.all(sources.map((upload) => upload.ensure()))).map((attachment, index) => ({
+        ...attachment,
+        spoiler: latestDrafts.current.find((draft) => draft.key === files[index].key)?.spoiler,
+      }));
+    } catch {
+      throw new Error("A file didn’t upload. Retry it, then schedule again.");
+    } finally {
+      if (waits) {
+        uploadWaits.current.delete("channel");
+        setUploadWaiting((current) => ({ ...current, channel: false }));
+      }
+    }
+    const fingerprint = JSON.stringify([channelId, text, at, timeZone, attachments.map((file) => file.id)]);
+    if (scheduleKey.current?.fingerprint !== fingerprint)
+      scheduleKey.current = { fingerprint, key: crypto.randomUUID() };
+    const scheduled = await client.schedule({
+      clientMessageId: scheduleKey.current.key,
+      text,
+      attachments,
+      suppressEmbeds: options.suppressEmbeds,
+      sendAt: at,
+      timeZone,
+    });
+    scheduleKey.current = undefined;
+    receiveScheduled(scheduled);
+    const keys = new Set(files.map((draft) => draft.key));
+    for (const key of keys) uploads.current.delete(key);
+    setDrafts((current) => current.filter((item) => !keys.has(item.key)));
+    setActionStatus(`Scheduled for ${scheduleWhenInSentence(at, deviceTimeZone() ?? timeZone)}.`);
+    haptics.tap();
+  };
+
   // Voice messages upload as recorded, then send on their own: the composer's
   // text and staged files stay where they are. One per composer at a time.
   const voiceUploads = useRef(new Map<string, { upload: AttachmentUpload; broadcast: boolean }>());
@@ -2746,6 +2797,13 @@ export default function Chat({
                   </button>
                 </p>
               )}
+            {signedIn && (
+              <ScheduledBar
+                channelId={channelId}
+                canEdit={!hasDraft && !channelDrafts.length}
+                onEdit={(text) => composerRef.current?.restore(text)}
+              />
+            )}
             {state.sessionError && (
               <p className="chat-inline-error" role="alert">
                 {state.sessionError}{" "}
@@ -2769,6 +2827,8 @@ export default function Chat({
               onSend={(text, preview) => sendDraft(text, undefined, false, preview)}
               linkPreviews={signedIn}
               onSendGif={signedIn && !readOnly ? (gif, query) => sendGif(gif, query) : undefined}
+              onSchedule={signedIn && !readOnly && !replyTargets.channel ? scheduleDraft : undefined}
+              channelId={channelId}
               onTyping={setTyping}
               onResize={keepLatestInView}
               onPreviewChange={() => allowFollow.current && carryTimeline()}

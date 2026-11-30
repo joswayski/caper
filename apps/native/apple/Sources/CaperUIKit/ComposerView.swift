@@ -42,6 +42,23 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private lazy var attach = IconButton(icon: "plus", label: "Attach files", size: 18, side: 42) { [weak self] in self?.attachTapped?() }
     private lazy var emoji = IconButton(icon: "smile", label: "Emojis, GIFs and stickers", size: 18, side: 42) { [weak self] in self?.emojiTapped?() }
     private lazy var send = IconButton(icon: "send", label: "Send message", size: 16, side: 42) { [weak self] in self?.submit() }
+    /// Schedule message, beside Send while there is something to send and no
+    /// reply is set: its menu has the presets and Custom time….
+    private lazy var schedule: IconButton = {
+        let button = IconButton(icon: "clock", label: "Schedule message", size: 18, side: 42) {}
+        button.tintColor = UIKitStyle.muted
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityIdentifier = "schedule-message"
+        button.isHidden = true
+        button.menu = UIMenu(title: "Schedule message", children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let provide = self?.scheduleMenu else { completion([]); return }
+            Task { @MainActor in completion(await provide()) }
+        }])
+        return button
+    }()
+    /// Builds the Schedule message menu each time it opens (it may load first).
+    var scheduleMenu: (@MainActor () async -> [UIMenuElement])?
+    private var scheduleShown: [NSLayoutConstraint] = []
     /// SwiftUI leaves: staged files and voice notices; the microphone; its recording bar.
     private let accessories = HostedView()
     private let microphone = HostedView()
@@ -211,6 +228,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         // reads as SwiftUI's muted icon on raised chrome.
         send.setImage(send.image(for: .normal), for: .disabled)
         addSubview(send)
+        addSubview(schedule)
         addSubview(accessories)
         addSubview(suggestions)
 
@@ -254,6 +272,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         fieldToBottom = field.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
         fieldToBottom.isActive = true
         sendShown = [send.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 8)]
+        schedule.bottomAnchor.constraint(equalTo: field.bottomAnchor).isActive = true
+        scheduleShown = [schedule.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 4),
+                         send.leadingAnchor.constraint(equalTo: schedule.trailingAnchor, constant: 4)]
         fieldToEdge = field.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18)
         // Hidden until there is something to send.
         send.isHidden = true
@@ -297,17 +318,42 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// neither focusable nor read by VoiceOver; the text view keeps the keyboard.
     private func showSend(_ shown: Bool) {
         guard shown == send.isHidden else { return }
-        if shown {
-            fieldToEdge.isActive = false
-            NSLayoutConstraint.activate(sendShown)
-        } else {
+        if !shown {
             send.layer.removeAllAnimations()
             send.transform = .identity
-            NSLayoutConstraint.deactivate(sendShown)
-            fieldToEdge.isActive = true
+            // Schedule goes with Send.
+            schedule.isHidden = true
         }
         send.isHidden = !shown
+        arrangeTrailing()
         if shown { SendArrival.play(send) }
+    }
+
+    /// The clock button beside Send (`ChatModel.showsSchedule`); it arrives
+    /// like Send and leaves at once.
+    func showSchedule(_ shown: Bool, enabled: Bool) {
+        let visible = shown && !send.isHidden
+        schedule.isEnabled = enabled
+        guard visible == schedule.isHidden else { return }
+        if !visible { schedule.layer.removeAllAnimations(); schedule.transform = .identity }
+        schedule.isHidden = !visible
+        arrangeTrailing()
+        if visible { SendArrival.play(schedule) }
+    }
+
+    /// Replaces the open Schedule message menu's items (after the Your time /
+    /// their time switch).
+    func refreshScheduleMenu(_ elements: [UIMenuElement]) {
+        schedule.contextMenuInteraction?.updateVisibleMenu { menu in menu.replacingChildren(elements) }
+    }
+
+    /// The box ends at the screen's edge, at Send, or at Schedule then Send.
+    private func arrangeTrailing() {
+        NSLayoutConstraint.deactivate(sendShown + scheduleShown)
+        fieldToEdge.isActive = false
+        if !schedule.isHidden, !send.isHidden { NSLayoutConstraint.activate(scheduleShown) }
+        else if !send.isHidden { NSLayoutConstraint.activate(sendShown) }
+        else { fieldToEdge.isActive = true }
     }
 
     /// The channel or thread draft's link card.

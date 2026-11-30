@@ -22,6 +22,7 @@ import MentionTextarea, { type ComposerInput } from "./MentionTextarea.tsx";
 import type { MentionCandidate } from "./mentions.ts";
 import { MAX_ATTACHMENTS } from "./uploads.ts";
 import { useVoiceRecorder, type VoiceComposer } from "./VoiceRecorder.tsx";
+import { ScheduleButton } from "./ScheduleMessage.tsx";
 
 /** Files picked for the next message; the conversation owns their uploads. */
 export interface ComposerAttachments {
@@ -76,6 +77,11 @@ interface ComposerProps {
   linkPreviews?: boolean;
   /** Sends a KLIPY GIF on its own; the draft stays. */
   onSendGif?: (gif: ChatGif, query: string) => Promise<unknown> | undefined;
+  /** Schedules the draft for later; resolves once the server has it. Absent
+   * where scheduling isn't offered (guests, or while replying). */
+  onSchedule?: (text: string, at: number, timeZone: string, options: { suppressEmbeds?: boolean }) => Promise<unknown>;
+  /** The conversation, for the recipients' time zones. */
+  channelId?: string;
   onTyping: (active: boolean) => void;
   /** Wraps each resize, which reports whether the height changed, so the
    * conversation can measure its position first and stay on the newest message. */
@@ -183,6 +189,8 @@ export default function Composer({
   mentionMembers,
   onSend,
   onSendGif,
+  onSchedule,
+  channelId,
   onTyping,
   onResize,
   onPreviewChange,
@@ -326,6 +334,27 @@ export default function Composer({
   const characterCount = Array.from(draft).length;
   /** Send shows only with something to send: text, files, a voice message or a send to retry. */
   const sendable = !!draft.trim() || !!attachments?.drafts.length || !!(pendingSend && !pendingSend.threadRootId);
+  const schedulable =
+    !!onSchedule &&
+    identityReady &&
+    !pendingSend &&
+    !sending &&
+    !sendRejected &&
+    (!!draft.trim() || !!attachments?.drafts.length);
+  const schedule = async (at: number, timeZone: string) => {
+    setValidationError(undefined);
+    const submitted = draft;
+    try {
+      await onSchedule?.(submitted, at, timeZone, { suppressEmbeds: preview.removed(submitted) });
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : "Message could not be scheduled.";
+      setValidationError(message);
+      throw new Error(message);
+    }
+    // Text typed meanwhile stays; what was scheduled leaves the composer and its synced draft.
+    if (latestDraft.current === submitted) edit("");
+    onTyping(false);
+  };
   const error = validationError ?? attachments?.error;
   const canAttach = !!attachments?.enabled;
   const voice = useVoiceRecorder({
@@ -359,6 +388,7 @@ export default function Composer({
         data-attach={!!attachments || undefined}
         data-voice={!!attachments?.voice || undefined}
         data-send={sendable || undefined}
+        data-schedule={schedulable || undefined}
         onSubmit={(event) => {
           event.preventDefault();
           // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
@@ -443,6 +473,14 @@ export default function Composer({
             }
           />
           {voice.button}
+          {schedulable && (
+            <ScheduleButton
+              channelId={channelId}
+              disabled={disabled || attachments?.sendWaiting}
+              onSchedule={schedule}
+              returnFocus={composerRef}
+            />
+          )}
           {/* Touch layouts get a send button once there is something to send, as
               in the native apps; a keyboard's Enter still sends everywhere. */}
           {sendable && (

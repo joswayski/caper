@@ -359,6 +359,10 @@ pub enum Kind {
     /// "Welcome to Caper": the one-time offer to join the official Caper
     /// space (`official`).
     Official,
+    /// Schedule message's menu and its custom time (`schedule`).
+    Schedule,
+    /// The conversation's scheduled messages (`schedule`).
+    Scheduled,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -454,6 +458,9 @@ pub enum Part {
     EmojiRemove,
     CategoryLabel,
     CategoryChoice(usize),
+    /// Schedule message's and the scheduled list's own parts
+    /// (`schedule`'s slots).
+    Schedule(u16),
 }
 
 impl Part {
@@ -520,6 +527,7 @@ impl Part {
             Self::EmojiRemove => 30_214,
             Self::CategoryLabel => 30_215,
             Self::CategoryChoice(k) => 170_000 + k,
+            Self::Schedule(k) => 180_000 + k as usize,
         }
     }
 
@@ -639,6 +647,8 @@ pub struct Dialog {
     pub profile_edit: Option<Box<crate::profile::editor::Editor>>,
     pub reactors: Option<Box<crate::reactors::View>>,
     pub forwarding: Option<Box<crate::forward::Forward>>,
+    /// Schedule message's or the scheduled list's state.
+    pub schedule: Option<Box<crate::schedule::View>>,
     /// The category dialog's draft.
     pub category: Option<Box<crate::categories::Draft>>,
     /// Create a channel's and Channel settings' categories to choose from
@@ -740,6 +750,7 @@ impl Dialog {
             profile_edit: None,
             reactors: None,
             forwarding: None,
+            schedule: None,
             category: None,
             categories: Vec::new(),
             category_choice: None,
@@ -765,6 +776,7 @@ impl Dialog {
             Kind::Forward => "Forward message".into(),
             Kind::ForwardConversation => "Forwarded conversation".into(),
             Kind::Official => "Welcome to Caper".into(),
+            Kind::Schedule | Kind::Scheduled => self.schedule_name(Part::Title),
             Kind::Edit => "Edit message".into(),
             Kind::Delete => "Delete message?".into(),
             Kind::History => "Message history".into(),
@@ -820,6 +832,7 @@ impl Dialog {
             Kind::JoinInvite | Kind::Invitation => self.invite_note(),
             Kind::Category => self.category_note(),
             Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation | Kind::Official => String::new(),
+            Kind::Schedule | Kind::Scheduled => String::new(),
             Kind::InvitePeople => self.invite_people_note(),
             Kind::Update => self.update_note(),
             Kind::LeaveSpace => "You will lose access to its channels and conversations. An owner can add you again later.".into(),
@@ -1016,6 +1029,7 @@ impl Dialog {
             (Kind::Forward, _) => "Forward",
             (Kind::ForwardConversation, _) => "Close",
             (Kind::Official, _) => self.official_primary(),
+            (Kind::Schedule | Kind::Scheduled, _) => "Schedule message",
         }
     }
 
@@ -1058,6 +1072,9 @@ impl Dialog {
         if self.kind == Kind::Profile {
             return self.profile_enabled(part);
         }
+        if self.schedule.is_some() {
+            return self.schedule_enabled(part);
+        }
         match part {
             Part::Primary => {
                 !self.busy
@@ -1084,6 +1101,7 @@ impl Dialog {
                         Kind::Profile => self.profile_enabled(part),
                         Kind::Forward | Kind::ForwardConversation => self.forward_enabled(part),
                         Kind::Official => true,
+                        Kind::Schedule | Kind::Scheduled => self.schedule_enabled(part),
                     }
             }
             Part::Copy
@@ -1116,6 +1134,7 @@ impl Dialog {
             | Part::Channel(_)
             | Part::Toggle => !self.busy,
             Part::Retry | Part::Older => self.history.as_ref().is_some_and(|v| !v.loading),
+            Part::Schedule(_) => self.schedule.is_some() && self.schedule_enabled(part),
             Part::Title
             | Part::Note
             | Part::Error
@@ -1155,6 +1174,9 @@ impl Dialog {
         }
         if self.kind == Kind::Profile {
             return self.profile_hit(x, y);
+        }
+        if self.schedule.is_some() {
+            return self.schedule_hit(x, y);
         }
         self.parts
             .iter()
@@ -1247,6 +1269,9 @@ impl Dialog {
         }
         if self.kind == Kind::Reactions {
             return self.relayout_reactors(g, w, h);
+        }
+        if self.schedule.is_some() {
+            return self.relayout_schedule(g, w, h);
         }
         if self.kind == Kind::History {
             return self.relayout_history(g, w, h);
@@ -1530,6 +1555,9 @@ impl Dialog {
             }
             if self.kind == Kind::Reactions {
                 return self.draw_reactors(g, dc);
+            }
+            if self.schedule.is_some() {
+                return self.draw_schedule(g, dc);
             }
             if self.kind == Kind::History {
                 return self.draw_history(g, dc);
@@ -2484,6 +2512,9 @@ impl App {
         if d.kind == Kind::Reactions {
             return self.reactors_activate(part);
         }
+        if d.schedule.is_some() {
+            return self.schedule_activate(part);
+        }
         if d.kind == Kind::Update {
             return self.update_activate(part);
         }
@@ -2772,7 +2803,8 @@ impl App {
             | Part::Profile(_)
             | Part::Emoji
             | Part::EmojiRemove
-            | Part::CategoryLabel => {}
+            | Part::CategoryLabel
+            | Part::Schedule(_) => {}
         }
         self.dialog_changed();
         if let Err(e) = self.drain_live() {
@@ -3052,6 +3084,10 @@ impl App {
             self.reactors_key(VIRTUAL_KEY(wp.0 as u16), shift);
             return done;
         }
+        if d.schedule.is_some() && msg == WM_KEYDOWN {
+            self.schedule_key(VIRTUAL_KEY(wp.0 as u16), shift);
+            return done;
+        }
         match msg {
             WM_MOUSEMOVE => {
                 self.pointer = Some((x, y));
@@ -3141,7 +3177,11 @@ impl App {
             WM_MOUSEWHEEL
                 if matches!(
                     d.kind,
-                    Kind::History | Kind::Browse | Kind::InvitePeople | Kind::Reactions
+                    Kind::History
+                        | Kind::Browse
+                        | Kind::InvitePeople
+                        | Kind::Reactions
+                        | Kind::Scheduled
                 ) =>
             {
                 let notches = (wp.0 >> 16) as u16 as i16 as f32 / 120.0;

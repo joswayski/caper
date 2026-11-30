@@ -747,6 +747,12 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             let composer = self.composer
             self.present(UIKitHosting.expressionPicker(chat: self.model.chat) { composer.insert($0) }, animated: true)
         }
+        // Who the conversation reaches by time zone loads before the menu shows.
+        composer.scheduleMenu = { [weak self] in
+            guard let chat = self?.model.chat else { return [] }
+            await chat.loadConversationTimeZones()
+            return self?.scheduleElements() ?? []
+        }
         NSLayoutConstraint.activate([
             composer.topAnchor.constraint(equalTo: typing.bottomAnchor),
             composer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
@@ -766,6 +772,17 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             directBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             directBar.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
+    }
+
+    /// Schedule message: presets in the picked zone and Custom time….
+    private func scheduleElements() -> [UIMenuElement] {
+        UIKitSchedule.scheduleMenu(chat: model.chat, toggled: { [weak self] in
+            guard let self else { return }
+            self.composer.refreshScheduleMenu(self.scheduleElements())
+        }, custom: { [weak self] in
+            guard let self else { return }
+            UIKitSchedule.presentCustomTime(chat: self.model.chat, from: self)
+        })
     }
 
     /// Over the timeline, just above the composer, its typing row and its
@@ -1338,6 +1355,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         composer.showAccessories(ready && UIKitComposerAccessories.shows(chat: chat)
                                  ? composerAccessories : nil)
         composer.showVoice(button: ready ? voice.button : nil, bar: voice.bar, recording: ready && voice.isRecording)
+        composer.showSchedule(ready && chat.showsSchedule, enabled: chat.canSchedule)
     }
 
     /// Accept, Decline or Block in a request; Unblock with a blocked peer.

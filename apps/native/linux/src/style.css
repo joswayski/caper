@@ -1162,6 +1162,29 @@ button.composer-tool {
   padding: 0 20px;
 }
 
+/* Scheduled messages: the bar above the composer (neutral, like the reply
+   card without its accent) and the brief "Scheduled for …" note. */
+button.scheduled-bar {
+  margin: 0 20px 6px;
+  padding: 6px 12px;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+  background: @caper_surface_raised;
+  font-weight: normal;
+}
+
+.schedule-note {
+  padding: 0 20px 4px;
+}
+
+.schedule-menu {
+  min-width: 300px;
+}
+
+.schedule-row {
+  padding: 8px 0;
+}
+
 /* Members */
 .members {
   background: @caper_surface_sidebar;

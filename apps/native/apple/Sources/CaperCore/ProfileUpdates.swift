@@ -3,8 +3,9 @@ import Foundation
 // Live profile and space updates (the gateway's `profiles` subscription):
 // `profile.updated` and `space.updated` events, and the pure functions that
 // apply them over every retained copy of a person or space. The same feed
-// carries `notification.retracted` for deleted messages and `draft.updated`
-// for the account's synced drafts.
+// carries `notification.retracted` for deleted messages, `draft.updated`
+// for the account's synced drafts and `scheduled.updated` for its scheduled
+// messages.
 
 /// One event from the `profiles` subscription.
 public enum ProfileFeedEvent: Equatable, Sendable {
@@ -20,8 +21,10 @@ public enum ProfileFeedEvent: Equatable, Sendable {
     case notificationsUpdated(NotificationSettings)
     /// One of your drafts changed (on any of your devices, this one included).
     case draftUpdated(ServerDraft)
+    /// One of your scheduled messages was scheduled, moved, canceled, sent or failed.
+    case scheduledUpdated(ScheduledMessage)
     /// The feed is live (startup and every reconnect). It has no replay, so
-    /// what it may have missed (drafts) loads again.
+    /// what it may have missed (drafts, scheduled messages) loads again.
     case ready
 
     /// The event, or nil for other or malformed frames (newer servers may add types).
@@ -43,6 +46,9 @@ public enum ProfileFeedEvent: Equatable, Sendable {
         case "draft.updated":
             guard let draft: ServerDraft = decode(event["draft"]), !draft.channelId.isEmpty else { return nil }
             return .draftUpdated(draft)
+        case "scheduled.updated":
+            guard let scheduled: ScheduledMessage = decode(event["scheduled"]), !scheduled.id.isEmpty else { return nil }
+            return .scheduledUpdated(scheduled)
         case "ready":
             return .ready
         default:

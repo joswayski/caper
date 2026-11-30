@@ -2618,6 +2618,18 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     else if (joined) Column(Modifier.zIndex(-1f).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) { OwnRecomposeScope {
                         TypingLine(state.typingAuthors, bleed = 18.dp)
                         if (direct?.outgoing == true) OutgoingRequestNotice(direct)
+                        // This conversation's pending and failed scheduled messages, above the composer; the bar opens their list.
+                        val scheduled by viewModel.scheduledMessages.collectAsStateWithLifecycle()
+                        val scheduledHere = scheduled.items.filter { it.channelId == channel.id }
+                        var showingScheduled by remember(channel.id) { mutableStateOf(false) }
+                        if (scheduledHere.isNotEmpty()) ScheduledBar(scheduledHere) { showingScheduled = true }
+                        if (showingScheduled) ScheduledMessagesDialog(scheduledHere, scheduled, viewModel, composerEmpty = draft.text.isBlank()) { showingScheduled = false }
+                        scheduled.error?.takeIf { !showingScheduled }?.let { error ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(error, Modifier.weight(1f), color = ErrorText, fontSize = 12.sp)
+                                TextButton(viewModel::dismissScheduledError, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Dismiss", fontSize = 12.sp) }
+                            }
+                        }
                         state.replyTargets["channel"]?.let { ReplyDraft(it, state) { viewModel.cancelReply() } }
                         state.pendingMessage?.takeIf { it.error != null && it.threadRootId != state.thread?.rootId }?.let { pending ->
                             pending.threadRootId?.let { root ->
@@ -2660,6 +2672,17 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 val card = preview.embed?.takeIf { sent == draft.text }
                                 if (viewModel.send(sent, unchanged = { draft.text == sent }, accepted = clear, suppressEmbeds = preview.removed(sent), embeds = listOfNotNull(card))) clear()
                             }
+                        }
+                        // Schedule message: the conversation's own composer only, text and files; never a reply, GIF or voice message.
+                        val canSchedule = hasContent && state.account != null && state.chatAuthorId != null && state.replyTargets["channel"] == null &&
+                            state.pendingMessage?.rejected != true && state.drafts.none { it.voice }
+                        fun scheduleDraft(at: java.time.Instant, zone: String) {
+                            val sent = draft.text
+                            val scheduling = viewModel.scheduleDraft(sent, at, zone, suppressEmbeds = preview.removed(sent)) {
+                                // Typed on meanwhile: that text stays.
+                                if (draft.text == sent) { viewModel.setTyping(false); updateDraft(TextFieldValue("")) }
+                            }
+                            if (scheduling) Haptics.tap(view)
                         }
                         fun submit() {
                             val pending = state.pendingMessage
@@ -2720,6 +2743,9 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                         below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } },
                                     )
                                     }
+                                    // Beside Send while there is something to send and no reply is set.
+                                    if (canSchedule) ScheduleButton(channel.id, viewModel, enabled = !scheduled.scheduling, schedule = ::scheduleDraft,
+                                        modifier = Modifier.padding(bottom = 8.dp).entrance(MOTION_FAST, scale = 0.85f))
                                     ComposerSendButton(
                                         { sendDraft() },
                                         // Centred on a one-line field (56dp in the 4dp trough), and near the bottom as the field grows.

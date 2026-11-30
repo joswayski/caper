@@ -429,6 +429,53 @@ public actor APIClient {
                                                                           attachmentIds: attachmentIDs, spoilerAttachmentIds: spoilerAttachmentIDs))
     }
 
+    /// Reports this device's IANA zone (docs/media.md, "Scheduled messages").
+    func setTimeZone(_ timeZone: String) async throws {
+        struct Input: Encodable { let timeZone: String }
+        struct Output: Decodable { let timeZone: String }
+        let _: Output = try await request("api/account/time-zone", method: "PUT", body: Input(timeZone: timeZone))
+    }
+
+    /// Who a message in this conversation reaches, by time zone, not counting you.
+    func conversationTimeZones(channelID: String) async throws -> ConversationTimeZones {
+        try await request("api/conversations/\(try pathID(channelID))/time-zones")
+    }
+
+    /// The account's pending and failed scheduled messages, soonest first.
+    func scheduledMessages() async throws -> [ScheduledMessage] {
+        let response: ScheduledMessageList = try await request("api/scheduled-messages")
+        return response.scheduled
+    }
+
+    /// Schedules the composer's message with the conversation's chat token,
+    /// like a send. Retrying with the same `clientMessageID` returns the first.
+    func scheduleMessage(channelID: String, sessionToken: String, clientMessageID: String, text: String, attachmentIDs: [String],
+                         spoilerAttachmentIDs: [String], suppressEmbeds: Bool, sendAt: Date, timeZone: String) async throws -> ScheduledMessage {
+        struct Input: Encodable {
+            let clientMessageId: String; let text: String
+            let attachmentIds: [String]?; let spoilerAttachmentIds: [String]?; let suppressEmbeds: Bool?
+            let sendAt: String; let timeZone: String
+        }
+        let spoilers = attachmentIDs.filter { spoilerAttachmentIDs.contains($0) }
+        let body = Input(clientMessageId: clientMessageID, text: text, attachmentIds: attachmentIDs.isEmpty ? nil : attachmentIDs,
+                         spoilerAttachmentIds: spoilers.isEmpty ? nil : spoilers, suppressEmbeds: suppressEmbeds ? true : nil,
+                         sendAt: ScheduleTime.format(sendAt), timeZone: timeZone)
+        return try await request("api/chat/channels/\(try pathID(channelID))/scheduled", method: "POST", body: body,
+                                 extraHeaders: ["x-caper-chat-token": sessionToken])
+    }
+
+    /// Moves a scheduled message; the current time sends it now.
+    func rescheduleMessage(id: String, sendAt: Date, timeZone: String) async throws -> ScheduledMessage {
+        struct Input: Encodable { let sendAt: String; let timeZone: String }
+        return try await request("api/scheduled-messages/\(try messagePathID(id))", method: "PATCH",
+                                 body: Input(sendAt: ScheduleTime.format(sendAt), timeZone: timeZone))
+    }
+
+    /// Cancels a scheduled message; its files stay staged for a while.
+    func cancelScheduledMessage(id: String) async throws -> ScheduledMessage {
+        try await request("api/scheduled-messages/\(try messagePathID(id))", method: "DELETE")
+    }
+
     /// The feedback team's inbox (or its archived threads), newest first; 404
     /// for everyone else.
     public func feedbackReports(before: String? = nil, archived: Bool = false) async throws -> FeedbackReportsPage {

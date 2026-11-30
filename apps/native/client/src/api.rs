@@ -285,6 +285,90 @@ impl Api {
         )
     }
 
+    /// Reports the device's IANA zone (`PUT /api/account/time-zone`).
+    pub fn report_time_zone(&self, token: &str, zone: &str) -> Result<(), ApiError> {
+        checked(self.raw(
+            Method::PUT,
+            "api/account/time-zone",
+            Some(token),
+            None,
+            Some(json!({"timeZone": zone})),
+        )?)
+        .map(|_| ())
+    }
+
+    /// The account's pending and failed scheduled messages, soonest first.
+    pub fn scheduled_messages(
+        &self,
+        token: &str,
+    ) -> Result<Vec<crate::scheduled::ScheduledMessage>, ApiError> {
+        self.request::<crate::scheduled::ScheduledList>(
+            Method::GET,
+            "api/scheduled-messages",
+            Some(token),
+            None,
+            None,
+        )
+        .map(|list| list.scheduled)
+    }
+
+    /// Who a message in `channel` reaches, by time zone.
+    pub fn conversation_time_zones(
+        &self,
+        token: &str,
+        channel: &str,
+    ) -> Result<crate::scheduled::ConversationZones, ApiError> {
+        self.request(
+            Method::GET,
+            &format!("api/conversations/{channel}/time-zones"),
+            Some(token),
+            None,
+            None,
+        )
+    }
+
+    /// Schedules a message with the conversation's chat token, like a send.
+    pub fn schedule(
+        &self,
+        token: Option<&str>,
+        chat_token: &str,
+        channel: &str,
+        request: &crate::scheduled::ScheduleRequest,
+    ) -> Result<crate::scheduled::ScheduledMessage, ApiError> {
+        self.request(
+            Method::POST,
+            &format!("api/chat/channels/{channel}/scheduled"),
+            token,
+            Some(chat_token),
+            Some(request.body()),
+        )
+    }
+
+    /// Moves (or sends now), or cancels, one scheduled message.
+    pub fn change_scheduled(
+        &self,
+        token: &str,
+        id: &str,
+        change: &crate::scheduled::Change,
+    ) -> Result<crate::scheduled::ScheduledMessage, ApiError> {
+        let path = format!("api/scheduled-messages/{id}");
+        match change {
+            crate::scheduled::Change::Move { send_at, time_zone } => self.request(
+                Method::PATCH,
+                &path,
+                Some(token),
+                None,
+                Some(json!({
+                    "sendAt": crate::scheduled::rfc3339(*send_at),
+                    "timeZone": time_zone,
+                })),
+            ),
+            crate::scheduled::Change::Cancel | crate::scheduled::Change::Edit => {
+                self.request(Method::DELETE, &path, Some(token), None, None)
+            }
+        }
+    }
+
     pub fn activity(
         &self,
         token: &str,

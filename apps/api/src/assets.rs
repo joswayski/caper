@@ -942,7 +942,9 @@ struct Row {
     transcript_status: Option<String>,
     transcript: Option<String>,
 }
-const DRAFTED: &str = "EXISTS(SELECT 1 FROM public.message_drafts d WHERE d.user_id=owner_id AND external_id=ANY(d.attachment_ids))";
+/// Kept past the usual 24 hours: files in a synced draft or a scheduled message.
+const DRAFTED: &str = "(EXISTS(SELECT 1 FROM public.message_drafts d WHERE d.user_id=owner_id AND external_id=ANY(d.attachment_ids))
+    OR EXISTS(SELECT 1 FROM public.scheduled_messages sm WHERE sm.user_id=owner_id AND sm.status IN ('pending','failed') AND external_id=ANY(sm.attachment_ids)))";
 const COLUMNS: &str = "external_id,purpose,space_id,kind,content_type,filename,byte_size,width,height,duration_ms,preview_content_type,preview_byte_size,uploaded_at,multipart_upload_id,part_bytes,voice,waveform,transcript_status,transcript";
 
 /// The attachment shape embedded in message content (without URLs).
@@ -2353,16 +2355,14 @@ impl PurgeSweep {
 }
 
 pub(crate) async fn purge(assets: &Assets) -> Result<usize, ()> {
-    sqlx::query(
+    sqlx::query(&format!(
         // Abandoned reservations of any kind; completed pictures were applied
         // when they completed and are kept.
         "UPDATE public.assets SET deleted_at=now()
          WHERE deleted_at IS NULL AND message_id IS NULL
            AND ((uploaded_at IS NULL AND COALESCE(upload_active_at, created_at) < now() - interval '1 hour')
-             OR (purpose='attachment' AND uploaded_at < now() - interval '24 hours'
-                 AND NOT EXISTS(SELECT 1 FROM public.message_drafts d
-                     WHERE d.user_id=owner_id AND external_id=ANY(d.attachment_ids))))",
-    )
+             OR (purpose='attachment' AND uploaded_at < now() - interval '24 hours' AND NOT {DRAFTED}))"
+    ))
     .execute(&assets.pool)
     .await
     .map_err(|_| ())?;

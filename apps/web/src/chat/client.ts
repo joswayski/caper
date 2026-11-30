@@ -8,6 +8,7 @@ import { directMessageErrors } from "../spaces/direct-errors.ts";
 import { appGateway } from "../gateway/client.ts";
 import { ChatTimeline, type ChatTimelineEvent } from "./timeline.ts";
 import { withEmbeds, type ChatEmbed } from "./embeds.ts";
+import { scheduledMessage, type ScheduledMessage } from "./scheduled.ts";
 import {
   attachmentsOf,
   isChannelMessage,
@@ -1391,6 +1392,42 @@ export class ChatClient {
       if (generation === this.generation && !this.controller.signal.aborted)
         this.update({ messages: this.timeline.messages });
     }
+  }
+
+  /** Schedules the composer's message for `sendAt` (picked in `timeZone`).
+   * The caller keeps one retry key per attempt, so a retry returns the first. */
+  async schedule(input: {
+    clientMessageId: string;
+    text: string;
+    attachments: ChatAttachment[];
+    suppressEmbeds?: boolean;
+    sendAt: number;
+    timeZone: string;
+  }): Promise<ScheduledMessage> {
+    const channelId = this.state.channelId;
+    const session = this.session;
+    if (this.controller.signal.aborted || !channelId || !session || session.author.isGuest)
+      throw new Error("Your chat session is unavailable. Retry the session, then try again.");
+    const attachmentIds = input.attachments.map((attachment) => attachment.id);
+    const spoilerAttachmentIds = input.attachments.filter((file) => file.spoiler).map((file) => file.id);
+    const response = await fetch(`/api/chat/channels/${encodeURIComponent(channelId)}/scheduled`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-caper-chat-token": session.token },
+      body: JSON.stringify({
+        clientMessageId: input.clientMessageId,
+        text: input.text,
+        ...(attachmentIds.length ? { attachmentIds } : {}),
+        ...(spoilerAttachmentIds.length ? { spoilerAttachmentIds } : {}),
+        ...(input.suppressEmbeds ? { suppressEmbeds: true } : {}),
+        sendAt: new Date(input.sendAt).toISOString(),
+        timeZone: input.timeZone,
+      }),
+      signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(10_000)]),
+    });
+    if (!response.ok) throw await apiError(response, "Message could not be scheduled.");
+    const item = scheduledMessage(await response.json());
+    if (!item) throw new Error("The scheduled message was not understood.");
+    return item;
   }
 
   async forward(destination: string, messageId: string, clientMessageId: string, text: string): Promise<ChatMessage> {

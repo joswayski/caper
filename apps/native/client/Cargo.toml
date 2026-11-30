@@ -17,6 +17,12 @@ ab_glyph = "=0.2.32"
 # (BSD-3-Clause) container; see src/avif.rs.
 avif-serialize = "=0.8.9"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The device's IANA time zone (Windows zones mapped to IANA names), reported
+# for scheduled messages; the version chrono's clock already uses.
+iana-time-zone = "0.1.65"
+# Wall-clock times in any IANA zone to UTC, DST-correct (src/scheduled.rs):
+# the system zoneinfo on Linux, a bundled tzdb on Windows.
+jiff = { version = "0.2.37", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 # Attachments decode PNG/JPEG/WebP/GIF/BMP/TIFF in pure Rust. AVIF inline
 # images and AVIF/HEIC full-size images use the bundled FFmpeg instead.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }

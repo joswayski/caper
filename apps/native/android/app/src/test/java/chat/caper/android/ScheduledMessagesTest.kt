@@ -1,0 +1,119 @@
+package chat.caper.android
+
+import chat.caper.android.model.ConversationTimeZones
+import chat.caper.android.model.ScheduledMessage
+import chat.caper.android.model.TimeZoneMembers
+import chat.caper.android.model.TimeZoneRecipient
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.util.Locale
+import org.junit.Assert.*
+import org.junit.Test
+
+class ScheduledMessagesTest {
+    private val newYork = ZoneId.of("America/New_York")
+    private fun at(text: String, zone: ZoneId = newYork) = ZonedDateTime.of(java.time.LocalDateTime.parse(text), zone)
+    private fun labels(now: ZonedDateTime, hour24: Boolean = false) = schedulePresets(now, hour24, Locale.US).map { it.label }
+
+    @Test fun `later today is the first of 9, 13 and 18 at least an hour away, if any`() {
+        // Wednesday 2026-12-02.
+        assertEquals("Later today at 9:00 AM", labels(at("2026-12-02T07:59")).first())
+        // 8:01 is less than an hour before 9:00: 1:00 PM instead.
+        assertEquals("Later today at 1:00 PM", labels(at("2026-12-02T08:01")).first())
+        assertEquals("Later today at 1:00 PM", labels(at("2026-12-02T12:00")).first())
+        assertEquals("Later today at 6:00 PM", labels(at("2026-12-02T12:30")).first())
+        // Past 5:00 PM: no Later today.
+        assertEquals(listOf("Tomorrow at 9:00 AM", "Monday at 9:00 AM"), labels(at("2026-12-02T17:01")))
+        // The device's 24-hour setting.
+        assertEquals(listOf("Later today at 13:00", "Tomorrow at 09:00", "Monday at 09:00"), labels(at("2026-12-02T10:00"), hour24 = true))
+    }
+
+    @Test fun `Monday is skipped when it is tomorrow and is Next Monday on a Monday`() {
+        val sunday = schedulePresets(at("2026-12-06T20:00"), false, Locale.US)
+        assertEquals(listOf("Tomorrow at 9:00 AM"), sunday.map { it.label })
+        assertEquals(at("2026-12-07T09:00"), sunday.single().at)
+        val monday = schedulePresets(at("2026-12-07T20:00"), false, Locale.US)
+        assertEquals(listOf("Tomorrow at 9:00 AM", "Next Monday at 9:00 AM"), monday.map { it.label })
+        assertEquals(at("2026-12-14T09:00"), monday.last().at)
+        val friday = schedulePresets(at("2026-12-04T20:00"), false, Locale.US)
+        assertEquals("Monday at 9:00 AM", friday.last().label)
+        assertEquals(at("2026-12-07T09:00"), friday.last().at)
+    }
+
+    @Test fun `9 AM is the chosen zone's wall clock across a daylight-saving change`() {
+        // Saturday 2027-03-13, the night New York springs forward: Monday 9:00 AM is EDT (UTC-4), tomorrow's too.
+        val presets = schedulePresets(at("2027-03-13T20:00"), false, Locale.US)
+        assertEquals(Instant.parse("2027-03-14T13:00:00Z"), presets[0].at.toInstant())
+        assertEquals(Instant.parse("2027-03-15T13:00:00Z"), presets[1].at.toInstant())
+        // The same moment picked in Paris (still on winter time): 9:00 CET is 08:00 UTC.
+        val paris = schedulePresets(Instant.parse("2027-03-14T01:00:00Z").atZone(ZoneId.of("Europe/Paris")), false, Locale.US)
+        assertEquals("Later today at 9:00 AM", paris[0].label)
+        assertEquals(Instant.parse("2027-03-14T08:00:00Z"), paris[0].at.toInstant())
+    }
+
+    @Test fun `when words and the confirmation lower-case only today and tomorrow`() {
+        val now = Instant.parse("2026-12-02T15:00:00Z")
+        fun confirm(at: String) = scheduledConfirmation(Instant.parse(at), newYork, false, now, Locale.US)
+        assertEquals("Scheduled for today at 6:00 PM.", confirm("2026-12-02T23:00:00Z"))
+        assertEquals("Scheduled for tomorrow at 9:00 AM.", confirm("2026-12-03T14:00:00Z"))
+        assertEquals("Scheduled for Monday at 9:00 AM.", confirm("2026-12-07T14:00:00Z"))
+        assertEquals("Scheduled for Dec 14 at 9:00 AM.", confirm("2026-12-14T14:00:00Z"))
+        assertEquals("Scheduled for Jan 4, 2027 at 9:00 AM.", confirm("2027-01-04T14:00:00Z"))
+    }
+
+    @Test fun `audience counts distinct offsets including yours, and a DM recipient only across offsets`() {
+        val now = Instant.parse("2026-12-02T15:00:00Z")
+        // New York and Toronto share an offset: one zone, no notice.
+        val same = scheduleAudience(ConversationTimeZones(zones = listOf(TimeZoneMembers("America/Toronto", 3))), newYork, now)
+        assertNull(same.notice)
+        val spread = scheduleAudience(ConversationTimeZones(zones = listOf(TimeZoneMembers("America/Toronto", 3), TimeZoneMembers("Europe/Paris", 1),
+            TimeZoneMembers("Europe/Berlin", 1), TimeZoneMembers("Not/AZone", 1)), unknown = 2), newYork, now)
+        assertEquals("This will notify people across 2 time zones.", spread.notice)
+        val bob = scheduleAudience(ConversationTimeZones(recipient = TimeZoneRecipient("Bob", "Europe/Paris")), newYork, now)
+        assertEquals("Bob", bob.recipientName)
+        assertEquals(ZoneId.of("Europe/Paris"), bob.recipientZone)
+        assertNull(bob.notice)
+        assertNull(scheduleAudience(ConversationTimeZones(recipient = TimeZoneRecipient("Bob", "America/Toronto")), newYork, now).recipientZone)
+        assertNull(scheduleAudience(ConversationTimeZones(recipient = TimeZoneRecipient("Bob", null)), newYork, now).recipientZone)
+    }
+
+    @Test fun `device zones are IANA names, never bare offsets`() {
+        assertEquals("America/New_York", deviceTimeZone(newYork))
+        assertEquals("UTC", deviceTimeZone(ZoneId.of("UTC")))
+        assertNull(deviceTimeZone(ZoneOffset.ofHours(3)))
+    }
+
+    private fun item(id: String, sendAt: String, status: String = "pending", failure: String? = null) =
+        ScheduledMessage(id, "channel00001", text = id, sendAt = sendAt, timeZone = "America/New_York", status = status, failure = failure)
+
+    @Test fun `the list upserts by id in send order, and sent or canceled ones leave for good`() {
+        val a = item("aaaaaaaaaaaaaaa", "2026-12-03T14:00:00.000Z")
+        val b = item("bbbbbbbbbbbbbbb", "2026-12-02T14:00:00.000Z")
+        var list = upsertScheduled(upsertScheduled(emptyList(), a), b)
+        assertEquals(listOf(b, a), list)
+        val moved = a.copy(sendAt = "2026-12-01T14:00:00.000Z")
+        list = upsertScheduled(list, moved)
+        assertEquals(listOf(moved, b), list)
+        list = upsertScheduled(list, b.copy(status = "sent"), setOf(b.id))
+        assertEquals(listOf(moved), list)
+        // A reload read before b was sent does not bring it back; a change heard meanwhile applies over it.
+        val failed = moved.copy(status = "failed", failure = "You left this space.")
+        assertEquals(listOf(failed), mergeScheduledReload(listOf(moved, b), listOf(failed), setOf(b.id)))
+    }
+
+    @Test fun `bar and row words`() {
+        val now = Instant.parse("2026-12-02T15:00:00Z")
+        val tomorrow = item("aaaaaaaaaaaaaaa", "2026-12-03T14:00:00.000Z")
+        assertEquals("1 scheduled message · Tomorrow at 9:00 AM", scheduledSummary(listOf(tomorrow), newYork, false, now, Locale.US))
+        val failed = item("bbbbbbbbbbbbbbb", "2026-12-02T14:00:00.000Z", "failed", "You were blocked.")
+        assertEquals("2 scheduled messages · Not sent", scheduledSummary(listOf(failed, tomorrow), newYork, false, now, Locale.US))
+        assertNull(scheduledSummary(emptyList(), newYork, false, now, Locale.US))
+        assertEquals("Not sent: You were blocked.", scheduledRowWhen(failed, newYork, false, now, Locale.US))
+        assertEquals("Tomorrow at 9:00 AM", scheduledRowWhen(tomorrow, newYork, false, now, Locale.US))
+        val paris = scheduledRowWhen(tomorrow.copy(timeZone = "Europe/Paris"), newYork, false, now, Locale.US)
+        assertTrue(paris, paris.startsWith("Tomorrow at 9:00 AM (3:00 PM "))
+        assertEquals("2 files", scheduledPreview(tomorrow.copy(text = "", attachments = List(2) { chat.caper.android.model.ChatAttachment(id = "file000000000000$it", kind = "image", contentType = "image/png", name = "a", size = 1) })))
+    }
+}
