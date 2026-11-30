@@ -77,6 +77,7 @@ test("pulling stretches the caper malleably and releasing springs back into a go
   // Release flings into dizzy spin with celebratory particles
   const release = releaseSquishy(state);
   expect(release.flung).toBe(true);
+  expect(release.power).toBeGreaterThan(0.8);
   expect(state.mood).toBe("dizzy");
   expect(state.particles.length).toBeGreaterThan(0);
   expect(state.callout?.text).toBe("wheee!");
@@ -346,4 +347,21 @@ test("drag release recovers cleanly via window pointerup, blur, lostpointercaptu
   } finally {
     container.remove();
   }
+});
+
+test("squish power grows with how far and how long a squish is held", () => {
+  const squish = (move: [number, number] | null, holdSec: number) => {
+    const state = createSquishyState();
+    pressSquishy(state, 0, 0);
+    if (move) moveSquishy(state, ...move);
+    for (let t = 0; t < holdSec; t += 0.016) stepSquishy(state, 0.016);
+    return releaseSquishy(state).power;
+  };
+  expect(squish(null, 0.1)).toBe(0);
+  const smallPull = squish([0.3, 0], 0.1);
+  const biggerPull = squish([0.6, 0], 0.1);
+  expect(smallPull).toBeGreaterThan(0);
+  expect(biggerPull).toBeGreaterThan(smallPull);
+  expect(squish(null, 1.2)).toBeGreaterThan(0.4);
+  expect(squish(null, 2.5)).toBe(1);
 });

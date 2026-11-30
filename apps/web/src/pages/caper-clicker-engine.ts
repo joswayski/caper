@@ -62,6 +62,14 @@ export interface ClickerState {
 export const CLICKER_STORAGE_KEY = "caper.clicker.v1";
 export const CLICKER_UNLOCKED_KEY = "caper.clicker.unlocked";
 export const COST_GROWTH = 1.15;
+/** Share of normal production the Brine Works keep while the game is closed. */
+export const OFFLINE_RATE = 0.5;
+/** Longest absence that still pays out (8 hours). */
+export const OFFLINE_CAP_SEC = 28_800;
+/** Shorter absences (a reopen, a reload) pay nothing. */
+export const OFFLINE_MIN_SEC = 60;
+/** How long a banner stays up after it was last set. */
+export const BANNER_MS = 4_000;
 
 export const GENERATORS: readonly GeneratorDef[] = [
   {
@@ -355,9 +363,30 @@ export function flingMultiplier(state: ClickerState): number {
   return mult;
 }
 
+/**
+ * What a squish's strength multiplies it by: a tap 1×, a long hold or full
+ * stretch up to 4×; a fling pays its fling multiplier, doubled at full strength.
+ */
+export function squishStrengthMultiplier(state: ClickerState, flung: boolean, power: number): number {
+  const p = Number.isFinite(power) ? Math.min(1, Math.max(0, power)) : 0;
+  return flung ? flingMultiplier(state) * (1 + p) : 1 + 3 * p;
+}
+
+/** The hint under the mascot, with the current bonuses. */
+export function clickerTip(state: ClickerState): string {
+  return `Squish to harvest capers · Hold or stretch for up to 4× · Fling for up to ${flingMultiplier(state) * 2}×`;
+}
+
+/** The floating reward text after a squish. */
+export function squishPopText(earned: number, flung: boolean, power: number): string {
+  if (flung) return `+${formatCapers(earned)} FLING!`;
+  return power >= 0.5 ? `+${formatCapers(earned)} BIG SQUISH!` : `+${formatCapers(earned)}`;
+}
+
 export function applySquish(
   state: ClickerState,
   flung: boolean,
+  power = 0,
 ): { state: ClickerState; earned: number; unlockedAchievements: AchievementDef[] } {
   const nextCombo = Math.min(40, state.combo + 1);
   const working: ClickerState = {
@@ -368,7 +397,7 @@ export function applySquish(
     comboTimerSec: 2.2,
   };
   const baseEarned = computePerClick(working);
-  const earned = Math.round(baseEarned * (flung ? flingMultiplier(working) : 1));
+  const earned = Math.round(baseEarned * squishStrengthMultiplier(working, flung, power));
   working.capers += earned;
   working.lifetimeCapers += earned;
   const unlocked = checkAchievements(working);
@@ -507,6 +536,16 @@ export function visibleUpgrades(state: ClickerState): UpgradeDef[] {
   return UPGRADES.filter((up) => !state.upgrades.includes(up.id) && up.unlock(state));
 }
 
+/** `Combo 1.5×` while a combo multiplies squishes, otherwise null. */
+export function comboLabel(combo: number): string | null {
+  const mult = comboMultiplier(combo);
+  return mult > 1 ? `Combo ${mult}×` : null;
+}
+
+export function welcomeBackBanner(earned: number): string {
+  return `Welcome back! Your Brine Works pickled ${formatCapers(earned)} capers while you were away.`;
+}
+
 export function formatCapers(value: number): string {
   if (!Number.isFinite(value) || value < 0) return "0";
   if (value < 1_000) return Math.floor(value).toLocaleString("en-US");
@@ -531,7 +570,7 @@ export function formatRate(value: number): string {
   return formatCapers(value);
 }
 
-export function serializeClickerState(state: ClickerState): string {
+export function serializeClickerState(state: ClickerState, nowMs = Date.now()): string {
   return JSON.stringify({
     v: 1,
     capers: state.capers,
@@ -542,7 +581,7 @@ export function serializeClickerState(state: ClickerState): string {
     owned: state.owned,
     upgrades: state.upgrades,
     achievements: state.achievements,
-    savedAt: Date.now(),
+    savedAt: nowMs,
   });
 }
 
@@ -579,4 +618,27 @@ export function deserializeClickerState(raw: string | null): ClickerState {
   } catch {
     return createClickerState();
   }
+}
+
+/**
+ * Restores a save and pays what the Brine Works made while the game was
+ * closed: half their production for up to 8 hours, nothing under a minute.
+ */
+export function loadClickerSave(
+  raw: string | null,
+  nowMs = Date.now(),
+): { state: ClickerState; offlineEarned: number; unlockedAchievements: AchievementDef[] } {
+  const state = deserializeClickerState(raw);
+  let savedAt: unknown;
+  try {
+    savedAt = raw ? (JSON.parse(raw) as Record<string, unknown>).savedAt : undefined;
+  } catch {
+    savedAt = undefined;
+  }
+  const awaySec = typeof savedAt === "number" && Number.isFinite(savedAt) ? (nowMs - savedAt) / 1000 : 0;
+  if (awaySec < OFFLINE_MIN_SEC) return { state, offlineEarned: 0, unlockedAchievements: [] };
+  const earned = computeCps(state) * Math.min(awaySec, OFFLINE_CAP_SEC) * OFFLINE_RATE;
+  state.capers += earned;
+  state.lifetimeCapers += earned;
+  return { state, offlineEarned: earned, unlockedAchievements: checkAchievements(state) };
 }

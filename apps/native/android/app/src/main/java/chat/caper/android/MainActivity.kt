@@ -645,10 +645,23 @@ internal val LocalBrandAvatar = compositionLocalOf { 0 }
 /** The account bar's Settings button ("User Settings"), which takes focus back when Settings closes. */
 private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { null }
 
-@Composable private fun Wordmark(modifier: Modifier = Modifier) = Image(
-    painterResource(R.drawable.caper_wordmark), null,
-    modifier.size(width = 132.dp, height = 35.dp).clearAndSetSemantics { contentDescription = "Caper" },
-)
+/** The wordmark. With [openClicker], its mascot dot opens the Caper Clicker, as on web. */
+@Composable private fun Wordmark(modifier: Modifier = Modifier, openClicker: (() -> Unit)? = null) = Box(modifier.size(width = 132.dp, height = 35.dp)) {
+    Image(painterResource(R.drawable.caper_wordmark), null, Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = "Caper" })
+    if (openClicker != null) {
+        val context = LocalContext.current
+        // The dot spans x 114.5–131.2 and y 11.5–28.2 of the 132 × 35 wordmark (web's .wordmark-character);
+        // an invisible 30 dp target is centred on it.
+        Box(
+            Modifier.offset(x = 107.9.dp, y = 4.9.dp).size(30.dp).clip(CircleShape)
+                .clickable(role = Role.Button) {
+                    CaperClickerEngine.setEasterEggUnlocked(context, true)
+                    openClicker()
+                }
+                .semantics { contentDescription = "Caper Clicker" },
+        )
+    }
+}
 
 @Composable private fun HomeScreen(
     state: AppUiState,
@@ -5161,14 +5174,21 @@ internal fun counterTone(count: Int): Color {
     }
 }
 
+/**
+ * Sign-in, onboarding and first-space pages. The wordmark's dot opens the Caper Clicker, which works signed
+ * out (local save only); pages that pass no [onReportSquishes] leave its squishes unreported.
+ */
 @OptIn(ExperimentalLayoutApi::class)
-@Composable private fun AuthFrame(content: @Composable ColumnScope.() -> Unit) {
+@Composable private fun AuthFrame(onReportSquishes: (Int, Int) -> Unit = { _, _ -> }, content: @Composable ColumnScope.() -> Unit) {
     // The keyboard shrinks this frame (the root pads for it), and sign-in keeps the field focused
     // after a failed request. Scroll rather than clip, and keep the end of the form (its error and
     // primary button) above the keyboard; otherwise the button sits hidden behind it.
     val scroll = rememberScrollState()
     val keyboard = WindowInsets.isImeVisible
     LaunchedEffect(keyboard, scroll.maxValue) { if (keyboard) scroll.scrollTo(scroll.maxValue) }
+    var clicker by remember { mutableStateOf(false) }
+    // Outside SelectionContainer, so the game's text isn't selectable.
+    if (clicker) CaperClickerDialog(onReportSquishes = onReportSquishes, onDismiss = { clicker = false })
     SelectionContainer {
         BoxWithConstraints(Modifier.fillMaxSize().background(Blackout).verticalScroll(scroll)) {
             val narrow = maxWidth <= 480.dp
@@ -5176,7 +5196,7 @@ internal fun counterTone(count: Int): Color {
                 Modifier.padding(horizontal = if (narrow) 20.dp else 0.dp).widthIn(max = 440.dp).fillMaxWidth()
                     .align(Alignment.TopCenter).padding(vertical = if (narrow) 32.dp else 64.dp),
             ) {
-                Wordmark()
+                Wordmark(openClicker = { clicker = true })
                 Spacer(Modifier.height(if (narrow) 42.dp else 56.dp))
                 content()
             }
@@ -5367,7 +5387,7 @@ internal fun counterTone(count: Int): Color {
     val limits = state.limits
     val allowed = limits != null && state.spaces.count { it.ownerId == state.account?.id } < limits.ownedSpaces &&
         state.spaces.count { !it.demo } < limits.totalSpaces
-    AuthFrame {
+    AuthFrame(viewModel::reportSquishes) {
         ActivityInboxEntry(viewModel) {}
         SquishyCaperMascot(size = 120.dp, onReportSquishes = viewModel::reportSquishes)
         Text("Name your space", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)

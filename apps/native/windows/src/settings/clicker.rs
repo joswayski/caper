@@ -1,17 +1,23 @@
 //! Hidden Caper Clicker minigame state, persistence, and Direct2D layout helpers
 //! for the native Win32 client.
 
-use super::{BUTTON_H, Builder, Item, SPart, Style};
-use caper_client::clicker::{ACHIEVEMENTS, CaperClicker, GENERATORS, format_capers, format_rate};
+use super::{BUTTON_H, Builder, CHIP_H, Item, SPart, Style};
+use caper_client::clicker::{
+    ACHIEVEMENTS, BuyMode, CaperClicker, GENERATORS, format_capers, format_rate, now_ms,
+    welcome_back,
+};
 use caper_client::squishy::{SquishBatcher, SquishyCaper, SquishySound};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::Result;
 
 /// 60 fps animation + CPS timer while `Page::Clicker` is open.
 pub const TIMER_CLICKER: usize = 61;
 
 pub const MASCOT_SIZE: f32 = 180.0;
+
+/// A banner goes away this long after it was last set.
+const BANNER_TTL: Duration = Duration::from_secs(4);
 
 pub struct ClickerState {
     pub game: CaperClicker,
@@ -20,9 +26,13 @@ pub struct ClickerState {
     pub last_frame: Instant,
     pub save_accum: f64,
     pub banner: String,
+    /// When `banner` was last set, for its auto-dismiss.
+    banner_at: Instant,
     pub last_earned: String,
     pub confirm_reset: bool,
     pub dragging: bool,
+    /// How many generators a store tap buys (not saved).
+    pub buy_mode: BuyMode,
 }
 
 fn storage_path() -> Option<PathBuf> {
@@ -41,39 +51,45 @@ pub fn save_game(game: &CaperClicker) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, game.serialize());
+    let _ = std::fs::write(path, game.serialize(now_ms()));
 }
 
 pub fn is_unlocked() -> bool {
     load_game().unlocked_easter_egg
 }
 
-pub fn mark_unlocked() {
-    let mut game = load_game();
-    if !game.unlocked_easter_egg {
-        game.unlocked_easter_egg = true;
-        save_game(&game);
-    }
-}
-
 impl ClickerState {
+    /// Opens the saved game: pays what the Brine Works made while it was
+    /// closed, then saves it unlocked (a save first would restart the time
+    /// away).
     pub fn load() -> Self {
         let mut game = load_game();
-        if !game.unlocked_easter_egg {
-            game.unlocked_easter_egg = true;
-            save_game(&game);
-        }
-        Self {
+        let earned = game.apply_offline(now_ms());
+        game.unlocked_easter_egg = true;
+        save_game(&game);
+        let mut state = Self {
             game,
             squishy: SquishyCaper::new(!crate::files::motion()),
             batcher: SquishBatcher::default(),
             last_frame: Instant::now(),
             save_accum: 0.0,
             banner: String::new(),
+            banner_at: Instant::now(),
             last_earned: String::new(),
             confirm_reset: false,
             dragging: false,
+            buy_mode: BuyMode::One,
+        };
+        if earned >= 1.0 {
+            state.set_banner(welcome_back(earned));
         }
+        state
+    }
+
+    /// Shows `text` for the next four seconds.
+    pub fn set_banner(&mut self, text: String) {
+        self.banner = text;
+        self.banner_at = Instant::now();
     }
 
     pub fn save(&self) {
@@ -101,7 +117,7 @@ impl ClickerState {
             SquishySound::for_release(self.squishy.mood),
             self.squishy.pokes,
         );
-        self.apply_squish(flung);
+        self.apply_squish(flung, f64::from(self.squishy.last_power));
         if flung {
             self.batcher.record(0, 1)
         } else {
@@ -115,36 +131,38 @@ impl ClickerState {
             SquishySound::for_release(self.squishy.mood),
             self.squishy.pokes,
         );
-        self.apply_squish(flung);
+        // Keys and accessibility pokes have no hold or stretch.
+        self.apply_squish(flung, 0.0);
         self.batcher.record(1, u32::from(flung))
     }
 
-    fn apply_squish(&mut self, flung: bool) {
-        let (earned, unlocked) = self.game.squish(flung);
-        self.last_earned = if flung {
-            format!("+{} FLING!", format_capers(earned))
-        } else {
-            format!("+{}", format_capers(earned))
-        };
+    /// Pays a squish as strong as `power` (0 a tap, 1 a long hold or full stretch).
+    fn apply_squish(&mut self, flung: bool, power: f64) {
+        let (earned, unlocked) = self.game.squish(flung, power);
+        self.last_earned = CaperClicker::pop_text(earned, flung, power);
         if let Some(ach) = unlocked.last() {
-            self.banner = format!("Badge unlocked: {}!", ach.name);
+            self.set_banner(format!("Badge unlocked: {}!", ach.name));
         }
     }
 
     pub fn step(&mut self) -> Option<(u32, u32)> {
         let now = Instant::now();
-        let dt = now
-            .saturating_duration_since(self.last_frame)
-            .as_secs_f64()
-            .min(0.1);
+        // The game earns for the real time since the last frame, even when
+        // the timer was throttled; the squishy's physics stays stable.
+        let elapsed = now.saturating_duration_since(self.last_frame).as_secs_f64();
+        let dt = elapsed.min(0.1);
         self.last_frame = now;
         self.squishy.set_reduced_motion(!crate::files::motion());
         self.squishy.step(dt as f32);
-        let unlocked = self.game.tick(dt);
+        let unlocked = self.game.tick(elapsed);
         if let Some(ach) = unlocked.last() {
-            self.banner = format!("Badge unlocked: {}!", ach.name);
+            self.set_banner(format!("Badge unlocked: {}!", ach.name));
+        } else if !self.banner.is_empty()
+            && now.saturating_duration_since(self.banner_at) >= BANNER_TTL
+        {
+            self.banner.clear();
         }
-        self.save_accum += dt;
+        self.save_accum += elapsed;
         if self.save_accum >= 2.0 {
             self.save_accum = 0.0;
             self.save();
@@ -169,8 +187,9 @@ impl Builder<'_> {
         if g.frenzy_sec > 0.0 {
             rate.push_str(&format!(" · Frenzy 7× ({}s)", g.frenzy_sec.ceil() as u32));
         }
-        if g.combo_multiplier() > 1.0 {
-            rate.push_str(&format!(" · Combo {:.1}×", g.combo_multiplier()));
+        if let Some(combo) = g.combo_label() {
+            rate.push_str(" · ");
+            rate.push_str(&combo);
         }
         self.text(&rate, Style::Detail)?;
         if !state.banner.is_empty() {
@@ -193,6 +212,7 @@ impl Builder<'_> {
             face: None,
         });
         self.y += MASCOT_SIZE + 6.0;
+        self.text(&g.tip(), Style::Detail)?;
 
         if !state.last_earned.is_empty() {
             self.text(&state.last_earned, Style::Detail)?;
@@ -224,8 +244,20 @@ impl Builder<'_> {
         self.separator();
         self.text("Brine Works", Style::Section)?;
         self.y += 4.0;
+        // 1× / 10× / Max: how many a tap on a row buys.
+        let mut x = 0.0;
+        for (k, mode) in BuyMode::ALL.iter().enumerate() {
+            let w = self.width(mode.label(), Style::Label)? + 20.0;
+            self.push(
+                SPart::ClickerBuyMode(k),
+                (x, self.y, w, CHIP_H),
+                mode.label(),
+            );
+            x += w + 6.0;
+        }
+        self.y += CHIP_H + 10.0;
         for (k, def) in GENERATORS.iter().enumerate() {
-            let price = g.generator_cost(def);
+            let offer = g.offer(def, state.buy_mode);
             let owned = g.owned_count(def.id);
             let each = g.generator_cps_each(def);
             let label = format!(
@@ -233,7 +265,7 @@ impl Builder<'_> {
                 def.name,
                 owned,
                 format_rate(each),
-                format_capers(price)
+                offer.price_label(state.buy_mode)
             );
             self.items.push(Item {
                 part: SPart::ClickerGenerator(k),
@@ -247,9 +279,28 @@ impl Builder<'_> {
 
         self.separator();
         self.text(
+            &format!("Badges ({}/{})", g.achievements.len(), ACHIEVEMENTS.len()),
+            Style::Section,
+        )?;
+        self.y += 4.0;
+        for ach in &ACHIEVEMENTS {
+            // Locked badges keep their name hidden and read muted.
+            if g.achievements.contains(ach.id) {
+                self.text(ach.name, Style::Label)?;
+                self.y -= 4.0;
+            } else {
+                self.text("???", Style::Detail)?;
+            }
+            self.text(ach.description, Style::Detail)?;
+            self.y += 6.0;
+        }
+
+        self.separator();
+        self.text(
             &format!(
-                "{} squishes · {}/{} badges",
+                "{} squishes · {} flings · {}/{} badges",
                 g.total_clicks,
+                g.total_flings,
                 g.achievements.len(),
                 ACHIEVEMENTS.len()
             ),

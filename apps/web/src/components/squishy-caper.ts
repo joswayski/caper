@@ -187,6 +187,8 @@ export interface SquishyCaperState {
   dragStartX: number;
   dragStartY: number;
   dragTravel: number;
+  /** `elapsed` when the current press began, for how long it was held. */
+  pressedAt: number;
   hoverX: number;
   hoverY: number;
 
@@ -233,6 +235,7 @@ export function createSquishyState(options?: { reducedMotion?: boolean; error?: 
     dragStartX: 0,
     dragStartY: 0,
     dragTravel: 0,
+    pressedAt: 0,
     hoverX: 0,
     hoverY: 0,
     pullX: 0,
@@ -396,6 +399,7 @@ export function pressSquishy(state: SquishyCaperState, nx: number, ny: number): 
   state.dragTargetX = clamp(nx * 0.25, -0.35, 0.35);
   state.dragTargetY = clamp(ny * 0.25, -0.35, 0.35);
   state.dragTravel = 0;
+  state.pressedAt = state.elapsed;
 
   if (state.reducedMotion) {
     state.pokes += 1;
@@ -408,6 +412,18 @@ export function pressSquishy(state: SquishyCaperState, nx: number, ny: number): 
   state.squishV += 4.2;
   state.mood = "squished";
   state.moodTimer = 0;
+}
+
+/**
+ * How hard a squish was, 0 to 1: how far it was stretched (full at 1.2
+ * caper radii) or how long it was held (full at 2 s), whichever is more.
+ * A quick tap is 0.
+ */
+export function squishPower(stretch: number, holdSec: number): number {
+  const byStretch = stretch / 1.2;
+  const byHold = (holdSec - 0.25) / 1.75;
+  const power = Math.max(byStretch, byHold);
+  return Number.isFinite(power) ? clamp(power, 0, 1) : 0;
 }
 
 /** Pointer moved while pressed or hovering (normalized coordinates relative to center). */
@@ -435,15 +451,16 @@ export function leaveSquishy(state: SquishyCaperState): void {
 }
 
 /** Pointer released — snaps back with jelly spring overshoot, bursts particles, and updates mood! */
-export function releaseSquishy(state: SquishyCaperState): { flung: boolean; pokes: number } {
-  if (!state.pressed) return { flung: false, pokes: state.pokes };
+export function releaseSquishy(state: SquishyCaperState): { flung: boolean; pokes: number; power: number } {
+  if (!state.pressed) return { flung: false, pokes: state.pokes, power: 0 };
   state.pressed = false;
 
+  const stretchMag = Math.hypot(state.pullX, state.pullY);
+  const power = squishPower(Math.max(stretchMag, state.dragTravel * 0.8), state.elapsed - state.pressedAt);
   if (state.reducedMotion) {
-    return { flung: false, pokes: state.pokes };
+    return { flung: false, pokes: state.pokes, power };
   }
 
-  const stretchMag = Math.hypot(state.pullX, state.pullY);
   const flung = stretchMag > 0.58 || state.dragTravel > 0.72;
 
   // Record poke cadence
@@ -484,7 +501,7 @@ export function releaseSquishy(state: SquishyCaperState): { flung: boolean; poke
 
   state.dragTargetX = 0;
   state.dragTargetY = 0;
-  return { flung, pokes: state.pokes };
+  return { flung, pokes: state.pokes, power };
 }
 
 /** Keyboard or scripted tap-poke (press + immediate lively bounce). */

@@ -14,6 +14,38 @@ pub fn label(text: &str, classes: &[&str]) -> gtk::Label {
     label
 }
 
+/// The 132×35 wordmark with web's Easter egg: an invisible button over the
+/// Caper at its end (x 114.5, y 11.5, 16.7 square) that opens Caper Clicker,
+/// signed in or out.
+fn wordmark_egg(
+    wordmark: &gtk::Picture,
+    window: &gtk::ApplicationWindow,
+    on_report: &Rc<dyn Fn(u32, u32)>,
+) -> gtk::Overlay {
+    // Room for the 28px target centred on the Caper, past the 132px edge.
+    wordmark.set_margin_end(6);
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(wordmark));
+    let egg: gtk::Button = crate::app::named("GtkButton", "Caper Clicker");
+    egg.add_css_class("wordmark-egg");
+    egg.set_tooltip_text(Some("Caper Clicker"));
+    egg.set_size_request(28, 28);
+    egg.set_halign(gtk::Align::Start);
+    egg.set_valign(gtk::Align::Start);
+    egg.set_margin_start(109);
+    egg.set_margin_top(6);
+    let window = window.downgrade();
+    let on_report = on_report.clone();
+    egg.connect_clicked(move |_| {
+        if let Some(window) = window.upgrade() {
+            // Opening marks the clicker unlocked, as Settings' egg does.
+            crate::clicker::open_window(window.upcast_ref(), on_report.clone());
+        }
+    });
+    overlay.add_overlay(&egg);
+    overlay
+}
+
 /// Gives every toplevel, now and later, the hand cursor over its controls
 /// (`hands`); the windows that open later (dialogs, the viewer) also
 /// `arrive` whenever they show.
@@ -1350,7 +1382,11 @@ impl Ui {
         let signin_wordmark_line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         signin_wordmark_line.add_css_class("wordmark");
         signin_wordmark_line.set_halign(gtk::Align::Start);
-        signin_wordmark_line.append(&signin_wordmark);
+        signin_wordmark_line.append(&wordmark_egg(
+            &signin_wordmark,
+            &window,
+            &on_report_squishes,
+        ));
         column.append(&signin_wordmark_line);
         let steps = gtk::Stack::new();
         steps.set_vhomogeneous(false);
@@ -1460,7 +1496,7 @@ impl Ui {
         let wordmark_line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         wordmark_line.add_css_class("wordmark");
         wordmark_line.set_halign(gtk::Align::Start);
-        wordmark_line.append(&wordmark);
+        wordmark_line.append(&wordmark_egg(&wordmark, &window, &on_report_squishes));
         first.append(&wordmark_line);
         let first_inbox = gtk::Button::with_label("Notifications");
         first_inbox.add_css_class("inbox-button");

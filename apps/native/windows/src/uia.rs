@@ -416,11 +416,12 @@ fn children(a: &App, id: Id) -> Vec<Id> {
     if let (Id::Root, Some(e)) = (id, &a.attachment_editor) {
         return e.parts().map(Id::AttachmentEditor).collect();
     }
-    if let (Id::Root, Some(s)) = (id, &a.signin) {
-        return s.parts().map(Id::Sign).collect();
-    }
+    // Settings (the Caper Clicker) can open over the sign-in form.
     if let (Id::Root, Some(s)) = (id, &a.settings) {
         return s.parts().into_iter().map(Id::Settings).collect();
+    }
+    if let (Id::Root, Some(s)) = (id, &a.signin) {
+        return s.parts().map(Id::Sign).collect();
     }
     if let (Id::Root, Some(d)) = (id, &a.dialog) {
         if d.forwarding.is_some() {
@@ -1248,6 +1249,7 @@ fn name(a: &App, id: Id) -> String {
                 Part::Primary => s.primary_label().into(),
                 Part::OtherEmail => "Use a different email".into(),
                 Part::Resend => s.resend_label(),
+                Part::Clicker => "Caper Clicker".into(),
             }
         }
     }
@@ -2183,7 +2185,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             Id::Dialog(p @ (DPart::EmojiForm(_) | DPart::SpaceEmoji(_))) => {
                 pattern == UIA_InvokePatternId && p.emoji_button()
             }
-            Id::Sign(Part::Primary | Part::OtherEmail | Part::Resend) => {
+            Id::Sign(Part::Primary | Part::OtherEmail | Part::Resend | Part::Clicker) => {
                 pattern == UIA_InvokePatternId
             }
             Id::Composer | Id::Sign(Part::Field) => {
@@ -3882,6 +3884,7 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
         | Id::Pick(PPart::Close | PPart::Category(_) | PPart::Emoji(_))
         | Id::Gif(GPart::Close)
         | Id::MenuClose
+        | Id::Sign(Part::Clicker)
         | Id::Viewer(
             MPart::Link
             | MPart::Copy

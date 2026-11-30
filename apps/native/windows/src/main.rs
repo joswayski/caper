@@ -891,9 +891,10 @@ impl App {
             root.AddVisual(&picker_p.visual, true, &dialog_card_p.visual)?;
             root.AddVisual(&pins_p.visual, true, &picker_p.visual)?;
             root.AddVisual(&viewer_p.visual, true, &pins_p.visual)?;
-            root.AddVisual(&settings_p.visual, true, &viewer_p.visual)?;
-            root.AddVisual(&signin_p.visual, true, &settings_p.visual)?;
-            root.AddVisual(&tip_p.visual, true, &signin_p.visual)?;
+            root.AddVisual(&signin_p.visual, true, &viewer_p.visual)?;
+            // Over the sign-in screen: the wordmark opens the Caper Clicker.
+            root.AddVisual(&settings_p.visual, true, &signin_p.visual)?;
+            root.AddVisual(&tip_p.visual, true, &settings_p.visual)?;
             root.AddVisual(&zoom_p.visual, true, &tip_p.visual)?;
             root.AddVisual(&autoscroll_p.visual, true, &zoom_p.visual)?;
             let (channel_layouts, member_layouts) = side_layouts(&g, &c)?;
@@ -1272,6 +1273,9 @@ impl App {
                 live::Update::SignedOut(warning) => {
                     avatars::clear();
                     caper_client::custom_emoji::clear();
+                    // Settings and the gear's menu draw over the sign-in form.
+                    self.close_settings();
+                    self.account_menu = None;
                     self.close_viewer();
                     self.close_pins();
                     self.stop_web_player();
@@ -2221,6 +2225,9 @@ impl App {
 
     /// Clicks, Enter and UIA Invoke on the sign-in form.
     pub fn signin_activate(&mut self, part: Option<signin::Part>) {
+        if part == Some(signin::Part::Clicker) {
+            return self.open_wordmark_clicker();
+        }
         let Some(s) = &mut self.signin else { return };
         let request = match part {
             Some(p) => s.activate(p),
@@ -3269,13 +3276,14 @@ impl App {
         {
             return r;
         }
-        if self.signin.is_some()
-            && let Some(r) = self.signin_input(msg, wp, lp, x, y, ctrl, shift)
+        // Settings first: the Caper Clicker can open over the sign-in form.
+        if self.settings.is_some()
+            && let Some(r) = self.settings_input(msg, wp, x, y)
         {
             return r;
         }
-        if self.settings.is_some()
-            && let Some(r) = self.settings_input(msg, wp, x, y)
+        if self.signin.is_some()
+            && let Some(r) = self.signin_input(msg, wp, lp, x, y, ctrl, shift)
         {
             return r;
         }
@@ -6232,8 +6240,11 @@ impl App {
         self.draw_zoom()?;
         if self.signin.is_some() {
             self.close_drop();
-            // The sign-in screen covers everything; the rest waits until it closes.
+            // The sign-in screen covers everything but the Caper Clicker
+            // and tooltips; the rest waits until it closes.
             self.draw_signin()?;
+            self.draw_settings()?;
+            self.draw_tip()?;
             unsafe { self.g.dcomp.Commit()? };
             self.bench.log_frame(started.elapsed());
             return Ok(());

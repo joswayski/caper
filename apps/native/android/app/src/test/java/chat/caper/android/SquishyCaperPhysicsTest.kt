@@ -1,6 +1,7 @@
 package chat.caper.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,5 +93,87 @@ class SquishyCaperPhysicsTest {
         val reward = engine.squish(flung = true)
         assertTrue(reward >= 5.0)
         assertTrue("dizzy-spinner" in engine.unlockedAchievements)
+    }
+
+    @Test
+    fun squishStrengthPaysForHarderSquishes() {
+        assertEquals(0f, SquishyCaperEngine.squishPower(0f, 0.1f), 0f)
+        assertEquals(0.5f, SquishyCaperEngine.squishPower(0.6f, 0f), 1e-6f)
+        assertEquals(1f, SquishyCaperEngine.squishPower(0f, 3f), 0f)
+        assertEquals(0f, SquishyCaperEngine.squishPower(Float.NaN, 0f), 0f)
+
+        // Held still for a second and a half, with or without reduced motion.
+        for (reduced in listOf(false, true)) {
+            val held = SquishyCaperEngine(reducedMotion = reduced)
+            held.press(0f, 0f)
+            repeat(30) { held.step(0.05f) }
+            held.release()
+            assertEquals((1.5f - 0.25f) / 1.75f, held.lastPower, 1e-3f)
+        }
+
+        fun earned(flung: Boolean, power: Double) = CaperClickerEngine().squish(flung, power)
+        assertEquals(1.0, earned(false, 0.0), 0.0)
+        assertEquals(3.0, earned(false, 0.5), 0.0)
+        assertEquals(4.0, earned(false, 1.0), 0.0)
+        assertEquals(1.0, earned(false, Double.NaN), 0.0)
+        assertEquals(8.0, earned(true, 0.5), 0.0)
+        assertEquals(10.0, earned(true, 1.0), 0.0)
+
+        val engine = CaperClickerEngine()
+        engine.squish(flung = false, power = 0.7)
+        assertEquals("+3 BIG SQUISH!", engine.lastEarnedText)
+        assertEquals("Squish to harvest capers · Hold or stretch for up to 4× · Fling for up to 10×", engine.tip)
+    }
+
+    @Test
+    fun caperClickerBulkBuy() {
+        val dropper = CaperClickerEngine.GENERATORS[0]
+        // 15+18+20+23+27+31+35+40+46+53
+        assertEquals(308.0, CaperClickerEngine.bulkCost(dropper, 0, 10), 0.0)
+        assertEquals(0 to 0.0, CaperClickerEngine.maxAffordable(dropper, 0, 14.0))
+        assertEquals(3 to 53.0, CaperClickerEngine.maxAffordable(dropper, 0, 60.0))
+        assertEquals(100, CaperClickerEngine.maxAffordable(dropper, 0, 1e30).first)
+
+        val engine = CaperClickerEngine()
+        engine.capers = 307.0
+        assertFalse(engine.buyGenerator(dropper, ClickerBuyMode.Ten))
+        assertEquals(307.0, engine.capers, 0.0)
+        engine.capers = 308.0
+        assertTrue(engine.buyGenerator(dropper, ClickerBuyMode.Ten))
+        assertEquals(10, engine.owned[dropper.id])
+        assertEquals(0.0, engine.capers, 0.0)
+        assertFalse(engine.buyGenerator(dropper, ClickerBuyMode.Max))
+        engine.capers = 200.0
+        assertTrue(engine.buyGenerator(dropper, ClickerBuyMode.Max))
+        assertEquals(12, engine.owned[dropper.id])
+        assertEquals(69.0, engine.capers, 0.0)
+    }
+
+    @Test
+    fun caperClickerOfflineEarnings() {
+        val now = 1_800_000_000_000L
+        fun withOneDropper() = CaperClickerEngine().apply { owned["dropper"] = 1 }
+
+        val twoHours = withOneDropper()
+        assertEquals(720.0, twoHours.applyOfflineProgress(now - 2 * 3_600_000L, now), 1e-6)
+        assertEquals(720.0, twoHours.capers, 1e-6)
+        assertEquals(720.0, twoHours.lifetimeCapers, 1e-6)
+        assertEquals("Welcome back! Your Brine Works pickled 720 capers while you were away.", twoHours.banner)
+
+        val thirtySeconds = withOneDropper()
+        assertEquals(0.0, thirtySeconds.applyOfflineProgress(now - 30_000L, now), 0.0)
+        assertNull(thirtySeconds.banner)
+        assertEquals(0.0, withOneDropper().applyOfflineProgress(now + 3_600_000L, now), 0.0)
+        assertEquals(0.0, withOneDropper().applyOfflineProgress(null, now), 0.0)
+
+        val tenHours = withOneDropper()
+        assertEquals(2_880.0, tenHours.applyOfflineProgress(now - 10 * 3_600_000L, now), 1e-6)
+        assertTrue("thousand-capers" in tenHours.unlockedAchievements)
+
+        // Banners clear 4 s after the latest one.
+        tenHours.tick(3.9)
+        assertTrue(tenHours.banner != null)
+        tenHours.tick(0.2)
+        assertNull(tenHours.banner)
     }
 }

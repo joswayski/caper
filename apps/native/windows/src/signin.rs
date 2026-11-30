@@ -15,6 +15,11 @@ const MAX_W: f32 = 440.0;
 const MARGIN: f32 = 20.0;
 const TOP: f32 = 100.0;
 pub const WORDMARK: (f32, f32) = (132.0, 35.0);
+/// The caper dot ending the wordmark (web's `.wordmark-character`: left
+/// 86.756238%, top 32.971014%, 12.667946% of the width square), and the
+/// square around its centre that opens the Caper Clicker.
+const DOT: (f32, f32, f32) = (0.867_562_4, 0.329_710_1, 0.126_679_5);
+const DOT_HIT: f32 = 30.0;
 const FIELD_H: f32 = 52.0;
 const FIELD_INSET: f32 = 14.0;
 const ACTION_H: f32 = 58.0;
@@ -30,6 +35,8 @@ pub enum Part {
     Primary,
     OtherEmail,
     Resend,
+    /// The wordmark's caper dot: opens the Caper Clicker.
+    Clicker,
 }
 
 /// What the form asks the worker for.
@@ -276,7 +283,8 @@ impl SignIn {
             return None;
         }
         match part {
-            Part::Title | Part::Message | Part::Field => None,
+            // The app opens the clicker (`App::signin_activate`).
+            Part::Title | Part::Message | Part::Field | Part::Clicker => None,
             Part::Primary if !self.primary_enabled() => None,
             Part::Primary => match self.challenge.clone() {
                 None => {
@@ -446,6 +454,16 @@ impl SignIn {
         let (x0, width) = self.column(w);
         let mut y = TOP;
         self.draw_wordmark(dc, x0, y)?;
+        let (cx, cy) = (
+            x0 + WORDMARK.0 * (DOT.0 + DOT.2 / 2.0),
+            y + WORDMARK.1 * DOT.1 + WORDMARK.0 * DOT.2 / 2.0,
+        );
+        let half = DOT_HIT / 2.0;
+        self.parts.push((
+            Part::Clicker,
+            (cx - half, cy - half, DOT_HIT, DOT_HIT),
+            true,
+        ));
         y += WORDMARK.1 + 58.0;
         let code_step = self.challenge.is_some();
         let title = layout(g, self.title(), &g.formats.title, width)?;
