@@ -15,11 +15,7 @@ export type Stats = {
   voiceMessages: number;
   attachments: number;
   voiceMinutes: number;
-  /** Calls in space voice channels and in DMs together. */
   voiceCalls: number;
-  /** Absent from older APIs. */
-  channelCalls?: number;
-  directCalls?: number;
   /** The most used emoji, most first; at most five. */
   topReactions: { emoji: string; count: number }[];
   updatedAt: string;
@@ -106,16 +102,10 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
             </div>
           )}
           {/* Voice history starts in November 2026. A call is one stretch of voice in a
-              space's voice channel or a DM, from the first join until everyone left. */}
+              channel or DM, from the first join until everyone left. */}
           {stats && (
             <Stat name="Voice calls" value={stats.voiceCalls}>
-              <Parts
-                parts={[
-                  [stats.channelCalls, "in voice channels"],
-                  [stats.directCalls, "in DMs"],
-                  [stats.voiceMinutes, "minutes"],
-                ]}
-              />
+              <Parts parts={[[stats.voiceMinutes, stats.voiceMinutes === 1 ? "minute" : "minutes"]]} />
             </Stat>
           )}
         </dl>
@@ -154,8 +144,8 @@ function JoinLink({ account }: Readonly<{ account: Account | null }>) {
 }
 
 /** What a total carries, numbers right-aligned so the labels line up. */
-function Parts({ parts }: Readonly<{ parts: [value: number | undefined, label: string][] }>) {
-  const visible = parts.filter((part): part is [number, string] => shown(part[0]) && part[0] !== undefined);
+function Parts({ parts }: Readonly<{ parts: [value: number, label: string][] }>) {
+  const visible = parts.filter(([value]) => shown(value));
   if (!visible.length) return null;
   return (
     <ul className="stats-parts mt-3 text-sm">
