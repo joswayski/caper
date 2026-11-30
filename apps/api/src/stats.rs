@@ -34,6 +34,8 @@ struct Totals {
     voice_calls: i64,
     /// Those calls' lengths added up, in whole minutes (not each person's time).
     voice_call_minutes: i64,
+    /// The longest single call, in whole minutes.
+    longest_voice_call_minutes: i64,
     /// The five most used emoji, most first.
     #[sqlx(skip)]
     top_reactions: Vec<TopReaction>,
@@ -122,7 +124,8 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              FROM stays
          ), calls AS (
              SELECT count(*) AS voice_calls,
-                    coalesce(floor(extract(epoch FROM sum(length))/60), 0)::int8 AS voice_call_minutes
+                    coalesce(floor(extract(epoch FROM sum(length))/60), 0)::int8 AS voice_call_minutes,
+                    coalesce(floor(extract(epoch FROM max(length))/60), 0)::int8 AS longest_voice_call_minutes
              FROM (SELECT max(ended) - min(joined_at) AS length
                    FROM numbered GROUP BY channel_id, call) each_call
          )
@@ -137,7 +140,7 @@ async fn query(pool: &PgPool) -> Result<Totals, sqlx::Error> {
              files.voice_messages, files.attachments,
              (SELECT coalesce(floor(extract(epoch FROM sum(coalesce(left_at, now()) - joined_at))/60), 0)::int8
               FROM public.voice_sessions) AS voice_minutes,
-             calls.voice_calls, calls.voice_call_minutes,
+             calls.voice_calls, calls.voice_call_minutes, calls.longest_voice_call_minutes,
              now() AS updated_at
          FROM files, calls"
     ))

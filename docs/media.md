@@ -5430,9 +5430,10 @@ The badge total is the inbox's unfiltered unread count, not a push count.
 `caper.chat/stats` shows all-time totals: accounts, spaces, channels and
 messages, with reactions, voice messages and other attachments as sub-lines
 under messages, the five most used reaction emoji (drawn with the app's Twemoji set), and
-voice calls (voice history started in November 2026) with everyone's total minutes in
-voice and the average call length. A call is one stretch of voice in a channel or DM,
-from the first join until everyone left; its length is that span, not each person's time. The page leaves out any total or sub-line that is still 0. The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
+voice calls (voice history started in November 2026) with their total call
+minutes, average call length and (once more than one call exists) longest call.
+A call is one stretch of voice in a channel or DM, from the first join until
+everyone left; its length is that span, not each person's time. The page leaves out any total or sub-line that is still 0. The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
 while rendering, or the browser asks the same-origin API when that is unset.
 The API runs one aggregate query per pod at most once an hour (a failed query
 keeps the last totals and retries after a minute) and responds with
@@ -5441,10 +5442,12 @@ team account and the retired demo space; channels count space channels only,
 while messages include direct messages. Reactions, voice messages and
 attachments count only live ones on counted messages (excluding deleted and
 retired/replaced attachments); attachments exclude voice
-messages, so the two parts never overlap. Minutes in voice sum every
-`voice_sessions` stay, with open stays counted up to now. A call is one
-channel's voice from its first join until everyone has left: a stay that
-starts after every earlier stay in that channel ended starts a new call. The response carries
+messages, so the two parts never overlap. A call is one channel's voice from its
+first join until everyone has left: a stay that starts after every earlier stay
+in that channel ended starts a new call (`voiceCallMinutes` sums call lengths,
+`longestVoiceCallMinutes` takes the longest call, and `voiceMinutes` remains in
+the API response as the sum of every `voice_sessions` stay, with open stays
+counted up to now). The response carries
 counts and `updatedAt` only, never names or per-space figures.
 
 The page's `og:title`, `og:description` and `description` tags are rendered on

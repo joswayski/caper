@@ -18,6 +18,8 @@ export type Stats = {
   voiceCalls: number;
   /** The calls' lengths added up; absent from older APIs. */
   voiceCallMinutes?: number;
+  /** The longest single call in whole minutes; absent from older APIs. */
+  longestVoiceCallMinutes?: number;
   /** The most used emoji, most first; at most five. */
   topReactions: { emoji: string; count: number }[];
   updatedAt: string;
@@ -148,19 +150,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               channel or DM, from the first join until everyone left. */}
           {stats && (
             <Stat name="Voice calls" value={stats.voiceCalls}>
-              <Parts
-                parts={[
-                  [stats.voiceMinutes, plural(stats.voiceMinutes, "minute")],
-                  ...(stats.voiceCallMinutes === undefined || !stats.voiceCalls
-                    ? []
-                    : [
-                        [averageCall(stats.voiceCallMinutes, stats.voiceCalls), "minute average call"] as [
-                          number,
-                          string,
-                        ],
-                      ]),
-                ]}
-              />
+              <Parts parts={voiceParts(stats)} />
             </Stat>
           )}
         </dl>
@@ -186,6 +176,21 @@ function Stat({ name, value, children }: Readonly<{ name: string; value: number 
 function averageCall(minutes: number, calls: number) {
   const average = minutes / calls;
   return average < 10 ? Math.round(average * 10) / 10 : Math.round(average);
+}
+
+/** Sub-lines under Voice calls: wall-clock total, average, and longest (once there are multiple calls). */
+export function voiceParts(
+  stats: Pick<Stats, "voiceCalls" | "voiceMinutes" | "voiceCallMinutes" | "longestVoiceCallMinutes">,
+): [number, string][] {
+  const totalMinutes = stats.voiceCallMinutes ?? stats.voiceMinutes;
+  const parts: [number, string][] = [[totalMinutes, plural(totalMinutes, "minute")]];
+  if (stats.voiceCallMinutes !== undefined && stats.voiceCalls > 0) {
+    parts.push([averageCall(stats.voiceCallMinutes, stats.voiceCalls), "minute average call"]);
+  }
+  if (stats.voiceCalls > 1 && stats.longestVoiceCallMinutes !== undefined) {
+    parts.push([stats.longestVoiceCallMinutes, "minute longest call"]);
+  }
+  return parts;
 }
 
 /** The same way in as the homepage: join, finish setup, or open your spaces. */

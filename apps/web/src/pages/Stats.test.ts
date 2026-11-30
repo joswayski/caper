@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUpdatedAt, plural } from "./Stats";
+import { formatUpdatedAt, plural, voiceParts } from "./Stats";
 
 describe("stats formatting", () => {
   it("pluralizes singular and plural counts", () => {
@@ -24,5 +24,41 @@ describe("stats formatting", () => {
     // Rounds 59m 40s up to 1 hour ago instead of "60 minutes ago".
     expect(formatUpdatedAt("2026-11-30T04:00:20.000Z", base)).toBe("1 hour ago");
     expect(formatUpdatedAt("2026-11-29T05:00:00.000Z", base)).toBe("1 day ago");
+  });
+
+  it("builds consistent wall-clock voice call parts", () => {
+    expect(
+      voiceParts({
+        voiceCalls: 4,
+        voiceMinutes: 146,
+        voiceCallMinutes: 135,
+        longestVoiceCallMinutes: 60,
+      }),
+    ).toEqual([
+      [135, "minutes"],
+      [34, "minute average call"],
+      [60, "minute longest call"],
+    ]);
+
+    // Single call omits redundant longest call and uses singular minute.
+    expect(
+      voiceParts({
+        voiceCalls: 1,
+        voiceMinutes: 3,
+        voiceCallMinutes: 1,
+        longestVoiceCallMinutes: 1,
+      }),
+    ).toEqual([
+      [1, "minute"],
+      [1, "minute average call"],
+    ]);
+
+    // Older API without voiceCallMinutes or longestVoiceCallMinutes falls back to voiceMinutes.
+    expect(
+      voiceParts({
+        voiceCalls: 3,
+        voiceMinutes: 12,
+      }),
+    ).toEqual([[12, "minutes"]]);
   });
 });

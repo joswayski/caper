@@ -323,47 +323,69 @@
   height: 18px;
   flex: none;
 }
-/* Header link beside the account links, matching their size and weight. */
+/* Header button beside the account links: compact secondary pill, icon + label at every width. */
 .stats-link {
   position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: 6px;
-  padding-block: 10px;
-  border-radius: 4px;
+  min-height: 34px;
+  padding: 6px 12px 6px 10px;
+  border: 1px solid var(--btn-secondary-border);
+  border-radius: var(--radius-pill);
   color: var(--text);
-  font-size: 0.875rem;
+  background-color: var(--btn-secondary-bg);
+  box-shadow: var(--btn-secondary-shadow);
+  font-size: 0.8125rem;
   font-weight: 700;
+  line-height: 1;
   text-decoration: none;
-  text-underline-offset: 4px;
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
 }
 .stats-link svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   flex: none;
   color: var(--text-muted);
+  transition: color var(--motion-fast) var(--ease-out);
 }
-/* Phones keep the account links readable: the chart icon alone, still named "Stats". */
 @media (max-width: 560px) {
-  .stats-link svg {
-    width: 18px;
-    height: 18px;
-    color: var(--text);
+  .stats-link {
+    gap: 4px;
+    min-height: 28px;
+    padding: 4px 8px 4px 7px;
+    font-size: 0.76rem;
   }
-  .stats-link-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+  .stats-link svg {
+    width: 12px;
+    height: 12px;
   }
 }
 @media (hover: hover) {
   .stats-link:hover {
-    text-decoration: underline;
+    color: var(--text);
+    border-color: var(--btn-secondary-border-hover);
+    background-color: var(--btn-secondary-bg-hover);
+    box-shadow:
+      var(--btn-secondary-shadow-hover),
+      0 0 14px color-mix(in srgb, var(--caper-bright) 18%, transparent);
   }
+  .stats-link:hover svg {
+    color: var(--caper-bright);
+  }
+}
+.stats-link:active {
+  border-color: var(--btn-secondary-border-hover);
+  background-color: var(--surface-raised);
+  box-shadow: var(--btn-secondary-shadow-active);
+  transform: translateY(1px) scale(0.985);
 }
 .stats-link:focus-visible {
   outline: 2px solid var(--terracotta);
@@ -833,6 +855,17 @@
   }
   .site-header-actions {
     gap: 12px;
+  }
+  @media (max-width: 560px) {
+    .site-header {
+      gap: 8px;
+    }
+    .site-header > .wordmark {
+      width: 88px;
+    }
+    .site-header-actions {
+      gap: 8px;
+    }
   }
   .status-page > section {
     padding-bottom: 72px;
