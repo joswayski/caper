@@ -251,7 +251,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
             name_lbl.set_xalign(0.0);
             let tag_lbl = crate::ui::label(def.tagline, &["muted", "small"]);
             tag_lbl.set_xalign(0.0);
-            tag_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            tag_lbl.set_wrap(true);
             left.append(&name_lbl);
             left.append(&tag_lbl);
 

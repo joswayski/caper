@@ -781,8 +781,6 @@ internal fun CaperClickerDialog(
                                             gen.tagline,
                                             fontSize = 12.sp,
                                             color = TextMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     Column(horizontalAlignment = Alignment.End) {

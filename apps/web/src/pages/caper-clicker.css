@@ -472,10 +472,8 @@
 
 .clicker-gen-tagline {
   font-size: 12px;
+  line-height: 1.3;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .clicker-gen-right {

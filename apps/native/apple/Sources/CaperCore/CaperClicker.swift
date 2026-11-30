@@ -652,7 +652,7 @@ public struct CaperClickerView: View {
                                         Text(gen.tagline)
                                             .font(.system(size: 12))
                                             .foregroundStyle(CaperTheme.muted)
-                                            .lineLimit(1)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                     Spacer()
                                     VStack(alignment: .trailing, spacing: 2) {

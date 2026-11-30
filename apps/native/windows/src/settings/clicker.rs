@@ -274,7 +274,9 @@ impl Builder<'_> {
                 style: Style::Label,
                 face: None,
             });
-            self.y += BUTTON_H + 6.0;
+            self.y += BUTTON_H + 2.0;
+            self.text(def.tagline, Style::Detail)?;
+            self.y += 4.0;
         }
 
         self.separator();
