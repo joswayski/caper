@@ -110,7 +110,37 @@ pub fn menu_icons(popover: &gtk::PopoverMenu) {
     }
 }
 
+/// Web's menus put a checkbox at the row's trailing edge. GTK draws a check
+/// or radio item's indicator in a box before the icon, and reserves that box
+/// on every item of the section, so the box moves last on check items and
+/// hides on the others.
+fn indicators_last(menu: &[gtk::Widget]) {
+    for item in menu {
+        let Some(start) = item
+            .first_child()
+            .filter(|child| child.is::<gtk::Box>() && !child.has_css_class("placed"))
+        else {
+            continue;
+        };
+        // A menu shown again keeps its rows; place each box once.
+        start.add_css_class("placed");
+        let checkable = std::iter::successors(start.first_child(), gtk::Widget::next_sibling)
+            .any(|indicator| ["check", "radio"].contains(&indicator.css_name().as_str()));
+        if checkable {
+            start.insert_before(item, None::<&gtk::Widget>);
+        } else {
+            start.set_visible(false);
+            start.connect_visible_notify(|start| {
+                if start.get_visible() {
+                    start.set_visible(false);
+                }
+            });
+        }
+    }
+}
+
 fn line_up(menu: &[gtk::Widget]) {
+    indicators_last(menu);
     let parts = |item: &gtk::Widget| {
         let mut children = std::iter::successors(item.first_child(), gtk::Widget::next_sibling);
         let image = children

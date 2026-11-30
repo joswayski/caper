@@ -925,6 +925,19 @@ pub fn start(
             &theme_style,
             gtk::STYLE_PROVIDER_PRIORITY_USER,
         );
+        // Without a compositor (some X11 sessions) popups have no alpha, so
+        // a menu's or tooltip's rounded corners would paint black.
+        if !display.is_composited() {
+            let square = gtk::CssProvider::new();
+            square.load_from_data(
+                "popover.menu > contents, tooltip.background { border-radius: 0; }",
+            );
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &square,
+                gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+            );
+        }
     }
     let (sender, receiver) = async_channel::unbounded();
     let wakes = Wakes::new(sender.clone());

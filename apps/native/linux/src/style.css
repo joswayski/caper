@@ -50,6 +50,19 @@ tooltip {
   font-weight: 500;
 }
 
+/* Tooltips as web's (`.top-layer-tooltip`): obsidian, hairline border,
+   small bold label, no shadow frame. */
+tooltip.background {
+  padding: 6px 9px;
+  border: 1px solid @caper_border;
+  border-radius: 8px;
+  background: @caper_blackout;
+  box-shadow: none;
+  color: @caper_text;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 window.caper label selection,
 window.caper text selection {
   background-color: alpha(@caper_terracotta, 0.55);
@@ -2184,24 +2197,73 @@ button.space-header .space-name {
   color: #ffffff;
 }
 
-popover.menu button.menu-item {
-  padding: 6px 12px;
+/* Menus look like web's (`.space-actions`): a hairline-bordered obsidian
+   panel with 5px of padding, compact 8px-radius rows with a soft hover wash,
+   16px muted icons 9px before the label, hairline separators, and no drop
+   shadow (an X11 session without a compositor paints it as a black frame).
+   Covers GIO menus (modelbutton) and hand-built ones (button.menu-item). */
+window.caper popover.menu > contents {
+  padding: 5px;
+  border: 1px solid @caper_border;
+  border-radius: 13px;
+  background: @caper_surface;
+  box-shadow: none;
+  color: @caper_text;
+}
+
+window.caper popover.menu modelbutton,
+window.caper popover.menu button.menu-item {
+  min-height: 0;
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: none;
+  box-shadow: none;
+  outline-offset: -2px;
+  color: @caper_text;
+  font-size: 13px;
   font-weight: 500;
 }
 
+window.caper popover.menu modelbutton:hover,
+window.caper popover.menu modelbutton:focus-visible,
+window.caper popover.menu button.menu-item:hover {
+  background: @caper_surface_hover;
+}
+
+window.caper popover.menu modelbutton:disabled,
+window.caper popover.menu button.menu-item:disabled {
+  opacity: 0.45;
+}
+
+window.caper popover.menu separator {
+  margin: 5px 0;
+  min-height: 1px;
+  background: @caper_border;
+}
+
+window.caper popover.menu modelbutton arrow {
+  min-width: 14px;
+  min-height: 14px;
+  color: @caper_text_muted;
+}
+
+window.caper popover.menu modelbutton accelerator {
+  color: @caper_text_muted;
+}
+
 popover.menu button.menu-item label {
-  margin-right: 24px;
+  margin-right: 12px;
 }
 
 /* Menu items' icons (`ui::menu_icons`), and the indent that lines up an
    item without one. */
 popover.menu modelbutton image.menu-icon {
   -gtk-icon-size: 16px;
-  margin-right: 8px;
+  margin-right: 9px;
 }
 
 popover.menu modelbutton label.menu-indent {
-  margin-left: 24px;
+  margin-left: 25px;
 }
 
 .audio-panel {
@@ -2242,16 +2304,23 @@ scale highlight {
   margin: 0 -4px;
 }
 
-popover.menu check {
-  border: 1px solid @caper_border;
-  background: @caper_blackout;
+/* Checkbox items (Hide muted channels): web's trailing box, filled with
+   the accent and a chalk tick when on. `ui::menu_icons` moves it last. */
+window.caper popover.menu check {
   min-width: 14px;
   min-height: 14px;
+  margin: 0 0 0 12px;
+  padding: 0;
+  border: 1.5px solid @caper_text_muted;
+  border-radius: 4px;
+  background: none;
+  box-shadow: none;
+  -gtk-icon-size: 12px;
 }
 
-popover.menu check:checked {
-  background: @caper_terracotta;
+window.caper popover.menu check:checked {
   border-color: @caper_terracotta;
+  background: @caper_terracotta;
   color: @caper_text;
 }
 
