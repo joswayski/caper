@@ -15,6 +15,7 @@ import {
   useRole,
 } from "@floating-ui/react";
 import { CalendarClock, ChevronDown, X } from "lucide-react";
+import { useBackdropDismiss } from "../components/dialogBackdrop";
 import { dialogKeyDown } from "../components/dialogKeyboard";
 import { cancelScheduledMessage, getConversationTimeZones, rescheduleMessage } from "../spaces/client.ts";
 import {
@@ -148,6 +149,10 @@ export function ScheduleButton({
   returnFocus?: RefObject<HTMLElement | null>;
 }) {
   const [open, setOpen] = useState(false);
+  // Opened with Enter or Space (a click with no pointer detail): focus the
+  // first choice. Opened with the pointer: focus the menu itself, since the
+  // composer's focus ring would otherwise carry over onto the first choice.
+  const [byKeyboard, setByKeyboard] = useState(false);
   const [custom, setCustom] = useState(false);
   const [theirs, setTheirs] = useState(false);
   const audience = useAudience(channelId, open || custom);
@@ -181,13 +186,22 @@ export function ScheduleButton({
         aria-expanded={open}
         disabled={disabled}
         onMouseDown={(event) => event.preventDefault()}
-        {...getReferenceProps({ onClick: () => setOpen(!open) })}
+        {...getReferenceProps({
+          onClick: (event) => {
+            setByKeyboard(event.detail === 0);
+            setOpen(!open);
+          },
+        })}
       >
         <CalendarClock size={18} aria-hidden="true" />
       </button>
       {open && (
         <FloatingPortal>
-          <FloatingFocusManager context={context} returnFocus={returnFocus ?? true}>
+          <FloatingFocusManager
+            context={context}
+            returnFocus={returnFocus ?? true}
+            initialFocus={byKeyboard ? 0 : refs.floating}
+          >
             <div
               ref={refs.setFloating}
               className="chat-schedule-menu"
@@ -274,6 +288,7 @@ export function ScheduleDialog({
   const [time, setTime] = useState(() => timeValue(start, zone));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
+  const backdrop = useBackdropDismiss(onClose, !saving);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -322,6 +337,7 @@ export function ScheduleDialog({
       aria-labelledby="chat-schedule-heading"
       aria-describedby="chat-schedule-zone"
       onKeyDown={dialogKeyDown}
+      {...backdrop}
       onCancel={(event) => {
         event.preventDefault();
         if (!saving) onClose();
@@ -535,6 +551,7 @@ function DeleteScheduled({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [deleting, setDeleting] = useState(false);
+  const deleteBackdrop = useBackdropDismiss(onClose, !deleting);
   const [error, setError] = useState<string>();
   useEffect(() => {
     dialog.current?.showModal();
@@ -556,6 +573,7 @@ function DeleteScheduled({
       className="chat-edit-dialog chat-delete-dialog"
       aria-labelledby="chat-scheduled-delete-heading"
       onKeyDown={dialogKeyDown}
+      {...deleteBackdrop}
       onCancel={(event) => {
         event.preventDefault();
         if (!deleting) onClose();

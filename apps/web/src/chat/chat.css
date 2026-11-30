@@ -5909,6 +5909,11 @@ a.chat-draft-preview {
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* The dialog box itself takes focus when it opens with nothing autofocused;
+   its controls show focus, the box does not. */
+.chat-edit-dialog:focus-visible {
+  outline: none;
+}
 .chat-edit-dialog :focus-visible,
 .chat-edited:focus-visible {
   outline: 2px solid var(--terracotta);
@@ -7659,6 +7664,10 @@ a.chat-draft-preview {
   color: var(--text);
   box-shadow: var(--dialog-shadow);
   animation: chat-schedule-in var(--motion-fast) var(--ease-out);
+}
+/* Opened with the pointer, the menu itself holds focus; its choices show it. */
+.chat-schedule-menu:focus-visible {
+  outline: none;
 }
 @keyframes chat-schedule-in {
   from {
