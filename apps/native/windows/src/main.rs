@@ -155,7 +155,7 @@ const TIMER_TYPING: usize = 19;
 const TIMER_ZOOM: usize = 22;
 /// Saves an edited draft to the server once typing pauses.
 const TIMER_DRAFT_SYNC: usize = 56;
-pub(crate) const TIMER_EMPTY_SQUISHY: usize = 59;
+pub(crate) const TIMER_EMPTY_SQUISHY: usize = 60;
 pub(crate) const WHEEL_STEP: f64 = 48.0;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
