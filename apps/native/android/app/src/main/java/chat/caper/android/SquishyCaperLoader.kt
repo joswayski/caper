@@ -1,5 +1,11 @@
 package chat.caper.android
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -29,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -46,6 +53,7 @@ import chat.caper.android.ui.TextMuted
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -462,10 +470,128 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
     }
 }
 
+internal enum class SquishySoundKind { Squish, Boing, Blep, Dizzy }
+
+/**
+ * Tiny, subtle procedural sound effects for Squishy Caper interactions on Android.
+ * Respects ringer/silent mode and never takes audio focus away from media playback.
+ */
+internal object SquishyCaperSounds {
+    private const val SAMPLE_RATE = 24_000
+    private val PITCH_VARIATIONS = doubleArrayOf(1.0, 1.06, 1.12, 1.19, 0.94)
+    @Volatile private var lastPlayedMs = 0L
+
+    fun releaseKind(mood: SquishyMood): SquishySoundKind = when (mood) {
+        SquishyMood.Dizzy -> SquishySoundKind.Dizzy
+        SquishyMood.Blep -> SquishySoundKind.Blep
+        else -> SquishySoundKind.Boing
+    }
+
+    fun synthesizePcm(kind: SquishySoundKind, pokeIndex: Int): ShortArray {
+        val pitchIdx = ((pokeIndex % PITCH_VARIATIONS.size) + PITCH_VARIATIONS.size) % PITCH_VARIATIONS.size
+        val pitch = PITCH_VARIATIONS[pitchIdx]
+        val duration = when (kind) {
+            SquishySoundKind.Squish -> 0.075
+            SquishySoundKind.Boing -> 0.145
+            SquishySoundKind.Blep -> 0.135
+            SquishySoundKind.Dizzy -> 0.21
+        }
+        val count = (SAMPLE_RATE * duration).toInt()
+        val out = ShortArray(count)
+        var phase = 0.0
+        var phase2 = 0.0
+
+        for (i in 0 until count) {
+            val t = i.toDouble() / SAMPLE_RATE
+            val sample = when (kind) {
+                SquishySoundKind.Squish -> {
+                    val u = min(1.0, t / 0.068)
+                    val freq = (275.0 * (148.0 / 275.0).pow(u)) * pitch
+                    phase += 2.0 * PI * freq / SAMPLE_RATE
+                    val env = min(1.0, t / 0.008) * exp(-t * 48.0)
+                    sin(phase) * env * 0.11
+                }
+                SquishySoundKind.Boing -> {
+                    val u = min(1.0, t / 0.09)
+                    val baseFreq = (if (u < 1.0) 210.0 * (415.0 / 210.0).pow(u) else 415.0 * (340.0 / 415.0).pow(min(1.0, (t - 0.09) / 0.055))) * pitch
+                    val wobble = sin(2.0 * PI * 24.0 * t) * 16.0 * pitch * exp(-t * 16.0)
+                    phase += 2.0 * PI * (baseFreq + wobble) / SAMPLE_RATE
+                    val env = min(1.0, t / 0.01) * exp(-t * 26.0)
+                    sin(phase) * env * 0.12
+                }
+                SquishySoundKind.Blep -> {
+                    val s1 = if (t < 0.055) {
+                        val freq = 345.0 * pitch * (1.0 + 0.12 * (t / 0.055))
+                        phase += 2.0 * PI * freq / SAMPLE_RATE
+                        sin(phase) * min(1.0, t / 0.007) * exp(-t * 42.0) * 0.10
+                    } else 0.0
+                    val s2 = if (t >= 0.048) {
+                        val t2 = t - 0.048
+                        val freq = 520.0 * pitch * (1.0 + 0.12 * min(1.0, t2 / 0.06))
+                        phase2 += 2.0 * PI * freq / SAMPLE_RATE
+                        sin(phase2) * min(1.0, t2 / 0.007) * exp(-t2 * 30.0) * 0.115
+                    } else 0.0
+                    s1 + s2
+                }
+                SquishySoundKind.Dizzy -> {
+                    val u = min(1.0, t / 0.16)
+                    val baseFreq = (260.0 * (585.0 / 260.0).pow(u)) * pitch
+                    val wobble = sin(2.0 * PI * 30.0 * t) * 28.0 * pitch * exp(-t * 11.0)
+                    phase += 2.0 * PI * (baseFreq + wobble) / SAMPLE_RATE
+                    phase2 += 2.0 * PI * (baseFreq * 2.0) / SAMPLE_RATE
+                    val env = min(1.0, t / 0.012) * exp(-t * 18.0)
+                    (sin(phase) * 0.115 + sin(phase2) * 0.025) * env
+                }
+            }
+            out[i] = (sample.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
+        }
+        return out
+    }
+
+    fun play(context: Context, kind: SquishySoundKind, pokeIndex: Int) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPlayedMs < 42L) return
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        lastPlayedMs = now
+        val pcm = synthesizePcm(kind, pokeIndex)
+        Thread({
+            runCatching {
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    )
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                try {
+                    track.write(pcm, 0, pcm.size)
+                    track.play()
+                    Thread.sleep(((pcm.size * 1000L) / SAMPLE_RATE) + 30L)
+                } finally {
+                    runCatching { track.stop() }
+                    track.release()
+                }
+            }
+        }, "squishy-sfx").apply { isDaemon = true }.start()
+    }
+}
+
 @Composable
 internal fun SquishyCaperLoader(modifier: Modifier = Modifier) {
     val reduce = reducedMotion()
     val view = LocalView.current
+    val context = LocalContext.current
     val engine = remember { SquishyCaperEngine(reducedMotion = reduce) }
     var frameTick by remember { mutableIntStateOf(0) }
 
@@ -501,6 +627,7 @@ internal fun SquishyCaperLoader(modifier: Modifier = Modifier) {
                         val radius = max(1f, 52f * scale)
                         engine.press((down.position.x - cx) / radius, (down.position.y - cy) / radius)
                         Haptics.tap(view)
+                        SquishyCaperSounds.play(context, SquishySoundKind.Squish, engine.pokes)
                         frameTick++
                         while (true) {
                             val event = awaitPointerEvent()
@@ -508,6 +635,7 @@ internal fun SquishyCaperLoader(modifier: Modifier = Modifier) {
                             if (!change.pressed) {
                                 engine.release()
                                 Haptics.tap(view)
+                                SquishyCaperSounds.play(context, SquishyCaperSounds.releaseKind(engine.mood), engine.pokes)
                                 frameTick++
                                 break
                             }

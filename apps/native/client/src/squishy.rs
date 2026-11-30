@@ -846,6 +846,117 @@ fn rubber_band(value: f32, limit: f32) -> f32 {
     sign * limit * (value.abs() / limit).tanh()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SquishySound {
+    Squish,
+    Boing,
+    Blep,
+    Dizzy,
+}
+
+impl SquishySound {
+    pub fn for_release(mood: Mood) -> Self {
+        match mood {
+            Mood::Dizzy => Self::Dizzy,
+            Mood::Blep => Self::Blep,
+            _ => Self::Boing,
+        }
+    }
+}
+
+/// Synthesizes a short, soft, click-free 24 kHz mono 16-bit PCM WAV buffer
+/// for Squishy Caper interactions. Never auto-plays; callers invoke only on
+/// explicit user press/release/poke gestures.
+pub fn synthesize_wav(sound: SquishySound, poke_index: u32) -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 24_000;
+    const PITCHES: [f64; 5] = [1.0, 1.06, 1.12, 1.19, 0.94];
+    let pitch = PITCHES[(poke_index as usize) % PITCHES.len()];
+    let duration = match sound {
+        SquishySound::Squish => 0.075,
+        SquishySound::Boing => 0.145,
+        SquishySound::Blep => 0.135,
+        SquishySound::Dizzy => 0.21,
+    };
+    let count = (f64::from(SAMPLE_RATE) * duration) as usize;
+    let data_size = (count * 2) as u32;
+    let chunk_size = 36 + data_size;
+
+    let mut wav = Vec::with_capacity(44 + data_size as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&chunk_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_size.to_le_bytes());
+
+    let sr = f64::from(SAMPLE_RATE);
+    let tau = std::f64::consts::TAU;
+    let mut phase = 0.0_f64;
+    let mut phase2 = 0.0_f64;
+
+    for i in 0..count {
+        let t = (i as f64) / sr;
+        let sample = match sound {
+            SquishySound::Squish => {
+                let u = (t / 0.068).min(1.0);
+                let freq = (275.0 * (148.0_f64 / 275.0).powf(u)) * pitch;
+                phase += tau * freq / sr;
+                let env = (t / 0.008).min(1.0) * (-t * 48.0).exp();
+                phase.sin() * env * 0.11
+            }
+            SquishySound::Boing => {
+                let u = (t / 0.09).min(1.0);
+                let base_freq = if u < 1.0 {
+                    210.0 * (415.0_f64 / 210.0).powf(u)
+                } else {
+                    415.0 * (340.0_f64 / 415.0).powf(((t - 0.09) / 0.055).min(1.0))
+                } * pitch;
+                let wobble = (tau * 24.0 * t).sin() * 16.0 * pitch * (-t * 16.0).exp();
+                phase += tau * (base_freq + wobble) / sr;
+                let env = (t / 0.01).min(1.0) * (-t * 26.0).exp();
+                phase.sin() * env * 0.12
+            }
+            SquishySound::Blep => {
+                let s1 = if t < 0.055 {
+                    let freq = 345.0 * pitch * (1.0 + 0.12 * (t / 0.055));
+                    phase += tau * freq / sr;
+                    phase.sin() * (t / 0.007).min(1.0) * (-t * 42.0).exp() * 0.10
+                } else {
+                    0.0
+                };
+                let s2 = if t >= 0.048 {
+                    let t2 = t - 0.048;
+                    let freq = 520.0 * pitch * (1.0 + 0.12 * (t2 / 0.06).min(1.0));
+                    phase2 += tau * freq / sr;
+                    phase2.sin() * (t2 / 0.007).min(1.0) * (-t2 * 30.0).exp() * 0.115
+                } else {
+                    0.0
+                };
+                s1 + s2
+            }
+            SquishySound::Dizzy => {
+                let u = (t / 0.16).min(1.0);
+                let base_freq = (260.0 * (585.0_f64 / 260.0).powf(u)) * pitch;
+                let wobble = (tau * 30.0 * t).sin() * 28.0 * pitch * (-t * 11.0).exp();
+                phase += tau * (base_freq + wobble) / sr;
+                phase2 += tau * (base_freq * 2.0) / sr;
+                let env = (t / 0.012).min(1.0) * (-t * 18.0).exp();
+                (phase.sin() * 0.115 + phase2.sin() * 0.025) * env
+            }
+        };
+        let pcm = (sample.clamp(-1.0, 1.0) * f64::from(i16::MAX)) as i16;
+        wav.extend_from_slice(&pcm.to_le_bytes());
+    }
+    wav
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -905,5 +1016,29 @@ mod tests {
         assert_eq!(reduced.pokes, 1);
         assert_eq!(reduced.mood, Mood::Happy);
         assert!(reduced.particles.is_empty());
+    }
+
+    #[test]
+    fn synthesizes_valid_subtle_wav_buffers() {
+        for sound in [
+            SquishySound::Squish,
+            SquishySound::Boing,
+            SquishySound::Blep,
+            SquishySound::Dizzy,
+        ] {
+            let wav = synthesize_wav(sound, 2);
+            assert!(wav.len() > 44);
+            assert_eq!(&wav[0..4], b"RIFF");
+            assert_eq!(&wav[8..12], b"WAVE");
+            let peak = wav[44..]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+                .max()
+                .unwrap_or(0);
+            assert!(
+                (500..=6000).contains(&peak),
+                "expected subtle peak amplitude, got {peak}"
+            );
+        }
     }
 }

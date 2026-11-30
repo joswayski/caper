@@ -136,6 +136,10 @@ impl SignIn {
         }
         let (nx, ny) = crate::squishy::to_normalized(x, y, self.mascot_rect);
         self.squishy.press(nx, ny);
+        caper_client::voice::play_squishy_sound(
+            caper_client::squishy::SquishySound::Squish,
+            self.squishy.pokes,
+        );
         true
     }
 
@@ -152,6 +156,10 @@ impl SignIn {
             return false;
         }
         self.squishy.release();
+        caper_client::voice::play_squishy_sound(
+            caper_client::squishy::SquishySound::for_release(self.squishy.mood),
+            self.squishy.pokes,
+        );
         true
     }
 

@@ -49,4 +49,13 @@ final class SquishyCaperTests: XCTestCase {
         XCTAssertEqual(engine.mood, .happy)
         XCTAssertTrue(engine.particles.isEmpty)
     }
+
+    @MainActor func testSynthesizesValidSubtleWavBuffers() {
+        for kind in [SquishyCaperSounds.Kind.squish, .boing, .blep, .dizzy] {
+            let wav = SquishyCaperSounds.synthesizeWAV(kind: kind, pokeIndex: 2)
+            XCTAssertGreaterThan(wav.count, 44)
+            XCTAssertEqual(String(data: wav.prefix(4), encoding: .ascii), "RIFF")
+            XCTAssertEqual(String(data: wav[8..<12], encoding: .ascii), "WAVE")
+        }
+    }
 }

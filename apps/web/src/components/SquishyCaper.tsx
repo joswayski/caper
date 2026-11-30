@@ -26,6 +26,7 @@ import {
   type SquishyCaperState,
   type SquishyMood,
 } from "./squishy-caper";
+import { playSquishySound, type SquishySoundKind } from "./squishy-sounds";
 import "./squishy-caper.css";
 
 export interface SquishyCaperHandle {
@@ -51,6 +52,8 @@ export interface SquishyCaperProps {
   reducedMotion?: boolean;
   /** Switch to a sympathetic worried face when loading fails. */
   error?: boolean;
+  /** Mute interaction sound effects (sounds only ever play on explicit interaction). */
+  muted?: boolean;
   /** Show the delayed "psst — squish me" hint and playful sub-caption beneath the mascot. */
   showCaption?: boolean;
   /** Optional ref for scripted poke/fling/reset in previews. */
@@ -64,6 +67,12 @@ const VIEW_SIZE = 200;
 const CX = 100;
 const CY = 104;
 const RADIUS = 52;
+
+function releaseSoundFor(mood: SquishyMood): SquishySoundKind {
+  if (mood === "dizzy") return "dizzy";
+  if (mood === "blep") return "blep";
+  return "boing";
+}
 
 function usePrefersReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
@@ -82,6 +91,7 @@ export default function SquishyCaper({
   size = 148,
   reducedMotion,
   error = false,
+  muted = false,
   showCaption = true,
   handleRef,
   onTelemetry,
@@ -97,6 +107,8 @@ export default function SquishyCaper({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const onTelemetryRef = useRef(onTelemetry);
   onTelemetryRef.current = onTelemetry;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
 
   // Frame counter forces SVG redraw at display refresh rate while mounted
   const [, setTick] = useState(0);
@@ -111,10 +123,12 @@ export default function SquishyCaper({
     () => ({
       poke: () => {
         pokeSquishy(stateRef.current!, false);
+        playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
         setTick((n) => n + 1);
       },
       fling: () => {
         pokeSquishy(stateRef.current!, true);
+        playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
         setTick((n) => n + 1);
       },
       reset: () => {
@@ -175,6 +189,7 @@ export default function SquishyCaper({
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const { nx, ny } = toNormalized(event.clientX, event.clientY);
     pressSquishy(stateRef.current!, nx, ny);
+    playSquishySound("squish", stateRef.current!.pokes, mutedRef.current);
     setTick((n) => n + 1);
   };
 
@@ -187,7 +202,11 @@ export default function SquishyCaper({
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       event.currentTarget.releasePointerCapture?.(event.pointerId);
     }
+    const wasPressed = stateRef.current!.pressed;
     releaseSquishy(stateRef.current!);
+    if (wasPressed) {
+      playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
+    }
     setTick((n) => n + 1);
   };
 
@@ -204,6 +223,7 @@ export default function SquishyCaper({
     if (event.key === " " || event.key === "Enter") {
       event.preventDefault();
       pokeSquishy(stateRef.current!, event.shiftKey);
+      playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
       setTick((n) => n + 1);
     }
   };

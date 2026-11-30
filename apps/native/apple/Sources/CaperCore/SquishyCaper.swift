@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import SwiftUI
@@ -741,6 +742,138 @@ public enum SquishyCaperRenderer {
     }
 }
 
+/// Tiny, subtle procedural sound effects for Squishy Caper interactions.
+/// Synthesizes 24 kHz mono 16-bit PCM WAV data in memory — zero extra bundle assets,
+/// never auto-plays while loading, and obeys the iOS silent switch / ambient audio mixing.
+@MainActor public final class SquishyCaperSounds {
+    public enum Kind { case squish, boing, blep, dizzy }
+
+    public static let shared = SquishyCaperSounds()
+    private static let pitchVariations: [Double] = [1.0, 1.06, 1.12, 1.19, 0.94]
+
+    private var players: [AVAudioPlayer] = []
+    private var lastPlayed: TimeInterval = 0
+
+    public static func releaseKind(for mood: SquishyCaperEngine.Mood) -> Kind {
+        switch mood {
+        case .dizzy: return .dizzy
+        case .blep: return .blep
+        default: return .boing
+        }
+    }
+
+    public func play(_ kind: Kind, pokeIndex: Int) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastPlayed >= 0.042 else { return }
+        lastPlayed = now
+        players.removeAll { !$0.isPlaying }
+        let data = Self.synthesizeWAV(kind: kind, pokeIndex: pokeIndex)
+        guard let player = try? AVAudioPlayer(data: data) else { return }
+        player.volume = 0.85
+        if player.play() {
+            players.append(player)
+        }
+    }
+
+    /// Synthesizes a short, soft, click-free 24 kHz mono 16-bit PCM WAV buffer.
+    public static func synthesizeWAV(kind: Kind, pokeIndex: Int) -> Data {
+        let sampleRate = 24_000
+        let pitchIdx = ((pokeIndex % pitchVariations.count) + pitchVariations.count) % pitchVariations.count
+        let pitch = pitchVariations[pitchIdx]
+        let duration: Double
+        switch kind {
+        case .squish: duration = 0.075
+        case .boing: duration = 0.145
+        case .blep: duration = 0.135
+        case .dizzy: duration = 0.21
+        }
+        let count = Int(Double(sampleRate) * duration)
+        var samples = [Int16](repeating: 0, count: count)
+        var phase = 0.0
+        var phase2 = 0.0
+
+        for i in 0..<count {
+            let t = Double(i) / Double(sampleRate)
+            let sample: Double
+            switch kind {
+            case .squish:
+                let u = min(1, t / 0.068)
+                let freq = (275 * pow(148.0 / 275.0, u)) * pitch
+                phase += 2 * .pi * freq / Double(sampleRate)
+                let env = min(1, t / 0.008) * exp(-t * 48)
+                sample = sin(phase) * env * 0.11
+            case .boing:
+                let u = min(1, t / 0.09)
+                let baseFreq = (u < 1 ? 210 * pow(415.0 / 210.0, u) : 415 * pow(340.0 / 415.0, min(1, (t - 0.09) / 0.055))) * pitch
+                let wobble = sin(2 * .pi * 24 * t) * 16 * pitch * exp(-t * 16)
+                phase += 2 * .pi * (baseFreq + wobble) / Double(sampleRate)
+                let env = min(1, t / 0.01) * exp(-t * 26)
+                sample = sin(phase) * env * 0.12
+            case .blep:
+                let s1: Double
+                if t < 0.055 {
+                    let freq = 345 * pitch * (1 + 0.12 * (t / 0.055))
+                    phase += 2 * .pi * freq / Double(sampleRate)
+                    s1 = sin(phase) * min(1, t / 0.007) * exp(-t * 42) * 0.10
+                } else {
+                    s1 = 0
+                }
+                let s2: Double
+                if t >= 0.048 {
+                    let t2 = t - 0.048
+                    let freq = 520 * pitch * (1 + 0.12 * min(1, t2 / 0.06))
+                    phase2 += 2 * .pi * freq / Double(sampleRate)
+                    s2 = sin(phase2) * min(1, t2 / 0.007) * exp(-t2 * 30) * 0.115
+                } else {
+                    s2 = 0
+                }
+                sample = s1 + s2
+            case .dizzy:
+                let u = min(1, t / 0.16)
+                let baseFreq = (260 * pow(585.0 / 260.0, u)) * pitch
+                let wobble = sin(2 * .pi * 30 * t) * 28 * pitch * exp(-t * 11)
+                phase += 2 * .pi * (baseFreq + wobble) / Double(sampleRate)
+                phase2 += 2 * .pi * (baseFreq * 2.0) / Double(sampleRate)
+                let env = min(1, t / 0.012) * exp(-t * 18)
+                sample = (sin(phase) * 0.115 + sin(phase2) * 0.025) * env
+            }
+            let clamped = max(-1.0, min(1.0, sample))
+            samples[i] = Int16(clamped * 32_767.0)
+        }
+
+        let dataSize = UInt32(count * 2)
+        let chunkSize = UInt32(36) + dataSize
+        var wav = Data(capacity: 44 + Int(dataSize))
+        wav.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // RIFF
+        var cs = chunkSize.littleEndian
+        wav.append(Data(bytes: &cs, count: 4))
+        wav.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // WAVE
+        wav.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // fmt 
+        var sub1: UInt32 = UInt32(16).littleEndian
+        wav.append(Data(bytes: &sub1, count: 4))
+        var fmt: UInt16 = UInt16(1).littleEndian
+        wav.append(Data(bytes: &fmt, count: 2))
+        var ch: UInt16 = UInt16(1).littleEndian
+        wav.append(Data(bytes: &ch, count: 2))
+        var sr: UInt32 = UInt32(sampleRate).littleEndian
+        wav.append(Data(bytes: &sr, count: 4))
+        var br: UInt32 = UInt32(sampleRate * 2).littleEndian
+        wav.append(Data(bytes: &br, count: 4))
+        var ba: UInt16 = UInt16(2).littleEndian
+        wav.append(Data(bytes: &ba, count: 2))
+        var bps: UInt16 = UInt16(16).littleEndian
+        wav.append(Data(bytes: &bps, count: 2))
+        wav.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // data
+        var ds = dataSize.littleEndian
+        wav.append(Data(bytes: &ds, count: 4))
+        for s in samples {
+            var le = s.littleEndian
+            wav.append(Data(bytes: &le, count: 2))
+        }
+        return wav
+    }
+}
+
 #if !os(macOS)
 private final class WeakDisplayLinkProxy: NSObject {
     weak var target: UIKitSquishyCaperView?
@@ -850,6 +983,7 @@ private final class WeakDisplayLinkProxy: NSObject {
         let n = normalized(t.location(in: self))
         engine.press(nx: n.x, ny: n.y)
         lightImpact.impactOccurred(intensity: 0.6)
+        SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
         setNeedsDisplay()
     }
 
@@ -862,6 +996,7 @@ private final class WeakDisplayLinkProxy: NSObject {
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         let flung = engine.release()
         if flung { mediumImpact.impactOccurred(intensity: 0.85) } else { lightImpact.impactOccurred(intensity: 0.7) }
+        SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         setNeedsDisplay()
     }
 
@@ -1010,6 +1145,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         window?.makeFirstResponder(self)
         let n = normalized(event)
         engine.press(nx: n.x, ny: n.y)
+        SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
         needsDisplay = true
     }
 
@@ -1019,13 +1155,18 @@ public struct SquishyCaperView: UIViewRepresentable {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        let wasPressed = engine.pressed
         engine.release()
+        if wasPressed {
+            SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
+        }
         needsDisplay = true
     }
 
     public override func keyDown(with event: NSEvent) {
         if event.characters == " " || event.keyCode == 36 {
             engine.poke(fling: event.modifierFlags.contains(.shift))
+            SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
             needsDisplay = true
         } else {
             super.keyDown(with: event)

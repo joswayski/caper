@@ -37,6 +37,7 @@ function LoaderPreviewPage() {
   const [frame, setFrame] = useState<FrameMode>("phone");
   const [lightTheme, setLightTheme] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [muted, setMuted] = useState(false);
   const [runId, setRunId] = useState(1);
   const [loaded, setLoaded] = useState(false);
   const [telemetry, setTelemetry] = useState<SquishyTelemetry>({
@@ -108,6 +109,13 @@ function LoaderPreviewPage() {
           >
             {reducedMotion ? "Reduced motion: ON" : "Reduced motion: OFF"}
           </button>
+          <button
+            type="button"
+            className={`loader-pill${!muted ? " is-active" : ""}`}
+            onClick={() => setMuted((v) => !v)}
+          >
+            {muted ? "Sound: OFF" : "Sound: ON"}
+          </button>
         </div>
       </header>
 
@@ -164,6 +172,7 @@ function LoaderPreviewPage() {
                 size={frame === "phone" ? 156 : 172}
                 reducedMotion={reducedMotion}
                 error={scenario === "error"}
+                muted={muted}
                 handleRef={handleRef}
                 onTelemetry={setTelemetry}
               />

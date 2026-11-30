@@ -18,6 +18,7 @@ import {
   squishySubCaption,
   stepSquishy,
 } from "./squishy-caper";
+import { pitchMultiplierForPoke, playSquishySound } from "./squishy-sounds";
 
 test("ultra-fast loads stay completely calm with no hint or quip flash", () => {
   const state = createSquishyState();
@@ -136,4 +137,12 @@ test("SquishyCaper SSR markup is accessible and contains no button elements", ()
   expect(markup).toContain('role="img"');
   expect(markup).toContain("squishy-caper-body");
   expect(markup).not.toContain("<button");
+});
+
+test("subtle interaction sound helpers vary pitch gently and fail safely without AudioContext", () => {
+  const pitches = [0, 1, 2, 3, 4].map((i) => pitchMultiplierForPoke(i));
+  expect(new Set(pitches).size).toBe(5);
+  expect(pitchMultiplierForPoke(-1)).toBeGreaterThan(0.8);
+  expect(() => playSquishySound("squish", 0, false)).not.toThrow();
+  expect(() => playSquishySound("dizzy", 7, true)).not.toThrow();
 });

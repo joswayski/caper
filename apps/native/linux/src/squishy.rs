@@ -63,7 +63,13 @@ pub fn build_loading_page() -> gtk::Box {
         drag.connect_drag_begin(move |_, x, y| {
             origin.set((x, y));
             let (nx, ny) = to_normalized(x, y, area_ref.width(), area_ref.height());
-            eng.borrow_mut().press(nx, ny);
+            let mut state = eng.borrow_mut();
+            state.press(nx, ny);
+            caper_client::voice::play_squishy_sound(
+                caper_client::squishy::SquishySound::Squish,
+                state.pokes,
+            );
+            drop(state);
             area_ref.set_cursor_from_name(Some("grabbing"));
             area_ref.queue_draw();
         });
@@ -82,7 +88,16 @@ pub fn build_loading_page() -> gtk::Box {
         let eng = engine.clone();
         let area_ref = area.clone();
         drag.connect_drag_end(move |_, _, _| {
-            eng.borrow_mut().release();
+            let mut state = eng.borrow_mut();
+            let was_pressed = state.pressed;
+            state.release();
+            if was_pressed {
+                caper_client::voice::play_squishy_sound(
+                    caper_client::squishy::SquishySound::for_release(state.mood),
+                    state.pokes,
+                );
+            }
+            drop(state);
             area_ref.set_cursor_from_name(Some("grab"));
             area_ref.queue_draw();
         });
@@ -114,8 +129,13 @@ pub fn build_loading_page() -> gtk::Box {
         let area_ref = area.clone();
         keys.connect_key_pressed(move |_, key, _, mods| {
             if matches!(key, gdk::Key::space | gdk::Key::Return | gdk::Key::KP_Enter) {
-                eng.borrow_mut()
-                    .poke(mods.contains(gdk::ModifierType::SHIFT_MASK));
+                let mut state = eng.borrow_mut();
+                state.poke(mods.contains(gdk::ModifierType::SHIFT_MASK));
+                caper_client::voice::play_squishy_sound(
+                    caper_client::squishy::SquishySound::for_release(state.mood),
+                    state.pokes,
+                );
+                drop(state);
                 area_ref.queue_draw();
                 return glib::Propagation::Stop;
             }

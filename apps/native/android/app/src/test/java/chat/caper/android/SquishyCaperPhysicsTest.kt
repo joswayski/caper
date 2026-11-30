@@ -50,4 +50,14 @@ class SquishyCaperPhysicsTest {
         assertEquals(SquishyMood.Happy, engine.mood)
         assertTrue(engine.particles.isEmpty())
     }
+
+    @Test
+    fun synthesizesSoftPcmSounds() {
+        for (kind in SquishySoundKind.entries) {
+            val pcm = SquishyCaperSounds.synthesizePcm(kind, 2)
+            assertTrue(pcm.size > 1000)
+            val peak = pcm.maxOf { abs(it.toInt()) }
+            assertTrue("expected audible but subtle peak, got $peak", peak in 500..6000)
+        }
+    }
 }
