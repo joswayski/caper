@@ -196,7 +196,8 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         let memberCell = UICollectionView.CellRegistration<MemberCell, Item> { [weak self] cell, _, item in
             guard let self, case let .member(id, group) = item, let member = self.members[id] else { return }
             cell.configure(member, status: self.model.presence.status(for: member), quiet: self.quiet.contains(id),
-                           raised: group == "channel", opens: self.openProfile != nil, unwatched: self.unwatched.contains(id))
+                           raised: group == "channel", opens: self.openProfile != nil, unwatched: self.unwatched.contains(id),
+                           color: self.model.detail?.roleColor(of: member))
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { collection, path, item in
             if case .member = item { return collection.dequeueConfiguredReusableCell(using: memberCell, for: path, item: item) }
@@ -564,11 +565,12 @@ private final class MemberCell: UICollectionViewListCell {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(_ member: Member, status: PresenceStatus, quiet: Bool, raised: Bool, opens: Bool, unwatched: Bool = false) {
+    /// `color`: the member's highest colored role, shown on their name.
+    func configure(_ member: Member, status: PresenceStatus, quiet: Bool, raised: Bool, opens: Bool, unwatched: Bool = false, color: Int? = nil) {
         avatar.show(name: member.displayName, avatarID: member.avatarId, picture: member.avatarPicture)
         name.text = member.displayName
         let offline = status == .offline
-        name.textColor = quiet && !offline ? UIKitStyle.muted : UIKitStyle.text
+        name.textColor = color.map(UIColor.init(caperRGB:)) ?? (quiet && !offline ? UIKitStyle.muted : UIKitStyle.text)
         contentView.alpha = offline ? 0.6 : 1
         let ring = raised ? UIKitStyle.sidebarRaised : UIKitStyle.sidebar
         dot.layer.borderColor = ring.cgColor

@@ -21,11 +21,14 @@ import Observation
         self.model = model; self.managing = managing; self.inviteOnly = inviteOnly; self.close = close
         spaceID = model.detail?.space.id; epoch = model.accountEpoch; name = managing ? model.detail?.space.name ?? "" : ""
     }
-    var current: Bool { epoch == model.accountEpoch && (!managing || (model.detail?.space.id == spaceID && model.isOwner)) }
+    /// Closes once the space changes or nothing in it is yours to manage any more.
+    var current: Bool { epoch == model.accountEpoch && (!managing || (model.detail?.space.id == spaceID && model.canOpenSpaceSettings)) }
     var title: String { inviteOnly ? "Invite people" : managing ? "Manage space" : "Create a space" }
+    var canRename: Bool { model.can(Permission.manageSpace) }
+    var canInvite: Bool { model.can(Permission.createInvites) }
     var creating: Bool { !managing && pending }
     var candidates: [MentionCandidate] { PeopleSuggestions.spaceInvite(people: model.people, members: model.detail?.members ?? [], invited: model.pendingMembers, accountID: model.account?.id) }
-    var canSave: Bool { current && !pending && (managing ? name.trimmingCharacters(in: .whitespacesAndNewlines) != model.detail?.space.name : model.limits == nil || model.canCreateSpace) }
+    var canSave: Bool { current && !pending && (managing ? canRename && name.trimmingCharacters(in: .whitespacesAndNewlines) != model.detail?.space.name : model.limits == nil || model.canCreateSpace) }
     func load() async {
         guard current, managing else { return }
         do { try await model.loadSpaceInvitations() } catch { if current { self.error = FriendlyError.message(for: error) } }
@@ -39,7 +42,7 @@ import Observation
         }
     }
     func invite() {
-        guard current, !pending, WorkspaceValidation.usernameError(username) == nil else { return }
+        guard current, !pending, canInvite, WorkspaceValidation.usernameError(username) == nil else { return }
         let submitted = username; memberStatus = nil; memberError = nil
         if let error = WorkspaceValidation.inviteError(username: submitted, members: model.detail?.members ?? [], invited: model.pendingMembers, channel: false) { memberError = error; return }
         pending = true; error = nil; refocusMember = true
@@ -81,7 +84,17 @@ import Observation
         spaceID = model.detail?.space.id; epoch = model.accountEpoch; name = channel?.name ?? ""; privateChannel = channel?.private ?? false
         categoryID = channel.map { model.detail?.category(of: $0)?.id } ?? category
     }
-    var current: Bool { model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.isOwner }
+    /// A new channel needs Manage channels; an existing one's settings stay
+    /// open with Manage channels, Manage roles or View settings.
+    var current: Bool {
+        model.accountEpoch == epoch && model.detail?.space.id == spaceID
+            && (channel == nil ? model.can(Permission.manageChannels) : model.canOpenChannelSettings)
+    }
+    /// Name, privacy, category and Delete channel.
+    var canManage: Bool { model.can(Permission.manageChannels) }
+    /// Private-channel grants: Manage roles changes them, View settings reads them.
+    var canGrant: Bool { model.can(Permission.manageRoles) }
+    var canSeeGrants: Bool { canGrant || model.can(Permission.viewSettings) }
     var creating: Bool { channel == nil && pending }
     /// The space's categories; the picker shows only when there are some.
     var categories: [ChannelCategory] { model.detail?.categories ?? [] }
@@ -94,7 +107,7 @@ import Observation
         guard !loadingMembers, membersError == nil else { return [] }
         return PeopleSuggestions.channelGrant(spaceMembers: model.detail?.members ?? [], channelMembers: members, invited: invitations, accountID: model.account?.id)
     }
-    var canSave: Bool { current && !pending && (channel == nil ? !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : dirty) }
+    var canSave: Bool { current && canManage && !pending && (channel == nil ? !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : dirty) }
     func reset() { guard !pending else { return }; name = channel?.name ?? ""; privateChannel = channel?.private ?? false; categoryID = liveCategory; error = nil }
     func save() {
         guard canSave else { return }; let name = name, privateChannel = privateChannel, category = category
@@ -116,7 +129,7 @@ import Observation
         }
     }
     func loadMembers() async {
-        guard current, !loadingMembers, let channel, channel.private else { return }
+        guard current, canSeeGrants, !loadingMembers, let channel, channel.private else { return }
         loadingMembers = true; membersError = nil; defer { loadingMembers = false }
         do {
             let members = try await model.channelMembers(channel), invitations = try await model.channelInvitations(channel)
@@ -124,7 +137,7 @@ import Observation
         } catch { if current { membersError = FriendlyError.message(for: error) } }
     }
     func invite() {
-        guard current, !pending, !loadingMembers, membersError == nil, let channel else { return }
+        guard current, canGrant, !pending, !loadingMembers, membersError == nil, let channel else { return }
         guard WorkspaceValidation.usernameError(username) == nil else { memberError = "Enter an exact username."; return }
         let submitted = username; memberStatus = nil; memberError = nil
         if let error = WorkspaceValidation.inviteError(username: submitted, members: members, invited: invitations, channel: true) { memberError = error; return }
@@ -166,9 +179,9 @@ import Observation
         self.model = model; self.category = category; self.close = close
         spaceID = model.detail?.space.id; epoch = model.accountEpoch; name = category?.name ?? ""; emoji = category?.emoji
     }
-    /// Closes when the space, account or ownership changes, or the edited category goes.
+    /// Closes when the space, account or Manage channels changes, or the edited category goes.
     var current: Bool {
-        model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.isOwner
+        model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.can(Permission.manageChannels)
             && (category.map { edited in model.detail?.categories.contains { $0.id == edited.id } == true } ?? true)
     }
     var title: String { category == nil ? "Create a category" : "Edit category" }
@@ -226,13 +239,17 @@ import Observation
         self.model = model; self.showsDefault = showsDefault; defaultChannel = channelID
         spaceID = model.detail?.space.id; epoch = model.accountEpoch; self.channelID = model.detail?.channels.first { !$0.private }?.id
     }
-    var current: Bool { model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.isOwner }
+    var current: Bool { model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.canSeeInvitations }
+    /// New links and the prepared default need Create invites.
+    var canCreate: Bool { model.can(Permission.createInvites) }
+    /// Regenerating and revoking need Manage invites.
+    var canManage: Bool { model.can(Permission.manageInvites) }
     var busy: Bool { loading || pending != nil }
     var publicChannels: [Channel] { (model.detail?.channels ?? []).filter { !$0.private } }
     func load() async {
         guard current, !busy else { return }; loading = true; error = nil; defer { loading = false }
         do {
-            if showsDefault, defaultLink == nil, !deactivated { defaultLink = try await model.defaultInviteLink(channelID: defaultChannel) }
+            if showsDefault, canCreate, defaultLink == nil, !deactivated { defaultLink = try await model.defaultInviteLink(channelID: defaultChannel) }
             links = try await model.loadInviteLinks()
         } catch is CancellationError {} catch { if current { self.error = FriendlyError.message(for: error) } }
     }
@@ -296,7 +313,9 @@ import Observation
     var error: String?
     private var copiedReset: Task<Void, Never>?
     init(model: AppModel) { self.model = model; spaceID = model.detail?.space.id; epoch = model.accountEpoch }
-    var live: Bool { model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.isOwner }
+    var live: Bool { model.accountEpoch == epoch && model.detail?.space.id == spaceID && (model.can(Permission.viewSettings) || canEdit) }
+    /// Claiming, changing or turning off the name needs Manage invites.
+    var canEdit: Bool { model.can(Permission.manageInvites) }
     var changed: Bool { name != (current ?? "") }
     /// What a confirmation shows before replacing or turning off a live name.
     var currentURL: String { current.map(model.inviteLinkURL) ?? "" }

@@ -32,6 +32,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// The conversation the shown draft belongs to: another one never continues the typing style.
     private var conversation: String?
     private let placeholder = UIKitStyle.label(size: 14, color: UIKitStyle.muted)
+    /// Over the box without Send messages: the channel's muted line instead of a composer.
+    private let blockedNote = UIKitStyle.label(size: 13, color: UIKitStyle.muted)
     private let field = UIView()
     private let fieldSheen = CAGradientLayer()
     private let fieldTopRim = CAGradientLayer()
@@ -197,6 +199,15 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         fieldRow.alignment = .bottom
         fieldRow.translatesAutoresizingMaskIntoConstraints = false
         field.addSubview(fieldRow)
+        blockedNote.translatesAutoresizingMaskIntoConstraints = false
+        blockedNote.numberOfLines = 0; blockedNote.textAlignment = .center; blockedNote.isHidden = true
+        blockedNote.accessibilityIdentifier = "composer-no-permission"
+        field.addSubview(blockedNote)
+        NSLayoutConstraint.activate([
+            blockedNote.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 16),
+            blockedNote.trailingAnchor.constraint(equalTo: field.trailingAnchor, constant: -16),
+            blockedNote.centerYAnchor.constraint(equalTo: field.centerYAnchor),
+        ])
         field.addSubview(linkPreview)
         counter.translatesAutoresizingMaskIntoConstraints = false
         // Inrond with tabular digits, as SwiftUI's .monospacedDigit().
@@ -311,6 +322,22 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         attach.accessibilityValue = attachReason
         emoji.isEnabled = enabled && canPickExpressions
         showSend(hasContent)
+    }
+
+    /// Attach files hides without the channel's Attach files bit.
+    func setAttachAllowed(_ allowed: Bool) { if attach.isHidden == allowed { attach.isHidden = !allowed } }
+
+    /// Without Send messages (`note` non-nil) the box shows only this muted
+    /// line: nothing to type into, attach or pick, read as one text.
+    func showBlocked(_ note: String?) {
+        let blocked = note != nil
+        blockedNote.text = note
+        guard blockedNote.isHidden == blocked else { return }
+        blockedNote.isHidden = !blocked
+        fieldRow.alpha = blocked ? 0 : 1
+        fieldRow.isUserInteractionEnabled = !blocked
+        fieldRow.accessibilityElementsHidden = blocked
+        if blocked { textView.resignFirstResponder(); showSend(false) }
     }
 
     /// Send shows only with something to send: it arrives (`SendArrival`)

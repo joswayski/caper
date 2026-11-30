@@ -1369,10 +1369,14 @@ private struct SpaceRail: View {
         Divider()
         SpaceNotificationItems(model: model, spaceID: space.id)
         Divider()
-        if space.ownerId == model.account?.id {
+        if model.can(Permission.createInvites, in: space) {
             Button { open(space) { sheet = .invitePeople(spaceID: space.id, channelID: nil) } } label: { Label("Invite people…", systemImage: "person.badge.plus") }
+        }
+        if model.canOpenSpaceSettings(space) {
             Button { open(space) { sheet = .manageSpace } } label: { Label("Space settings", systemImage: "gearshape") }
-        } else {
+        }
+        // The owner can't leave their own space.
+        if space.ownerId != model.account?.id {
             Button(role: .destructive) { open(space) { sheet = .leaveSpace } } label: { Label("Leave space", systemImage: "rectangle.portrait.and.arrow.right") }
         }
     }
@@ -1543,13 +1547,14 @@ private struct ChannelSidebar: View {
                 Button { UIPasteboard.general.url = icon.url } label: { Label("Copy space icon link", systemImage: "link") }
             }
         }
-        if model.isOwner {
-            if let space = model.detail?.space, space.demo != true {
-                Button { sheet = .invitePeople(spaceID: space.id, channelID: nil) } label: { Label("Invite people…", systemImage: "person.badge.plus") }
-            }
+        if let space = model.detail?.space, space.demo != true, model.can(Permission.createInvites) {
+            Button { sheet = .invitePeople(spaceID: space.id, channelID: nil) } label: { Label("Invite people…", systemImage: "person.badge.plus") }
+        }
+        if model.canOpenSpaceSettings {
             Button { sheet = .manageSpace } label: { Label("Space settings", systemImage: "gearshape") }
         }
-        else if model.account != nil && model.detail?.space.demo != true {
+        // The owner can't leave their own space.
+        if !model.isOwner && model.account != nil && model.detail?.space.demo != true {
             Button(role: .destructive) { sheet = .leaveSpace } label: { Label("Leave space", systemImage: "rectangle.portrait.and.arrow.right") }
         }
     }
@@ -1576,7 +1581,7 @@ private struct ChannelSidebar: View {
                     .accessibilityValue(channelsExpanded ? "Expanded" : "Collapsed")
                     .accessibilityIdentifier("channels-toggle")
                 Spacer()
-                if model.isOwner {
+                if model.can(Permission.manageChannels) {
                     let createHelp = model.canCreateChannel ? "Create channel" : "Channel limit reached (\(model.limits?.channelsPerSpace ?? 100))"
                     Button { if !SwipeTapGuard.swiping { sheet = .createChannel } } label: { CaperIcon(name: "plus") }
                         .buttonStyle(SidebarIconButton()).disabled(!model.canCreateChannel).help(createHelp).accessibilityLabel("Create channel")
@@ -1632,8 +1637,8 @@ private struct ChannelSidebar: View {
                     }.buttonStyle(.plain).modifier(ControlHover())
                         .accessibilityLabel("\(channel.name)\(channel.private ? ", private" : ""), \(channel.joined ? "Joined" : "Not joined")")
                         .accessibilityValue(unread ? "Unread activity" : "")
-                    // Web's owner-only Manage button, also for channels you haven't joined.
-                    if model.isOwner {
+                    // Web's Manage button, also for channels you haven't joined.
+                    if model.canOpenChannelSettings {
                         Button { if !SwipeTapGuard.swiping { sheet = .manageChannel(channel) } } label: { CaperIcon(name: "settings", size: 16) }
                             .buttonStyle(SidebarIconButton()).help("Manage \(channel.name)")
                             .accessibilityLabel("Manage \(channel.name)")
@@ -1940,10 +1945,10 @@ struct ChannelSidebarItem: View {
     private var unread: Bool { model.channelUnread(channel.id) }
 
     @ViewBuilder private var optionsMenuItems: some View {
-        if model.isOwner {
-            if !channel.private, model.detail?.space.demo != true {
-                Button { sheet = .invitePeople(spaceID: channel.spaceId, channelID: channel.id) } label: { Label("Invite people…", systemImage: "person.badge.plus") }
-            }
+        if !channel.private, model.detail?.space.demo != true, model.can(Permission.createInvites) {
+            Button { sheet = .invitePeople(spaceID: channel.spaceId, channelID: channel.id) } label: { Label("Invite people…", systemImage: "person.badge.plus") }
+        }
+        if model.canOpenChannelSettings {
             Button { sheet = .manageChannel(channel) } label: { Label("Channel settings", systemImage: "gearshape") }
             Divider()
         }
@@ -1984,7 +1989,7 @@ struct ChannelSidebarItem: View {
         }
         .task(id: channel.id) { await model.refreshVoiceAvailability(channel: channel) }
         .sheet(isPresented: $confirmLeave) {
-            ConfirmationSheet(title: "Leave #\(channel.name)?", detail: channel.private && !model.isOwner ? "You’ll lose access and need another invitation to return. You’ll disconnect from this channel’s voice call." : "It will leave your sidebar. You can preview and rejoin from Browse channels. You’ll disconnect from this channel’s voice call.", action: "Leave channel", pendingLabel: "Leaving…", close: { confirmLeave = false }) { try await model.leaveChannel(channel) }
+            ConfirmationSheet(title: "Leave #\(channel.name)?", detail: channel.private && !model.can(Permission.administrator) ? "You’ll lose access and need another invitation to return. You’ll disconnect from this channel’s voice call." : "It will leave your sidebar. You can preview and rejoin from Browse channels. You’ll disconnect from this channel’s voice call.", action: "Leave channel", pendingLabel: "Leaving…", close: { confirmLeave = false }) { try await model.leaveChannel(channel) }
                 .modifier(ConfirmationPresentation())
         }
     }
@@ -2218,7 +2223,11 @@ struct SidebarIconButton: ButtonStyle {
         }
     }
     public var help: String {
-        active ? description : voiceAvailabilityHelp(model.voiceAvailable(in: channel)) ?? description
+        if !active, !channel.spaceId.isEmpty, model.detail?.channels.contains(where: { $0.id == channel.id }) == true,
+           !model.can(Permission.connect, inChannel: channel.id) {
+            return "You don't have permission to join voice in this channel."
+        }
+        return active ? description : voiceAvailabilityHelp(model.voiceAvailable(in: channel)) ?? description
     }
     /// Joins (verified at click time) without changing the chat being read.
     public func join() {
@@ -3842,7 +3851,7 @@ private struct ConversationStage: View {
                     .font(CaperTheme.font(13)).foregroundStyle(CaperTheme.muted)
                     // Centred under the heading, clear of the edges when it wraps.
                     .multilineTextAlignment(.center).padding(.horizontal, 24)
-                if model.isOwner { Button("Create channel", action: createChannel).buttonStyle(CaperPrimaryButton()).frame(width: 160).padding(.top, 6) }
+                if model.can(Permission.manageChannels) { Button("Create channel", action: createChannel).buttonStyle(CaperPrimaryButton()).frame(width: 160).padding(.top, 6) }
             }.frame(maxWidth: .infinity, maxHeight: .infinity).background(CaperTheme.conversation)
         } else { ChatView(model: model, narrow: narrow, browse: browse, membersVisible: membersVisible, toggleMembers: toggleMembers) }
     }
@@ -6055,7 +6064,8 @@ struct MentionCardView: View {
     private var ownedSpaces: [Space] {
         // Don't offer the open space to someone who is already in it.
         let open: String? = model.detail.flatMap { detail in detail.members.contains(where: { $0.id == person.id }) ? detail.space.id : nil }
-        return model.spaces.filter { $0.ownerId == model.account?.id && $0.demo != true && $0.id != open }
+        // Spaces you may invite people to (Create invites).
+        return model.spaces.filter { model.can(Permission.createInvites, in: $0) && $0.demo != true && $0.id != open }
     }
     private static let redundantInvitation = ["user already in space": "Member", "user already invited": "Invited"]
 
@@ -7936,12 +7946,12 @@ struct WorkspaceSheetView: View {
             case .newDirectMessage: NewDirectMessageSheet(model: model, close: close)
             case .invitePeople(let spaceID, let channelID):
                 Group {
-                    if model.isOwner, model.detail?.space.id == spaceID {
+                    if model.can(Permission.createInvites), model.detail?.space.id == spaceID {
                         SpaceEditor(model: model, close: close, managing: true, inviteOnly: true, inviteChannelID: channelID)
                     }
                 }
                 .onChange(of: model.selectedSpaceID) { _, _ in close() }
-                .onChange(of: model.isOwner) { _, owner in if !owner { close() } }
+                .onChange(of: model.can(Permission.createInvites)) { _, allowed in if !allowed { close() } }
             case .manageSpace: SpaceEditor(model: model, close: close, managing: true)
             case .manageChannel(let channel): ChannelEditor(model: model, channel: channel, close: close)
             case .invitation(let space): InvitationSheet(model: model, invitation: space, close: close)
@@ -9896,14 +9906,14 @@ private struct SpaceEditor: View {
             .modifier(ConfirmationPresentation())
         }
     }
-    /// Owners only: the space's icon (or its initial tile) in its frame.
+    /// Manage space: the space's icon (or its initial tile) in its frame.
     @ViewBuilder private var iconSection: some View {
-        if model.isOwner, let space = model.detail?.space, space.demo != true {
+        if model.can(Permission.manageSpace), let space = model.detail?.space, space.demo != true {
             Divider().overlay(CaperTheme.border)
             let side = PictureEditor<EmptyView>.side
             PictureEditor(purpose: .spaceIcon, hasPicture: space.iconAsset != nil, currentURL: space.iconPicture?.url,
                           upload: {
-                              guard model.detail?.space.id == space.id, model.account?.id == space.ownerId else { throw CancellationError() }
+                              guard model.detail?.space.id == space.id, model.can(Permission.manageSpace) else { throw CancellationError() }
                               try await model.changeSpaceIcon($0)
                           }, remove: { try await model.removeSpaceIcon() }) {
                 SpaceIconTile(name: space.name, picture: space.iconPicture, size: side, fontSize: 34, corner: 0)

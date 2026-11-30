@@ -15,7 +15,7 @@ import Observation
     var pending = false
     var error: String?
     init(model: AppModel) { self.model = model; spaceID = model.detail?.space.id; epoch = model.accountEpoch }
-    var live: Bool { model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.isOwner }
+    var live: Bool { model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.can(Permission.manageSpace) }
     /// Off, then each public channel as "#name".
     var options: [(id: String?, label: String)] {
         var result: [(id: String?, label: String)] = [(nil, "Off")]

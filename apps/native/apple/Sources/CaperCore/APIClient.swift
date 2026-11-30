@@ -124,6 +124,24 @@ private struct ReadInput: Encodable {
     let seq: String
     var markUnread: Bool? = nil
 }
+/// A new role: nil fields are left out (`template` fills bits and an empty name).
+private struct RoleInput: Encodable { let name: String; let color: Int?; let permissions: String?; let template: String? }
+/// A role change: absent fields stay; `color: .some(nil)` sends null, which clears it.
+private struct RoleChange: Encodable {
+    let name: String?
+    let color: Int??
+    let permissions: String?
+    private enum CodingKeys: String, CodingKey { case name, color, permissions }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(name, forKey: .name)
+        if let color { try values.encode(color, forKey: .color) }
+        try values.encodeIfPresent(permissions, forKey: .permissions)
+    }
+}
+private struct RoleOrderInput: Encodable { let roles: [String] }
+private struct MemberRolesInput: Encodable { let roleIds: [String] }
+private struct OverwriteInput: Encodable { let allow: String; let deny: String }
 /// `appId` is the bundle ID the server sends to (APNs topic); nil is left out.
 private struct PushDeviceInput: Encodable { let platform: String; let token: String; let appId: String? }
 public struct MembersResponse: Decodable, Sendable {
@@ -718,6 +736,61 @@ public actor APIClient {
 
     public func removeSpaceMember(spaceID: String, memberID: String) async throws {
         let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/members/\(try pathID(memberID))", method: "DELETE")
+    }
+
+    // MARK: Roles and permissions (docs/media.md, "Roles API")
+
+    public func createRole(spaceID: String, name: String, color: Int?, permissions: Int64?, template: String?) async throws -> SpaceRole {
+        try await request("api/spaces/\(try pathID(spaceID))/roles", method: "POST",
+                          body: RoleInput(name: name, color: color, permissions: permissions.map(SpacePermissions.string), template: template))
+    }
+
+    /// `color`: nil leaves it, `.some(nil)` clears it.
+    public func updateRole(spaceID: String, roleID: String, name: String?, color: Int??, permissions: Int64?) async throws -> SpaceRole {
+        try await request("api/spaces/\(try pathID(spaceID))/roles/\(try pathID(roleID))", method: "PATCH",
+                          body: RoleChange(name: name, color: color, permissions: permissions.map(SpacePermissions.string)))
+    }
+
+    public func deleteRole(spaceID: String, roleID: String) async throws {
+        let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/roles/\(try pathID(roleID))", method: "DELETE")
+    }
+
+    /// Every role except `@everyone`, highest first.
+    public func reorderRoles(spaceID: String, roleIDs: [String]) async throws {
+        let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/roles/order", method: "PUT",
+                                         body: RoleOrderInput(roles: try roleIDs.map { try pathID($0) }))
+    }
+
+    /// Answers the member's roles as saved (those at or above your rank stay).
+    public func setMemberRoles(spaceID: String, userID: String, roleIDs: [String]) async throws -> [String] {
+        let response: MemberRolesResponse = try await request("api/spaces/\(try pathID(spaceID))/members/\(try pathID(userID))/roles", method: "PUT",
+                                                              body: MemberRolesInput(roleIds: try roleIDs.map { try pathID($0) }))
+        return response.roleIds
+    }
+
+    /// `@everyone` first, then roles, then members.
+    public func channelOverwrites(spaceID: String, channelID: String) async throws -> [ChannelOverwrite] {
+        let response: ChannelOverwritesResponse = try await request("api/spaces/\(try pathID(spaceID))/channels/\(try pathID(channelID))/overwrites")
+        return response.overwrites
+    }
+
+    public func setChannelOverwrite(spaceID: String, channelID: String, overwrite: ChannelOverwrite) async throws -> ChannelOverwrite {
+        let path = "api/spaces/\(try pathID(spaceID))/channels/\(try pathID(channelID))/overwrites/\(overwrite.type.rawValue)/\(try pathID(overwrite.targetId))"
+        return try await request(path, method: "PUT", body: OverwriteInput(allow: overwrite.allow, deny: overwrite.deny))
+    }
+
+    public func deleteChannelOverwrite(spaceID: String, channelID: String, kind: ChannelOverwrite.Kind, targetID: String) async throws {
+        let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/channels/\(try pathID(channelID))/overwrites/\(kind.rawValue)/\(try pathID(targetID))", method: "DELETE")
+    }
+
+    /// Newest first, 50 per page; `before` is the previous page's `next`.
+    public func auditLog(spaceID: String, before: String? = nil) async throws -> AuditLogPage {
+        var path = "api/spaces/\(try pathID(spaceID))/audit-log"
+        if let before, !before.isEmpty {
+            guard before.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { throw APIError(status: 400, message: "Invalid cursor.") }
+            path += "?before=\(before)"
+        }
+        return try await request(path)
     }
 
     public func channelMembers(spaceID: String, channelID: String) async throws -> [Member] {

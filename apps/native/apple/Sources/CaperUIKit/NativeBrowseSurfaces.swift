@@ -176,8 +176,10 @@ final class NativeChannelView: UIStackView {
     private func menu() -> [UIMenuElement] {
         guard let channel else { return [] }
         var items: [UIMenuElement] = []
-        if model.isOwner {
-            if !channel.private, model.detail?.space.demo != true { items.append(UIAction(title: "Invite people…", image: UIImage(systemName: "person.badge.plus")) { [show] _ in show(.invitePeople(spaceID: channel.spaceId, channelID: channel.id)) }) }
+        if !channel.private, model.detail?.space.demo != true, model.can(Permission.createInvites) {
+            items.append(UIAction(title: "Invite people…", image: UIImage(systemName: "person.badge.plus")) { [show] _ in show(.invitePeople(spaceID: channel.spaceId, channelID: channel.id)) })
+        }
+        if model.canOpenChannelSettings {
             items.append(UIAction(title: "Channel settings", image: UIImage(systemName: "gearshape")) { [show] _ in show(.manageChannel(channel)) })
         }
         if model.account != nil { items.append(UIMenu(options: .displayInline, children: NotificationMenus.channel(model, channel: channel))) }
@@ -326,6 +328,7 @@ private final class NativeVoiceCard: UIView {
         speaker.backgroundColor = UIColor(VoicePresentation.callControlFill)
         mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic")?.resized(to: 18), for: .normal)
         mute.accessibilityLabel = model.voice.muted ? "Unmute microphone" : "Mute microphone"; mute.accessibilityValue = model.voice.muted ? "Muted" : "On"
+        mute.isEnabled = !model.voice.speakBlocked; mute.accessibilityHint = model.voice.speakBlocked ? VoiceClient.speakBlockedHelp : nil
         deafen.setImage(UIKitStyle.icon(model.voice.deafened ? "headphone-off" : "headphones")?.resized(to: 18), for: .normal)
         deafen.accessibilityLabel = model.voice.deafened ? "Undeafen audio" : "Deafen audio"; deafen.accessibilityValue = model.voice.deafened ? "Deafened" : "On"
         mute.tintColor = model.voice.muted ? UIKitStyle.voiceOff : UIKitStyle.text
@@ -691,6 +694,7 @@ final class NativeVoiceStripController: UIViewController {
         }
         mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic")?.resized(to: 18), for: .normal)
         mute.accessibilityLabel = model.voice.muted ? "Unmute microphone" : "Mute microphone"; mute.accessibilityValue = model.voice.muted ? "Muted" : "On"
+        mute.isEnabled = !model.voice.speakBlocked; mute.accessibilityHint = model.voice.speakBlocked ? VoiceClient.speakBlockedHelp : nil
         let people = VoicePresentation.people(model)
         let faceData: [(String, String, Int?, CaperPicture?)] = own ? people.map { ($0.id, $0.name, $0.avatarID, $0.picture) } : occupants.prefix(2).map { ($0.id, $0.name, $0.avatarId, $0.avatarPicture) }
         let slots = view.bounds.width >= 460 ? 5 : view.bounds.width >= 360 ? 3 : 2

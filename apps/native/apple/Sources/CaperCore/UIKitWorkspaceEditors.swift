@@ -25,23 +25,38 @@ import UIKit
         invite = Self.button("Invite") { [state] in state.invite() }
         people.changed = { [state] in state.username = $0 }; people.submit = { [state] in state.invite() }
         people.heightChanged = { [weak self] in self?.parent?.view.setNeedsLayout() }
-        if !state.inviteOnly { [Self.label("Space name", bold: true), name, save!].forEach(body.addArrangedSubview) }
+        // Each section shows for the bits that use it (docs/media.md, "Space permissions").
+        let model = state.model
+        if !state.inviteOnly, !state.managing || state.canRename { [Self.label("Space name", bold: true), name, save!].forEach(body.addArrangedSubview) }
         if state.managing {
-            if !state.inviteOnly, state.model.detail?.space.demo != true {
-                body.addArrangedSubview(UIKitSpaceIcon(model: state.model, present: { [weak self] in self?.present($0, animated: false) }))
+            if !state.inviteOnly, model.detail?.space.demo != true, state.canRename {
+                body.addArrangedSubview(UIKitSpaceIcon(model: model, present: { [weak self] in self?.present($0, animated: false) }))
             }
-            if !state.inviteOnly, let space = state.model.detail?.space, space.demo != true {
-                body.addArrangedSubview(UIKitSpaceEmoji(model: state.model, spaceID: space.id, present: { [weak self] in self?.present($0, animated: false) }))
+            // Custom emoji: no bit here; the emoji API reports canCreate/canManage itself.
+            if !state.inviteOnly, let space = model.detail?.space, space.demo != true {
+                body.addArrangedSubview(UIKitSpaceEmoji(model: model, spaceID: space.id, present: { [weak self] in self?.present($0, animated: false) }))
             }
-            let links = UIKitInviteLinks(state: NativeInviteLinks(model: state.model, showsDefault: state.inviteOnly, channelID: channelID), present: { [weak self] in self?.present($0, animated: false) })
-            body.addArrangedSubview(links)
+            if model.canSeeInvitations {
+                let links = UIKitInviteLinks(state: NativeInviteLinks(model: model, showsDefault: state.inviteOnly, channelID: channelID), present: { [weak self] in self?.present($0, animated: false) })
+                body.addArrangedSubview(links)
+            }
             if !state.inviteOnly {
-                body.addArrangedSubview(UIKitVanityLink(state: NativeVanityLink(model: state.model), present: { [weak self] in self?.present($0, animated: false) }))
-                body.addArrangedSubview(UIKitJoinMessages(state: NativeJoinMessages(model: state.model)))
+                if model.can(Permission.viewSettings) || model.can(Permission.manageInvites) {
+                    body.addArrangedSubview(UIKitVanityLink(state: NativeVanityLink(model: model), present: { [weak self] in self?.present($0, animated: false) }))
+                }
+                if model.can(Permission.manageSpace) { body.addArrangedSubview(UIKitJoinMessages(state: NativeJoinMessages(model: model))) }
+                if model.detail?.space.demo != true, model.can(Permission.manageRoles) || model.can(Permission.viewSettings) {
+                    body.addArrangedSubview(UIKitSpaceRoles(state: NativeSpaceRoles(model: model)))
+                }
+                if model.detail?.space.demo != true, model.can(Permission.viewAuditLog) {
+                    body.addArrangedSubview(UIKitAuditLog(state: NativeAuditLog(model: model)))
+                }
             }
             membership.axis = .vertical; membership.spacing = 12
-            [membership, Self.label("Invite by username", size: 14, bold: true), people, invite!, results].forEach(body.addArrangedSubview)
-            if !state.inviteOnly {
+            body.addArrangedSubview(membership)
+            if state.canInvite { [Self.label("Invite by username", size: 14, bold: true), people, invite!, results].forEach(body.addArrangedSubview) }
+            // Only the owner deletes the space.
+            if !state.inviteOnly, model.isOwner {
                 body.addArrangedSubview(Self.label("Delete this space and all its channels for every member."))
                 body.addArrangedSubview(Self.button("Delete space", icon: "trash") { [weak self] in
                     guard let self, !self.state.pending else { return }
@@ -70,15 +85,21 @@ import UIKit
         guard memberPending == nil || shownMembers != members || shownInvitations != invitations || memberPending != state.pending else { return }
         shownMembers = members; shownInvitations = invitations; memberPending = state.pending
         membership.arrangedSubviews.forEach { membership.removeArrangedSubview($0); $0.removeFromSuperview() }
-        membership.addArrangedSubview(Self.label("Pending invitations  \(invitations.count)", size: 14, bold: true))
-        for member in invitations {
-            membership.addArrangedSubview(Self.workspaceMember(member, action: "Cancel", enabled: !state.pending) { [state] in state.run { try await state.model.cancelSpaceInvitation(member) } })
+        let model = state.model
+        if model.canSeeInvitations {
+            membership.addArrangedSubview(Self.label("Pending invitations  \(invitations.count)", size: 14, bold: true))
+            for member in invitations {
+                membership.addArrangedSubview(Self.workspaceMember(member, action: model.can(Permission.manageInvites) ? "Cancel" : nil, enabled: !state.pending) { [state] in state.run { try await state.model.cancelSpaceInvitation(member) } })
+            }
         }
         if !state.inviteOnly {
             let heading = Self.label("Members  \(members.count)", size: 14, bold: true); heading.accessibilityLabel = "Members \(members.count)"; heading.accessibilityIdentifier = "space-members-heading"
             membership.addArrangedSubview(heading)
             for member in members {
-                membership.addArrangedSubview(Self.workspaceMember(member, action: member.owner ? nil : "Remove", enabled: !state.pending) { [weak self, state] in
+                // Remove members needs a rank above theirs; nobody removes the owner.
+                membership.addArrangedSubview(Self.workspaceMember(member, action: model.canRemove(member) ? "Remove" : nil, enabled: !state.pending,
+                                                                   color: model.detail?.roleColor(of: member),
+                                                                   roles: NativeMemberRoles.shows(model, member: member) ? UIKitMemberRoles.menu(model, member: member) : nil) { [weak self, state] in
                     self?.confirm("Remove \(member.displayName)?", detail: "They’ll lose access to \(state.name ?? "this space") and its channels. You can invite them again later.", action: "Remove") { try await state.model.removeSpaceMember(member) }
                 })
             }
@@ -133,8 +154,18 @@ import UIKit
         people.changed = { [state] in state.username = $0 }; people.submit = { [state] in state.invite() }; people.heightChanged = { [weak self] in self?.parent?.view.setNeedsLayout() }
         for stack in [membership, members, invitations] { stack.axis = .vertical; stack.spacing = 12 }
         [memberHeading, memberFailure, retry!, people, invite!, memberStatus, members, pendingHeading, invitations].forEach(membership.addArrangedSubview)
-        [Self.label("Channel name", bold: true), name, Self.label("Channels are where conversations happen around a topic. Use a name that is easy to find and understand."),
-         categoryHeading, categoryPicker!, toggle, privacyDetail, failure, membership, delete!, save!].forEach(body.addArrangedSubview)
+        // Name, privacy, category and Delete need Manage channels; Permissions
+        // shows with View settings or Manage roles (docs/media.md, "Space permissions").
+        let manages = state.channel == nil || state.canManage
+        if manages {
+            [Self.label("Channel name", bold: true), name, Self.label("Channels are where conversations happen around a topic. Use a name that is easy to find and understand."),
+             categoryHeading, categoryPicker!, toggle, privacyDetail].forEach(body.addArrangedSubview)
+        }
+        [failure, membership].forEach(body.addArrangedSubview)
+        if let channel = state.channel, state.model.can(Permission.viewSettings) || state.model.can(Permission.manageRoles) {
+            body.addArrangedSubview(UIKitChannelPermissions(state: NativeChannelPermissions(model: state.model, channel: channel)))
+        }
+        if manages { [delete!, save!].forEach(body.addArrangedSubview) }
         observe(); Task { [state] in await state.loadMembers() }
     }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); if state.channel == nil { name.becomeFirstResponder() } }
@@ -170,7 +201,9 @@ import UIKit
         save.configuration?.title = state.pending ? (state.channel == nil ? "Creating…" : "Saving…") : state.channel == nil ? "Create channel" : "Save changes"
         save.isEnabled = state.canSave; reset.isEnabled = !state.pending
         delete.isHidden = state.channel == nil; delete.isEnabled = !state.pending
-        failure.text = state.error; failure.isHidden = state.error == nil; membership.isHidden = state.channel?.private != true
+        failure.text = state.error; failure.isHidden = state.error == nil; membership.isHidden = state.channel?.private != true || !state.canSeeGrants
+        // Private-channel grants: Manage roles adds and removes people.
+        people.isHidden = !state.canGrant; invite.isHidden = !state.canGrant
         people.candidates = state.candidates; people.editable = !state.loadingMembers && state.membersError == nil
         if people.text != state.username { people.setText(state.username) }
         invite.isEnabled = people.editable && !state.pending && WorkspaceValidation.usernameError(state.username) == nil
@@ -185,11 +218,12 @@ import UIKit
         shownMembers = next; shownInvitations = pending; memberEnabled = enabled
         for stack in [members, invitations] { stack.arrangedSubviews.forEach { stack.removeArrangedSubview($0); $0.removeFromSuperview() } }
         for member in next {
-            members.addArrangedSubview(Self.workspaceMember(member, action: member.owner ? nil : "Remove", enabled: enabled) { [weak self, state] in
+            members.addArrangedSubview(Self.workspaceMember(member, action: member.owner || !state.canGrant ? nil : "Remove", enabled: enabled,
+                                                            color: state.model.detail?.roleColor(of: member)) { [weak self, state] in
                 self?.confirm("Remove \(member.displayName) from #\(state.channel?.name ?? "channel")?", detail: "They’ll lose access to this private channel. You can add them again later.", action: "Remove") { try await state.remove(member) }
             })
         }
-        for member in pending { invitations.addArrangedSubview(Self.workspaceMember(member, action: "Cancel", enabled: enabled) { [state] in state.run { try await state.remove(member) } }) }
+        for member in pending { invitations.addArrangedSubview(Self.workspaceMember(member, action: state.canGrant ? "Cancel" : nil, enabled: enabled) { [state] in state.run { try await state.remove(member) } }) }
     }
     private func confirm(_ title: String, detail: String, action: String, perform: @escaping () async throws -> Void) {
         guard !state.pending else { return }
@@ -271,11 +305,20 @@ extension UIKitMessageDialog {
         field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont(name: "Figtree-Regular", size: 14) ?? .systemFont(ofSize: 14)); field.adjustsFontForContentSizeCategory = true
         field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true; return field
     }
-    static func workspaceMember(_ member: Member, action: String?, enabled: Bool, perform: @escaping () -> Void) -> UIView {
+    /// `color`: the member's highest colored role; `roles`: their Roles checkboxes, as a menu button.
+    static func workspaceMember(_ member: Member, action: String?, enabled: Bool, color: Int? = nil, roles: UIMenu? = nil,
+                                perform: @escaping () -> Void) -> UIView {
         let avatar = UIKitAvatar(side: 30); avatar.show(name: member.displayName, avatarID: member.avatarId, picture: member.avatarPicture)
-        let names = UIStackView(arrangedSubviews: [label(member.displayName, size: 12, bold: true), label("@\(member.username)\(member.owner ? " · Owner" : "")", size: 11)])
+        let title = label(member.displayName, size: 12, bold: true)
+        if let color { title.textColor = UIColor(caperRGB: color) }
+        let names = UIStackView(arrangedSubviews: [title, label("@\(member.username)\(member.owner ? " · Owner" : "")", size: 11)])
         names.axis = .vertical; names.spacing = 1
         let row = UIStackView(arrangedSubviews: [avatar, names]); row.spacing = 10; row.alignment = .center
+        if let roles {
+            let button = button(NativeMemberRoles.title) {}; button.showsMenuAsPrimaryAction = true; button.menu = roles
+            button.isEnabled = enabled; button.accessibilityLabel = "Roles for \(member.displayName)"
+            button.setContentHuggingPriority(.required, for: .horizontal); row.addArrangedSubview(button)
+        }
         if let action { let button = button(action, action: perform); button.isEnabled = enabled; button.setContentHuggingPriority(.required, for: .horizontal); row.addArrangedSubview(button) }
         return row
     }

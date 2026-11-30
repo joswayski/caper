@@ -362,7 +362,8 @@ public final class AppModel {
     private var detailSnapshot: SpaceDetail?
     public var detail: SpaceDetail? {
         get { detailSnapshot.map { profileUpdates.apply($0) }?.withProfile(account) }
-        set { detailSnapshot = newValue }
+        // A payload without bits (an older server, a partial rebuild) keeps the ones it had.
+        set { detailSnapshot = newValue?.keepingPermissions(of: detailSnapshot) }
     }
     public var selectedSpaceID: String?
     public var selectedChannelID: String? { didSet { if selectedChannelID != oldValue {
@@ -850,6 +851,7 @@ public final class AppModel {
             Task { await self.refreshUnreadSpaces() }
         }
         chatModel.viewerAccountID = { [weak self] in self?.account?.id }
+        chatModel.spacePermissionBits = { [weak self] id in self?.spaceChannelPermissions(channelID: id) }
         chatModel.draftDefaults = landingDefaults
         chatModel.viewerProfile = { [weak self] in self?.account }
         chatModel.reactionAdded = { [weak self] in self?.refreshQuickReactions() }
@@ -1171,6 +1173,7 @@ public final class AppModel {
         switch event {
         case .person(let person): applyProfileUpdate(person)
         case .space(let space): applySpaceUpdate(space)
+        case .spacePermissions(let spaceID): applySpacePermissions(spaceID)
         case .notificationRetracted(let messageID): retractNotification?(messageID)
         case .notificationsUpdated(let settings): applyNotificationsUpdate(settings)
         case .draftUpdated(let draft): chat.receiveServerDraft(draft)
@@ -1215,6 +1218,16 @@ public final class AppModel {
         detailSnapshot = detailSnapshot?.applying(update)
         visited = visited.mapValues { PreparedNavigation(detail: $0.detail?.applying(update), channelID: $0.channelID, history: $0.history) }
         chat.renameSpace(id: update.id, name: update.name)
+    }
+
+    /// `space.permissions`: roles, member roles, overwrites or grants changed
+    /// in a space you have. Reload the spaces list and the open space for
+    /// fresh bits; a channel you can no longer see closes as on any refresh.
+    func applySpacePermissions(_ spaceID: String) {
+        guard spaces.contains(where: { $0.id == spaceID }) || detailSnapshot?.space.id == spaceID else { return }
+        invalidateNavigation(spaceID: spaceID)
+        if detailSnapshot?.space.id == spaceID { viewerRoleIDs = nil }
+        Task { await reconcileMembership() }
     }
 
     /// Back to the same saved mascot everywhere.
@@ -2725,6 +2738,8 @@ public final class AppModel {
     }
     var navigationCacheCounts: (prefetches: Int, visited: Int) { (prefetches.count, visited.count) }
 
+    /// The owner as a person: the Owner badge, deleting the space, and the one
+    /// member who can't leave or be removed. Capabilities use `can(_:)`.
     public var isOwner: Bool { account?.id == detail?.space.ownerId }
     public var canCreateSpace: Bool {
         guard account != nil, let limits else { return false }
@@ -2732,28 +2747,29 @@ public final class AppModel {
             && spaces.filter { $0.demo != true }.count < limits.totalSpaces
     }
     public var canCreateChannel: Bool {
-        guard isOwner, let limits, let detail else { return false }
+        guard can(Permission.manageChannels), let limits, let detail else { return false }
         return detail.channels.count < limits.channelsPerSpace
     }
-    /// Owners can add categories up to the server's limit.
+    /// Manage channels adds categories up to the server's limit.
     public var canCreateCategory: Bool {
-        guard isOwner, let detail else { return false }
+        guard can(Permission.manageChannels), let detail else { return false }
         return detail.categories.count < ChannelCategories.limit
     }
-    /// The sidebar's channel groups: owners also see empty categories to fill.
+    /// The sidebar's channel groups: channel managers also see empty categories to fill.
     /// With the space's "Hide muted channels" on, channels muted on their own
     /// leave the list (the open one and your voice channel stay), and a
     /// member's category they empty goes with them.
     public var channelGroups: [ChannelGroup] {
         guard let detail else { return [] }
-        let groups = detail.channelGroups(includeEmpty: isOwner)
+        let manager = can(Permission.manageChannels)
+        let groups = detail.channelGroups(includeEmpty: manager)
         _ = muteExpiryTick
         guard let settings = notificationSettings, settings.hidesMutedChannels(spaceID: detail.space.id) else { return groups }
         var kept = Set(detail.channels.filter { voice.isActive(channelID: $0.id) }.map(\.id))
         if let selectedChannelID { kept.insert(selectedChannelID) }
         return groups.compactMap { group in
             let shown = settings.visibleChannels(group.channels, spaceID: detail.space.id, keeping: kept, now: Date(), id: \.id)
-            if group.category != nil, shown.isEmpty, !group.channels.isEmpty, !isOwner { return nil }
+            if group.category != nil, shown.isEmpty, !group.channels.isEmpty, !manager { return nil }
             return ChannelGroup(category: group.category, channels: shown)
         }
     }
@@ -2767,6 +2783,233 @@ public final class AppModel {
         var change = NotificationOverrideChange()
         change.hideMutedChannels = .some(hide ? true : nil)
         await saveOverride(change, for: .space(spaceID))
+    }
+
+    // MARK: Space permissions
+
+    /// The viewer's bits in `space`, as the server sent them. Before it sends
+    /// any (an older server), the owner holds every bit and anyone else the
+    /// `@everyone` default, so nothing regresses.
+    public func permissions(in space: Space?) -> Int64 {
+        guard let space else { return 0 }
+        return SpacePermissions.parse(space.permissions) ?? SpacePermissions.fallback(owner: account != nil && account?.id == space.ownerId)
+    }
+    /// The viewer's bits in the open space.
+    public var spacePermissions: Int64 { permissions(in: detailSnapshot?.space) }
+    /// Whether the viewer holds `permission` in the open space.
+    // Permission reads use the raw snapshot: bits don't depend on profile overlays, and these run per row.
+    public func can(_ permission: Int64) -> Bool { detailSnapshot != nil && SpacePermissions.has(spacePermissions, permission) }
+    /// Whether the viewer holds `permission` in `space` (a rail menu's space, open or not).
+    public func can(_ permission: Int64, in space: Space) -> Bool {
+        let listed = spaces.first(where: { $0.id == space.id }) ?? space
+        let source: Space? = detailSnapshot?.space.id == space.id ? detailSnapshot?.space : listed
+        return SpacePermissions.has(permissions(in: source), permission)
+    }
+    /// Any bit that opens Space settings.
+    public static let spaceSettingsPermissions: [Int64] = [
+        Permission.manageSpace, Permission.manageRoles, Permission.manageChannels, Permission.viewSettings,
+        Permission.viewAuditLog, Permission.createInvites, Permission.manageInvites, Permission.removeMembers,
+    ]
+    /// Space settings opens for anyone with a bit it shows.
+    public var canOpenSpaceSettings: Bool { Self.spaceSettingsPermissions.contains { can($0) } }
+    public func canOpenSpaceSettings(_ space: Space) -> Bool { Self.spaceSettingsPermissions.contains { can($0, in: space) } }
+    /// Channel settings: renaming, privacy and deleting need Manage channels;
+    /// Permissions opens with View settings or Manage roles.
+    public var canOpenChannelSettings: Bool {
+        can(Permission.manageChannels) || can(Permission.manageRoles) || can(Permission.viewSettings)
+    }
+
+    /// The viewer's bits in `channel`, as the server sent them, or the same
+    /// fallback as the space's before it sends any.
+    public func channelPermissions(_ channel: Channel) -> Int64 {
+        if let bits = SpacePermissions.parse(channel.permissions) { return bits }
+        guard let detail = detailSnapshot, detail.space.id == channel.spaceId else { return SpacePermissions.all }
+        return SpacePermissions.fallback(owner: account != nil && account?.id == detail.space.ownerId)
+    }
+    /// Bits in a conversation by id: the open space's channel, or every bit
+    /// for DMs and anything outside it (the server still checks).
+    public func channelPermissions(channelID: String?) -> Int64 {
+        guard let channelID, let channel = detailSnapshot?.channels.first(where: { $0.id == channelID }) else { return SpacePermissions.all }
+        return channelPermissions(channel)
+    }
+    /// Bits in a channel of the open space; nil for DMs and anything else.
+    public func spaceChannelPermissions(channelID: String) -> Int64? {
+        guard let detail = detailSnapshot, detail.space.demo != true, let channel = detail.channels.first(where: { $0.id == channelID }) else { return nil }
+        return channelPermissions(channel)
+    }
+    public func can(_ permission: Int64, inChannel channelID: String?) -> Bool {
+        SpacePermissions.has(channelPermissions(channelID: channelID), permission)
+    }
+
+    /// The viewer's roles in the open space: their row in the member list, or
+    /// the one `loadViewerRoles` found in a large space.
+    @ObservationIgnored private var viewerRoleIDs: (spaceID: String, ids: [String])?
+    public var viewerRoles: [String]? {
+        guard let detail = detailSnapshot, let account else { return nil }
+        if let row = detail.members.first(where: { $0.id == account.id }), let ids = row.roleIds { return ids }
+        return viewerRoleIDs.flatMap { $0.spaceID == detail.space.id ? $0.ids : nil }
+    }
+    /// Your rank: your highest role's position; the owner outranks everyone.
+    public var viewerRank: Int {
+        guard let detail = detailSnapshot else { return 0 }
+        return account?.id == detail.space.ownerId ? Int.max : detail.rank(roleIds: viewerRoles)
+    }
+    /// Finds your roles when a large space's first page doesn't list you.
+    public func loadViewerRoles() async {
+        guard let detail, let account, let username = account.username,
+              !detail.members.contains(where: { $0.id == account.id }) else { return }
+        let attempt = generation
+        guard let page = try? await api.spaceMemberPage(spaceID: detail.space.id, query: username), generation == attempt,
+              let row = page.members.first(where: { $0.id == account.id }) else { return }
+        viewerRoleIDs = (detail.space.id, row.roleIds ?? [])
+        rolesRevision += 1
+    }
+    /// Bumped when roles or your roles load, so role views re-render.
+    public private(set) var rolesRevision = 0
+    /// Manage roles edits `@everyone` and roles below your rank (the owner: all).
+    public func canEdit(role: SpaceRole) -> Bool {
+        _ = rolesRevision
+        guard can(Permission.manageRoles) else { return false }
+        return isOwner || role.everyone || role.position < viewerRank
+    }
+    /// Roles you can give or take away: below your rank, never `@everyone`.
+    public var assignableRoles: [SpaceRole] {
+        (detail?.orderedRoles ?? []).filter { !$0.everyone && canEdit(role: $0) }
+    }
+    /// Bits you may grant: only those you hold.
+    public func canGrant(_ permission: Int64) -> Bool { SpacePermissions.has(spacePermissions, permission) }
+    /// Remove members needs a rank above theirs; nobody removes the owner.
+    public func canRemove(_ member: Member) -> Bool {
+        guard can(Permission.removeMembers), !member.owner, member.id != account?.id, let detail else { return false }
+        _ = rolesRevision
+        return isOwner || detail.rank(roleIds: member.roleIds) < viewerRank
+    }
+
+    /// After a role change here: the open space again for its roles and bits.
+    private func reloadPermissions(spaceID: String) async {
+        invalidateNavigation(spaceID: spaceID)
+        await reconcileMembership()
+    }
+
+    public func createRole(name: String, color: Int?, permissions: Int64?, template: String?) async throws -> SpaceRole {
+        guard let id = detail?.space.id, can(Permission.manageRoles) else { throw CancellationError() }
+        let attempt = generation
+        let role = try await api.createRole(spaceID: id, name: name, color: color, permissions: permissions, template: template)
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        if var current = detailSnapshot, current.space.id == id {
+            current.roles = (current.roles.filter { $0.id != role.id } + [role]).sorted { $0.everyone != $1.everyone ? !$0.everyone : $0.position > $1.position }
+            detailSnapshot = current
+        }
+        await reloadPermissions(spaceID: id)
+        return role
+    }
+
+    /// `color` nil leaves it, `.some(nil)` clears it.
+    public func updateRole(_ role: SpaceRole, name: String?, color: Int??, permissions: Int64?) async throws -> SpaceRole {
+        guard let id = detail?.space.id, can(Permission.manageRoles) else { throw CancellationError() }
+        let attempt = generation
+        let updated = try await api.updateRole(spaceID: id, roleID: role.id, name: role.everyone ? nil : name, color: color, permissions: permissions)
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        if var current = detailSnapshot, current.space.id == id {
+            current.roles = current.roles.map { $0.id == updated.id ? updated : $0 }
+            detailSnapshot = current
+        }
+        await reloadPermissions(spaceID: id)
+        return updated
+    }
+
+    public func deleteRole(_ role: SpaceRole) async throws {
+        guard let id = detail?.space.id, can(Permission.manageRoles), !role.everyone else { throw CancellationError() }
+        let attempt = generation
+        try await api.deleteRole(spaceID: id, roleID: role.id)
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        if var current = detailSnapshot, current.space.id == id {
+            current.roles.removeAll { $0.id == role.id }
+            detailSnapshot = current.with(members: current.members.map { member in
+                var member = member; member.roleIds = member.roleIds?.filter { $0 != role.id }; return member
+            })
+        }
+        await reloadPermissions(spaceID: id)
+    }
+
+    /// `ids`: every role but `@everyone`, highest first.
+    public func reorderRoles(_ ids: [String]) async throws {
+        guard let id = detail?.space.id, can(Permission.manageRoles) else { throw CancellationError() }
+        let attempt = generation
+        if var current = detailSnapshot, current.space.id == id {
+            // Show the new order at once; positions count down to 1 above @everyone.
+            let byID = Dictionary(current.roles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var ordered = ids.compactMap { byID[$0] }
+            for index in ordered.indices { ordered[index].position = ordered.count - index }
+            current.roles = ordered + current.roles.filter(\.everyone)
+            detailSnapshot = current
+        }
+        do { try await api.reorderRoles(spaceID: id, roleIDs: ids) } catch {
+            if generation == attempt { await reloadPermissions(spaceID: id) }
+            throw error
+        }
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        await reloadPermissions(spaceID: id)
+    }
+
+    /// Sets `member`'s roles; roles at or above your rank stay as they were.
+    @discardableResult
+    public func setMemberRoles(_ member: Member, roleIds: [String]) async throws -> [String] {
+        guard let id = detail?.space.id, can(Permission.manageRoles) else { throw CancellationError() }
+        let attempt = generation
+        let saved = try await api.setMemberRoles(spaceID: id, userID: member.id, roleIDs: roleIds)
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        if let current = detailSnapshot, current.space.id == id {
+            detailSnapshot = current.with(members: current.members.map { row in
+                guard row.id == member.id else { return row }
+                var row = row; row.roleIds = saved; return row
+            })
+        }
+        if member.id == account?.id { await reloadPermissions(spaceID: id) }
+        return saved
+    }
+
+    public func channelOverwrites(_ channel: Channel) async throws -> [ChannelOverwrite] {
+        guard let id = detail?.space.id, can(Permission.viewSettings) || can(Permission.manageRoles) else { throw CancellationError() }
+        let attempt = generation
+        let overwrites = try await api.channelOverwrites(spaceID: id, channelID: channel.id)
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        return overwrites
+    }
+
+    /// Saves one overwrite; both lists empty removes it (nil).
+    public func setChannelOverwrite(_ channel: Channel, _ overwrite: ChannelOverwrite) async throws -> ChannelOverwrite? {
+        guard let id = detail?.space.id, can(Permission.manageRoles) else { throw CancellationError() }
+        let attempt = generation
+        let saved: ChannelOverwrite?
+        if overwrite.allowBits == 0 && overwrite.denyBits == 0 {
+            do { try await api.deleteChannelOverwrite(spaceID: id, channelID: channel.id, kind: overwrite.type, targetID: overwrite.targetId) }
+            catch let error as APIError where error.status == 404 {}
+            saved = nil
+        } else {
+            saved = try await api.setChannelOverwrite(spaceID: id, channelID: channel.id, overwrite: overwrite)
+        }
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        await reloadPermissions(spaceID: id)
+        return saved
+    }
+
+    public func deleteChannelOverwrite(_ channel: Channel, _ overwrite: ChannelOverwrite) async throws {
+        guard let id = detail?.space.id, can(Permission.manageRoles) else { throw CancellationError() }
+        let attempt = generation
+        do { try await api.deleteChannelOverwrite(spaceID: id, channelID: channel.id, kind: overwrite.type, targetID: overwrite.targetId) }
+        catch let error as APIError where error.status == 404 {}
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        await reloadPermissions(spaceID: id)
+    }
+
+    /// One page of the open space's audit log, newest first.
+    public func auditLog(before: String? = nil) async throws -> AuditLogPage {
+        guard let id = detail?.space.id, can(Permission.viewAuditLog) else { throw CancellationError() }
+        let attempt = generation
+        let page = try await api.auditLog(spaceID: id, before: before)
+        guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
+        return page
     }
     /// Category ids this device keeps collapsed, across spaces and launches.
     public private(set) var collapsedCategoryIDs: Set<String> = ChannelCategories.savedCollapsed()
@@ -2871,7 +3114,7 @@ public final class AppModel {
     }
 
     public func loadSpaceInvitations() async throws {
-        guard let id = detail?.space.id, isOwner else { pendingMembers = []; return }
+        guard let id = detail?.space.id, canSeeInvitations else { pendingMembers = []; return }
         let attempt = generation
         let members = try await fetchingProfiles({ try await api.spaceInvitations(spaceID: id) }, people: { $0.map(\.profile) })
         guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
@@ -3025,9 +3268,12 @@ public final class AppModel {
         await navigate(space: space, channelID: result.channelId)
     }
 
-    /// The open space's live links, newest first (owners only).
+    /// Invite links and pending invitations: View settings, Create invites or Manage invites.
+    public var canSeeInvitations: Bool { can(Permission.viewSettings) || can(Permission.createInvites) || can(Permission.manageInvites) }
+
+    /// The open space's live links, newest first.
     public func loadInviteLinks() async throws -> [InviteLink] {
-        guard let id = detail?.space.id, isOwner else { return [] }
+        guard let id = detail?.space.id, canSeeInvitations else { return [] }
         let attempt = generation
         let links = try await api.inviteLinks(spaceID: id)
         guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
@@ -3035,7 +3281,7 @@ public final class AppModel {
     }
 
     public func defaultInviteLink(channelID: String? = nil) async throws -> InviteLink {
-        guard let id = detail?.space.id, isOwner else { throw CancellationError() }
+        guard let id = detail?.space.id, can(Permission.createInvites) else { throw CancellationError() }
         let attempt = generation
         let link = try await api.defaultInviteLink(spaceID: id, channelID: channelID)
         guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
@@ -3043,7 +3289,7 @@ public final class AppModel {
     }
 
     public func createInviteLink(channelID: String?, maxAge: Int?, maxUses: Int?) async throws -> InviteLink {
-        guard let id = detail?.space.id, isOwner else { throw CancellationError() }
+        guard let id = detail?.space.id, can(Permission.createInvites) else { throw CancellationError() }
         let attempt = generation
         let link = try await api.createInviteLink(spaceID: id, channelID: channelID, maxAge: maxAge, maxUses: maxUses)
         guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
@@ -3051,7 +3297,7 @@ public final class AppModel {
     }
 
     public func regenerateInviteLink(_ current: InviteLink) async throws -> InviteLink {
-        guard let id = detail?.space.id, isOwner else { throw CancellationError() }
+        guard let id = detail?.space.id, can(Permission.manageInvites) else { throw CancellationError() }
         let attempt = generation
         let link = try await api.regenerateInviteLink(spaceID: id, code: current.code)
         guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
@@ -3059,7 +3305,7 @@ public final class AppModel {
     }
 
     public func revokeInviteLink(_ link: InviteLink) async throws {
-        guard let id = detail?.space.id, isOwner else { throw CancellationError() }
+        guard let id = detail?.space.id, can(Permission.manageInvites) else { throw CancellationError() }
         let attempt = generation
         try await api.revokeInviteLink(spaceID: id, code: link.code)
         guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
@@ -3068,7 +3314,8 @@ public final class AppModel {
     /// The open space's vanity link: `change` nil loads it, `.some(nil)` turns
     /// it off, and `.some(name)` claims `name`. Returns the name in effect.
     public func vanityLink(change: String?? = nil) async throws -> String? {
-        guard let id = detail?.space.id, isOwner else { throw CancellationError() }
+        guard let id = detail?.space.id, change == nil ? can(Permission.viewSettings) || can(Permission.manageInvites) : can(Permission.manageInvites)
+        else { throw CancellationError() }
         let attempt = generation
         let code: String?
         switch change {
@@ -3080,11 +3327,11 @@ public final class AppModel {
         return code
     }
 
-    /// Where the open space's "joined the space" messages go (owner only): a
+    /// Where the open space's "joined the space" messages go (Manage space): a
     /// public channel's id, or nil for Off. The space's detail keeps the
     /// channel the server saved.
     public func setJoinChannel(_ channelID: String?) async throws {
-        guard let id = detail?.space.id, isOwner else { throw CancellationError() }
+        guard let id = detail?.space.id, can(Permission.manageSpace) else { throw CancellationError() }
         let attempt = generation
         let saved = try await api.setJoinChannel(spaceID: id, channelID: channelID)
         guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
@@ -3329,8 +3576,10 @@ public final class AppModel {
         if let current = detail {
             let channels = current.channels.compactMap { item -> Channel? in
                 guard item.id == channel.id else { return item }
-                if item.private && !isOwner { return nil }
-                return Channel(id: item.id, spaceId: item.spaceId, name: item.name, private: item.private, joined: false, categoryId: item.categoryId)
+                // Only Administrator (the owner holds it) keeps seeing a private channel it left.
+                if item.private && !can(Permission.administrator) { return nil }
+                return Channel(id: item.id, spaceId: item.spaceId, name: item.name, private: item.private, joined: false, categoryId: item.categoryId,
+                               permissions: item.permissions)
             }
             replace(detail: current.with(channels: channels))
         }
@@ -3373,7 +3622,15 @@ public final class AppModel {
 
     private func replace(detail: SpaceDetail) {
         self.detail = detail
-        spaces = spaces.map { $0.id == detail.space.id ? detail.space : $0 }
+        spaces = spaces.map { $0.id == detail.space.id ? detail.space.keepingPermissions(of: $0) : $0 }
+        // A call here follows the channel's Speak and Stream bits as they change.
+        if detail.space.demo != true, let callID = voice.context?.channelID, voice.context?.spaceID == detail.space.id,
+           let channel = self.detail?.channels.first(where: { $0.id == callID }) {
+            let bits = channelPermissions(channel)
+            let speak = SpacePermissions.has(bits, Permission.speak)
+            if speak != voice.speakAllowed { Task { await voice.setSpeakAllowed(speak) } }
+            voice.setStreamAllowed(SpacePermissions.has(bits, Permission.stream))
+        }
         let attempt = generation
         Task { [weak self] in
             guard let self, self.generation == attempt, self.detail?.space.id == detail.space.id else { return }
@@ -3443,8 +3700,10 @@ public final class AppModel {
             if visitVoicePresence.unavailableChannels.contains(channel.id) { return false }
             return voiceAvailability[channel.id]
         }
-        guard let detail, detail.channels.contains(where: { $0.id == channel.id }) else { return nil }
+        guard let detail, let current = detail.channels.first(where: { $0.id == channel.id }) else { return nil }
         if voicePresence.unavailableChannels.contains(channel.id) { return false }
+        // Joining voice needs Connect in the channel.
+        if detail.space.demo != true, !SpacePermissions.has(channelPermissions(current), Permission.connect) { return false }
         return voiceAvailability[detail.space.demo == true ? "general" : channel.id]
     }
 
@@ -3498,6 +3757,7 @@ public final class AppModel {
         if isVisitVoice(channel), let visit { await joinVisitVoice(visit); return }
         guard pendingVoiceChannelID == nil, voice.phase != .joining, voice.phase != .reconnecting,
               voice.phase != .leaving, let detail, channel.joined, detail.channels.contains(where: { $0.id == channel.id && $0.joined }),
+              detail.space.demo == true || can(Permission.connect, inChannel: channel.id),
               voice.context?.channelID != channel.id || voice.phase == .idle || voice.phase == .failed else { return }
         voiceJoinGeneration += 1
         let joinAttempt = voiceJoinGeneration
@@ -3527,6 +3787,9 @@ public final class AppModel {
                   account?.id == ownerID, self.detail?.space.id == space.id,
                   self.detail?.channels.contains(where: { $0.id == channel.id && $0.joined }) == true else { return }
             if voice.phase != .idle && voice.phase != .failed { voice.leaveImmediately() }
+            // Without Speak you join muted and stay muted; without Stream Share screen hides.
+            await voice.setSpeakAllowed(space.demo == true || can(Permission.speak, inChannel: channel.id))
+            voice.setStreamAllowed(space.demo == true || can(Permission.stream, inChannel: channel.id))
             await voice.join(channelID: space.demo == true ? nil : channel.id,
                              context: VoiceContext(channelID: channel.id, channelName: channel.name,
                                                    spaceID: space.id, spaceName: space.name),
@@ -4103,6 +4366,7 @@ extension AppModel {
                 return
             }
             if voice.phase != .idle && voice.phase != .failed { voice.leaveImmediately() }
+            await voice.setSpeakAllowed(true); voice.setStreamAllowed(true)
             await voice.join(channelID: visit.channelID,
                              context: VoiceContext(channelID: visit.channelID, channelName: visit.channelName,
                                                    spaceID: visit.spaceID, spaceName: visit.spaceName),
@@ -4168,6 +4432,7 @@ extension AppModel {
                 return
             }
             if voice.phase != .idle && voice.phase != .failed { voice.leaveImmediately() }
+            await voice.setSpeakAllowed(true); voice.setStreamAllowed(true)
             await voice.join(channelID: id,
                              context: VoiceContext(channelID: id, channelName: current.title, spaceID: "", spaceName: "", direct: true),
                              name: account?.displayName ?? "Guest", joinStartedAt: clicked,
@@ -4365,10 +4630,11 @@ public final class ChatModel {
         get { composerTarget(inThread: true).flatMap { attachmentNotices[$0] } }
         set { if let target = composerTarget(inThread: true) { attachmentNotices[target] = newValue } }
     }
-    public var canAttach: Bool { uploadsEnabled && !isPreview && session != nil && channelID != nil && !loadFailed }
+    public var canAttach: Bool { uploadsEnabled && !isPreview && session != nil && channelID != nil && !loadFailed && canAttachFiles }
     /// Every client's wording for a disabled attach control: checking while
     /// usage or the conversation loads, otherwise unavailable.
     public var attachUnavailableReason: String {
+        !canAttachFiles ? "You don't have permission to attach files here" :
         (uploadsChecked && !uploadsEnabled) || isPreview || channelID == nil || loadFailed ? "File uploads are unavailable" : "Checking file uploads…"
     }
     /// Failed files may be retried by Send; initial uploads must settle first.
@@ -4380,7 +4646,7 @@ public final class ChatModel {
     /// Whether Send can be pressed now. Unlike `canSubmit`, files may still be
     /// preparing or uploading: `send` waits for them, as web and Android do.
     public func canPressSend(inThread: Bool) -> Bool {
-        if uploadSubmission != nil || delivery.rejected { return false }
+        if uploadSubmission != nil || delivery.rejected || !canSendMessages { return false }
         let root = inThread ? threadRootID : nil
         if inThread && root == nil { return false }
         // While an earlier message is in flight, a new draft queues behind it.
@@ -4625,6 +4891,23 @@ public final class ChatModel {
     public var canInteract: Bool {
         !isPreview && currentAuthor != nil && !(directPeerID.map { blockedAuthorIDs.contains($0) } ?? false)
     }
+    /// The viewer's bits in a space channel, nil for DMs; kept by `AppModel`
+    /// from the bits the server sends (read live, so views follow changes).
+    @ObservationIgnored public var spacePermissionBits: (String) -> Int64? = { _ in nil }
+    /// The open conversation's bits: every bit outside a space.
+    public var permissions: Int64 { channelID.flatMap(spacePermissionBits) ?? SpacePermissions.all }
+    public func allows(_ permission: Int64) -> Bool { SpacePermissions.has(permissions, permission) }
+    /// Without Send messages the composer becomes `SpacePermissions.cannotSend`.
+    public var canSendMessages: Bool { allows(Permission.sendMessages) }
+    /// Attachments and GIFs.
+    public var canAttachFiles: Bool { canSendMessages && allows(Permission.attachFiles) }
+    /// Adding a reaction; removing your own is always allowed.
+    public var canAddReactions: Bool { canInteract && allows(Permission.addReactions) }
+    public var canPinMessages: Bool { canInteract && allows(Permission.pinMessages) }
+    /// Deleting other people's messages, only ever in a space channel.
+    public var canManageMessages: Bool {
+        canInteract && channelID.flatMap(spacePermissionBits).map { SpacePermissions.has($0, Permission.manageMessages) } == true
+    }
     /// The signed-in account, also while previewing without a chat session.
     @ObservationIgnored public var viewerAccountID: () -> String? = { nil }
     @ObservationIgnored var viewerProfile: () -> Account? = { nil }
@@ -4732,7 +5015,7 @@ public final class ChatModel {
     }
 
     func canEdit(_ message: ChatMessage) -> Bool {
-        message.forward == nil && canDelete(message)
+        message.forward == nil && canDeleteOwn(message)
     }
 
     /// Up in an empty composer opens this for editing: your newest message
@@ -4750,8 +5033,13 @@ public final class ChatModel {
     }
 
     /// Your own messages, forwards included, while you can participate.
-    func canDelete(_ message: ChatMessage) -> Bool {
+    private func canDeleteOwn(_ message: ChatMessage) -> Bool {
         !message.isDeleted && canInteract && channelID == message.channelId && currentAuthor?.isGuest == false && currentAuthor?.id == message.author.id
+    }
+
+    /// Your own messages, and anyone's with Manage messages in a space channel.
+    func canDelete(_ message: ChatMessage) -> Bool {
+        canDeleteOwn(message) || (!message.isDeleted && canManageMessages && channelID == message.channelId && currentAuthor?.isGuest == false)
     }
 
     /// Whether the loaded copy of a message is now a tombstone.
@@ -4768,7 +5056,7 @@ public final class ChatModel {
         do {
             let result = try await api.deleteMessage(channelID: message.channelId, messageID: message.id, sessionToken: session.token)
             guard request == generation, channelID == message.channelId else { return }
-            guard result.author.id == session.author.id else { error = "Message author mismatch."; return }
+            guard result.author.id == message.author.id else { error = "Message author mismatch."; return }
             if !applyEditSnapshot(result) { requestResync(generation: request, channelID: message.channelId) }
         } catch {
             guard request == generation, channelID == message.channelId, !(error is CancellationError) else { return }
@@ -5573,7 +5861,7 @@ public final class ChatModel {
     }
 
     public func setReaction(messageID: String, emoji: String, active: Bool) async {
-        guard !isPreview, let channelID, session != nil else { return }
+        guard !isPreview, let channelID, session != nil, !active || allows(Permission.addReactions) else { return }
         let requestGeneration = generation
         nextReactionIntent += 1
         pendingReactions[messageID, default: [:]][emoji] = PendingReaction(active: active, intent: nextReactionIntent)
@@ -5728,7 +6016,7 @@ public final class ChatModel {
     }
 
     public func setPin(messageID: String, active: Bool) async {
-        guard !isPreview, let channelID, let session, !pendingPins.contains(messageID) else { return }
+        guard !isPreview, let channelID, let session, !pendingPins.contains(messageID), allows(Permission.pinMessages) else { return }
         guard let message = (messages + pinnedMessages).first(where: { $0.id == messageID }) else { return }
         pendingPins.insert(messageID); pinErrors[messageID] = nil
         failedPinActions[messageID] = nil
@@ -6785,7 +7073,7 @@ public final class ChatModel {
 
     /// Whether the GIF picker can send into this conversation now, as its composer could.
     public func canSendGif(inThread: Bool = false) -> Bool {
-        klipy != nil && canInteract && session != nil && channelID != nil && !loadFailed
+        klipy != nil && canInteract && canAttachFiles && session != nil && channelID != nil && !loadFailed
             && !sending && uploadSubmission == nil && delivery.pending == nil && !delivery.rejected
             && (!inThread || (threadRootID != nil && !threadLoading))
     }

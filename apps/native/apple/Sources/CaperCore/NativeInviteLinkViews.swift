@@ -19,6 +19,8 @@ import AppKit
             add(AppKitKit.label("Anyone with this link can join. Up to 100 total joins, valid for 30 days from creation.", size: 12, color: AppKitKit.muted)); add(primary)
         }
         let toggle = AppKitKitButton("Custom links") { [state] in state.expanded.toggle() }; toggle.setAccessibilityIdentifier("space-custom-links"); add(toggle)
+        // Creating links needs Create invites; View settings only lists them.
+        toggle.isHidden = !state.canCreate
         add(custom)
         for (field, value, placeholder, label, id) in [(expiry, state.expiryNumber, "30", "Expire after", "invite-link-expiry-number"), (uses, state.maxUses, "No limit", "Max uses", "invite-link-max-uses")] {
             field.stringValue = value; field.placeholderString = placeholder; field.delegate = self
@@ -69,7 +71,7 @@ import AppKit
         else {
             if state.deactivated { append(AppKitKit.label("This link is deactivated. Opening Invite people again prepares a new link, or you can create another now.", size: 12, color: AppKitKit.muted), to: primary) }
             let prepare = AppKitKitButton(state.deactivated ? "Create another link" : "Prepare link", kind: .primary) { [state] in state.prepare() }
-            prepare.setAccessibilityIdentifier("default-invite-link-create"); append(prepare, to: primary)
+            prepare.setAccessibilityIdentifier("default-invite-link-create"); prepare.isHidden = !state.canCreate; append(prepare, to: primary)
         }
         if state.loading, state.links.isEmpty { append(AppKitKit.label("Loading invite links…", size: 12), to: links) }
         for link in state.links { append(row(link, main: false), to: links) }
@@ -102,11 +104,14 @@ import AppKit
                 CaperMenu.show(menu, below: optionsButton)
             }
             optionsButton = options
-            options.setAccessibilityLabel("More invite options"); options.setAccessibilityIdentifier("default-invite-link-options"); options.isEnabled = !state.busy; actions.addArrangedSubview(options)
+            options.setAccessibilityLabel("More invite options"); options.setAccessibilityIdentifier("default-invite-link-options"); options.isEnabled = !state.busy
+            options.isHidden = !state.canManage; actions.addArrangedSubview(options)
             // The menu button matches Copy link's height beside it.
             options.heightAnchor.constraint(equalTo: copy.heightAnchor).isActive = true
         } else {
-            let revoke = AppKitKitButton(state.pending == link.code ? "Revoking…" : "Revoke", kind: .destructive, icon: "nosign") { [weak self] in self?.confirm(link, regenerate: false) }; revoke.isEnabled = !state.busy; actions.addArrangedSubview(revoke)
+            let revoke = AppKitKitButton(state.pending == link.code ? "Revoking…" : "Revoke", kind: .destructive, icon: "nosign") { [weak self] in self?.confirm(link, regenerate: false) }; revoke.isEnabled = !state.busy
+            // Revoking needs Manage invites.
+            if state.canManage { actions.addArrangedSubview(revoke) }
         }
         let row = AppKitKit.stack([url, meta, actions], spacing: 6); row.setAccessibilityIdentifier("invite-link-\(link.code)"); return row
     }
@@ -149,6 +154,8 @@ import Observation
             [UIKitMessageDialog.label("Invite link", size: 14, bold: true), UIKitMessageDialog.label("Anyone with this link can join. Up to 100 total joins, valid for 30 days from creation."), primary].forEach(addArrangedSubview)
         }
         let toggle = UIKitMessageDialog.button("Custom links") { [state] in state.expanded.toggle() }; toggle.accessibilityIdentifier = "space-custom-links"; addArrangedSubview(toggle); addArrangedSubview(custom)
+        // Creating links needs Create invites; View settings only lists them.
+        toggle.isHidden = !state.canCreate
         expiry.text = state.expiryNumber; uses.text = state.maxUses
         expiry.keyboardType = .numberPad; uses.keyboardType = .numberPad
         expiry.accessibilityIdentifier = "invite-link-expiry-number"; uses.accessibilityIdentifier = "invite-link-max-uses"
@@ -197,7 +204,7 @@ import Observation
             else {
                 if state.deactivated { primary.addArrangedSubview(UIKitMessageDialog.label("This link is deactivated. Opening Invite people again prepares a new link, or you can create another now.")) }
                 let prepare = UIKitMessageDialog.button(state.deactivated ? "Create another link" : "Prepare link", primary: true) { [state] in state.prepare() }
-                prepare.accessibilityIdentifier = "default-invite-link-create"; primary.addArrangedSubview(prepare)
+                prepare.accessibilityIdentifier = "default-invite-link-create"; prepare.isHidden = !state.canCreate; primary.addArrangedSubview(prepare)
             }
             if state.loading, state.links.isEmpty { links.addArrangedSubview(UIKitMessageDialog.label("Loading invite links…")) }
             for link in state.links { links.addArrangedSubview(row(link, main: false)) }
@@ -220,9 +227,11 @@ import Observation
             options.menu = UIMenu(children: [UIAction(title: "Regenerate link", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in self?.confirm(link, regenerate: true) },
                 UIAction(title: "Custom links", image: UIImage(systemName: "link")) { [state] _ in state.expanded = true },
                 UIAction(title: "Deactivate link", image: UIImage(systemName: "xmark.circle"), attributes: .destructive) { [weak self] _ in self?.confirm(link, regenerate: false) }])
-            actions.addArrangedSubview(options)
+            if state.canManage { actions.addArrangedSubview(options) }
         } else {
-            let revoke = UIKitMessageDialog.button(state.pending == link.code ? "Revoking…" : "Revoke", icon: "nosign") { [weak self] in self?.confirm(link, regenerate: false) }; revoke.isEnabled = !state.busy; actions.addArrangedSubview(revoke)
+            let revoke = UIKitMessageDialog.button(state.pending == link.code ? "Revoking…" : "Revoke", icon: "nosign") { [weak self] in self?.confirm(link, regenerate: false) }; revoke.isEnabled = !state.busy
+            // Revoking needs Manage invites.
+            if state.canManage { actions.addArrangedSubview(revoke) }
         }
         let row = UIStackView(arrangedSubviews: [url, meta, actions]); row.axis = .vertical; row.spacing = 6; row.accessibilityIdentifier = "invite-link-\(link.code)"; return row
     }

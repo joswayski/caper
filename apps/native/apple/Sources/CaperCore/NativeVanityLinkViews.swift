@@ -37,10 +37,12 @@ import AppKit
     }
     private func render() {
         if field.stringValue != state.name, field.currentEditor() == nil { field.stringValue = state.name }
-        field.isEnabled = state.loaded
+        // Setting or turning it off needs Manage invites; View settings only reads it.
+        field.isEnabled = state.loaded && state.canEdit
         save.title = state.current == nil ? "Save" : "Change"; save.isEnabled = !state.pending && state.changed && !state.name.isEmpty
+        save.isHidden = !state.canEdit
         let showsLive = state.current != nil && !state.changed
-        copy.isHidden = !showsLive; off.isHidden = !showsLive; off.isEnabled = !state.pending
+        copy.isHidden = !showsLive; off.isHidden = !showsLive || !state.canEdit; off.isEnabled = !state.pending
         copy.title = state.copied ? "Copied" : "Copy"
         error.stringValue = state.error ?? ""; error.isHidden = state.error == nil
     }
@@ -100,10 +102,12 @@ import Observation
     }
     private func render() {
         if field.text != state.name, !field.isFirstResponder { field.text = state.name }
-        field.isEnabled = state.loaded
+        // Setting or turning it off needs Manage invites; View settings only reads it.
+        field.isEnabled = state.loaded && state.canEdit
         save.configuration?.title = state.current == nil ? "Save" : "Change"; save.isEnabled = !state.pending && state.changed && !state.name.isEmpty
+        save.isHidden = !state.canEdit
         let showsLive = state.current != nil && !state.changed
-        copy.isHidden = !showsLive; off.isHidden = !showsLive; off.isEnabled = !state.pending
+        copy.isHidden = !showsLive; off.isHidden = !showsLive || !state.canEdit; off.isEnabled = !state.pending
         copy.configuration?.title = state.copied ? "Copied" : "Copy"
         error.text = state.error; error.isHidden = state.error == nil
     }

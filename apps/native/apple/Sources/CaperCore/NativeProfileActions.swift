@@ -23,9 +23,15 @@ import Observation
     var busy: Bool { pending != nil || draft.preventsImplicitDismissal }
     var ownedSpaces: [Space] {
         let open = model.detail.flatMap { detail in detail.members.contains { $0.id == person.id } ? detail.space.id : nil }
-        return model.spaces.filter { $0.ownerId == model.account?.id && $0.demo != true && $0.id != open }
+        // Spaces you may invite people to (Create invites), not only those you own.
+        return model.spaces.filter { model.can(Permission.createInvites, in: $0) && $0.demo != true && $0.id != open }
     }
     var canInvite: Bool { !person.isSelf && !blocked && person.username != nil && !ownedSpaces.isEmpty }
+    /// Their row in the open space, when you can give or take their roles (Manage roles).
+    var roleMember: Member? {
+        guard let member = model.detail?.members.first(where: { $0.id == person.id }), NativeMemberRoles.shows(model, member: member) else { return nil }
+        return member
+    }
     var canBlock: Bool { !person.isSelf && (blocked || person.canBlock) }
     var blockTarget: BlockTarget {
         BlockTarget(id: person.id, username: person.username, displayName: person.title, avatarId: person.avatarId,

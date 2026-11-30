@@ -545,9 +545,10 @@ import CaperCore
         heading.setAccessibilityLabel("Channels, \(joined.count)")
         heading.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
         channelHeading.setExpanded(expanded)
-        if create.isHidden == model.isOwner {
-            // The heading lays out only visible actions; ownership often arrives after the first render.
-            create.isHidden = !model.isOwner; options.isHidden = !model.isOwner
+        let managesChannels = model.can(Permission.manageChannels)
+        if create.isHidden == managesChannels {
+            // The heading lays out only visible actions; permissions often arrive after the first render.
+            create.isHidden = !managesChannels; options.isHidden = !managesChannels
             channelHeading.needsLayout = true
         }
         create.isEnabled = model.canCreateChannel
@@ -582,8 +583,8 @@ import CaperCore
                     toggle: { [weak self, id = category.id] in self?.toggleCategory(id) },
                     create: { [weak self, id = category.id] in self?.createChannel(inCategory: id) },
                     edit: { [weak self, id = category.id] in self?.editCategory(id) })
-                if model.isOwner {
-                    // Right-click: the owner's category actions, as the hover buttons.
+                if managesChannels {
+                    // Right-click: Manage channels' category actions, as the hover buttons.
                     heading.toggle.contextMenu = { [weak self, weak heading, id = category.id] in
                         guard let self, let heading, let category = self.model.detail?.categories.first(where: { $0.id == id }) else { return }
                         self.popup([NavigationMenuItem("Create channel in \(category.name)", symbol: "plus", enabled: self.model.canCreateChannel) { [weak self] in
@@ -591,7 +592,7 @@ import CaperCore
                         }, NavigationMenuItem("Edit category", symbol: "pencil") { [weak self] in self?.show?(.editCategory(category)) }], at: heading.toggle)
                     }
                 } else { heading.toggle.contextMenu = nil }
-                heading.update(category, count: group.channels.count, expanded: open, owner: model.isOwner, canCreate: model.canCreateChannel,
+                heading.update(category, count: group.channels.count, expanded: open, owner: managesChannels, canCreate: model.canCreateChannel,
                                limit: model.limits?.channelsPerSpace ?? 100)
                 nextHeadings[category.id] = heading
                 channels.append(heading.view, height: 36)
@@ -719,8 +720,10 @@ import CaperCore
         mute.image = NSImage(systemSymbolName: model.voice.muted ? "mic.slash" : "mic", accessibilityDescription: nil)
         mute.setAccessibilityLabel(model.voice.muted ? "Unmute microphone" : "Mute microphone")
         mute.setAccessibilityValue(model.voice.muted ? "Muted" : "On")
-        mute.toolTip = model.voice.muted ? "Unmute" : "Mute"
+        mute.toolTip = model.voice.speakBlocked ? VoiceClient.speakBlockedHelp : model.voice.muted ? "Unmute" : "Mute"
         mute.splitAlert = model.voice.muted; inputOptions.splitAlert = model.voice.muted
+        // Without Speak the call stays muted: unmuting is unavailable.
+        mute.isEnabled = !model.voice.speakBlocked
         deafen.image = NSImage(systemSymbolName: model.voice.deafened ? "speaker.slash" : "headphones", accessibilityDescription: nil)
         deafen.setAccessibilityLabel(model.voice.deafened ? "Undeafen audio" : "Deafen audio")
         deafen.setAccessibilityValue(model.voice.deafened ? "Deafened" : "On")
@@ -774,13 +777,13 @@ import CaperCore
             guard let self, let row else { return }
             self.model.refreshNotificationSettingsIfStale()
             var items: [NSMenuItem] = []
-            if self.model.isOwner {
-                if !channel.private {
-                    items.append(NavigationMenuItem("Invite people…", symbol: "person.badge.plus") { [weak self] in self?.show?(.invitePeople(spaceID: channel.spaceId, channelID: channel.id)) })
-                }
-                items.append(NavigationMenuItem("Channel settings", symbol: "gearshape") { [weak self] in self?.show?(.manageChannel(channel)) })
-                items.append(.separator())
+            if !channel.private, self.model.can(Permission.createInvites) {
+                items.append(NavigationMenuItem("Invite people…", symbol: "person.badge.plus") { [weak self] in self?.show?(.invitePeople(spaceID: channel.spaceId, channelID: channel.id)) })
             }
+            if self.model.canOpenChannelSettings {
+                items.append(NavigationMenuItem("Channel settings", symbol: "gearshape") { [weak self] in self?.show?(.manageChannel(channel)) })
+            }
+            if !items.isEmpty { items.append(.separator()) }
             items += NavigationMenus.channel(self.model, channel: channel)
             if channel.joined {
                 items.append(.separator())
@@ -909,7 +912,7 @@ import CaperCore
         }]
         if space.demo != true, let account = model.account {
             items += [.separator()] + NavigationMenus.space(model, id: space.id) + [.separator()]
-            if space.ownerId == account.id {
+            if model.can(Permission.createInvites, in: space) {
                 items.append(NavigationMenuItem("Invite people…", symbol: "person.badge.plus") { [weak self] in run { self?.show?(.invitePeople(spaceID: space.id, channelID: nil)) } })
             }
             if let icon = space.iconPicture {
@@ -917,9 +920,13 @@ import CaperCore
                     NSPasteboard.general.clearContents(); NSPasteboard.general.setString(icon.url.absoluteString, forType: .string)
                 })
             }
-            if space.ownerId == account.id {
+            if model.canOpenSpaceSettings(space) {
                 items.append(NavigationMenuItem("Space settings", symbol: "gearshape") { [weak self] in run { self?.show?(.manageSpace) } })
-            } else { items.append(NavigationMenuItem("Leave space", symbol: "rectangle.portrait.and.arrow.right", role: .destructive) { [weak self] in run { self?.show?(.leaveSpace) } }) }
+            }
+            // The owner can't leave their own space.
+            if space.ownerId != account.id {
+                items.append(NavigationMenuItem("Leave space", symbol: "rectangle.portrait.and.arrow.right", role: .destructive) { [weak self] in run { self?.show?(.leaveSpace) } })
+            }
         }
         if let tile {
             let top = tile.isFlipped ? tile.bounds.minY : tile.bounds.maxY

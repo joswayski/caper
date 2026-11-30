@@ -224,7 +224,8 @@ import CaperCore
         mute.alignment = .center
         mute.setAccessibilityLabel(muted ? "Unmute microphone" : "Mute microphone")
         mute.setAccessibilityValue(muted ? "Muted" : "On")
-        mute.toolTip = muted ? "Unmute microphone" : "Mute microphone"
+        mute.toolTip = model.voice.speakBlocked ? VoiceClient.speakBlockedHelp : muted ? "Unmute microphone" : "Mute microphone"
+        mute.isEnabled = !model.voice.speakBlocked
         mute.contentTintColor = muted ? NativeStyle.voiceOff : NativeStyle.text
         mute.layer?.cornerRadius = CaperTheme.Radius.control
         mute.layer?.backgroundColor = (muted ? NativeStyle.voiceOff.withAlphaComponent(0.16) : CaperThemeStore.callControlFillColor).cgColor

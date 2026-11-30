@@ -251,7 +251,8 @@ import UniformTypeIdentifiers
 
     /// "Leave #name?", as the channel options menu confirms on SwiftUI.
     public static func leaveChannel(model: AppModel, channel: Channel) -> UIViewController {
-        let detail = channel.private && !model.isOwner
+        // Administrator (the owner holds it) still sees a private channel it leaves.
+        let detail = channel.private && !model.can(Permission.administrator)
             ? "You’ll lose access and need another invitation to return. You’ll disconnect from this channel’s voice call."
             : "It will leave your sidebar. You can preview and rejoin from Browse channels. You’ll disconnect from this channel’s voice call."
         let box = WeakController()

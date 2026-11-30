@@ -1356,6 +1356,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         view.endEditing(true)
         if picker {
             let chat = model.chat
+            guard chat.canAddReactions else { return }
             present(UIKitHosting.reactionPicker { emoji in
                 Task { await chat.setReaction(messageID: id, emoji: emoji, active: true) }
             }, animated: true)
@@ -1374,7 +1375,11 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         let chat = model.chat
         if isLive, !model.navigationOpen { composer.claimFocus(chat, inThread: false) }
         let name = model.selectedChannel?.name ?? cached?.channelName ?? chat.channelName
-        let ready = isLive && chat.canInteract && !model.previewingChannel
+        // Without Send messages the composer becomes a muted line.
+        let noSend = isLive && !model.previewingChannel && !chat.canSendMessages
+        let ready = isLive && chat.canInteract && !model.previewingChannel && !noSend
+        composer.showBlocked(noSend ? SpacePermissions.cannotSend : nil)
+        composer.setAttachAllowed(!isLive || chat.canAttachFiles)
         renderDirectBar()
         composer.configure(prompt: isLive && (direct || model.visit?.direct == true) ? "Message \(chat.channelName)" : "Message #\(name.lowercased())", enabled: ready,
                            hasContent: chat.composerHasContent(inThread: false), canSend: chat.canPressSend(inThread: false), sending: chat.sending,
