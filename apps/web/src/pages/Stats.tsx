@@ -25,9 +25,8 @@ export type Stats = {
   updatedAt: string;
 };
 
-/** Small numbers read as empty rather than impressive: show each once it reaches this. */
-const SHOWN_FROM = 10;
-const shown = (value: number | undefined) => value === undefined || value >= SHOWN_FROM;
+/** Nothing to count yet (new kinds of activity start at 0): leave the line out. */
+const shown = (value: number | undefined) => value === undefined || value > 0;
 
 export default function StatsPage({ initial }: Readonly<{ initial: Stats | null }>) {
   const [stats, setStats] = useState(initial);
@@ -88,7 +87,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
               />
             )}
           </Stat>
-          {stats && stats.topReactions.length > 0 && shown(stats.reactions) && (
+          {stats && stats.topReactions.length > 0 && (
             <div className="stats-top min-w-0 border-t border-border pt-3">
               <dt className="text-sm">Top reactions</dt>
               <dd>
@@ -156,7 +155,7 @@ function JoinLink({ account }: Readonly<{ account: Account | null }>) {
 
 /** What a total carries, numbers right-aligned so the labels line up. */
 function Parts({ parts }: Readonly<{ parts: [value: number | undefined, label: string][] }>) {
-  const visible = parts.filter((part): part is [number, string] => part[0] !== undefined && part[0] >= SHOWN_FROM);
+  const visible = parts.filter((part): part is [number, string] => shown(part[0]) && part[0] !== undefined);
   if (!visible.length) return null;
   return (
     <ul className="stats-parts mt-3 text-sm">

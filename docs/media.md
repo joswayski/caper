@@ -5401,8 +5401,7 @@ messages, with reactions, voice messages and other attachments as sub-lines
 under messages, the five most used reaction emoji (drawn with the app's Twemoji set), and
 voice calls (voice history started in November 2026) split into calls in space voice
 channels and in DMs, with their minutes. A call is one stretch of voice in a channel or
-DM, from the first join until everyone left. The page shows each number and sub-line only once it
-reaches 10, and the top reactions once there are 10 reactions. The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
+DM, from the first join until everyone left. The page leaves out any total or sub-line that is still 0. The web route reads public `GET /api/stats` from `CAPER_API_ORIGIN`
 while rendering, or the browser asks the same-origin API when that is unset.
 The API runs one aggregate query per pod at most once an hour (a failed query
 keeps the last totals and retries after a minute) and responds with
