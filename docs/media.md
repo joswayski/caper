@@ -2741,7 +2741,11 @@ emoji.
 `created_by`, `deleted_at`) over an `assets` row with purpose `emoji`, uploaded
 through the [picture flow](#custom-profile-pictures-and-space-icons). Its image
 never changes. Names are 2–32 lowercase letters, digits or underscores (input
-may include colons and capitals), unique among a space's current emoji.
+may include colons and capitals), unique among a space's current emoji. Every
+client formats the name field as typed, like a channel name (web's
+`typedEmojiName`): lowercase, white space and dashes become one underscore,
+other characters drop. Clients send it without outer colons or underscores;
+`shared/names/emoji-cases.json` holds the cases every client runs.
 Removing one sets `deleted_at` and frees its name: reactions that used it keep
 showing it and can still be joined or left, but nothing can start a new reaction
 with it and pickers drop it. Emoji images are never purged; an uploaded image

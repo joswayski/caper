@@ -1,0 +1,23 @@
+{
+  "description": "Custom emoji names (apps/web/src/chat/custom-emoji.ts: typedEmojiName formats the field as typed, like channel names; normalizedEmojiName is the name a client sends). Every client must give each output. Whitespace is JavaScript's (\\s).",
+  "typed": [
+    { "input": "", "output": "" },
+    { "input": " ", "output": "" },
+    { "input": "Party Parrot", "output": "party_parrot" },
+    { "input": "party-parrot", "output": "party_parrot" },
+    { "input": "  Big - Yes!! ", "output": "big_yes_" },
+    { "input": "beans.     -:-;/)$/-", "output": "beans_" },
+    { "input": ":Party_Parrot:", "output": "party_parrot" },
+    { "input": "__ok__", "output": "ok_" },
+    { "input": "a___b", "output": "a_b" },
+    { "input": "Café 2", "output": "caf_2" },
+    { "input": "🎉party", "output": "party" },
+    { "input": "abcdefghijklmnopqrstuvwxyz0123456789", "output": "abcdefghijklmnopqrstuvwxyz012345" }
+  ],
+  "normalized": [
+    { "input": " :Big_Yes: ", "output": "big_yes" },
+    { "input": "party_", "output": "party" },
+    { "input": "_:ok:_", "output": "ok" },
+    { "input": "a_b", "output": "a_b" }
+  ]
+}

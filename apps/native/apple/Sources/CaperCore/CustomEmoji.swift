@@ -204,10 +204,25 @@ public enum CustomEmojiRules {
         return String(String(trimmed).prefix(32))
     }
 
-    /// The API's form of a typed name: trimmed, outer colons removed, lowercase.
+    /// Web's typedEmojiName, a name as typed (like channel names): lowercased, each run of white
+    /// space or dashes one underscore, then only letters, digits and single underscores, without a
+    /// leading underscore (a trailing one stays while typing), at most 32.
+    public static func typedName(_ value: String) -> String {
+        var result = ""
+        for scalar in value.lowercased().unicodeScalars {
+            let c = scalar == "-" || scalar.properties.isWhitespace ? "_" : scalar
+            if ("a"..."z").contains(c) || ("0"..."9").contains(c) || (c == "_" && !result.isEmpty && !result.hasSuffix("_")) {
+                result.unicodeScalars.append(c)
+            }
+        }
+        return String(result.prefix(32))
+    }
+
+    /// The name to send: trimmed, without the colons or underscores around it, lowercased.
     public static func normalizedName(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String(trimmed.drop { $0 == ":" }.reversed().drop { $0 == ":" }.reversed()).lowercased()
+        let outer: (Character) -> Bool = { $0 == ":" || $0 == "_" }
+        return String(trimmed.drop(while: outer).reversed().drop(while: outer).reversed()).lowercased()
     }
 
     /// `^[a-z0-9_]{2,32}$`.

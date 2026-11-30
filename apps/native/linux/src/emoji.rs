@@ -321,7 +321,15 @@ impl App {
             }
         });
         let app = Rc::downgrade(self);
-        name.connect_changed(move |_| {
+        name.connect_changed(move |entry| {
+            // Formatted as typed, like a channel name; setting it runs this again.
+            let text = entry.text();
+            let typed = custom::typed_name(&text);
+            if typed != text {
+                entry.set_text(&typed);
+                entry.set_position(-1);
+                return;
+            }
             let Some(app) = app.upgrade() else { return };
             if let Ok(ui) = app.emoji_ui.try_borrow()
                 && let Some(add) = ui.add.as_ref()
@@ -648,6 +656,13 @@ impl App {
                 row.append(&cancel);
                 let app = Rc::downgrade(self);
                 entry.connect_changed(move |entry| {
+                    let text = entry.text();
+                    let typed = custom::typed_name(&text);
+                    if typed != text {
+                        entry.set_text(&typed);
+                        entry.set_position(-1);
+                        return;
+                    }
                     if let Some(app) = app.upgrade()
                         && let Some(section) = app.emoji_ui.borrow_mut().section.as_mut()
                     {

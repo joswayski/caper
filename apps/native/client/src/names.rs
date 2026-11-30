@@ -127,7 +127,7 @@ pub fn normalize_username(value: &str) -> String {
 }
 
 /// White space as web's `\s` and `String.prototype.trim` see it.
-fn web_space(c: char) -> bool {
+pub(crate) fn web_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 

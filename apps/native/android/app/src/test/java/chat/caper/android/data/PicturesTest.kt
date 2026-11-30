@@ -4,6 +4,7 @@ import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -283,7 +284,16 @@ class PicturesTest {
         assertEquals("a_b", suggestedEmojiName("__a--b__.png"))
         assertEquals("", suggestedEmojiName("!!!.png"))
         assertEquals(32, suggestedEmojiName("x".repeat(40) + ".png").length)
-        assertEquals("party_parrot", normalizedEmojiName(" :Party_Parrot: "))
+        val cases = Json.parseToJsonElement(
+            generateSequence(java.io.File("").absoluteFile) { it.parentFile }
+                .map { java.io.File(it, "shared/names/emoji-cases.json") }.first { it.isFile }.readText(),
+        ).jsonObject
+        for ((kind, rule) in listOf<Pair<String, (String) -> String>>("typed" to ::typedEmojiName, "normalized" to ::normalizedEmojiName)) {
+            cases.getValue(kind).jsonArray.forEach {
+                val input = it.jsonObject.getValue("input").jsonPrimitive.content
+                assertEquals(input, it.jsonObject.getValue("output").jsonPrimitive.content, rule(input))
+            }
+        }
         assertTrue(validEmojiName("ok"))
         assertTrue(validEmojiName("a_1".padEnd(32, 'z')))
         assertFalse(validEmojiName("a"))

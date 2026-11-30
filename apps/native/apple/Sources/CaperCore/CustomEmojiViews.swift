@@ -253,7 +253,10 @@ import AppKit
         } else if window == nil, started { observation.stop() }
     }
 
-    func controlTextDidChange(_ notification: Notification) { state.name = name.stringValue; state.error = nil }
+    func controlTextDidChange(_ notification: Notification) {
+        state.name = CustomEmojiRules.typedName(name.stringValue); state.error = nil
+        if name.stringValue != state.name { name.stringValue = state.name }
+    }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
         if state.canSave { state.save() }
@@ -328,7 +331,11 @@ import AppKit
         else { observation.stop() }
     }
 
-    func controlTextDidChange(_ notification: Notification) { if let field { state.draft = field.stringValue } }
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field else { return }
+        state.draft = CustomEmojiRules.typedName(field.stringValue)
+        if field.stringValue != state.draft { field.stringValue = state.draft }
+    }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard let id = state.editing, let emoji = state.list?.emojis.first(where: { $0.id == id }) else { return false }
         if selector == #selector(NSResponder.insertNewline(_:)) { state.rename(emoji); return true }
@@ -591,7 +598,9 @@ extension UIKitHosting {
         ])
         name.autocapitalizationType = .none; name.autocorrectionType = .no; name.spellCheckingType = .no
         name.accessibilityIdentifier = "add-emoji-name"; name.returnKeyType = .done
-        name.addAction(UIAction { [weak self] _ in guard let self else { return }; self.state.name = self.name.text ?? ""; self.state.error = nil }, for: .editingChanged)
+        name.addAction(UIAction { [weak self] _ in guard let self else { return }; self.state.name = CustomEmojiRules.typedName(self.name.text ?? ""); self.state.error = nil
+            if self.name.text != self.state.name { self.name.text = self.state.name }
+        }, for: .editingChanged)
         name.addAction(UIAction { [weak self] _ in if self?.state.canSave == true { self?.state.save() } }, for: .editingDidEndOnExit)
         spaces = Self.button("") {}; spaces.showsMenuAsPrimaryAction = true; spaces.accessibilityLabel = "Add it to"
         cancel = Self.button("Cancel") { [weak self] in if let self, !self.dismissDisabled { self.close() } }
@@ -742,7 +751,11 @@ extension UIKitHosting {
             let field = UIKitMessageDialog.workspaceField(item.emoji.name, label: "New name for \(item.emoji.label)")
             field.text = state.draft; field.autocapitalizationType = .none; field.autocorrectionType = .no
             field.returnKeyType = .done
-            field.addAction(UIAction { [weak self, weak field] _ in self?.state.draft = field?.text ?? "" }, for: .editingChanged)
+            field.addAction(UIAction { [weak self, weak field] _ in
+                guard let self, let field else { return }
+                self.state.draft = CustomEmojiRules.typedName(field.text ?? "")
+                if field.text != self.state.draft { field.text = self.state.draft }
+            }, for: .editingChanged)
             field.addAction(UIAction { [state] _ in state.rename(item) }, for: .editingDidEndOnExit)
             let save = UIKitMessageDialog.button("Save") { [state] in state.rename(item) }
             save.accessibilityLabel = "Save name"; save.isEnabled = !state.pending

@@ -357,7 +357,7 @@ final class ProfilePictureTests: XCTestCase {
 
     // MARK: Custom emoji
 
-    func testEmojiNamesAreSuggestedFromFilesAndValidatedAsTheAPIDoes() {
+    func testEmojiNamesAreSuggestedFromFiles() {
         XCTAssertEqual(CustomEmojiRules.suggestedName("Party Parrot!.gif"), "party_parrot")
         XCTAssertEqual(CustomEmojiRules.suggestedName("Héllo  wörld.final.PNG"), "h_llo_w_rld_final")
         XCTAssertEqual(CustomEmojiRules.suggestedName("__cat__.gif"), "cat")
@@ -365,6 +365,20 @@ final class ProfilePictureTests: XCTestCase {
         XCTAssertEqual(CustomEmojiRules.suggestedName("🎉.png"), "", "nothing usable is left")
         XCTAssertEqual(CustomEmojiRules.suggestedName(String(repeating: "a", count: 40) + ".gif").count, 32)
         XCTAssertEqual(CustomEmojiRules.normalizedName("  :Party_Parrot:: "), "party_parrot")
+    }
+
+    /// Every client runs these (shared/names/emoji-cases.json).
+    func testEmojiNamesAreFormattedAsTypedLikeChannelNames() throws {
+        struct Case: Decodable { let input: String; let output: String }
+        struct Cases: Decodable { let typed: [Case]; let normalized: [Case] }
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: root.appendingPathComponent("shared/names/emoji-cases.json")))
+        for item in cases.typed { XCTAssertEqual(CustomEmojiRules.typedName(item.input), item.output, item.input.debugDescription) }
+        for item in cases.normalized { XCTAssertEqual(CustomEmojiRules.normalizedName(item.input), item.output, item.input.debugDescription) }
+    }
+
+    func testEmojiNamesAreValidatedAsTheAPIDoes() {
         XCTAssertTrue(CustomEmojiRules.isValidName("ok"))
         XCTAssertTrue(CustomEmojiRules.isValidName(String(repeating: "a", count: 32)))
         XCTAssertFalse(CustomEmojiRules.isValidName("a"))

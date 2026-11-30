@@ -1,6 +1,14 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { emojiFit, emojiFitsUnchanged } from "./emoji-upload.ts";
-import { customOf, normalizedEmojiName, reactionLabel, suggestedEmojiName, validEmojiName } from "./custom-emoji.ts";
+import {
+  customOf,
+  normalizedEmojiName,
+  reactionLabel,
+  suggestedEmojiName,
+  typedEmojiName,
+  validEmojiName,
+} from "./custom-emoji.ts";
 
 describe("custom emoji preparation", () => {
   test("stills fit whole inside a centred square, never enlarged", () => {
@@ -18,7 +26,11 @@ describe("custom emoji preparation", () => {
   test("names are suggested from the file and checked like the API", () => {
     expect(suggestedEmojiName("Party Parrot!.gif")).toBe("party_parrot");
     expect(suggestedEmojiName("__ok__.png")).toBe("ok");
-    expect(normalizedEmojiName(" :Big_Yes: ")).toBe("big_yes");
+    const cases = JSON.parse(
+      readFileSync(new URL("../../../../shared/names/emoji-cases.json", import.meta.url), "utf8"),
+    ) as Record<"typed" | "normalized", { input: string; output: string }[]>;
+    for (const { input, output } of cases.typed) expect(typedEmojiName(input), input).toBe(output);
+    for (const { input, output } of cases.normalized) expect(normalizedEmojiName(input), input).toBe(output);
     expect(validEmojiName("ok")).toBe(true);
     for (const name of ["a", "dash-ed", "has space", "x".repeat(33)]) expect(validEmojiName(name)).toBe(false);
   });

@@ -90,6 +90,21 @@ fn creatable() -> Vec<(String, String)> {
 /// Requests for preparing pictures, unique so a late answer is dropped.
 static REQUEST: AtomicU64 = AtomicU64::new(0);
 
+/// An emoji name field formatted as typed (`custom::typed_name`, like a
+/// channel name), the caret after the same typed text.
+pub(crate) fn type_name(f: &mut Composer) {
+    let typed = String::from_utf16_lossy(&f.text);
+    let next = custom::typed_name(&typed);
+    if next == typed {
+        return;
+    }
+    let before = String::from_utf16_lossy(&f.text[..f.caret.min(f.text.len())]);
+    let caret = custom::typed_name(&before).len().min(next.len());
+    f.text = crate::gfx::wide(&next);
+    f.caret = caret;
+    f.anchor = caret;
+}
+
 /// Add emoji's draft beyond its name (the dialog's field).
 #[derive(Default)]
 pub struct Form {

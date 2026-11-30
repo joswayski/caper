@@ -43,6 +43,7 @@ import chat.caper.android.data.emojiError
 import chat.caper.android.data.friendlyError
 import chat.caper.android.data.isCustomEmojiKey
 import chat.caper.android.data.normalizedEmojiName
+import chat.caper.android.data.typedEmojiName
 import chat.caper.android.data.validEmojiName
 import chat.caper.android.model.AppUiState
 import chat.caper.android.model.CustomEmoji
@@ -207,7 +208,7 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(":", Modifier.clearAndSetSemantics {}, color = TextMuted, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
-                    name, { name = it.take(34); error = null }, Modifier.weight(1f).semantics { contentDescription = "Emoji name" },
+                    name, { name = typedEmojiName(it); error = null }, Modifier.weight(1f).semantics { contentDescription = "Emoji name" },
                     enabled = !saving, singleLine = true, placeholder = { Text("party_parrot") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { if (stage == AddEmojiStage.Idle && picture != null && name.isNotBlank()) submit() }),
@@ -317,7 +318,7 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
                         run { viewModel.renameEmoji(epoch, spaceId, emoji.id, name); editing = null }
                     }
                     OutlinedTextField(
-                        draft, { draft = it.take(34) }, Modifier.weight(1f).semantics { contentDescription = "New name for :${emoji.name}:" },
+                        draft, { draft = typedEmojiName(it) }, Modifier.weight(1f).semantics { contentDescription = "New name for :${emoji.name}:" },
                         enabled = !pending, singleLine = true,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { if (!pending) save() }),

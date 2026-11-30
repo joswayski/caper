@@ -6,6 +6,7 @@ import {
   loadEmojiSpaces,
   normalizedEmojiName,
   suggestedEmojiName,
+  typedEmojiNameInput,
   useAddEmojiRequest,
   useEmojiSpaces,
   validEmojiName,
@@ -130,12 +131,12 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
               <span aria-hidden="true">:</span>
               <input
                 value={name}
-                maxLength={34}
                 autoComplete="off"
+                autoCapitalize="none"
                 spellCheck={false}
                 placeholder="party_parrot"
                 onChange={(event) => {
-                  setName(event.target.value);
+                  setName(typedEmojiNameInput(event.currentTarget));
                   setError(undefined);
                 }}
               />

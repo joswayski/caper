@@ -74,11 +74,34 @@ export function suggestedEmojiName(filename: string) {
     .slice(0, 32);
 }
 
-/** The API's rule for names, after trimming colons and lowercasing. */
+/**
+ * A name as typed, like `normalizeChannelName`: lowercased, each run of white
+ * space or dashes one underscore, then only letters, digits and single
+ * underscores, without a leading underscore (a trailing one stays while
+ * typing), at most 32.
+ */
+export function typedEmojiName(value: string) {
+  return value
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_")
+    .replace(/[^a-z0-9_]/g, "")
+    .replace(/_+/g, "_")
+    .replace(/^_/, "")
+    .slice(0, 32);
+}
+
+/** An emoji name field's `typedEmojiName`, keeping the caret after the same typed text. */
+export function typedEmojiNameInput(input: HTMLInputElement) {
+  const caret = typedEmojiName(input.value.slice(0, input.selectionStart ?? input.value.length)).length;
+  requestAnimationFrame(() => input.setSelectionRange(caret, caret));
+  return typedEmojiName(input.value);
+}
+
+/** The name to send: trimmed, without the colons or underscores around it, lowercased. */
 export function normalizedEmojiName(value: string) {
   return value
     .trim()
-    .replace(/^:+|:+$/g, "")
+    .replace(/^[:_]+|[:_]+$/g, "")
     .toLowerCase();
 }
 export const validEmojiName = (name: string) => /^[a-z0-9_]{2,32}$/.test(name);

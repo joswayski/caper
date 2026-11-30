@@ -6,6 +6,7 @@ import {
   loadEmojiSpaces,
   normalizedEmojiName,
   requestAddEmoji,
+  typedEmojiNameInput,
   useEmojiSpaces,
   validEmojiName,
 } from "../chat/custom-emoji.ts";
@@ -91,9 +92,11 @@ export default function SpaceEmojiSettings({ spaceId, selfId }: { spaceId: strin
                     autoFocus
                     aria-label={`New name for :${emoji.name}:`}
                     value={draft}
-                    maxLength={34}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     disabled={pending}
-                    onChange={(event) => setDraft(event.target.value)}
+                    onChange={(event) => setDraft(typedEmojiNameInput(event.currentTarget))}
                   />
                   <span className="space-emoji-actions">
                     <button type="submit" aria-label="Save name" disabled={pending}>

@@ -218,6 +218,9 @@ impl Dialog {
         let mut changed = false;
         for (k, (f, seen)) in ip.numbers.iter_mut().zip(&mut ip.seen).enumerate() {
             // The names keep what `space_settings` and `space_emoji` let them.
+            if k as u8 == EMOJI {
+                crate::space_emoji::type_name(f);
+            }
             if k as u8 == NAME || k as u8 == EMOJI {
                 f.focused = focus == Some(NAME);
                 f.caret_on = true;

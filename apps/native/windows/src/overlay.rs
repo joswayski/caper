@@ -2564,6 +2564,9 @@ impl App {
             if matches!(d.kind, Kind::CreateSpace | Kind::CreateChannel) {
                 d.normalize_name();
             }
+            if d.kind == Kind::AddEmoji {
+                crate::space_emoji::type_name(&mut d.field);
+            }
             if d.kind == Kind::Category {
                 d.limit_category_name();
             }

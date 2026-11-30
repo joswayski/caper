@@ -46,8 +46,20 @@ internal fun suggestedEmojiName(filename: String): String = filename
     .trim('_')
     .take(32)
 
-/** The API's rule applies after trimming colons and lowercasing. */
-internal fun normalizedEmojiName(value: String): String = value.trim().trim(':').lowercase(Locale.ROOT)
+/**
+ * Web's typedEmojiName, a name as typed (like channel names): lowercased, each run of white space or dashes
+ * one underscore, then only letters, digits and single underscores, without a leading underscore (a trailing
+ * one stays while typing), at most 32.
+ */
+internal fun typedEmojiName(value: String): String = buildString {
+    for (typed in value.lowercase(Locale.ROOT)) {
+        val c = if (typed == '-' || typed.isWhitespace()) '_' else typed
+        if (c in 'a'..'z' || c in '0'..'9' || (c == '_' && isNotEmpty() && last() != '_')) append(c)
+    }
+}.take(32)
+
+/** The name to send: trimmed, without the colons or underscores around it, lowercased. */
+internal fun normalizedEmojiName(value: String): String = value.trim().trim(':', '_').lowercase(Locale.ROOT)
 internal fun validEmojiName(name: String): Boolean = Regex("^[a-z0-9_]{2,32}$").matches(name)
 
 /** Picker search: a custom emoji's name, also with its underscores read as spaces. */

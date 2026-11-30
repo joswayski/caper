@@ -171,9 +171,33 @@ pub fn suggested_name(filename: &str) -> String {
     name.trim_matches('_').chars().take(32).collect()
 }
 
-/// The API's reading of a typed name: trimmed, colons off, lowercased.
+/// Web's `typedEmojiName`, a name as typed (like `normalize_channel`):
+/// lowercased, each run of white space or dashes one underscore, then only
+/// `a`–`z`, digits and single underscores, without a leading underscore (a
+/// trailing one stays while typing), at most 32.
+pub fn typed_name(value: &str) -> String {
+    let mut output = String::new();
+    for character in value.to_lowercase().chars() {
+        let character = if character == '-' || crate::names::web_space(character) {
+            '_'
+        } else {
+            character
+        };
+        if character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || (character == '_' && !output.is_empty() && !output.ends_with('_'))
+        {
+            output.push(character);
+        }
+    }
+    output.truncate(32);
+    output
+}
+
+/// The name to send: trimmed, without the colons or underscores around it,
+/// lowercased.
 pub fn normalized_name(value: &str) -> String {
-    value.trim().trim_matches(':').to_lowercase()
+    value.trim().trim_matches([':', '_']).to_lowercase()
 }
 
 /// 2–32 lowercase letters, digits or underscores.
@@ -811,7 +835,18 @@ mod tests {
         assert_eq!(suggested_name("archive.tar.gz"), "archive_tar");
         assert_eq!(suggested_name("..."), "");
         assert_eq!(suggested_name(&"a".repeat(40)).len(), 32);
-        assert_eq!(normalized_name("  :Party_Parrot: "), "party_parrot");
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../shared/names/emoji-cases.json"))
+                .unwrap();
+        for (kind, rule) in [
+            ("typed", typed_name as fn(&str) -> String),
+            ("normalized", normalized_name),
+        ] {
+            for case in cases[kind].as_array().unwrap() {
+                let input = case["input"].as_str().unwrap();
+                assert_eq!(rule(input), case["output"].as_str().unwrap(), "{input:?}");
+            }
+        }
         assert!(valid_name("ok") && valid_name(&"a".repeat(32)) && valid_name("a_1"));
         assert!(!valid_name("a") && !valid_name(&"a".repeat(33)));
         assert!(!valid_name("has space") && !valid_name("Caps") && !valid_name("dash-y"));
