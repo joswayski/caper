@@ -62,6 +62,33 @@ pub struct ScheduledMessage {
     pub failure: Option<String>,
     #[serde(default)]
     pub message_id: Option<String>,
+    /// A reply to this message in the same conversation.
+    #[serde(default)]
+    pub reply_to: Option<ScheduledReply>,
+    /// A forward of this message; `text` is its note.
+    #[serde(default)]
+    pub forward: Option<ScheduledForward>,
+}
+
+/// What a scheduled reply answers; `author_name` is None once the message
+/// is deleted.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledReply {
+    pub id: String,
+    #[serde(default)]
+    pub author_name: Option<String>,
+}
+
+/// What a scheduled forward shares; `author_name` is None once the message
+/// is deleted.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledForward {
+    pub channel_id: String,
+    pub message_id: String,
+    #[serde(default)]
+    pub author_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -84,21 +111,45 @@ impl ScheduledMessage {
     }
 
     /// Edit puts only text back in the composer, so it is offered for
-    /// messages without files.
+    /// plain messages without files (not replies or forwards).
     pub fn editable(&self) -> bool {
-        self.attachments.is_empty()
+        self.attachments.is_empty() && self.reply_to.is_none() && self.forward.is_none()
     }
 
-    /// The row's first line: its text, or how many files it carries.
+    /// The row's first line: its text, how many files it carries, or
+    /// `Forwarded message` for a forward without a note.
     pub fn summary(&self) -> String {
         let text = self.text.trim();
         if !text.is_empty() {
             return text.to_owned();
         }
+        if self.forward.is_some() {
+            return "Forwarded message".into();
+        }
         match self.attachments.len() {
             1 => "1 file".into(),
             n => format!("{n} files"),
         }
+    }
+
+    /// The line above a reply's or forward's text: `Reply to Bob`,
+    /// `Forward of Bob's message`, or `Reply` / `Forward` once the message
+    /// is deleted; None for a plain message.
+    pub fn context(&self) -> Option<String> {
+        fn named(name: &Option<String>) -> Option<&str> {
+            name.as_deref().filter(|name| !name.is_empty())
+        }
+        if let Some(forward) = &self.forward {
+            return Some(match named(&forward.author_name) {
+                Some(name) => format!("Forward of {name}\u{2019}s message"),
+                None => "Forward".into(),
+            });
+        }
+        let reply = self.reply_to.as_ref()?;
+        Some(match named(&reply.author_name) {
+            Some(name) => format!("Reply to {name}"),
+            None => "Reply".into(),
+        })
     }
 
     /// The row's second line: `Not sent: <failure>`, or when it sends in
@@ -368,8 +419,20 @@ pub struct ScheduleRequest {
     pub attachment_ids: Vec<String>,
     pub spoiler_attachment_ids: Vec<String>,
     pub suppress_embeds: bool,
+    /// A reply to this message in the same conversation.
+    pub reply_to: Option<String>,
+    /// A forward of this message (`text` is its note; no files, reply or
+    /// `suppress_embeds`).
+    pub forward: Option<ForwardSource>,
     pub send_at: Timestamp,
     pub time_zone: String,
+}
+
+/// The message a scheduled forward shares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardSource {
+    pub channel_id: String,
+    pub message_id: String,
 }
 
 impl ScheduleRequest {
@@ -388,6 +451,15 @@ impl ScheduleRequest {
         }
         if self.suppress_embeds {
             body["suppressEmbeds"] = json!(true);
+        }
+        if let Some(reply_to) = &self.reply_to {
+            body["replyToId"] = json!(reply_to);
+        }
+        if let Some(forward) = &self.forward {
+            body["forward"] = json!({
+                "sourceChannelId": forward.channel_id,
+                "sourceMessageId": forward.message_id,
+            });
         }
         body
     }
@@ -1172,6 +1244,62 @@ mod tests {
             (files.summary().as_str(), files.editable()),
             ("2 files", false)
         );
+        assert_eq!(files.context(), None);
+    }
+
+    #[test]
+    fn replies_and_forwards_name_what_they_answer_or_share() {
+        let parsed = |extra: Value| -> ScheduledMessage {
+            let mut value = json!({
+                "id": "a", "channelId": "c1", "text": "", "attachments": [],
+                "sendAt": "2026-12-02T14:00:00Z", "timeZone": NY, "status": "pending",
+            });
+            for (key, field) in extra.as_object().unwrap() {
+                value[key] = field.clone();
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        let mut reply =
+            parsed(json!({"text": "sure", "replyTo": {"id": "m1", "authorName": "Bob"}}));
+        assert_eq!(
+            reply.reply_to,
+            Some(ScheduledReply {
+                id: "m1".into(),
+                author_name: Some("Bob".into())
+            })
+        );
+        assert_eq!(reply.context().as_deref(), Some("Reply to Bob"));
+        assert_eq!(
+            (reply.summary().as_str(), reply.editable()),
+            ("sure", false)
+        );
+        reply.reply_to.as_mut().unwrap().author_name = None;
+        assert_eq!(reply.context().as_deref(), Some("Reply"));
+        let forward =
+            parsed(json!({"forward": {"channelId": "c2", "messageId": "m2", "authorName": "Bob"}}));
+        assert_eq!(
+            forward.forward,
+            Some(ScheduledForward {
+                channel_id: "c2".into(),
+                message_id: "m2".into(),
+                author_name: Some("Bob".into())
+            })
+        );
+        assert_eq!(
+            forward.context().as_deref(),
+            Some("Forward of Bob\u{2019}s message")
+        );
+        assert_eq!(
+            (forward.summary().as_str(), forward.editable()),
+            ("Forwarded message", false)
+        );
+        let deleted = parsed(
+            json!({"text": "look", "forward": {"channelId": "c2", "messageId": "m2", "authorName": null}}),
+        );
+        assert_eq!(deleted.context().as_deref(), Some("Forward"));
+        assert_eq!(deleted.summary(), "look");
+        let plain = parsed(json!({"text": "hi"}));
+        assert_eq!((plain.context(), plain.editable()), (None, true));
     }
 
     #[test]
@@ -1182,6 +1310,8 @@ mod tests {
             attachment_ids: vec!["f1".into()],
             spoiler_attachment_ids: Vec::new(),
             suppress_embeds: true,
+            reply_to: None,
+            forward: None,
             send_at: ts("2026-12-02T14:00:00Z"),
             time_zone: NY.into(),
         };
@@ -1189,6 +1319,32 @@ mod tests {
             request.body(),
             json!({"clientMessageId":"id","text":"hi","attachmentIds":["f1"],
                 "suppressEmbeds":true,"sendAt":"2026-12-02T14:00:00Z","timeZone":NY})
+        );
+        let reply = ScheduleRequest {
+            attachment_ids: Vec::new(),
+            suppress_embeds: false,
+            reply_to: Some("m1".into()),
+            ..request.clone()
+        };
+        assert_eq!(
+            reply.body(),
+            json!({"clientMessageId":"id","text":"hi","replyToId":"m1",
+                "sendAt":"2026-12-02T14:00:00Z","timeZone":NY})
+        );
+        let forward = ScheduleRequest {
+            text: String::new(),
+            reply_to: None,
+            forward: Some(ForwardSource {
+                channel_id: "c2".into(),
+                message_id: "m2".into(),
+            }),
+            ..reply
+        };
+        assert_eq!(
+            forward.body(),
+            json!({"clientMessageId":"id","text":"",
+                "forward":{"sourceChannelId":"c2","sourceMessageId":"m2"},
+                "sendAt":"2026-12-02T14:00:00Z","timeZone":NY})
         );
         let mut list = Scheduled::default();
         assert_eq!(list.zone_to_report(None), None);

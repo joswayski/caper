@@ -1,12 +1,13 @@
 //! Scheduled messages (docs/media.md, "Scheduled messages"): the composer's
-//! clock opens Schedule message (presets, Custom time…, a DM recipient's
-//! time and the Your time / Bob's time switch, or a channel's time-zone
-//! notice); the bar above the composer opens the conversation's pending and
-//! failed messages with Send now, Reschedule, Edit and Delete. The list
-//! itself, presets and zone arithmetic are `caper_client::scheduled`'s. A
-//! child of `app`, so it reads and changes the app's state.
+//! clock (and the forward picker's, beside Forward) opens Schedule message
+//! (presets, Custom time…, a DM recipient's time and the Your time / Bob's
+//! time switch, or a channel's time-zone notice); the bar above the composer
+//! opens the conversation's pending and failed messages with Send now,
+//! Reschedule, Edit and Delete. The list itself, presets and zone arithmetic
+//! are `caper_client::scheduled`'s. A child of `app`, so it reads and
+//! changes the app's state.
 
-use super::{App, State, close_on_escape, named, popup};
+use super::{App, Compose, State, close_on_escape, named, popup};
 use crate::ui::label;
 use caper_client::gateway::ProfileEvent;
 use caper_client::scheduled::{
@@ -20,8 +21,10 @@ use std::rc::Rc;
 /// The open menu and list, and what they wait for.
 #[derive(Default)]
 pub(super) struct View {
-    /// The open Schedule message menu and the conversation it is for.
-    menu: Option<(gtk::Popover, String)>,
+    /// The open Schedule message menu, what it schedules, and the
+    /// conversation whose readers' zones it shows (none for a forward to
+    /// several destinations).
+    menu: Option<(gtk::Popover, Target, Option<String>)>,
     /// The open scheduled messages list.
     list: Option<gtk::Popover>,
     /// The switch is on the recipient's time.
@@ -32,11 +35,13 @@ pub(super) struct View {
     note: u64,
 }
 
-/// What the custom time dialog picks a time for.
+/// What the menu and the custom time dialog pick a time for.
 #[derive(Clone)]
-enum Target {
-    /// The composer's message.
+pub(super) enum Target {
+    /// The composer's message (and its reply, if one is set).
     Compose,
+    /// The forward picker's message, to each chosen destination.
+    Forward,
     /// A scheduled message, by id, being moved.
     Reschedule(String),
 }
@@ -83,7 +88,7 @@ impl App {
         let weak = Rc::downgrade(self);
         self.ui.composer.schedule.connect_clicked(move |button| {
             if let Some(app) = weak.upgrade() {
-                app.open_schedule_menu(button.upcast_ref());
+                app.open_schedule_menu(button.upcast_ref(), Target::Compose, None);
             }
         });
         let weak = Rc::downgrade(self);
@@ -133,12 +138,15 @@ impl App {
     }
 
     /// The clock shows for a joined conversation's own composer with
-    /// something to send and no reply or edit; the bar while the
-    /// conversation has pending or failed scheduled messages.
+    /// something to send and no edit (a reply schedules as a reply); the
+    /// bar while the conversation has pending or failed scheduled messages.
     pub(super) fn render_scheduled(&self, state: &State, writable: bool) {
         let ui = &self.ui;
-        ui.composer
-            .set_schedule_allowed(writable && state.token.is_some() && state.compose.is_none());
+        ui.composer.set_schedule_allowed(
+            writable
+                && state.token.is_some()
+                && !matches!(state.compose, Some(Compose::Edit { .. })),
+        );
         let bar = state
             .channel
             .as_deref()
@@ -229,8 +237,8 @@ impl App {
     }
 
     /// A schedule was accepted: the composer and its synced draft clear
-    /// (its files stay staged for the scheduled message), and `Scheduled
-    /// for <when>.` shows briefly.
+    /// (its files stay staged for the scheduled message), its reply goes
+    /// as a send's does, and `Scheduled for <when>.` shows briefly.
     fn scheduled_done(
         self: &Rc<Self>,
         channel: &str,
@@ -249,7 +257,14 @@ impl App {
                 state.files_revision += 1;
             }
             self.set_typing(&mut state, false);
-            state.channel.as_deref() == Some(channel)
+            let here = state.channel.as_deref() == Some(channel);
+            if here
+                && matches!(&state.compose, Some(Compose::Reply { id, .. })
+                    if request.reply_to.as_ref() == Some(id))
+            {
+                state.compose = None;
+            }
+            here
         };
         let buffer = self.ui.composer.view.buffer();
         if here && self.ui.composer.text().trim() == request.text {
@@ -262,7 +277,12 @@ impl App {
         }
         // The cleared draft reaches the account's other devices at once.
         self.flush_drafts(&mut self.state.borrow_mut());
-        let at = item.at().unwrap_or(request.send_at);
+        self.show_scheduled_for(item.at().unwrap_or(request.send_at));
+    }
+
+    /// `Scheduled for <when>.` above the composer, briefly (after the
+    /// composer's message or the forward picker's forwards).
+    pub(super) fn show_scheduled_for(self: &Rc<Self>, at: Timestamp) {
         self.show_schedule_note(scheduled::confirmation(
             at,
             &mine(),
@@ -310,10 +330,10 @@ impl App {
 
     /// The picker for `channel`: your zone, its readers' zones if known,
     /// and the switch's side.
-    fn picker(&self, state: &State, channel: &str) -> Picker {
+    fn picker(&self, state: &State, channel: Option<&str>) -> Picker {
         let mut picker = Picker::new(
             scheduled::device_zone(),
-            state.scheduled.zones(channel),
+            channel.and_then(|channel| state.scheduled.zones(channel)),
             Timestamp::now(),
         );
         picker.theirs = self.scheduling.borrow().theirs && picker.other.is_some();
@@ -321,26 +341,37 @@ impl App {
     }
 
     /// Schedule message: up to three presets and Custom time…, with a DM
-    /// recipient's time and switch, or a channel's time-zone notice.
-    fn open_schedule_menu(self: &Rc<Self>, anchor: &gtk::Widget) {
+    /// recipient's time and switch, or a channel's time-zone notice. For
+    /// `Target::Forward`, `channel` is the one chosen destination (with
+    /// several, no zones show); the composer's is the open conversation.
+    pub(super) fn open_schedule_menu(
+        self: &Rc<Self>,
+        anchor: &gtk::Widget,
+        target: Target,
+        channel: Option<String>,
+    ) {
         let channel = {
             let mut state = self.state.borrow_mut();
             self.report_zone(&mut state);
-            let Some(channel) = state.channel.clone() else {
-                return;
+            let channel = match target {
+                Target::Compose => match state.channel.clone() {
+                    Some(channel) => Some(channel),
+                    None => return,
+                },
+                _ => channel,
             };
             // Shown at once from what is known, then refreshed.
-            if let Some(token) = state.token.clone() {
+            if let (Some(token), Some(channel)) = (state.token.clone(), channel.clone()) {
                 self.worker.send(Command::LoadTimeZones {
                     epoch: state.epoch,
                     token,
-                    channel: channel.clone(),
+                    channel,
                 });
             }
             channel
         };
         let old = self.scheduling.borrow_mut().menu.take();
-        if let Some((old, _)) = old {
+        if let Some((old, ..)) = old {
             old.popdown();
         }
         let popover = gtk::Popover::new();
@@ -350,14 +381,14 @@ impl App {
         popover.connect_closed(move |_| {
             if let (Some(app), Some(closed)) = (app.upgrade(), weak.upgrade())
                 && let Ok(mut view) = app.scheduling.try_borrow_mut()
-                && view.menu.as_ref().is_some_and(|(menu, _)| *menu == closed)
+                && view.menu.as_ref().is_some_and(|(menu, ..)| *menu == closed)
             {
                 view.menu = None;
             }
         });
         {
             let mut view = self.scheduling.borrow_mut();
-            view.menu = Some((popover.clone(), channel));
+            view.menu = Some((popover.clone(), target, channel));
             view.theirs = false;
         }
         self.refresh_schedule_menu();
@@ -365,10 +396,10 @@ impl App {
     }
 
     fn refresh_schedule_menu(self: &Rc<Self>) {
-        let Some((popover, channel)) = self.scheduling.borrow().menu.clone() else {
+        let Some((popover, target, channel)) = self.scheduling.borrow().menu.clone() else {
             return;
         };
-        let picker = self.picker(&self.state.borrow(), &channel);
+        let picker = self.picker(&self.state.borrow(), channel.as_deref());
         let (now, hour12) = (Timestamp::now(), hour12());
         let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
         items.add_css_class("schedule-menu");
@@ -427,17 +458,18 @@ impl App {
         }
         for preset in picker.presets(now, hour12) {
             let button = menu_item(&preset.label);
-            let (app, menu, zone) = (
+            let (app, menu, zone, target) = (
                 Rc::downgrade(self),
                 popover.downgrade(),
                 picker.zone().to_owned(),
+                target.clone(),
             );
             button.connect_clicked(move |_| {
                 if let Some(menu) = menu.upgrade() {
                     menu.popdown();
                 }
                 if let Some(app) = app.upgrade() {
-                    app.schedule_at(preset.at, zone.clone());
+                    app.picked(&target, preset.at, zone.clone());
                 }
             });
             items.append(&button);
@@ -450,21 +482,43 @@ impl App {
                 menu.popdown();
             }
             if let Some(app) = app.upgrade() {
-                app.open_schedule_dialog(Target::Compose, picker.clone());
+                app.open_schedule_dialog(target.clone(), picker.clone());
             }
         });
         items.append(&custom);
         popover.set_child(Some(&items));
     }
 
-    /// Schedules the composer's text and staged files for `at`, picked in
-    /// `zone`. Waits, as a send does, for uploads to finish.
+    /// A time was picked (a preset or Custom time…) for `target`, in `zone`.
+    fn picked(self: &Rc<Self>, target: &Target, at: Timestamp, zone: String) {
+        match target {
+            Target::Compose => self.schedule_at(at, zone),
+            Target::Forward => self.schedule_forward(at, zone),
+            Target::Reschedule(id) => self.change_scheduled(
+                id.clone(),
+                Change::Move {
+                    send_at: at,
+                    time_zone: zone,
+                },
+            ),
+        }
+    }
+
+    /// Schedules the composer's text and staged files (as a reply, when
+    /// one is set) for `at`, picked in `zone`. Waits, as a send does, for
+    /// uploads to finish.
     fn schedule_at(self: &Rc<Self>, at: Timestamp, zone: String) {
         let text = self.ui.composer.text().trim().to_owned();
         let mut state = self.state.borrow_mut();
-        if self.scheduling.borrow().pending.is_some() || state.compose.is_some() {
+        if self.scheduling.borrow().pending.is_some()
+            || matches!(state.compose, Some(Compose::Edit { .. }))
+        {
             return;
         }
+        let reply_to = match &state.compose {
+            Some(Compose::Reply { id, .. }) => Some(id.clone()),
+            _ => None,
+        };
         let (Some(session), Some(channel)) = (state.session.clone(), state.channel.clone()) else {
             return;
         };
@@ -502,6 +556,8 @@ impl App {
             attachment_ids: ids(false),
             spoiler_attachment_ids: ids(true),
             suppress_embeds: self.link_preview_of(false).0.borrow().removed(&text),
+            reply_to,
+            forward: None,
             text,
             send_at: at,
             time_zone: zone,
@@ -525,8 +581,14 @@ impl App {
     fn open_schedule_dialog(self: &Rc<Self>, target: Target, picker: Picker) {
         let (now, hour12) = (Timestamp::now(), hour12());
         let reschedule = matches!(target, Target::Reschedule(..));
+        // Over the forward picker when it asked.
+        let parent = match target {
+            Target::Forward => self.forward_picker_window(),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.ui.window.clone().upcast());
         let window = gtk::Window::builder()
-            .transient_for(&self.ui.window)
+            .transient_for(&parent)
             .modal(true)
             .title("Schedule message")
             .default_width(380)
@@ -681,17 +743,7 @@ impl App {
                         window.close();
                     }
                     let Some(app) = app.upgrade() else { return };
-                    let zone = picker.zone().to_owned();
-                    match &target {
-                        Target::Compose => app.schedule_at(at, zone),
-                        Target::Reschedule(id) => app.change_scheduled(
-                            id.clone(),
-                            Change::Move {
-                                send_at: at,
-                                time_zone: zone,
-                            },
-                        ),
-                    }
+                    app.picked(&target, at, picker.zone().to_owned());
                 }
                 Err(why) => error.set_label(why),
             }
@@ -759,6 +811,13 @@ impl App {
             row.add_css_class("schedule-row");
             row.set_margin_start(12);
             row.set_margin_end(12);
+            // A reply's or forward's context, above its text.
+            if let Some(context) = item.context() {
+                let line = label(&context, &["muted", "small"]);
+                line.set_xalign(0.0);
+                line.set_wrap(true);
+                row.append(&line);
+            }
             let text = label(&item.summary(), &[]);
             text.set_xalign(0.0);
             text.set_wrap(true);
@@ -802,7 +861,7 @@ impl App {
             action(
                 "Reschedule",
                 Box::new(move |app| {
-                    let mut picker = app.picker(&app.state.borrow(), &moved.channel_id);
+                    let mut picker = app.picker(&app.state.borrow(), Some(&moved.channel_id));
                     picker.theirs = picker
                         .other
                         .as_ref()

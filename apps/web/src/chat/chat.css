@@ -5752,6 +5752,19 @@ a.chat-draft-preview {
   color: var(--text-muted);
   font-size: 0.75rem;
 }
+.chat-forward-actions {
+  display: flex;
+  align-self: end;
+  gap: 8px;
+}
+/* The schedule clock beside Forward: a square secondary button. */
+.chat-forward-actions .chat-composer-schedule {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  padding: 0;
+  color: var(--text-muted);
+}
 .chat-forward-body .chat-forward-send {
   align-self: end;
   min-width: 100px;
@@ -7687,7 +7700,8 @@ a.chat-draft-preview {
   }
 }
 .chat-schedule-menu {
-  z-index: 60;
+  /* Above the forward picker's overlay, which also offers it. */
+  z-index: 1200;
   display: grid;
   width: min(320px, calc(100vw - 24px));
   padding: 6px;
@@ -7918,11 +7932,43 @@ a.chat-draft-preview {
 .chat-scheduled-list p {
   margin: 0;
 }
+.chat-scheduled-context {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
 .chat-scheduled-text {
+  display: -webkit-box;
   overflow: hidden;
   font-size: 0.86rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.chat-scheduled-files {
+  color: var(--text-muted);
+}
+.chat-scheduled-editor {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.86rem;
+  resize: vertical;
+}
+.chat-scheduled-editor:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 1px;
+}
+.chat-scheduled-actions .chat-scheduled-save {
+  border-color: var(--action);
+  background: var(--action);
+  color: var(--on-action);
 }
 .chat-scheduled-when {
   color: var(--text-muted);
@@ -7952,7 +7998,7 @@ a.chat-draft-preview {
   cursor: not-allowed;
 }
 @media (hover: hover) {
-  .chat-scheduled-actions button:hover:not(:disabled) {
+  .chat-scheduled-actions button:hover:not(:disabled, .chat-scheduled-save) {
     background: var(--surface-hover);
   }
 }

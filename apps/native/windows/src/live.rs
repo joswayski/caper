@@ -101,10 +101,12 @@ pub enum Update {
     /// conversation's time zones or the bar.
     Scheduled,
     /// A schedule was accepted: the composer clears if it still holds its
-    /// text, and `Scheduled for <when>.` shows.
+    /// text (and its reply, if it was one), and `Scheduled for <when>.`
+    /// shows.
     ScheduledDone {
         channel: String,
         text: String,
+        reply: Option<String>,
         at: caper_client::scheduled::Timestamp,
     },
     /// Edit canceled a scheduled message: its text goes back in that
@@ -4477,33 +4479,36 @@ impl Live {
         self.channel.as_deref()
     }
 
-    /// Who a message in the open conversation reaches, by time zone, for
-    /// the schedule menu (`Update::Scheduled` when it answers).
-    pub fn load_time_zones(&self) {
-        if let (Some(token), Some(channel)) = (self.token.clone(), self.channel.clone()) {
+    /// Who a message in `channel` reaches, by time zone, for the schedule
+    /// menu (`Update::Scheduled` when it answers).
+    pub fn load_time_zones(&self, channel: &str) {
+        if let Some(token) = self.token.clone() {
             self.worker.send(Command::LoadTimeZones {
                 epoch: self.account_epoch,
                 token,
-                channel,
+                channel: channel.to_owned(),
             });
         }
     }
 
-    /// The schedule menu's picker for `channel`.
-    pub fn schedule_picker(&self, channel: &str) -> caper_client::scheduled::Picker {
+    /// The schedule menu's picker for `channel` (none: only your zone, as
+    /// for a forward to several destinations).
+    pub fn schedule_picker(&self, channel: Option<&str>) -> caper_client::scheduled::Picker {
         caper_client::scheduled::Picker::new(
             caper_client::scheduled::device_zone(),
-            self.scheduled.zones(channel),
+            channel.and_then(|channel| self.scheduled.zones(channel)),
             caper_client::scheduled::Timestamp::now(),
         )
     }
 
     /// Schedules the composer's `text` and staged files for `at`, picked
-    /// in `zone`, with the conversation's chat token. Files must have
-    /// finished uploading first; the error says what to do otherwise.
+    /// in `zone`, with the conversation's chat token, as a reply to
+    /// `reply_to` when one is set. Files must have finished uploading
+    /// first; the error says what to do otherwise.
     pub fn schedule(
         &mut self,
         text: String,
+        reply_to: Option<String>,
         at: caper_client::scheduled::Timestamp,
         zone: String,
     ) -> Result<(), &'static str> {
@@ -4540,6 +4545,8 @@ impl Live {
                 .collect(),
             attachment_ids: files.into_iter().map(|f| f.id).collect(),
             suppress_embeds: self.preview.removed(&text),
+            reply_to,
+            forward: None,
             text,
             send_at: at,
             time_zone: zone,
@@ -7989,6 +7996,7 @@ impl Live {
                         out.push(Update::ScheduledDone {
                             channel,
                             text: request.text,
+                            reply: request.reply_to,
                             at,
                         });
                     }

@@ -1204,8 +1204,13 @@ impl App {
             match u {
                 // Draft sync, with the rules in `caper_client::saved_drafts`.
                 live::Update::Scheduled => self.scheduled_changed(),
-                live::Update::ScheduledDone { channel, text, at } => {
-                    self.scheduled_done(&channel, &text, at);
+                live::Update::ScheduledDone {
+                    channel,
+                    text,
+                    reply,
+                    at,
+                } => {
+                    self.scheduled_done(&channel, &text, reply.as_deref(), at);
                 }
                 live::Update::ScheduledEdit { channel, text } => {
                     self.scheduled_edit(&channel, &text);

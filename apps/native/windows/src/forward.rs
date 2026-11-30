@@ -1,5 +1,7 @@
 //! Forwarding uses the shared picker and request contract. An uncertain send
 //! keeps its destinations, note and idempotency keys locked until Retry.
+//! The clock beside Forward opens the composer's Schedule message card
+//! (`schedule.rs`) and schedules one forward per chosen destination.
 use crate::composer::{Composer, Style};
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::list::{self, Rows};
@@ -9,6 +11,7 @@ use crate::{App, EV_FOCUS, EV_SCREEN, theme::*};
 use caper_client::api::Api;
 use caper_client::forwarding::{Operation, Picker, Response};
 use caper_client::model::{ForwardConversation, Message};
+use caper_client::scheduled::Timestamp;
 use caper_client::worker::SendFailure;
 use std::cell::RefCell;
 use std::sync::mpsc;
@@ -29,6 +32,8 @@ pub enum Control {
     Message(usize),
     Link(usize, usize),
     Spoiler(usize, usize),
+    /// Schedule message's clock, beside Forward.
+    Schedule,
 }
 
 impl Control {
@@ -41,6 +46,7 @@ impl Control {
             Self::Link(i, k) => (4, i, k),
             Self::Spoiler(i, k) => (5, i, k),
             Self::Format(s) => (6, 0, s.bit() as usize),
+            Self::Schedule => (7, 0, 0),
         }
     }
 }
@@ -60,7 +66,7 @@ fn body_part(p: Part) -> bool {
         Part::Title
             | Part::Close
             | Part::Primary
-            | Part::Forward(Control::Note | Control::Format(_))
+            | Part::Forward(Control::Note | Control::Format(_) | Control::Schedule)
     )
 }
 
@@ -394,6 +400,7 @@ impl Dialog {
                 })
                 .unwrap_or_default(),
             Part::Forward(Control::Spoiler(_, _)) => "Reveal spoiler".into(),
+            Part::Forward(Control::Schedule) => "Schedule message".into(),
             _ => String::new(),
         }
     }
@@ -428,6 +435,9 @@ impl Dialog {
             }
             Part::Primary => {
                 matches!(&f.view, View::Picker(p) if p.ready(self.busy, &String::from_utf16_lossy(&f.note.text)))
+            }
+            Part::Forward(Control::Schedule) => {
+                matches!(&f.view, View::Picker(p) if p.can_schedule(self.busy, &String::from_utf16_lossy(&f.note.text)))
             }
             Part::Retry | Part::Older => !self.busy && self.part_rect(p).is_some(),
             Part::Forward(Control::Link(_, _) | Control::Spoiler(_, _)) => true,
@@ -602,7 +612,15 @@ impl Dialog {
                 Part::Forward(Control::Note),
                 (cx + 16.0, cy + ch - 116.0, inner, 64.0),
             ));
-            parts.push((Part::Primary, (cx + 16.0, cy + ch - 44.0, inner, 36.0)));
+            // The clock, then Forward.
+            parts.push((
+                Part::Forward(Control::Schedule),
+                (cx + 16.0, cy + ch - 44.0, 40.0, 36.0),
+            ));
+            parts.push((
+                Part::Primary,
+                (cx + 64.0, cy + ch - 44.0, inner - 48.0, 36.0),
+            ));
         }
         // Last in Tab order: from a destination, Tab reaches the note and
         // Forward before the button that discards them.
@@ -660,6 +678,41 @@ impl Dialog {
                         if f.focus == p {
                             stroke_round(dc, bounds, RADIUS, &g.brushes.terracotta);
                         }
+                        return Ok(());
+                    }
+                    if p == Part::Forward(Control::Schedule) {
+                        fill_round(
+                            dc,
+                            bounds,
+                            RADIUS,
+                            if self.hover == Some(p) && enabled {
+                                &g.brushes.hover
+                            } else {
+                                &g.brushes.raised
+                            },
+                        );
+                        stroke_round(
+                            dc,
+                            bounds,
+                            RADIUS,
+                            if f.focus == p {
+                                &g.brushes.terracotta
+                            } else {
+                                &g.brushes.border
+                            },
+                        );
+                        let (mx, my) = (x + w / 2.0, y + h / 2.0);
+                        crate::icons::draw(
+                            dc,
+                            crate::icons::Icon::Clock,
+                            rect(mx - 9.0, my - 9.0, mx + 9.0, my + 9.0),
+                            if enabled {
+                                crate::theme::text()
+                            } else {
+                                crate::theme::text_muted()
+                            },
+                            1.0,
+                        );
                         return Ok(());
                     }
                     if field(p) {
@@ -844,6 +897,20 @@ impl App {
         let mut operation = None;
         match p {
             Part::Close => return self.dismiss_dialog(),
+            Part::Forward(Control::Schedule) => {
+                // With one destination chosen, the menu shows its zones.
+                let channel = match &f.view {
+                    View::Picker(p) => p.single().map(str::to_owned),
+                    _ => return,
+                };
+                let Some(behind) = self.dialog.take() else {
+                    return;
+                };
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), crate::TIMER_CARET);
+                }
+                return self.open_forward_schedule(channel, behind);
+            }
             Part::Primary => {
                 if let View::Picker(p) = &mut f.view {
                     operation = p.next(&f.token, &String::from_utf16_lossy(&f.note.text), true);
@@ -965,6 +1032,31 @@ impl App {
                         }
                     }
                 }
+                Ok(Response::Scheduled(item)) => {
+                    let at = item.at();
+                    if let Some(live) = &mut self.live {
+                        live.scheduled.apply(*item.clone());
+                    }
+                    if let View::Picker(p) = &mut f.view {
+                        if p.scheduled(&item) {
+                            let at = at.or(p.scheduling.as_ref().map(|(at, _)| *at));
+                            self.dismiss_dialog();
+                            // As after scheduling from the composer.
+                            match at {
+                                Some(at) => self.show_scheduled_for(at),
+                                None => self.scheduled_changed(),
+                            }
+                            return;
+                        }
+                        if let Some(op) =
+                            p.next(&f.token, &String::from_utf16_lossy(&f.note.text), false)
+                        {
+                            f.dispatch(self.hwnd, op);
+                            d.busy = true;
+                        }
+                    }
+                    self.scheduled_changed();
+                }
                 Ok(Response::Conversation(page)) => {
                     if let Some(source) = page.source.clone() {
                         self.close_dialog();
@@ -1001,6 +1093,24 @@ impl App {
             self.dialog_changed();
             self.events |= EV_SCREEN;
         }
+    }
+
+    /// A time was picked from the clock: one forward per chosen
+    /// destination is scheduled for `at`, picked in `zone`, each with its
+    /// own key; the picker closes once all are accepted.
+    pub fn schedule_forward(&mut self, at: Timestamp, zone: String) {
+        let Some(d) = &mut self.dialog else { return };
+        let Some(f) = &mut d.forwarding else { return };
+        let View::Picker(p) = &mut f.view else { return };
+        let note = String::from_utf16_lossy(&f.note.text);
+        let Some(op) = p.schedule(&f.token, &note, at, zone) else {
+            return;
+        };
+        d.busy = true;
+        d.error = None;
+        f.dispatch(self.hwnd, op);
+        self.dialog_changed();
+        self.events |= EV_SCREEN;
     }
 
     pub fn forward_dialog_input(

@@ -21,11 +21,15 @@ export interface ScheduledMessage {
   status: ScheduledStatus;
   failure?: string;
   messageId?: string;
+  /** A reply to this message; `authorName` is null once it is deleted. */
+  replyTo?: { id: string; authorName: string | null };
+  /** A forward of this message; `text` is its note. */
+  forward?: { channelId: string; messageId: string; authorName: string | null };
 }
 
 export interface ConversationTimeZones {
   /** The other person of a one-to-one DM. */
-  recipient: { name: string; timeZone: string | null } | null;
+  recipient: { name: string; timeZone: string | null; paused: boolean } | null;
   /** Everyone else who can read it, by zone, with one of them named. */
   zones: { timeZone: string; members: number; example?: string }[];
   unknown: number;
@@ -60,7 +64,27 @@ export function scheduledMessage(value: unknown): ScheduledMessage | undefined {
     status: item.status as ScheduledStatus,
     ...(typeof item.failure === "string" ? { failure: item.failure } : {}),
     ...(typeof item.messageId === "string" ? { messageId: item.messageId } : {}),
+    ...(item.replyTo && typeof item.replyTo.id === "string"
+      ? { replyTo: { id: item.replyTo.id, authorName: nameOrNull(item.replyTo.authorName) } }
+      : {}),
+    ...(item.forward && typeof item.forward.channelId === "string" && typeof item.forward.messageId === "string"
+      ? {
+          forward: {
+            channelId: item.forward.channelId,
+            messageId: item.forward.messageId,
+            authorName: nameOrNull(item.forward.authorName),
+          },
+        }
+      : {}),
   };
+}
+
+const nameOrNull = (value: unknown) => (typeof value === "string" && value ? value : null);
+
+/** "Reply to Bob", "Forward of Bob's message", or nothing for a plain message. */
+export function scheduledContext(item: ScheduledMessage) {
+  if (item.forward) return item.forward.authorName ? `Forward of ${item.forward.authorName}’s message` : "Forward";
+  if (item.replyTo) return item.replyTo.authorName ? `Reply to ${item.replyTo.authorName}` : "Reply";
 }
 
 export function conversationTimeZones(value: unknown): ConversationTimeZones {
@@ -70,6 +94,7 @@ export function conversationTimeZones(value: unknown): ConversationTimeZones {
       ? {
           name: body.recipient.name,
           timeZone: typeof body.recipient.timeZone === "string" ? body.recipient.timeZone : null,
+          paused: body.recipient.paused === true,
         }
       : null;
   const zones = Array.isArray(body.zones)

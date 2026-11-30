@@ -624,10 +624,11 @@ never block sending.
 
 ### Scheduled messages
 
-A message can be written now and sent later, as in Slack and Discord. Only the
-conversation's own composer schedules (not thread replies, GIFs or voice
-messages); text and staged files are supported. The scheduled message is sent
-by the API, so the device that scheduled it can be closed or signed out.
+A message can be written now and sent later, as in Slack and Discord. The
+conversation's own composer schedules text and staged files, including a reply
+to a message there, and the forward picker schedules forwards. Thread replies,
+GIFs and voice messages are sent at once. The scheduled message is sent by the
+API, so the device that scheduled it can be closed or signed out.
 
 #### Time zones
 
@@ -638,8 +639,10 @@ it changes: `PUT /api/account/time-zone` `{"timeZone"}` → the same, stored on
 
 `GET /api/conversations/{channelId}/time-zones` → who a message there reaches,
 not counting the viewer:
-`{"recipient":{"name","timeZone"|null}|null,"zones":[{"timeZone","members","example"}],"unknown":n}`.
-`recipient` is the other person of a one-to-one DM; `zones` counts everyone
+`{"recipient":{"name","timeZone"|null,"paused"}|null,"zones":[{"timeZone","members","example"}],"unknown":n}`.
+`recipient` is the other person of a one-to-one DM, and `paused` is whether
+their Do Not Disturb is on (`notification_settings.paused_until` in the
+future); `zones` counts everyone
 else who can read the conversation, largest first, and `example` is the display
 name of one of them: whoever posted most recently among the conversation's
 last 500 messages, else the first alphabetically. `unknown` counts those whose
@@ -648,8 +651,13 @@ devices have not reported a zone. No read access → 404 `conversation not found
 #### API
 
 - `POST /api/chat/channels/{channelId}/scheduled` (chat token, like a send)
-  `{"clientMessageId","text","attachmentIds"?,"spoilerAttachmentIds"?,"suppressEmbeds"?,"sendAt","timeZone"}`
-  → the scheduled message. `sendAt` is RFC 3339, from now to 120 days ahead
+  `{"clientMessageId","text","attachmentIds"?,"spoilerAttachmentIds"?,"suppressEmbeds"?,"replyToId"?,"forward"?,"sendAt","timeZone"}`
+  → the scheduled message. `replyToId` makes it a reply to that message in the
+  same conversation, as in a send; if that message is deleted before the time,
+  it is sent as a plain message. `forward` `{"sourceChannelId","sourceMessageId"}`
+  makes it a forward of that message into this conversation, `text` being the
+  optional note; a forward has no files, reply or `suppressEmbeds` (400). Like
+  any forward, it fails if the original is gone or unreadable by then. `sendAt` is RFC 3339, from now to 120 days ahead
   (400 `pick a time in the future` / `schedule up to 120 days ahead`);
   `timeZone` is the IANA zone the time was picked in, shown back to the author.
   Everything a send checks (access, blocks, text, files, rate) is checked now by
@@ -658,12 +666,19 @@ devices have not reported a zone. No read access → 404 `conversation not found
   the first; another account reusing it gets 409.
 - `GET /api/scheduled-messages` → `{"scheduled":[...]}`: the account's pending
   and failed messages in conversations it can still read, soonest first.
-- `PATCH /api/scheduled-messages/{id}` `{"sendAt","timeZone"}` → the message,
-  moved; the current time sends it now. A failed one becomes pending again.
+- `PATCH /api/scheduled-messages/{id}` `{"sendAt","timeZone"}`, `{"text"}` or
+  both → the message. A new time moves it (the current time sends it now) and
+  makes a failed one pending again. New text keeps the time and status, and is
+  checked like the original by a rolled-back send, with a send's errors (a
+  blank text without files is 400; a forward's note may be blank). Anything
+  else is 400; a message already sent or canceled is 404.
 - `DELETE /api/scheduled-messages/{id}` → the message, `canceled`. Its files
-  stay staged until the usual unsent-file expiry, so Edit can put it back.
+  stay staged until the usual unsent-file expiry.
 - A scheduled message is
-  `{"id","channelId","spaceId"|null,"conversationName","text","attachments","suppressEmbeds","sendAt","timeZone","status","failure"?,"messageId"?}`.
+  `{"id","channelId","spaceId"|null,"conversationName","text","attachments","suppressEmbeds","sendAt","timeZone","status","failure"?,"messageId"?,"replyTo"?,"forward"?}`.
+  `replyTo` is `{"id","authorName"|null}` and `forward` is
+  `{"channelId","messageId","authorName"|null}`; `authorName` is null once the
+  message is deleted.
   `status` is `pending`, `sent`, `failed` or `canceled`; `failure` is why a
   failed one was not sent (a send's error message, such as being blocked or
   having left). `attachments` are the still-staged files, signed like a
@@ -695,8 +710,7 @@ deleted, and message text is never logged.
 Every client offers the same flow:
 
 1. A clock button beside the composer's send controls, shown when there is
-   something to send and no reply is set (a scheduled message is never a
-   reply), opens **Schedule message**: up to three presets and
+   something to send (with or without a reply set), opens **Schedule message**: up to three presets and
    **Custom time…**. Presets: **Later today at …** (the first of 9:00 AM,
    1:00 PM and 6:00 PM at least an hour away, if any), **Tomorrow at 9:00 AM**
    and **Monday at 9:00 AM** (skipped when it is tomorrow; **Next Monday at 9:00 AM**
@@ -719,17 +733,33 @@ Every client offers the same flow:
    (`9:00 AM · 3:00 PM for Bob · 6:00 AM for Dana`) and the dialog shows three
    under its fields (`That's 3:00 PM for Bob, 6:00 AM for Dana and 7:30 PM for
    Raj.`; native clients separate them with `·`).
-5. Scheduling clears the composer and its synced draft (its files stay staged
-   for the scheduled message) and shows `Scheduled for <when>.` briefly, with
-   `today`/`tomorrow` in lower case (`Scheduled for tomorrow at 9:00 AM.`).
-6. A conversation with pending or failed scheduled messages shows a bar above
+5. Scheduling clears the composer, its synced draft and its reply (its files
+   stay staged for the scheduled message) and shows `Scheduled for <when>.`
+   briefly, with `today`/`tomorrow` in lower case
+   (`Scheduled for tomorrow at 9:00 AM.`).
+6. The forward picker has the same clock button beside **Forward**, enabled
+   once a destination is chosen. A picked time schedules the forward, with its
+   note, to each chosen destination (one scheduled message each, with its own
+   retry key), then closes the picker and shows `Scheduled for <when>.`. With
+   exactly one destination, the menu shows that conversation's time zones as in
+   2–4; with several, none.
+7. A conversation with pending or failed scheduled messages shows a bar above
    its composer (`1 scheduled message · Tomorrow at 9:00 AM`, or
-   `N scheduled messages`; `Not sent` when one failed). It opens their list:
-   each row shows the text (or file count), when it sends in your time (and the
-   picked zone when that differs) or `Not sent: <failure>`, and **Send now**,
-   **Reschedule**, **Edit** and **Delete**. Edit cancels it and puts its text
-   in the empty composer (offered only for messages without files); Delete asks
-   first.
+   `N scheduled messages`; `Not sent` when one failed) with their list under
+   it, open when the conversation opens; the bar collapses and reopens it.
+   Each row shows `Reply to <name>` or `Forward of <name>'s message` above the
+   text when it is one (`Reply` / `Forward` when the name is null), the first
+   100 characters of the text on up to two lines (`…` when cut; or the file
+   count, or nothing for a forward without a note), when it sends in your time
+   (and the picked zone when that differs) or `Not sent: <failure>`, and
+   **Send now**, **Reschedule**, **Edit** and **Delete**. Edit turns the row's
+   text into a field with **Cancel** and **Save** (Return saves, Escape
+   cancels): it changes the text in place, keeping the time, and works for
+   every row, a forward's note included. Delete asks first. In a one-to-one DM
+   whose recipient has Do Not Disturb on, Send now asks first:
+   **Send now?**, `Bob has Do Not Disturb on, so they won't be notified until it
+   ends. It was going to send <when>.`, **Cancel** and **Send now**. Where the
+   bar's one-line preview would be empty, a forward reads `Forwarded message`.
 
 ### Delivery and recovery
 

@@ -1,7 +1,9 @@
 package chat.caper.android
 
 import chat.caper.android.model.ConversationTimeZones
+import chat.caper.android.model.ScheduledForward
 import chat.caper.android.model.ScheduledMessage
+import chat.caper.android.model.ScheduledReply
 import chat.caper.android.model.TimeZoneMembers
 import chat.caper.android.model.TimeZoneRecipient
 import java.time.Instant
@@ -131,5 +133,20 @@ class ScheduledMessagesTest {
         val paris = scheduledRowWhen(tomorrow.copy(timeZone = "Europe/Paris"), newYork, false, now, Locale.US)
         assertTrue(paris, paris.startsWith("Tomorrow at 9:00 AM (3:00 PM "))
         assertEquals("2 files", scheduledPreview(tomorrow.copy(text = "", attachments = List(2) { chat.caper.android.model.ChatAttachment(id = "file000000000000$it", kind = "image", contentType = "image/png", name = "a", size = 1) })))
+    }
+
+    @Test fun `replies and forwards say what they are and only plain messages are editable`() {
+        val plain = item("aaaaaaaaaaaaaaa", "2026-12-03T14:00:00.000Z")
+        assertNull(scheduledContext(plain)); assertTrue(plain.editable())
+        val reply = plain.copy(replyTo = ScheduledReply("message00000001", "Bob"))
+        assertEquals("Reply to Bob", scheduledContext(reply))
+        assertEquals("Reply", scheduledContext(reply.copy(replyTo = ScheduledReply("message00000001", null))))
+        val forward = plain.copy(text = "", forward = ScheduledForward("channel00002", "message00000002", "Dana"))
+        assertEquals("Forward of Dana's message", scheduledContext(forward))
+        assertEquals("Forward", scheduledContext(forward.copy(forward = ScheduledForward("channel00002", "message00000002", null))))
+        // A forward without a note shows no text; with one, the note.
+        assertNull(scheduledPreview(forward))
+        assertEquals("FYI", scheduledPreview(forward.copy(text = "FYI")))
+        assertFalse(reply.editable()); assertFalse(forward.copy(text = "FYI").editable())
     }
 }

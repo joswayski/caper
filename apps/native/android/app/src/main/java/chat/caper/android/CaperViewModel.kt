@@ -2812,9 +2812,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Schedules the open conversation's composer, [text] and its uploaded files, for [at] picked in [zone]. Its files
-     * leave the composer without being cancelled (they stay staged for the scheduled message); [scheduled] runs once
-     * the API accepts it, so the composer clears, and the cleared draft saves at once. False when nothing went.
+     * Schedules the open conversation's composer, [text], its uploaded files and its reply, for [at] picked in [zone].
+     * Its files leave the composer without being cancelled (they stay staged for the scheduled message); [scheduled]
+     * runs once the API accepts it, so the composer clears, and the cleared draft saves at once. False when nothing went.
      */
     internal fun scheduleDraft(text: String, at: Instant, zone: String, suppressEmbeds: Boolean, scheduled: () -> Unit): Boolean {
         val channel = mutable.value.selectedChannel?.takeIf { it.joined } ?: return false
@@ -2829,6 +2829,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
         val ids = files.mapNotNull { it.attachment?.id }
         val keys = files.map { it.key }.toSet()
+        val reply = mutable.value.replyTargets["channel"]?.id
         val account = accountGeneration
         val key = UUID.randomUUID()
         scheduledMutable.value = scheduledMutable.value.copy(scheduling = true, error = null)
@@ -2836,22 +2837,23 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val capability = chatToken ?: createChatSession(account) ?: throw IOException("Chat session is unavailable.")
                 val item = try {
-                    api.scheduleMessage(token, capability, channel.id, key, text, ids, files.filter { it.spoiler }.mapNotNull { it.attachment?.id }, suppressEmbeds, at, zone)
+                    api.scheduleMessage(token, capability, channel.id, key, text, ids, files.filter { it.spoiler }.mapNotNull { it.attachment?.id }, suppressEmbeds, at, zone, replyToId = reply)
                 } catch (error: IOException) {
                     // An unknown outcome is retried once with the same key, which returns the first.
                     if (error is ApiException) throw error
                     delay(250)
-                    api.scheduleMessage(token, capability, channel.id, key, text, ids, files.filter { it.spoiler }.mapNotNull { it.attachment?.id }, suppressEmbeds, at, zone)
+                    api.scheduleMessage(token, capability, channel.id, key, text, ids, files.filter { it.spoiler }.mapNotNull { it.attachment?.id }, suppressEmbeds, at, zone, replyToId = reply)
                 }
                 if (account != accountGeneration) return@launch
                 applyScheduled(item)
                 // The files are the scheduled message's now: off the composer (and its synced draft), not cancelled.
                 setAttachmentDrafts(target, mutable.value.attachmentDrafts[target].orEmpty().filter { it.key !in keys })
                 keys.forEach(::discardDraftFiles)
+                // The reply went with it, unless another was picked meanwhile.
+                if (reply != null && mutable.value.selectedChannel?.id == channel.id && mutable.value.replyTargets["channel"]?.id == reply) cancelReply()
                 scheduled()
                 flushDraft(ConversationDrafts.key(target))
-                val hour24 = chat.caper.android.data.TimeFormatStore.hour24(getApplication())
-                android.widget.Toast.makeText(getApplication(), scheduledConfirmation(Instant.parse(item.sendAt), java.time.ZoneId.systemDefault(), hour24), android.widget.Toast.LENGTH_SHORT).show()
+                confirmScheduled(Instant.parse(item.sendAt))
             } catch (error: CancellationException) { throw error }
             catch (error: Throwable) {
                 if (error is ApiException && error.status == 401) chatToken = null
@@ -2863,14 +2865,40 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    /**
+     * Schedules a forward of [source] into [destination] for [at] picked in [zone], [text] being its note, with the
+     * chat token like a forward send. An unknown outcome is retried once with the same [key], which returns the first.
+     */
+    internal suspend fun scheduleForward(source: ChatMessage, destination: String, key: UUID, text: String, at: Instant, zone: String): ScheduledMessage {
+        val epoch = accountGeneration
+        val token = requireNotNull(accountToken) { "Sign in required." }
+        val capability = chatToken ?: createChatSession(epoch) ?: error("Chat session is unavailable.")
+        require(epoch == accountGeneration) { "Account changed." }
+        val item = try {
+            api.scheduleMessage(token, capability, destination, key, text, emptyList(), emptyList(), false, at, zone, forward = source)
+        } catch (error: IOException) {
+            if (error is ApiException) { if (error.status == 401 && epoch == accountGeneration) chatToken = null; throw error }
+            delay(250)
+            api.scheduleMessage(token, capability, destination, key, text, emptyList(), emptyList(), false, at, zone, forward = source)
+        }
+        if (epoch == accountGeneration) applyScheduled(item)
+        return item
+    }
+
+    /** `Scheduled for <when>.`, briefly, once a message or forward is scheduled. */
+    internal fun confirmScheduled(at: Instant) {
+        val hour24 = chat.caper.android.data.TimeFormatStore.hour24(getApplication())
+        android.widget.Toast.makeText(getApplication(), scheduledConfirmation(at, java.time.ZoneId.systemDefault(), hour24), android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     /** Send now: moved to the current time, which the API sends at once. */
     internal fun sendScheduledNow(item: ScheduledMessage) = rescheduleScheduled(item, Instant.now(), item.timeZone)
     internal fun rescheduleScheduled(item: ScheduledMessage, at: Instant, zone: String) = scheduledAction(item) { api.rescheduleMessage(it, item.id, at, zone) }
     internal fun deleteScheduled(item: ScheduledMessage) = scheduledAction(item) { api.cancelScheduledMessage(it, item.id) }
 
-    /** Edit: cancels a message without files and puts its text in its conversation's empty composer. */
+    /** Edit: cancels a plain message (no files, reply or forward) and puts its text in its conversation's empty composer. */
     internal fun editScheduled(item: ScheduledMessage) {
-        if (item.attachments.isNotEmpty()) return
+        if (!item.editable()) return
         if (drafts[item.channelId].isNotBlank()) {
             scheduledMutable.value = scheduledMutable.value.copy(error = "Clear your current draft to edit this message.")
             return

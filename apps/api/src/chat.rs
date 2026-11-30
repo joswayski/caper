@@ -34,6 +34,7 @@ use uuid::Uuid;
 mod deletion;
 mod editing;
 mod forwarding;
+pub(crate) use forwarding::{ForwardInput, forward_as};
 mod message_links;
 mod thread_reads;
 

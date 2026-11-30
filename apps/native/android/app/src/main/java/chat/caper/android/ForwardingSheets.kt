@@ -117,6 +117,7 @@ import java.util.UUID
     var pending by remember { mutableStateOf<List<Pair<ForwardDestination, UUID>>?>(null) }
     var confirmed by remember { mutableIntStateOf(0) }
     var sending by remember { mutableStateOf(false) }
+    var scheduling by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(attempt) {
@@ -148,38 +149,66 @@ import java.util.UUID
             EmojiTextField(note, { note = it }, placeholder = { Text("Add a note (optional)") }, enabled = pending == null, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
             error?.let { Text(it, color = ErrorText); if (destinations == null) TextButton({ attempt++ }, shape = MaterialTheme.shapes.small) { Text("Retry loading") } }
-            Button({
-                if (sending || selected.isEmpty()) return@Button
-                val intent = pending ?: destinations.orEmpty().filter { it.id in selected }.map { it to UUID.randomUUID() }
-                pending = intent
+            val noteFits = note.text.codePointCount(0, note.text.length) <= 4000
+            // A picked time schedules the forward, with its note, to each chosen destination: one scheduled message each.
+            fun schedule(at: java.time.Instant, zone: String) {
+                if (sending || scheduling || selected.isEmpty()) return
+                val intent = destinations.orEmpty().filter { it.id in selected }.map { it to UUID.randomUUID() }
                 val text = note.text.trim()
-                sending = true; error = null
+                var scheduled = 0
+                scheduling = true; error = null
                 scope.launch {
                     try {
                         for ((destination, key) in intent) {
-                            viewModel.forward(message, destination.id, key, text)
-                            confirmed++
+                            viewModel.scheduleForward(message, destination.id, key, text, at, zone)
+                            scheduled++
                             selected = selected - destination.id
-                            pending = pending?.drop(1)
                         }
+                        viewModel.confirmScheduled(at)
                         onDismiss()
-                    }
-                    catch (reason: Throwable) {
+                    } catch (reason: Throwable) {
                         if (reason is CancellationException) throw reason
-                        val rejected = reason is ApiException && reason.status in listOf(400, 401, 403, 404, 409, 422)
-                        if (rejected) pending = null
-                        // Multi-destination progress with a readable reason, never raw exception text.
-                        val done = if (confirmed > 0) "Forwarded to $confirmed ${if (confirmed == 1) "destination" else "destinations"}. " else ""
-                        val status = when {
-                            rejected && confirmed > 0 -> "Remaining forwards not sent."
-                            rejected -> "Not sent."
-                            confirmed > 0 -> "Remaining forwards not confirmed. Retry checks the same forwards."
-                            else -> "Not confirmed. Retry checks the same forward."
-                        }
-                        error = "$done$status ${friendlyError(reason, "Try again.")}"
-                    } finally { sending = false }
+                        val done = if (scheduled > 0) "Scheduled $scheduled ${if (scheduled == 1) "forward" else "forwards"}. Remaining forwards not scheduled. " else "Not scheduled. "
+                        error = done + friendlyError(reason, "Try again.")
+                    } finally { scheduling = false }
                 }
-            }, enabled = selected.isNotEmpty() && !sending && note.text.codePointCount(0, note.text.length) <= 4000, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { Text(if (sending) "Forwarding…" else if (pending != null) "Retry forwards (${selected.size})" else "Forward (${selected.size})") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button({
+                    if (sending || scheduling || selected.isEmpty()) return@Button
+                    val intent = pending ?: destinations.orEmpty().filter { it.id in selected }.map { it to UUID.randomUUID() }
+                    pending = intent
+                    val text = note.text.trim()
+                    sending = true; error = null
+                    scope.launch {
+                        try {
+                            for ((destination, key) in intent) {
+                                viewModel.forward(message, destination.id, key, text)
+                                confirmed++
+                                selected = selected - destination.id
+                                pending = pending?.drop(1)
+                            }
+                            onDismiss()
+                        }
+                        catch (reason: Throwable) {
+                            if (reason is CancellationException) throw reason
+                            val rejected = reason is ApiException && reason.status in listOf(400, 401, 403, 404, 409, 422)
+                            if (rejected) pending = null
+                            // Multi-destination progress with a readable reason, never raw exception text.
+                            val done = if (confirmed > 0) "Forwarded to $confirmed ${if (confirmed == 1) "destination" else "destinations"}. " else ""
+                            val status = when {
+                                rejected && confirmed > 0 -> "Remaining forwards not sent."
+                                rejected -> "Not sent."
+                                confirmed > 0 -> "Remaining forwards not confirmed. Retry checks the same forwards."
+                                else -> "Not confirmed. Retry checks the same forward."
+                            }
+                            error = "$done$status ${friendlyError(reason, "Try again.")}"
+                        } finally { sending = false }
+                    }
+                }, enabled = selected.isNotEmpty() && !sending && !scheduling && noteFits, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { Text(if (sending) "Forwarding…" else if (pending != null) "Retry forwards (${selected.size})" else "Forward (${selected.size})") }
+                // One destination's time zones, as in the composer; several have none.
+                ScheduleButton(selected.singleOrNull(), viewModel, enabled = selected.isNotEmpty() && !sending && !scheduling && pending == null && noteFits, schedule = ::schedule)
+            }
         }
     }
 }

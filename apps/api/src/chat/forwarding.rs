@@ -64,12 +64,12 @@ async fn destinations(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ForwardInput {
-    source_channel_id: String,
-    source_message_id: String,
-    client_message_id: Uuid,
+pub(crate) struct ForwardInput {
+    pub(crate) source_channel_id: String,
+    pub(crate) source_message_id: String,
+    pub(crate) client_message_id: Uuid,
     #[serde(default)]
-    text: String,
+    pub(crate) text: String,
 }
 
 async fn send_forward(
@@ -101,35 +101,51 @@ async fn persist_forward(
     token: &str,
     input: ForwardInput,
 ) -> Result<Value, ApiError> {
+    let mut tx = pool.begin().await.map_err(database_error)?;
+    let sender = authorize_sender(&mut tx, token).await?;
+    let (payload, written, read_by) = forward_as(&mut tx, sender, channel, input).await?;
+    tx.commit().await.map_err(database_error)?;
+    after_send(pool, written, read_by).await;
+    Ok(payload)
+}
+
+/// Writes a forward of `input`'s message into `channel` as `sender` inside
+/// `tx`, like `send_as`: the caller commits, then calls `after_send` with the
+/// returned flags. Scheduled forwards are sent through here too.
+pub(crate) async fn forward_as(
+    tx: &mut Transaction<'_, Postgres>,
+    sender: Sender,
+    channel: &str,
+    input: ForwardInput,
+) -> Result<(Value, bool, Option<i64>), ApiError> {
     let content = if input.text.is_empty() {
         json!({"version":1,"type":"text","text":""})
     } else {
         prepare_text(&input.text)?
     };
-    let mut tx = pool.begin().await.map_err(database_error)?;
-    let (session, author_id, name, user, avatar_id, _) = authorize_sender(&mut tx, token).await?;
+    let (session, author_id, name, user, avatar_id, _) = sender;
     // Include the canonical original in the lock set when re-forwarding. This
     // closes the create/update race even if the sender cannot browse its space.
     let source: (i64, i64) = sqlx::query_as("SELECT original.id,original.channel_id FROM public.messages selected JOIN public.channels c ON c.id=selected.channel_id JOIN public.messages original ON original.id=COALESCE(selected.forward_source_id,selected.id) WHERE c.external_id=$1 AND selected.external_id=$2")
-        .bind(&input.source_channel_id).bind(&input.source_message_id).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
+        .bind(&input.source_channel_id).bind(&input.source_message_id).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)?;
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM public.channels WHERE external_id=ANY($1) OR id=$2 ORDER BY id",
     )
     .bind([channel, input.source_channel_id.as_str()])
     .bind(source.1)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(database_error)?;
-    lock_spaces(&mut tx, &ids).await?;
+    lock_spaces(tx, &ids).await?;
     sqlx::query("SELECT id FROM public.channels WHERE id=ANY($1) ORDER BY id FOR UPDATE")
         .bind(&ids)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(database_error)?;
     // Use the locked connection: borrowing another pool connection here can
     // exhaust the pool when concurrent forwards each hold a transaction.
-    channel_access(&mut *tx, &input.source_channel_id, user).await?;
-    let destination = channel_participation(&mut *tx, channel, user).await?;
+    channel_access(&mut **tx, &input.source_channel_id, user).await?;
+    let destination = channel_participation(&mut **tx, channel, user).await?;
     // The forwarder's bits in the destination (`permissions::holds`), read
     // under the same locks as its access.
     let bits: Option<i64> = sqlx::query_scalar(
@@ -137,18 +153,18 @@ async fn persist_forward(
     )
     .bind(destination.id)
     .bind(user)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(database_error)?;
     permissions::require(bits, permissions::SEND_MESSAGES)?;
     // Forwards are sends: blocks and message requests gate them the same way.
     if let (None, Some(user)) = (destination.space_id, user) {
-        crate::direct::authorize_send(&mut tx, destination.id, user).await?;
+        crate::direct::authorize_send(tx, destination.id, user).await?;
     }
     // Reading a forward is also permission to forward its original again.
     // No client-provided source payload or source-access bypass is accepted.
     let source = source.0;
-    let forward = source_snapshot(&mut tx, source, &input.source_message_id)
+    let forward = source_snapshot(tx, source, &input.source_message_id)
         .await?
         .ok_or_else(not_found)?;
     let shown = &forward["message"]["content"];
@@ -165,7 +181,7 @@ async fn persist_forward(
     )
     .to_vec();
     let existing: Option<(i64, Vec<u8>, Value)> = sqlx::query_as("SELECT session_id,request_hash,payload FROM public.messages WHERE channel_id=$1 AND client_message_id=$2")
-        .bind(destination.id).bind(input.client_message_id).fetch_optional(&mut *tx).await.map_err(database_error)?;
+        .bind(destination.id).bind(input.client_message_id).fetch_optional(&mut **tx).await.map_err(database_error)?;
     if let Some((sender, original, mut payload)) = existing {
         if sender != session || original != hash {
             return Err(ApiError::new(
@@ -178,14 +194,14 @@ async fn persist_forward(
         } else {
             forward
         };
-        return Ok(enrich_author(
-            payload,
-            avatar_id,
-            user.map(|_| name.as_str()),
+        return Ok((
+            enrich_author(payload, avatar_id, user.map(|_| name.as_str())),
+            false,
+            None,
         ));
     }
     let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR cs.user_id=$3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.created_at>now()-interval '1 minute'")
-        .bind(destination.id).bind(session).bind(user).fetch_one(&mut *tx).await.map_err(database_error)?;
+        .bind(destination.id).bind(session).bind(user).fetch_one(&mut **tx).await.map_err(database_error)?;
     if global >= 120 || personal >= 30 {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -195,7 +211,7 @@ async fn persist_forward(
     // Each reaction, edit or reply on an original rewrites every forward of it,
     // so bound that fan-out per original and per forwarding account.
     let (forwards, yours): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR cs.user_id=$3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.forward_source_id=$1 AND m.deleted_at IS NULL")
-        .bind(source).bind(session).bind(user).fetch_one(&mut *tx).await.map_err(database_error)?;
+        .bind(source).bind(session).bind(user).fetch_one(&mut **tx).await.map_err(database_error)?;
     if forwards >= MAX_FORWARDS || yours >= MAX_FORWARDS_PER_ACCOUNT {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -208,41 +224,40 @@ async fn persist_forward(
     without_everyone(&mut found, bits);
     // A note can't report anything, so its @feedback stays plain text.
     found.retain(|mention| *mention != Mention::Feedback);
-    let content = with_mentions(&mut tx, content, &found).await?;
+    let content = with_mentions(tx, content, &found).await?;
     let head: i64 = sqlx::query_scalar("SELECT last_seq FROM public.channels WHERE id=$1")
         .bind(destination.id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(database_error)?;
     let seq = head + 1;
     let payload = json!({"id":random_id(15),"channelId":channel,"seq":seq.to_string(),"author":{"id":author_id,"name":name,"isGuest":false,"avatarId":avatar_id},"content":content,"createdAt":Utc::now().to_rfc3339(),"clientMessageId":input.client_message_id,"forward":forward,"forwardSeq":seq.to_string()});
     let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id")
-        .bind(payload["id"].as_str()).bind(destination.id).bind(session).bind(input.client_message_id).bind(hash).bind(seq).bind(&payload).bind(source).fetch_one(&mut *tx).await.map_err(database_error)?;
+        .bind(payload["id"].as_str()).bind(destination.id).bind(session).bind(input.client_message_id).bind(hash).bind(seq).bind(&payload).bind(source).fetch_one(&mut **tx).await.map_err(database_error)?;
     // A forward is a new message in the destination, so it notifies like one.
     if user.is_some() {
-        crate::push::enqueue(&mut tx, message_id)
+        crate::push::enqueue(tx, message_id)
             .await
             .map_err(database_error)?;
     }
     sqlx::query("INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($1,$2,$3)")
-        .bind(destination.id).bind(seq).bind(json!({"type":"message.created","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload})).execute(&mut *tx).await.map_err(database_error)?;
+        .bind(destination.id).bind(seq).bind(json!({"type":"message.created","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload})).execute(&mut **tx).await.map_err(database_error)?;
     sqlx::query("UPDATE public.channels SET last_seq=$2 WHERE id=$1")
         .bind(destination.id)
         .bind(seq)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(database_error)?;
     if destination.space_id.is_none() {
         sqlx::query("INSERT INTO public.direct_reads(channel_id,user_id,seq) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)) OR public.direct_group_member($1,$2) ON CONFLICT(channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
-            .bind(destination.id).bind(user).bind(seq).execute(&mut *tx).await.map_err(database_error)?;
+            .bind(destination.id).bind(user).bind(seq).execute(&mut **tx).await.map_err(database_error)?;
     }
-    tx.commit().await.map_err(database_error)?;
-    if let Some(user) = user
-        && destination.space_id.is_none()
-    {
-        crate::push::badge::request(pool, user).await;
-    }
-    Ok(payload)
+    // The DM author's read position moved, as with `send_as`.
+    Ok((
+        payload,
+        true,
+        user.filter(|_| destination.space_id.is_none()),
+    ))
 }
 
 // The projection shares content and conversation participants, but never pins,

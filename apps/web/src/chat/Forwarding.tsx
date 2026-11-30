@@ -19,6 +19,7 @@ import { attachmentsOf, isChatMessage, sequence, type ChatMessage } from "./type
 import { MessageAttachments } from "./Attachments.tsx";
 import MessageGif from "./MessageGif.tsx";
 import MediaViewer, { type ViewAttachment, type ViewerTarget } from "./MediaViewer.tsx";
+import { ScheduleButton } from "./ScheduleMessage.tsx";
 
 export interface ForwardTarget {
   messageId: string;
@@ -195,12 +196,24 @@ export function ForwardPicker({
   onClose,
   onForward,
   onSent,
+  onSchedule,
+  onScheduled,
 }: {
   message: ChatMessage;
   target: ForwardTarget;
   onClose: () => void;
   onForward: (destination: string, messageId: string, key: string, text: string) => Promise<ChatMessage>;
   onSent: (count: number) => void;
+  /** Schedules a forward to `destination`; absent where scheduling is unavailable. */
+  onSchedule?: (
+    destination: string,
+    messageId: string,
+    key: string,
+    text: string,
+    at: number,
+    timeZone: string,
+  ) => Promise<unknown>;
+  onScheduled?: (at: number, timeZone: string) => void;
 }) {
   const [destinations, setDestinations] = useState<Destination[]>();
   const [search, setSearch] = useState("");
@@ -304,6 +317,34 @@ export function ForwardPicker({
       if (mounted.current) setSending(false);
     }
   };
+  // One retry key per destination and time, so a retried schedule returns the first.
+  const scheduleKeys = useRef(new Map<string, string>());
+  const schedule = async (at: number, timeZone: string) => {
+    if (!onSchedule || sending || !selected.length) return;
+    const text = note.trim();
+    setSending(true);
+    setError(undefined);
+    let pending = selected;
+    try {
+      while (pending.length) {
+        const destination = pending[0]!;
+        const id = JSON.stringify([destination.id, message.id, text, at, timeZone]);
+        const key = scheduleKeys.current.get(id) ?? crypto.randomUUID();
+        scheduleKeys.current.set(id, key);
+        await onSchedule(destination.id, message.id, key, text, at, timeZone);
+        if (!mounted.current) return;
+        pending = pending.slice(1);
+        setSelected(pending);
+      }
+      onScheduled?.(at, timeZone);
+    } catch (reason) {
+      const detail = failureText(reason, "Couldn’t schedule the forward. Try again.");
+      if (mounted.current) setError(detail);
+      throw new Error(detail);
+    } finally {
+      if (mounted.current) setSending(false);
+    }
+  };
   const terms = search
     .toLocaleLowerCase()
     .trim()
@@ -385,14 +426,23 @@ export function ForwardPicker({
             )}
           </p>
         )}
-        <button
-          type="button"
-          className="chat-forward-send"
-          disabled={!selected.length || sending || Array.from(note).length > 4000}
-          onClick={() => void send()}
-        >
-          {sending ? "Forwarding…" : command ? `Retry forwards (${selected.length})` : `Forward (${selected.length})`}
-        </button>
+        <div className="chat-forward-actions">
+          {onSchedule && !command && (
+            <ScheduleButton
+              channelId={selected.length === 1 ? selected[0]!.id : undefined}
+              disabled={!selected.length || sending || Array.from(note).length > 4000}
+              onSchedule={schedule}
+            />
+          )}
+          <button
+            type="button"
+            className="chat-forward-send"
+            disabled={!selected.length || sending || Array.from(note).length > 4000}
+            onClick={() => void send()}
+          >
+            {sending ? "Forwarding…" : command ? `Retry forwards (${selected.length})` : `Forward (${selected.length})`}
+          </button>
+        </div>
       </div>
       {viewer && (
         <MediaViewer

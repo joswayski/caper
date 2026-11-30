@@ -5,6 +5,7 @@ import {
   loadScheduled,
   offsetCount,
   receiveScheduled,
+  scheduledContext,
   scheduledMessage,
   schedulePresets,
   zoneExamples,
@@ -113,6 +114,21 @@ describe("the account's scheduled messages", () => {
     sendAt,
     timeZone: NY,
     status,
+  });
+
+  it("reads replies and forwards and names them for the list", () => {
+    const reply = scheduledMessage({ ...item("r", "2026-12-02T12:00:00Z"), replyTo: { id: "m1", authorName: "Bob" } })!;
+    expect(reply.replyTo).toEqual({ id: "m1", authorName: "Bob" });
+    expect(scheduledContext(reply)).toBe("Reply to Bob");
+    const forward = scheduledMessage({
+      ...item("f", "2026-12-02T12:00:00Z"),
+      text: "",
+      forward: { channelId: "c2", messageId: "m2", authorName: null },
+    })!;
+    expect(forward.forward).toEqual({ channelId: "c2", messageId: "m2", authorName: null });
+    // A deleted original has no author left to name.
+    expect(scheduledContext(forward)).toBe("Forward");
+    expect(scheduledContext(scheduledMessage(item("p", "2026-12-02T12:00:00Z"))!)).toBeUndefined();
   });
 
   it("rejects malformed rows", () => {

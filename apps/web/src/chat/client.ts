@@ -1401,10 +1401,15 @@ export class ChatClient {
     text: string;
     attachments: ChatAttachment[];
     suppressEmbeds?: boolean;
+    replyToId?: string;
+    /** A forward of this message, into `channelId`. */
+    forward?: { sourceChannelId: string; sourceMessageId: string };
+    /** Defaults to the open conversation; a forward names its destination. */
+    channelId?: string;
     sendAt: number;
     timeZone: string;
   }): Promise<ScheduledMessage> {
-    const channelId = this.state.channelId;
+    const channelId = input.channelId ?? this.state.channelId;
     const session = this.session;
     if (this.controller.signal.aborted || !channelId || !session || session.author.isGuest)
       throw new Error("Your chat session is unavailable. Retry the session, then try again.");
@@ -1419,6 +1424,8 @@ export class ChatClient {
         ...(attachmentIds.length ? { attachmentIds } : {}),
         ...(spoilerAttachmentIds.length ? { spoilerAttachmentIds } : {}),
         ...(input.suppressEmbeds ? { suppressEmbeds: true } : {}),
+        ...(input.replyToId ? { replyToId: input.replyToId } : {}),
+        ...(input.forward ? { forward: input.forward } : {}),
         sendAt: new Date(input.sendAt).toISOString(),
         timeZone: input.timeZone,
       }),

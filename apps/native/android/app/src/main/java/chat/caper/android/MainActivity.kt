@@ -2701,8 +2701,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 if (viewModel.send(sent, unchanged = { draft.text == sent }, accepted = clear, suppressEmbeds = preview.removed(sent), embeds = listOfNotNull(card))) clear()
                             }
                         }
-                        // Schedule message: the conversation's own composer only, text and files; never a reply, GIF or voice message.
-                        val canSchedule = hasContent && state.account != null && state.chatAuthorId != null && state.replyTargets["channel"] == null &&
+                        // Schedule message: the conversation's own composer only, text, files and its reply; never a GIF or voice message.
+                        val canSchedule = hasContent && state.account != null && state.chatAuthorId != null &&
                             state.pendingMessage?.rejected != true && state.drafts.none { it.voice }
                         fun scheduleDraft(at: java.time.Instant, zone: String) {
                             val sent = draft.text
@@ -2771,7 +2771,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                         below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } },
                                     )
                                     }
-                                    // Beside Send while there is something to send and no reply is set.
+                                    // Beside Send while there is something to send, with or without a reply set.
                                     if (canSchedule) ScheduleButton(channel.id, viewModel, enabled = !scheduled.scheduling, schedule = ::scheduleDraft,
                                         modifier = Modifier.padding(bottom = 8.dp).entrance(MOTION_FAST, scale = 0.85f))
                                     ComposerSendButton(

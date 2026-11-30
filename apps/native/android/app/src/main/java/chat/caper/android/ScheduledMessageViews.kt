@@ -99,16 +99,17 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
 /**
  * The Schedule message menu, anchored where it is placed: up to three presets and Custom time…, in your zone or (in
  * a one-to-one DM across offsets) the recipient's. [choose] gets the moment and the zone it was picked in.
- * [initial] seeds the Custom time dialog (Reschedule's current time).
+ * [initial] seeds the Custom time dialog (Reschedule's current time). Without a [channelId] (a forward to several
+ * conversations), no one's time zone is shown.
  */
 @Composable internal fun ScheduleMenu(
-    expanded: Boolean, dismiss: () -> Unit, channelId: String, viewModel: CaperViewModel,
+    expanded: Boolean, dismiss: () -> Unit, channelId: String?, viewModel: CaperViewModel,
     choose: (Instant, String) -> Unit, initial: Instant? = null,
 ) {
     val hour24 = rememberHour24()
     var custom by remember { mutableStateOf(false) }
     var timeZones by remember(channelId) { mutableStateOf<ConversationTimeZones?>(null) }
-    LaunchedEffect(channelId, expanded) { if (expanded) viewModel.conversationTimeZones(channelId)?.let { timeZones = it } }
+    LaunchedEffect(channelId, expanded) { if (expanded && channelId != null) viewModel.conversationTimeZones(channelId)?.let { timeZones = it } }
     var theirs by remember(channelId) { mutableStateOf(false) }
     val now = rememberMinute(expanded || custom)
     val own = ZoneId.systemDefault()
@@ -204,8 +205,8 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     }
 }
 
-/** The clock beside the composer's Send: opens Schedule message. */
-@Composable internal fun ScheduleButton(channelId: String, viewModel: CaperViewModel, enabled: Boolean, schedule: (Instant, String) -> Unit, modifier: Modifier = Modifier) {
+/** The clock beside the composer's Send or the forward picker's Forward: opens Schedule message. */
+@Composable internal fun ScheduleButton(channelId: String?, viewModel: CaperViewModel, enabled: Boolean, schedule: (Instant, String) -> Unit, modifier: Modifier = Modifier) {
     var open by remember(channelId) { mutableStateOf(false) }
     Box(modifier) {
         IconButton({ open = true }, Modifier.size(48.dp), enabled = enabled) {
@@ -232,8 +233,8 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
 }
 
 /**
- * A conversation's scheduled messages: each one's text (or file count), when it sends in your time, or why it was
- * not sent, with Send now, Reschedule, Edit (messages without files, into the empty composer) and Delete (asks first).
+ * A conversation's scheduled messages: each one's reply or forward, text (or file count), when it sends in your time,
+ * or why it was not sent, with Send now, Reschedule, Edit (plain messages, into the empty composer) and Delete (asks first).
  */
 @Composable internal fun ScheduledMessagesDialog(items: List<ScheduledMessage>, state: ScheduledState, viewModel: CaperViewModel, composerEmpty: Boolean, close: () -> Unit) {
     // The last one sent, deleted or edited elsewhere: nothing left to show.
@@ -243,12 +244,13 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
     var deleting by remember { mutableStateOf<ScheduledMessage?>(null) }
     CaperDialog("Scheduled messages", close) {
         state.error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) }
-        if (!composerEmpty && items.any { it.attachments.isEmpty() }) Text("Clear your current draft to edit a message.", color = TextMuted, fontSize = 12.sp)
+        if (!composerEmpty && items.any { it.editable() }) Text("Clear your current draft to edit a message.", color = TextMuted, fontSize = 12.sp)
         items.forEachIndexed { index, item ->
             if (index > 0) HorizontalDivider(color = Border)
             val busy = item.id in state.busy
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(scheduledPreview(item), color = if (item.text.isBlank()) TextMuted else Text, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                scheduledContext(item)?.let { Text(it, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                scheduledPreview(item)?.let { Text(it, color = if (item.text.isBlank()) TextMuted else Text, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis) }
                 Text(scheduledRowWhen(item, ZoneId.systemDefault(), hour24, now), color = if (item.status == "failed") ErrorText else TextMuted, fontSize = 12.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton({ viewModel.sendScheduledNow(item) }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Send now") }
@@ -258,7 +260,7 @@ private class ScheduleZones(val audience: ScheduleAudience, val theirs: Boolean,
                         ScheduleMenu(rescheduling, { rescheduling = false }, item.channelId, viewModel,
                             { at, zone -> viewModel.rescheduleScheduled(item, at, zone) }, initial = runCatching { Instant.parse(item.sendAt) }.getOrNull())
                     }
-                    if (item.attachments.isEmpty()) TextButton({ viewModel.editScheduled(item); close() }, Modifier.semantics {
+                    if (item.editable()) TextButton({ viewModel.editScheduled(item); close() }, Modifier.semantics {
                         if (!composerEmpty) stateDescription = "Clear your current draft to edit this message."
                     }, enabled = !busy && composerEmpty, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Edit") }
                     TextButton({ deleting = item }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors(ErrorText)) { Text("Delete") }

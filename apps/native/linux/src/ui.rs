@@ -576,8 +576,8 @@ pub struct Composer {
     /// Insert emoji, as on desktop.
     pub emoji: gtk::Button,
     /// Schedule message's clock (the channel's composer only): shown while
-    /// there is something to send and scheduling is allowed (no reply or
-    /// edit set, a joined conversation; `Composer::set_schedule_allowed`).
+    /// there is something to send and scheduling is allowed (no edit set,
+    /// a joined conversation; `Composer::set_schedule_allowed`).
     pub schedule: gtk::Button,
     schedule_allowed: Rc<Cell<bool>>,
     schedule_check: Rc<dyn Fn()>,
@@ -959,7 +959,7 @@ impl Composer {
     }
 
     /// Whether the clock may show: a joined conversation's own composer
-    /// with no reply or edit set (a scheduled message is never a reply).
+    /// with no edit set (a reply schedules as a reply).
     pub fn set_schedule_allowed(&self, allowed: bool) {
         if self.schedule_allowed.replace(allowed) != allowed {
             (self.schedule_check)();

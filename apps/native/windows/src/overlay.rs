@@ -2430,6 +2430,10 @@ impl App {
     /// composer rather than to nothing. Edit profile opened from Settings
     /// returns there instead.
     pub fn dismiss_dialog(&mut self) {
+        // The forward picker's schedule card gives the picker back.
+        if self.restore_forward() {
+            return;
+        }
         let back = self
             .dialog
             .as_ref()

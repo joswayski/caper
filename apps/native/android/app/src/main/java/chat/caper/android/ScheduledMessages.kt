@@ -176,10 +176,21 @@ internal fun scheduledRowWhen(item: ScheduledMessage, zone: ZoneId, hour24: Bool
     return "$mine (${scheduleClock(at.atZone(picked), hour24, locale)} ${zoneLongName(picked, locale)})"
 }
 
-/** What a list row says when a message has no text: its file count. */
-internal fun scheduledPreview(item: ScheduledMessage): String = item.text.ifBlank {
+/** What a list row says when a message has no text: its file count, or nothing for a forward without a note. */
+internal fun scheduledPreview(item: ScheduledMessage): String? = item.text.ifBlank {
+    if (item.forward != null) return null
     when (val count = item.attachments.size) { 0 -> "Empty message"; 1 -> "1 file"; else -> "$count files" }
 }
+
+/** Above a list row's text: `Reply to <name>` or `Forward of <name>'s message` (`Reply` / `Forward` once it is deleted). */
+internal fun scheduledContext(item: ScheduledMessage): String? = when {
+    item.forward != null -> item.forward.authorName?.let { "Forward of $it's message" } ?: "Forward"
+    item.replyTo != null -> item.replyTo.authorName?.let { "Reply to $it" } ?: "Reply"
+    else -> null
+}
+
+/** Edit puts a message back in the composer: only a plain one, with no files, reply or forward. */
+internal fun ScheduledMessage.editable() = attachments.isEmpty() && replyTo == null && forward == null
 
 /** The account's pending and failed scheduled messages, and what is in flight for them. */
 internal data class ScheduledState(

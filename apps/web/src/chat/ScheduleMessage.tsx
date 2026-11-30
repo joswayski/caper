@@ -17,7 +17,12 @@ import {
 import { CalendarClock, ChevronDown, X } from "lucide-react";
 import { useBackdropDismiss } from "../components/dialogBackdrop";
 import { dialogKeyDown } from "../components/dialogKeyboard";
-import { cancelScheduledMessage, getConversationTimeZones, rescheduleMessage } from "../spaces/client.ts";
+import {
+  cancelScheduledMessage,
+  editScheduledMessage,
+  getConversationTimeZones,
+  rescheduleMessage,
+} from "../spaces/client.ts";
 import {
   clockTime,
   deviceTimeZone,
@@ -30,6 +35,7 @@ import {
   scheduleWhen,
   scheduleWhenInSentence,
   subscribeScheduled,
+  scheduledContext,
   wallClock,
   zoneExamples,
   zonedTime,
@@ -59,6 +65,8 @@ export interface ScheduleAudience {
   spread: number;
   /** In a channel or group DM: a few people on other clocks, to show who a time reaches. */
   examples: { name: string; timeZone: string }[];
+  /** A DM recipient with Do Not Disturb on, by first name. */
+  paused?: string;
 }
 
 function useAudience(channelId: string | undefined, active: boolean): ScheduleAudience {
@@ -80,13 +88,11 @@ function useAudience(channelId: string | undefined, active: boolean): ScheduleAu
     const mine = myZone();
     const theirs = info.recipient?.timeZone;
     if (info.recipient) {
+      const first = firstName(info.recipient.name);
+      const paused = info.recipient.paused ? { paused: first } : {};
       return theirs && offsetMinutes(now, theirs) !== offsetMinutes(now, mine)
-        ? {
-            recipient: { name: info.recipient.name, first: firstName(info.recipient.name), timeZone: theirs },
-            spread: 0,
-            examples: [],
-          }
-        : { spread: 0, examples: [] };
+        ? { recipient: { name: info.recipient.name, first, timeZone: theirs }, spread: 0, examples: [], ...paused }
+        : { spread: 0, examples: [], ...paused };
     }
     return {
       spread: offsetCount([mine, ...info.zones.map((zone) => zone.timeZone)], now),
@@ -433,25 +439,22 @@ function useConversationScheduled(channelId: string | undefined) {
   return useMemo(() => all.filter((item) => item.channelId === channelId), [all, channelId]);
 }
 
+/** At most 100 characters of a scheduled message, on up to two lines. */
+const PREVIEW = 100;
+const clip = (text: string) => (text.length > PREVIEW ? `${text.slice(0, PREVIEW).trimEnd()}…` : text);
+
 /** Above the composer: this conversation's scheduled messages and their actions. */
-export function ScheduledBar({
-  channelId,
-  canEdit,
-  onEdit,
-}: {
-  channelId?: string;
-  /** Edit needs an empty composer to put the text back into. */
-  canEdit: boolean;
-  onEdit: (text: string) => void;
-}) {
+export function ScheduledBar({ channelId }: { channelId?: string }) {
   const items = useConversationScheduled(channelId);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
+  const [editing, setEditing] = useState<{ id: string; text: string }>();
   const [rescheduling, setRescheduling] = useState<ScheduledMessage>();
   const [deleting, setDeleting] = useState<ScheduledMessage>();
+  const [sending, setSending] = useState<ScheduledMessage>();
   const [theirs, setTheirs] = useState(false);
-  const audience = useAudience(channelId, !!rescheduling);
+  const audience = useAudience(channelId, items.length > 0);
   if (!items.length) return null;
   const failed = items.some((item) => item.status === "failed");
   const mine = myZone();
@@ -460,11 +463,17 @@ export function ScheduledBar({
     setError(undefined);
     try {
       receiveScheduled(await action());
+      return true;
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "That didn’t work. Try again.");
+      return false;
     } finally {
       setBusy(undefined);
     }
+  };
+  const sendNow = (item: ScheduledMessage) => rescheduleMessage(item.id, Date.now(), mine);
+  const save = async (item: ScheduledMessage, text: string) => {
+    if (text === item.text || (await run(item, () => editScheduledMessage(item.id, text)))) setEditing(undefined);
   };
   const summary =
     items.length === 1
@@ -488,49 +497,92 @@ export function ScheduledBar({
           {items.map((item) => {
             const at = Date.parse(item.sendAt);
             const files = item.attachments.length;
-            const preview = item.text.trim() || (files ? `${files} ${files === 1 ? "file" : "files"}` : "Message");
+            const context = scheduledContext(item);
+            const text = item.text.trim();
+            const filesNote = files ? `${files} ${files === 1 ? "file" : "files"}` : "";
             const picked =
               offsetMinutes(at, item.timeZone) !== offsetMinutes(at, mine)
                 ? ` · ${clockTime(at, item.timeZone)} ${zoneName(item.timeZone)}`
                 : "";
+            const draft = editing?.id === item.id ? editing : undefined;
             return (
               <li key={item.id} data-failed={item.status === "failed" || undefined}>
-                <p className="chat-scheduled-text">{preview}</p>
+                {context && <p className="chat-scheduled-context">{context}</p>}
+                {draft ? (
+                  <textarea
+                    className="chat-scheduled-editor"
+                    aria-label="Scheduled message"
+                    autoFocus
+                    rows={Math.min(5, Math.max(2, draft.text.split("\n").length))}
+                    value={draft.text}
+                    disabled={busy === item.id}
+                    onChange={(event) => setEditing({ id: item.id, text: event.target.value })}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setEditing(undefined);
+                      } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        void save(item, draft.text);
+                      }
+                    }}
+                  />
+                ) : (
+                  (text || filesNote || !context) && (
+                    <p className="chat-scheduled-text" title={text.length > PREVIEW ? text : undefined}>
+                      {clip(text) || filesNote || "Message"}
+                      {text && filesNote && <span className="chat-scheduled-files"> · {filesNote}</span>}
+                    </p>
+                  )
+                )}
                 <p className="chat-scheduled-when">
                   {item.status === "failed"
                     ? `Not sent: ${item.failure ?? "try again"}`
                     : `${scheduleWhen(at, mine)}${picked}`}
                 </p>
                 <div className="chat-scheduled-actions">
-                  <button
-                    type="button"
-                    disabled={busy === item.id}
-                    onClick={() => void run(item, () => rescheduleMessage(item.id, Date.now(), mine))}
-                  >
-                    Send now
-                  </button>
-                  <button type="button" disabled={busy === item.id} onClick={() => setRescheduling(item)}>
-                    Reschedule
-                  </button>
-                  {!files && (
-                    <button
-                      type="button"
-                      disabled={busy === item.id || !canEdit}
-                      title={canEdit ? undefined : "Send or clear your message first"}
-                      onClick={() =>
-                        void run(item, async () => {
-                          const canceled = await cancelScheduledMessage(item.id);
-                          onEdit(item.text);
-                          return canceled;
-                        })
-                      }
-                    >
-                      Edit
-                    </button>
+                  {draft ? (
+                    <>
+                      <button type="button" disabled={busy === item.id} onClick={() => setEditing(undefined)}>
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-scheduled-save"
+                        disabled={busy === item.id || (!draft.text.trim() && !files && !item.forward)}
+                        onClick={() => void save(item, draft.text)}
+                      >
+                        {busy === item.id ? "Saving…" : "Save"}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy === item.id}
+                        onClick={() => (audience.paused ? setSending(item) : void run(item, () => sendNow(item)))}
+                      >
+                        Send now
+                      </button>
+                      <button type="button" disabled={busy === item.id} onClick={() => setRescheduling(item)}>
+                        Reschedule
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy === item.id}
+                        onClick={() => {
+                          setError(undefined);
+                          setEditing({ id: item.id, text: item.text });
+                        }}
+                      >
+                        Edit
+                      </button>
+                      <button type="button" disabled={busy === item.id} onClick={() => setDeleting(item)}>
+                        Delete
+                      </button>
+                    </>
                   )}
-                  <button type="button" disabled={busy === item.id} onClick={() => setDeleting(item)}>
-                    Delete
-                  </button>
                 </div>
               </li>
             );
@@ -554,73 +606,100 @@ export function ScheduledBar({
         />
       )}
       {deleting && (
-        <DeleteScheduled
-          item={deleting}
+        <ConfirmScheduled
+          heading="Delete scheduled message?"
+          notice={`${
+            deleting.status === "pending"
+              ? `It was going to send ${scheduleWhenInSentence(Date.parse(deleting.sendAt), mine)}. `
+              : ""
+          }This can’t be undone.`}
+          confirm="Delete"
+          working="Deleting…"
+          danger
           onClose={() => setDeleting(undefined)}
-          onDelete={async () => receiveScheduled(await cancelScheduledMessage(deleting.id))}
+          onConfirm={async () => receiveScheduled(await cancelScheduledMessage(deleting.id))}
+        />
+      )}
+      {sending && audience.paused && (
+        <ConfirmScheduled
+          heading="Send now?"
+          notice={`${audience.paused} has Do Not Disturb on, so they won’t be notified until it ends. It was going to send ${scheduleWhenInSentence(Date.parse(sending.sendAt), mine)}.`}
+          confirm="Send now"
+          working="Sending…"
+          onClose={() => setSending(undefined)}
+          onConfirm={async () => receiveScheduled(await sendNow(sending))}
         />
       )}
     </div>
   );
 }
 
-function DeleteScheduled({
-  item,
-  onDelete,
+/** Asks before an action on a scheduled message: Delete, or Send now to someone on Do Not Disturb. */
+function ConfirmScheduled({
+  heading,
+  notice,
+  confirm,
+  working,
+  danger,
+  onConfirm,
   onClose,
 }: {
-  item: ScheduledMessage;
-  onDelete: () => Promise<void>;
+  heading: string;
+  notice: string;
+  confirm: string;
+  working: string;
+  danger?: boolean;
+  onConfirm: () => Promise<void>;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [deleting, setDeleting] = useState(false);
-  const deleteBackdrop = useBackdropDismiss(onClose, !deleting);
+  const [pending, setPending] = useState(false);
+  const backdrop = useBackdropDismiss(onClose, !pending);
   const [error, setError] = useState<string>();
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
-  const remove = async () => {
-    setDeleting(true);
+  const go = async () => {
+    setPending(true);
     setError(undefined);
     try {
-      await onDelete();
+      await onConfirm();
       onClose();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Couldn’t delete it. Try again.");
-      setDeleting(false);
+      setError(failure instanceof Error ? failure.message : "That didn’t work. Try again.");
+      setPending(false);
     }
   };
   return (
     <dialog
       ref={dialog}
-      className="chat-edit-dialog chat-delete-dialog"
-      aria-labelledby="chat-scheduled-delete-heading"
+      className={`chat-edit-dialog${danger ? " chat-delete-dialog" : ""}`}
+      aria-labelledby="chat-scheduled-confirm-heading"
       onKeyDown={dialogKeyDown}
-      {...deleteBackdrop}
+      {...backdrop}
       onCancel={(event) => {
         event.preventDefault();
-        if (!deleting) onClose();
+        if (!pending) onClose();
       }}
     >
-      <h2 id="chat-scheduled-delete-heading">Delete scheduled message?</h2>
-      <p className="chat-edit-notice">
-        {item.status === "pending"
-          ? `It was going to send ${scheduleWhenInSentence(Date.parse(item.sendAt), myZone())}. `
-          : ""}
-        This can’t be undone.
-      </p>
+      <h2 id="chat-scheduled-confirm-heading">{heading}</h2>
+      <p className="chat-edit-notice">{notice}</p>
       {error && (
         <p role="alert" className="chat-action-error">
           {error}
         </p>
       )}
       <div className="chat-edit-buttons">
-        <button type="button" autoFocus disabled={deleting} onClick={onClose}>
+        <button type="button" autoFocus disabled={pending} onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="chat-delete-confirm" disabled={deleting} onClick={() => void remove()}>
-          {deleting ? "Deleting…" : "Delete"}
+        <button
+          type="button"
+          className={danger ? "chat-delete-confirm" : "chat-edit-save"}
+          disabled={pending}
+          onClick={() => void go()}
+        >
+          {pending ? working : confirm}
         </button>
       </div>
     </dialog>

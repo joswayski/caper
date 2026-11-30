@@ -172,13 +172,19 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
  * A message written now and sent later by the API (docs/media.md "Scheduled messages"). [status] is `pending`,
  * `sent`, `failed` or `canceled`; [failure] says why a failed one was not sent. [attachments] are its still-staged
  * files, signed like a draft's. [sendAt] is RFC 3339; [timeZone] the IANA zone it was picked in.
- * [conversationName] is the channel's name, the other person's display name or the group's title.
+ * [conversationName] is the channel's name, the other person's display name or the group's title. [replyTo] makes it a
+ * reply and [forward] a forward ([text] being its note).
  */
 @Serializable data class ScheduledMessage(
     val id: String, val channelId: String, val spaceId: String? = null, val conversationName: String = "",
     val text: String = "", val attachments: List<ChatAttachment> = emptyList(), val suppressEmbeds: Boolean = false,
     val sendAt: String, val timeZone: String, val status: String, val failure: String? = null, val messageId: String? = null,
+    val replyTo: ScheduledReply? = null, val forward: ScheduledForward? = null,
 )
+/** The message a scheduled reply answers; [authorName] is null once it is deleted. */
+@Serializable data class ScheduledReply(val id: String, val authorName: String? = null)
+/** The message a scheduled forward shares, from [channelId]; [authorName] is null once it is deleted. */
+@Serializable data class ScheduledForward(val channelId: String, val messageId: String, val authorName: String? = null)
 @Serializable data class ScheduledMessageList(val scheduled: List<ScheduledMessage>)
 /** `GET /api/conversations/{id}/time-zones`' one-to-one DM recipient; [timeZone] is null until their device reports one. */
 @Serializable data class TimeZoneRecipient(val name: String, val timeZone: String? = null)
