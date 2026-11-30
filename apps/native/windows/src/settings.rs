@@ -223,6 +223,8 @@ pub enum SPart {
     ClickerGolden,
     ClickerUpgrade(usize),
     ClickerGenerator(usize),
+    /// The store's 1× / 10× / Max, by its place in `BuyMode::ALL`.
+    ClickerBuyMode(usize),
     ClickerReset,
     ClickerResetCancel,
 }
@@ -297,6 +299,7 @@ impl SPart {
             Self::ClickerGolden => 82,
             Self::ClickerReset => 83,
             Self::ClickerResetCancel => 84,
+            Self::ClickerBuyMode(k) => 85 + k,
             Self::ClickerUpgrade(k) => 5000 + k,
             Self::ClickerGenerator(k) => 5100 + k,
             Self::FeedbackOpen(k) => 2_000_000 + 2 * k,
@@ -321,6 +324,7 @@ impl SPart {
                 | Self::Output(_)
                 | Self::DateFormat(_)
                 | Self::TimeFormat(_)
+                | Self::ClickerBuyMode(_)
         )
     }
 
@@ -633,7 +637,7 @@ impl Settings {
             SPart::ClickerGenerator(k) => self.clicker.as_ref().is_some_and(|c| {
                 caper_client::clicker::GENERATORS
                     .get(k)
-                    .is_some_and(|g| c.game.capers >= c.game.generator_cost(g))
+                    .is_some_and(|g| c.game.offer(g, c.buy_mode).affordable)
             }),
             SPart::Meter => false,
             _ => true,
@@ -656,6 +660,10 @@ impl Settings {
             SPart::UnreadOnly => s.inbox.as_ref().is_some_and(|i| i.unread_only),
             SPart::Input(k) => s.audio.as_ref().is_some_and(|a| a.input == Some(k)),
             SPart::Output(k) => s.audio.as_ref().is_some_and(|a| a.output == Some(k)),
+            SPart::ClickerBuyMode(k) => self
+                .clicker
+                .as_ref()
+                .is_some_and(|c| caper_client::clicker::BuyMode::ALL.get(k) == Some(&c.buy_mode)),
             _ => false,
         }
     }
@@ -1504,7 +1512,7 @@ impl Settings {
                     hover,
                 )?;
             }
-            SPart::Filter(_) => {
+            SPart::Filter(_) | SPart::ClickerBuyMode(_) => {
                 let r = rect(x, y, x + w, y + h);
                 if on {
                     fill_round(dc, r, RADIUS_ITEM, &g.brushes.selected);
@@ -2251,6 +2259,11 @@ impl App {
             .filter(|s| matches!(s.page, Page::Connection | Page::Clicker))
             .and(self.settings_back);
         self.close_settings();
+        // The Caper Clicker over the sign-in form gives it the keys back.
+        if self.signin.is_some() {
+            self.set_signin_focus(true);
+            return;
+        }
         if let Some(part) = back {
             self.open_settings();
             if let Some(s) = &mut self.settings {
@@ -2541,7 +2554,6 @@ impl App {
                 if s.clicker_taps >= 3 {
                     s.clicker_taps = 0;
                     s.clicker_unlocked = true;
-                    clicker::mark_unlocked();
                     return self.open_clicker();
                 }
             }
@@ -2560,7 +2572,7 @@ impl App {
                         caper_client::squishy::SquishySound::Dizzy,
                         c.game.total_clicks as u32,
                     );
-                    c.banner = msg;
+                    c.set_banner(msg);
                     c.save();
                 }
             }
@@ -2580,13 +2592,20 @@ impl App {
             SPart::ClickerGenerator(k) => {
                 if let Some(c) = &mut s.clicker
                     && let Some(def) = caper_client::clicker::GENERATORS.get(k)
-                    && c.game.buy_generator(def.id)
+                    && c.game.buy_generator(def.id, c.buy_mode)
                 {
                     caper_client::voice::play_squishy_sound(
                         caper_client::squishy::SquishySound::Boing,
                         c.game.owned_count(def.id),
                     );
                     c.save();
+                }
+            }
+            SPart::ClickerBuyMode(k) => {
+                if let Some(c) = &mut s.clicker
+                    && let Some(mode) = caper_client::clicker::BuyMode::ALL.get(k)
+                {
+                    c.buy_mode = *mode;
                 }
             }
             SPart::ClickerResetCancel => {
@@ -2599,7 +2618,7 @@ impl App {
                     if c.confirm_reset {
                         c.confirm_reset = false;
                         c.game.reset_game();
-                        c.banner = "Jar rinsed clean. Fresh brine!".into();
+                        c.set_banner("Jar rinsed clean. Fresh brine!".into());
                         c.last_earned.clear();
                         c.save();
                     } else {
@@ -2660,6 +2679,21 @@ impl App {
             SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
         }
         self.settings_changed();
+    }
+
+    /// The sign-in wordmark's caper (web's `/clicker` link): unlocks the
+    /// Caper Clicker and opens it over the form, signed out on its local
+    /// save, as the Settings egg presents it.
+    pub fn open_wordmark_clicker(&mut self) {
+        self.set_signin_focus(false);
+        self.close_settings();
+        let mut s = Settings::new(false, None);
+        s.clicker_unlocked = true;
+        self.settings = Some(s);
+        self.open_clicker();
+        // Closing it goes back to the form, not to Settings.
+        self.settings_back = None;
+        self.events |= EV_SCREEN | EV_FOCUS;
     }
 
     pub fn clicker_tick(&mut self) {

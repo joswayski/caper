@@ -134,7 +134,8 @@ impl App {
 
     /// The tip of the control at (x, y), while the window is in front.
     fn tip_here(&self, x: f32, y: f32) -> Option<(String, Rect)> {
-        let inside = self.signin.is_none() && x >= 0.0 && y >= 0.0 && x < self.w && y < self.h;
+        // On the sign-in screen only the wordmark's Caper Clicker has a tip.
+        let inside = x >= 0.0 && y >= 0.0 && x < self.w && y < self.h;
         if !inside || unsafe { GetForegroundWindow() } != self.hwnd {
             return None;
         }

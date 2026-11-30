@@ -4,6 +4,95 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const COST_GROWTH: f64 = 1.15;
+/// Share of normal production the Brine Works keep while the game is closed.
+pub const OFFLINE_RATE: f64 = 0.5;
+/// Longest absence that still pays out (8 hours).
+pub const OFFLINE_CAP_SEC: f64 = 28_800.0;
+/// Shorter absences (a reopen, a reload) pay nothing.
+pub const OFFLINE_MIN_SEC: f64 = 60.0;
+/// Most generators one Max purchase buys.
+pub const MAX_BULK: u32 = 100;
+
+/// How many generators one store tap buys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuyMode {
+    One,
+    Ten,
+    Max,
+}
+
+impl BuyMode {
+    pub const ALL: [Self; 3] = [Self::One, Self::Ten, Self::Max];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::One => "1×",
+            Self::Ten => "10×",
+            Self::Max => "Max",
+        }
+    }
+}
+
+/// What a generator row offers in a buy mode: the cost it shows, whether it
+/// can be bought, and how many a Max purchase would buy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Offer {
+    pub count: u32,
+    pub cost: f64,
+    pub affordable: bool,
+}
+
+impl Offer {
+    /// The row's price text: `×12 · 1.25K` when Max buys more than one.
+    pub fn price_label(&self, mode: BuyMode) -> String {
+        if mode == BuyMode::Max && self.count > 1 {
+            format!("×{} · {}", self.count, format_capers(self.cost))
+        } else {
+            format_capers(self.cost)
+        }
+    }
+}
+
+/// Wall-clock Unix time in milliseconds, for the save's `saved_at`.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The banner after offline earnings.
+pub fn welcome_back(earned: f64) -> String {
+    format!(
+        "Welcome back! Your Brine Works pickled {} capers while you were away.",
+        format_capers(earned)
+    )
+}
+
+/// Ceil'd cost of `qty` generators bought one after another from `owned`.
+pub fn bulk_cost(def: &GeneratorDef, owned: u32, qty: u32) -> f64 {
+    (0..qty)
+        .map(|i| unit_cost(def, owned.saturating_add(i)))
+        .sum()
+}
+
+fn unit_cost(def: &GeneratorDef, owned: u32) -> f64 {
+    (def.base_cost * COST_GROWTH.powi(i32::try_from(owned).unwrap_or(i32::MAX))).ceil()
+}
+
+/// How many generators `bank` buys from `owned` (at most [`MAX_BULK`]) and their cost.
+pub fn max_affordable(def: &GeneratorDef, owned: u32, bank: f64) -> (u32, f64) {
+    let mut count = 0;
+    let mut cost = 0.0;
+    while count < MAX_BULK {
+        let next = unit_cost(def, owned.saturating_add(count));
+        if cost + next > bank {
+            break;
+        }
+        cost += next;
+        count += 1;
+    }
+    (count, cost)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct GeneratorDef {
@@ -244,6 +333,8 @@ pub struct CaperClicker {
     pub golden: Option<GoldenCaper>,
     next_golden_sec: f64,
     next_golden_id: u32,
+    /// When the loaded save was written; consumed by [`Self::apply_offline`].
+    saved_at_ms: Option<u64>,
 }
 
 impl Default for CaperClicker {
@@ -270,6 +361,7 @@ impl CaperClicker {
             golden: None,
             next_golden_sec: 45.0,
             next_golden_id: 1,
+            saved_at_ms: None,
         }
     }
 
@@ -278,8 +370,39 @@ impl CaperClicker {
     }
 
     pub fn generator_cost(&self, def: &GeneratorDef) -> f64 {
-        let count = self.owned_count(def.id);
-        (def.base_cost * COST_GROWTH.powi(count as i32)).ceil()
+        unit_cost(def, self.owned_count(def.id))
+    }
+
+    /// The generator row in `mode`, as web's store shows it: Max offers what
+    /// the bank buys (or the price of one when it buys none).
+    pub fn offer(&self, def: &GeneratorDef, mode: BuyMode) -> Offer {
+        let owned = self.owned_count(def.id);
+        let qty = match mode {
+            BuyMode::One => 1,
+            BuyMode::Ten => 10,
+            BuyMode::Max => {
+                let (count, cost) = max_affordable(def, owned, self.capers);
+                return if count > 0 {
+                    Offer {
+                        count,
+                        cost,
+                        affordable: true,
+                    }
+                } else {
+                    Offer {
+                        count: 0,
+                        cost: unit_cost(def, owned),
+                        affordable: false,
+                    }
+                };
+            }
+        };
+        let cost = bulk_cost(def, owned, qty);
+        Offer {
+            count: qty,
+            cost,
+            affordable: self.capers >= cost,
+        }
     }
 
     pub fn generator_cps_each(&self, def: &GeneratorDef) -> f64 {
@@ -373,32 +496,91 @@ impl CaperClicker {
             .collect()
     }
 
-    pub fn squish(&mut self, flung: bool) -> (f64, Vec<&'static AchievementDef>) {
+    /// What a squish's strength (0..1) multiplies it by: a tap 1×, a long hold
+    /// or full stretch up to 4×; a fling pays its fling multiplier, doubled at
+    /// full strength.
+    pub fn strength_multiplier(&self, flung: bool, power: f64) -> f64 {
+        let p = if power.is_finite() {
+            power.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if flung {
+            self.fling_multiplier() * (1.0 + p)
+        } else {
+            1.0 + 3.0 * p
+        }
+    }
+
+    pub fn squish(&mut self, flung: bool, power: f64) -> (f64, Vec<&'static AchievementDef>) {
         self.total_clicks = self.total_clicks.saturating_add(1);
         if flung {
             self.total_flings = self.total_flings.saturating_add(1);
         }
         self.combo = (self.combo + 1).min(40);
         self.combo_timer_sec = 2.2;
-        let earned = (self.per_click() * if flung { self.fling_multiplier() } else { 1.0 }).round();
+        let earned = (self.per_click() * self.strength_multiplier(flung, power)).round();
         self.capers += earned;
         self.lifetime_capers += earned;
         (earned, self.check_achievements())
     }
 
-    pub fn buy_generator(&mut self, id: &str) -> bool {
+    pub fn buy_generator(&mut self, id: &str, mode: BuyMode) -> bool {
         let Some(def) = GENERATORS.iter().find(|g| g.id == id) else {
             return false;
         };
-        let cost = self.generator_cost(def);
-        if self.capers < cost {
+        let offer = self.offer(def, mode);
+        if offer.count == 0 || !offer.affordable {
             return false;
         }
-        self.capers -= cost;
+        self.capers -= offer.cost;
         let entry = self.owned.entry(def.id.to_owned()).or_insert(0);
-        *entry = entry.saturating_add(1);
+        *entry = entry.saturating_add(offer.count);
         self.check_achievements();
         true
+    }
+
+    /// `Combo 1.5×` while a combo multiplies squishes.
+    pub fn combo_label(&self) -> Option<String> {
+        let mult = self.combo_multiplier();
+        (mult > 1.0).then(|| format!("Combo {mult}×"))
+    }
+
+    /// The hint under the mascot, with the current fling bonus.
+    pub fn tip(&self) -> String {
+        format!(
+            "Squish to harvest capers · Hold or stretch for up to 4× · Fling for up to {}×",
+            self.fling_multiplier() * 2.0
+        )
+    }
+
+    /// The floating reward text after a squish.
+    pub fn pop_text(earned: f64, flung: bool, power: f64) -> String {
+        if flung {
+            format!("+{} FLING!", format_capers(earned))
+        } else if power >= 0.5 {
+            format!("+{} BIG SQUISH!", format_capers(earned))
+        } else {
+            format!("+{}", format_capers(earned))
+        }
+    }
+
+    /// Pays what the Brine Works made while the game was closed: half their
+    /// production for up to 8 hours since the loaded save, nothing for under a
+    /// minute. Returns the capers earned (once per load).
+    pub fn apply_offline(&mut self, now_ms: u64) -> f64 {
+        let Some(saved_at) = self.saved_at_ms.take() else {
+            return 0.0;
+        };
+        let away = now_ms.saturating_sub(saved_at) as f64 / 1000.0;
+        if away < OFFLINE_MIN_SEC {
+            return 0.0;
+        }
+        let earned = self.cps() * away.min(OFFLINE_CAP_SEC) * OFFLINE_RATE;
+        self.capers += earned;
+        self.lifetime_capers += earned;
+        self.check_achievements();
+        earned
     }
 
     pub fn buy_upgrade(&mut self, id: &str) -> bool {
@@ -516,9 +698,9 @@ impl CaperClicker {
     }
 
     /// Plain key=value save format so desktop apps can persist without extra schema glue.
-    pub fn serialize(&self) -> String {
+    pub fn serialize(&self, now_ms: u64) -> String {
         let mut out = format!(
-            "v=1\ncapers={:.3}\nlifetime={:.3}\nclicks={}\nflings={}\ngolden={}\nunlocked={}\n",
+            "v=1\nsaved_at={now_ms}\ncapers={:.3}\nlifetime={:.3}\nclicks={}\nflings={}\ngolden={}\nunlocked={}\n",
             self.capers,
             self.lifetime_capers,
             self.total_clicks,
@@ -547,6 +729,7 @@ impl CaperClicker {
                 continue;
             };
             match k {
+                "saved_at" => state.saved_at_ms = v.parse().ok(),
                 "capers" => {
                     if let Ok(n) = v.parse::<f64>()
                         && n.is_finite()
@@ -645,11 +828,11 @@ mod tests {
     #[test]
     fn squishes_earn_capers_and_flings_pay_five_times() {
         let mut g = CaperClicker::new();
-        let (earned, unlocked) = g.squish(false);
+        let (earned, unlocked) = g.squish(false, 0.0);
         assert_eq!(earned, 1.0);
         assert!(unlocked.iter().any(|a| a.id == "first-squish"));
 
-        let (fling_earned, fling_unlocked) = g.squish(true);
+        let (fling_earned, fling_unlocked) = g.squish(true, 0.0);
         assert_eq!(fling_earned, 5.0);
         assert!(fling_unlocked.iter().any(|a| a.id == "dizzy-spinner"));
     }
@@ -662,7 +845,7 @@ mod tests {
         g.total_clicks = 15;
         g.unlocked_easter_egg = true;
 
-        assert!(g.buy_generator("dropper"));
+        assert!(g.buy_generator("dropper", BuyMode::One));
         assert!((g.cps() - 0.2).abs() < 1e-6);
         assert!(g.buy_upgrade("extra-briny"));
         assert!((g.cps() - 0.4).abs() < 1e-6);
@@ -676,10 +859,91 @@ mod tests {
         assert!(msg.contains("Brine Frenzy"));
         assert!(ach.iter().any(|a| a.id == "golden-catch"));
 
-        let restored = CaperClicker::deserialize(&g.serialize());
+        let restored = CaperClicker::deserialize(&g.serialize(now_ms()));
         assert_eq!(restored.owned_count("dropper"), 1);
         assert!(restored.upgrades.contains("extra-briny"));
         assert!(restored.unlocked_easter_egg);
         assert_eq!(format_capers(1_250_000.0), "1.25M");
+    }
+
+    #[test]
+    fn bulk_and_max_buys_price_each_unit() {
+        let dropper = &GENERATORS[0];
+        // ceil(15 × 1.15^i) for i < 10.
+        assert_eq!(bulk_cost(dropper, 0, 10), 308.0);
+        assert_eq!(max_affordable(dropper, 0, 52.0), (2, 33.0));
+        assert_eq!(max_affordable(dropper, 0, 53.0), (3, 53.0));
+
+        let mut g = CaperClicker::new();
+        g.capers = 307.0;
+        assert!(!g.offer(dropper, BuyMode::Ten).affordable);
+        assert!(!g.buy_generator("dropper", BuyMode::Ten));
+        assert_eq!(
+            g.offer(dropper, BuyMode::Max).price_label(BuyMode::Max),
+            "×9 · 255"
+        );
+        assert!(g.buy_generator("dropper", BuyMode::Max));
+        assert_eq!(g.owned_count("dropper"), 9);
+        assert_eq!(g.capers, 52.0);
+
+        g.capers = 0.0;
+        let none = g.offer(dropper, BuyMode::Max);
+        assert_eq!((none.count, none.affordable), (0, false));
+        assert_eq!(none.cost, 53.0);
+        assert!(!g.buy_generator("dropper", BuyMode::Max));
+    }
+
+    #[test]
+    fn offline_pays_half_production_capped_at_eight_hours() {
+        let mut g = CaperClicker::new();
+        g.owned.insert("dropper".into(), 1);
+        let saved = g.serialize(1_000_000);
+
+        let mut two_hours = CaperClicker::deserialize(&saved);
+        assert!((two_hours.apply_offline(1_000_000 + 7_200_000) - 720.0).abs() < 1e-6);
+        // Paid once per load.
+        assert_eq!(two_hours.apply_offline(1_000_000 + 7_200_000), 0.0);
+
+        let mut ten_hours = CaperClicker::deserialize(&saved);
+        assert!((ten_hours.apply_offline(1_000_000 + 36_000_000) - 2_880.0).abs() < 1e-6);
+        assert!(ten_hours.lifetime_capers >= 2_880.0);
+
+        let mut half_minute = CaperClicker::deserialize(&saved);
+        assert_eq!(half_minute.apply_offline(1_000_000 + 30_000), 0.0);
+        // A clock that went backwards pays nothing.
+        let mut earlier = CaperClicker::deserialize(&saved);
+        assert_eq!(earlier.apply_offline(0), 0.0);
+        // Saves from before `saved_at` existed pay nothing.
+        let mut old = CaperClicker::deserialize("capers=5\nowned.dropper=1\n");
+        assert_eq!(old.apply_offline(1_000_000_000), 0.0);
+    }
+
+    #[test]
+    fn labels_match_web_copy() {
+        let mut g = CaperClicker::new();
+        assert_eq!(g.combo_label(), None);
+        g.combo = 5;
+        assert_eq!(g.combo_label().as_deref(), Some("Combo 1.5×"));
+        g.combo = 15;
+        assert_eq!(g.combo_label().as_deref(), Some("Combo 2×"));
+        assert!(g.tip().ends_with("Fling for up to 10×"));
+        g.upgrades.insert("dizzy-slingshot".into());
+        assert!(g.tip().ends_with("Fling for up to 20×"));
+    }
+
+    #[test]
+    fn harder_squishes_pay_more() {
+        // A fresh game per squish keeps the combo out of it.
+        let earn = |flung, power| CaperClicker::new().squish(flung, power).0;
+        assert_eq!(earn(false, 0.0), 1.0);
+        assert_eq!(earn(false, 0.5), 3.0); // 1 + 3 × 0.5 = 2.5, rounded
+        assert_eq!(earn(false, 1.0), 4.0);
+        assert_eq!(earn(true, 0.5), 8.0); // 5 × 1.5 = 7.5, rounded
+        assert_eq!(earn(true, 1.0), 10.0);
+        let g = CaperClicker::new();
+        // Out-of-range strengths clamp.
+        assert_eq!(g.strength_multiplier(false, 7.0), 4.0);
+        assert_eq!(g.strength_multiplier(false, f64::NAN), 1.0);
+        assert_eq!(CaperClicker::pop_text(4.0, false, 0.6), "+4 BIG SQUISH!");
     }
 }

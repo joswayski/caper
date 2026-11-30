@@ -53,6 +53,8 @@ export interface SquishyInteractionEvent {
   pokes: number;
   flung?: boolean;
   mood?: SquishyMood;
+  /** How hard the released squish was, 0 (a tap) to 1 (a long hold or full stretch). */
+  power?: number;
 }
 
 export interface SquishyCaperProps {
@@ -762,7 +764,13 @@ export default function SquishyCaper({
     if (!state || !state.pressed) return;
     const result = releaseSquishy(state);
     recordSquishEvent(0, state.mood === "dizzy" ? 1 : 0, state.mood);
-    onInteractionRef.current?.({ type: "release", pokes: result.pokes, flung: result.flung, mood: state.mood });
+    onInteractionRef.current?.({
+      type: "release",
+      pokes: result.pokes,
+      flung: result.flung,
+      mood: state.mood,
+      power: result.power,
+    });
     playSquishySound(releaseSoundFor(state.mood), state.pokes, mutedRef.current);
     syncDomRef.current();
   };
