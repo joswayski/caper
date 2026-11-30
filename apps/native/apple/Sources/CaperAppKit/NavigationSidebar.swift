@@ -1011,9 +1011,7 @@ private final class NativeSidebarHeading: NativeView {
     private let icon: NSImageView?
     private let chevron: CAShapeLayer?
     private var expanded = true
-    private var hovered = false
     private var focusedActions: Set<ObjectIdentifier> = []
-    private var tracking: NSTrackingArea?
     /// `symbol` sits in the DM rows' avatar column, with the title on their names' edge.
     init(title: NSView, actions: [NativeButton], disclosure: Bool = false, hoverActions: Bool = false, symbol: String? = nil) {
         self.title = title; self.actions = actions; self.hoverActions = hoverActions
@@ -1027,6 +1025,7 @@ private final class NativeSidebarHeading: NativeView {
             return view
         }
         super.init()
+        tracksHover = true
         addSubview(title)
         if let icon { addSubview(icon) }
         for action in actions {
@@ -1110,19 +1109,12 @@ private final class NativeSidebarHeading: NativeView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
         if hit === self, title is NSButton { return title }
-        if hoverActions, actions.contains(where: { $0 === hit }), !hovered && window?.firstResponder !== hit { return self }
+        if hoverActions, actions.contains(where: { $0 === hit }), !isHovered && window?.firstResponder !== hit { return self }
         return hit
     }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
-        addTrackingArea(area); tracking = area
-    }
-    override func mouseEntered(with event: NSEvent) { hovered = true; updateActions() }
-    override func mouseExited(with event: NSEvent) { hovered = false; updateActions() }
+    override func hoverChanged() { updateActions() }
     private func updateActions() {
-        for action in actions { action.layer?.opacity = !hoverActions || hovered || focusedActions.contains(ObjectIdentifier(action)) ? 1 : 0 }
+        for action in actions { action.layer?.opacity = !hoverActions || isHovered || focusedActions.contains(ObjectIdentifier(action)) ? 1 : 0 }
     }
 }
 
@@ -1190,13 +1182,12 @@ private final class NativeDirectRow: NativeView {
     private let badge = NativeStyle.label("", size: 10, bold: true)
     private let bell = NSImageView()
     private var selected = false
-    private var hovered = false
     private var optionsFocused = false
-    private var tracking: NSTrackingArea?
 
     init(action: @escaping () -> Void) {
         open = NativeButton("", action: action)
         super.init()
+        tracksHover = true
         layer?.cornerRadius = 6
         open.layer?.backgroundColor = NSColor.clear.cgColor
         open.showsDefaultHover = false
@@ -1265,20 +1256,13 @@ private final class NativeDirectRow: NativeView {
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
-        return hit === options && (hovered || window?.firstResponder === options) ? options : open
+        return hit === options && (isHovered || window?.firstResponder === options) ? options : open
     }
     override func rightMouseDown(with event: NSEvent) { if !options.isHidden { openMenu?() } }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
-        addTrackingArea(area); tracking = area
-    }
-    override func mouseEntered(with event: NSEvent) { hovered = true; updateHover() }
-    override func mouseExited(with event: NSEvent) { hovered = false; updateHover() }
+    override func hoverChanged() { updateHover() }
     private func updateHover() {
-        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : hovered ? NativeStyle.hoverWash : .clear).cgColor
-        options.layer?.opacity = hovered || optionsFocused ? 1 : 0
+        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : isHovered ? NativeStyle.hoverWash : .clear).cgColor
+        options.layer?.opacity = isHovered || optionsFocused ? 1 : 0
     }
 }
 
@@ -1288,12 +1272,11 @@ private final class NativeNewMessageRow: NativeView {
     private let open: NativeButton
     private let plus = NSImageView()
     private let label = NativeStyle.label("New message", size: 13)
-    private var hovered = false
-    private var tracking: NSTrackingArea?
 
     init(action: @escaping () -> Void) {
         open = NativeButton("", action: action)
         super.init()
+        tracksHover = true
         layer?.cornerRadius = 6
         open.layer?.backgroundColor = NSColor.clear.cgColor
         open.showsDefaultHover = false
@@ -1318,21 +1301,10 @@ private final class NativeNewMessageRow: NativeView {
                              width: max(0, bounds.width - NativeDirectRow.nameX - 6), height: height)
     }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : open }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
-        addTrackingArea(area); tracking = area
-    }
-    override func mouseEntered(with event: NSEvent) { hovered = true; updateHover() }
-    override func mouseExited(with event: NSEvent) { hovered = false; updateHover() }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil { hovered = false; updateHover() }
-    }
+    override func hoverChanged() { updateHover() }
     private func updateHover() {
-        layer?.backgroundColor = (hovered ? NativeStyle.hoverWash : .clear).cgColor
-        let color = hovered ? NativeStyle.text : NativeStyle.muted
+        layer?.backgroundColor = (isHovered ? NativeStyle.hoverWash : .clear).cgColor
+        let color = isHovered ? NativeStyle.text : NativeStyle.muted
         plus.contentTintColor = color; label.textColor = color
     }
 }
@@ -1396,13 +1368,12 @@ final class NavigationRow: NativeView {
     var inCallCard = false { didSet { if inCallCard != oldValue { updateHover(); needsLayout = true } } }
     private let bell = NSImageView()
     private var selected = false
-    private var hovered = false
-    private var tracking: NSTrackingArea?
     var openMenu: (() -> Void)?
 
     init(_ name: String, symbol: String, selected: Bool, unread: Bool, muted: Bool, open action: @escaping () -> Void) {
         open = NativeButton(name + (unread ? "  •" : ""), action: action)
         super.init(selected ? NativeStyle.accent.withAlphaComponent(0.16) : .clear)
+        tracksHover = true
         layer?.cornerRadius = 6
         open.imagePosition = .imageLeft
         open.alignment = .left
@@ -1447,24 +1418,13 @@ final class NavigationRow: NativeView {
         // Under the section heading's own options, so they line up down the list.
         options.frame = NSRect(x: bounds.width - 28, y: 0, width: 28, height: bounds.height)
     }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
-        addTrackingArea(area); tracking = area
-    }
-    override func mouseEntered(with event: NSEvent) { hovered = true; updateHover() }
-    override func mouseExited(with event: NSEvent) { hovered = false; updateHover() }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil { hovered = false; updateHover() }
-    }
+    override func hoverChanged() { updateHover() }
     private func updateHover() {
         if inCallCard {
             layer?.backgroundColor = NSColor.clear.cgColor
             return
         }
-        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : hovered ? NativeStyle.hoverWash : .clear).cgColor
+        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : isHovered ? NativeStyle.hoverWash : .clear).cgColor
     }
 }
 
@@ -1540,11 +1500,10 @@ private final class NativeFeedbackRow: NativeView {
     private let status = NativeStyle.label("", size: 10, bold: true)
     private let detail = NativeStyle.label("", size: 11)
     private var selected = false
-    private var hovered = false
-    private var tracking: NSTrackingArea?
 
     init() {
         super.init()
+        tracksHover = true
         layer?.cornerRadius = 6
         button.layer?.backgroundColor = NSColor.clear.cgColor
         // The row's own wash covers Archive too; the button's would stop short of it.
@@ -1591,16 +1550,9 @@ private final class NativeFeedbackRow: NativeView {
         let label = archiveButton.accessibilityLabel() ?? "Archive"
         CaperMenu.show([.action(label) { [weak self] in self?.archive?() }], at: convert(event.locationInWindow, from: nil), in: self)
     }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
-        addTrackingArea(area); tracking = area
-    }
-    override func mouseEntered(with event: NSEvent) { hovered = true; updateHover() }
-    override func mouseExited(with event: NSEvent) { hovered = false; updateHover() }
+    override func hoverChanged() { updateHover() }
     private func updateHover() {
-        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : hovered ? NativeStyle.hoverWash : .clear).cgColor
+        layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : isHovered ? NativeStyle.hoverWash : .clear).cgColor
     }
 }
 

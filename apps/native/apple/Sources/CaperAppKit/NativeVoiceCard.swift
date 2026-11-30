@@ -31,8 +31,6 @@ import CaperCore
     private var faces: [String: NativeVoiceFace] = [:]
     private var faceOrder: [NativeVoiceFace] = []
     private var previousHeight: CGFloat = 32
-    private var hovering = false
-    private var tracking: NSTrackingArea?
     private lazy var mute: NativeButton = {
         let button = NativeButton(" Mute") { [weak self] in
             guard let self else { return }; VoicePresentation.toggleMute(self.model.voice)
@@ -64,6 +62,7 @@ import CaperCore
         self.model = model; self.channelID = channelID; self.heading = heading
         self.panels = panels; self.openChat = openChat
         super.init()
+        tracksHover = true
         layer?.cornerRadius = 14
         layer?.masksToBounds = true
         washLayer.startPoint = CGPoint(x: 0.1, y: 0)
@@ -367,17 +366,10 @@ import CaperCore
         guard let hit = super.hitTest(point) else { return nil }
         return live && !(hit is NSButton) ? self : hit
     }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
-        addTrackingArea(area); tracking = area
-    }
-    override func mouseEntered(with event: NSEvent) { hovering = true; updateJoinVisibility(); prepareJoin() }
-    override func mouseExited(with event: NSEvent) { hovering = false; updateJoinVisibility() }
+    override func hoverChanged() { updateJoinVisibility(); if isHovered { prepareJoin() } }
     private func prepareJoin() { if let channel { model.prepareVoiceJoin(channel: channel) } }
     private func updateJoinVisibility(focused: Bool? = nil) {
-        join.layer?.opacity = live || hovering || (focused ?? (window?.firstResponder === join)) ? 1 : 0
+        join.layer?.opacity = live || isHovered || (focused ?? (window?.firstResponder === join)) ? 1 : 0
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow(); visibility.track(window); updateTimer()

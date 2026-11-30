@@ -90,6 +90,36 @@ import SwiftUI
     }
 }
 
+/// A view whose hover follows the pointer, re-read when content moves under a
+/// still pointer (scrolling, a list reflowing), which sends no mouseEntered
+/// or mouseExited.
+@MainActor public protocol HoverSyncing: NSView { func syncHover() }
+
+public extension NSView {
+    /// Whether the pointer is over the visible part of this shown view.
+    @MainActor var pointerIsOver: Bool {
+        guard let window, !isHiddenOrHasHiddenAncestor else { return false }
+        return visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+}
+
+/// Re-reads hover in whatever any scroll view scrolled, so rows that slide
+/// out from under (or into) a still pointer follow it, as web's :hover does.
+@MainActor public enum HoverSync {
+    public static func start() {
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                if let document = (note.object as? NSClipView)?.documentView { sync(document) }
+            }
+        }
+    }
+    public static func sync(_ view: NSView) {
+        guard !view.isHidden else { return }
+        (view as? HoverSyncing)?.syncHover()
+        view.subviews.forEach(sync)
+    }
+}
+
 /// Re-runs `apply` with fresh values whenever observed model state it read
 /// changes; several changes in one turn coalesce into one update.
 @MainActor final class AppKitObservation {
@@ -239,7 +269,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
     }
 }
 
-@MainActor final class AppKitKitButton: NSButton {
+@MainActor final class AppKitKitButton: NSButton, HoverSyncing {
     override class var cellClass: AnyClass? { get { AppKitKitButtonCell.self } set {} }
     /// A left-aligned button is a list row (a destination, a device, an emoji):
     /// its title and image sit 10 points inside the row's hover and selected
@@ -558,7 +588,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
 /// Caper's single-line text field, as web's inputs: composer fill, a 1-point
 /// border and 8-point corners, and a terracotta border while it is edited,
 /// in place of the system bezel and blue focus ring.
-@MainActor public final class AppKitKitField: NSTextField {
+@MainActor public final class AppKitKitField: NSTextField, HoverSyncing {
     private let height: CGFloat
     private let customFill: NSColor?
     private var themeObserver: NSObjectProtocol?
@@ -628,6 +658,11 @@ private final class AppKitKitButtonCell: NSButtonCell {
         hovered = true; updateBorder()
     }
     public override func mouseExited(with event: NSEvent) { hovered = false; updateBorder() }
+    public func syncHover() {
+        let next = AppKitKit.windowActive(window) && pointerIsOver
+        guard hovered != next else { return }
+        hovered = next; updateBorder()
+    }
     public override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { hovered = false; updateBorder() } }
 
     public override func becomeFirstResponder() -> Bool {
@@ -709,7 +744,7 @@ final class AppKitKitFlippedView: NSView {
 /// A version label that opens its commit, muted at rest and underlined on hover.
 /// A plain link: no fill, the shared external-link icon after its text in the
 /// text's colour, and one underline under both.
-@MainActor final class AppKitKitLink: NSButton {
+@MainActor final class AppKitKitLink: NSButton, HoverSyncing {
     private let url: URL
     /// The label as given; `title` reads back the styled title, so restyling
     /// from it would append another space and icon on every hover.
@@ -789,6 +824,11 @@ final class AppKitKitFlippedView: NSView {
     }
     override func mouseEntered(with event: NSEvent) { hovered = true; fade() }
     override func mouseExited(with event: NSEvent) { hovered = false; fade() }
+    func syncHover() {
+        let next = pointerIsOver
+        guard hovered != next else { return }
+        hovered = next; fade()
+    }
     /// A plain link's 200 ms ease-in-out cross-fade to the new colour and
     /// underline; at once with Reduce motion.
     private func fade() {
@@ -808,7 +848,7 @@ final class AppKitKitFlippedView: NSView {
 /// Bespoke Caper tactile slider replacing stock macOS NSSlider: grooved track,
 /// botanical green active range, optional default-value tick + double-click reset,
 /// and a beveled circular chalk thumb with hover elevation.
-@MainActor public final class AppKitCaperSlider: NSControl {
+@MainActor public final class AppKitCaperSlider: NSControl, HoverSyncing {
     public var minValue: Double = 0 { didSet { needsDisplay = true } }
     public var maxValue: Double = 100 { didSet { needsDisplay = true } }
     public var defaultValue: Double? = nil { didSet { needsDisplay = true } }
@@ -979,6 +1019,11 @@ final class AppKitKitFlippedView: NSView {
     }
     public override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
     public override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    public func syncHover() {
+        let next = window?.isKeyWindow == true && pointerIsOver
+        guard hovered != next else { return }
+        hovered = next; needsDisplay = true
+    }
     public override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
     public override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
     public override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }
@@ -987,7 +1032,7 @@ final class AppKitKitFlippedView: NSView {
 /// Bespoke tactile Caper dropdown replacing stock macOS NSPopUpButton + NSMenu.
 /// Opens a custom borderless floating card with beveled option rows, hover
 /// highlights, and a botanical green checkmark on the selected item.
-@MainActor public final class AppKitCaperSelect: NSControl {
+@MainActor public final class AppKitCaperSelect: NSControl, HoverSyncing {
     public var items: [String] = [] {
         didSet {
             if selectedIndex >= items.count { selectedIndex = max(0, items.count - 1) }
@@ -1147,6 +1192,11 @@ final class AppKitKitFlippedView: NSView {
     }
     public override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
     public override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    public func syncHover() {
+        let next = window?.isKeyWindow == true && pointerIsOver
+        guard hovered != next else { return }
+        hovered = next; needsDisplay = true
+    }
     public override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
     public override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
     public override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }

@@ -50,6 +50,38 @@ class NativeView: NSView {
         layer?.backgroundColor = backgroundColorProvider().cgColor
         needsDisplay = true
     }
+
+    // MARK: Hover
+
+    /// Views that wash or reveal controls under the pointer set this, then
+    /// read `isHovered` and override `hoverChanged()`.
+    var tracksHover = false
+    private(set) var isHovered = false
+    private var hoverArea: NSTrackingArea?
+    func hoverChanged() {}
+
+    private func setHovered(_ hovered: Bool) {
+        guard isHovered != hovered else { return }
+        isHovered = hovered; hoverChanged()
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard tracksHover else { return }
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
+        addTrackingArea(area); hoverArea = area
+        syncHover()
+    }
+    override func mouseEntered(with event: NSEvent) { if tracksHover { setHovered(true) } else { super.mouseEntered(with: event) } }
+    override func mouseExited(with event: NSEvent) { if tracksHover { setHovered(false) } else { super.mouseExited(with: event) } }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { setHovered(false) }
+    }
+}
+
+extension NativeView: HoverSyncing {
+    func syncHover() { if tracksHover { setHovered(window?.isKeyWindow == true && pointerIsOver) } }
 }
 
 @MainActor enum NativeStyle {
@@ -118,7 +150,7 @@ private final class NativeButtonCell: NSButtonCell {
     }
 }
 
-final class NativeButton: NSButton {
+final class NativeButton: NSButton, HoverSyncing {
     override class var cellClass: AnyClass? { get { NativeButtonCell.self } set {} }
     /// Room between the hover wash's edges and the title or image. Give a
     /// left-aligned title one, so the wash pads it as web's button padding
@@ -298,13 +330,8 @@ final class NativeButton: NSButton {
         self.tracking = tracking; addTrackingArea(tracking)
         syncHover()
     }
-    private func syncHover() {
-        let next: Bool
-        if let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor {
-            next = visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
-        } else {
-            next = false
-        }
+    func syncHover() {
+        let next = window?.isKeyWindow == true && pointerIsOver
         guard hovered != next else { return }
         hovered = next; needsLayout = true; hoverChanged?(next)
     }
