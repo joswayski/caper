@@ -854,14 +854,7 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
     val glowScope = rememberCoroutineScope()
     // Each space tile's centre y in the rail's scrolled content: the selected space's glow flows between them.
     val tileCentres = remember { mutableStateMapOf<String, Float>() }
-    // The rail's last 20dp fade into the sidebar's colour, so the two meet without a line and the
-    // selected space's glow joins them.
-    Column(modifier.fillMaxHeight().drawBehind {
-        val fade = 20.dp.toPx().coerceAtMost(size.width)
-        drawRect(Blackout)
-        drawRect(Brush.horizontalGradient(listOf(Blackout, SurfaceSidebar), startX = size.width - fade, endX = size.width),
-            topLeft = Offset(size.width - fade, 0f), size = Size(fade, size.height))
-    }.verticalScroll(rememberScrollState()).padding(vertical = 14.dp)
+    Column(modifier.fillMaxHeight().background(Blackout).verticalScroll(rememberScrollState()).padding(vertical = 14.dp)
         // Tiles are 48dp with MaterialTheme.shapes.medium's 13dp corners.
         .spaceGlow(state.spaces, currentSpaceId, tileCentres, tileHalf = 24f, tileRadius = 13f),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
