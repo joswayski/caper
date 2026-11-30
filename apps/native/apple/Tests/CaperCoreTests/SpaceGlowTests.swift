@@ -7,7 +7,7 @@ final class SpaceGlowTests: XCTestCase {
 
     private func frame(_ tiles: [Float], _ y: Float, _ velocity: Float) -> SpaceGlow.Frame {
         SpaceGlow.Frame(railWidth: 60, tileHalf: 20, tileRadius: 13, tiles: tiles, y: y, velocity: velocity,
-                        tail: y,
+                        from: y, to: y,
                         sinceSelect: 5, time: 1, colors: [SpaceGlow.Rgb(0.2, 0.3, 1), SpaceGlow.Rgb(1, 0.2, 0.3)], sidebar: sidebar)
     }
 
@@ -45,22 +45,26 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertGreaterThan(on, off * 1.2, "\(on) \(off)")
     }
 
-    func testTheLiquidStretchesAcrossTheTilesItPasses() {
-        let tiles: [Float] = [34, 84, 134, 184]
-        // Mid-glide from the first tile to the last: the leading end near the
-        // target, the trailing end just out of the source.
-        var f = frame(tiles, 150, 600)
-        f.tail = 60
-        // It wraps the tiles between its ends, left of them as at rest,
-        // rather than running down the gutter by the rail's edge.
-        XCTAssertGreaterThan(SpaceGlow.shade(f, tiles, 8, 134, 0.5)[3], 0.99)
-        XCTAssertGreaterThan(SpaceGlow.shade(f, tiles, 20, 84, 0.5)[3], 0.99)
-        // Between its ends it pinches in from the left, a neck.
-        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 8, 109, 0.5)[3], 0.5)
-        XCTAssertGreaterThan(SpaceGlow.shade(f, tiles, 20, 109, 0.5)[3], 0.99)
-        // Nothing past its ends.
-        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 8, 205, 0.5)[3], 0.1)
-        XCTAssertLessThan(SpaceGlow.shade(f, tiles, 8, 15, 0.5)[3], 0.1)
+    func testADropCarriesTheLiquidFromOneTabIntoTheNext() {
+        let tiles: [Float] = [34, 84, 134, 184, 234, 284, 334]
+        func glide(_ from: Float, _ y: Float, _ to: Float) -> SpaceGlow.Frame {
+            var f = frame(tiles, y, 600)
+            (f.from, f.to) = (from, to)
+            return f
+        }
+        // Halfway to the next tile the two tabs are one drop across both
+        // tiles, left of them as at rest.
+        let next = glide(84, 109, 134)
+        for y: Float in [92, 109, 126] {
+            XCTAssertGreaterThan(SpaceGlow.shade(next, tiles, 8, y, 0.5)[3], 0.99, "\(y)")
+        }
+        // Halfway down a long jump only the drop wraps a tile: no body
+        // stretches back to the tab it left or ahead to the next.
+        let far = glide(34, 184, 334)
+        XCTAssertGreaterThan(SpaceGlow.shade(far, tiles, 8, 184, 0.5)[3], 0.99)
+        for y: Float in [34, 109, 259, 334] {
+            XCTAssertLessThan(SpaceGlow.shade(far, tiles, 8, y, 0.5)[3], 0.1, "\(y)")
+        }
     }
 
     func testNothingLitIsCutOffAtTheBandsEdges() {
@@ -70,7 +74,7 @@ final class SpaceGlowTests: XCTestCase {
             for i in 0..<80 {
                 _ = spring.step(to, i == 0 ? 0 : 1 / 120)
                 var f = frame(tiles, spring.y, spring.velocity)
-                (f.tail, f.sinceSelect) = (spring.tail, Float(i) / 120)
+                (f.from, f.to, f.sinceSelect) = (spring.from, spring.to, Float(i) / 120)
                 let (top, bottom) = SpaceGlow.band(f)
                 // Along the band's edges the rail and the spill look as they do
                 // far from the glow, so the band ends without a seam.
@@ -134,23 +138,14 @@ final class SpaceGlowTests: XCTestCase {
         let steps = zip(path, path.dropFirst()).map { $1 - $0 }
         XCTAssertTrue(zip(steps, steps.dropFirst()).allSatisfy { $1 <= $0 + 1e-4 }, "\(steps)")
         XCTAssertLessThan(steps.last!, steps.first! / 8)
-        // The trailing end waits, then follows behind and meets it at the end.
-        var trailing = SpaceGlow.Spring.at(0)
-        var tails: [Float] = []
-        while trailing.step(200, 1.0 / 60.0) {
-            XCTAssertLessThanOrEqual(trailing.tail, trailing.y)
-            tails.append(trailing.tail)
-        }
-        XCTAssertEqual(tails[1], 0)
-        XCTAssertTrue(zip(tails, tails.dropFirst()).allSatisfy { $1 >= $0 }, "\(tails)")
-        XCTAssertEqual(trailing.tail, 200)
-        // A new target mid-flight carries on from where the plate is.
+        // A new target mid-flight carries on from where the drop is.
         var flight = SpaceGlow.Spring.at(0)
         for _ in 0..<10 { flight.step(200, 1.0 / 60.0) }
-        let (y, tail) = (flight.y, flight.tail)
+        let y = flight.y
         flight.step(50, 1.0 / 60.0)
         XCTAssertEqual(flight.y, y)
-        XCTAssertEqual(flight.tail, tail)
+        XCTAssertEqual(flight.from, y)
+        XCTAssertEqual(flight.to, 50)
         // A long hitch mid-glide moves the plate no further than a 1/30 s frame.
         var hitch = SpaceGlow.Spring.at(0), frame = SpaceGlow.Spring.at(0)
         for _ in 0..<5 { hitch.step(200, 1.0 / 60.0); frame.step(200, 1.0 / 60.0) }
