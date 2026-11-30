@@ -999,13 +999,25 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
 }
 
 extension UICollectionViewCell {
+    /// The cell's attributes at its content's height for `attributes`' width.
+    ///
     /// GIFs, photos and videos size their height from their laid-out width,
     /// which a new or reused row hasn't had yet; measuring then sizes the row
     /// as if the media were nearly flat, and it spills over the rows below.
-    /// Lay out at the width being measured first.
-    func layOutAtFittingWidth(_ attributes: UICollectionViewLayoutAttributes) {
+    /// So it lays out at the width being measured first.
+    ///
+    /// Then it measures up from no height. UIKit's own fitting starts from
+    /// the row's current height, so a row that got shorter in place (an
+    /// edit, a smaller attachment) kept its old height, its header
+    /// stretching into the slack and leaving a gap under the avatar.
+    func fitted(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
         if abs(bounds.width - attributes.size.width) > 0.5 { bounds.size.width = attributes.size.width }
         layoutIfNeeded()
+        let fitted = attributes.copy() as! UICollectionViewLayoutAttributes
+        fitted.size.height = contentView.systemLayoutSizeFitting(
+            CGSize(width: attributes.size.width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+        return fitted
     }
 }
 
@@ -1069,8 +1081,7 @@ final class MessageCell: UICollectionViewCell {
 
     override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
         row.prepareFitting(width: attributes.size.width)
-        layOutAtFittingWidth(attributes)
-        return super.preferredLayoutAttributesFitting(attributes)
+        return fitted(attributes)
     }
 
     override func prepareForReuse() {

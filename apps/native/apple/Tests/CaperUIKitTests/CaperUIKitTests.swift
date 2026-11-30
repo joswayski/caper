@@ -545,6 +545,28 @@ final class CaperUIKitTests: XCTestCase {
         screenshot("uikit-attachment-row")
     }
 
+    /// A row that gets shorter in place measures again: its header and text
+    /// stay beside the avatar rather than below a gap the old height leaves.
+    func testRowShrinksWhenEditedShorter() {
+        let app = launch()
+        XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30))
+        // Another author's message, so the row has its own avatar and header.
+        let long = Array(repeating: "a long first draft that wraps over several lines", count: 6).joined(separator: " ")
+        control(["incomingMessage": ["channelId": "chan00000001", "text": long]])
+        let arrived = app.textViews.matching(NSPredicate(format: "value BEGINSWITH %@", "TEST FIXTURE — a long")).firstMatch
+        XCTAssertTrue(arrived.waitForExistence(timeout: 15))
+        let text = app.textViews[arrived.identifier]
+        let cell = app.cells.containing(.textView, identifier: arrived.identifier).firstMatch
+        let tall = cell.frame.height
+        XCTAssertGreaterThan(tall, 150)
+        control(["incomingEdit": ["channelId": "chan00000001", "messageId": "fixture00003001", "text": "short"]])
+        let shrunk = NSPredicate { _, _ in cell.frame.height < tall - 60 }
+        wait(for: [expectation(for: shrunk, evaluatedWith: nil)], timeout: 10)
+        // 12 points apart, 4 padding, the header line and 4 spacing.
+        XCTAssertLessThan(text.frame.minY - cell.frame.minY, 50, "The text sits under the header, not below a gap")
+        screenshot("uikit-row-shrinks")
+    }
+
     /// Reaction chips toggle yours; holding a row opens message actions,
     /// whose Pin shows up in Pins with Go to message.
     func testReactionsAndMessageActionsPin() {
