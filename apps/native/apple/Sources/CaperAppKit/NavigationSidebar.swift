@@ -1088,8 +1088,12 @@ private final class NativeSidebarHeading: NativeView {
             title.frame = NSRect(x: 0, y: ((bounds.height - 28) / 2).rounded(), width: max(0, right), height: 28)
         } else {
             let left: CGFloat = chevron != nil ? 20 : icon != nil ? NativeDirectRow.nameX : 0
-            title.frame = NSRect(x: left, y: title is NSButton ? 0 : (bounds.height - 18) / 2,
-                width: max(0, right - left), height: title is NSButton ? bounds.height : 18)
+            // A label is centered on its own line height, as the DM rows' names,
+            // so "Direct messages" sits level with its icon and the plus; a
+            // fixed 18-point frame drew its text high.
+            let labelHeight = (title as? NSTextField).flatMap { $0.cell.map { ceil($0.cellSize.height) } } ?? 18
+            title.frame = NSRect(x: left, y: title is NSButton ? 0 : ((bounds.height - labelHeight) / 2).rounded(),
+                width: max(0, right - left), height: title is NSButton ? bounds.height : labelHeight)
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         chevron?.bounds = NSRect(x: 0, y: 0, width: 12, height: 12)
