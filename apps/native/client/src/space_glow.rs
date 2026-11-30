@@ -56,10 +56,13 @@ const BULGE: f32 = 1.0;
 /// How the cell's ends chase its centre: (angular frequency in radians per
 /// second, damping ratio). The leading end is quick and overshoots a little;
 /// the trailing end lags, then snaps in after it. The leading end chases
-/// where the centre will be [`AHEAD`] seconds on, so it reaches out first.
+/// where the centre will be [`AHEAD`] seconds on, so it reaches out first,
+/// but never more than [`REACH_AHEAD`] points ahead: on a long jump it would
+/// otherwise race ahead early, then stall while the cell folds in behind it.
 const LEAD: (f32, f32) = (34.0, 0.35);
 const TRAIL: (f32, f32) = (14.0, 0.42);
 const AHEAD: f32 = 0.06;
+const REACH_AHEAD: f32 = 20.0;
 
 /// One frame's inputs.
 pub struct Frame<'a> {
@@ -180,7 +183,8 @@ impl Spring {
         let steps = (dt * 240.0).ceil().max(1.0);
         let h = dt / steps;
         for _ in 0..steps as usize {
-            let goal = |ahead: f32| self.y + self.velocity * ahead;
+            let goal =
+                |ahead: f32| self.y + (self.velocity * ahead).clamp(-REACH_AHEAD, REACH_AHEAD);
             let chase = |p: &mut f32, v: &mut f32, ((w, z), ahead): ((f32, f32), f32)| {
                 *v += (w * w * (goal(ahead) - *p) - 2.0 * z * w * *v) * h;
                 *p += *v * h;

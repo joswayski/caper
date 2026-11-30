@@ -99,9 +99,12 @@ internal object SpaceGlow {
     /**
      * How the cell's ends chase its centre: angular frequency in radians per second, damping ratio, and
      * seconds ahead. The leading end is quick, chases where the centre will be a moment on, and
-     * overshoots a little; the trailing end lags, then snaps in after it.
+     * overshoots a little; the trailing end lags, then snaps in after it. The leading end never
+     * reaches more than [REACH_AHEAD] points ahead: on a long jump it would otherwise race ahead early,
+     * then stall while the cell folds in behind it.
      */
     private val LEAD = floatArrayOf(34f, 0.35f, 0.06f)
+    private const val REACH_AHEAD = 20f
     private val TRAIL = floatArrayOf(14f, 0.42f, 0f)
 
     /** One frame's inputs. */
@@ -189,9 +192,9 @@ internal object SpaceGlow {
             val steps = max(1f, ceil(step * 240f))
             val h = step / steps
             repeat(steps.toInt()) {
-                upperVelocity += (up[0] * up[0] * (y + velocity * up[2] - upper) - 2f * up[1] * up[0] * upperVelocity) * h
+                upperVelocity += (up[0] * up[0] * (y + (velocity * up[2]).coerceIn(-REACH_AHEAD, REACH_AHEAD) - upper) - 2f * up[1] * up[0] * upperVelocity) * h
                 upper += upperVelocity * h
-                lowerVelocity += (low[0] * low[0] * (y + velocity * low[2] - lower) - 2f * low[1] * low[0] * lowerVelocity) * h
+                lowerVelocity += (low[0] * low[0] * (y + (velocity * low[2]).coerceIn(-REACH_AHEAD, REACH_AHEAD) - lower) - 2f * low[1] * low[0] * lowerVelocity) * h
                 lower += lowerVelocity * h
                 // The leading end drags the trailing one along past the stretch it holds, and pushes it
                 // back past the squash.

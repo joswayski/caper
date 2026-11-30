@@ -32,9 +32,12 @@ const BULGE = 1;
 /**
  * How the cell's ends chase its centre: [angular frequency in radians per second, damping ratio,
  * seconds ahead]. The leading end is quick, chases where the centre will be a moment on, and
- * overshoots a little; the trailing end lags, then snaps in after it.
+ * overshoots a little; the trailing end lags, then snaps in after it. The leading end never reaches
+ * more than REACH_AHEAD ahead: on a long jump it would otherwise race ahead early, then stall while
+ * the cell folds in behind it.
  */
 const LEAD = [34, 0.35, 0.06] as const;
+const REACH_AHEAD = 20;
 const TRAIL = [14, 0.42, 0] as const;
 /** Tiles near the plate that shape it or shade its light. */
 const MAX_TILES = 16;
@@ -98,11 +101,15 @@ export class Glide {
     for (let i = 0; i < steps; i++) {
       const [uw, uz, ua] = upper;
       this.upperVelocity +=
-        (uw * uw * (this.y + this.velocity * ua - this.upper) - 2 * uz * uw * this.upperVelocity) * h;
+        (uw * uw * (this.y + Math.min(Math.max(this.velocity * ua, -REACH_AHEAD), REACH_AHEAD) - this.upper) -
+          2 * uz * uw * this.upperVelocity) *
+        h;
       this.upper += this.upperVelocity * h;
       const [lw, lz, la] = lower;
       this.lowerVelocity +=
-        (lw * lw * (this.y + this.velocity * la - this.lower) - 2 * lz * lw * this.lowerVelocity) * h;
+        (lw * lw * (this.y + Math.min(Math.max(this.velocity * la, -REACH_AHEAD), REACH_AHEAD) - this.lower) -
+          2 * lz * lw * this.lowerVelocity) *
+        h;
       this.lower += this.lowerVelocity * h;
       // The leading end drags the trailing one along past the stretch it holds, and pushes it
       // back past the squash.
