@@ -5665,8 +5665,9 @@ Clicking a quote loads the source through authorized history.
 Display, shared by every client:
 
 - The quote is a separate neutral card with **View original**. Small pewter cup
-  sockets touch the original and replying avatars, joined by a thin curved string
-  (web and Rust desktop share the SVG; Android and Apple draw matching vectors).
+  sockets touch the original and replying avatars, joined by a thin curved
+  tin-can red (#D9363E) string, the same in every theme (web and Rust desktop
+  share the SVG; Android and Apple draw matching vectors).
 - Collapsed quotes wrap to three lines with no character cutoff. **Show more** /
   **Show less** appear only when needed, as small leading-aligned link-blue
   underlined text with 44px touch targets; expansion is immediate.

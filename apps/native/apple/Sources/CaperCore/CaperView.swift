@@ -7628,7 +7628,8 @@ struct NativeReplyContext: View {
                             }
                             var string = context
                             string.translateBy(x: 20, y: 0)
-                            string.stroke(wire, with: .color(CaperTheme.muted.opacity(0.75)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+                            // Tin-can red, like the cups' metal: artwork, not a theme colour.
+                            string.stroke(wire, with: .color(Color(red: 217/255, green: 54/255, blue: 62/255).opacity(0.85)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
                             drawSocket(context, at: CGPoint(x: 56, y: 20), angle: angle)
                             drawSocket(context, at: CGPoint(x: 0, y: bottom), angle: -angle)
                         }

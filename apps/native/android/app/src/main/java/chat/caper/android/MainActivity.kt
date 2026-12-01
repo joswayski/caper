@@ -4510,7 +4510,8 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
             cubicTo(start.x + 8.dp.toPx() + offset, start.y - span * 0.3f,
                 end.x - 30.dp.toPx() + offset, end.y + span * 0.3f, end.x, end.y)
         }
-        drawPath(path, TextMuted.copy(alpha = 0.75f), style = Stroke(1.1.dp.toPx(), cap = StrokeCap.Round))
+        // Tin-can red, like the cups' metal: artwork, not a theme colour.
+        drawPath(path, Color(0xFFD9363E).copy(alpha = 0.85f), style = Stroke(1.1.dp.toPx(), cap = StrokeCap.Round))
         replySocket(Offset(sourceX, sourceY), angle * 180f / kotlin.math.PI.toFloat())
         replySocket(Offset(targetX, bottom), -angle * 180f / kotlin.math.PI.toFloat())
     }.padding(start = 62.dp, end = 18.dp, top = 9.dp, bottom = 2.dp)) {

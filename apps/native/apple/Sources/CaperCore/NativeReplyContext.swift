@@ -13,17 +13,17 @@ import SwiftUI
     private let avatarX: CGFloat
     private var y: CGFloat?, displacement: CGFloat = 0, velocity: CGFloat = 0, height: CGFloat = 0
     private var motion: Task<Void, Never>?
+    /// Tin-can red, like the cups' metal: artwork, not a theme colour.
+    private static let red = CGColor(srgbRed: 217/255, green: 54/255, blue: 62/255, alpha: 1)
     init(key: String, avatarX: CGFloat = 0) {
         self.avatarX = avatarX
         seed = key.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
         #if os(macOS)
         let border = AppKitKit.border.cgColor, surface = AppKitKit.surface.cgColor, accent = AppKitKit.terracotta.cgColor
-        wire.strokeColor = AppKitKit.muted.withAlphaComponent(0.75).cgColor
         #else
         let border = UIColor(CaperTheme.border).cgColor, surface = UIColor(CaperTheme.surface).cgColor, accent = UIColor(CaperTheme.terracotta).cgColor
-        wire.strokeColor = UIColor(CaperTheme.muted).withAlphaComponent(0.75).cgColor
         #endif
-        wire.fillColor = nil; wire.lineWidth = 1.1; wire.lineCap = .round; layer.addSublayer(wire)
+        wire.strokeColor = Self.red.copy(alpha: 0.85); wire.fillColor = nil; wire.lineWidth = 1.1; wire.lineCap = .round; layer.addSublayer(wire)
         for socket in [upper, lower] {
             let cup = CGMutablePath(); cup.move(to: CGPoint(x: 1, y: 2.1)); cup.addQuadCurve(to: CGPoint(x: 1, y: 6.9), control: CGPoint(x: 0, y: 4.5))
             cup.addLine(to: CGPoint(x: 12, y: 9)); cup.addLine(to: CGPoint(x: 12, y: 0)); cup.closeSubpath()
@@ -62,10 +62,10 @@ import SwiftUI
     }
     func stop() { motion?.cancel(); motion = nil; displacement = 0; velocity = 0; y = nil }
     #if os(macOS)
-    /// The string tightens to the text colour while its card is under the pointer, as on web.
+    /// The string tightens to full red while its card is under the pointer, as on web.
     func setLit(_ lit: Bool) {
         CATransaction.begin(); CATransaction.setAnimationDuration(CaperAccessibility.reduceMotion ? 0 : 0.14)
-        wire.strokeColor = (lit ? AppKitKit.text : AppKitKit.muted.withAlphaComponent(0.75)).cgColor
+        wire.strokeColor = Self.red.copy(alpha: lit ? 1 : 0.85)
         CATransaction.commit()
     }
     #endif

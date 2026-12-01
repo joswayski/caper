@@ -812,10 +812,11 @@ button.chat-reply-source {
   stroke-linecap: round;
   pointer-events: none;
 }
+/* Tin-can red: artwork like the cups' metal, so it stays red in every theme. */
 .chat-reply-line {
-  stroke: var(--text-muted);
+  stroke: #d9363e;
   stroke-width: 1.1px;
-  opacity: 0.75;
+  opacity: 0.85;
 }
 .chat-message:has(> .chat-reply-context) > div > .chat-message-tools {
   top: calc(var(--reply-actions-top) - 3px);
@@ -893,7 +894,7 @@ button.chat-reply-source {
   text-underline-offset: 3px;
 }
 /* The whole card answers its pointer: it lifts, its edge and text brighten,
-   and the string to the reply tightens, so the link reads as one control. */
+   and the string to the reply tightens to full red, so the link reads as one control. */
 .chat-reply-body:has(> .chat-reply-source:focus-visible) {
   border-color: color-mix(in srgb, var(--text) 18%, transparent);
   background: color-mix(in srgb, var(--surface-raised) 93%, var(--text) 7%);
@@ -905,7 +906,6 @@ button.chat-reply-source {
   text-decoration-color: currentcolor;
 }
 .chat-reply-context:has(.chat-reply-source:focus-visible) .chat-reply-line {
-  stroke: var(--text);
   opacity: 1;
 }
 @media (hover: hover) {
@@ -920,7 +920,6 @@ button.chat-reply-source {
     text-decoration-color: currentcolor;
   }
   .chat-reply-context:has(button.chat-reply-source:hover) .chat-reply-line {
-    stroke: var(--text);
     opacity: 1;
   }
 }
@@ -942,7 +941,7 @@ button.chat-reply-source {
     transition-property: text-decoration-color;
   }
   .chat-reply-line {
-    transition-property: stroke, opacity;
+    transition-property: opacity;
   }
 }
 .chat-reply-source:focus-visible,

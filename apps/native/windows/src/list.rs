@@ -2676,7 +2676,7 @@ impl crate::App {
     }
 }
 
-/// Web's reply string (`chat-reply-connector`), at rest: a muted curve from
+/// Web's reply string (`chat-reply-connector`), at rest: a tin-can red curve from
 /// the reply's avatar (`target`, its left edge at its vertical center: the
 /// leftmost point of a mascot's circle or a picture's rounded square) up to
 /// its quote's small avatar (`source`, likewise), with a metal cup at each
@@ -2705,7 +2705,7 @@ fn reply_string(g: &Gfx, dc: &ID2D1DeviceContext, source: (f32, f32), target: (f
             return;
         }
         if let Ok(brush) =
-            dc.CreateSolidColorBrush(&gfx::color(crate::theme::text_muted(), 0.75), None)
+            dc.CreateSolidColorBrush(&gfx::color(0xD9363E, 0.85), None)
         {
             dc.DrawGeometry(&path, &brush, 1.1, None);
         }

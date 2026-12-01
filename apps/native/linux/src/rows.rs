@@ -3046,7 +3046,7 @@ impl Flash {
     }
 }
 
-/// egui's reply string (`reply_connector`), at rest, as web's: a muted
+/// egui's reply string (`reply_connector`), at rest, as web's: a red
 /// curve from the reply's avatar up to the quote's, a metal cup at each end
 /// with its mouth on the avatar's left edge at its vertical center, where
 /// the circle (or a picture clipped to it) meets that edge. Not for a
@@ -3087,12 +3087,9 @@ fn draw_connector(
         end.0,
         end.1,
     );
-    // Muted text (#B9BCBE) at 75%; chalk text while the card is lit.
-    if quote.has_css_class("lit") {
-        cr.set_source_rgba(244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0, 1.0);
-    } else {
-        cr.set_source_rgba(185.0 / 255.0, 188.0 / 255.0, 190.0 / 255.0, 0.75);
-    }
+    // Tin-can red (#D9363E) at 85%, full while the card is lit.
+    let alpha = if quote.has_css_class("lit") { 1.0 } else { 0.85 };
+    cr.set_source_rgba(217.0 / 255.0, 54.0 / 255.0, 62.0 / 255.0, alpha);
     cr.set_line_width(1.1);
     cr.set_line_cap(gtk::cairo::LineCap::Round);
     let _ = cr.stroke();
