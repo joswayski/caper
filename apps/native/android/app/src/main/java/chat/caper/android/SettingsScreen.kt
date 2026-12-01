@@ -12,8 +12,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -21,10 +25,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.caper.android.data.accountLevelOptions
+import chat.caper.android.data.friendlyError
 import chat.caper.android.data.isReleaseRevision
 import chat.caper.android.model.AppUiState
+import chat.caper.android.model.ChatAuthor
+import chat.caper.android.model.TypingStatus
 import chat.caper.android.ui.*
 import chat.caper.android.voice.VoiceState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /** The Settings screen's pages: Settings itself, then one per section. */
 internal enum class SettingsPage(val title: String) {
@@ -112,6 +121,8 @@ internal enum class SettingsPage(val title: String) {
             Text("Edit profile", color = Text)
         }
         HorizontalDivider(color = Border)
+        TypingStatusSettings(name, viewModel)
+        HorizontalDivider(color = Border)
     }
     SettingsRow("Appearance", CaperThemeStore.active.name) { showPage(SettingsPage.Appearance) }
     if (account != null) {
@@ -131,6 +142,87 @@ internal enum class SettingsPage(val title: String) {
         Text(if (state.loggingOut) "Logging out…" else "Log out", color = Text)
     } else OutlinedButton({ close(); viewModel.showLogin() }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
         Text("Sign in", color = Text)
+    }
+}
+
+/**
+ * "Typing status": up to 3 emoji and the word that replaces "typing" when others see you type
+ * ("Rose is yapping…"), with a live preview of the row. Saves with its Save button; Reset clears it.
+ */
+@Composable private fun TypingStatusSettings(name: String, viewModel: CaperViewModel) {
+    val scope = rememberCoroutineScope()
+    var saved by remember { mutableStateOf<TypingStatus?>(null) }
+    var emojis by remember { mutableStateOf(emptyList<String>()) }
+    var verb by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    fun show(status: TypingStatus) { saved = status; emojis = status.emojis.take(TYPING_STATUS_EMOJI_MAX); verb = status.verb.orEmpty() }
+    LaunchedEffect(attempt) {
+        error = null
+        try { show(viewModel.typingStatus()) }
+        catch (failure: CancellationException) { throw failure }
+        catch (failure: Throwable) { error = friendlyError(failure, "Your typing status couldn’t load.") }
+    }
+    val draft = TypingStatus(emojis, verb.trim().ifEmpty { null })
+    val changed = saved != null && draft != saved
+    val editable = saved != null && !saving
+    fun save(next: TypingStatus) {
+        saving = true; error = null; notice = null
+        scope.launch {
+            try { show(viewModel.setTypingStatus(next)); notice = "Saved." }
+            catch (failure: CancellationException) { throw failure }
+            catch (failure: Throwable) { error = friendlyError(failure, "That change wasn’t saved. Try again.") }
+            finally { saving = false }
+        }
+    }
+
+    SettingLabel("Typing status")
+    Text("Add emoji and swap “is typing…” for a word of your own.", color = TextMuted, fontSize = 12.sp)
+    val preview = typingIndicator(listOf(ChatAuthor("preview", name, isGuest = false, typingStatus = draft)))
+    Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).clearAndSetSemantics { contentDescription = "Preview: ${preview.label}" },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        TypingIndicatorContent(preview)
+    }
+    Text("Emoji (up to $TYPING_STATUS_EMOJI_MAX)", color = TextMuted, fontSize = 12.sp)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        emojis.forEachIndexed { index, emoji ->
+            OutlinedButton({ emojis = emojis.filterIndexed { at, _ -> at != index } }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove $emoji" },
+                enabled = editable, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors(),
+                contentPadding = PaddingValues(horizontal = 10.dp)) {
+                EmojiImage(emoji, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Icon(painterResource(R.drawable.lucide_x), null, Modifier.size(12.dp), tint = TextMuted)
+            }
+        }
+        if (emojis.size < TYPING_STATUS_EMOJI_MAX) OutlinedButton({ picking = true }, Modifier.size(48.dp), enabled = editable,
+            shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border), colors = neutralOutlinedButtonColors(), contentPadding = PaddingValues(0.dp)) {
+            Icon(painterResource(R.drawable.lucide_smile_plus), "Add a typing emoji", Modifier.size(18.dp))
+        }
+    }
+    OutlinedTextField(verb, { verb = it.take(TYPING_STATUS_VERB_MAX) }, Modifier.fillMaxWidth(), enabled = editable, singleLine = true,
+        label = { Text("Instead of “typing”") }, placeholder = { Text("typing") },
+        supportingText = { Text("${verb.length}/$TYPING_STATUS_VERB_MAX", color = TextMuted) })
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button({ save(draft) }, Modifier.heightIn(min = 48.dp), enabled = changed && !saving, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+            Text(if (saving) "Saving…" else "Save")
+        }
+        saved?.takeIf { it.emojis.isNotEmpty() || it.verb != null }?.let {
+            TextButton({ save(TypingStatus(emptyList(), null)) }, Modifier.heightIn(min = 48.dp), enabled = !saving,
+                shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Reset") }
+        }
+        notice?.takeIf { !changed }?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = TextMuted, fontSize = 12.sp) }
+    }
+    if (saved == null && error == null) Text("Loading…", color = TextMuted, fontSize = 12.sp)
+    error?.let {
+        Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp)
+        if (saved == null) TextButton({ attempt++ }, shape = MaterialTheme.shapes.small) { Text("Retry") }
+    }
+    if (picking) EmojiPicker({ picking = false }, title = "Add a typing emoji") { emoji ->
+        emojis = (emojis + emoji).take(TYPING_STATUS_EMOJI_MAX)
+        picking = false
     }
 }
 

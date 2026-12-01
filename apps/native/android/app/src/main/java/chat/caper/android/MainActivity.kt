@@ -5096,9 +5096,11 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
  * above the composer. Drawn behind the label and only over the row and the fade above it, never the field below.
  */
 @Composable private fun TypingLine(authors: List<ChatAuthor>, bleed: Dp) {
-    val label = when { authors.size > 2 -> "Several people are typing…"; authors.size == 2 -> "${authors[0].name} and ${authors[1].name} are typing…"; authors.size == 1 -> "${authors[0].name} is typing…"; else -> "" }
-    var shown by remember { mutableStateOf("") }
-    LaunchedEffect(label) { if (label.isNotEmpty()) shown = label else { kotlinx.coroutines.delay(180); shown = "" } }
+    // One typist's status (their word, and their emoji in place of the dots); two or more read plainly.
+    val indicator = typingIndicator(authors)
+    val label = indicator.label
+    var shown by remember { mutableStateOf(TypingIndicator("", emptyList())) }
+    LaunchedEffect(indicator) { if (label.isNotEmpty()) shown = indicator else { kotlinx.coroutines.delay(180); shown = TypingIndicator("", emptyList()) } }
     val alpha by androidx.compose.animation.core.animateFloatAsState(if (label.isNotEmpty()) 1f else 0f, androidx.compose.animation.core.tween(180), label = "typing")
     val typing = label.isNotEmpty()
     val still = reducedMotion()
@@ -5119,12 +5121,40 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
         drawRect(SurfaceConversation, topLeft = Offset(-side, 0f), size = Size(width, size.height), alpha = strength)
     }.graphicsLayer { this.alpha = alpha }.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        if (shown.isNotEmpty()) {
-            TypingDots()
-            Text(shown, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (shown.label.isNotEmpty()) TypingIndicatorContent(shown)
+    }
+}
+
+/** The dots, or one typist's emoji in their place, then the label: the typing row and its Settings preview. */
+@Composable internal fun TypingIndicatorContent(indicator: TypingIndicator) {
+    if (indicator.emojis.isEmpty()) TypingDots() else TypingEmojis(indicator.emojis)
+    Text(indicator.label, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** A typist's emoji (up to 3) in the dots' place, bouncing in turn like them, still when animations are off. */
+@Composable private fun TypingEmojis(emojis: List<String>) {
+    val still = reducedMotion()
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "typing-emojis")
+    // The label says who is typing; the emoji are decoration.
+    Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
+        emojis.forEachIndexed { index, emoji ->
+            val bounce = if (still) 0f else typingBounce(transition, index)
+            EmojiImage(emoji, null, Modifier.size(12.dp).graphicsLayer { translationY = -2.dp.toPx() * bounce })
         }
     }
 }
+
+/** The bounce of the [index]th dot or emoji: 1.2 s, staggered by .15 s; 0 at rest, 1 at the top. */
+@Composable private fun typingBounce(transition: androidx.compose.animation.core.InfiniteTransition, index: Int): Float =
+    transition.animateFloat(0f, 0f, androidx.compose.animation.core.infiniteRepeatable(
+        androidx.compose.animation.core.keyframes {
+            durationMillis = 1_200
+            0f at 0 using androidx.compose.animation.core.FastOutSlowInEasing
+            1f at 360 using androidx.compose.animation.core.FastOutSlowInEasing
+            0f at 720
+        },
+        initialStartOffset = androidx.compose.animation.core.StartOffset(150 * index),
+    ), label = "bounce$index").value
 
 /** Web's three 4px dots: 1.2 s bounce staggered by .15 s, still when animations are off. */
 @Composable private fun TypingDots() {
@@ -5132,15 +5162,7 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "typing-dots")
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(3) { index ->
-            val bounce = if (still) 0f else transition.animateFloat(0f, 0f, androidx.compose.animation.core.infiniteRepeatable(
-                androidx.compose.animation.core.keyframes {
-                    durationMillis = 1_200
-                    0f at 0 using androidx.compose.animation.core.FastOutSlowInEasing
-                    1f at 360 using androidx.compose.animation.core.FastOutSlowInEasing
-                    0f at 720
-                },
-                initialStartOffset = androidx.compose.animation.core.StartOffset(150 * index),
-            ), label = "dot$index").value
+            val bounce = if (still) 0f else typingBounce(transition, index)
             Box(Modifier.size(4.dp).graphicsLayer { translationY = -3.dp.toPx() * bounce; alpha = .45f + .55f * bounce }.clip(CircleShape).background(TextMuted))
         }
     }

@@ -191,6 +191,14 @@ class CaperApi(
     suspend fun setDirectPrivacy(token: String, value: String): DirectPrivacy = request(
         "/api/account/privacy", "PUT", token, buildJsonObject { put("directMessages", value) }.toString(),
     )
+    suspend fun typingStatus(token: String): TypingStatus = get("/api/account/typing-status", token)
+    suspend fun setTypingStatus(token: String, status: TypingStatus): TypingStatus = request(
+        "/api/account/typing-status", "PUT", token,
+        buildJsonObject {
+            putJsonArray("emojis") { status.emojis.forEach { add(it) } }
+            put("verb", status.verb)
+        }.toString(),
+    )
     suspend fun markDirectConversationRead(token: String, id: String, seq: String, markUnread: Boolean = false) {
         require(Regex("^(0|[1-9][0-9]*)$").matches(seq)) { "Invalid read sequence." }
         request<Unit>("/api/dms/${id.pathId()}/read", "POST", token, readBody(seq, markUnread))

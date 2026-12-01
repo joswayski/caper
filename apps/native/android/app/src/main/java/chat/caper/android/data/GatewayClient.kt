@@ -331,7 +331,10 @@ class GatewayClient(
                 maybePromote(s)
             }
             "typing.updated" -> if (s === active) {
-                val author = json.decodeFromJsonElement(ChatAuthor.serializer(), event.getValue("author"))
+                val authorJson = event.getValue("author").jsonObject
+                // A malformed typing status drops only the status; the typist still shows with dots.
+                val author = runCatching { json.decodeFromJsonElement(ChatAuthor.serializer(), authorJson) }.getOrNull()
+                    ?: json.decodeFromJsonElement(ChatAuthor.serializer(), JsonObject(authorJson - "typingStatus"))
                 val typing = event["typing"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: return
                 val revision = event["revision"]?.jsonPrimitive?.content ?: return; require(revision.toLongOrNull() != null)
                 onTyping(author, typing, revision)

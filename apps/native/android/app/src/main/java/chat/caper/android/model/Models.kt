@@ -365,7 +365,14 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
 @Serializable data class ChatAuthor(
     val id: String, val name: String, val isGuest: Boolean, val avatarId: Int? = null, val admin: Boolean = false,
     val avatarAsset: String? = null, val avatarUrl: String? = null,
+    /** On `typing.updated` authors who set one; absent otherwise. */
+    val typingStatus: TypingStatus? = null,
 )
+/**
+ * `GET/PUT /api/account/typing-status`, `/api/account/me` and `typing.updated` authors: up to 3
+ * emoji (order kept, duplicates allowed) and the word that replaces "typing"; null means "typing".
+ */
+@Serializable data class TypingStatus(val emojis: List<String> = emptyList(), val verb: String? = null)
 /**
  * One `content.mentions` entry: `user` (with `id` and `username`), `everyone`, `here` or
  * `feedback` (the message asked the Caper team to look: `@feedback`/`@caper`).

@@ -1760,6 +1760,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         return api.setDirectPrivacy(requireAccountToken(), value).directMessages
     }
 
+    /** Settings → Typing status: the saved emoji and word others see while you type. */
+    suspend fun typingStatus(): TypingStatus = api.typingStatus(requireAccountToken())
+
+    suspend fun setTypingStatus(status: TypingStatus): TypingStatus = api.setTypingStatus(requireAccountToken(), status)
+
     /**
      * The DM or channel on screen while the app is in the foreground: its pushes show
      * nothing, and its notification is cleared.
