@@ -3088,7 +3088,11 @@ fn draw_connector(
         end.1,
     );
     // Tin-can red (#D9363E) at 85%, full while the card is lit.
-    let alpha = if quote.has_css_class("lit") { 1.0 } else { 0.85 };
+    let alpha = if quote.has_css_class("lit") {
+        1.0
+    } else {
+        0.85
+    };
     cr.set_source_rgba(217.0 / 255.0, 54.0 / 255.0, 62.0 / 255.0, alpha);
     cr.set_line_width(1.1);
     cr.set_line_cap(gtk::cairo::LineCap::Round);

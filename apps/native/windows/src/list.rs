@@ -2704,9 +2704,7 @@ fn reply_string(g: &Gfx, dc: &ID2D1DeviceContext, source: (f32, f32), target: (f
         if sink.Close().is_err() {
             return;
         }
-        if let Ok(brush) =
-            dc.CreateSolidColorBrush(&gfx::color(0xD9363E, 0.85), None)
-        {
+        if let Ok(brush) = dc.CreateSolidColorBrush(&gfx::color(0xD9363E, 0.85), None) {
             dc.DrawGeometry(&path, &brush, 1.1, None);
         }
     }
