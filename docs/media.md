@@ -587,6 +587,13 @@ Same origin, no cache:
 - `POST /api/chat/channels/{id}/typing {typing:boolean}` with
   `X-Caper-Chat-Token`: same permissions as sending; 204 after best-effort
   publication, 429 when throttled. No draft text is accepted or broadcast.
+- `GET`/`PUT /api/account/typing-status {emojis,verb}`: the account's typing
+  status, up to three supported Unicode emoji and a word of up to 24 characters
+  that replaces "typing" (`null`, blank or `typing` means the plain word). Stored
+  on `users.typing_emojis`/`typing_verb`, returned as `typingStatus` by
+  `/api/account/me`, and carried on typing events as `author.typingStatus` when
+  set. A lone typist shows it ("Rose is yapping…", their emoji in place of the
+  dots); two or more people keep the plain wording.
 
 Messages preserve literal Unicode text (up to 4,000 code points, nonblank;
 control characters other than newline/tab are rejected). Content is versioned
