@@ -96,6 +96,9 @@ pub enum GatewayEvent {
         author: Author,
         typing: bool,
         revision: String,
+        /// `author.typingStatus`, when the typist has set one; a malformed
+        /// one reads as none.
+        status: Option<crate::model::TypingStatus>,
     },
     Presence {
         generation: u64,
@@ -1059,6 +1062,7 @@ fn receive_frame(
                         author,
                         typing: event["typing"].as_bool().unwrap_or(false),
                         revision: revision.into(),
+                        status: crate::typing_status::from_author(&event["author"]),
                     });
                 }
                 _ => {

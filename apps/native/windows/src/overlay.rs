@@ -378,6 +378,8 @@ pub enum Kind {
     /// Space roles, a member's roles, the audit log or a channel's
     /// permissions (`roles`).
     Roles,
+    /// Settings' Typing status (`typing_settings`).
+    TypingStatus,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -483,6 +485,8 @@ pub enum Part {
     /// The roles card's parts, and Space settings' and Channel settings'
     /// openers for it (`roles`' slots).
     Roles(u16),
+    /// Typing status's chosen emoji `k`, which removes it.
+    TypingEmoji(u8),
 }
 
 impl Part {
@@ -553,6 +557,7 @@ impl Part {
             Self::EmojiForm(k) => 250_000 + k as usize,
             Self::SpaceEmoji(k) => 260_000 + k as usize,
             Self::Roles(k) => 300_000 + k as usize,
+            Self::TypingEmoji(k) => 310_000 + k as usize,
         }
     }
 
@@ -686,6 +691,8 @@ pub struct Dialog {
     pub category_choice: Option<String>,
     /// The official Caper space offered (`Kind::Official`).
     pub official: Option<Box<core::OfficialSpace>>,
+    /// Typing status's draft beyond its word (`Kind::TypingStatus`).
+    pub typing: Option<Box<crate::typing_settings::Draft>>,
     /// A confirmation's keyboard focus, Cancel or its action: Cancel
     /// first, as web's dialog autofocuses it.
     pub button: Option<Part>,
@@ -786,6 +793,7 @@ impl Dialog {
             categories: Vec::new(),
             category_choice: None,
             official: None,
+            typing: None,
             button: matches!(
                 kind,
                 Kind::Delete | Kind::Block | Kind::LeaveSpace | Kind::LeaveChannel
@@ -807,6 +815,7 @@ impl Dialog {
             Kind::Forward => "Forward message".into(),
             Kind::ForwardConversation => "Forwarded conversation".into(),
             Kind::Official => "Welcome to Caper".into(),
+            Kind::TypingStatus => "Typing status".into(),
             Kind::Schedule => self.schedule_name(Part::Title),
             Kind::Roles => self.roles_name(Part::Title),
             Kind::Edit => "Edit message".into(),
@@ -864,6 +873,7 @@ impl Dialog {
             ),
             Kind::JoinInvite | Kind::Invitation => self.invite_note(),
             Kind::Category => self.category_note(),
+            Kind::TypingStatus => crate::typing_settings::NOTE.into(),
             Kind::AddEmoji => caper_client::custom_emoji::DESCRIPTION.into(),
             Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation | Kind::Official => String::new(),
             Kind::Schedule | Kind::Roles => String::new(),
@@ -1066,6 +1076,8 @@ impl Dialog {
             (Kind::Official, _) => self.official_primary(),
             (Kind::Schedule, _) => "Schedule message",
             (Kind::Roles, _) => "Save role",
+            (Kind::TypingStatus, false) => "Save",
+            (Kind::TypingStatus, true) => "Saving\u{2026}",
         }
     }
 
@@ -1114,6 +1126,9 @@ impl Dialog {
         if self.roles.is_some() {
             return self.roles_enabled(part);
         }
+        if self.kind == Kind::TypingStatus {
+            return self.typing_part_enabled(part);
+        }
         match part {
             Part::Primary => {
                 !self.busy
@@ -1142,6 +1157,7 @@ impl Dialog {
                         Kind::Official => true,
                         Kind::Schedule => self.schedule_enabled(part),
                         Kind::Roles => self.roles_enabled(part),
+                        Kind::TypingStatus => self.typing_changed(),
                     }
             }
             Part::Copy
@@ -1193,6 +1209,7 @@ impl Dialog {
             Part::Schedule(_) => self.schedule.is_some() && self.schedule_enabled(part),
             Part::EmojiForm(k) => self.emoji_form_enabled(k),
             Part::SpaceEmoji(k) => self.space_emoji_enabled(k),
+            Part::TypingEmoji(_) => !self.busy,
             Part::Title
             | Part::Note
             | Part::Error
@@ -1281,6 +1298,7 @@ impl Dialog {
                         | Part::EmojiRemove
                         | Part::CategoryChoice(_)
                         | Part::Roles(_)
+                        | Part::TypingEmoji(_)
                 ) || p.emoji_button())
                     && contains(*r, x, y)
                     && match self.kind {
@@ -1385,6 +1403,9 @@ impl Dialog {
         }
         if self.kind == Kind::Official {
             y = self.relayout_official(g, inner, y, &mut parts)?;
+        }
+        if self.kind == Kind::TypingStatus {
+            y = self.relayout_typing(g, inner, y, &mut parts)?;
         }
         if self.kind == Kind::JoinInvite {
             y += 12.0;
@@ -1567,6 +1588,9 @@ impl Dialog {
         if self.kind == Kind::Category {
             y = self.relayout_category_danger(g, inner, y, &mut parts)?;
         }
+        if self.kind == Kind::TypingStatus {
+            self.relayout_typing_reset(g, &mut parts)?;
+        }
         let card_h = y + 2.0 * CARD_PAD;
         let (cx, cy) = (
             ((w - card_w) / 2.0).round(),
@@ -1585,7 +1609,8 @@ impl Dialog {
                 | Kind::CreateSpace
                 | Kind::CreateChannel
                 | Kind::Category
-                | Kind::AddEmoji => (fh - LINE) / 2.0,
+                | Kind::AddEmoji
+                | Kind::TypingStatus => (fh - LINE) / 2.0,
                 _ => FIELD_PAD_Y,
             };
             // Create a channel's field starts after its # or lock.
@@ -1643,6 +1668,11 @@ impl Dialog {
             }
             for (part, (x, y, pw, ph)) in &self.parts {
                 let (x, y, pw, ph) = (*x, *y, *pw, *ph);
+                if self.kind == Kind::TypingStatus
+                    && self.draw_typing_part(g, dc, *part, (x, y, pw, ph))?
+                {
+                    continue;
+                }
                 match part {
                     Part::Title => {
                         let l = layout(g, &self.title(), &g.formats.dialog_title, pw)?;
@@ -1893,6 +1923,7 @@ impl Dialog {
             Kind::CreateSpace => Some("Gaming nights"),
             Kind::CreateChannel => Some("project-updates"),
             Kind::Category => Some("Projects"),
+            Kind::TypingStatus => Some("typing"),
             Kind::AddEmoji => Some(caper_client::custom_emoji::NAME_PLACEHOLDER),
             Kind::InvitePeople if self.settings_group().is_some() => Some("Add by username"),
             Kind::InvitePeople => Some("Exact username"),
@@ -2442,6 +2473,7 @@ impl App {
                 | Kind::Profile
                 | Kind::Forward
                 | Kind::Roles
+                | Kind::TypingStatus
         );
         self.dialog = Some(d);
         if editing {
@@ -2489,11 +2521,11 @@ impl App {
     }
 
     pub fn close_dialog(&mut self) {
-        if self.category_emoji_open() {
+        if self.category_emoji_open() || self.typing_emoji_open() {
             self.close_picker();
         }
         if let Some(d) = self.dialog.take() {
-            if d.kind == Kind::Profile {
+            if matches!(d.kind, Kind::Profile | Kind::TypingStatus) {
                 self.settings_back = None;
             }
             // Closing the review is Later; the dock stays.
@@ -2527,7 +2559,7 @@ impl App {
         let back = self
             .dialog
             .as_ref()
-            .filter(|d| d.kind == Kind::Profile)
+            .filter(|d| matches!(d.kind, Kind::Profile | Kind::TypingStatus))
             .and(self.settings_back);
         self.close_dialog();
         if let Some(part) = back {
@@ -2569,6 +2601,9 @@ impl App {
             }
             if d.kind == Kind::Category {
                 d.limit_category_name();
+            }
+            if d.kind == Kind::TypingStatus {
+                d.limit_typing_verb();
             }
             if matches!(
                 d.kind,
@@ -2624,6 +2659,9 @@ impl App {
         }
         if d.kind == Kind::AddEmoji {
             return self.add_emoji_activate(part);
+        }
+        if d.kind == Kind::TypingStatus {
+            return self.typing_status_activate(part);
         }
         // Join space and Not now answer the offer; closing it doesn't.
         if d.kind == Kind::Official && matches!(part, Part::Primary | Part::Cancel) {
@@ -2914,7 +2952,8 @@ impl App {
             | Part::EmojiForm(_)
             | Part::SpaceEmoji(_)
             | Part::Schedule(_)
-            | Part::Roles(_) => {}
+            | Part::Roles(_)
+            | Part::TypingEmoji(_) => {}
         }
         self.dialog_changed();
         if let Err(e) = self.drain_live() {
@@ -3443,6 +3482,7 @@ impl App {
                                     | Kind::CreateChannel
                                     | Kind::Category
                                     | Kind::AddEmoji
+                                    | Kind::TypingStatus
                             ) =>
                     {
                         self.dialog_activate(Part::Primary)
@@ -3512,6 +3552,7 @@ impl App {
                         | Kind::AddEmoji
                         | Kind::InvitePeople
                         | Kind::Roles
+                        | Kind::TypingStatus
                 ) && d.field.focused
                     && !d.busy
                     && !ctrl

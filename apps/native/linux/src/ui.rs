@@ -412,15 +412,15 @@ fn float_composer(
     list: &List,
     dock: &gtk::Box,
     backdrop: &gtk::Box,
-    typing: Option<&gtk::Label>,
+    typing: Option<(&gtk::Box, &gtk::Label)>,
     empty: Option<&gtk::Box>,
 ) {
     let fade = gtk::Box::new(gtk::Orientation::Vertical, 0);
     fade.add_css_class("composer-fade");
     fade.set_can_target(false);
-    if let Some(typing) = typing {
-        typing.set_valign(gtk::Align::End);
-        fade.append(typing);
+    if let Some((row, typing)) = typing {
+        row.set_valign(gtk::Align::End);
+        fade.append(row);
         // While it names someone, the row sits on solid colour
         // (`.composer-fade.typing-shown`); gone at once when it empties.
         let band = fade.downgrade();
@@ -454,7 +454,7 @@ fn float_composer(
         empty.map(|empty| empty.downgrade()),
         dock.downgrade(),
         backdrop.downgrade(),
-        typing.map(|typing| typing.downgrade()),
+        typing.map(|(row, _)| row.downgrade()),
     );
     let fade_widget = fade.upcast::<gtk::Widget>();
     stage.connect_get_child_position(move |stage, child| {
@@ -1309,6 +1309,8 @@ pub struct Ui {
     pub scheduled_scroller: gtk::ScrolledWindow,
     pub scheduled_list: gtk::Box,
     pub typing: gtk::Label,
+    /// A lone typist's status emoji before `typing`.
+    pub typing_emojis: gtk::Box,
     /// A jump's window short of the live end: "Load newer messages" at the
     /// end of the list, clear of the toast floating over it.
     pub newer_bar: gtk::Box,
@@ -1945,8 +1947,19 @@ impl Ui {
         newer_bar.append(&load_newer);
         dock.append(&newer_bar);
         dock.append(&backdrop);
+        // Who is typing: a lone typist's status emoji (`app::render_typing`),
+        // then the words.
+        let typing_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        typing_row.add_css_class("typing-row");
+        let typing_emojis = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        typing_emojis.add_css_class("typing-emojis");
+        typing_emojis.set_valign(gtk::Align::Center);
+        typing_emojis.set_visible(false);
         let typing = label("", &["typing"]);
         typing.set_ellipsize(pango::EllipsizeMode::End);
+        typing.set_hexpand(true);
+        typing_row.append(&typing_emojis);
+        typing_row.append(&typing);
         let composer_error = label("", &["error", "composer-error"]);
         composer_error.set_wrap(true);
         backdrop.append(&composer_error);
@@ -2015,7 +2028,7 @@ impl Ui {
             &list,
             &dock,
             &backdrop,
-            Some(&typing),
+            Some((&typing_row, &typing)),
             Some(&empty),
         );
         // Files dragged over the conversation: the shared drop text.
@@ -2331,6 +2344,7 @@ impl Ui {
             scheduled_scroller,
             scheduled_list,
             typing,
+            typing_emojis,
             newer_bar,
             load_newer,
             join_bar,

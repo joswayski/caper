@@ -1,5 +1,6 @@
 //! Settings, one card over the conversation with every client's sections
-//! in order: Profile (Edit profile), Appearance, Notifications (Do Not
+//! in order: Profile (Edit profile), Typing status (its preview and Edit
+//! typing status, `typing_settings`), Appearance, Notifications (Do Not
 //! Disturb, "Notify me about" and voice starting), Voice & audio (voice
 //! messages and the Audio test, `audio`), Startup (launch at login),
 //! Privacy & blocked accounts (and Delete account), About (the version,
@@ -178,6 +179,9 @@ pub enum SPart {
     /// Profile's Edit profile, Do Not Disturb's presets
     /// (`PAUSE_PRESETS`) and Turn off, and Log out.
     EditProfile,
+    /// Typing status's "Edit typing status", which opens its dialog
+    /// (`typing_settings`).
+    TypingStatus,
     Pause(usize),
     PauseOff,
     Logout,
@@ -289,6 +293,7 @@ impl SPart {
             Self::ThemePaper => 58,
             Self::KeepRunning => 59,
             Self::EditProfile => 60,
+            Self::TypingStatus => 90,
             Self::PauseOff => 61,
             Self::Logout => 62,
             Self::Pause(k) => 63 + k,
@@ -377,6 +382,7 @@ impl SPart {
                 | Self::ThemeObsidian
                 | Self::ThemePaper
                 | Self::EditProfile
+                | Self::TypingStatus
                 | Self::Pause(_)
                 | Self::PauseOff
                 | Self::Logout
@@ -449,6 +455,10 @@ pub struct Snapshot {
     pub notify_error: Option<String>,
     pub privacy: Option<String>,
     pub privacy_error: Option<String>,
+    /// Your typing status as others see it, once loaded, and why loading
+    /// or saving it failed.
+    pub typing: Option<caper_client::typing_status::Indicator>,
+    pub typing_error: Option<String>,
     /// Each blocked account's name, @username, colour, initials and avatar.
     pub blocks: Option<Vec<(String, String, u32, String, crate::avatars::Avatar)>>,
     pub blocks_error: Option<String>,
@@ -864,6 +874,30 @@ impl Builder<'_> {
             if let Some((name, username, color, initials, avatar)) = &snap.me {
                 b.profile(name, username, *color, initials, avatar)?;
             }
+            b.separator();
+            b.text("Typing status", Style::Section)?;
+            b.y += 4.0;
+            b.text(
+                "Add emoji and swap \u{201c}is typing\u{2026}\u{201d} for a word of your own.",
+                Style::Detail,
+            )?;
+            b.y += 6.0;
+            match &snap.typing {
+                Some(shown) => {
+                    let mut line = shown.emojis.concat();
+                    if !line.is_empty() {
+                        line.push(' ');
+                    }
+                    line.push_str(&shown.label);
+                    b.text(&line, Style::Label)?;
+                }
+                None if snap.typing_error.is_none() => b.text("Loading\u{2026}", Style::Detail)?,
+                None => {}
+            }
+            if let Some(e) = &snap.typing_error {
+                b.text(e, Style::Error)?;
+            }
+            b.button(SPart::TypingStatus, "Edit typing status")?;
             b.separator();
         }
         b.text("Appearance", Style::Section)?;
@@ -2537,6 +2571,15 @@ impl App {
             SPart::DismissStartup => s.startup_error = None,
             SPart::Delete => crate::open_link(DELETE_ACCOUNT_URL),
             SPart::Logout => return self.logout(),
+            // Closing the dialog comes back here (`dismiss_dialog`).
+            SPart::TypingStatus => {
+                self.settings_back = Some(part);
+                self.open_typing_status();
+                if self.settings.is_some() {
+                    self.settings_back = None;
+                }
+                return;
+            }
             // Closing the editor comes back here (`dismiss_dialog`).
             SPart::EditProfile => {
                 self.settings_back = Some(part);

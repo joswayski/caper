@@ -264,6 +264,8 @@ pub enum InsertTarget {
     Profile(String),
     /// The category dialog's emoji (`categories`): the choice becomes it.
     Category,
+    /// Typing status's Add emoji (`typing_settings`): the choice joins it.
+    TypingStatus,
 }
 
 /// "Add a reaction" for message `id`, or insert into a composer's selection.
@@ -318,7 +320,10 @@ impl Picker {
     }
 
     pub fn title(&self) -> &'static str {
-        if matches!(self.insert, Some((InsertTarget::Category, ..))) {
+        if matches!(
+            self.insert,
+            Some((InsertTarget::Category | InsertTarget::TypingStatus, ..))
+        ) {
             "Choose an emoji"
         } else if self.insert.is_some() {
             "Insert emoji"
@@ -1066,7 +1071,9 @@ impl App {
             .is_some_and(|(r, ..)| match r {
                 InsertTarget::Channel => root.is_none(),
                 InsertTarget::Thread(id) => root == Some(id),
-                InsertTarget::Profile(_) | InsertTarget::Category => false,
+                InsertTarget::Profile(_) | InsertTarget::Category | InsertTarget::TypingStatus => {
+                    false
+                }
             })
     }
 
@@ -1128,6 +1135,7 @@ impl App {
             Some((InsertTarget::Thread(_), ..)) => self.set_thread_focus(true),
             Some((InsertTarget::Channel, ..)) => self.set_composer_focus(true),
             Some((InsertTarget::Category, ..)) => self.focus_category_field(),
+            Some((InsertTarget::TypingStatus, ..)) => self.focus_typing_field(),
             None => {}
         }
     }
@@ -1157,6 +1165,7 @@ impl App {
                 .map(|t| &mut t.composer),
             InsertTarget::Channel => Some(&mut self.composer),
             InsertTarget::Category => return self.choose_category_emoji(emoji),
+            InsertTarget::TypingStatus => return self.choose_typing_emoji(emoji),
         };
         let Some(c) = c else { return };
         let len = c.text.len();
@@ -1166,7 +1175,7 @@ impl App {
             InsertTarget::Profile(_) => self.profile_changed(),
             InsertTarget::Thread(_) => self.thread_composer_changed(),
             InsertTarget::Channel => self.composer_changed(),
-            InsertTarget::Category => {}
+            InsertTarget::Category | InsertTarget::TypingStatus => {}
         }
     }
 
@@ -1293,7 +1302,7 @@ impl App {
                         Some(InsertTarget::Channel) => {
                             self.box_part_at(x, y) == Some(crate::uploads::Part::Emoji)
                         }
-                        Some(InsertTarget::Category) => self
+                        Some(InsertTarget::Category | InsertTarget::TypingStatus) => self
                             .dialog
                             .as_ref()
                             .is_some_and(|d| d.hit(x, y) == Some(crate::overlay::Part::Emoji)),

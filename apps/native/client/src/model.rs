@@ -268,6 +268,21 @@ pub struct Account {
     /// [`Account::quick_reactions`].
     #[serde(default)]
     pub quick_reactions: Vec<String>,
+    /// The account's own typing status. Old servers omit it.
+    #[serde(default)]
+    pub typing_status: Option<TypingStatus>,
+}
+
+/// `GET/PUT /api/account/typing-status`, `typingStatus` on
+/// `/api/account/me` and on a `typing.updated` author: up to three Unicode
+/// emoji shown instead of the typing dots, and a word that replaces "typing"
+/// (`None` for the plain word). See [`crate::typing_status`].
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TypingStatus {
+    #[serde(default)]
+    pub emojis: Vec<String>,
+    #[serde(default)]
+    pub verb: Option<String>,
 }
 
 /// The quick reactions for an account that hasn't reacted (and old servers).

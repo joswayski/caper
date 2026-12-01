@@ -72,6 +72,7 @@ pub mod startup;
 pub mod state;
 pub mod switcher;
 pub mod themes;
+pub mod typing_status;
 pub mod updates;
 pub mod uploads;
 pub mod voice;

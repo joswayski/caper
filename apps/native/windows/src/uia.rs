@@ -1150,6 +1150,11 @@ fn name(a: &App, id: Id) -> String {
             if d.roles.is_some() || matches!(p, DPart::Roles(_)) {
                 return d.roles_name(p);
             }
+            if d.kind == Kind::TypingStatus
+                && let Some(name) = d.typing_part_name(p)
+            {
+                return name;
+            }
             match p {
                 DPart::Title => d.title(),
                 DPart::Note => d.note(),
@@ -2193,6 +2198,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 | DPart::Emoji
                 | DPart::EmojiRemove
                 | DPart::CategoryChoice(_)
+                | DPart::TypingEmoji(_)
                 | DPart::Release
                 | DPart::Changes,
             ) => pattern == UIA_InvokePatternId,
@@ -3719,7 +3725,8 @@ fn editable() -> Option<Id> {
                         | Kind::CreateSpace
                         | Kind::CreateChannel
                         | Kind::Category
-                        | Kind::InvitePeople,
+                        | Kind::InvitePeople
+                        | Kind::TypingStatus,
                     ),
                     _,
                     _,

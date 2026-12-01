@@ -952,11 +952,54 @@ popover.emoji-picker .mine {
   border-radius: 4px;
 }
 
+.typing-row {
+  padding: 0 22px;
+  min-height: 16px;
+}
+
 .typing {
   color: @caper_text_muted;
   font-size: 12px;
-  padding: 0 22px;
-  min-height: 16px;
+}
+
+/* A lone typist's status emoji take the dots' place and bounce in turn like
+   web's `.chat-typing-emojis`: each rises 3px at 30% of a 1.2s cycle, 0.15s
+   after the one before. GTK holds them still when animations are off. */
+.typing-emojis > * {
+  animation: typing-bounce 1.2s ease-in-out infinite;
+}
+
+.typing-emojis > :nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-emojis > :nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes typing-bounce {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-3px);
+  }
+}
+
+/* Settings' Typing status: the preview, the emoji chips that remove
+   themselves when clicked, and the add button. */
+.typing-status-preview {
+  padding: 8px 12px;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+}
+
+.typing-status-chip {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
 }
 
 /* "Replying to …" as a card: 3% white over the conversation, with a

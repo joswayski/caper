@@ -734,6 +734,14 @@ pub struct Live {
     privacy: Option<String>,
     privacy_saving: bool,
     privacy_error: Option<String>,
+    /// Typing status as saved (None until it loads), a save in flight, why
+    /// the last load or save failed, how many new saved values arrived (each
+    /// resets the dialog's draft) and whether the last save succeeded.
+    pub typing_status: Option<core::TypingStatus>,
+    pub typing_status_saving: bool,
+    pub typing_status_error: Option<String>,
+    pub typing_status_loaded: u64,
+    pub typing_status_notice: bool,
     blocks: Option<Vec<core::BlockedAccount>>,
     blocks_error: Option<String>,
     block_busy: bool,
@@ -1086,6 +1094,11 @@ impl Live {
             privacy: None,
             privacy_saving: false,
             privacy_error: None,
+            typing_status: None,
+            typing_status_saving: false,
+            typing_status_error: None,
+            typing_status_loaded: 0,
+            typing_status_notice: false,
             blocks: None,
             blocks_error: None,
             block_busy: false,
@@ -1210,6 +1223,7 @@ impl Live {
         if !self.privacy_saving {
             self.load_privacy();
         }
+        self.load_typing_status();
         self.load_blocks();
         if !self.notifications.ready() {
             self.load_notifications();
@@ -1219,6 +1233,35 @@ impl Live {
     pub fn load_privacy(&mut self) {
         self.privacy_error = None;
         self.account(AccountOperation::LoadPrivacy);
+    }
+
+    /// Typing status for its dialog and Settings' preview.
+    pub fn load_typing_status(&mut self) {
+        if self.typing_status_saving {
+            return;
+        }
+        self.typing_status_error = None;
+        self.typing_status_notice = false;
+        self.account(AccountOperation::LoadTypingStatus);
+    }
+
+    pub fn save_typing_status(&mut self, status: core::TypingStatus) {
+        if self.typing_status_saving || self.typing_status.is_none() {
+            return;
+        }
+        self.typing_status_saving = true;
+        self.typing_status_error = None;
+        self.typing_status_notice = false;
+        self.account(AccountOperation::SaveTypingStatus(status));
+    }
+
+    /// A typing status loaded or saved: the dialog's draft follows it when
+    /// it differs from the one shown (`always` after a save).
+    fn typing_status_saved(&mut self, status: core::TypingStatus, always: bool) {
+        if always || self.typing_status.as_ref() != Some(&status) {
+            self.typing_status = Some(status);
+            self.typing_status_loaded += 1;
+        }
     }
 
     pub fn load_blocks(&mut self) {
@@ -1490,6 +1533,10 @@ impl Live {
         }
         snap.privacy.clone_from(&self.privacy);
         snap.privacy_error.clone_from(&self.privacy_error);
+        snap.typing = self.typing_status.as_ref().map(|status| {
+            caper_client::typing_status::indicator(&[(self.account_name.as_str(), Some(status))])
+        });
+        snap.typing_error.clone_from(&self.typing_status_error);
         snap.blocks = self.blocks.as_ref().map(|list| {
             list.iter()
                 .map(|a| {
@@ -1605,6 +1652,24 @@ impl Live {
             }
             AccountResult::Privacy(Ok(_)) => {}
             AccountResult::Privacy(Err(e)) => self.privacy_error = Some(e),
+            // A save in flight owns the shown value.
+            AccountResult::TypingStatus(Ok(status)) if !self.typing_status_saving => {
+                self.typing_status_saved(status, false);
+                self.typing_status_error = None;
+            }
+            AccountResult::TypingStatus(Ok(_)) => {}
+            AccountResult::TypingStatus(Err(e)) => self.typing_status_error = Some(e),
+            AccountResult::TypingStatusSaved(result) => {
+                self.typing_status_saving = false;
+                match result {
+                    Ok(status) => {
+                        self.typing_status_saved(status, true);
+                        self.typing_status_error = None;
+                        self.typing_status_notice = true;
+                    }
+                    Err(e) => self.typing_status_error = Some(format!("Could not save: {e}")),
+                }
+            }
             AccountResult::PrivacySaved { previous, result } => {
                 self.privacy_saving = false;
                 match result {
@@ -7402,6 +7467,7 @@ impl Live {
                 author,
                 typing,
                 revision,
+                status,
             }) if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
                 // Yours never shows, nor anyone's you blocked, as on web.
                 if self.me.as_deref() != Some(author.id.as_str())
@@ -7411,6 +7477,7 @@ impl Live {
                         &author.name,
                         typing,
                         core::sequence(&revision).unwrap_or(0),
+                        status,
                         Instant::now(),
                     )
                 {

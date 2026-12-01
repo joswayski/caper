@@ -57,6 +57,7 @@ mod suggest;
 mod tips;
 mod tray;
 mod typing;
+mod typing_settings;
 // The message grammar every client shares.
 #[allow(dead_code)]
 #[path = "../../../../shared/messages/formatting.rs"]
@@ -1429,6 +1430,7 @@ impl App {
                     if self.settings.is_some() {
                         self.settings_changed();
                     }
+                    self.typing_status_changed();
                     self.mutes_changed();
                 }
                 live::Update::DirectCreated(error) => self.direct_created(error),
@@ -1897,8 +1899,8 @@ impl App {
     /// What the typing band says, such as "Maya is typing…", while
     /// someone types.
     pub fn typing_label(&self) -> Option<String> {
-        let names = self.live.as_ref()?.typing.names();
-        (!names.is_empty()).then(|| typing::label(&names))
+        let label = self.live.as_ref()?.typing.indicator().label;
+        (!label.is_empty()).then_some(label)
     }
 
     /// The dots bounce while someone types, unless animations are off or
@@ -2402,6 +2404,7 @@ impl App {
                             | overlay::Kind::CreateChannel
                             | overlay::Kind::Category
                             | overlay::Kind::InvitePeople
+                            | overlay::Kind::TypingStatus
                     )
             });
         }
@@ -6120,15 +6123,17 @@ impl App {
             avatars_drawn(&mut animated.members);
         }
         if d.typing {
-            let names = self.live.as_ref().map_or_else(Vec::new, |l| {
-                l.typing.names().into_iter().map(str::to_owned).collect()
-            });
+            let row = self
+                .live
+                .as_ref()
+                .map(|l| l.typing.indicator())
+                .unwrap_or_default();
             let (_, _, tw, _) = self.typing_rect();
             let lift = self.typing_animates().then(typing_phase);
             self.typing_p
-                .draw(s, |dc| draw_typing(g, dc, &names, tw, lift))?;
+                .draw(s, |dc| draw_typing(g, dc, &row, tw, lift))?;
             // Shown, fading in, only while someone types; gone at once after.
-            let shown = !names.is_empty() && c.has_conversation();
+            let shown = !row.label.is_empty() && c.has_conversation();
             if self.typing_back_shown != Some(shown) {
                 if shown {
                     let (_, ty, _, th) = self.typing_rect();
@@ -6728,19 +6733,42 @@ fn typing_phase() -> [f32; 3] {
     })
 }
 
-/// Who is typing, `w` wide: web's dots, then the names in muted 11 px text
-/// cut with an ellipsis. Still dots (`lift` None) rest at full strength.
+/// Who is typing, `w` wide: web's dots (or a lone typist's status emoji,
+/// bouncing in turn like them), then the words in muted 11 px text cut with
+/// an ellipsis. Still dots and emoji (`lift` None) rest at full strength.
 fn draw_typing(
     g: &Gfx,
     dc: &ID2D1DeviceContext,
-    names: &[String],
+    shown: &caper_client::typing_status::Indicator,
     w: f32,
     lift: Option<[f32; 3]>,
 ) -> Result<()> {
     unsafe {
         dc.Clear(Some(&gfx::color(0x000000, 0.0)));
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        if names.is_empty() {
+        if shown.label.is_empty() {
+            return Ok(());
+        }
+        if !shown.emojis.is_empty() {
+            let mut x = 0.0;
+            for (i, emoji) in shown.emojis.iter().enumerate() {
+                let rise = lift.map_or(0.0, |l| 3.0 * l[i.min(2)]);
+                if let Some(entry) = crate::emoji::find(emoji) {
+                    let top = 2.0 - rise;
+                    crate::emoji::draw(dc, entry, rect(x, top, x + 12.0, top + 12.0));
+                    x += 14.0;
+                }
+            }
+            let x = x + 4.0;
+            let text = &shown.label;
+            let l = g.layout(&gfx::wide(text), &g.formats.file_detail, (w - x).max(1.0))?;
+            crate::emoji::apply(&l, text, 11.0, 1.0)?;
+            crate::text::draw(
+                dc,
+                &l,
+                x,
+                (16.0 - gfx::metrics(&l).height) / 2.0,
+                &g.brushes.muted,
+            );
             return Ok(());
         }
         let brush = g.solid(theme::text_muted())?;
@@ -6760,10 +6788,10 @@ fn draw_typing(
             );
         }
         brush.SetOpacity(1.0);
-        let text = typing::label(&names);
+        let text = &shown.label;
         let x = 18.0 + 7.0;
-        let l = g.layout(&gfx::wide(&text), &g.formats.file_detail, (w - x).max(1.0))?;
-        crate::emoji::apply(&l, &text, 11.0, 1.0)?;
+        let l = g.layout(&gfx::wide(text), &g.formats.file_detail, (w - x).max(1.0))?;
+        crate::emoji::apply(&l, text, 11.0, 1.0)?;
         crate::text::draw(
             dc,
             &l,

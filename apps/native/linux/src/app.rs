@@ -248,6 +248,8 @@ struct Thread {
 
 struct Typer {
     name: String,
+    /// Their typing status, shown while they type alone.
+    status: Option<caper_client::model::TypingStatus>,
     revision: u64,
     expires: Instant,
 }
@@ -735,6 +737,8 @@ pub struct App {
     thread_follow: Cell<bool>,
     /// A conversation's draft is being put back: not typing.
     restoring: Cell<bool>,
+    /// The status emoji the typing row shows, so it rebuilds only on change.
+    typing_emojis_shown: RefCell<Vec<String>>,
     /// The app stylesheet, reloaded at the interface zoom.
     style: gtk::CssProvider,
     /// Dynamic theme token overrides (Obsidian Dark, Paper Light, or custom .capertheme.json).
@@ -1059,6 +1063,7 @@ pub fn start(
         follow: Cell::new(true),
         thread_follow: Cell::new(true),
         restoring: Cell::new(false),
+        typing_emojis_shown: RefCell::default(),
         style,
         theme_style,
         zoom: Cell::new(zoom),
@@ -3048,6 +3053,34 @@ impl App {
                     Err(error) => {
                         state.settings.privacy = previous;
                         state.settings.privacy_error = Some(format!("Could not save: {error}"));
+                    }
+                }
+            }
+            AccountResult::TypingStatus(result) => match result {
+                // A save in flight owns the shown value.
+                Ok(status) if !state.settings.typing_saving => {
+                    state.settings.typing_saved(status);
+                    state.settings.typing_error = None;
+                }
+                Ok(_) => {}
+                Err(error) => state.settings.typing_error = Some(error),
+            },
+            AccountResult::TypingStatusSaved(result) => {
+                state.settings.typing_saving = false;
+                match result {
+                    Ok(status) => {
+                        if let Some(account) = state.account.as_mut() {
+                            account.typing_status = Some(status.clone());
+                        }
+                        state.settings.typing_saved(status);
+                        // The draft takes the saved value even when it was
+                        // already shown (the word as the server tidied it).
+                        state.settings.typing_loaded += 1;
+                        state.settings.typing_error = None;
+                        state.settings.typing_notice = true;
+                    }
+                    Err(error) => {
+                        state.settings.typing_error = Some(format!("Could not save: {error}"));
                     }
                 }
             }
@@ -6721,6 +6754,7 @@ impl App {
                 author,
                 typing,
                 revision,
+                status,
             } if fresh(generation, &channel) => {
                 let revision = revision.parse::<u64>().unwrap_or(0);
                 let me = state
@@ -6739,6 +6773,7 @@ impl App {
                             author.id.clone(),
                             Typer {
                                 name: author.name,
+                                status,
                                 revision,
                                 expires: Instant::now() + TYPING_SHOWN,
                             },
@@ -7174,23 +7209,34 @@ impl App {
         }
     }
 
+    /// The row under the conversation (`caper_client::typing_status`): a
+    /// lone typist's status emoji, bouncing in turn (style.css's
+    /// `.typing-emojis`), then the words.
     fn render_typing(&self) {
         let state = self.state.borrow();
-        let mut names: Vec<&str> = state
+        let mut typists: Vec<_> = state
             .typers
             .values()
-            .map(|typer| typer.name.as_str())
+            .map(|typer| (typer.name.as_str(), typer.status.as_ref()))
             .collect();
-        names.sort_unstable();
-        let text = match names.as_slice() {
-            [] => String::new(),
-            [one] => format!("{one} is typing…"),
-            [one, two] => format!("{one} and {two} are typing…"),
-            [one, two, three] => format!("{one}, {two} and {three} are typing…"),
-            _ => "Several people are typing…".into(),
-        };
-        if self.ui.typing.label() != text {
-            self.ui.typing.set_label(&text);
+        typists.sort_unstable_by_key(|(name, _)| *name);
+        let shown = caper_client::typing_status::indicator(&typists);
+        let emojis = &self.ui.typing_emojis;
+        if *self.typing_emojis_shown.borrow() != shown.emojis {
+            while let Some(child) = emojis.first_child() {
+                emojis.remove(&child);
+            }
+            for emoji in &shown.emojis {
+                match caper_client::emoji::find(emoji) {
+                    Some(entry) => emojis.append(&self.images.emoji_image(entry, 14)),
+                    None => emojis.append(&label(emoji, &[])),
+                }
+            }
+            emojis.set_visible(!shown.emojis.is_empty());
+            *self.typing_emojis_shown.borrow_mut() = shown.emojis;
+        }
+        if self.ui.typing.label() != shown.label {
+            self.ui.typing.set_label(&shown.label);
         }
     }
 

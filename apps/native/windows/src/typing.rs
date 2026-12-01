@@ -4,7 +4,10 @@
 //! late start can't revive it; entries expire after 6 s; a message from an
 //! author ends their typing. Your typing is sent when the draft changes (at
 //! most every 0.5 s) and stops 0.5 s after the last change or when the draft
-//! empties. The row above the composer names who types (`label`).
+//! empties. The row above the composer names who types, with a lone
+//! typist's typing status (`indicator`).
+use caper_client::model::TypingStatus;
+use caper_client::typing_status::{self, Indicator};
 use std::time::{Duration, Instant};
 
 /// How long a typing (or stop) entry lasts without a newer update.
@@ -17,6 +20,7 @@ const MAX: usize = 64;
 struct Typer {
     id: String,
     name: String,
+    status: Option<TypingStatus>,
     typing: bool,
     revision: u64,
     expires: Instant,
@@ -35,14 +39,15 @@ pub struct Typing {
 }
 
 impl Typing {
-    /// A gateway typing update from someone else (not you, not blocked).
-    /// True when who is shown changed.
+    /// A gateway typing update from someone else (not you, not blocked),
+    /// with their typing status. True when the row changed.
     pub fn update(
         &mut self,
         id: &str,
         name: &str,
         typing: bool,
         revision: u64,
+        status: Option<TypingStatus>,
         now: Instant,
     ) -> bool {
         let before = self.shown();
@@ -50,6 +55,7 @@ impl Typing {
         match self.typers.iter_mut().find(|t| t.id == id) {
             Some(t) if revision > t.revision => {
                 t.name = name.to_owned();
+                t.status = status;
                 t.typing = typing;
                 t.revision = revision;
                 t.expires = now + SHOWN;
@@ -58,6 +64,7 @@ impl Typing {
             None if !full => self.typers.push(Typer {
                 id: id.to_owned(),
                 name: name.to_owned(),
+                status,
                 typing,
                 revision,
                 expires: now + SHOWN,
@@ -67,8 +74,8 @@ impl Typing {
         self.shown() != before
     }
 
-    fn shown(&self) -> Vec<String> {
-        self.names().into_iter().map(str::to_owned).collect()
+    fn shown(&self) -> Indicator {
+        self.indicator()
     }
 
     /// A message from `id` arrived: they stopped typing. True when shown
@@ -99,6 +106,18 @@ impl Typing {
             .filter(|t| t.typing)
             .map(|t| t.name.as_str())
             .collect()
+    }
+
+    /// The row's words and emoji, as every client words them
+    /// (`caper_client::typing_status::indicator`).
+    pub fn indicator(&self) -> Indicator {
+        let typists: Vec<_> = self
+            .typers
+            .iter()
+            .filter(|t| t.typing)
+            .map(|t| (t.name.as_str(), t.status.as_ref()))
+            .collect();
+        typing_status::indicator(&typists)
     }
 
     /// The composer changed (its text, or only its caret). Some(typing) to
@@ -154,16 +173,6 @@ impl Typing {
     }
 }
 
-/// The row's words, as web and egui word them.
-pub fn label(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => format!("{one} is typing\u{2026}"),
-        [one, two] => format!("{one} and {two} are typing\u{2026}"),
-        _ => "Several people are typing\u{2026}".into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,17 +181,17 @@ mod tests {
     fn stale_starts_cannot_revive_a_stop_and_entries_expire() {
         let t0 = Instant::now();
         let mut t = Typing::default();
-        assert!(t.update("a", "Ana", true, 4, t0));
-        assert!(t.update("a", "Ana", false, 6, t0));
+        assert!(t.update("a", "Ana", true, 4, None, t0));
+        assert!(t.update("a", "Ana", false, 6, None, t0));
         // A start older than the stop arrives late, or one repeating its revision.
-        assert!(!t.update("a", "Ana", true, 5, t0));
-        assert!(!t.update("a", "Ana", true, 6, t0));
+        assert!(!t.update("a", "Ana", true, 5, None, t0));
+        assert!(!t.update("a", "Ana", true, 6, None, t0));
         assert!(t.names().is_empty());
         assert!(t.busy(), "the stop stays as a tombstone");
         let (_, changed) = t.tick(t0 + SHOWN);
         assert!(!changed);
         assert!(!t.busy(), "tombstones expire");
-        t.update("b", "Ben", true, 1, t0);
+        t.update("b", "Ben", true, 1, None, t0);
         let (_, changed) = t.tick(t0 + SHOWN);
         assert!(changed, "a shown typer expiring changes the row");
     }
@@ -191,16 +200,33 @@ mod tests {
     fn names_keep_arrival_order_and_a_message_ends_typing() {
         let t0 = Instant::now();
         let mut t = Typing::default();
-        t.update("z", "Zoe", true, 1, t0);
-        t.update("a", "Ana", true, 1, t0);
+        t.update("z", "Zoe", true, 1, None, t0);
+        t.update("a", "Ana", true, 1, None, t0);
         assert_eq!(t.names(), ["Zoe", "Ana"]);
-        assert_eq!(label(&t.names()), "Zoe and Ana are typing\u{2026}");
+        assert_eq!(t.indicator().label, "Zoe and Ana are typing\u{2026}");
         assert!(t.sent_message("z"));
         assert!(!t.sent_message("z"));
-        assert_eq!(label(&t.names()), "Ana is typing\u{2026}");
-        t.update("b", "Ben", true, 1, t0);
-        t.update("c", "Cy", true, 1, t0);
-        assert_eq!(label(&t.names()), "Several people are typing\u{2026}");
+        assert_eq!(t.indicator().label, "Ana is typing\u{2026}");
+        t.update("b", "Ben", true, 1, None, t0);
+        t.update("c", "Cy", true, 1, None, t0);
+        assert_eq!(t.indicator().label, "Several people are typing\u{2026}");
+    }
+
+    #[test]
+    fn a_lone_typists_status_shows_and_a_new_status_redraws() {
+        let t0 = Instant::now();
+        let mut t = Typing::default();
+        let duck = |verb: &str| TypingStatus {
+            emojis: vec!["🦆".into()],
+            verb: Some(verb.into()),
+        };
+        t.update("r", "Rose", true, 1, Some(duck("yapping")), t0);
+        assert_eq!(t.indicator().label, "Rose is yapping\u{2026}");
+        assert_eq!(t.indicator().emojis, ["🦆"]);
+        assert!(t.update("r", "Rose", true, 2, Some(duck("plotting")), t0));
+        t.update("b", "Ben", true, 1, None, t0);
+        assert_eq!(t.indicator().label, "Rose and Ben are typing\u{2026}");
+        assert!(t.indicator().emojis.is_empty());
     }
 
     #[test]

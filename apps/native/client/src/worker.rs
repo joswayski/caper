@@ -4,7 +4,7 @@ use crate::gateway::{self, GatewayEvent};
 use crate::invites::{InviteLink, InvitePreview, JoinedInvite};
 use crate::model::{
     Account, BlockedAccount, Channel, ChatSession, DirectConversation, History, Member, Message,
-    NotificationSettings, Person, Space, SpaceDetail, Spaces,
+    NotificationSettings, Person, Space, SpaceDetail, Spaces, TypingStatus,
 };
 use crate::notifications::{Change, Saved, Scope};
 use std::collections::BTreeMap;
@@ -561,6 +561,9 @@ pub enum AccountOperation {
         value: String,
         previous: Option<String>,
     },
+    /// `GET` and `PUT /api/account/typing-status` for Settings.
+    LoadTypingStatus,
+    SaveTypingStatus(TypingStatus),
     /// `revision` comes back so an answer older than a change is dropped.
     LoadNotifications {
         revision: u64,
@@ -677,6 +680,8 @@ pub enum AccountResult {
         previous: Option<String>,
         result: Result<String, String>,
     },
+    TypingStatus(Result<TypingStatus, String>),
+    TypingStatusSaved(Result<TypingStatus, String>),
     Notifications {
         revision: u64,
         result: Result<NotificationSettings, String>,
@@ -3291,6 +3296,12 @@ fn execute_account(api: &Api, token: &str, operation: AccountOperation) -> Accou
                 .map(|value| value.direct_messages)
                 .map_err(text),
         },
+        AccountOperation::LoadTypingStatus => {
+            AccountResult::TypingStatus(api.typing_status(token).map_err(text))
+        }
+        AccountOperation::SaveTypingStatus(status) => {
+            AccountResult::TypingStatusSaved(api.save_typing_status(token, &status).map_err(text))
+        }
         AccountOperation::LoadNotifications { revision } => AccountResult::Notifications {
             revision,
             result: api

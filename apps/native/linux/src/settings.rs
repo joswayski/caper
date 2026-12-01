@@ -1,5 +1,5 @@
 //! Settings, the one screen every client shares: Profile (Edit profile),
-//! Appearance, Notifications (Do Not Disturb, "Notify me about" and voice
+//! Typing status, Appearance, Notifications (Do Not Disturb, "Notify me about" and voice
 //! starting), Voice & audio, Startup (launch at login, and keeping Caper
 //! running when its window closes), Privacy & blocked accounts (with Delete
 //! account), About (version, updates, What's new), Log out and Quit Caper.
@@ -12,8 +12,9 @@ use crate::app::named;
 use crate::images::{Avatar, AvatarView, Icon};
 use crate::ui::label;
 use caper_client::dates::{self, DateFormat, TimeFormat};
-use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel};
+use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel, TypingStatus};
 use caper_client::notifications::{self, Change, PAUSE_PRESETS, Scope};
+use caper_client::typing_status;
 use caper_client::worker::AccountOperation;
 use gtk::{glib, prelude::*};
 use std::rc::Rc;
@@ -52,6 +53,26 @@ pub(super) struct AccountSettings {
     /// failed save shows its error there.
     pub pause_last: bool,
     pub blocks_error: Option<String>,
+    /// Typing status as saved, `None` until it loads; a save in flight and
+    /// why loading or saving failed. `typing_loaded` counts each new saved
+    /// value, which resets the dialog's draft to it; `typing_notice` says
+    /// "Saved." after a save.
+    pub typing: Option<TypingStatus>,
+    pub typing_saving: bool,
+    pub typing_error: Option<String>,
+    pub typing_loaded: u64,
+    pub typing_notice: bool,
+}
+
+impl AccountSettings {
+    /// A typing status loaded or saved: the dialog's draft follows it when
+    /// it differs from the one shown.
+    pub fn typing_saved(&mut self, status: TypingStatus) {
+        if self.typing.as_ref() != Some(&status) {
+            self.typing = Some(status);
+            self.typing_loaded += 1;
+        }
+    }
 }
 
 /// What a failed Do Not Disturb change says.
@@ -92,11 +113,31 @@ pub(super) struct SettingsDialog {
     notifications_status: gtk::Label,
     privacy: Vec<(&'static str, gtk::CheckButton)>,
     privacy_status: gtk::Label,
+    typing: Option<TypingSection>,
     blocked: gtk::Box,
     /// The blocked accounts the list shows, so it rebuilds only on change.
     blocked_shown: Option<Vec<String>>,
     /// The Updates section.
     pub(super) updates: super::updates::UpdatesRow,
+}
+
+/// Settings' Typing status: a live preview, the chosen emoji (each removes
+/// itself when clicked) and Add emoji, the word that replaces "typing",
+/// Save and Reset. The draft's emoji live here; its word is the entry's.
+struct TypingSection {
+    preview_emojis: gtk::Box,
+    preview: gtk::Label,
+    chips: gtk::Box,
+    add: gtk::Button,
+    verb: gtk::Entry,
+    save: gtk::Button,
+    reset: gtk::Button,
+    status: gtk::Label,
+    emojis: Vec<String>,
+    /// The emoji the chips and preview show, so they rebuild on change.
+    shown: Option<Vec<String>>,
+    /// `AccountSettings::typing_loaded` the draft last took.
+    loaded: u64,
 }
 
 fn theme_preset_card(id: &str, title: &str, mode: &str) -> gtk::Button {
@@ -210,6 +251,19 @@ impl App {
             state.settings.blocks_error = None;
             self.account_op(&state, AccountOperation::LoadBlocks);
             self.load_notifications(&mut state);
+            if !state.settings.typing_saving && state.account.is_some() {
+                // Shown at once from the account, then as loaded.
+                if let Some(status) = state
+                    .account
+                    .as_ref()
+                    .and_then(|account| account.typing_status.clone())
+                {
+                    state.settings.typing_saved(status);
+                }
+                state.settings.typing_error = None;
+                state.settings.typing_notice = false;
+                self.account_op(&state, AccountOperation::LoadTypingStatus);
+            }
         }
         let window = gtk::Window::builder()
             .transient_for(&self.ui.window)
@@ -253,6 +307,8 @@ impl App {
             row.append(&edit);
             root.append(&row);
         }
+
+        let typing = signed_in.then(|| self.typing_section(&root));
 
         section(&root, "Appearance", !signed_in);
         let theme_note = label(
@@ -663,6 +719,7 @@ impl App {
             notifications_status,
             privacy,
             privacy_status,
+            typing,
             blocked,
             blocked_shown: None,
             updates,
@@ -861,6 +918,240 @@ impl App {
         super::popup(&popover, anchor.upcast_ref());
     }
 
+    /// The Typing status section, under Profile.
+    fn typing_section(self: &Rc<Self>, root: &gtk::Box) -> TypingSection {
+        section(root, "Typing status", false);
+        let hint = label(
+            "Add emoji and swap “is typing…” for a word of your own.",
+            &["muted", "small"],
+        );
+        hint.set_wrap(true);
+        root.append(&hint);
+        let preview_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        preview_row.add_css_class("typing-status-preview");
+        let preview_emojis = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        preview_emojis.add_css_class("typing-emojis");
+        preview_emojis.set_valign(gtk::Align::Center);
+        let preview = label("", &["typing"]);
+        preview.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        preview_row.append(&preview_emojis);
+        preview_row.append(&preview);
+        root.append(&preview_row);
+
+        root.append(&label(
+            &format!("Emoji (up to {})", typing_status::EMOJI_MAX),
+            &["settings-label"],
+        ));
+        let chips = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let add: gtk::Button = named("GtkButton", "Add a typing emoji");
+        add.set_child(Some(&self.images.icon_image(
+            Icon::SmilePlus,
+            "#b9bcbe",
+            18,
+        )));
+        add.add_css_class("typing-status-chip");
+        add.set_tooltip_text(Some("Add a typing emoji"));
+        let weak = Rc::downgrade(self);
+        add.connect_clicked(move |button| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let picked = Rc::downgrade(&app);
+            crate::picker::show(
+                &app.images,
+                button.upcast_ref(),
+                "Choose emoji",
+                Default::default(),
+                None,
+                move |emoji, _| {
+                    let Some(app) = picked.upgrade() else {
+                        return;
+                    };
+                    if let Some(typing) = app
+                        .settings
+                        .borrow_mut()
+                        .as_mut()
+                        .and_then(|dialog| dialog.typing.as_mut())
+                        && typing.emojis.len() < typing_status::EMOJI_MAX
+                    {
+                        typing.emojis.push(emoji);
+                    }
+                    app.render_settings();
+                },
+            );
+        });
+        let chip_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        chip_row.append(&chips);
+        chip_row.append(&add);
+        root.append(&chip_row);
+
+        root.append(&label("Instead of “typing”", &["settings-label"]));
+        let verb: gtk::Entry = named("GtkEntry", "Instead of “typing”");
+        verb.set_placeholder_text(Some("typing"));
+        verb.set_max_length(typing_status::VERB_MAX as i32);
+        let weak = Rc::downgrade(self);
+        verb.connect_changed(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.render_settings();
+            }
+        });
+        root.append(&verb);
+
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let save = gtk::Button::with_label("Save");
+        save.add_css_class("primary");
+        let weak = Rc::downgrade(self);
+        save.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let draft = app
+                .settings
+                .borrow()
+                .as_ref()
+                .and_then(|dialog| dialog.typing.as_ref())
+                .map(|typing| typing_status::draft(&typing.emojis, &typing.verb.text()));
+            if let Some(draft) = draft {
+                app.save_typing_status(draft);
+            }
+        });
+        let reset = gtk::Button::with_label("Reset");
+        let weak = Rc::downgrade(self);
+        reset.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.save_typing_status(TypingStatus::default());
+            }
+        });
+        let status = label("", &["small"]);
+        status.set_wrap(true);
+        status.set_valign(gtk::Align::Center);
+        actions.append(&save);
+        actions.append(&reset);
+        actions.append(&status);
+        root.append(&actions);
+        TypingSection {
+            preview_emojis,
+            preview,
+            chips,
+            add,
+            verb,
+            save,
+            reset,
+            status,
+            emojis: Vec::new(),
+            shown: None,
+            loaded: 0,
+        }
+    }
+
+    fn save_typing_status(self: &Rc<Self>, status: TypingStatus) {
+        {
+            let Ok(mut state) = self.state.try_borrow_mut() else {
+                return;
+            };
+            let settings = &mut state.settings;
+            if settings.typing_saving || settings.typing.is_none() {
+                return;
+            }
+            settings.typing_saving = true;
+            settings.typing_error = None;
+            settings.typing_notice = false;
+            self.account_op(&state, AccountOperation::SaveTypingStatus(status));
+        }
+        self.render_settings();
+    }
+
+    /// The Typing status section as the account and draft have it.
+    fn render_typing_status(self: &Rc<Self>, typing: &mut TypingSection, state: &State) {
+        let settings = &state.settings;
+        if typing.loaded != settings.typing_loaded {
+            typing.loaded = settings.typing_loaded;
+            let saved = settings.typing.clone().unwrap_or_default();
+            typing.emojis = saved.emojis;
+            let verb = saved.verb.unwrap_or_default();
+            if typing.verb.text() != verb {
+                typing.verb.set_text(&verb);
+            }
+        }
+        let editable = settings.typing.is_some() && !settings.typing_saving;
+        let draft = typing_status::draft(&typing.emojis, &typing.verb.text());
+        let shown = typing_status::indicator(&[(state.name().as_str(), Some(&draft))]);
+        typing.preview.set_label(&shown.label);
+        if typing.shown.as_ref() != Some(&typing.emojis) {
+            for parent in [&typing.chips, &typing.preview_emojis] {
+                while let Some(child) = parent.first_child() {
+                    parent.remove(&child);
+                }
+            }
+            for emoji in &shown.emojis {
+                typing
+                    .preview_emojis
+                    .append(&match caper_client::emoji::find(emoji) {
+                        Some(entry) => self.images.emoji_image(entry, 16).upcast::<gtk::Widget>(),
+                        None => label(emoji, &[]).upcast(),
+                    });
+            }
+            for (index, emoji) in typing.emojis.iter().enumerate() {
+                let chip: gtk::Button = named("GtkButton", &format!("Remove {emoji}"));
+                chip.add_css_class("typing-status-chip");
+                chip.set_tooltip_text(Some("Remove"));
+                match caper_client::emoji::find(emoji) {
+                    Some(entry) => chip.set_child(Some(&self.images.emoji_image(entry, 20))),
+                    None => chip.set_label(emoji),
+                }
+                let weak = Rc::downgrade(self);
+                chip.connect_clicked(move |_| {
+                    let Some(app) = weak.upgrade() else {
+                        return;
+                    };
+                    if let Some(typing) = app
+                        .settings
+                        .borrow_mut()
+                        .as_mut()
+                        .and_then(|dialog| dialog.typing.as_mut())
+                        && index < typing.emojis.len()
+                    {
+                        typing.emojis.remove(index);
+                    }
+                    app.render_settings();
+                });
+                typing.chips.append(&chip);
+            }
+            typing.shown = Some(typing.emojis.clone());
+        }
+        typing.preview_emojis.set_visible(!shown.emojis.is_empty());
+        let mut child = typing.chips.first_child();
+        while let Some(chip) = child {
+            chip.set_sensitive(editable);
+            child = chip.next_sibling();
+        }
+        typing
+            .add
+            .set_visible(typing.emojis.len() < typing_status::EMOJI_MAX);
+        typing.add.set_sensitive(editable);
+        typing.verb.set_sensitive(editable);
+        let changed = typing_status::changed(settings.typing.as_ref(), &draft);
+        typing.save.set_label(if settings.typing_saving {
+            "Saving…"
+        } else {
+            "Save"
+        });
+        typing
+            .save
+            .set_sensitive(changed && !settings.typing_saving);
+        typing
+            .reset
+            .set_visible(typing_status::resettable(settings.typing.as_ref()));
+        typing.reset.set_sensitive(!settings.typing_saving);
+        let (text, error) = match &settings.typing_error {
+            Some(error) => (Some(error.clone()), true),
+            None if settings.typing.is_none() => (Some("Loading…".to_owned()), false),
+            None if settings.typing_notice && !changed => (Some("Saved.".to_owned()), false),
+            None => (None, false),
+        };
+        status(&typing.status, text.as_deref(), error);
+    }
+
     fn save_privacy(self: &Rc<Self>, value: &str) {
         {
             let Ok(mut state) = self.state.try_borrow_mut() else {
@@ -981,6 +1272,9 @@ impl App {
             (None, false)
         };
         status(&dialog.notifications_status, text.as_deref(), error);
+        if let Some(typing) = dialog.typing.as_mut() {
+            self.render_typing_status(typing, &state);
+        }
         // Privacy.
         let loaded = settings.privacy.is_some();
         for (value, check) in &dialog.privacy {

@@ -5,6 +5,7 @@ use crate::model::{
     Account, Blocks, Channel, ChatSession, DirectConversation, DirectConversations, History,
     Member, Members, Message, NotificationLevel, NotificationOverride, NotificationSettings,
     OfficialSpace, People, Person, Privacy, ReactionUpdate, Reactors, Space, SpaceDetail, Spaces,
+    TypingStatus,
 };
 use crate::notifications::{Change, Scope};
 use crate::uploads::UploadError;
@@ -735,6 +736,32 @@ impl Api {
             Some(token),
             None,
             Some(json!({"directMessages": direct_messages})),
+        )
+    }
+
+    pub fn typing_status(&self, token: &str) -> Result<TypingStatus, ApiError> {
+        self.request(
+            Method::GET,
+            "api/account/typing-status",
+            Some(token),
+            None,
+            None,
+        )
+    }
+
+    /// Saves the typing status; the answer is the status as stored (the verb
+    /// tidied, or `None` for the plain word).
+    pub fn save_typing_status(
+        &self,
+        token: &str,
+        status: &TypingStatus,
+    ) -> Result<TypingStatus, ApiError> {
+        self.request(
+            Method::PUT,
+            "api/account/typing-status",
+            Some(token),
+            None,
+            Some(json!({"emojis": status.emojis, "verb": status.verb})),
         )
     }
 
@@ -3384,6 +3411,21 @@ mod tests {
                 "204 No Content",
                 "",
             ),
+            (
+                "GET /api/account/typing-status",
+                "200 OK",
+                r#"{"emojis":["🦆","💯"],"verb":"yapping"}"#,
+            ),
+            (
+                "PUT /api/account/typing-status",
+                "200 OK",
+                r#"{"emojis":[],"verb":null}"#,
+            ),
+            (
+                "PUT /api/account/typing-status",
+                "400 Bad Request",
+                r#"{"error":"keep it to 24 characters"}"#,
+            ),
         ];
         let worker = std::thread::spawn(move || {
             let mut bodies = Vec::new();
@@ -3461,7 +3503,25 @@ mod tests {
             .unwrap();
         api.remove_group_member("account", "grp0000000001", "me")
             .unwrap();
+        let status = api.typing_status("account").unwrap();
+        assert_eq!(status.emojis, ["🦆", "💯"]);
+        assert_eq!(status.verb.as_deref(), Some("yapping"));
+        assert_eq!(
+            api.save_typing_status("account", &crate::model::TypingStatus::default())
+                .unwrap(),
+            crate::model::TypingStatus::default()
+        );
+        let long = crate::model::TypingStatus {
+            emojis: vec!["🦆".into(), "🦆".into()],
+            verb: Some("a".repeat(25)),
+        };
+        assert!(api.save_typing_status("account", &long).is_err());
         let bodies = worker.join().unwrap();
+        assert_eq!(bodies[17], r#"{"emojis":[],"verb":null}"#);
+        assert_eq!(
+            bodies[18],
+            format!(r#"{{"emojis":["🦆","🦆"],"verb":"{}"}}"#, "a".repeat(25))
+        );
         assert_eq!(bodies[11], r#"{"new":false,"usernames":["maya","alex"]}"#);
         assert_eq!(bodies[12], r#"{"new":true,"usernames":["maya","alex"]}"#);
         assert_eq!(bodies[13], r#"{"name":null}"#, "a blank name clears it");
