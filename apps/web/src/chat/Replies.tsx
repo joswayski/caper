@@ -13,6 +13,7 @@ import {
 } from "./types.ts";
 import { attachmentLabel, attachmentsExcerpt, isVoiceAttachment } from "./voice.ts";
 import { mentionSegments } from "./mentions.ts";
+import { createRope, ropeAngle, ropeFeel, ropePath, settleRope, stepRope, type Point } from "./rope.ts";
 
 export function replyReference(message: ChatMessage): ChatReplyReference {
   const gif = gifOf(message.content);
@@ -92,7 +93,14 @@ export function ReplyContext({
   const excerptId = useId();
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
-  const [connection, setConnection] = useState({ sourceX: 57, sourceY: 21, targetX: 0, height: 117 });
+  const [connection, setConnection] = useState({
+    sourceX: 57,
+    sourceY: 21,
+    sourceR: 0,
+    targetX: 0,
+    height: 117,
+    targetR: 0,
+  });
   const text =
     (reference.fullText ?? reference.text) ||
     (reference.hasAttachments ? attachmentsExcerpt(reference.attachments) : "Message");
@@ -105,14 +113,16 @@ export function ReplyContext({
       const bounds = element.getBoundingClientRect();
       const avatar = element.parentElement!.querySelector<HTMLElement>(":scope > .chat-avatar");
       const target = avatar?.getBoundingClientRect();
-      const source = element
-        .querySelector<HTMLElement>(".chat-reply-avatar, .chat-reply-heading")!
-        .getBoundingClientRect();
+      const sourceElement = element.querySelector<HTMLElement>(".chat-reply-avatar, .chat-reply-heading")!;
+      const source = sourceElement.getBoundingClientRect();
       setConnection({
         sourceX: source.left - bounds.left,
         sourceY: source.top + source.height / 2 - bounds.top,
+        // The avatars are solid: the rope drapes around them, never through.
+        sourceR: sourceElement.classList.contains("chat-reply-avatar") ? source.width / 2 : 0,
         targetX: target ? target.left - bounds.left : 0,
         height: target ? target.top + target.height / 2 - bounds.top : bounds.height + 35,
+        targetR: target ? target.width / 2 : 0,
       });
       // The same context appears in the timeline, threads, pending rows and Pins.
       const actions =
@@ -134,89 +144,111 @@ export function ReplyContext({
       element.parentElement?.style.removeProperty("--reply-actions-top");
     };
   }, [hidden, text]);
-  const { sourceX, sourceY, targetX, height } = connection;
+  const { sourceX, sourceY, sourceR, targetX, height, targetR } = connection;
   useLayoutEffect(() => {
     if (hidden) return;
     const element = root.current!;
     const scroller = element.closest<HTMLElement>(".chat-scroller, .chat-thread-messages, .chat-pins");
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    // Seed from the replying message, not its quoted source: even replies to the
-    // same original have their own weight, tension and settling time on remount.
-    let seed = 2166136261;
-    for (const byte of new TextEncoder().encode(motionKey)) seed = Math.imul(seed ^ byte, 16777619) >>> 0;
-    const stiffness = 560 + ((seed & 255) / 255) * 400;
-    const damping = 28 + (((seed >>> 8) & 255) / 255) * 14;
-    const impulse = 1 + (((seed >>> 16) & 255) / 255) * 0.4;
-    const limit = 5 + ((seed >>> 24) / 255) * 2;
-    const speedLimit = limit * 16;
+    // Seeded by the replying message, not its quoted source: even replies to the
+    // same original hang, stretch and settle in their own way.
+    const feel = ropeFeel(motionKey);
+    // Both cup mouths stay on their avatars; the rope hangs from their backs.
+    const sourceMouth = { x: sourceX, y: sourceY };
+    const targetMouth = { x: targetX, y: height };
+    const back = (mouth: Point, turn: number) => ({
+      x: mouth.x - 12 * Math.cos(turn),
+      y: mouth.y - 12 * Math.sin(turn),
+    });
+    const avatars = [
+      { x: targetX + targetR, y: height, r: targetR + 1.5 },
+      { x: sourceX + sourceR, y: sourceY, r: sourceR + 1.5 },
+    ].filter((avatar) => avatar.r > 1.5);
+    let sourceTurn = 0;
+    let targetTurn = 0;
+    const rope = createRope(back(targetMouth, 0), back(sourceMouth, 0), feel);
+    settleRope(rope, back(targetMouth, 0), back(sourceMouth, 0), avatars);
+    const restTarget = ropeAngle(rope, false);
+    const restSource = ropeAngle(rope, true);
+    // A cup pivots on its mouth toward the rope's pull, a little and with lag.
+    const pivot = (current: number, angle: number, rest: number) => {
+      const away = Math.atan2(Math.sin(angle - rest), Math.cos(angle - rest));
+      return current + (Math.max(-0.45, Math.min(0.45, away * 0.45)) - current) * 0.25;
+    };
     let frame = 0;
     let previousTime = 0;
     let previousScroll = scroller?.scrollTop ?? 0;
-    let offset = 0;
+    // Content velocity on screen (px/s, smoothed: wheel ticks arrive as steps,
+    // not as motion) and the acceleration the rope feels from it.
     let velocity = 0;
+    let quiet = 0;
     const draw = () => {
-      // Both cup mouths stay on their avatars. The string follows the rotated backs.
-      const angle = offset * 0.025;
-      const dx = 12 * Math.cos(angle);
-      const dy = 12 * Math.sin(angle);
-      const startX = targetX - dx;
-      const startY = height + dy;
-      const endX = sourceX - dx;
-      const endY = sourceY - dy;
-      const span = startY - endY;
-      // Bend inward from the lower cup, even at maximum sway, away from the row edge.
-      wire.current!.setAttribute(
-        "d",
-        `M${startX} ${startY}C${startX + 8 + offset} ${startY - span * 0.3} ${endX - 30 + offset} ${endY + span * 0.3} ${endX} ${endY}`,
-      );
+      wire.current!.setAttribute("d", ropePath(rope));
       sourceCup.current!.setAttribute(
         "transform",
-        `translate(${sourceX} ${sourceY}) rotate(${(angle * 180) / Math.PI})`,
+        `translate(${sourceX} ${sourceY}) rotate(${(sourceTurn * 180) / Math.PI})`,
       );
       targetCup.current!.setAttribute(
         "transform",
-        `translate(${targetX} ${height}) rotate(${(-angle * 180) / Math.PI})`,
+        `translate(${targetX} ${height}) rotate(${(targetTurn * 180) / Math.PI})`,
       );
     };
     const stop = () => {
       cancelAnimationFrame(frame);
       frame = 0;
-      offset = velocity = 0;
+    };
+    const rest = () => {
+      stop();
+      sourceTurn = targetTurn = 0;
+      settleRope(rope, back(targetMouth, 0), back(sourceMouth, 0), avatars);
       draw();
     };
     const step = (time: number) => {
-      const dt = Math.min((time - previousTime) / 1000, 0.032);
+      const dt = Math.max(Math.min((time - previousTime) / 1000, 0.05), 1 / 240);
       previousTime = time;
-      velocity -= (stiffness * offset + damping * velocity) * dt;
-      offset = Math.max(-limit, Math.min(limit, offset + velocity * dt));
-      if (Math.abs(offset) < 0.01 && Math.abs(velocity) < 0.05) stop();
-      else {
-        draw();
-        frame = requestAnimationFrame(step);
-      }
+      const position = scroller?.scrollTop ?? previousScroll;
+      // Scrolling down moves the content, and so the cups, up the screen.
+      const raw = -(position - previousScroll) / dt;
+      previousScroll = position;
+      const previousVelocity = velocity;
+      velocity += (raw - velocity) * (1 - Math.exp(-dt / 0.12));
+      // Only a change of speed is felt, as real inertia; each thread caps what it
+      // feels below its own weight, so a hard stop gives a small bounce, not a float.
+      const acceleration = (velocity - previousVelocity) / dt;
+      const moved = stepRope(rope, back(targetMouth, targetTurn), back(sourceMouth, sourceTurn), dt, avatars, {
+        x: 0,
+        y: acceleration,
+      });
+      targetTurn = pivot(targetTurn, ropeAngle(rope, false), restTarget);
+      sourceTurn = pivot(sourceTurn, ropeAngle(rope, true), restSource);
+      draw();
+      quiet =
+        moved < 0.003 && Math.abs(velocity) < 1 && Math.abs(sourceTurn) + Math.abs(targetTurn) < 0.002 ? quiet + 1 : 0;
+      frame = quiet > 20 ? 0 : requestAnimationFrame(step);
     };
     const scroll = () => {
-      const delta = scroller!.scrollTop - previousScroll;
-      previousScroll = scroller!.scrollTop;
       const bounds = element.getBoundingClientRect();
       const viewport = scroller!.getBoundingClientRect();
       if (motion.matches || bounds.bottom + 35 < viewport.top || bounds.top > viewport.bottom) {
-        stop();
+        if (frame) rest();
         return;
       }
-      velocity = Math.max(-speedLimit, Math.min(speedLimit, velocity + delta * impulse));
+      quiet = 0;
       if (!frame) {
+        // Each frame samples the scroll position itself; restart from here.
+        previousScroll = scroller!.scrollTop;
+        velocity = 0;
         previousTime = performance.now();
         frame = requestAnimationFrame(step);
       }
     };
     draw();
     scroller?.addEventListener("scroll", scroll, { passive: true });
-    motion.addEventListener("change", stop);
+    motion.addEventListener("change", rest);
     return () => {
       cancelAnimationFrame(frame);
       scroller?.removeEventListener("scroll", scroll);
-      motion.removeEventListener("change", stop);
+      motion.removeEventListener("change", rest);
     };
   }, [connection, hidden, motionKey]);
   return (
