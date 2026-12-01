@@ -3806,4 +3806,24 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(model.chat.channelName, "Peer Renamed")
         await model.logout()
     }
+
+    /// Web's typing row: one typist shows their own word and emoji; two or
+    /// more keep the plain wording and the dots.
+    func testTypingIndicatorShowsOnlyALoneTypistsStatus() throws {
+        let json = #"{"id":"member000001","name":"Rose","isGuest":false,"typingStatus":{"emojis":["🦆","💯","🦆"],"verb":"yapping"}}"#
+        let rose = try JSONDecoder().decode(ChatAuthor.self, from: Data(json.utf8))
+        let maya = ChatAuthor(id: "member000002", name: "Maya", isGuest: false)
+        XCTAssertEqual(TypingIndicator([rose]).label, "Rose is yapping…")
+        XCTAssertEqual(TypingIndicator([rose]).emojis, ["🦆", "💯", "🦆"])
+        XCTAssertEqual(TypingIndicator([maya]).label, "Maya is typing…")
+        XCTAssertEqual(TypingIndicator(names: ["Rose"], status: TypingStatus(emojis: ["🔥"], verb: "  ")).label, "Rose is typing…")
+        XCTAssertEqual(TypingIndicator([rose, maya]).label, "Rose and Maya are typing…")
+        XCTAssertEqual(TypingIndicator([rose, maya]).emojis, [])
+        XCTAssertEqual(TypingIndicator([rose, maya, maya]).label, "Several people are typing…")
+        XCTAssertTrue(TypingIndicator([]).isEmpty)
+        // The plain status goes out with a null word.
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(TypingStatus.plain)) as? [String: Any]
+        XCTAssertEqual(body?["emojis"] as? [String], [])
+        XCTAssertTrue(body?["verb"] is NSNull)
+    }
 }

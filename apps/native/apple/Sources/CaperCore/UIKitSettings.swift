@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// iPhone Settings, opened from the account gear: one full-screen page with
-/// every client's sections in order (Profile, Appearance, Notifications,
+/// every client's sections in order (Profile, Typing status, Appearance, Notifications,
 /// Voice & audio, Privacy & blocked accounts, About, Log out). Notifications
 /// and Privacy push onto its navigation stack, where Back returns here; the
 /// profile editor and audio dialogs open over it and close back to it.
@@ -23,6 +23,22 @@ import UIKit
     private var leaving = false
     private var clickerTaps = 0
     private let clickerHint = UIKitMessageDialog.label("", size: 11)
+    // Typing status: the draft beside the saved one.
+    private let typingPreviewArt = UIStackView()
+    private let typingPreviewLabel = UIKitMessageDialog.label("", size: 12)
+    private let typingPreview = UIStackView()
+    private let typingChips = UIStackView()
+    private var typingAdd: UIButton!
+    private let typingVerb = UIKitMessageDialog.workspaceField("typing", label: "Instead of “typing”")
+    private var typingSave: UIButton!
+    private var typingReset: UIButton!
+    private let typingNotice = UIKitMessageDialog.label("Saved.", size: 12)
+    private let typingError = UIKitMessageDialog.label("", size: 12, error: true)
+    private var typingRetry: UIButton!
+    private var typingEmojis: [String] = []
+    private var shownTypingSaved: TypingStatus?
+    private var shownTypingChips: ([String], Bool)?
+    private var typingJustSaved = false
 
     init(model: AppModel, close: @escaping () -> Void) {
         self.model = model
@@ -42,6 +58,50 @@ import UIKit
         let edit = Self.button("Edit profile") { [weak self] in self?.open(.profile) }
         edit.accessibilityIdentifier = "settings-edit-profile"
         section("Profile", [identity, edit])
+
+        // Typing status: up to three emoji and the word that replaces "typing"
+        // when others see you type, under a live preview of the row.
+        let typingHint = Self.label("Add emoji and swap “is typing…” for a word of your own.")
+        typingHint.textColor = UIColor(CaperTheme.muted)
+        typingPreviewArt.spacing = 2; typingPreviewArt.alignment = .center
+        typingPreviewLabel.textColor = UIColor(CaperTheme.muted)
+        [typingPreviewArt, typingPreviewLabel].forEach(typingPreview.addArrangedSubview)
+        typingPreview.spacing = 7; typingPreview.alignment = .center
+        typingPreview.isAccessibilityElement = true; typingPreview.accessibilityIdentifier = "typing-status-preview"
+        typingChips.spacing = 6; typingChips.alignment = .center
+        typingAdd = Self.button("Add emoji", icon: "plus") { [weak self] in self?.chooseTypingEmoji() }
+        typingAdd.accessibilityLabel = "Add a typing emoji"; typingAdd.accessibilityIdentifier = "typing-status-add"
+        let emojiHeading = Self.label("Emoji (up to \(TypingStatus.emojiMax))", size: 12, bold: true)
+        emojiHeading.textColor = UIColor(CaperTheme.muted)
+        let chipRow = UIStackView(arrangedSubviews: [typingChips, UIView()]); chipRow.alignment = .center
+        let verbHeading = Self.label("Instead of “typing”", size: 12, bold: true)
+        verbHeading.textColor = UIColor(CaperTheme.muted)
+        typingVerb.accessibilityIdentifier = "typing-status-verb"
+        typingVerb.autocorrectionType = .no; typingVerb.returnKeyType = .done
+        typingVerb.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.typingVerb.markedTextRange == nil {
+                let text = TypingStatus.limitVerb(self.typingVerb.text ?? "")
+                if self.typingVerb.text != text { self.typingVerb.text = text }
+            }
+            self.renderTypingStatus()
+        }, for: .editingChanged)
+        typingVerb.addAction(UIAction { [weak self] _ in self?.typingVerb.resignFirstResponder() }, for: .editingDidEndOnExit)
+        typingSave = Self.button("Save", primary: true) { [weak self] in
+            guard let self else { return }; self.commitTypingStatus(self.typingDraft)
+        }
+        typingSave.accessibilityIdentifier = "typing-status-save"
+        typingReset = Self.button("Reset") { [weak self] in self?.commitTypingStatus(.plain) }
+        typingReset.accessibilityIdentifier = "typing-status-reset"
+        typingNotice.textColor = UIColor(CaperTheme.muted)
+        let typingActions = UIStackView(arrangedSubviews: [typingSave, typingReset, typingNotice, UIView()])
+        typingActions.spacing = 8; typingActions.alignment = .center
+        typingError.accessibilityIdentifier = "typing-status-error"
+        typingRetry = Self.button("Try again") { [weak self] in
+            guard let self else { return }; Task { [model = self.model] in await model.loadTypingStatus() }
+        }
+        section("Typing status", [typingHint, typingPreview, emojiHeading, chipRow, verbHeading, typingVerb, typingActions,
+                                  typingError, typingRetry])
 
         // Appearance: web's and macOS's two presets. Switching rebuilds the
         // window's views in the new theme.
@@ -152,6 +212,7 @@ import UIKit
 
         observe()
         Task { [model] in await model.loadNotificationSettings() }
+        Task { [model] in await model.loadTypingStatus() }
     }
 
     override func render() {
@@ -173,6 +234,94 @@ import UIKit
         connection.isHidden = model.voice.phase != .connected
         // In a call; the Audio test has its own, while it captures.
         diagnostics.isHidden = account?.debugEnabled != true || model.voice.phase != .connected
+        renderTypingStatus()
+    }
+
+    // MARK: Typing status
+
+    private var typingDraft: TypingStatus { TypingStatus.draft(emojis: typingEmojis, verb: typingVerb.text ?? "") }
+
+    private func chooseTypingEmoji() {
+        guard typingEmojis.count < TypingStatus.emojiMax, let navigation = navigationController,
+              navigation.presentedViewController == nil else { return }
+        let close: () -> Void = { [weak navigation] in navigation?.presentedViewController?.dismiss(animated: false) }
+        // Unicode emoji only: the status shows in every space.
+        let picker = UIKitReactionPicker(title: "Add a typing emoji", close: close) { [weak self] emoji in
+            close()
+            guard let self, self.typingEmojis.count < TypingStatus.emojiMax else { return }
+            self.typingEmojis.append(emoji); self.renderTypingStatus()
+        }
+        UIKitHosting.sheet(picker, background: CaperTheme.surface)
+        navigation.present(picker, animated: !CaperAccessibility.reduceMotion)
+    }
+
+    private func commitTypingStatus(_ status: TypingStatus) {
+        typingJustSaved = false
+        Task { [weak self, model] in
+            guard await model.saveTypingStatus(status), let self, let saved = model.typingStatus else { return }
+            self.takeTypingStatus(saved); self.typingJustSaved = true; self.renderTypingStatus()
+        }
+    }
+
+    /// The draft takes up the saved status.
+    private func takeTypingStatus(_ saved: TypingStatus) {
+        shownTypingSaved = saved; typingEmojis = saved.emojis
+        if typingVerb.text != (saved.verb ?? "") { typingVerb.text = saved.verb ?? "" }
+    }
+
+    private func renderTypingStatus() {
+        let saved = model.typingStatus, saving = model.typingStatusSaving, error = model.typingStatusError
+        if saved != shownTypingSaved {
+            if let saved { takeTypingStatus(saved) } else { shownTypingSaved = nil }
+        }
+        let busy = saved == nil || saving
+        let draft = typingDraft
+        let changed = saved != nil && draft != saved
+        let indicator = TypingIndicator(names: [model.account?.displayName ?? model.account?.username ?? "You"], status: draft)
+        typingPreviewArt.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if indicator.emojis.isEmpty {
+            let dots = Self.label("•••", size: 10); dots.textColor = UIColor(CaperTheme.muted)
+            typingPreviewArt.addArrangedSubview(dots)
+        } else {
+            for emoji in indicator.emojis {
+                let art = UIImageView(image: UIKitReactions.artwork(emoji).map { UIImage(cgImage: $0) })
+                art.contentMode = .scaleAspectFit
+                NSLayoutConstraint.activate([art.widthAnchor.constraint(equalToConstant: 16), art.heightAnchor.constraint(equalToConstant: 16)])
+                typingPreviewArt.addArrangedSubview(art)
+            }
+        }
+        typingPreviewLabel.text = indicator.label
+        typingPreview.accessibilityLabel = "Preview: \(indicator.label)"
+        if shownTypingChips?.0 != typingEmojis || shownTypingChips?.1 != busy {
+            shownTypingChips = (typingEmojis, busy)
+            typingChips.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for (index, emoji) in typingEmojis.enumerated() {
+                let chip = Self.button("", icon: "xmark") { [weak self] in
+                    guard let self, self.typingEmojis.indices.contains(index) else { return }
+                    self.typingEmojis.remove(at: index); self.renderTypingStatus()
+                }
+                if let art = UIKitReactions.artwork(emoji) {
+                    chip.configuration?.image = UIImage(cgImage: art, scale: CGFloat(art.width) / 20, orientation: .up)
+                }
+                chip.accessibilityLabel = "Remove \(emoji)"
+                chip.isEnabled = !busy
+                typingChips.addArrangedSubview(chip)
+            }
+            typingChips.addArrangedSubview(typingAdd)
+        }
+        typingAdd.isHidden = typingEmojis.count >= TypingStatus.emojiMax
+        typingAdd.isEnabled = !busy
+        typingVerb.isEnabled = !busy
+        typingSave.configuration?.title = saving ? "Saving…" : "Save"
+        typingSave.isEnabled = changed && !saving
+        typingReset.isHidden = !(saved?.isCustom ?? false)
+        typingReset.isEnabled = !saving
+        typingNotice.isHidden = !typingJustSaved || changed
+        typingError.text = error ?? (saved == nil ? "Loading…" : nil)
+        typingError.textColor = UIColor(error == nil ? CaperTheme.muted : CaperTheme.error)
+        typingError.isHidden = typingError.text == nil
+        typingRetry.isHidden = error == nil || saved != nil
+        typingRetry.isEnabled = !saving
     }
 
     private func section(_ title: String, _ rows: [UIView]) {

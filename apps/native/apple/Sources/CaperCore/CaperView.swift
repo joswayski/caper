@@ -4564,9 +4564,9 @@ private struct ChatView: View {
                 BlockedConversationBar(peer: peer) { unblock(peer.id) }
             } else { VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                if !chat.typingNames.isEmpty {
-                    TypingDots()
-                    Text(typingLabel).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted).lineLimit(1)
+                if !chat.typingIndicator.isEmpty {
+                    TypingDots(emojis: chat.typingIndicator.emojis)
+                    Text(chat.typingIndicator.label).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted).lineLimit(1)
                 }
                 Spacer()
             // A short row that pulls the next item closer keeps the gap above the field small.
@@ -4745,11 +4745,6 @@ private struct ChatView: View {
     private var mentionSource: MentionSource { model.composerMentions }
     /// Web's counter tones at 3500 / 3750 / 3900 characters.
     private var counterTone: Color { ComposerCounter.tone(chat.draft.unicodeScalars.count) }
-    private var typingLabel: String {
-        if chat.typingNames.count > 2 { return "Several people are typing…" }
-        let names = chat.typingNames.joined(separator: " and ")
-        return "\(names) \(chat.typingNames.count == 1 ? "is" : "are") typing…"
-    }
 }
 #endif
 
@@ -5265,15 +5260,27 @@ private struct ReplyComposerFocus: ViewModifier {
 
 /// Web's three bouncing typing dots (chat.css typing-bounce).
 private struct TypingDots: View {
+    /// A lone typist's typing status: their emoji bounce in place of the dots.
+    var emojis: [String] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         TimelineView(.animation(paused: reduceMotion)) { timeline in
-            HStack(spacing: 3) {
-                ForEach(0..<3, id: \.self) { index in
-                    let phase = reduceMotion ? 0 : Self.bounce(timeline.date.timeIntervalSinceReferenceDate - Double(index) * 0.15)
-                    Circle().frame(width: 4, height: 4).opacity(0.45 + 0.55 * phase).offset(y: -3 * phase)
-                }
-            }.foregroundStyle(CaperTheme.muted).accessibilityHidden(true)
+            if emojis.isEmpty {
+                HStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { index in
+                        let phase = reduceMotion ? 0 : Self.bounce(timeline.date.timeIntervalSinceReferenceDate - Double(index) * 0.15)
+                        Circle().frame(width: 4, height: 4).opacity(0.45 + 0.55 * phase).offset(y: -3 * phase)
+                    }
+                }.foregroundStyle(CaperTheme.muted).accessibilityHidden(true)
+            } else {
+                HStack(spacing: 2) {
+                    ForEach(Array(emojis.enumerated()), id: \.offset) { index, emoji in
+                        let phase = reduceMotion ? 1 : Self.bounce(timeline.date.timeIntervalSinceReferenceDate - Double(index) * 0.15)
+                        EmojiArtworkView(emoji: emoji, size: 14).opacity(reduceMotion ? 1 : 0.45 + 0.55 * phase)
+                            .offset(y: reduceMotion ? 0 : -3 * phase)
+                    }
+                }.accessibilityHidden(true)
+            }
         }
     }
     /// 0→1→0 over the first 60% of a 1.2 s cycle, like the web keyframes.

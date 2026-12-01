@@ -974,16 +974,21 @@ final class TypingBackdropView: UIView {
 /// "Maya is typing…" above the composer, after three bouncing dots like web's
 /// keyframes: up and back over the first 60% of a 1.2 s cycle, each dot 0.15 s
 /// behind the last. Core Animation runs it off the main thread; Reduce Motion
-/// keeps the dots still. Reserves its height when nobody is typing.
+/// keeps the dots still. Reserves its height when nobody is typing. One
+/// typist's typing status puts their emoji (up to three) in place of the
+/// dots, bouncing in turn the same way.
 final class TypingIndicatorView: UIView {
     private let label = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
     private let dots = (0..<3).map { _ in UIView() }
+    private let dotRow = UIStackView()
+    private let emojiRow = UIStackView()
+    private var emojis: [String] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         clipsToBounds = true
-        let dotRow = UIStackView(arrangedSubviews: dots)
+        dots.forEach(dotRow.addArrangedSubview)
         dotRow.spacing = 3
         dotRow.alignment = .center
         for dot in dots {
@@ -993,8 +998,12 @@ final class TypingIndicatorView: UIView {
             NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 4), dot.heightAnchor.constraint(equalToConstant: 4)])
         }
         dotRow.isAccessibilityElement = false
+        emojiRow.spacing = 2
+        emojiRow.alignment = .center
+        emojiRow.isAccessibilityElement = false
+        emojiRow.isHidden = true
         label.lineBreakMode = .byTruncatingTail
-        let row = UIStackView(arrangedSubviews: [dotRow, label])
+        let row = UIStackView(arrangedSubviews: [dotRow, emojiRow, label])
         row.spacing = 7
         row.alignment = .center
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -1012,7 +1021,23 @@ final class TypingIndicatorView: UIView {
 
     var text: String { label.text ?? "" }
 
-    func show(_ text: String) {
+    /// `emojis`: a lone typist's typing status, shown in place of the dots.
+    func show(_ text: String, emojis: [String] = []) {
+        let shownEmojis = text.isEmpty ? [] : emojis
+        if shownEmojis != self.emojis {
+            stop()
+            self.emojis = shownEmojis
+            emojiRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for emoji in shownEmojis {
+                let art = UIImageView(image: NativePresentation.emojiImage(emoji).map { UIImage(cgImage: $0) })
+                art.contentMode = .scaleAspectFit
+                NSLayoutConstraint.activate([art.widthAnchor.constraint(equalToConstant: 14), art.heightAnchor.constraint(equalToConstant: 14)])
+                emojiRow.addArrangedSubview(art)
+            }
+            emojiRow.isHidden = shownEmojis.isEmpty
+            dotRow.isHidden = !shownEmojis.isEmpty
+            if !text.isEmpty, !isHidden { animate() }
+        }
         guard text != label.text || isHidden != text.isEmpty else { return }
         let started = !text.isEmpty && text != label.text
         label.text = text
@@ -1034,9 +1059,10 @@ final class TypingIndicatorView: UIView {
     }
 
     private func animate() {
-        guard !UIKitStyle.reduceMotion, dots.first?.layer.animation(forKey: "bounce") == nil else { return }
+        let bouncing = emojis.isEmpty ? dots : emojiRow.arrangedSubviews
+        guard !UIKitStyle.reduceMotion, bouncing.first?.layer.animation(forKey: "bounce") == nil else { return }
         let now = CACurrentMediaTime()
-        for (index, dot) in dots.enumerated() {
+        for (index, dot) in bouncing.enumerated() {
             let lift = CAKeyframeAnimation(keyPath: "transform.translation.y")
             lift.values = [0, -3, 0, 0]
             let fade = CAKeyframeAnimation(keyPath: "opacity")
@@ -1052,7 +1078,7 @@ final class TypingIndicatorView: UIView {
         }
     }
 
-    private func stop() { dots.forEach { $0.layer.removeAnimation(forKey: "bounce") } }
+    private func stop() { (dots + emojiRow.arrangedSubviews).forEach { $0.layer.removeAnimation(forKey: "bounce") } }
 }
 
 /// The composer's suggestions, as SwiftUI's ComposerSuggestionsView draws

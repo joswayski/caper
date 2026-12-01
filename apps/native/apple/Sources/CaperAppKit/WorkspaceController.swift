@@ -1225,6 +1225,7 @@ import CaperCore
         let pending = chat.pendingMessage.flatMap { $0.threadRootId == root ? $0 : nil }
         let historyError = inThread ? chat.threadError : chat.olderError
         let error = (chat.pendingMessage == nil || pending != nil ? chat.error : nil) ?? historyError ?? chat.jumpError ?? chat.sessionError ?? model.navigationError
+        let typing = chat.typingIndicator
         status.setAccessibilityIdentifier(inThread ? (error == nil ? "thread-status" : "thread-error") : (error == nil ? "conversation-status" : "conversation-error"))
         status.textColor = error == nil ? NativeStyle.muted : NSColor(CaperTheme.error)
         status.stringValue = error
@@ -1232,14 +1233,13 @@ import CaperCore
                     : chat.threadMessages.isEmpty ? "No replies yet. Start the thread." : "")
                 : model.previewingChannel ? "Preview · Join #\(chat.channelName) to send messages."
                 // Without Send messages the composer is replaced by this line.
-                : !chat.canSendMessages ? SpacePermissions.cannotSend : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : chat.typingNames.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
-                    : chat.typingNames.count > 2 ? "Several people are typing…"
-                    : "\(chat.typingNames.joined(separator: " and ")) \(chat.typingNames.count == 1 ? "is" : "are") typing…")
+                : !chat.canSendMessages ? SpacePermissions.cannotSend : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : typing.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
+                    : typing.label)
         // A short confirmation, such as joining the official space, shows here for a few seconds.
         if error == nil, !inThread, let notice = model.spaceNotice { status.stringValue = notice }
         // Who is typing is announced politely when it starts or changes, like
         // web's role="status", without moving VoiceOver's focus.
-        let typingShown = !inThread && error == nil && !chat.typingNames.isEmpty && status.stringValue.hasSuffix(" typing…") ? status.stringValue : ""
+        let typingShown = !inThread && error == nil && !typing.isEmpty && status.stringValue == typing.label ? status.stringValue : ""
         if !typingShown.isEmpty, typingShown != announcedTyping {
             NSAccessibility.post(element: status, notification: .announcementRequested, userInfo: [
                 .announcement: typingShown, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
@@ -1247,14 +1247,17 @@ import CaperCore
         }
         announcedTyping = typingShown
         typingBackdrop.show(!typingShown.isEmpty)
+        // One typist's own emoji stand in for the dots.
+        typingDots.setEmojis(typingShown.isEmpty ? [] : typing.emojis)
         typingDots.show(!typingShown.isEmpty)
         placeStatus()
     }
 
-    /// The status label, stepped right of the typing dots while they show
-    /// (web's 18pt dots and 7pt gap), with the dots centred on its 16pt line.
+    /// The status label, stepped right of the typing dots (or a typing
+    /// status's emoji) while they show (web's 18pt dots and 7pt gap), with
+    /// them centred on its 16pt line.
     private func placeStatus() {
-        let inset: CGFloat = typingDots.isHidden ? 0 : 25
+        let inset: CGFloat = typingDots.isHidden ? 0 : typingDots.width + 7
         if !join.isHidden, let font = status.font {
             // Up to two lines, centred on Join channel beside them.
             let text = NSAttributedString(string: status.stringValue, attributes: [.font: font])
@@ -1264,7 +1267,9 @@ import CaperCore
         }
         status.frame = NSRect(x: statusFrame.minX + inset, y: statusFrame.minY,
                               width: max(0, statusFrame.width - inset), height: statusFrame.height)
-        typingDots.frame = NSRect(x: statusFrame.minX, y: statusFrame.minY + 3, width: 18, height: 10)
+        typingDots.frame = typingDots.emojis.isEmpty
+            ? NSRect(x: statusFrame.minX, y: statusFrame.minY + 3, width: 18, height: 10)
+            : NSRect(x: statusFrame.minX, y: statusFrame.minY + 1, width: typingDots.width, height: 14)
     }
 
     private func showAttachMenu() {
@@ -1903,9 +1908,16 @@ private final class AppKitTypingBackdrop: NSView {
 /// Web's three bouncing typing dots (chat.css `typing-bounce`): each rises
 /// 3 points and brightens over the first 60% of a 1.2 s cycle, 0.15 s behind
 /// the last. Core Animation runs it; Reduce Motion keeps the dots still.
+/// One typist's typing status puts their emoji (up to three, 14pt) in place
+/// of the dots, bouncing in turn the same way.
 private final class AppKitTypingDots: NSView {
     override var isFlipped: Bool { true }
     private let dots = (0..<3).map { _ in CALayer() }
+    private var emojiLayers: [CALayer] = []
+    private(set) var emojis: [String] = []
+    /// The dots' 18 points, or the emoji at 14 points with 2 between them.
+    var width: CGFloat { emojis.isEmpty ? 18 : CGFloat(emojis.count) * 16 - 2 }
+    private var bouncing: [CALayer] { emojiLayers.isEmpty ? dots : emojiLayers }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1934,8 +1946,31 @@ private final class AppKitTypingDots: NSView {
     func show(_ shows: Bool) {
         guard shows == isHidden else { return }
         isHidden = !shows
-        shows ? animate() : dots.forEach { $0.removeAnimation(forKey: "bounce") }
+        shows ? animate() : stopBouncing()
     }
+
+    /// Shows these emoji in place of the dots; empty brings the dots back.
+    func setEmojis(_ next: [String]) {
+        guard next != emojis else { return }
+        stopBouncing()
+        emojis = next
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        emojiLayers.forEach { $0.removeFromSuperlayer() }
+        emojiLayers = next.enumerated().map { index, emoji in
+            let art = CALayer()
+            art.frame = CGRect(x: CGFloat(index) * 16, y: 0, width: 14, height: 14)
+            art.contents = NativePresentation.emojiImage(emoji)
+            art.contentsGravity = .resizeAspect
+            layer?.addSublayer(art)
+            return art
+        }
+        dots.forEach { $0.isHidden = !next.isEmpty }
+        CATransaction.commit()
+        if !isHidden { animate() }
+    }
+
+    private func stopBouncing() { (dots + emojiLayers).forEach { $0.removeAnimation(forKey: "bounce") } }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -1943,10 +1978,11 @@ private final class AppKitTypingDots: NSView {
     }
 
     private func animate() {
-        guard !CaperAccessibility.reduceMotion, dots.first?.animation(forKey: "bounce") == nil else { return }
+        let layers = bouncing
+        guard !CaperAccessibility.reduceMotion, layers.first?.animation(forKey: "bounce") == nil else { return }
         let now = CACurrentMediaTime()
         let ease = CAMediaTimingFunction(name: .easeInEaseOut)
-        for (index, dot) in dots.enumerated() {
+        for (index, dot) in layers.enumerated() {
             let lift = CAKeyframeAnimation(keyPath: "transform.translation.y")
             lift.values = [0, -3, 0, 0]
             let fade = CAKeyframeAnimation(keyPath: "opacity")

@@ -215,9 +215,9 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         // Its own observation: a typing event never rebuilds the timeline's rows.
         typingObserver.start { [weak self] in
             guard let self else { return }
-            let names = self.isLive ? self.model.chat.typingNames : []
-            self.typing.show(names.isEmpty ? "" : Self.typingLabel(names))
-            self.typingBackdrop.show(!names.isEmpty)
+            let typing = self.isLive ? self.model.chat.typingIndicator : TypingIndicator(names: [], status: nil)
+            self.typing.show(typing.label, emojis: typing.emojis)
+            self.typingBackdrop.show(!typing.isEmpty)
         }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
             // Message text is sized from the reader's text size; re-render every row.
@@ -1449,11 +1449,6 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                 self?.connection.isHidden = self?.model.chat.liveState == .connected
             }
         }
-    }
-
-    static func typingLabel(_ names: [String]) -> String {
-        if names.count > 2 { return "Several people are typing…" }
-        return "\(names.joined(separator: " and ")) \(names.count == 1 ? "is" : "are") typing…"
     }
 }
 

@@ -419,6 +419,11 @@ public actor APIClient {
     public func updatePrivacy(_ directMessages: DirectMessagePrivacy) async throws -> PrivacySettings {
         try await request("api/account/privacy", method: "PUT", body: PrivacySettings(directMessages: directMessages))
     }
+    public func typingStatus() async throws -> TypingStatus { try await request("api/account/typing-status") }
+    /// Returns the saved status; a 400 means an unsupported emoji or too long a word.
+    public func updateTypingStatus(_ status: TypingStatus) async throws -> TypingStatus {
+        try await request("api/account/typing-status", method: "PUT", body: status)
+    }
     public func markDirectMessageRead(id: String, seq: String, markUnread: Bool = false) async throws {
         let _: Empty = try await request("api/dms/\(try pathID(id))/read", method: "POST", body: ReadInput(seq: seq, markUnread: markUnread ? true : nil))
     }

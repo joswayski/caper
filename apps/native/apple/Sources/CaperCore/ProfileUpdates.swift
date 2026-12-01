@@ -225,7 +225,7 @@ extension ChatAuthor {
         guard id == person.id, !isGuest else { return self }
         let picture = PictureMerge.newer(asset: person.avatarAsset, url: person.avatarUrl, over: avatarAsset, avatarUrl)
         return ChatAuthor(id: id, name: person.displayName, isGuest: false, avatarId: person.avatarId ?? avatarId, admin: person.admin ?? admin,
-                          avatarAsset: picture.asset, avatarUrl: picture.url)
+                          avatarAsset: picture.asset, avatarUrl: picture.url, typingStatus: typingStatus)
     }
 }
 

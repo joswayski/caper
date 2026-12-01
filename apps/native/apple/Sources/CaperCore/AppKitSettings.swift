@@ -369,7 +369,7 @@ import SwiftUI
     }
 }
 
-/// Every client's Settings sections in order: Profile, Appearance,
+/// Every client's Settings sections in order: Profile, Typing status, Appearance,
 /// Notifications, Voice & audio, Startup, Privacy & blocked accounts, About
 /// and Log out, under a header that stays put while they scroll. Edit profile,
 /// Notifications, Privacy and the audio dialogs open as pages in this window;
@@ -423,6 +423,7 @@ import SwiftUI
     private let profileUsername = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false)
     private let pauseStatus = AppKitKit.label("", size: 12, color: AppKitKit.muted)
     private lazy var editProfile = AppKitKitButton("Edit profile") { [weak self] in self?.openProfile() }
+    private lazy var typingStatus = AppKitTypingStatusSettings(model: model)
     private lazy var notificationSettings = AppKitKitButton(NotificationLabels.notifications) { [weak self] in
         guard let self else { return }
         self.showPage(AppKitNotificationsDialog(model: self.model, close: { [weak self] in self?.closePage() }))
@@ -524,6 +525,7 @@ import SwiftUI
         privacy.setAccessibilityIdentifier("open-privacy")
         logOut.setAccessibilityIdentifier("log-out")
         let profile = section("Profile", [identity, editProfile])
+        let typing = section("Typing status", typingStatus.rows)
         let notifications = section(NotificationLabels.notifications, [pauseStatus, notificationSettings])
         let voice = section("Voice & audio", [sendOnStop, row([audioTest, connection, diagnostics])])
         let privacySection = section("Privacy & blocked accounts", [privacy])
@@ -536,10 +538,11 @@ import SwiftUI
         aboutHeadRow.alignment = .centerY
         let about = AppKitKit.stack([aboutHeadRow, version, buttons, status], spacing: 12)
         AppKitKit.fillWidth(aboutHeadRow, of: about)
-        let dividers = (0..<7).map { _ in AppKitKit.divider() }
-        accountViews = [profile, dividers[0], notifications, dividers[2], privacySection, dividers[5], dividers[6], logOut]
+        let dividers = (0..<8).map { _ in AppKitKit.divider() }
+        accountViews = [profile, dividers[0], typing, dividers[7], notifications, dividers[2], privacySection, dividers[5], dividers[6], logOut]
         let content = AppKitKit.stack([
             profile, dividers[0],
+            typing, dividers[7],
             appearance, dividers[1],
             notifications, dividers[2],
             voice, dividers[3],
@@ -572,6 +575,7 @@ import SwiftUI
     override func viewDidLoad() {
         super.viewDidLoad()
         observation.start(reading: { [weak self] in self?.snapshot() }) { [weak self] _ in self?.render() }
+        typingStatus.start()
         NotificationCenter.default.addObserver(self, selector: #selector(applicationBecameActive),
                                                name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleThemeChange),
@@ -582,7 +586,10 @@ import SwiftUI
         super.viewWillAppear()
         refreshLoginItem()
         render()
-        if model.account != nil { Task { [model] in await model.loadNotificationSettings() } }
+        if model.account != nil {
+            Task { [model] in await model.loadNotificationSettings() }
+            Task { [model] in await model.loadTypingStatus() }
+        }
     }
 
     // MARK: Pages
@@ -720,6 +727,174 @@ import SwiftUI
             : c.lastSuccessfulCheck != nil ? "Caper is up to date." : ""
         status.isHidden = status.stringValue.isEmpty
         check.isEnabled = c.check != nil && !c.isChecking
+    }
+}
+
+/// Settings' "Typing status": up to three emoji and the word that replaces
+/// "typing" when others see you type ("Rose is yapping…"), under a live
+/// preview of the row. Save sends the draft; Reset saves the plain one.
+@MainActor private final class AppKitTypingStatusSettings: NSObject, NSTextFieldDelegate, NSPopoverDelegate {
+    private let model: AppModel
+    private let observation = AppKitObservation()
+    private let hint = AppKitKit.label("Add emoji and swap “is typing…” for a word of your own.", size: 12, color: AppKitKit.muted)
+    private let previewArt = NSStackView()
+    private let preview = NSStackView()
+    private let previewLabel = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false)
+    private let chips = NSStackView()
+    private lazy var add = AppKitKitButton("Add emoji", icon: "plus") { [weak self] in self?.chooseEmoji() }
+    private let verb = AppKitKitField(height: 36)
+    private lazy var save = AppKitKitButton("Save", kind: .primary) { [weak self] in
+        guard let self else { return }; self.commit(self.draft)
+    }
+    private lazy var reset = AppKitKitButton("Reset") { [weak self] in self?.commit(.plain) }
+    private let notice = AppKitKit.label("Saved.", size: 12, color: AppKitKit.muted, wraps: false)
+    private let failure = AppKitKit.label("", size: 12, color: AppKitKit.error)
+    private lazy var retry = AppKitKitButton("Try again") { [weak self] in
+        guard let self else { return }; Task { [model = self.model] in await model.loadTypingStatus() }
+    }
+    private var popover: NSPopover?
+    private var emojis: [String] = []
+    /// The saved status the draft last took up.
+    private var shownSaved: TypingStatus?
+    private var shownChips: ([String], Bool)?
+    private var justSaved = false
+
+    init(model: AppModel) {
+        self.model = model
+        super.init()
+        previewArt.orientation = .horizontal; previewArt.spacing = 2
+        previewArt.setAccessibilityElement(false)
+        preview.addArrangedSubview(previewArt); preview.addArrangedSubview(previewLabel)
+        preview.orientation = .horizontal; preview.spacing = 7; preview.alignment = .centerY
+        preview.setAccessibilityElement(true); preview.setAccessibilityRole(.staticText)
+        preview.setAccessibilityIdentifier("typing-status-preview")
+        chips.orientation = .horizontal; chips.spacing = 6
+        add.setAccessibilityLabel("Add a typing emoji"); add.setAccessibilityIdentifier("typing-status-add")
+        verb.placeholderString = "typing"; verb.delegate = self
+        verb.setAccessibilityLabel("Instead of “typing”"); verb.setAccessibilityIdentifier("typing-status-verb")
+        verb.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        save.setAccessibilityIdentifier("typing-status-save"); reset.setAccessibilityIdentifier("typing-status-reset")
+        failure.setAccessibilityIdentifier("typing-status-error")
+    }
+
+    /// The section's rows under its heading.
+    var rows: [NSView] {
+        func line(_ views: [NSView]) -> NSStackView {
+            let row = NSStackView(views: views); row.orientation = .horizontal; row.spacing = 8; row.alignment = .centerY; return row
+        }
+        return [hint, preview,
+                AppKitKit.label("Emoji (up to \(TypingStatus.emojiMax))", size: 12, weight: .bold, color: AppKitKit.muted), chips,
+                AppKitKit.label("Instead of “typing”", size: 12, weight: .bold, color: AppKitKit.muted), verb,
+                line([save, reset, notice]), line([failure, retry])]
+    }
+
+    func start() {
+        observation.start(reading: { [model] in
+            (model.typingStatus, model.typingStatusSaving, model.typingStatusError, model.account?.displayName, model.account?.username)
+        }) { [weak self] _ in self?.render() }
+    }
+
+    private var draft: TypingStatus { TypingStatus.draft(emojis: emojis, verb: verb.stringValue) }
+
+    func controlTextDidChange(_ notification: Notification) {
+        let text = TypingStatus.limitVerb(verb.stringValue)
+        if verb.stringValue != text { verb.stringValue = text }
+        render()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        if save.isEnabled { commit(draft) }
+        return true
+    }
+
+    private func chooseEmoji() {
+        guard popover == nil, emojis.count < TypingStatus.emojiMax else { return }
+        let popover = NSPopover(); popover.behavior = .transient; popover.delegate = self
+        let close: () -> Void = { [weak popover] in popover?.close() }
+        // Unicode emoji only: the status shows in every space.
+        popover.contentViewController = AppKitReactionPicker(title: "Add a typing emoji", close: close) { [weak self] emoji in
+            close()
+            guard let self, self.emojis.count < TypingStatus.emojiMax else { return }
+            self.emojis.append(emoji); self.render()
+        }
+        self.popover = popover
+        popover.show(relativeTo: add.bounds, of: add, preferredEdge: .maxY)
+    }
+
+    func popoverDidClose(_ notification: Notification) { popover = nil }
+
+    private func commit(_ status: TypingStatus) {
+        justSaved = false
+        Task { [weak self, model] in
+            guard await model.saveTypingStatus(status), let self, let saved = model.typingStatus else { return }
+            self.take(saved); self.justSaved = true; self.render()
+        }
+    }
+
+    /// The draft takes up the saved status.
+    private func take(_ saved: TypingStatus) {
+        shownSaved = saved; emojis = saved.emojis
+        if verb.stringValue != (saved.verb ?? "") { verb.stringValue = saved.verb ?? "" }
+    }
+
+    private func render() {
+        let saved = model.typingStatus
+        if saved != shownSaved {
+            if let saved { take(saved) } else { shownSaved = nil }
+        }
+        let busy = saved == nil || model.typingStatusSaving
+        let draft = self.draft
+        let changed = saved != nil && draft != saved
+        let name = model.account?.displayName ?? model.account?.username ?? "You"
+        let indicator = TypingIndicator(names: [name], status: draft)
+        previewArt.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if indicator.emojis.isEmpty {
+            previewArt.addArrangedSubview(AppKitKit.label("•••", size: 10, color: AppKitKit.muted, wraps: false))
+        } else {
+            for emoji in indicator.emojis { previewArt.addArrangedSubview(Self.art(emoji, size: 16)) }
+        }
+        previewLabel.stringValue = indicator.label
+        preview.setAccessibilityLabel("Preview: \(indicator.label)")
+        if shownChips?.0 != emojis || shownChips?.1 != busy {
+            shownChips = (emojis, busy)
+            chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for (index, emoji) in emojis.enumerated() {
+                let chip = AppKitKitButton("") { [weak self] in
+                    guard let self, self.emojis.indices.contains(index) else { return }
+                    self.emojis.remove(at: index); self.render()
+                }
+                chip.image = NativePresentation.emojiImage(emoji).map { NSImage(cgImage: $0, size: NSSize(width: 20, height: 20)) }
+                chip.imagePosition = .imageOnly; chip.minimumHeight = 32
+                chip.toolTip = "Remove"; chip.setAccessibilityLabel("Remove \(emoji)")
+                chip.isEnabled = !busy
+                chips.addArrangedSubview(chip)
+            }
+            chips.addArrangedSubview(add)
+        }
+        add.isHidden = emojis.count >= TypingStatus.emojiMax
+        add.isEnabled = !busy
+        verb.isEnabled = !busy
+        save.title = model.typingStatusSaving ? "Saving…" : "Save"
+        save.isEnabled = changed && !model.typingStatusSaving
+        reset.isHidden = !(saved?.isCustom ?? false)
+        reset.isEnabled = !model.typingStatusSaving
+        notice.isHidden = !justSaved || changed
+        failure.stringValue = model.typingStatusError ?? (saved == nil ? "Loading…" : "")
+        failure.textColor = model.typingStatusError == nil ? AppKitKit.muted : AppKitKit.error
+        failure.isHidden = failure.stringValue.isEmpty
+        retry.isHidden = model.typingStatusError == nil || saved != nil
+        retry.isEnabled = !model.typingStatusSaving
+    }
+
+    static func art(_ emoji: String, size: CGFloat) -> NSImageView {
+        let view = NSImageView()
+        view.image = NativePresentation.emojiImage(emoji).map { NSImage(cgImage: $0, size: NSSize(width: size, height: size)) }
+        view.imageScaling = .scaleProportionallyUpOrDown
+        view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([view.widthAnchor.constraint(equalToConstant: size), view.heightAnchor.constraint(equalToConstant: size)])
+        view.setAccessibilityElement(false)
+        return view
     }
 }
 

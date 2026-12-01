@@ -64,6 +64,8 @@ public struct Account: Codable, Equatable, Sendable {
     /// The hover bar's reactions: the account's most used in the last 30
     /// days, then defaults. Old servers omit it; read `quickReactionList`.
     public var quickReactions: [String]? = nil
+    /// Your typing status as others see it; older servers omit it.
+    public var typingStatus: TypingStatus? = nil
 
     public var isFeedbackTeam: Bool { feedbackTeam == true }
 
@@ -655,11 +657,94 @@ public struct ChatAuthor: Codable, Equatable, Sendable {
     public var admin: Bool? = nil
     public var avatarAsset: String? = nil
     public var avatarUrl: String? = nil
+    /// Their personal typing indicator; only `typing.updated` events carry it.
+    public var typingStatus: TypingStatus? = nil
 
     public var isAdmin: Bool { admin == true }
 }
 
 extension ChatAuthor: AvatarPictureCarrying {}
+
+/// `GET`/`PUT /api/account/typing-status`, `typingStatus` on
+/// `/api/account/me` and on a `typing.updated` author: up to three Unicode
+/// emoji (order kept, repeats allowed) and the word that replaces "typing".
+/// A nil `verb` is the plain "typing".
+public struct TypingStatus: Codable, Equatable, Hashable, Sendable {
+    public static let emojiMax = 3
+    public static let verbMax = 24
+    public static let plain = TypingStatus(emojis: [], verb: nil)
+
+    public var emojis: [String]
+    public var verb: String?
+
+    public init(emojis: [String], verb: String?) {
+        self.emojis = emojis; self.verb = verb
+    }
+
+    /// What Settings would save: a blank word is the plain "typing".
+    public static func draft(emojis: [String], verb: String) -> TypingStatus {
+        let word = verb.trimmingCharacters(in: .whitespacesAndNewlines)
+        return TypingStatus(emojis: Array(emojis.prefix(emojiMax)), verb: word.isEmpty ? nil : word)
+    }
+
+    /// The word field's text cut to the server's 24 characters.
+    public static func limitVerb(_ text: String) -> String {
+        guard text.unicodeScalars.count > verbMax else { return text }
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: text.unicodeScalars.prefix(verbMax))
+        return String(scalars)
+    }
+
+    /// Anything but the plain indicator.
+    public var isCustom: Bool { !emojis.isEmpty || verb != nil }
+
+    private enum CodingKeys: String, CodingKey { case emojis, verb }
+
+    /// Lenient: a malformed status reads as the plain one rather than failing
+    /// the account or the typing event that carries it.
+    public init(from decoder: Decoder) throws {
+        let values = try? decoder.container(keyedBy: CodingKeys.self)
+        let list: [String]? = try? values?.decodeIfPresent([String].self, forKey: .emojis)
+        emojis = Array((list ?? []).prefix(Self.emojiMax))
+        let word: String? = try? values?.decodeIfPresent(String.self, forKey: .verb)
+        verb = word.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+
+    /// `verb` is sent as `null` for the plain word.
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(emojis, forKey: .emojis)
+        if let verb { try values.encode(verb, forKey: .verb) } else { try values.encodeNil(forKey: .verb) }
+    }
+}
+
+/// The row under a conversation while people type, as web's `typingIndicator`:
+/// one person shows their own status ("Rose is yapping…" beside their emoji,
+/// which replace the dots); two or more keep the plain wording and the dots,
+/// so nobody's status speaks for the group.
+public struct TypingIndicator: Equatable, Sendable {
+    public let label: String
+    /// Up to three emoji shown in place of the dots; empty shows the dots.
+    public let emojis: [String]
+
+    /// `status`: the typist's own, used only when one person types.
+    public init(names: [String], status: TypingStatus?) {
+        switch names.count {
+        case 0: label = ""; emojis = []
+        case 1:
+            let verb = status?.verb.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 } ?? "typing"
+            label = "\(names[0]) is \(verb)…"; emojis = Array((status?.emojis ?? []).prefix(TypingStatus.emojiMax))
+        case 2: label = "\(names.joined(separator: " and ")) are typing…"; emojis = []
+        default: label = "Several people are typing…"; emojis = []
+        }
+    }
+
+    public init(_ authors: [ChatAuthor]) {
+        self.init(names: authors.map(\.name), status: authors.count == 1 ? authors[0].typingStatus : nil)
+    }
+
+    public var isEmpty: Bool { label.isEmpty }
+}
 
 /// One `content.mentions` entry, as resolved by the server on send.
 public enum MessageMention: Codable, Equatable, Hashable, Sendable {

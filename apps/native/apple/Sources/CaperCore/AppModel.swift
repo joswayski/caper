@@ -599,6 +599,11 @@ public final class AppModel {
     /// "Who can start a DM with you"; nil until loaded.
     public private(set) var directMessagePrivacy: DirectMessagePrivacy?
     public var privacyError: String?
+    /// Settings' "Typing status" as saved; nil until loaded.
+    public private(set) var typingStatus: TypingStatus?
+    /// Why the typing status didn't load or save.
+    public var typingStatusError: String?
+    public private(set) var typingStatusSaving = false
     public var pushAvailable = false
     public var pushEnabled = false
     @ObservationIgnored public var setPushEnabled: ((Bool) async -> Void)?
@@ -1306,6 +1311,7 @@ public final class AppModel {
         directMessages = []; directMessagesError = nil; selectedDirectMessageID = nil; people = nil; messageRequestsOpen = nil
         blockedAccounts = []; blockedIDs = []; blocksLoaded = false; blocksError = nil
         directMessagePrivacy = nil; privacyError = nil; chat.setBlockedAuthors([])
+        typingStatus = nil; typingStatusError = nil; typingStatusSaving = false
         clearFeedbackState()
         clearNotificationState()
         spacesLoaded = false; spacesError = nil
@@ -2156,6 +2162,44 @@ public final class AppModel {
         } catch {
             guard generation == attempt else { return }
             directMessagePrivacy = previous; privacyError = FriendlyError.message(for: error)
+        }
+    }
+
+    /// Settings' typing status: shown at once from `/api/account/me`, then
+    /// read fresh.
+    public func loadTypingStatus() async {
+        guard let account else { return }
+        if typingStatus == nil, let known = account.typingStatus { typingStatus = known }
+        let attempt = generation
+        do {
+            let status = try await api.typingStatus()
+            guard generation == attempt else { return }
+            typingStatus = status; typingStatusError = nil
+            self.account?.typingStatus = status
+        } catch is CancellationError {} catch {
+            if generation == attempt { typingStatusError = FriendlyError.message(for: error) }
+        }
+    }
+
+    /// Saves the typing status; true once the server has it. A failure keeps
+    /// the saved one and shows why (a 400 names the invalid emoji or word).
+    @discardableResult
+    public func saveTypingStatus(_ status: TypingStatus) async -> Bool {
+        guard account != nil, !typingStatusSaving else { return false }
+        let attempt = generation
+        typingStatusSaving = true; typingStatusError = nil
+        do {
+            let saved = try await api.updateTypingStatus(status)
+            guard generation == attempt else { return false }
+            typingStatusSaving = false
+            typingStatus = saved
+            account?.typingStatus = saved
+            return true
+        } catch {
+            guard generation == attempt else { return false }
+            typingStatusSaving = false
+            typingStatusError = FriendlyError.message(for: error)
+            return false
         }
     }
 
@@ -4589,7 +4633,11 @@ public final class ChatModel {
     private var historyAnchorRequest = 0
     private var windowStart: String?
     private var windowEnd: String?
-    public var typingNames: [String] = []
+    /// Who is typing here now, each with any typing status their event carried.
+    public private(set) var typingAuthors: [ChatAuthor] = []
+    public var typingNames: [String] { typingAuthors.map(\.name) }
+    /// The typing row's wording and, for one typist with a status, their emoji.
+    public var typingIndicator: TypingIndicator { TypingIndicator(typingAuthors) }
     public var reactionErrors: [String: String] = [:]
     /// `GET /api/assets/usage` succeeded; otherwise the attach control stays disabled.
     public private(set) var uploadsEnabled = false
@@ -5262,7 +5310,7 @@ public final class ChatModel {
             renderReactions()
             typingTask?.cancel(); typingIdleTask?.cancel(); typingExpiryTask?.cancel()
             typingTask = nil; typingIdleTask = nil; typingExpiryTask = nil
-            typers = [:]; typingNames = []; typingActive = false; typingSent = false
+            typers = [:]; typingAuthors = []; typingActive = false; typingSent = false
             loadingOlder = false; olderError = nil; liveState = .disconnected
         } else {
             clearLocal(preservingPending: preservingPending)
@@ -6809,7 +6857,7 @@ public final class ChatModel {
         stashDraft()
         typingTask?.cancel(); typingIdleTask?.cancel(); typingExpiryTask?.cancel()
         typingTask = nil; typingIdleTask = nil; typingExpiryTask = nil
-        typers = [:]; typingNames = []; typingActive = false; typingSent = false
+        typers = [:]; typingAuthors = []; typingActive = false; typingSent = false
         delivery.reset(preservingPending: preservingPending)
         reactionSnapshots.reset(); attachmentSnapshots.reset(); callSnapshots.reset(); pendingReactions = [:]; reactionWorkers = []; reactionErrors = [:]; failedReactions = [:]
         embedSnapshots.reset()
@@ -7481,10 +7529,10 @@ public final class ChatModel {
     private func refreshTypers() {
         let now = Date()
         typers = typers.filter { $0.value.expires > now }
-        typingNames = typers.values.compactMap { entry in
+        typingAuthors = typers.values.compactMap { entry in
             // Stop tombstones remain to reject delayed frames but are not shown.
             entry.typing && entry.expires > now && entry.author.id != session?.author.id
-                && !blockedAuthorIDs.contains(entry.author.id) ? entry.author.name : nil
+                && !blockedAuthorIDs.contains(entry.author.id) ? entry.author : nil
         }
         typingExpiryTask?.cancel()
         guard let expiry = typers.values.map(\.expires).min() else { return }
