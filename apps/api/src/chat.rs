@@ -946,9 +946,15 @@ async fn publish_typing(
     token: &str,
     typing: bool,
 ) -> Result<(), ApiError> {
-    let (_, author_id, name, user_id, avatar_id, avatar_asset) = {
+    let (author_id, name, user_id, avatar_id, avatar_asset, status) = {
         let mut connection = chat.pool.acquire().await.map_err(database_error)?;
-        authorize_sender(&mut connection, token).await?
+        let (_, author_id, name, user_id, avatar_id, avatar_asset) =
+            authorize_sender(&mut connection, token).await?;
+        let status = match user_id {
+            Some(user) => crate::typing_status::for_event(&mut connection, user).await,
+            None => None,
+        };
+        (author_id, name, user_id, avatar_id, avatar_asset, status)
     };
     let access = channel_participation(&chat.pool, channel, user_id).await?;
     if let (None, Some(user_id)) = (access.space_id, user_id) {
@@ -958,6 +964,9 @@ async fn publish_typing(
     let mut event = json!({"type":"typing.updated","channelId":channel,"author":{"id":author_id,"name":name,"isGuest":user_id.is_none(),"avatarId":avatar_id},"typing":typing});
     if let Some(asset) = avatar_asset {
         event["author"]["avatarAsset"] = json!(asset);
+    }
+    if let Some(status) = status {
+        event["author"]["typingStatus"] = status;
     }
     // Atomic shared limits and publication. No draft text, DB write, outbox, or
     // sequence allocation. Broker time orders duplicate/overlapping streams;

@@ -131,6 +131,7 @@ mod push;
 mod scheduled;
 mod spaces;
 mod stats;
+mod typing_status;
 mod updates;
 mod voice_log;
 mod whats_new;
@@ -1244,7 +1245,8 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .merge(feedback::routes())
         .merge(embeds::routes())
         .merge(push::routes())
-        .merge(klipy::routes());
+        .merge(klipy::routes())
+        .merge(typing_status::routes());
     let protected = protected.layer(axum::middleware::from_fn_with_state(
         state.clone(),
         account_auth,
@@ -1634,6 +1636,9 @@ pub(crate) async fn own_account(state: &AppState, user: &accounts::User) -> Valu
         }
         if let Ok(quick) = accounts::quick_reactions(&mut connection, user.id).await {
             account["quickReactions"] = json!(quick);
+        }
+        if let Ok(status) = typing_status::own(&mut connection, user.id).await {
+            account["typingStatus"] = status;
         }
     }
     account

@@ -2460,6 +2460,14 @@ async fn durable_account_delivery_replay_handoff_and_demo_retirement() {
         cursor(stopped["revision"].as_str().unwrap()).unwrap()
             > cursor(started["revision"].as_str().unwrap()).unwrap()
     );
+    // A personal typing status rides along on the author.
+    sqlx::query(
+        "UPDATE public.users SET typing_emojis='{🦆,💯}', typing_verb='yapping' WHERE id=$1",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
     for typing in [true, false] {
         assert_eq!(
             typing_command(&app, &channel, Some(token), json!({"typing":typing})).await,
@@ -2468,6 +2476,10 @@ async fn durable_account_delivery_replay_handoff_and_demo_retirement() {
         let update = event(&mut typing_old).await;
         assert_eq!(event(&mut typing_new).await, update);
         assert_eq!(update["typing"], typing);
+        assert_eq!(
+            update["author"]["typingStatus"],
+            json!({"emojis":["🦆","💯"],"verb":"yapping"})
+        );
     }
     assert_eq!(
         typing_command(&app, &channel, Some(token), json!({"typing":true})).await,
