@@ -2,22 +2,25 @@ import Observation
 import QuartzCore
 import SwiftUI
 
-/// The reply's spring is seeded by the reply, not by the quoted message. Only
-/// scroll/geometry changes excite it; Reduce Motion and detachment stop it.
+/// The reply's hanging thread (`ReplyRope`), seeded by the reply, not by the
+/// quoted message. Only scroll/geometry changes swing it; Reduce Motion and
+/// detachment leave it hanging still.
 @MainActor private final class NativeReplyWire {
     let layer = CALayer()
     private let wire = CAShapeLayer(), upper = CALayer(), lower = CALayer()
-    private let seed: UInt32
+    private let key: String
+    private var dangle: ReplyRope.Dangle?
     /// The replying author's avatar's left edge in the context's coordinates:
     /// the lower cup's mouth rests on it, as on web and SwiftUI.
     private let avatarX: CGFloat
-    private var y: CGFloat?, displacement: CGFloat = 0, velocity: CGFloat = 0, height: CGFloat = 0
+    /// The row's latest height on screen (points, y down) and the context's height.
+    private var y: CGFloat = 0, height: CGFloat = 0
     private var motion: Task<Void, Never>?
     /// Tin-can red, like the cups' metal: artwork, not a theme colour.
     private static let red = CGColor(srgbRed: 217/255, green: 54/255, blue: 62/255, alpha: 1)
     init(key: String, avatarX: CGFloat = 0) {
         self.avatarX = avatarX
-        seed = key.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
+        self.key = key
         #if os(macOS)
         let border = AppKitKit.border.cgColor, surface = AppKitKit.surface.cgColor, accent = AppKitKit.terracotta.cgColor
         #else
@@ -36,31 +39,37 @@ import SwiftUI
         }
     }
     isolated deinit { motion?.cancel() }
+    /// `y` is the context's top on screen, y down.
     func update(y: CGFloat, height: CGFloat, hidden: Bool) {
-        self.height = height; layer.isHidden = hidden
-        let delta = (self.y ?? y) - y; self.y = y
-        if hidden || CaperAccessibility.reduceMotion { stop(); self.y = y; draw(); return }
-        if delta != 0 {
-            let limit = 5 + CGFloat(seed >> 24) / 255 * 2
-            velocity = max(-limit * 16, min(limit * 16, velocity + delta * (1 + CGFloat((seed >> 16) & 255) / 255 * 0.4)))
-            if motion == nil {
-                motion = Task { [weak self] in
-                    var previous = Date()
-                    while !Task.isCancelled {
-                        do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-                        guard let self else { return }
-                        if CaperAccessibility.reduceMotion { stop(); draw(); return }
-                        let now = Date(), dt = CGFloat(min(now.timeIntervalSince(previous), 0.032)); previous = now
-                        velocity -= ((560 + CGFloat(seed & 255) / 255 * 400) * displacement + (28 + CGFloat((seed >> 8) & 255) / 255 * 14) * velocity) * dt
-                        displacement = max(-limit, min(limit, displacement + velocity * dt)); draw()
-                        if abs(displacement) < 0.01 && abs(velocity) < 0.05 { stop(); draw(); return }
-                    }
+        self.y = y; self.height = height; layer.isHidden = hidden
+        let dangle = current()
+        if hidden || CaperAccessibility.reduceMotion { stop(); draw(); return }
+        if motion == nil && dangle.tick(y: Double(y), dt: 1.0 / 60, animate: true) {
+            motion = Task { [weak self] in
+                var previous = Date()
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                    guard let self else { return }
+                    let now = Date(), dt = now.timeIntervalSince(previous); previous = now
+                    let more = self.current().tick(y: Double(self.y), dt: dt, animate: !CaperAccessibility.reduceMotion)
+                    self.draw()
+                    if !more { self.motion = nil; return }
                 }
             }
         }
         draw()
     }
-    func stop() { motion?.cancel(); motion = nil; displacement = 0; velocity = 0; y = nil }
+    /// The thread for the current geometry: both cup mouths on their avatars'
+    /// left edges, the reply's 34pt avatar 22pt under the context and the
+    /// quote's 16pt one in its heading.
+    private func current() -> ReplyRope.Dangle {
+        let anchors = ReplyRope.Anchors(source: CGPoint(x: avatarX + 54, y: 20), sourceR: 8,
+                                        target: CGPoint(x: avatarX, y: height + 22), targetR: 17)
+        if let dangle, dangle.anchors == anchors { return dangle }
+        let fresh = ReplyRope.Dangle(key: key, anchors: anchors); dangle = fresh
+        return fresh
+    }
+    func stop() { motion?.cancel(); motion = nil; dangle?.rest() }
     #if os(macOS)
     /// The string tightens to full red while its card is under the pointer, as on web.
     func setLit(_ lit: Bool) {
@@ -71,13 +80,10 @@ import SwiftUI
     #endif
     private func draw() {
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
-        let angle = displacement * 0.025, dx = 12 * cos(angle), dy = 12 * sin(angle)
-        // The row's avatar is centered 22pt under the context (iOS: 5 + 17; macOS: 4 + 18).
-        let bottom = height + 22, start = CGPoint(x: avatarX - dx, y: bottom + dy), end = CGPoint(x: avatarX + 54 - dx, y: 20 - dy), span = start.y - end.y
-        let path = CGMutablePath(); path.move(to: start)
-        path.addCurve(to: end, control1: CGPoint(x: start.x + 8 + displacement, y: start.y - span * 0.3), control2: CGPoint(x: end.x - 30 + displacement, y: end.y + span * 0.3))
-        wire.path = path; upper.position = CGPoint(x: avatarX + 54, y: 20); lower.position = CGPoint(x: avatarX, y: bottom)
-        upper.setAffineTransform(CGAffineTransform(rotationAngle: angle)); lower.setAffineTransform(CGAffineTransform(rotationAngle: -angle))
+        let dangle = current(), a = dangle.anchors
+        wire.path = dangle.thread.path; upper.position = a.source; lower.position = a.target
+        upper.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(dangle.sourceTurn)))
+        lower.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(dangle.targetTurn)))
     }
 }
 
@@ -256,7 +262,7 @@ import AppKit
         if hoverArea?.rect != open.frame { updateTrackingAreas() }
         moveWire(); if lastHeight != m.height { lastHeight = m.height; invalidateIntrinsicContentSize(); heightChanged?() }
     }
-    private func moveWire() { wire.update(y: convert(NSPoint.zero, to: nil).y, height: intrinsicContentSize.height, hidden: blocked); refreshHover() }
+    private func moveWire() { wire.update(y: -convert(NSPoint.zero, to: nil).y, height: intrinsicContentSize.height, hidden: blocked); refreshHover() }
 }
 #elseif os(iOS)
 import UIKit

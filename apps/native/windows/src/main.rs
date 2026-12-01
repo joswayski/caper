@@ -6988,6 +6988,10 @@ fn main() -> Result<()> {
                     if let Err(e) = a.frame() {
                         eprintln!("frame failed: {e:?}");
                     }
+                    // A reply string still swinging draws again next tick.
+                    if list::take_dangling() {
+                        a.need = true;
+                    }
                 }
                 (
                     render,

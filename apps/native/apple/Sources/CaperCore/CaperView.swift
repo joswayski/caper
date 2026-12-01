@@ -7531,9 +7531,11 @@ struct NativeReplyContext: View {
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
     @State private var collapsedHeight: CGFloat = 0
-    @State private var previousY: CGFloat?
-    @State private var displacement: CGFloat = 0
-    @State private var velocity: CGFloat = 0
+    /// The reply's hanging thread (`ReplyRope`) and the row's latest y on screen;
+    /// a reference, so the Canvas can create it without invalidating its draw.
+    @State private var rope = ReplyRopeHolder()
+    /// Bumped each simulated frame, so the Canvas redraws.
+    @State private var ropeFrame = 0
     @State private var motion: Task<Void, Never>?
     private var hidden: Bool { chat.blockedAuthorIDs.contains(reference.author.id) && reference.author.id != chat.viewerID }
     private var excerpt: String {
@@ -7542,13 +7544,6 @@ struct NativeReplyContext: View {
         return text.isEmpty ? VoiceMessage.excerptFallback(hasAttachments: reference.hasAttachments, hasVoice: reference.hasVoice, attachments: reference.attachments ?? []) : text
     }
     var body: some View {
-        // Match the other clients; seed the reply, not the original it quotes.
-        let seed = motionKey.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
-        let stiffness = 560 + CGFloat(seed & 255) / 255 * 400
-        let damping = 28 + CGFloat((seed >> 8) & 255) / 255 * 14
-        let impulse = 1 + CGFloat((seed >> 16) & 255) / 255 * 0.4
-        let limit = 5 + CGFloat(seed >> 24) / 255 * 2
-        let speedLimit = limit * 16
         let canExpand = !hidden && reference.deleted != true && (expanded || fullHeight > collapsedHeight + 1)
         VStack(alignment: .leading, spacing: 0) {
             let source = VStack(alignment: .leading, spacing: 3) {
@@ -7613,25 +7608,17 @@ struct NativeReplyContext: View {
                 GeometryReader { geometry in
                     if !hidden {
                         Canvas { context, _ in
+                            _ = ropeFrame
                             let bottom = geometry.size.height + replyGap + 17
-                            let angle = displacement * 0.025
-                            let dx = 12 * cos(angle), dy = 12 * sin(angle)
-                            let start = CGPoint(x: -dx, y: bottom + dy)
-                            let end = CGPoint(x: 56 - dx, y: 20 - dy)
-                            let span = start.y - end.y
-                            let wire = Path { path in
-                                path.move(to: start)
-                                // Keep the lower bend inward of the cup back throughout its sway.
-                                path.addCurve(to: end,
-                                    control1: CGPoint(x: start.x + 8 + displacement, y: start.y - span * 0.3),
-                                    control2: CGPoint(x: end.x - 30 + displacement, y: end.y + span * 0.3))
-                            }
+                            // Both cup mouths on their avatars' left edges: the quote's 16pt one, the reply's 34pt one.
+                            let dangle = rope.dangle(key: motionKey, anchors: ReplyRope.Anchors(
+                                source: CGPoint(x: 56, y: 20), sourceR: 8, target: CGPoint(x: 0, y: bottom), targetR: 17))
                             var string = context
                             string.translateBy(x: 20, y: 0)
                             // Tin-can red, like the cups' metal: artwork, not a theme colour.
-                            string.stroke(wire, with: .color(Color(red: 217/255, green: 54/255, blue: 62/255).opacity(0.85)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
-                            drawSocket(context, at: CGPoint(x: 56, y: 20), angle: angle)
-                            drawSocket(context, at: CGPoint(x: 0, y: bottom), angle: -angle)
+                            string.stroke(Path(dangle.thread.path), with: .color(Color(red: 217/255, green: 54/255, blue: 62/255).opacity(0.85)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+                            drawSocket(context, at: CGPoint(x: 56, y: 20), angle: CGFloat(dangle.sourceTurn))
+                            drawSocket(context, at: CGPoint(x: 0, y: bottom), angle: CGFloat(dangle.targetTurn))
                         }
                         // Canvas clips to its bounds; reserve the gutter and the avatar below.
                         .frame(width: 78, height: geometry.size.height + 45)
@@ -7640,33 +7627,30 @@ struct NativeReplyContext: View {
                 }.allowsHitTesting(false).accessibilityHidden(true)
             }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { y in
-                let delta = (previousY ?? y) - y
-                previousY = y
-                guard !reduceMotion && !hidden && delta != 0 else { return }
-                velocity = max(-speedLimit, min(speedLimit, velocity + delta * impulse))
-                guard motion == nil else { return }
+                rope.y = Double(y)
+                guard !reduceMotion && !hidden, motion == nil, let dangle = rope.current,
+                      dangle.tick(y: Double(y), dt: 1.0 / 60, animate: true) else { return }
                 motion = Task { @MainActor in
                     var previousTime = Date()
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-                        let now = Date()
-                        let dt = CGFloat(min(now.timeIntervalSince(previousTime), 0.032))
+                        let now = Date(), dt = now.timeIntervalSince(previousTime)
                         previousTime = now
-                        velocity -= (stiffness * displacement + damping * velocity) * dt
-                        displacement = max(-limit, min(limit, displacement + velocity * dt))
-                        if abs(displacement) < 0.01 && abs(velocity) < 0.05 { break }
+                        let more = dangle.tick(y: rope.y, dt: dt, animate: !reduceMotion)
+                        ropeFrame &+= 1
+                        if !more { break }
                     }
-                    displacement = 0; velocity = 0; motion = nil
+                    motion = nil
                 }
             }
             .onChange(of: reduceMotion) { _, _ in stopMotion() }
             .onChange(of: hidden) { _, _ in stopMotion() }
-            .onChange(of: motionKey) { _, _ in stopMotion(); previousY = nil }
-            .onDisappear { stopMotion(); previousY = nil }
+            .onChange(of: motionKey) { _, _ in stopMotion() }
+            .onDisappear { stopMotion() }
     }
 
     private func stopMotion() {
-        motion?.cancel(); motion = nil; displacement = 0; velocity = 0
+        motion?.cancel(); motion = nil; rope.current?.rest(); ropeFrame &+= 1
     }
 
     private func drawSocket(_ context: GraphicsContext, at position: CGPoint, angle: CGFloat) {

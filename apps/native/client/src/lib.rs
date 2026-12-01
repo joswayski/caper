@@ -60,6 +60,7 @@ pub mod player;
 pub mod profile_dm;
 pub mod profile_edit;
 pub mod reactions;
+pub mod rope;
 pub mod saved_drafts;
 pub mod scheduled;
 pub mod sign_in;

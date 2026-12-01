@@ -5671,22 +5671,19 @@ Display, shared by every client:
 - Collapsed quotes wrap to three lines with no character cutoff. **Show more** /
   **Show less** appear only when needed, as small leading-aligned link-blue
   underlined text with 44px touch targets; expansion is immediate.
-- Web simulates the string as a hanging thread (`apps/web/src/chat/rope.ts`):
-  16 slightly elastic links (XPBD, 240 Hz substeps) pinned at the cup backs,
-  hanging under gravity and draped around both avatars. It mounts already
-  hanging, with no idle motion. Scrolling acts only through its acceleration
-  (smoothed content velocity), felt as extra or reduced gravity and capped below
-  the thread's weight, so a steady scroll leaves it hanging and a hard stop gives
-  a small give that air drag settles; the cups pivot slightly toward its pull.
-  Each reply derives its thread from its own client message ID (UTF-8 FNV-1a,
-  then xorshift): slack 1.04–1.6× the gap, gravity 2600–4200 px/s², drag
-  3.5–5/s, quadratic air 0.0025–0.004, compliance 1–3×10⁻⁶, bend 0–0.04,
-  acceleration cap 0.85–0.98 g. Reduced motion keeps it hanging still.
-- Android, Apple and Rust desktop still flex the string with a damped spring:
-  each reply derives it from its client message ID with UTF-8 FNV-1a (stiffness
-  560–960, damping 28–42, scroll impulse 1.0–1.4, travel 5–7 logical pixels,
-  speed capped at 16× travel). Reduced motion keeps it static; Rust desktop
-  reads the OS animation preference once per run.
+- Every client simulates the string as the same hanging thread: web
+  `apps/web/src/chat/rope.ts`, Rust desktop `caper_client::rope`, Android
+  `Rope.kt` and Apple `ReplyRope.swift` (keep them in step). It is 16 slightly
+  elastic links (XPBD, 240 Hz substeps) pinned at the cup backs, hanging under
+  gravity and draped around both avatars. It mounts already hanging, with no
+  idle motion. Scrolling acts only through its acceleration (smoothed content
+  velocity), felt as extra or reduced gravity and capped below the thread's
+  weight, so a steady scroll leaves it hanging and a hard stop gives a small
+  give that air drag settles; the cups pivot slightly toward its pull. Each
+  reply derives its thread from its message key (UTF-8 FNV-1a, then xorshift):
+  slack 1.04–1.6× the gap, gravity 2600–4200 px/s², drag 3.5–5/s, quadratic air
+  0.0025–0.004, compliance 1–3×10⁻⁶, bend 0–0.04, acceleration cap 0.85–0.98 g.
+  Reduced motion keeps it hanging still.
 - Incoming replies to your messages get a 12% terracotta wash and accent edge.
   Quote cards show up to three 44px attachment previews and an overflow count;
   spoilers and unfinished files stay generic, and videos never load for a

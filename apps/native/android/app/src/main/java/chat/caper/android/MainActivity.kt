@@ -256,8 +256,6 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -4453,41 +4451,32 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
     val canExpand = !hidden && !reference.deleted && (expanded || clipped)
-    // Match the other clients: each replying message has stable spring settings,
-    // including when several messages quote the same original.
-    val seed = remember(motionKey) { motionKey.toByteArray(Charsets.UTF_8).fold(2166136261u) { hash, byte -> (hash xor byte.toUByte().toUInt()) * 16777619u } }
-    val stiffness = 560f + (seed and 255u).toFloat() / 255f * 400f
-    val damping = 28f + ((seed shr 8) and 255u).toFloat() / 255f * 14f
-    val impulse = 1f + ((seed shr 16) and 255u).toFloat() / 255f * 0.4f
-    val limit = 5f + (seed shr 24).toFloat() / 255f * 2f
-    val speedLimit = limit * 16f
-    var previousY by remember(motionKey) { mutableStateOf<Float?>(null) }
-    var displacement by remember(motionKey) { mutableFloatStateOf(0f) }
-    var velocity by remember(motionKey) { mutableFloatStateOf(0f) }
+    // The reply's hanging thread (Rope.kt), fed the row's height on screen each frame.
+    // A plain holder: the draw phase creates it, which must not invalidate that draw.
+    val dangle = remember(motionKey) { arrayOfNulls<Rope.Dangle>(1) }
+    var screenY by remember(motionKey) { mutableFloatStateOf(0f) }
+    var frame by remember(motionKey) { mutableIntStateOf(0) }
     var motion by remember(motionKey) { mutableStateOf<Job?>(null) }
     // The heading row grows with the text size; the upper cup follows its avatar's centre.
     var headingHeight by remember { mutableIntStateOf(0) }
     DisposableEffect(motionKey, hidden, still) {
-        onDispose { motion?.cancel(); displacement = 0f; velocity = 0f }
+        onDispose { motion?.cancel(); motion = null; dangle[0]?.rest() }
     }
     val action = if (onOpen == null || reference.deleted) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "View original message", onClick = onOpen)
     Column(Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
-        val y = coordinates.positionInWindow().y / density
-        val delta = (previousY ?: y) - y
-        previousY = y
-        if (!hidden && !still && delta != 0f) {
-            velocity = (velocity + delta * impulse).coerceIn(-speedLimit, speedLimit)
-            if (motion?.isActive != true) motion = scope.launch {
+        screenY = coordinates.positionInWindow().y / density
+        val current = dangle[0]
+        if (!hidden && !still && current != null && motion?.isActive != true && current.tick(screenY.toDouble(), 1.0 / 60.0, true)) {
+            motion = scope.launch {
                 var previousTime = withFrameNanos { it }
                 while (isActive) {
                     val time = withFrameNanos { it }
-                    val dt = ((time - previousTime) / 1_000_000_000f).coerceAtMost(0.032f)
+                    val dt = (time - previousTime) / 1_000_000_000.0
                     previousTime = time
-                    velocity -= (stiffness * displacement + damping * velocity) * dt
-                    displacement = (displacement + velocity * dt).coerceIn(-limit, limit)
-                    if (abs(displacement) < 0.01f && abs(velocity) < 0.05f) break
+                    val more = current.tick(screenY.toDouble(), dt, !still)
+                    frame++
+                    if (!more) break
                 }
-                displacement = 0f; velocity = 0f
             }
         }
     }.drawWithContent {
@@ -4498,22 +4487,30 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
         // 9dp top and 6dp padding; the replying author's 34dp avatar sits 4dp below this context, 18dp in.
         val sourceX = 72.dp.toPx(); val sourceY = 15.dp.toPx() + (if (headingHeight > 0) headingHeight.toFloat() else 18.dp.toPx()) / 2
         val targetX = 18.dp.toPx(); val bottom = size.height + 21.dp.toPx()
-        val angle = displacement * 0.025f
-        val dx = 12.dp.toPx() * cos(angle); val dy = 12.dp.toPx() * sin(angle)
-        val start = Offset(targetX - dx, bottom + dy)
-        val end = Offset(sourceX - dx, sourceY - dy)
-        val span = start.y - end.y
-        val offset = displacement.dp.toPx()
+        // Row-local dp, so scrolling moves the frame, not the anchors.
+        val anchors = Rope.Anchors(
+            Rope.Point(sourceX / density.toDouble(), sourceY / density.toDouble()), 8.0,
+            Rope.Point(targetX / density.toDouble(), bottom / density.toDouble()), 17.0,
+        )
+        val current = dangle[0]?.takeIf { it.anchors == anchors } ?: Rope.Dangle(motionKey, anchors).also { dangle[0] = it }
+        frame // Redraw each simulated frame.
+        val thread = current.thread
+        val px = { i: Int -> Offset(thread.x[i].toFloat() * density, thread.y[i].toFloat() * density) }
         val path = Path().apply {
+            val start = px(0)
             moveTo(start.x, start.y)
-            // Keep the lower bend inward of the cup back throughout its sway.
-            cubicTo(start.x + 8.dp.toPx() + offset, start.y - span * 0.3f,
-                end.x - 30.dp.toPx() + offset, end.y + span * 0.3f, end.x, end.y)
+            for (i in 1 until Rope.SEGMENTS) {
+                val p = px(i); val n = px(i + 1)
+                quadraticTo(p.x, p.y, (p.x + n.x) / 2, (p.y + n.y) / 2)
+            }
+            val end = px(Rope.SEGMENTS)
+            lineTo(end.x, end.y)
         }
         // Tin-can red, like the cups' metal: artwork, not a theme colour.
         drawPath(path, Color(0xFFD9363E).copy(alpha = 0.85f), style = Stroke(1.1.dp.toPx(), cap = StrokeCap.Round))
-        replySocket(Offset(sourceX, sourceY), angle * 180f / kotlin.math.PI.toFloat())
-        replySocket(Offset(targetX, bottom), -angle * 180f / kotlin.math.PI.toFloat())
+        val degrees = 180f / kotlin.math.PI.toFloat()
+        replySocket(Offset(sourceX, sourceY), current.sourceTurn.toFloat() * degrees)
+        replySocket(Offset(targetX, bottom), current.targetTurn.toFloat() * degrees)
     }.padding(start = 62.dp, end = 18.dp, top = 9.dp, bottom = 2.dp)) {
         Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border.copy(alpha = 0.7f))) {
             Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {

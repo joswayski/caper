@@ -6,6 +6,7 @@ use crate::emoji;
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::model::{Conversation, SpanKind};
 use crate::theme::{RADIUS, RADIUS_CARD, RADIUS_ITEM, RADIUS_PILL, RADIUS_SMALL};
+use caper_client::rope::{Anchors, Dangle, Point};
 use std::collections::HashMap;
 use std::ops::Range;
 use windows::Win32::Graphics::Direct2D::*;
@@ -604,6 +605,17 @@ pub struct Rows {
     pub quote_hover: Option<usize>,
     /// The row whose Add reaction is under the pointer: drawn lit, as web.
     pub add_hover: Option<usize>,
+    /// Each drawn reply's hanging string, by message id, and when it last
+    /// stepped.
+    dangles: HashMap<String, (Dangle, std::time::Instant)>,
+}
+
+/// Set while a drawn reply string still moves: the frame loop draws again.
+static DANGLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a reply string moved in the frame just drawn (and clears it).
+pub fn take_dangling() -> bool {
+    DANGLING.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Rows {
@@ -619,6 +631,7 @@ impl Rows {
             arrivals: Default::default(),
             quote_hover: None,
             add_hover: None,
+            dangles: HashMap::new(),
         }
     }
 
@@ -1893,12 +1906,14 @@ pub fn draw_row(
     } else {
         None
     };
-    let Some(row) = rows.row(i) else {
+    // Fields, not `row()`, so the row and its reply string borrow apart.
+    let Some(row) = rows.rows.get(i).and_then(Option::as_ref) else {
         return Ok(());
     };
     let progress = rows.arrivals.progress(&m.id);
     let quote_lit = rows.quote_hover == Some(i);
     let add_lit = rows.add_hover == Some(i);
+    let dangles = &mut rows.dangles;
     crate::motion::row(
         dc,
         rect(0.0, y, BODY_X + row.width + PAD_X, y + row.height),
@@ -1917,6 +1932,7 @@ pub fn draw_row(
                 files,
                 quote_lit,
                 add_lit,
+                Some(dangles),
             )
         },
     )
@@ -1935,6 +1951,8 @@ fn draw_content(
     mut files: Option<&mut crate::files::Ctx>,
     quote_lit: bool,
     add_lit: bool,
+    // The reply strings by message id; none for a forwarded original, which has no quote.
+    dangles: Option<&mut HashMap<String, (Dangle, std::time::Instant)>>,
 ) -> Result<()> {
     let m = &c.messages[i];
     let top = y + content_top(m.grouped);
@@ -2064,10 +2082,40 @@ fn draw_content(
             );
         }
         // Drawn last so its sockets sit over the panel and the avatar.
-        if row.quote.is_some() && row.header.is_some() {
+        if let Some(dangles) = dangles
+            && row.quote.is_some()
+            && row.header.is_some()
+        {
             let qy = y + row.lead + QUOTE_TOP;
-            let source = (BODY_X + QUOTE_PAD_X, qy + QUOTE_PAD_Y + QUOTE_HEADING / 2.0);
-            reply_string(g, dc, source, (PAD_X, hy + AVATAR / 2.0));
+            // Row-local, so scrolling moves the frame, not the anchors.
+            let anchors = Anchors {
+                source: Point {
+                    x: f64::from(BODY_X + QUOTE_PAD_X),
+                    y: f64::from(qy + QUOTE_PAD_Y + QUOTE_HEADING / 2.0 - y),
+                },
+                source_r: f64::from(QUOTE_AVATAR / 2.0),
+                target: Point {
+                    x: f64::from(PAD_X),
+                    y: f64::from(hy + AVATAR / 2.0 - y),
+                },
+                target_r: f64::from(AVATAR / 2.0),
+            };
+            let now = std::time::Instant::now();
+            if dangles.len() > 512 {
+                dangles.clear();
+            }
+            let (dangle, last) = dangles
+                .entry(m.id.clone())
+                .or_insert_with(|| (Dangle::new(&m.id, anchors), now));
+            if dangle.anchors() != anchors {
+                *dangle = Dangle::new(&m.id, anchors);
+            }
+            let dt = (now - *last).as_secs_f64();
+            *last = now;
+            if dangle.tick(f64::from(y), dt, crate::files::motion()) {
+                DANGLING.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            reply_string(g, dc, dangle, y);
         }
         if let Some(l) = &row.context {
             crate::text::draw(dc, l, BODY_X, top + row.context_y, &g.brushes.muted);
@@ -2288,6 +2336,7 @@ fn draw_content(
                     files.as_deref_mut(),
                     false,
                     false,
+                    None,
                 );
                 dc.SetTransform(&transform);
                 dc.PopAxisAlignedClip();
@@ -2676,16 +2725,18 @@ impl crate::App {
     }
 }
 
-/// Web's reply string (`chat-reply-connector`), at rest: a tin-can red curve from
-/// the reply's avatar (`target`, its left edge at its vertical center: the
-/// leftmost point of a mascot's circle or a picture's rounded square) up to
-/// its quote's small avatar (`source`, likewise), with a metal cup at each
-/// end, its mouth on the avatar and its body and string to the left.
-fn reply_string(g: &Gfx, dc: &ID2D1DeviceContext, source: (f32, f32), target: (f32, f32)) {
-    let point = |(x, y): (f32, f32)| windows_numerics::Vector2 { X: x, Y: y };
-    let start = (target.0 - 12.0, target.1);
-    let end = (source.0 - 12.0, source.1);
-    let span = start.1 - end.1;
+/// Web's reply string (`chat-reply-connector`): a tin-can red thread hanging
+/// from the reply's avatar (its left edge at its vertical center: the leftmost
+/// point of a mascot's circle or a picture's rounded square) up to its quote's
+/// small avatar, simulated by `caper_client::rope`, with a metal cup at each
+/// end that pivots on its mouth, its body and string to the left. `y` is the
+/// row's top, where the dangle's row-local coordinates start.
+fn reply_string(g: &Gfx, dc: &ID2D1DeviceContext, dangle: &Dangle, y: f32) {
+    let point = |p: Point| windows_numerics::Vector2 {
+        X: p.x as f32,
+        Y: p.y as f32 + y,
+    };
+    let (start, curves) = dangle.rope().curves();
     unsafe {
         let Ok(factory) = g.d2d.GetFactory() else {
             return;
@@ -2695,11 +2746,20 @@ fn reply_string(g: &Gfx, dc: &ID2D1DeviceContext, source: (f32, f32), target: (f
         };
         let Ok(sink) = path.Open() else { return };
         sink.BeginFigure(point(start), Common::D2D1_FIGURE_BEGIN_HOLLOW);
-        sink.AddBezier(&Common::D2D1_BEZIER_SEGMENT {
-            point1: point((start.0 + 8.0, start.1 - span * 0.3)),
-            point2: point((end.0 - 30.0, end.1 + span * 0.3)),
-            point3: point(end),
-        });
+        let mut from = start;
+        for (control, to) in curves {
+            // A quadratic as the cubic Direct2D draws.
+            let lerp = |a: Point, b: Point| Point {
+                x: a.x + (b.x - a.x) * 2.0 / 3.0,
+                y: a.y + (b.y - a.y) * 2.0 / 3.0,
+            };
+            sink.AddBezier(&Common::D2D1_BEZIER_SEGMENT {
+                point1: point(lerp(from, control)),
+                point2: point(lerp(to, control)),
+                point3: point(to),
+            });
+            from = to;
+        }
         sink.EndFigure(Common::D2D1_FIGURE_END_OPEN);
         if sink.Close().is_err() {
             return;
@@ -2708,13 +2768,34 @@ fn reply_string(g: &Gfx, dc: &ID2D1DeviceContext, source: (f32, f32), target: (f
             dc.DrawGeometry(&path, &brush, 1.1, None);
         }
     }
-    for (x, y) in [source, target] {
+    let a = dangle.anchors();
+    for (mouth, turn) in [
+        (a.source, dangle.source_turn),
+        (a.target, dangle.target_turn),
+    ] {
+        let (x, cy) = (mouth.x as f32, mouth.y as f32 + y);
+        let mut base = windows_numerics::Matrix3x2::default();
+        unsafe {
+            dc.GetTransform(&mut base);
+            let (sin, cos) = (turn as f32).sin_cos();
+            // Rotate about the cup's mouth.
+            let spin = windows_numerics::Matrix3x2 {
+                M11: cos,
+                M12: sin,
+                M21: -sin,
+                M22: cos,
+                M31: x - x * cos + cy * sin,
+                M32: cy - x * sin - cy * cos,
+            };
+            dc.SetTransform(&(spin * base));
+        }
         crate::icons::draw(
             dc,
             crate::icons::Icon::ReplySocket,
-            rect(x - 14.0, y - 8.0, x + 2.0, y + 8.0),
+            rect(x - 14.0, cy - 8.0, x + 2.0, cy + 8.0),
             crate::theme::text(),
             1.0,
         );
+        unsafe { dc.SetTransform(&base) };
     }
 }

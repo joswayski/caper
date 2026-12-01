@@ -6,6 +6,7 @@ use caper_client::attachments::FreshUrl;
 use caper_client::model::ReactorGroup;
 use caper_client::model::{Author, Mention, Message};
 use caper_client::permissions;
+use caper_client::rope::{Anchors, Dangle, Point};
 use caper_client::{dates, grouping};
 use chrono::{DateTime, Local};
 use gtk::{glib, pango, prelude::*};
@@ -14,6 +15,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Instant;
 
 thread_local! {
     /// The account's quick reactions (`Account::quick_reactions`), set when
@@ -1497,6 +1499,8 @@ struct Widgets {
     root: gtk::Box,
     /// Draws the string from a reply's avatar up to its quote.
     connector: gtk::DrawingArea,
+    /// The shown reply's hanging string (`caper_client::rope`).
+    swing: Rc<RefCell<Swing>>,
     /// A jump's fading highlight under the message.
     flash: Rc<Flash>,
     day: gtk::Label,
@@ -1953,6 +1957,7 @@ fn build_widgets() -> Widgets {
     // connector between them, as egui, web and Android do.
     let connector = gtk::DrawingArea::new();
     connector.set_can_target(false);
+    let swing = Rc::new(RefCell::new(Swing::default()));
     // A jump's highlight lies under the message, below its own wash, hover
     // and text; the message sizes the layer.
     let flash = Flash::new();
@@ -1996,12 +2001,14 @@ fn build_widgets() -> Widgets {
             quote_avatar.root.clone().upcast::<gtk::Widget>(),
             avatar.root.clone().upcast::<gtk::Widget>(),
         );
+        let shown = swing.clone();
         connector.set_draw_func(move |_, cr, _, _| {
             if let Some(area) = area.upgrade() {
-                draw_connector(&area, cr, &quote, &quote_avatar, &avatar);
+                draw_connector(&area, cr, &quote, &quote_avatar, &avatar, &shown);
             }
         });
     }
+    follow_scrolling(&connector, &swing);
     root.append(&layered);
     let footer = gtk::Label::builder()
         .xalign(0.0)
@@ -2032,6 +2039,7 @@ fn build_widgets() -> Widgets {
         beginning,
         reply,
         connector,
+        swing,
         flash,
         footer,
         quote_heading,
@@ -2477,6 +2485,14 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row) {
     widgets.connector.queue_draw();
     // A recycled row never saw the pointer leave its previous message.
     widgets.reply.remove_css_class("lit");
+    {
+        // A recycled row showing another reply gets that reply's thread.
+        let mut swing = widgets.swing.borrow_mut();
+        if swing.key != row.id {
+            swing.key.clone_from(&row.id);
+            swing.dangle = None;
+        }
+    }
     let Some(quote) = &row.reply else {
         widgets.reply.set_visible(false);
         return;
@@ -3046,17 +3062,98 @@ impl Flash {
     }
 }
 
-/// egui's reply string (`reply_connector`), at rest, as web's: a red
-/// curve from the reply's avatar up to the quote's, a metal cup at each end
-/// with its mouth on the avatar's left edge at its vertical center, where
-/// the circle (or a picture clipped to it) meets that edge. Not for a
-/// blocked author's quote, which shows no avatar.
+/// One recycled row's reply string: the reply it shows (by message id), its
+/// hanging thread once drawn, and the frame clock driving it while it swings.
+#[derive(Default)]
+struct Swing {
+    key: String,
+    dangle: Option<Dangle>,
+    last: Option<Instant>,
+    ticking: bool,
+    scrolling: Option<(gtk::Adjustment, glib::SignalHandlerId)>,
+}
+
+/// While the row is on screen, scrolling its list swings its string: each
+/// frame feeds the row's height on screen to the thread until it hangs still.
+fn follow_scrolling(area: &gtk::DrawingArea, swing: &Rc<RefCell<Swing>>) {
+    let shown = swing.clone();
+    area.connect_map(move |area| {
+        let Some(scroller) = area
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+        else {
+            return;
+        };
+        let adjustment = scroller.vadjustment();
+        let (weak, swing) = (area.downgrade(), shown.clone());
+        let id = adjustment.connect_value_changed(move |_| {
+            if let Some(area) = weak.upgrade() {
+                start_swinging(&area, &swing);
+            }
+        });
+        if let Some((old, id)) = shown.borrow_mut().scrolling.replace((adjustment, id)) {
+            old.disconnect(id);
+        }
+    });
+    let shown = swing.clone();
+    area.connect_unmap(move |_| {
+        let mut swing = shown.borrow_mut();
+        if let Some((adjustment, id)) = swing.scrolling.take() {
+            adjustment.disconnect(id);
+        }
+        if let Some(dangle) = &mut swing.dangle {
+            dangle.rest();
+        }
+        swing.last = None;
+    });
+}
+
+fn start_swinging(area: &gtk::DrawingArea, swing: &Rc<RefCell<Swing>>) {
+    {
+        let mut s = swing.borrow_mut();
+        if s.ticking || s.dangle.is_none() {
+            return;
+        }
+        s.ticking = true;
+        s.last = None;
+    }
+    let swing = swing.clone();
+    area.add_tick_callback(move |area, _| {
+        let animate = gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
+        let y = area
+            .root()
+            .and_then(|root| area.compute_bounds(&root))
+            .map(|b| f64::from(b.y()));
+        let mut s = swing.borrow_mut();
+        let now = Instant::now();
+        let dt = s.last.map_or(1.0 / 60.0, |last| (now - last).as_secs_f64());
+        s.last = Some(now);
+        let more = match (y, &mut s.dangle) {
+            (Some(y), Some(dangle)) => dangle.tick(y, dt, animate),
+            _ => false,
+        };
+        area.queue_draw();
+        if !more && s.dangle.as_ref().is_none_or(|d| !d.is_moving()) {
+            s.ticking = false;
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+/// egui's reply string (`reply_connector`), as web's: a tin-can red thread
+/// hanging from the reply's avatar up to the quote's, simulated by
+/// `caper_client::rope`, a metal cup at each end with its mouth on the
+/// avatar's left edge at its vertical center, where the circle (or a picture
+/// clipped to it) meets that edge, pivoting there toward the thread's pull.
+/// Not for a blocked author's quote, which shows no avatar.
 fn draw_connector(
     area: &gtk::DrawingArea,
     cr: &gtk::cairo::Context,
     quote: &gtk::Box,
     quote_avatar: &gtk::Widget,
     avatar: &gtk::Widget,
+    swing: &RefCell<Swing>,
 ) {
     if !quote.is_visible() || !quote_avatar.is_visible() || !avatar.is_visible() {
         return;
@@ -3067,26 +3164,44 @@ fn draw_connector(
     ) else {
         return;
     };
-    let source = (
-        f64::from(source.x()),
-        f64::from(source.y() + source.height() / 2.0),
-    );
-    let target = (
-        f64::from(target.x()),
-        f64::from(target.y() + target.height() / 2.0),
-    );
-    let start = (target.0 - 12.0, target.1);
-    let end = (source.0 - 12.0, source.1);
-    let span = start.1 - end.1;
-    cr.move_to(start.0, start.1);
-    cr.curve_to(
-        start.0 + 8.0,
-        start.1 - span * 0.3,
-        end.0 - 30.0,
-        end.1 + span * 0.3,
-        end.0,
-        end.1,
-    );
+    let anchors = Anchors {
+        source: Point {
+            x: f64::from(source.x()),
+            y: f64::from(source.y() + source.height() / 2.0),
+        },
+        source_r: f64::from(source.width() / 2.0),
+        target: Point {
+            x: f64::from(target.x()),
+            y: f64::from(target.y() + target.height() / 2.0),
+        },
+        target_r: f64::from(target.width() / 2.0),
+    };
+    let mut swing = swing.borrow_mut();
+    if swing
+        .dangle
+        .as_ref()
+        .is_none_or(|dangle| dangle.anchors() != anchors)
+    {
+        swing.dangle = Some(Dangle::new(&swing.key, anchors));
+    }
+    let Some(dangle) = swing.dangle.as_ref() else {
+        return;
+    };
+    let (start, curves) = dangle.rope().curves();
+    cr.move_to(start.x, start.y);
+    let mut from = start;
+    for (control, to) in curves {
+        // A quadratic as the cubic cairo draws.
+        cr.curve_to(
+            from.x + (control.x - from.x) * 2.0 / 3.0,
+            from.y + (control.y - from.y) * 2.0 / 3.0,
+            to.x + (control.x - to.x) * 2.0 / 3.0,
+            to.y + (control.y - to.y) * 2.0 / 3.0,
+            to.x,
+            to.y,
+        );
+        from = to;
+    }
     // Tin-can red (#D9363E) at 85%, full while the card is lit.
     let alpha = if quote.has_css_class("lit") {
         1.0
@@ -3098,9 +3213,14 @@ fn draw_connector(
     cr.set_line_cap(gtk::cairo::LineCap::Round);
     let _ = cr.stroke();
     if let Some(socket) = socket() {
-        for (x, y) in [source, target] {
+        for (mouth, turn) in [
+            (anchors.source, dangle.source_turn),
+            (anchors.target, dangle.target_turn),
+        ] {
             let _ = cr.save();
-            cr.translate(x - 14.0, y - 6.0);
+            cr.translate(mouth.x, mouth.y);
+            cr.rotate(turn);
+            cr.translate(-14.0, -6.0);
             cr.scale(0.5, 0.5);
             let _ = cr.set_source_surface(&socket, 0.0, 0.0);
             let _ = cr.paint();
