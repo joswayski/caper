@@ -294,3 +294,131 @@
   color: var(--accent-soft-text, #77a659);
   font-weight: 600;
 }
+/* Typing status: a live preview of the row others see, then its editor. */
+.typing-status-settings .typing-status-hint {
+  margin: -12px 0 0;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+.typing-status-preview {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-conversation);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+.typing-status-preview > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.typing-status-preview :is(.chat-typing-dots, .chat-typing-emojis) {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+}
+.typing-status-preview .chat-typing-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.typing-status-preview .chat-typing-emojis img {
+  display: block;
+}
+.typing-status-emojis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.typing-status-emoji {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.typing-status-emoji img {
+  display: block;
+}
+.typing-status-add .chat-composer-tool {
+  min-height: 36px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+.typing-status-verb {
+  display: grid;
+  gap: 6px;
+}
+.typing-status-verb > span {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.typing-status-verb input {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+}
+.typing-status-verb input:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 2px;
+}
+.typing-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.typing-status-actions .privacy-notification-enable:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.typing-status-reset {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.78rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.typing-status-notice {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+@media (hover: hover) {
+  .typing-status-emoji:hover {
+    border-color: var(--text-muted);
+    color: var(--text);
+  }
+  .typing-status-reset:hover:not(:disabled) {
+    color: var(--text);
+  }
+}
+.typing-status-emoji:focus-visible,
+.typing-status-reset:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 2px;
+}

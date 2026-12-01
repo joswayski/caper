@@ -126,6 +126,8 @@ import {
 import { mentionCardPerson, type MentionCandidate } from "./mentions.ts";
 import MentionCard, { type MentionCardTarget } from "./MentionCard.tsx";
 import { blockedAuthor, blockedRuns, type BlockedRun } from "./blocked.ts";
+import { typingIndicator } from "./typing.ts";
+import ReactionEmoji from "./ReactionEmoji.tsx";
 import { unblock, useBlockedIds } from "../spaces/blocks.ts";
 import { takeChannelUnread, type Space, type UnreadSpace } from "../spaces/client.ts";
 import { klipyConfig, shareKlipy, type ChatGif } from "./klipy.ts";
@@ -1674,7 +1676,7 @@ export default function Chat({
     const list = initialListRef.current;
     if (list) list.scrollTop = list.scrollHeight;
   }, [messages, listReady]);
-  const typingNames = state.typingAuthors.filter((author) => !blockedIds.has(author.id)).map((author) => author.name);
+  const typing = typingIndicator(state.typingAuthors.filter((author) => !blockedIds.has(author.id)));
   const ownId = state.author?.id;
   const channelRuns = useMemo(() => blockedRuns(messages, blockedIds, ownId), [messages, blockedIds, ownId]);
   const channelJoins = useMemo(() => joinRuns(channelMessages), [channelMessages]);
@@ -1705,12 +1707,7 @@ export default function Chat({
       return next;
     });
   };
-  const typingLabel =
-    typingNames.length > 2
-      ? "Several people are typing…"
-      : typingNames.length
-        ? `${typingNames.join(" and ")} ${typingNames.length === 1 ? "is" : "are"} typing…`
-        : "";
+  const typingLabel = typing.label;
   const sendDraft = async (
     text: string,
     threadRootId?: string,
@@ -2847,11 +2844,20 @@ export default function Chat({
         <p className="chat-typing" role="status" aria-atomic="true" data-visible={!!typingLabel}>
           {typingLabel && (
             <span className="chat-typing-content">
-              <span className="chat-typing-dots" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
+              {typing.emojis.length ? (
+                // A personal typing status: their emoji stand in for the dots.
+                <span className="chat-typing-emojis" aria-hidden="true">
+                  {typing.emojis.map((emoji, index) => (
+                    <ReactionEmoji key={index} emoji={emoji} size={14} />
+                  ))}
+                </span>
+              ) : (
+                <span className="chat-typing-dots" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              )}
               <span>{typingLabel}</span>
             </span>
           )}

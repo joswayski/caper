@@ -7,9 +7,10 @@ import { sourceRevisionValid } from "../updates/whats-new";
 import { logout, type Account } from "./client";
 import NotificationSettings from "./NotificationSettings";
 import PrivacySettings from "./PrivacySettings";
+import TypingStatusSettings from "./TypingStatusSettings";
 import "./privacy.css";
 
-/** The one Settings surface, opened from the account bar's gear: Profile, Appearance,
+/** The one Settings surface, opened from the account bar's gear: Profile, Typing status, Appearance,
  * Notifications, Voice & audio, Privacy & blocked accounts, About and Log out. Guests
  * see only Voice & audio and Sign in. The editors it opens stack above it, so closing
  * them returns here. */
@@ -92,6 +93,7 @@ export default function Settings({
           </div>
         </section>
       )}
+      {member && <TypingStatusSettings name={identityName} />}
       {member && (
         <section className="privacy-settings" aria-labelledby="settings-appearance">
           <h3 id="settings-appearance">Appearance</h3>

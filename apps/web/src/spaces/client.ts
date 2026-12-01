@@ -1,3 +1,4 @@
+import type { TypingStatus } from "../chat/types.ts";
 import type { PersonPicture, SpaceIcon } from "../account/pictures.ts";
 import type { CustomEmoji } from "../chat/custom-emoji.ts";
 import { serverDraft, type DraftSave, type ServerDraft } from "../chat/draft-sync.ts";
@@ -435,6 +436,17 @@ export function setDirectPrivacy(directMessages: DirectPrivacy) {
   return request<{ directMessages: DirectPrivacy }>("/api/account/privacy", {
     method: "PUT",
     body: JSON.stringify({ directMessages }),
+  });
+}
+
+export function getTypingStatus() {
+  return request<TypingStatus>("/api/account/typing-status");
+}
+
+export function setTypingStatus(status: TypingStatus) {
+  return request<TypingStatus>("/api/account/typing-status", {
+    method: "PUT",
+    body: JSON.stringify(status),
   });
 }
 

@@ -2674,8 +2674,26 @@ button.chat-mention-card-avatar {
     opacity: 1;
   }
 }
+/* A personal typing status's emoji bounce in turn, like the dots they replace. */
+.chat-typing-emojis {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+.chat-typing-emojis > * {
+  display: block;
+  animation: typing-bounce 1.2s ease-in-out infinite;
+}
+.chat-typing-emojis > :nth-child(2) {
+  animation-delay: 0.15s;
+}
+.chat-typing-emojis > :nth-child(3) {
+  animation-delay: 0.3s;
+}
 @media (prefers-reduced-motion: reduce) {
-  .chat-typing-dots i {
+  .chat-typing-dots i,
+  .chat-typing-emojis > * {
     animation: none;
   }
 }

@@ -124,6 +124,10 @@ function fixture() {
     if (path === "/api/notifications/settings")
       return Response.json({ level: "all", mobile: "whenInactive", overrides: [] });
     if (path === "/api/account/privacy") return Response.json({ directMessages: "anyone" });
+    if (path === "/api/account/typing-status")
+      return Response.json(
+        options.method === "PUT" ? JSON.parse(options.body) : { emojis: ["🦆", "💯", "🦆"], verb: "yapping" },
+      );
     if (path === "/api/blocks") return Response.json({ blocks: [] });
     if (path.endsWith("/members") && options.method === "POST") {
       const body = JSON.parse(options.body);

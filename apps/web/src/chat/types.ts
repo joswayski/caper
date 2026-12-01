@@ -10,6 +10,14 @@ export interface ChatAuthor extends PersonPicture {
   isGuest: boolean;
   /** A Caper admin (feedback team member), stamped by the server when sent. */
   admin?: boolean;
+  /** Their personal typing indicator; only typing events carry it. */
+  typingStatus?: TypingStatus;
+}
+
+/** Up to three Unicode emoji and the word that replaces "typing" (null: "typing"). */
+export interface TypingStatus {
+  emojis: string[];
+  verb: string | null;
 }
 
 export type ChatAttachmentKind = "image" | "video" | "audio" | "file";
