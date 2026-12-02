@@ -809,7 +809,7 @@ impl Picker {
             let fill = if !enabled {
                 g.solid(border())?
             } else if pressed {
-                g.solid(action_press())?
+                g.solid(palette().action_press)?
             } else if hovered {
                 g.solid(action_hover())?
             } else {
@@ -927,7 +927,7 @@ impl App {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16;
-                p.scroll_by(-f32::from(delta) / 120.0 * WHEEL_STEP);
+                p.scroll_by(-f32::from(delta) / 120.0 * WHEEL_STEP as f32);
                 p.hover = p.hit(x, y);
                 self.dirty.share_picker = true;
                 self.need = true;

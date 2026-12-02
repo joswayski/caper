@@ -242,6 +242,7 @@ impl Dirty {
             tip: true,
             typing: true,
             pins: true,
+            share_picker: true,
             zoom: true,
         }
     }
