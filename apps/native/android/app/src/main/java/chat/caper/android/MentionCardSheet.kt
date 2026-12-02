@@ -144,11 +144,20 @@ import kotlinx.coroutines.launch
         if (canMessage) ProfileIconButton(R.drawable.lucide_message_circle, if (pending == "message") "Opening…" else "Open conversation", idle, ::openConversation)
     }) {
         if (card.self) {
-            Text("You", color = TextMuted, fontSize = 13.sp)
-            if (canEditProfile) Button(
-                { editingProfile = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = MaterialTheme.shapes.small, colors = primaryButtonColors(),
-            ) { Text("Edit profile") }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("You", color = TextMuted, fontSize = 13.sp)
+                if (canEditProfile) OutlinedButton(
+                    { editingProfile = true },
+                    Modifier.heightIn(min = 38.dp),
+                    shape = MaterialTheme.shapes.small,
+                    colors = neutralOutlinedButtonColors(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) { Text("Edit profile") }
+            }
         } else {
             if (canInvite && choosingSpace && card.username != null && viewModel != null) Column(
                 Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()),

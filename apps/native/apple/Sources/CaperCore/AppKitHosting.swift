@@ -521,6 +521,12 @@ private enum AppKitWorkspaceDialogItem {
     private var draft: ProfileMessageDraft?
     private var dismissAction: ProfileDismissAction?
     private weak var anchor: NSView?
+    private var openedByHover = false
+    private var cardHovered = false
+    private var hoverOpenTask: Task<Void, Never>?
+    private var hoverCloseTask: Task<Void, Never>?
+    private var hoverMonitor: Any?
+    private var resignObserver: NSObjectProtocol?
     /// Set by the workspace: where focus goes when the card closes and its opener can't take it.
     public var focusComposer: (() -> Void)?
     /// Set by the workspace: shows the Block confirmation dialog.
@@ -529,9 +535,44 @@ private enum AppKitWorkspaceDialogItem {
     public init(model: AppModel) { self.model = model }
 
     public func show(author: ChatAuthor, relativeTo rect: NSRect, of view: NSView) {
+        show(author: author, relativeTo: rect, of: view, fromHover: false)
+    }
+
+    private func show(author: ChatAuthor, relativeTo rect: NSRect, of view: NSView, fromHover: Bool) {
         guard !author.isGuest else { return }
         show(MentionCard.resolve(author, members: model.detail?.members ?? [], people: model.people,
-            peers: model.directMessages.flatMap(\.people), account: model.account, viewerID: model.chat.viewerID), rect: rect, view: view)
+            peers: model.directMessages.flatMap(\.people), account: model.account, viewerID: model.chat.viewerID),
+            rect: rect, view: view, fromHover: fromHover)
+    }
+
+    public func hover(author: ChatAuthor?, entered: Bool, relativeTo rect: NSRect, of view: NSView) {
+        if !entered {
+            hoverOpenTask?.cancel(); hoverOpenTask = nil
+            if openedByHover, anchor === view { scheduleHoverClose() }
+            return
+        }
+        guard let author, !author.isGuest else { return }
+        hoverCloseTask?.cancel(); hoverCloseTask = nil
+        if let popover, popover.isShown {
+            if personID == author.id { return }
+            if !openedByHover { return }
+        }
+        hoverOpenTask?.cancel()
+        hoverOpenTask = Task { @MainActor [weak self, weak view] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self, let view, self.pointer(over: view) else { return }
+            self.hoverOpenTask = nil
+            if let popover = self.popover, popover.isShown, !self.openedByHover { return }
+            self.show(author: author, relativeTo: view.bounds, of: view, fromHover: true)
+        }
+    }
+
+    public func dismissHover() {
+        hoverOpenTask?.cancel(); hoverOpenTask = nil
+        guard openedByHover, let popover, popover.isShown, !isPointerOverPopover(),
+              dismissAction == nil, draft?.preventsImplicitDismissal != true else { return }
+        popover.animates = false
+        popover.close()
     }
 
     public func show(member: Member, relativeTo rect: NSRect, of view: NSView) {
@@ -542,23 +583,31 @@ private enum AppKitWorkspaceDialogItem {
         guard case let .user(id, username) = mention else { return }
         show(MentionCard.resolve(MentionPill(id: id, username: username), members: model.detail?.members ?? [],
             people: model.people, peers: model.directMessages.flatMap(\.people), account: model.account,
-            viewerID: model.chat.viewerID), rect: rect, view: view)
+            viewerID: model.chat.viewerID), rect: rect, view: view, fromHover: false)
     }
 
-    private func show(_ person: MentionCardPerson, rect: NSRect, view: NSView) {
+    private func show(_ person: MentionCardPerson, rect: NSRect, view: NSView, fromHover: Bool) {
         guard view.window != nil else { return }
+        hoverOpenTask?.cancel(); hoverOpenTask = nil
+        hoverCloseTask?.cancel(); hoverCloseTask = nil
         if let popover, popover.isShown {
             // Hover and click on the same pinner must not recreate their draft.
-            guard personID != person.id else { return }
+            if personID == person.id {
+                if !fromHover { promoteFromHover() }
+                return
+            }
             popover.animates = false
             popover.performClose(nil)
             guard !popover.isShown else { return }
         }
+        clearHoverTracking()
         let popover = NSPopover()
         self.popover = popover
         personID = person.id
         draft = model.profileMessageDraft(person: person)
         dismissAction = nil
+        openedByHover = fromHover
+        cardHovered = false
         popover.behavior = .transient
         popover.animates = !CaperAccessibility.reduceMotion
         popover.delegate = self
@@ -567,10 +616,102 @@ private enum AppKitWorkspaceDialogItem {
                 // Entrances animate, closing is instant on every motion setting.
                 popover?.animates = false
                 popover?.close()
-            }, dismissChanged: { [weak self] action in self?.dismissAction = action })
+            }, dismissChanged: { [weak self] action in self?.dismissAction = action },
+            hoverChanged: { [weak self] hovered in self?.cardHoverChanged(hovered) })
         popover.contentViewController = host
         anchor = view
         popover.show(relativeTo: rect, of: view, preferredEdge: .maxY)
+        if fromHover {
+            installHoverTracking()
+            if !isPointerOverAnchor() && !isPointerOverPopover() { scheduleHoverClose() }
+        }
+    }
+
+    private func pointer(over view: NSView) -> Bool {
+        guard let window = view.window, !view.isHiddenOrHasHiddenAncestor else { return false }
+        let point = view.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        return view.visibleRect.contains(point)
+    }
+
+    private func isPointerOverAnchor() -> Bool {
+        anchor.map { pointer(over: $0) } ?? false
+    }
+
+    private func isPointerOverPopover() -> Bool {
+        guard let popover, popover.isShown, let window = popover.contentViewController?.view.window else { return false }
+        return window.frame.contains(NSEvent.mouseLocation)
+    }
+
+    private func cardHoverChanged(_ hovered: Bool) {
+        cardHovered = hovered
+        guard openedByHover else { return }
+        if hovered {
+            hoverCloseTask?.cancel(); hoverCloseTask = nil
+        } else {
+            scheduleHoverClose()
+        }
+    }
+
+    private func installHoverTracking() {
+        if let hoverMonitor { NSEvent.removeMonitor(hoverMonitor); self.hoverMonitor = nil }
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver); self.resignObserver = nil }
+        hoverMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseExited, .leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, self.openedByHover, let popover = self.popover, popover.isShown else { return }
+                let popoverWindow = popover.contentViewController?.view.window
+                switch event.type {
+                case .leftMouseDown, .rightMouseDown:
+                    if event.window === popoverWindow { self.promoteFromHover() }
+                case .keyDown:
+                    if event.keyCode != 53, event.window === popoverWindow { self.promoteFromHover() }
+                case .scrollWheel:
+                    if !self.isPointerOverPopover() { self.dismissHover() }
+                default:
+                    if self.isPointerOverAnchor() || self.isPointerOverPopover() {
+                        self.hoverCloseTask?.cancel(); self.hoverCloseTask = nil
+                    } else if self.hoverCloseTask == nil {
+                        self.scheduleHoverClose()
+                    }
+                }
+            }
+            return event
+        }
+        resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismissHover() }
+        }
+    }
+
+    private func promoteFromHover() {
+        openedByHover = false
+        clearHoverTracking()
+    }
+
+    private func clearHoverTracking() {
+        hoverOpenTask?.cancel(); hoverOpenTask = nil
+        hoverCloseTask?.cancel(); hoverCloseTask = nil
+        if let hoverMonitor { NSEvent.removeMonitor(hoverMonitor); self.hoverMonitor = nil }
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver); self.resignObserver = nil }
+        openedByHover = false
+        cardHovered = false
+    }
+
+    private func scheduleHoverClose() {
+        guard openedByHover, popover?.isShown == true else { return }
+        hoverCloseTask?.cancel()
+        hoverCloseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let self, self.openedByHover, let popover = self.popover, popover.isShown else { return }
+            self.hoverCloseTask = nil
+            guard self.dismissAction == nil, self.draft?.preventsImplicitDismissal != true else { return }
+            let overAnchor = self.isPointerOverAnchor()
+            let overPopover = self.isPointerOverPopover()
+            if overAnchor || overPopover {
+                if overPopover && !self.cardHovered { self.scheduleHoverClose() }
+                return
+            }
+            popover.animates = false
+            popover.close()
+        }
     }
 
     public func popoverShouldClose(_ popover: NSPopover) -> Bool {
@@ -579,7 +720,10 @@ private enum AppKitWorkspaceDialogItem {
         // The close request can arrive with the press or its release.
         if let anchor, let window = anchor.window,
            [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type),
-           anchor.bounds.contains(anchor.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)) { return false }
+           anchor.bounds.contains(anchor.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)) {
+            promoteFromHover()
+            return false
+        }
         if let dismissAction { dismissAction.action(); return false }
         guard draft?.preventsImplicitDismissal != true else { return false }
         popover.animates = false
@@ -593,7 +737,10 @@ private enum AppKitWorkspaceDialogItem {
         closed.contentViewController = nil
         // A delayed old notification must never tear down its replacement.
         guard popover === closed else { return }
+        let wasHoverOpened = openedByHover
+        clearHoverTracking()
         popover = nil; personID = nil; draft = nil; dismissAction = nil
+        guard !wasHoverOpened else { return }
         // As on web, closing the card returns focus to its opener, or to the
         // composer when the opener can't take focus. A click that closed the
         // card into a field keeps that field, and a dialog the card opened

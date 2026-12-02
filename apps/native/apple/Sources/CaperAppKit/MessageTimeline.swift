@@ -102,6 +102,7 @@ enum PendingAction { case retry, edit, dismiss }
     var visibleMessagesChanged: ((Set<String>) -> Void)?
     var react: ((String, String) -> Void)?
     var openAuthor: ((ChatAuthor, NSView) -> Void)?
+    var hoverAuthor: ((ChatAuthor?, Bool, NSView) -> Void)?
     var openMention: ((MessageMention, NSView, NSRect) -> Void)?
     var openMessageLink: ((URL) -> Bool)?
     /// Text typed after a click in the history goes to the composer.
@@ -572,6 +573,7 @@ enum PendingAction { case retry, edit, dismiss }
         else {
             row = MessageCell()
             row.openAuthor = { [weak self] author, view in self?.openAuthor?(author, view) }
+            row.hoverAuthor = { [weak self] author, entered, view in self?.hoverAuthor?(author, entered, view) }
             row.body.openMention = { [weak self] mention, view, rect in self?.openMention?(mention, view, rect) }
             row.body.openMessageLink = { [weak self] url in self?.openMessageLink?(url) ?? false }
             row.body.typeToCompose = { [weak self] event in self?.typeToCompose?(event) ?? false }
@@ -707,6 +709,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var showsGuest = false
     private var arrivalGeneration = 0
     var openAuthor: ((ChatAuthor, NSView) -> Void)?
+    var hoverAuthor: ((ChatAuthor?, Bool, NSView) -> Void)?
     var messageMenu: ((ChatMessage, NSView) -> NSMenu?)?
     var messageAction: ((ChatMessage, MessageAction, NSView) -> Void)?
     var pendingAction: ((PendingMessage, PendingAction) -> Void)?
@@ -920,8 +923,10 @@ enum PendingAction { case retry, edit, dismiss }
         pinnedBy.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
         pinnedBy.imagePosition = .imageLeading
         pinnedBy.hoverChanged = { [weak self] entered in
-            guard entered, let self, let message = self.message, !message.isDeleted, let pin = message.pin else { return }
-            self.openAuthor?(pin.author, self.pinnedBy)
+            guard let self else { return }
+            if !entered { self.hoverAuthor?(nil, false, self.pinnedBy); return }
+            guard let message = self.message, !message.isDeleted, let pin = message.pin else { return }
+            self.hoverAuthor?(pin.author, true, self.pinnedBy)
         }
         pinFailure.textColor = NativeStyle.error
         pinFailure.maximumNumberOfLines = 2; pinFailure.lineBreakMode = .byWordWrapping

@@ -371,19 +371,25 @@ impl App {
         card.open.set_sensitive(!busy && state.token.is_some());
         card.close.set_sensitive(!busy);
         if profile.me {
-            card.details.append(&label("You", &["muted", "small"]));
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let you = label("You", &["muted", "small"]);
+            you.set_hexpand(true);
+            you.set_xalign(0.0);
+            you.set_valign(gtk::Align::Center);
+            row.append(&you);
             // As on the desktop, your own card edits your profile.
             if state.account.is_some() {
                 let edit = gtk::Button::with_label("Edit profile");
-                edit.add_css_class("primary");
+                edit.set_valign(gtk::Align::Center);
                 let weak = Rc::downgrade(self);
                 edit.connect_clicked(move |_| {
                     if let Some(app) = weak.upgrade() {
                         app.open_profile_editor();
                     }
                 });
-                card.details.append(&edit);
+                row.append(&edit);
             }
+            card.details.append(&row);
         }
         if can_invite && open.choosing_space {
             for space in &spaces {

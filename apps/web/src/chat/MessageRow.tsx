@@ -101,6 +101,7 @@ export interface RowActions {
   /** The click that ends a touch hold must not activate what opened under it. */
   suppressNextClick(): void;
   openAuthor(author: ChatAuthor, anchor: HTMLElement, focusOnOpen?: boolean): void;
+  hoverAuthor(author: ChatAuthor, anchor: HTMLElement, entered: boolean): void;
   openMention(user: MentionedUser, anchor: HTMLElement): void;
   openActions(messageId: string, anchor: HTMLElement, inThread: boolean): void;
   /** A second click on the open menu's own trigger closes it, like a toggle. */
@@ -222,7 +223,11 @@ export function PinMarker({
         aria-haspopup="dialog"
         onClick={(event) => actions.openAuthor(author, event.currentTarget)}
         onPointerEnter={(event) => {
-          if (event.pointerType === "mouse" && !isTouchLayout()) actions.openAuthor(author, event.currentTarget, false);
+          if (event.pointerType === "mouse" && !isTouchLayout()) actions.hoverAuthor(author, event.currentTarget, true);
+        }}
+        onPointerLeave={(event) => {
+          if (event.pointerType === "mouse" && !isTouchLayout())
+            actions.hoverAuthor(author, event.currentTarget, false);
         }}
         onPointerDown={(event) => {
           actions.cancelPress();

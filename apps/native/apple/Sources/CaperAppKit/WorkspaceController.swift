@@ -359,6 +359,9 @@ import CaperCore
         timeline.openAuthor = { [weak self] author, view in
             self?.profiles.show(author: author, relativeTo: view.bounds, of: view)
         }
+        timeline.hoverAuthor = { [weak self] author, entered, view in
+            self?.profiles.hover(author: author, entered: entered, relativeTo: view.bounds, of: view)
+        }
         timeline.openMention = { [weak self] mention, view, rect in
             self?.profiles.show(mention: mention, relativeTo: rect, of: view)
         }
@@ -463,7 +466,10 @@ import CaperCore
             guard let self else { return }
             self.reactionTooltip.hover(message, emoji: emoji, entered: entered, from: anchor, in: self.stage)
         }
-        timeline.dismissHover = { [weak self] in self?.reactionTooltip.close() }
+        timeline.dismissHover = { [weak self] in
+            self?.reactionTooltip.close()
+            self?.profiles.dismissHover()
+        }
         picker.onReactionTargetChanged = { [weak self] id in
             self?.timeline.setActiveMessageID(id)
         }
@@ -1317,6 +1323,9 @@ import CaperCore
     private func configurePin(_ row: MessageCell) {
         row.openAuthor = { [weak self] author, anchor in
             self?.profiles.show(author: author, relativeTo: anchor.bounds, of: anchor)
+        }
+        row.hoverAuthor = { [weak self] author, entered, anchor in
+            self?.profiles.hover(author: author, entered: entered, relativeTo: anchor.bounds, of: anchor)
         }
         row.body.openMention = { [weak self] mention, anchor, rect in
             self?.profiles.show(mention: mention, relativeTo: rect, of: anchor)

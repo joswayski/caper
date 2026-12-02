@@ -13,7 +13,7 @@ use crate::avatars::{self, Avatar};
 use crate::composer::{Composer, LINE};
 use crate::gfx::{fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
-use crate::overlay::{Rect, height, layout};
+use crate::overlay::{Rect, height, layout, width};
 use crate::theme::*;
 use crate::{App, EV_FOCUS, EV_SCREEN, list};
 use caper_client::mentions::Profile;
@@ -378,10 +378,14 @@ impl App {
             divider: None,
         };
         if v.profile.me {
-            geo.you = Some(y);
-            y += NOTE_H + GAP;
-            geo.parts.push((PPart::Edit, (PAD, y, inner, 36.0)));
-            y += 36.0 + GAP;
+            const EDIT_H: f32 = 30.0;
+            let edit_w = layout(g, "Edit profile", &g.formats.button, inner)
+                .map_or(96.0, |l| width(&l).ceil() + 24.0)
+                .min(inner);
+            geo.you = Some(y + (EDIT_H - NOTE_H) / 2.0);
+            geo.parts
+                .push((PPart::Edit, (PAD + inner - edit_w, y, edit_w, EDIT_H)));
+            y += EDIT_H + GAP;
         } else {
             if v.choosing {
                 for k in 0..v.spaces.len() {

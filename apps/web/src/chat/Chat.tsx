@@ -470,6 +470,12 @@ export default function Chat({
   }, [actionStatus?.key]);
   const [reactionSaves, setReactionSaves] = useState<Record<string, ReactionSave | undefined>>({});
   const [mentionCard, setMentionCard] = useState<MentionCardTarget>();
+  const hoverAuthorTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const cancelHoverAuthor = useCallback(() => {
+    clearTimeout(hoverAuthorTimer.current);
+    hoverAuthorTimer.current = undefined;
+  }, []);
+  useEffect(() => cancelHoverAuthor, [cancelHoverAuthor]);
   const [showPins, setShowPins] = useState(false);
   const [jumping, setJumping] = useState<string>();
   const [jumpError, setJumpError] = useState<string>();
@@ -481,9 +487,10 @@ export default function Chat({
   const [scrollTarget, setScrollTarget] = useState<string>();
   const [listWindow, setListWindow] = useState(0);
   const closePins = useCallback(() => {
+    cancelHoverAuthor();
     setMentionCard(undefined);
     setShowPins(false);
-  }, []);
+  }, [cancelHoverAuthor]);
   const [pinning, setPinning] = useState<Set<string>>(() => new Set());
   const [pinError, setPinError] = useState<{
     messageId: string;
@@ -509,6 +516,7 @@ export default function Chat({
     press.current = undefined;
   };
   useEffect(() => {
+    cancelHoverAuthor();
     setActionTarget(undefined);
     setReactorsTarget(undefined);
     setMentionCard(undefined);
@@ -2179,13 +2187,35 @@ export default function Chat({
     </button>
   );
   const openAuthor = (author: ChatAuthor, anchor: HTMLElement, focusOnOpen = true) => {
+    cancelHoverAuthor();
     setActionTarget(undefined);
     setMentionCard({
       person: mentionCardPerson(author, mentionDirectory, viewerId),
       anchor,
       drawer: isTouchLayout(),
       focusOnOpen,
+      hoverOpened: false,
     });
+  };
+  const hoverAuthor = (author: ChatAuthor, anchor: HTMLElement, entered: boolean) => {
+    cancelHoverAuthor();
+    if (!entered) return;
+    hoverAuthorTimer.current = setTimeout(() => {
+      hoverAuthorTimer.current = undefined;
+      if (!anchor.isConnected) return;
+      const person = mentionCardPerson(author, mentionDirectory, viewerId);
+      setMentionCard((current) => {
+        if (current && !current.hoverOpened) return current;
+        if (current && current.anchor === anchor && current.person.id === person.id) return current;
+        return {
+          person,
+          anchor,
+          drawer: false,
+          focusOnOpen: false,
+          hoverOpened: true,
+        };
+      });
+    }, 150);
   };
   const rowActions = useLatestActions<RowActions>({
     cancelPress,
@@ -2218,7 +2248,9 @@ export default function Chat({
       suppressClick.current = true;
     },
     openAuthor,
+    hoverAuthor,
     openMention: (user, anchor) => {
+      cancelHoverAuthor();
       setActionTarget(undefined);
       setMentionCard({
         person: mentionCardPerson(user, mentionDirectory, state.author?.id),

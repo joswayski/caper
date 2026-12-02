@@ -38,6 +38,8 @@ export interface MentionCardTarget {
   drawer: boolean;
   /** A mouse hover preview must not take keyboard focus. */
   focusOnOpen?: boolean;
+  /** Opened by hovering a pinned-by marker; dismisses when pointer leaves both anchor and card. */
+  hoverOpened?: boolean;
 }
 
 const redundantInvitation: Record<string, string | undefined> = {
@@ -81,6 +83,7 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
   const [status, setStatus] = useState<string>();
   const [composerState, setComposerState] = useState({ picking: false, sending: false });
   const [pictureAnchor, setPictureAnchor] = useState<HTMLElement>();
+  const [pinned, setPinned] = useState(!target.hoverOpened);
   const closePicture = useCallback(() => setPictureAnchor(undefined), []);
   const original = person.avatarAsset && pictureUrl(person.avatarUrl);
   const canMessage = !person.self && !blocked && !!onMessage && !!person.username;
@@ -88,6 +91,11 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
   const canBlock = !!onBlock && (blocked || (!person.admin && !person.team));
   const returnFocus = useRef(anchor);
   const composerInput = useRef<ComposerInput>(null);
+  const hoverCloseTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const anchorHovered = useRef(!!target.hoverOpened);
+  const cardHovered = useRef(false);
+  const pinnedRef = useRef(!target.hoverOpened);
+  const hoverActive = !!target.hoverOpened && !pinned && !drawer;
   const nodeId = useFloatingNodeId();
   const { refs, floatingStyles, context } = useFloating({
     nodeId,
@@ -107,6 +115,65 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
     }),
     useRole(context),
   ]);
+  const cancelHoverClose = useCallback(() => {
+    clearTimeout(hoverCloseTimer.current);
+    hoverCloseTimer.current = undefined;
+  }, []);
+  const pinCard = useCallback(() => {
+    pinnedRef.current = true;
+    cancelHoverClose();
+    setPinned(true);
+  }, [cancelHoverClose]);
+  const scheduleHoverClose = useCallback(() => {
+    if (pinnedRef.current) return;
+    cancelHoverClose();
+    hoverCloseTimer.current = setTimeout(() => {
+      hoverCloseTimer.current = undefined;
+      if (
+        pinnedRef.current ||
+        pictureAnchor ||
+        composerState.sending ||
+        composerState.picking ||
+        pending ||
+        choosingSpace
+      )
+        return;
+      if (anchorHovered.current || cardHovered.current) return;
+      onClose();
+    }, 200);
+  }, [cancelHoverClose, choosingSpace, composerState.picking, composerState.sending, onClose, pending, pictureAnchor]);
+  useEffect(() => {
+    const nextPinned = !target.hoverOpened;
+    pinnedRef.current = nextPinned;
+    setPinned(nextPinned);
+    anchorHovered.current = !!target.hoverOpened;
+    cardHovered.current = false;
+  }, [target.anchor, target.person.id, target.hoverOpened]);
+  useEffect(() => {
+    if (!hoverActive) {
+      cancelHoverClose();
+      return;
+    }
+    const onEnter = (event: PointerEvent) => {
+      if (event.pointerType !== "mouse" || pinnedRef.current) return;
+      anchorHovered.current = true;
+      cancelHoverClose();
+    };
+    const onLeave = (event: PointerEvent) => {
+      if (event.pointerType !== "mouse" || pinnedRef.current) return;
+      anchorHovered.current = false;
+      const related = event.relatedTarget as Node | null;
+      if (related && refs.floating.current?.contains(related)) return;
+      if (!cardHovered.current) scheduleHoverClose();
+    };
+    anchor.addEventListener("pointerenter", onEnter);
+    anchor.addEventListener("pointerleave", onLeave);
+    return () => {
+      anchor.removeEventListener("pointerenter", onEnter);
+      anchor.removeEventListener("pointerleave", onLeave);
+      cancelHoverClose();
+    };
+  }, [anchor, cancelHoverClose, hoverActive, refs.floating, scheduleHoverClose]);
   useEffect(() => {
     refs.setReference(anchor);
   }, [anchor, refs.setReference]);
@@ -165,7 +232,7 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
     <FloatingFocusManager
       context={context}
       disabled={!!pictureAnchor}
-      returnFocus={returnFocus}
+      returnFocus={hoverActive ? false : returnFocus}
       initialFocus={target.focusOnOpen === false ? -1 : canMessage && !drawer ? composerInput : 0}
       closeOnFocusOut={false}
     >
@@ -174,7 +241,26 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
         ref={refs.setFloating}
         style={drawer ? undefined : floatingStyles}
         aria-label={`Profile for ${title}`}
-        {...getFloatingProps()}
+        {...getFloatingProps({
+          onPointerEnter: (event) => {
+            if (!hoverActive || pinnedRef.current || event.pointerType !== "mouse") return;
+            cardHovered.current = true;
+            cancelHoverClose();
+          },
+          onPointerLeave: (event) => {
+            if (!hoverActive || pinnedRef.current || event.pointerType !== "mouse") return;
+            cardHovered.current = false;
+            const related = event.relatedTarget as Node | null;
+            if (related && anchor.contains(related)) return;
+            if (!anchorHovered.current) scheduleHoverClose();
+          },
+          onPointerDown: () => {
+            if (hoverActive) pinCard();
+          },
+          onFocus: () => {
+            if (hoverActive) pinCard();
+          },
+        })}
       >
         {drawer && <div className="chat-drawer-handle" aria-hidden="true" />}
         <div className="chat-mention-card-identity">
@@ -245,12 +331,12 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
           </div>
         </div>
         {person.self && (
-          <>
+          <div className="chat-mention-card-self-row">
             <p className="chat-mention-card-self">You</p>
             {canEditProfile() && (
               <button
                 type="button"
-                className="chat-mention-card-message chat-mention-card-edit"
+                className="chat-mention-card-edit"
                 onClick={() => {
                   onClose();
                   editProfile();
@@ -259,7 +345,7 @@ function MentionCardPanel({ target, onClose, onMessage, onBlock, spaces = [], ex
                 Edit profile
               </button>
             )}
-          </>
+          </div>
         )}
         {!person.self && !blocked && choosingSpace && (
           <ul className="chat-profile-spaces" aria-label="Spaces you can invite to">

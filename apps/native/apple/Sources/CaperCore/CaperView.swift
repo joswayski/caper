@@ -6245,12 +6245,15 @@ struct MentionCardView: View {
                     }
                 }
                 if person.isSelf {
-                    Text("You").font(CaperTheme.font(13)).foregroundStyle(CaperTheme.muted)
-                        .accessibilityIdentifier("mention-card-you")
-                    if model.account?.id == person.id {
-                        Button("Edit profile") { editingProfile = true }
-                            .buttonStyle(CaperPrimaryButton())
-                            .accessibilityIdentifier("mention-card-edit-profile")
+                    HStack(spacing: 12) {
+                        Text("You").font(CaperTheme.font(13)).foregroundStyle(CaperTheme.muted)
+                            .accessibilityIdentifier("mention-card-you")
+                        Spacer(minLength: 0)
+                        if model.account?.id == person.id {
+                            Button("Edit profile") { editingProfile = true }
+                                .buttonStyle(CaperSecondaryButton(minHeight: 30))
+                                .accessibilityIdentifier("mention-card-edit-profile")
+                        }
                     }
                 } else {
                     if choosingSpace, !blocked, person.username != nil {

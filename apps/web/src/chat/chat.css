@@ -2301,10 +2301,41 @@ button.chat-mention-card-avatar {
   opacity: 0.6;
   cursor: wait;
 }
+.chat-mention-card-self-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 .chat-mention-card-edit {
-  width: 100%;
-  margin-top: 10px;
-  text-align: center;
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  background: var(--surface-raised);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
+}
+.chat-mention-card-edit:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .chat-mention-card-edit:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+}
+@media (pointer: coarse) {
+  .chat-mention-card-edit {
+    min-height: 38px;
+    padding: 8px 14px;
+  }
 }
 .chat-mention-card-action {
   display: flex;

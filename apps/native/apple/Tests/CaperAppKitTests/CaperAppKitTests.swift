@@ -1468,6 +1468,10 @@ import XCTest
         let profileDraft = app.textViews["mention-card-composer"]
         XCTAssertTrue(profileDraft.waitForExistence(timeout: 5))
         XCTAssertEqual(shownText(app.staticTexts["mention-card-username"]), "@maya", "Hover must open the pinner, not the message's owner")
+        quick.hover()
+        XCTAssertTrue(profileDraft.waitForNonExistence(timeout: 5), "Moving away from Pinned by must dismiss a hover-opened card")
+        badge.hover()
+        XCTAssertTrue(profileDraft.waitForExistence(timeout: 5))
         let privateDraft = "TEST FIXTURE — retain the pinner’s profile draft"
         profileDraft.click(); profileDraft.typeText(privateDraft)
         capture("pinner hover opens profile with independent draft wide", app: app)

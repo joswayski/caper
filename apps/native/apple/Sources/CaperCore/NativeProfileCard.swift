@@ -18,11 +18,26 @@ private func profilePictureRequest(_ person: MentionCardPerson) -> MediaViewerRe
 #if os(macOS)
 import AppKit
 
+private final class ProfileHoverView: NSView {
+    var hoverChanged: ((Bool) -> Void)?
+    private var tracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeAlways], owner: self, userInfo: nil)
+        tracking = area; addTrackingArea(area)
+    }
+    override func mouseEntered(with event: NSEvent) { hoverChanged?(true) }
+    override func mouseExited(with event: NSEvent) { hoverChanged?(false) }
+}
+
 @MainActor final class AppKitProfileCard: NSViewController {
     private let state: NativeProfileActions
     private let close: () -> Void
     private let requestBlock: (BlockTarget) -> Void
     private let dismissChanged: (ProfileDismissAction?) -> Void
+    private let hoverChanged: ((Bool) -> Void)?
     private let observation = AppKitObservation()
     private let body = AppKitKit.stack([], spacing: 12)
     private let choices = AppKitKit.stack([], spacing: 6)
@@ -39,14 +54,17 @@ import AppKit
     private var chrome: [NSView] = []
 
     init(model: AppModel, person: MentionCardPerson, requestBlock: @escaping (BlockTarget) -> Void,
-         close: @escaping () -> Void, dismissChanged: @escaping (ProfileDismissAction?) -> Void) {
+         close: @escaping () -> Void, dismissChanged: @escaping (ProfileDismissAction?) -> Void,
+         hoverChanged: ((Bool) -> Void)? = nil) {
         state = NativeProfileActions(model: model, person: person, close: close)
-        self.close = close; self.requestBlock = requestBlock; self.dismissChanged = dismissChanged
+        self.close = close; self.requestBlock = requestBlock; self.dismissChanged = dismissChanged; self.hoverChanged = hoverChanged
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: state.person.isSelf ? 280 : 320, height: 240))
+        let root = ProfileHoverView(frame: NSRect(x: 0, y: 0, width: state.person.isSelf ? 280 : 320, height: 140))
+        root.hoverChanged = hoverChanged
+        view = root
         view.wantsLayer = true; view.layer?.backgroundColor = AppKitKit.surface.cgColor
         view.setAccessibilityElement(true); view.setAccessibilityRole(.group); view.setAccessibilityIdentifier("mention-card")
         let person = state.person
@@ -67,22 +85,55 @@ import AppKit
         }
         let title = AppKitKit.label(person.title, size: 15, weight: .bold, wraps: false)
         title.setAccessibilityIdentifier("mention-card-title")
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let subtitle = AppKitKit.label(person.subtitle ?? "", size: 13, color: AppKitKit.muted, wraps: false)
         subtitle.setAccessibilityIdentifier("mention-card-username"); subtitle.isHidden = person.subtitle == nil
+        subtitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let identity = AppKitKit.stack([title, subtitle], spacing: 2)
+        identity.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        identity.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         more = icon("ellipsis", label: "More profile actions", id: "mention-card-more") { [weak self] in self?.showMore() }
         message = icon("bubble.left", label: "Open conversation", id: "mention-card-message") { [state] in Task { await state.openConversation() } }
         done = icon("xmark", label: "Close profile", id: "mention-card-close") { [weak self] in
             guard let self, !self.state.draft.preventsImplicitDismissal else { return }; close()
         }
-        let header = NSStackView(views: [picture, identity, more, message, done]); header.orientation = .horizontal; header.spacing = 6
-        let you = AppKitKit.label("You", size: 13, color: AppKitKit.muted); you.isHidden = !person.isSelf
+        let actions = NSStackView(views: [more, message, done])
+        actions.orientation = .horizontal; actions.spacing = 2; actions.alignment = .centerY
+        actions.detachesHiddenViews = true
+        actions.setContentHuggingPriority(.required, for: .horizontal)
+        actions.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let header = NSView(); header.translatesAutoresizingMaskIntoConstraints = false
+        for subview in [picture, identity, actions] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            picture.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            picture.topAnchor.constraint(equalTo: header.topAnchor),
+            picture.bottomAnchor.constraint(lessThanOrEqualTo: header.bottomAnchor),
+            identity.leadingAnchor.constraint(equalTo: picture.trailingAnchor, constant: 12),
+            identity.centerYAnchor.constraint(equalTo: picture.centerYAnchor),
+            identity.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -8),
+            actions.topAnchor.constraint(equalTo: header.topAnchor),
+            actions.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            header.heightAnchor.constraint(greaterThanOrEqualTo: picture.heightAnchor),
+        ])
+        let you = AppKitKit.label("You", size: 13, color: AppKitKit.muted, wraps: false)
         you.setAccessibilityIdentifier("mention-card-you")
-        let edit = AppKitKitButton("Edit profile", kind: .primary) { [weak self] in self?.editProfile() }
+        let edit = AppKitKitButton("Edit profile", kind: .secondary) { [weak self] in self?.editProfile() }
+        edit.minimumHeight = 30
         edit.setAccessibilityIdentifier("mention-card-edit-profile"); edit.isHidden = !person.isSelf || state.model.account?.id != person.id
+        edit.setContentHuggingPriority(.required, for: .horizontal)
+        edit.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let selfSpacer = NSView(); selfSpacer.translatesAutoresizingMaskIntoConstraints = false
+        selfSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        selfSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let selfRow = NSStackView(views: [you, selfSpacer, edit])
+        selfRow.orientation = .horizontal; selfRow.alignment = .centerY; selfRow.spacing = 8
+        selfRow.detachesHiddenViews = true; selfRow.isHidden = !person.isSelf
         status.setAccessibilityIdentifier("mention-card-status"); error.setAccessibilityIdentifier("mention-card-error")
         choices.setAccessibilityLabel("Spaces you own")
-        chrome = [header, you, edit, choices, status, error]
+        chrome = [header, selfRow, choices, status, error]
         for row in chrome { body.addArrangedSubview(row); AppKitKit.fillWidth(row, of: body) }
         let scroll = appKitKitScroll(body, insets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16))
         view.addSubview(scroll)
@@ -105,7 +156,7 @@ import AppKit
         super.viewDidLayout()
         guard overlay == nil else { return }
         let next = composerSize.map { CGSize(width: $0.width + 32, height: $0.height + 32) }
-            ?? CGSize(width: state.person.isSelf ? 280 : 320, height: min(620, max(140, body.fittingSize.height + 32)))
+            ?? CGSize(width: state.person.isSelf ? 280 : 320, height: min(620, max(112, ceil(body.fittingSize.height) + 32)))
         if preferredContentSize != next { preferredContentSize = next }
     }
     private func icon(_ symbol: String, label: String, id: String, action: @escaping () -> Void) -> AppKitKitButton {
@@ -113,7 +164,8 @@ import AppKit
         if !symbol.isEmpty {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             button.imagePosition = .imageOnly; button.contentTintColor = AppKitKit.muted
-            NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 28), button.heightAnchor.constraint(equalToConstant: 32)])
+            button.layer?.cornerRadius = 14
+            NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 28), button.heightAnchor.constraint(equalToConstant: 28)])
         }
         button.setAccessibilityLabel(label); button.setAccessibilityIdentifier(id); button.toolTip = label
         return button
@@ -262,6 +314,8 @@ import Observation
         let subtitle = UIKitMessageDialog.label(person.subtitle ?? "", size: 13)
         subtitle.accessibilityIdentifier = "mention-card-username"; subtitle.isHidden = person.subtitle == nil; subtitle.numberOfLines = 1
         let identity = UIStackView(arrangedSubviews: [title, subtitle]); identity.axis = .vertical; identity.spacing = 2
+        identity.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        identity.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         more = icon("ellipsis", label: "More profile actions", id: "mention-card-more", action: {})
         more.showsMenuAsPrimaryAction = true
         message = icon("bubble.left", label: "Open conversation", id: "mention-card-message") { [weak self] in
@@ -270,14 +324,35 @@ import Observation
         done = icon("xmark", label: "Close profile", id: "mention-card-close") { [weak self] in
             guard let self, !self.state.draft.preventsImplicitDismissal else { return }; self.dismiss(animated: true)
         }
-        let header = UIStackView(arrangedSubviews: [picture, identity, more, message, done]); header.spacing = 6; header.alignment = .center
-        let you = UIKitMessageDialog.label("You"); you.accessibilityIdentifier = "mention-card-you"; you.isHidden = !person.isSelf
-        let edit = UIKitMessageDialog.button("Edit profile", primary: true) { [weak self] in self?.editProfile() }
+        let actions = UIStackView(arrangedSubviews: [more, message, done]); actions.spacing = 2; actions.alignment = .center
+        actions.setContentHuggingPriority(.required, for: .horizontal)
+        actions.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [picture, identity, actions]); header.spacing = 12; header.alignment = .center
+        let you = UIKitMessageDialog.label("You"); you.accessibilityIdentifier = "mention-card-you"
+        you.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        var editConfig = UIButton.Configuration.filled()
+        editConfig.title = "Edit profile"; editConfig.cornerStyle = .fixed
+        editConfig.background.cornerRadius = CaperTheme.Radius.control
+        editConfig.background.strokeColor = UIColor(CaperTheme.border); editConfig.background.strokeWidth = 1
+        editConfig.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
+        editConfig.baseBackgroundColor = UIColor(CaperTheme.raised)
+        editConfig.baseForegroundColor = UIColor(CaperTheme.text)
+        editConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var attributes = incoming
+            attributes.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont(name: "Figtree-Bold", size: 13) ?? .systemFont(ofSize: 13, weight: .semibold))
+            return attributes
+        }
+        let edit = UIButton(configuration: editConfig, primaryAction: UIAction { [weak self] _ in self?.editProfile() })
+        edit.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
         edit.accessibilityIdentifier = "mention-card-edit-profile"; edit.isHidden = !person.isSelf || model.account?.id != person.id
+        edit.setContentHuggingPriority(.required, for: .horizontal)
+        edit.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let selfRow = UIStackView(arrangedSubviews: [you, edit]); selfRow.spacing = 12; selfRow.alignment = .center
+        selfRow.isHidden = !person.isSelf
         choices.axis = .vertical; choices.spacing = 6; choices.accessibilityLabel = "Spaces you own"
         status.accessibilityIdentifier = "mention-card-status"; error.accessibilityIdentifier = "mention-card-error"
         body.axis = .vertical; body.spacing = 12
-        [header, you, edit, choices, status, error].forEach { body.addArrangedSubview($0) }
+        [header, selfRow, choices, status, error].forEach { body.addArrangedSubview($0) }
         let scroll = UIScrollView(); scroll.keyboardDismissMode = .interactive
         scroll.translatesAutoresizingMaskIntoConstraints = false; body.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll); scroll.addSubview(body)
@@ -330,7 +405,7 @@ import Observation
             return
         }
         let width: CGFloat = 360
-        let next = editor != nil ? CGSize(width: 540, height: 620) : CGSize(width: width, height: min(620, max(160, ceil(
+        let next = editor != nil ? CGSize(width: 540, height: 620) : CGSize(width: width, height: min(620, max(120, ceil(
             body.systemLayoutSizeFitting(CGSize(width: width - 32, height: 0), withHorizontalFittingPriority: .required,
                                          verticalFittingPriority: .fittingSizeLevel).height) + 32)))
         if preferredContentSize != next { preferredContentSize = next }
