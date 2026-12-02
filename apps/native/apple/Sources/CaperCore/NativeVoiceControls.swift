@@ -450,10 +450,19 @@ import UIKit
             breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             dot.layer.add(breathe, forKey: "breathe")
         } else if !live { dot.layer.removeAnimation(forKey: "breathe") }
-        // While held the finger is the control: releasing stops, so Discard
-        // keeps its place but steps out.
-        discard.alpha = recorder.holding ? 0 : 1; discard.isUserInteractionEnabled = !recorder.holding
-        discard.accessibilityElementsHidden = recorder.holding
+        // While a finger is on the microphone it is the control (releasing a
+        // hold stops), so Discard keeps its place but stays out of sight, also
+        // in a press's first moments before it is known to be a tap or a hold,
+        // so it never appears only to vanish. A tap or the lock eases it in.
+        let offersDiscard = recorder.handsFree || settling != nil
+        if (discard.alpha == 1) != offersDiscard {
+            let show = { self.discard.alpha = offersDiscard ? 1 : 0; self.discard.transform = offersDiscard ? .identity : CGAffineTransform(scaleX: 0.8, y: 0.8) }
+            if offersDiscard, window != nil, !CaperAccessibility.reduceMotion {
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction], animations: show)
+            } else { show() }
+        }
+        discard.isUserInteractionEnabled = offersDiscard
+        discard.accessibilityElementsHidden = !offersDiscard
         discard.accessibilityIdentifier = "\(target.identifier)-discard"
         discard.accessibilityLabel = recorder.dictating ? VoiceMessage.discardDictationLabel : VoiceMessage.discardLabel
         if kind == .bar { accessibilityIdentifier = "\(target.identifier)-recording"; accessibilityLabel = recorder.dictating ? "Dictating" : "Recording voice message" }
@@ -619,6 +628,7 @@ import UIKit
     private let session: NativeVoiceSession
     private var start: CGPoint?
     private var finishing = false
+    private var glyphKey: String?
     private let face = CALayer()
     private let ring = CAShapeLayer()
     private let lock = UIKitVoiceLock(frame: .zero)
@@ -686,12 +696,28 @@ import UIKit
         alpha = isEnabled || busy ? 1 : 0.45
         let ink = UIColor(stopping ? CaperTheme.onAction : recording ? CaperTheme.text : CaperTheme.muted)
         let image = stopping ? (recorder.dictating ? Self.check : Self.stopSquare) : Self.microphone
-        glyph.image = busy ? nil : image?.withTintColor(ink, renderingMode: .alwaysOriginal)
+        // Mic, check and stop cross-fade rather than swap (only when the glyph changes:
+        // render runs on every tick of the timer).
+        let key = busy ? "busy" : "\(ink)|\(stopping)|\(recorder.dictating)|\(recording)"
+        if key != glyphKey {
+            let nextGlyph = busy ? nil : image?.withTintColor(ink, renderingMode: .alwaysOriginal)
+            let animated = glyphKey != nil && glyph.image != nil && nextGlyph != nil
+            glyphKey = key
+            if animated, window != nil, !CaperAccessibility.reduceMotion {
+                UIView.transition(with: glyph, duration: 0.18, options: [.transitionCrossDissolve, .curveEaseInOut, .allowUserInteraction]) { self.glyph.image = nextGlyph }
+            } else { glyph.image = nextGlyph }
+        }
         spinner.color = UIColor(CaperTheme.muted)
         if busy { spinner.startAnimating() } else { spinner.stopAnimating() }
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        face.backgroundColor = (stopping ? UIColor(CaperTheme.action) : recording ? UIColor(CaperTheme.terracotta) : .clear).cgColor
-        CATransaction.commit()
+        // The face eases between idle, held green and chalk Done/Stop instead of snapping.
+        let faceColor = (stopping ? UIColor(CaperTheme.action) : recording ? UIColor(CaperTheme.terracotta) : .clear).cgColor
+        if face.backgroundColor != faceColor {
+            CATransaction.begin()
+            if CaperAccessibility.reduceMotion || window == nil { CATransaction.setDisableActions(true) }
+            else { CATransaction.setAnimationDuration(0.2); CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.45, 0, 0.2, 1)) }
+            face.backgroundColor = faceColor
+            CATransaction.commit()
+        }
         let pulsing = stopping && recorder.phase == .recording && !CaperAccessibility.reduceMotion
         if pulsing, ring.animation(forKey: "pulse") == nil {
             let grow = CABasicAnimation(keyPath: "transform.scale"); grow.fromValue = 1; grow.toValue = 1.45

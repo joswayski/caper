@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AudioLines, Check, ChevronUp, CircleAlert, LockKeyhole, Mic, RotateCcw, Square, Trash2 } from "lucide-react";
 import { haptics } from "../haptics.ts";
 import { callAudio } from "../media/call-audio.ts";
@@ -55,6 +55,12 @@ function themeRgb(context: CanvasRenderingContext2D, color: string): number[] {
   return (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
 }
 
+/** The bar's height changes (opening, closing, words wrapping onto a new
+ * line) glide with a gentle ease in and out instead of jumping. */
+const BAR_OPEN_MS = 280;
+const BAR_CLOSE_MS = 200;
+const BAR_EASE = "cubic-bezier(0.45, 0, 0.2, 1)";
+
 const touchLayout = () => window.matchMedia("(max-width: 760px), (pointer: coarse)").matches;
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -108,6 +114,9 @@ export function useVoiceRecorder({
   const [lift, setLift] = useState(0);
   const [error, setError] = useState<string>();
   const [hint, setHint] = useState<string>();
+  /** The bar is folding away after recording ended. */
+  const [leaving, setLeaving] = useState(false);
+  const lastBar = useRef<ReactNode>(null);
   const recorder = useRef<VoiceRecorder>(undefined);
   const session = useRef(0);
   const hold = useRef<{
@@ -500,80 +509,93 @@ export function useVoiceRecorder({
   const processing = recorder.current?.processing;
   const dictating = intent === "dictate";
   const barWords = settling?.words ?? (dictating ? words : "");
-  const bar =
-    !active && !settling ? null : (
-      <div
-        className="chat-voice-recorder"
-        data-mode={mode}
-        data-intent={intent}
-        data-processing={processing}
-        role="group"
-        aria-label={dictating ? "Dictating" : "Recording voice message"}
-        // Its buttons never take focus from the draft, so a phone keyboard stays open.
-        onMouseDown={(event) => event.preventDefault()}
-      >
-        {barWords && (
-          <p className="chat-voice-words" aria-live="polite">
-            <span>{barWords}</span>
-          </p>
-        )}
-        {mode === "hold" && (
-          <span className="chat-voice-release" aria-hidden="true">
-            {releaseLabel} · Slide up to lock
-          </span>
-        )}
-        <button
-          type="button"
-          className="chat-voice-discard"
-          aria-label={dictating ? "Discard dictation" : "Discard voice message"}
-          title="Discard (Esc)"
-          onClick={() => {
-            if (!settling) return discard();
-            transcribing.current?.abort();
-            setDictation(undefined);
-          }}
-        >
-          <Trash2 size={16} aria-hidden="true" />
-        </button>
-        <span className="chat-voice-dot" data-live={phase === "recording" || undefined} aria-hidden="true" />
-        <span className="chat-voice-elapsed" role="timer" aria-label={`Recording ${time}`}>
-          {phase === "starting" ? "Starting…" : time}
+  const open = active || !!settling;
+  const current = !open ? null : (
+    <div
+      className="chat-voice-recorder"
+      data-mode={mode}
+      data-intent={intent}
+      data-processing={processing}
+      role="group"
+      aria-label={dictating ? "Dictating" : "Recording voice message"}
+      // Its buttons never take focus from the draft, so a phone keyboard stays open.
+      onMouseDown={(event) => event.preventDefault()}
+    >
+      {barWords && (
+        <p className="chat-voice-words" aria-live="polite">
+          <span>{barWords}</span>
+        </p>
+      )}
+      {mode === "hold" && (
+        <span className="chat-voice-release" aria-hidden="true">
+          {releaseLabel} · Slide up to lock
         </span>
-        <canvas ref={meter} className="chat-voice-levels" aria-hidden="true" />
-        {/* Touch holds the microphone for a voice message instead. */}
-        {dictating && !settling && !touchLayout() && (
-          <button
-            type="button"
-            className="chat-voice-as-note"
-            title={
-              voiceBlocked ??
-              (voice?.sendOnStop ? "Stop and send as a voice message" : "Stop and keep as a voice message")
-            }
-            disabled={phase !== "recording" || !!voiceBlocked}
-            onClick={() => void finish(!touchLayout(), "voice")}
-          >
-            <AudioLines size={14} aria-hidden="true" />
-            Voice note
-          </button>
-        )}
+      )}
+      <button
+        type="button"
+        className="chat-voice-discard"
+        aria-label={dictating ? "Discard dictation" : "Discard voice message"}
+        title="Discard (Esc)"
+        onClick={() => {
+          if (!settling) return discard();
+          transcribing.current?.abort();
+          setDictation(undefined);
+        }}
+      >
+        <Trash2 size={16} aria-hidden="true" />
+      </button>
+      <span className="chat-voice-dot" data-live={phase === "recording" || undefined} aria-hidden="true" />
+      <span className="chat-voice-elapsed" role="timer" aria-label={`Recording ${time}`}>
+        {phase === "starting" ? "Starting…" : time}
+      </span>
+      <canvas ref={meter} className="chat-voice-levels" aria-hidden="true" />
+      {/* Touch holds the microphone for a voice message instead. */}
+      {dictating && !settling && !touchLayout() && (
         <button
           type="button"
-          className="chat-voice-stop"
-          aria-label={dictating ? "Done, insert text" : "Stop recording"}
-          title={dictating ? "Insert text (Enter)" : voice?.sendOnStop ? "Stop and send (Enter)" : "Stop (Enter)"}
-          disabled={phase !== "recording"}
-          onClick={() => void finish(!touchLayout(), intent)}
+          className="chat-voice-as-note"
+          title={
+            voiceBlocked ??
+            (voice?.sendOnStop ? "Stop and send as a voice message" : "Stop and keep as a voice message")
+          }
+          disabled={phase !== "recording" || !!voiceBlocked}
+          onClick={() => void finish(!touchLayout(), "voice")}
         >
-          {settling ? (
-            <span className="chat-spinner" aria-hidden="true" />
-          ) : dictating ? (
-            <Check size={16} strokeWidth={2.5} aria-hidden="true" />
-          ) : (
-            <Square size={12} fill="currentColor" aria-hidden="true" />
-          )}
+          <AudioLines size={14} aria-hidden="true" />
+          Voice note
         </button>
-      </div>
-    );
+      )}
+      <button
+        type="button"
+        className="chat-voice-stop"
+        aria-label={dictating ? "Done, insert text" : "Stop recording"}
+        title={dictating ? "Insert text (Enter)" : voice?.sendOnStop ? "Stop and send (Enter)" : "Stop (Enter)"}
+        disabled={phase !== "recording"}
+        onClick={() => void finish(!touchLayout(), intent)}
+      >
+        {settling ? (
+          <span className="chat-spinner" aria-hidden="true" />
+        ) : dictating ? (
+          <Check size={16} strokeWidth={2.5} aria-hidden="true" />
+        ) : (
+          <Square size={12} fill="currentColor" aria-hidden="true" />
+        )}
+      </button>
+    </div>
+  );
+  // Closing keeps the bar's last look while it fades and folds away.
+  if (current) lastBar.current = current;
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    setLeaving(!open);
+  }
+  const bar =
+    open || leaving ? (
+      <VoiceBarSlot leaving={!open} onLeft={() => setLeaving(false)}>
+        {current ?? lastBar.current}
+      </VoiceBarSlot>
+    ) : null;
 
   const notice = (
     <>
@@ -656,4 +678,76 @@ export function useVoiceRecorder({
     </>
   );
   return { button: micButton, bar, notice, active };
+}
+
+/**
+ * Holds the recording bar above the draft. Its height follows the bar's with
+ * an ease in and out, so the composer grows smoothly as the bar opens and as
+ * the words wrap onto new lines; `leaving` (showing the bar's last look) fades
+ * and folds it away, then calls `onLeft`.
+ */
+function VoiceBarSlot({ leaving, onLeft, children }: { leaving: boolean; onLeft: () => void; children: ReactNode }) {
+  const slot = useRef<HTMLDivElement>(null);
+  const closing = useRef(leaving);
+  closing.current = leaving;
+  const left = useRef(onLeft);
+  left.current = onLeft;
+  useLayoutEffect(() => {
+    const element = slot.current;
+    const content = element?.firstElementChild as HTMLElement | null;
+    if (!element || !content) return;
+    let shown = 0;
+    let running: Animation | undefined;
+    const observer = new ResizeObserver(() => {
+      if (closing.current) return;
+      const to = content.offsetHeight + parseFloat(getComputedStyle(content).marginBottom || "0");
+      // From wherever a running glide has got to.
+      const from = running ? element.getBoundingClientRect().height : shown;
+      shown = to;
+      running?.cancel();
+      if (reducedMotion() || Math.abs(from - to) < 1) return;
+      element.style.overflow = "clip";
+      const animation = element.animate([{ height: `${from}px` }, { height: `${to}px` }], {
+        duration: BAR_OPEN_MS,
+        easing: BAR_EASE,
+      });
+      running = animation;
+      animation.onfinish = () => {
+        if (running !== animation) return;
+        running = undefined;
+        element.style.overflow = "";
+      };
+    });
+    observer.observe(content);
+    return () => {
+      observer.disconnect();
+      running?.cancel();
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const element = slot.current;
+    if (!leaving || !element) return;
+    if (reducedMotion()) {
+      left.current();
+      return;
+    }
+    element.style.overflow = "clip";
+    const animation = element.animate(
+      [
+        { height: `${element.getBoundingClientRect().height}px`, opacity: 1 },
+        { height: "0px", opacity: 0 },
+      ],
+      { duration: BAR_CLOSE_MS, easing: BAR_EASE, fill: "forwards" },
+    );
+    animation.onfinish = () => left.current();
+    return () => {
+      animation.cancel();
+      element.style.overflow = "";
+    };
+  }, [leaving]);
+  return (
+    <div ref={slot} className="chat-voice-slot" data-leaving={leaving || undefined} inert={leaving}>
+      {children}
+    </div>
+  );
 }

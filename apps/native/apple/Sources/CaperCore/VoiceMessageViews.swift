@@ -1019,39 +1019,40 @@ struct VoiceDraftChip: View {
     var body: some View {
         let note = attachment
         let playing = player.isPlaying(note)
-        ZStack(alignment: .topTrailing) {
-            VStack(alignment: .leading, spacing: 6) {
-                VoicePlayButton(playing: playing, size: 28) { player.toggle(note, chat: nil) }
-                    .frame(width: 28, height: 28)
-                VoiceProgressWaveform(attachment: note, height: 18)
-                Text(status ?? VoiceDuration.playerLabel(durationMs: durationMs, elapsedMs: player.elapsed(for: note)))
-                    .font(CaperTheme.font(11, weight: .medium)).monospacedDigit()
-                    .foregroundStyle(failed ? CaperTheme.terracottaBright : CaperTheme.muted)
-                    .lineLimit(1)
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(CaperTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.item))
-            .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.item).stroke(failed ? CaperTheme.terracotta : CaperTheme.border))
-            HStack(spacing: 2) {
-                if let retry {
-                    Button(action: retry) {
-                        CaperIcon(name: "rotate-ccw", size: 12).frame(width: 24, height: 24).background(Circle().fill(CaperTheme.raised))
-                    }
-                    .buttonStyle(.plain).help("Retry upload").accessibilityLabel("Retry voice message upload")
+        // One capsule: play, waveform and length, with Retry and a quiet round Remove inside it.
+        HStack(spacing: 10) {
+            VoicePlayButton(playing: playing, size: 30) { player.toggle(note, chat: nil) }
+                .frame(width: 30, height: 30)
+            VoiceProgressWaveform(attachment: note, height: 22)
+                .frame(maxWidth: .infinity)
+            Text(status ?? VoiceDuration.playerLabel(durationMs: durationMs, elapsedMs: player.elapsed(for: note)))
+                .font(CaperTheme.font(12, weight: .medium)).monospacedDigit()
+                .foregroundStyle(failed ? CaperTheme.terracottaBright : CaperTheme.muted)
+                .lineLimit(1).fixedSize()
+            if let retry {
+                Button(action: retry) {
+                    CaperIcon(name: "rotate-ccw", size: 14).frame(width: 32, height: 32).contentShape(Circle())
                 }
-                if removable {
-                    Button(action: remove) {
-                        CaperIcon(name: "x", size: 12).frame(width: 24, height: 24).background(Circle().fill(CaperTheme.raised))
-                    }
-                    .buttonStyle(.plain).help("Remove voice message").accessibilityLabel("Remove voice message")
-                    .accessibilityIdentifier("voice-draft-remove")
-                }
+                .buttonStyle(.plain).foregroundStyle(CaperTheme.text)
+                .help("Retry upload").accessibilityLabel("Retry voice message upload")
             }
-            .foregroundStyle(CaperTheme.text)
-            .padding(4)
+            if removable {
+                Button(action: remove) {
+                    CaperIcon(name: "x", size: 14).frame(width: 32, height: 32).contentShape(Circle())
+                        #if os(iOS)
+                        .frame(minWidth: 40, minHeight: 40)
+                        #endif
+                }
+                .buttonStyle(.plain).foregroundStyle(CaperTheme.muted)
+                .help("Remove voice message").accessibilityLabel("Remove voice message")
+                .accessibilityIdentifier("voice-draft-remove")
+            }
         }
+        .padding(.leading, 6).padding(.trailing, removable || retry != nil ? 2 : 14).padding(.vertical, 5)
+        .frame(maxWidth: 320, minHeight: 48)
+        .background(Capsule().fill(CaperTheme.surface))
+        .overlay(Capsule().stroke(failed ? CaperTheme.terracotta : CaperTheme.border))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onDisappear { if player.isCurrent(note) { player.stop() } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Voice message, \(VoiceDuration.format(ms: durationMs))\(status.map { ", \($0)" } ?? "")")

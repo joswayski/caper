@@ -19,6 +19,13 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -491,12 +498,14 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
     val levels = remember(draft.waveform) { VoiceMessages.decodeWaveform(draft.waveform) }
     DisposableEffect(id) { onDispose { VoicePlayback.stop(id) } }
     Row(
-        Modifier.entrance(MOTION_BASE, scale = 0.94f).widthIn(max = 320.dp).fillMaxWidth().heightIn(min = 52.dp)
-            .background(Surface, CardShape)
-            .border(1.dp, if (draft.error != null) ErrorText.copy(alpha = 0.6f) else Border, CardShape)
+        // One capsule, as on web and iPhone: play, waveform and length on one line (a status
+        // under the waveform only while uploading or failed), a quiet round Remove inside it.
+        Modifier.entrance(MOTION_BASE, dy = 6.dp, scale = 0.98f).widthIn(max = 320.dp).fillMaxWidth().heightIn(min = 52.dp)
+            .background(SurfaceComposer, RoundedCornerShape(percent = 50))
+            .border(1.dp, if (draft.error != null) ErrorText.copy(alpha = 0.6f) else Border, RoundedCornerShape(percent = 50))
             .padding(start = 8.dp, top = 6.dp, bottom = 6.dp)
             .semantics { contentDescription = "${VoiceMessages.LABEL}, ${VoiceMessages.clock(duration)}" },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PlayPauseButton(playing, draft.localUrl != null, 32.dp) {
             VoicePlayback.toggle(context, id, { draft.localUrl }) {}
@@ -508,15 +517,13 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
                 busy && draft.attachment == null -> "Uploading ${(draft.progress * 100).toInt()}%"
                 else -> null
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(VoiceMessages.playerClock(duration, position, status.id == id), color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
-                detail?.let { Text(it, Modifier.weight(1f, fill = false), color = if (draft.error != null) ErrorText else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            }
+            detail?.let { Text(it, color = if (draft.error != null) ErrorText else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
+        Text(VoiceMessages.playerClock(duration, position, status.id == id), color = TextMuted, fontSize = 12.sp, style = TabularNumbers)
         if (draft.error != null && retry != null) TextButton({ retry(draft.key) }, enabled = enabled, shape = MaterialTheme.shapes.small,
             contentPadding = PaddingValues(horizontal = 6.dp), colors = neutralTextButtonColors()) { Text("Retry", fontSize = 12.sp) }
         val interactions = remember { MutableInteractionSource() }
-        IconButton({ VoicePlayback.stop(id); remove(draft.key) }, Modifier.size(44.dp), enabled = enabled, interactionSource = interactions) {
+        IconButton({ VoicePlayback.stop(id); remove(draft.key) }, Modifier.size(44.dp).padding(end = 4.dp), enabled = enabled, interactionSource = interactions) {
             Icon(painterResource(R.drawable.lucide_x), "Remove voice message", Modifier.size(16.dp).iconMotion(IconMotion.Close, interactions), tint = if (enabled) TextMuted else TextMuted.copy(alpha = 0.4f))
         }
     }
@@ -1067,7 +1074,7 @@ internal fun Modifier.voiceRecordingKeys(state: VoiceRecorderState): Modifier = 
         val words = settling?.words ?: state.words.takeIf { state.dictating }.orEmpty()
         AnimatedVisibility(
             words.isNotEmpty(),
-            enter = if (still) EnterTransition.None else fadeIn(tween(MOTION_FAST, easing = EaseOut)),
+            enter = if (still) EnterTransition.None else fadeIn(tween(VOICE_OPEN_MS, easing = VoiceEase)) + expandVertically(tween(VOICE_OPEN_MS, easing = VoiceEase), Alignment.Bottom),
             exit = ExitTransition.None,
         ) { LiveWords(words) }
         Row(
@@ -1075,32 +1082,69 @@ internal fun Modifier.voiceRecordingKeys(state: VoiceRecorderState): Modifier = 
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val interactions = remember { MutableInteractionSource() }
-            IconButton({ if (settling != null) state.dropDictation() else state.discard(haptic = true) }, Modifier.size(44.dp).alpha(if (state.holding) 0f else 1f), enabled = !state.holding, interactionSource = interactions) {
+            // While a finger is on the mic it is the control (releasing a hold stops), so discard
+            // keeps its place but stays out of sight, also in a press's first moments before it
+            // is known to be a tap or a hold, so it never appears only to vanish. A tap or the
+            // lock eases it in.
+            val offersDiscard = state.handsFree || settling != null
+            val discardShown by animateFloatAsState(
+                if (offersDiscard) 1f else 0f,
+                if (still || !offersDiscard) snap() else tween(MOTION_BASE, easing = VoiceEase), label = "discard",
+            )
+            IconButton({ if (settling != null) state.dropDictation() else state.discard(haptic = true) }, Modifier.size(44.dp).graphicsLayer { alpha = discardShown; scaleX = 0.8f + 0.2f * discardShown; scaleY = scaleX }, enabled = offersDiscard, interactionSource = interactions) {
                 Icon(painterResource(R.drawable.lucide_trash_2), if (state.dictating || settling != null) "Discard dictation" else "Discard voice message", Modifier.size(18.dp).iconMotion(IconMotion.Trash, interactions), tint = TextMuted)
             }
             // The live dot breathes while recording; steady without animations.
             val breath = if (still || settling != null) 1f else rememberInfiniteTransition(label = "dot")
                 .animateFloat(1f, 0.35f, infiniteRepeatable(tween(900, easing = EaseInOut), RepeatMode.Reverse), label = "breathe").value
             Box(Modifier.size(8.dp).alpha(breath).background(TerracottaBright, CircleShape))
-            val elapsed = settling?.elapsedMs ?: state.elapsedMs
+            // Closing keeps the last time shown while the bar fades and folds away.
+            val shownElapsed = remember { mutableLongStateOf(0L) }
+            if (state.showsBar) shownElapsed.longValue = settling?.elapsedMs ?: state.elapsedMs
+            val elapsed = shownElapsed.longValue
             Text(
                 VoiceMessages.clock(elapsed), Modifier.semantics { contentDescription = "Recording, ${VoiceMessages.clock(elapsed)}" },
                 color = Text, fontSize = 14.sp, fontWeight = FontWeight.Medium, style = TabularNumbers,
             )
             LiveBars(state, still, Modifier.weight(1f).height(28.dp))
-            if (state.holding) Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(36.dp).background(Terracotta, CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(R.drawable.lucide_mic), null, Modifier.size(18.dp), tint = Text)
+            // The trailing control cross-fades: nothing during a press's first moments (a tap
+            // or a hold, not known yet), the live mic and lock while held, Done or Stop once
+            // hands-free, a spinner while Done's words land. Closing keeps the last one.
+            val slot = when {
+                state.holding -> TrailingSlot.Hold
+                settling != null -> TrailingSlot.Settling
+                state.handsFree -> if (state.dictating) TrailingSlot.Done else TrailingSlot.Stop
+                else -> TrailingSlot.Press
+            }
+            val shownSlot = remember { mutableStateOf(slot) }
+            if (state.showsBar) shownSlot.value = slot
+            Crossfade(shownSlot.value, Modifier.size(40.dp), if (still) snap() else tween(MOTION_BASE, easing = VoiceEase), label = "trailing") { current ->
+                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    when (current) {
+                        TrailingSlot.Press -> {}
+                        TrailingSlot.Hold -> {
+                            Box(Modifier.size(36.dp).background(Terracotta, CircleShape), contentAlignment = Alignment.Center) {
+                                Icon(painterResource(R.drawable.lucide_mic), null, Modifier.size(18.dp), tint = Text)
+                            }
+                            LockHint((-state.lift / lockDistance).coerceIn(0f, 1f), Modifier.align(Alignment.BottomCenter)
+                                // Taller than the bar: drawn above it, over the conversation.
+                                .wrapContentHeight(Alignment.Bottom, unbounded = true).offset(y = (-56).dp))
+                        }
+                        TrailingSlot.Settling -> CircularProgressIndicator(Modifier.size(18.dp), color = TextMuted, strokeWidth = 2.dp)
+                        TrailingSlot.Done, TrailingSlot.Stop -> LiveStopButton(still, done = current == TrailingSlot.Done) { state.stop() }
+                    }
                 }
-                LockHint((-state.lift / lockDistance).coerceIn(0f, 1f), Modifier.align(Alignment.BottomCenter)
-                    // Taller than the bar: drawn above it, over the conversation.
-                    .wrapContentHeight(Alignment.Bottom, unbounded = true).offset(y = (-56).dp))
-            } else if (settling != null) Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(18.dp), color = TextMuted, strokeWidth = 2.dp)
-            } else LiveStopButton(still, done = state.dictating) { state.stop() }
+            }
         }
     }
 }
+
+private enum class TrailingSlot { Press, Hold, Done, Stop, Settling }
+
+/** Eases in and out, so the bar's changes feel gradual rather than snapping (web's --ease-in-out). */
+private val VoiceEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
+private const val VOICE_OPEN_MS = 280
+private const val VOICE_CLOSE_MS = 200
 
 /**
  * Live dictation's words so far, muted italics above the bar's controls: the newest line in
@@ -1229,8 +1273,8 @@ private fun mixRgb(from: Color, to: Color, t: Float, alpha: Float) = Color(
 
 /**
  * Above the composer's field: a failed dictation's card; while holding, what release does,
- * otherwise a short hint or the permission error; then the recording bar, which rises in
- * (leaving is instant) while the field under it stays editable.
+ * otherwise a short hint or the permission error; then the recording bar, which opens and folds
+ * away with an ease in and out while the field under it stays editable.
  */
 @kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun VoiceRecordingNotice(state: VoiceRecorderState) {
@@ -1286,8 +1330,11 @@ private fun mixRgb(from: Color, to: Color, t: Float, alpha: Float) = Color(
     val still = reducedMotion()
     AnimatedVisibility(
         state.showsBar,
-        enter = if (still) EnterTransition.None else fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 4 },
-        exit = ExitTransition.None,
+        enter = if (still) EnterTransition.None else
+            expandVertically(tween(VOICE_OPEN_MS, easing = VoiceEase), Alignment.Bottom) +
+                fadeIn(tween(VOICE_OPEN_MS, easing = VoiceEase)) + slideInVertically(tween(VOICE_OPEN_MS, easing = VoiceEase)) { it / 8 },
+        exit = if (still) ExitTransition.None else
+            shrinkVertically(tween(VOICE_CLOSE_MS, easing = VoiceEase), Alignment.Top) + fadeOut(tween(VOICE_CLOSE_MS, easing = VoiceEase)),
     ) {
         VoiceRecordingBar(state, Modifier.padding(bottom = 8.dp).fillMaxWidth())
     }

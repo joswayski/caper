@@ -1446,8 +1446,9 @@ struct AttachmentDraftsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("attachment-metadata-refusal")
             }
+            ForEach(files.filter { $0.voiceDurationMs != nil }) { draft in chip(draft).modifier(Entrance.chip) }
             StagedFileLayout() {
-                ForEach(files) { draft in chip(draft).modifier(Entrance.chip) }
+                ForEach(files.filter { $0.voiceDurationMs == nil }) { draft in chip(draft).modifier(Entrance.chip) }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Files to send")

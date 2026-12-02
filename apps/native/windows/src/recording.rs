@@ -76,6 +76,8 @@ pub struct Recording {
     /// they first showed.
     words: String,
     words_at: Option<Instant>,
+    /// When the bar opened: it eases in from here.
+    opened: Instant,
 }
 
 impl Recording {
@@ -252,6 +254,7 @@ impl App {
             live: dictation,
             words: String::new(),
             words_at: None,
+            opened: Instant::now(),
         }));
         self.rec_changed();
     }
@@ -731,7 +734,42 @@ impl App {
     }
 
     /// Draws the bar `bw` wide over the composer's slot.
+    /// The bar eases in and out as it opens (a fade and a 4 DIP rise over
+    /// 280 ms) instead of appearing at once; still when animations are off.
     pub fn draw_rec(&self, g: &Gfx, dc: &ID2D1DeviceContext, bw: f32) -> Result<()> {
+        let shown = match self.rec() {
+            Some(Rec::Recording(r)) if crate::files::motion() => {
+                ease_in_out(r.opened.elapsed().as_secs_f64() / 0.28) as f32
+            }
+            _ => 1.0,
+        };
+        if shown >= 1.0 {
+            return self.draw_rec_body(g, dc, bw);
+        }
+        unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
+        let mut before = windows_numerics::Matrix3x2::default();
+        unsafe {
+            dc.GetTransform(&mut before);
+            dc.SetTransform(&(windows_numerics::Matrix3x2::translation(0.0, 4.0 * (1.0 - shown)) * before));
+            dc.PushLayer(
+                &D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: rect(0.0, 0.0, bw, 10_000.0),
+                    opacity: shown,
+                    maskTransform: windows_numerics::Matrix3x2::identity(),
+                    ..Default::default()
+                },
+                None,
+            );
+        }
+        let drawn = self.draw_rec_body(g, dc, bw);
+        unsafe {
+            dc.PopLayer();
+            dc.SetTransform(&before);
+        }
+        drawn
+    }
+
+    fn draw_rec_body(&self, g: &Gfx, dc: &ID2D1DeviceContext, bw: f32) -> Result<()> {
         let Some(rec) = self.rec() else {
             return Ok(());
         };
@@ -909,4 +947,24 @@ impl App {
         }
         Ok(())
     }
+}
+
+/// Eases in and out, cubic-bezier(0.45, 0, 0.2, 1) (web's `--ease-in-out`).
+fn ease_in_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t == 0.0 || t == 1.0 {
+        return t;
+    }
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..20 {
+        let u = (lo + hi) / 2.0;
+        let x = 3.0 * (1.0 - u).powi(2) * u * 0.45 + 3.0 * (1.0 - u) * u * u * 0.2 + u * u * u;
+        if x < t {
+            lo = u;
+        } else {
+            hi = u;
+        }
+    }
+    let u = (lo + hi) / 2.0;
+    3.0 * (1.0 - u) * u * u + u * u * u
 }

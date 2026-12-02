@@ -73,6 +73,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var recordingBarHeight: NSLayoutConstraint!
     private var recordingBarGap: NSLayoutConstraint!
     private var showingRecording = false
+    /// Counts opens and closes, so a finished close never hides a bar that reopened.
+    private var voiceTransition = 0
+    /// The closing bar's last look while its room folds away.
+    private var recordingSnapshot: UIView?
     /// The draft's link card inside the box, and the length counter under it.
     private let linkPreview = HostedView()
     private let counter = UIKitStyle.label(size: 10, color: UIKitStyle.muted)
@@ -414,17 +418,43 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         microphone.isHidden = button == nil
         guard recording != showingRecording else { return }
         showingRecording = recording
+        voiceTransition += 1
+        let transition = voiceTransition
+        // Opening and closing glide, easing in and out: the box makes room as
+        // the bar fades up into it, and closing fades the bar's last look while
+        // the room folds away. Under Reduce Motion (or offscreen) it simply swaps.
+        let still = UIAccessibility.isReduceMotionEnabled || window == nil
+        let root = superview ?? self
+        if !still { root.layoutIfNeeded() }
+        recordingSnapshot?.removeFromSuperview(); recordingSnapshot = nil
+        if !recording, !still, let last = bar.snapshotView(afterScreenUpdates: false) {
+            // The bar leaves its slot now; its picture stays pinned to the top while the slot folds.
+            last.frame = CGRect(origin: .zero, size: recordingBar.bounds.size)
+            last.autoresizingMask = []
+            recordingBar.addSubview(last)
+            recordingSnapshot = last
+        }
         recordingBar.show(recording ? bar : nil)
-        recordingBar.isHidden = !recording
         recordingBarHeight.isActive = recording
         recordingBarGap.constant = recording ? 8 : 0
-        // It rises out of the box (opacity and a short lift); leaving is instant.
-        guard recording, !UIAccessibility.isReduceMotionEnabled else { return }
-        recordingBar.alpha = 0
-        recordingBar.transform = CGAffineTransform(translationX: 0, y: 10)
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-            self.recordingBar.alpha = 1
+        guard !still else {
+            recordingBar.isHidden = !recording; recordingBar.alpha = 1; recordingBar.transform = .identity
+            return
+        }
+        recordingBar.isHidden = false
+        if recording {
+            recordingBar.alpha = 0
+            recordingBar.transform = CGAffineTransform(translationX: 0, y: 6)
+        }
+        UIView.animate(withDuration: recording ? 0.28 : 0.22, delay: 0,
+                       options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
+            self.recordingBar.alpha = recording ? 1 : 0
             self.recordingBar.transform = .identity
+            root.layoutIfNeeded()
+        } completion: { _ in
+            guard transition == self.voiceTransition, !recording else { return }
+            self.recordingSnapshot?.removeFromSuperview(); self.recordingSnapshot = nil
+            self.recordingBar.isHidden = true; self.recordingBar.alpha = 1
         }
     }
 

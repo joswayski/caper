@@ -3514,6 +3514,21 @@ button.version-copy:hover label {
 .recording-bar {
   min-height: 40px;
   padding: 0 0 0 0;
+  /* It eases in and out in place of the input row instead of snapping in
+     (GTK holds it still when animations are off). */
+  animation: recording-bar-in 280ms cubic-bezier(0.45, 0, 0.2, 1);
+}
+
+/* The input row eases back in when the recording bar leaves. */
+.composer-line {
+  animation: caper-fade-in 220ms cubic-bezier(0.45, 0, 0.2, 1);
+}
+
+@keyframes recording-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
 }
 
 .recording-dot {

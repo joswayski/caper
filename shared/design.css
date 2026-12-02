@@ -96,9 +96,13 @@
      transform/opacity only, so layout never waits on an animation. */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Eases in and out: for a change that should feel gradual rather than
+     snap, such as the voice recording bar opening and closing. */
+  --ease-in-out: cubic-bezier(0.45, 0, 0.2, 1);
   --motion-fast: 140ms;
   --motion-base: 200ms;
   --motion-slow: 260ms;
+  --motion-voice: 280ms;
   --font-sans: "Figtree", "Figtree Fallback", system-ui, "Segoe UI", sans-serif;
   --font-display: "Nunito", "Nunito Fallback", "Figtree", "Figtree Fallback", system-ui, sans-serif;
   font-family: var(--font-sans);

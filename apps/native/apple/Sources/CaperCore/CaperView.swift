@@ -6394,8 +6394,9 @@ struct MentionCardView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("attachment-metadata-refusal")
                 }
+                ForEach(draft.files.filter { $0.voiceDurationMs != nil }) { file in stagedChip(file).modifier(Entrance.chip) }
                 StagedFileLayout() {
-                    ForEach(draft.files) { file in stagedChip(file) }
+                    ForEach(draft.files.filter { $0.voiceDurationMs == nil }) { file in stagedChip(file) }
                 }.accessibilityLabel("Files to send")
             }
             ComposerSuggestionsView(controller: autocomplete).disabled(!draft.editable || pending != nil)

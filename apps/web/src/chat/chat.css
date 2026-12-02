@@ -6783,6 +6783,9 @@ a.chat-draft-preview {
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
+.chat-voice-mic {
+  transition: color var(--motion-base) var(--ease-in-out);
+}
 .chat-voice-mic[data-recording] {
   color: var(--terracotta-bright);
 }
@@ -6808,15 +6811,26 @@ a.chat-draft-preview {
   color: var(--text);
   background: var(--surface-raised);
   pointer-events: none;
-  animation: chat-voice-rise var(--motion-fast) var(--ease-out);
+  animation: chat-voice-rise var(--motion-voice) var(--ease-in-out);
 }
 .chat-voice-lock > svg {
   color: var(--text-muted);
 }
-/* While held the finger is the control: releasing stops, so Discard and Stop
-   keep their places but step out until the recording locks or ends. */
-.chat-voice-recorder[data-mode="hold"] :is(.chat-voice-discard, .chat-voice-stop) {
+/* While a finger is on the microphone it is the control: releasing stops a
+   hold, so Discard and Stop keep their places but stay out of sight, also
+   during the first moments of a press (a tap or a hold, not known yet), so
+   nothing appears only to vanish. A tap or the lock lets them ease in. */
+.chat-voice-recorder :is(.chat-voice-discard, .chat-voice-stop, .chat-voice-as-note) {
+  transition:
+    opacity var(--motion-base) var(--ease-in-out),
+    scale var(--motion-base) var(--ease-in-out),
+    background-color var(--motion-fast) var(--ease-in-out);
+}
+.chat-voice-recorder:not([data-mode="free"]) :is(.chat-voice-discard, .chat-voice-stop, .chat-voice-as-note) {
   visibility: hidden;
+  opacity: 0;
+  scale: 0.8;
+  transition: none;
 }
 @keyframes chat-voice-rise {
   from {
@@ -6837,9 +6851,13 @@ a.chat-draft-preview {
   border-radius: var(--radius-composer);
   color: var(--text);
   background: var(--surface-composer);
-  animation: chat-voice-bar-in var(--motion-base) var(--ease-out);
+  animation: chat-voice-bar-in var(--motion-voice) var(--ease-in-out);
 }
-.chat-profile-composer > .chat-voice-recorder {
+/* Contains the bar's margin, so its height glide includes the gap below. */
+.chat-voice-slot {
+  display: flow-root;
+}
+.chat-profile-composer > .chat-voice-slot > .chat-voice-recorder {
   margin: 0;
 }
 /* The words so far, above the controls: the newest line stays in view and
@@ -6863,18 +6881,19 @@ a.chat-draft-preview {
   line-height: 1.45;
   overflow-wrap: anywhere;
   mask-image: linear-gradient(to bottom, transparent, #000 12px);
-  animation: chat-voice-words-in var(--motion-fast) var(--ease-out);
+  animation: chat-voice-words-in var(--motion-voice) var(--ease-in-out);
 }
 @keyframes chat-voice-words-in {
   from {
     opacity: 0;
   }
 }
-/* Rises out of the draft below it; leaving is instant. */
+/* Rises out of the draft below it as its slot opens; closing fades and folds
+   the slot away (VoiceBarSlot). */
 @keyframes chat-voice-bar-in {
   from {
     opacity: 0;
-    translate: 0 10px;
+    translate: 0 6px;
   }
 }
 .chat-voice-recorder .chat-voice-discard,
@@ -7022,6 +7041,7 @@ a.chat-draft-preview {
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+  animation: chat-voice-card-in var(--motion-voice) var(--ease-in-out);
 }
 .chat-voice-status {
   display: flex;
@@ -7243,40 +7263,75 @@ a.chat-draft-preview {
 .chat-voice[data-compact] .chat-voice-time {
   font-size: 0.7rem;
 }
+/* A staged voice message: one capsule (play, waveform, length) with a quiet
+   round Remove inside it, easing in as the recording bar folds away. */
 .chat-drafts li[data-voice] {
   display: flex;
   align-items: center;
-  grid-column: span 2;
+  grid-column: 1 / -1;
   align-self: start;
-  max-width: 232px;
+  width: min(300px, 100%);
+  max-width: 300px;
   min-height: 48px;
   aspect-ratio: auto;
-  padding-right: 36px;
+  padding: 0 6px 0 4px;
+  border-color: var(--composer-border, var(--border));
+  border-radius: var(--radius-pill);
+  background: var(--surface-composer);
+  animation: chat-voice-draft-in var(--motion-voice) var(--ease-in-out);
+}
+@keyframes chat-voice-draft-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+    scale: 0.98;
+  }
 }
 .chat-drafts li[data-voice] > .chat-voice {
   flex: 1 1 auto;
   min-width: 0;
+  padding: 6px 4px;
 }
 .chat-drafts li[data-voice] .chat-draft-actions {
-  top: 50%;
-  right: 4px;
-  left: auto;
-  translate: 0 -50%;
-  border-width: 1px;
-  border-radius: var(--radius-small);
+  position: static;
+  flex: none;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
 }
 .chat-drafts li[data-voice] .chat-draft-actions > button {
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  color: var(--text-muted);
+  transition:
+    color var(--motion-fast) var(--ease-in-out),
+    background-color var(--motion-fast) var(--ease-in-out);
+}
+@media (hover: hover) {
+  .chat-drafts li[data-voice] .chat-draft-actions > button:hover:not(:active) {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+}
+.chat-drafts li[data-voice] .chat-draft-actions > button:active {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.chat-drafts li[data-voice] progress {
+  left: 18px;
+  right: 18px;
 }
 @media (pointer: coarse) {
-  .chat-drafts li[data-voice] {
-    padding-right: 48px;
-  }
   .chat-drafts li[data-voice] .chat-draft-actions > button {
     width: 40px;
     height: 40px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-drafts li[data-voice] {
+    animation: none;
   }
 }
 .chat-voice-time {
@@ -7360,8 +7415,13 @@ a.chat-draft-preview {
   .chat-voice-recorder .chat-voice-stop:not(:disabled),
   .chat-voice-dot[data-live],
   .chat-voice-card,
+  .chat-voice-release,
   .chat-voice-lock {
     animation: none;
+  }
+  .chat-voice-mic,
+  .chat-voice-recorder :is(.chat-voice-discard, .chat-voice-stop, .chat-voice-as-note) {
+    transition: none;
   }
 }
 

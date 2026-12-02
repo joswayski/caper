@@ -809,6 +809,7 @@ impl Composer {
         sends.set_visible(false);
         root.append(&sends);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.add_css_class("composer-line");
         root.append(&line);
         let recording = RecordingBar::new(images);
         root.append(&recording.root);

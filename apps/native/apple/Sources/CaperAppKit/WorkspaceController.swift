@@ -1086,7 +1086,20 @@ import CaperCore
             view.needsLayout = true
         }
         voiceComposer.button.isHidden = hidden
-        voiceComposer.bar.isHidden = !barShown
+        if voiceComposer.bar.isHidden == barShown {
+            voiceComposer.bar.isHidden = !barShown
+            // The bar and the field swap in place: whichever arrives eases in
+            // (in and out, not a snap) instead of appearing at once.
+            if !hidden, !CaperAccessibility.reduceMotion {
+                for arriving in barShown ? [voiceComposer.bar] : [composerScroll as NSView] {
+                    arriving.wantsLayer = true
+                    let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0; fade.toValue = 1
+                    fade.duration = barShown ? 0.28 : 0.22
+                    fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0, 0.2, 1)
+                    arriving.layer?.add(fade, forKey: "voice-swap")
+                }
+            }
+        }
         // Return sends in the channel's composer, as on web, Windows and Linux,
         // so it has no Send button; a thread keeps Send reply, shown only while
         // there is something to send (hidden, not disabled, otherwise).
