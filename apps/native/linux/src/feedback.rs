@@ -85,8 +85,7 @@ impl App {
     pub(super) fn connect_feedback(self: &Rc<Self>) {
         let ui = &self.ui;
         let app = self.clone();
-        ui.feedback
-            .connect_row_activated(move |_, _| app.open_feedback());
+        ui.feedback.connect_clicked(move |_| app.open_feedback());
         let app = self.clone();
         ui.visit_back.connect_clicked(move |_| app.leave_visit());
 
@@ -345,14 +344,18 @@ impl App {
         }
     }
 
-    /// The sidebar row, the header's way back, and the inbox page.
+    /// The rail footer button, the header's way back, and the inbox page.
     pub(super) fn render_feedback(self: &Rc<Self>, state: &State) {
         let ui = &self.ui;
         let team = state.feedback_team();
-        ui.feedback.set_visible(team);
+        ui.feedback_item.set_visible(team);
         let waiting = state.feedback_waiting;
         ui.feedback_waiting.set_visible(waiting > 0);
-        ui.feedback_waiting.set_label(&waiting.to_string());
+        ui.feedback_waiting.set_label(&if waiting > 99 {
+            "99+".into()
+        } else {
+            waiting.to_string()
+        });
         let name = if waiting > 0 {
             format!(
                 "Feedback, {}",
@@ -361,31 +364,23 @@ impl App {
         } else {
             "Feedback".into()
         };
+        ui.feedback.set_tooltip_text(Some(&name));
         let mut page = self.feedback_page.borrow_mut();
         let Some(page) = page.as_mut() else {
             return;
         };
-        // The row's accessible name carries the count, set as it's built.
-        if page.row_name != name
-            && let Some(old) = ui.feedback.row_at_index(0)
-        {
-            let line = old.child();
-            old.set_child(None::<&gtk::Widget>);
-            ui.feedback.remove(&old);
-            let row: gtk::ListBoxRow = crate::app::named("GtkListBoxRow", &name);
-            row.set_child(line.as_ref());
-            ui.feedback.append(&row);
+        if page.row_name != name {
+            ui.feedback.set_widget_name(&name);
+            crate::app::rename(ui.feedback.upcast_ref(), &name);
             page.row_name = name;
         }
-        if let Some(row) = ui.feedback.row_at_index(0) {
-            // The inbox or a visit owns the sidebar highlight.
-            if state.feedback_open || state.visiting().is_some() {
-                ui.feedback.select_row(Some(&row));
-                ui.channels.unselect_all();
-                ui.directs.unselect_all();
-            } else {
-                ui.feedback.unselect_all();
-            }
+        // The inbox or a visit owns the navigation highlight.
+        if state.feedback_open || state.visiting().is_some() {
+            ui.feedback.add_css_class("selected");
+            ui.channels.unselect_all();
+            ui.directs.unselect_all();
+        } else {
+            ui.feedback.remove_css_class("selected");
         }
         let visit = state.visiting();
         ui.visit_back

@@ -513,7 +513,6 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             if a.update_dock_rect().is_some() {
                 out.push(Id::UpdateDock);
             }
-            out.extend((0..a.inbox_rows().len()).map(Id::Inbox));
             if a.foot_shown() {
                 out.push(Id::Me);
                 out.extend(a.visible_foot_buttons().iter().copied().map(Id::Audio));
@@ -559,6 +558,7 @@ fn children(a: &App, id: Id) -> Vec<Id> {
                     .filter(|s| !s.in_sidebar())
                     .map(Id::Invite),
             )
+            .chain((0..a.inbox_rows().len()).map(Id::Inbox))
             .collect(),
         Id::Channels => a
             .space_scope()
@@ -659,7 +659,7 @@ fn parent(id: Id) -> Option<Id> {
         Id::Viewer(MPart::Panel) => Id::Root,
         Id::Viewer(_) => Id::Viewer(MPart::Panel),
         Id::Pins(PinPart::Go(k)) => Id::Pins(PinPart::Card(k)),
-        Id::Space(_) => Id::Rail,
+        Id::Space(_) | Id::Inbox(_) => Id::Rail,
         Id::Invite(s) if s.in_sidebar() => Id::Channels,
         Id::Invite(_) => Id::Rail,
         Id::Channel(_)
@@ -945,10 +945,14 @@ fn name(a: &App, id: Id) -> String {
         Id::Typing => a.typing_label().unwrap_or_default(),
         Id::Settings(p) => a.settings.as_ref().map_or_else(String::new, |s| s.name(p)),
         Id::Gear => "User Settings".into(),
-        Id::Me => format!(
-            "Edit profile for {}",
-            a.live.as_ref().map_or("", |l| l.account_name.as_str())
-        ),
+        Id::Me => {
+            let account = a.live.as_ref().map_or("", |l| l.account_name.as_str());
+            if a.live.as_ref().is_some_and(|l| l.paused().is_some()) {
+                format!("{account}, {}", a.pause_heading())
+            } else {
+                format!("{account}, profile and status")
+            }
+        }
         Id::Audio(b) => a.foot_button_name(b),
         Id::AccountMenu => a.account_menu_name(),
         Id::PinsButton => "Pins".into(),
@@ -2757,7 +2761,7 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::Narrow(p) => a.narrow_activate(p),
                 Id::Voice(p) => a.voice_activate(p),
                 Id::Gear => a.open_settings(),
-                Id::Me => a.open_profile_editor(),
+                Id::Me => a.toggle_account_menu(crate::settings::MenuKind::DoNotDisturb),
                 Id::Audio(b) => a.foot_button_activate(b),
                 Id::Inbox(k) => a.pick_inbox(k),
                 Id::MembersToggle => a.toggle_members(),
@@ -3842,6 +3846,7 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
         | Id::DirectOptions(_)
         | Id::SpaceOptions
         | Id::ChannelOptions(_)
+        | Id::Inbox(_)
         | Id::Gear
         | Id::MembersToggle
         | Id::PinsButton

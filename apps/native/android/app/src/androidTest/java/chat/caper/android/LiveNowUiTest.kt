@@ -1,19 +1,9 @@
 package chat.caper.android
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -37,8 +27,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Voice in the channel list: live rooms' rows grow a card in place, and only voice with no row in
- * the list (your call elsewhere, a visited channel's room) sits above the channels, with no heading.
+ * Voice in the sidebar: live channels render compact nested [ChannelVoiceSubRow]s underneath their
+ * title rows, your active call lives in [AttachedVoiceDrawer] inside [AccountBar], and
+ * [LiveNowSection] above Channels only renders a visited feedback channel's live room.
  */
 @RunWith(AndroidJUnit4::class)
 class LiveNowUiTest {
@@ -49,8 +40,7 @@ class LiveNowUiTest {
 
     private val detail = SpaceDetail(Space("space", "Fixture Studio"), listOf("general", "design", "planning", "random", "lobby").map(::channel), members = emptyList())
 
-    @Test fun listedVoiceLeavesNothingAboveTheChannels() {
-        // Your call and the live rooms all have rows here: their cards are in the list, not above it.
+    @Test fun listedVoiceAndActiveCallsLeaveNothingAboveTheChannels() {
         val state = AppUiState(
             selectedSpace = detail,
             voiceRosters = mapOf("design" to people("Maya", 4), "planning" to people("Alex", 2), "random" to people("Sam", 1)),
@@ -60,51 +50,21 @@ class LiveNowUiTest {
         compose.setContent {
             CaperTheme {
                 Column(Modifier.width(280.dp)) {
-                    LiveNowSection(state, voice.value, null, narrow = true, joinVoice = {}, prepareVoice = {}, openChannel = {}, openCall = {}, leaveVoice = {})
+                    LiveNowSection(state, voice.value, null, joinVoice = {}, prepareVoice = {}, openChannel = {})
                 }
             }
         }
         for (gone in listOf("Live now", "rooms", "more live", "Show less", "Maya 1", "Join")) compose.onNodeWithText(gone, substring = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Join voice in #design").assertDoesNotExist()
 
+        // Even an active call in another space does not appear in LiveNowSection: it lives in AttachedVoiceDrawer.
         compose.runOnIdle {
-            voice.value = VoiceState(phase = VoiceState.Phase.CONNECTED, channelId = "general", spaceId = "space", channelName = "general",
-                selfId = "me1", participants = people("me", 1))
+            voice.value = VoiceState(phase = VoiceState.Phase.CONNECTED, channelId = "elsewhere", spaceId = "other", channelName = "standup",
+                spaceName = "Other Space", selfId = "me1", participants = people("me", 1))
         }
-        compose.onNodeWithText("You’re in", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("standup").assertDoesNotExist()
+        compose.onNodeWithText("Other Space").assertDoesNotExist()
         compose.onNodeWithContentDescription("Disconnect").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Switch voice to #design").assertDoesNotExist()
-    }
-
-    @Test fun aCallInAnotherSpaceSitsAboveTheChannelsAndATapOpensItsChat() {
-        var opened = 0
-        var left = 0
-        compose.setContent {
-            CaperTheme {
-                Column(Modifier.width(280.dp)) {
-                    LiveNowSection(
-                        AppUiState(selectedSpace = detail),
-                        VoiceState(phase = VoiceState.Phase.RECONNECTING, channelId = "elsewhere", spaceId = "other", channelName = "standup",
-                            spaceName = "Other Space", selfId = "me1", participants = people("me", 1) + people("Bea", 2), monitoring = true),
-                        null, narrow = true, joinVoice = {}, prepareVoice = {}, openChannel = {}, openCall = { opened++ }, leaveVoice = { left++ },
-                    )
-                }
-            }
-        }
-        compose.onNodeWithText("standup").assertExists()
-        compose.onNodeWithText("Other Space").assertExists()
-        compose.onNodeWithText("Reconnecting…").assertExists()
-        compose.onNodeWithText("Live now").assertDoesNotExist()
-        compose.onNodeWithText("rooms", substring = true).assertDoesNotExist()
-
-        // Anywhere on the card opens the call's chat: its heading, its status, a face.
-        compose.onNodeWithText("Reconnecting…", useUnmergedTree = true).performClick()
-        compose.onNodeWithContentDescription("Bea 1").performClick()
-        compose.runOnIdle { assertEquals(2, opened) }
-        // Its controls keep their own actions; a disabled Mute (the Audio test holds the mic) does nothing.
-        compose.onNodeWithContentDescription("Disconnect").performClick()
-        compose.onNodeWithContentDescription("Mute microphone").performClick()
-        compose.runOnIdle { assertEquals(2, opened); assertEquals(1, left) }
     }
 
     @Test fun aVisitedChannelsLiveRoomSitsAboveTheChannelsAndJoinsWithoutOpeningIt() {
@@ -120,12 +80,11 @@ class LiveNowUiTest {
         compose.setContent {
             CaperTheme {
                 Column(Modifier.width(280.dp)) {
-                    LiveNowSection(state, VoiceState(), null, narrow = true, joinVoice = { joined += it.id }, prepareVoice = {},
-                        openChannel = { opened += it.id }, openCall = {}, leaveVoice = {})
+                    LiveNowSection(state, VoiceState(), null, joinVoice = { joined += it.id }, prepareVoice = {},
+                        openChannel = { opened += it.id })
                 }
             }
         }
-        // Today's room card: the name and timer, then who is there and Join.
         compose.onNodeWithText("support").assertExists()
         compose.onNodeWithContentDescription("Voice session duration").assertExists()
         compose.onNodeWithText("Bea 1 and Bea 2", useUnmergedTree = true).performClick()
@@ -134,47 +93,77 @@ class LiveNowUiTest {
         compose.runOnIdle { assertEquals(listOf("report"), joined); assertEquals(listOf("report"), opened) }
     }
 
-    @Test fun aLiveRowsCardOpensItsChatExceptFromJoinAndTheRowsMenu() {
+    @Test fun channelVoiceSubRowShowsOtherRoomPresenceAndJoinPillWithoutOpeningChat() {
         val action = mutableStateOf(VoiceJoinAction(switch = false, joining = false, enabled = true, unavailableLabel = null))
         var opened = 0
         var joined = 0
-        var menus = 0
         compose.setContent {
             CaperTheme {
                 Column(Modifier.width(280.dp)) {
-                    RowRoomCard(
-                        LiveRoom(channel("design"), people("Maya", 8)), action.value, System.currentTimeMillis() - 1_701_000,
-                        open = { opened++ }, join = { joined++ }, prepare = {},
-                    ) {
-                        // A stand-in for the channel row: its name and count, then its ⋯ menu.
-                        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("design", Modifier.weight(1f).padding(start = 9.dp))
-                            LiveVoiceCount(8)
-                            IconButton({ menus++ }, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.lucide_ellipsis), "design channel menu") }
-                        }
-                    }
+                    ChannelVoiceSubRow(
+                        channelName = "design",
+                        people = people("Maya", 8),
+                        isOwnCall = false,
+                        sessionStartedAt = System.currentTimeMillis() - 1_701_000,
+                        voice = null,
+                        account = null,
+                        joinAction = action.value,
+                        open = { opened++ },
+                        join = { joined++ },
+                        prepare = {},
+                    )
                 }
             }
         }
-        // Today's room-card body under the row, with the room's timer between the names and Join.
         val names = compose.onNodeWithText("Maya 1, Maya 2 and 6 more", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val timer = compose.onNodeWithContentDescription("Voice session duration", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val join = compose.onNodeWithContentDescription("Join voice in #design").assertIsEnabled().getUnclippedBoundsInRoot()
-        val row = compose.onNodeWithText("design", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        assertTrue(row.bottom <= names.top)
         assertTrue(names.right <= timer.left && timer.right <= join.left)
-        compose.onNodeWithContentDescription("8 in voice").assertExists()
 
-        // The row's name and the names line are the card's: each opens the chat.
-        compose.onNodeWithText("design", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Maya 1, Maya 2 and 6 more", useUnmergedTree = true).performClick()
-        compose.runOnIdle { assertEquals(2, opened) }
-        compose.onNodeWithContentDescription("design channel menu").performClick()
+        compose.runOnIdle { assertEquals(1, opened); assertEquals(0, joined) }
         compose.onNodeWithContentDescription("Join voice in #design").performClick()
-        compose.runOnIdle { assertEquals(2, opened); assertEquals(1, joined); assertEquals(1, menus) }
+        compose.runOnIdle { assertEquals(1, opened); assertEquals(1, joined) }
+
         // A Join that can't be pressed yet doesn't open the chat either.
         compose.runOnIdle { action.value = VoiceJoinAction(switch = false, joining = false, enabled = false, unavailableLabel = "Checking voice availability…") }
         compose.onNodeWithContentDescription("Checking voice availability…").performClick()
-        compose.runOnIdle { assertEquals(2, opened); assertEquals(1, joined) }
+        compose.runOnIdle { assertEquals(1, opened); assertEquals(1, joined) }
+    }
+
+    @Test fun channelVoiceSubRowShowsOwnCallLabelAndTimerWithoutJoinPill() {
+        val voice = mutableStateOf(VoiceState(
+            phase = VoiceState.Phase.CONNECTED, channelId = "design", channelName = "design", selfId = "me1",
+            participants = listOf(Participant("me1", "Jose", muted = false, deafened = false, tracks = emptyList())),
+        ))
+        var opened = 0
+        compose.setContent {
+            CaperTheme {
+                Column(Modifier.width(280.dp)) {
+                    ChannelVoiceSubRow(
+                        channelName = "design",
+                        people = voice.value.participants,
+                        isOwnCall = true,
+                        sessionStartedAt = System.currentTimeMillis() - 8_000,
+                        voice = voice.value,
+                        account = null,
+                        joinAction = null,
+                        open = { opened++ },
+                        join = {},
+                        prepare = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("In voice", useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("Voice session duration", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Join").assertDoesNotExist()
+        compose.onNodeWithText("In voice", useUnmergedTree = true).performClick()
+        compose.runOnIdle { assertEquals(1, opened) }
+
+        compose.runOnIdle {
+            voice.value = voice.value.copy(participants = voice.value.participants + Participant("mazu", "Mazu", muted = false, deafened = false, tracks = emptyList()))
+        }
+        compose.onNodeWithText("You and Mazu", useUnmergedTree = true).assertExists()
     }
 }

@@ -277,6 +277,8 @@ pub const CHANNEL_TOP: f32 = 96.0;
 /// A channel row's pitch: 6 DIPs around its 20 DIP line inside the
 /// 32 DIP highlight, and 2 between rows.
 pub const CHANNEL_H: f32 = 34.0;
+/// A live channel's nested voice presence sub-row pitch: 26 DIPs plus 2 below.
+pub const CHANNEL_PRESENCE_H: f32 = 28.0;
 /// The first member row: 16 DIPs under the section heading's line, as
 /// the heading is under the header's border.
 pub const MEMBER_TOP: f32 = 95.0;

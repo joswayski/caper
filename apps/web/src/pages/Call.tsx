@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -29,12 +28,12 @@ import {
   Mic,
   MicOff,
   Maximize,
-  Moon,
   Phone,
   PhoneOff,
   ScreenShare,
   ScreenShareOff,
   Settings,
+  User,
   Users,
   Volume2,
   VolumeX,
@@ -320,6 +319,7 @@ function AudioMenu({
   tooltip,
   className,
   triggerClassName,
+  trigger,
   open,
   onOpenChange,
   menuRef,
@@ -333,6 +333,8 @@ function AudioMenu({
   tooltip?: ReactNode;
   className?: string;
   triggerClassName?: string;
+  /** Optional custom trigger element (used by the bottom profile/status button). */
+  trigger?: (props: { open: boolean; panelId: string; toggle: () => void }) => ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   menuRef?: RefObject<HTMLDivElement | null>;
@@ -342,7 +344,7 @@ function AudioMenu({
   const panelRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const panel = panelRef.current;
-    const anchor = panel?.closest(".call-account");
+    const anchor = panel?.closest(".voice-panel") ?? panel?.closest(".call-account");
     if (!open || !panel || !anchor) return;
     panel.showPopover();
     // Keep the side chosen on opening. Scrolling/browser chrome must not flip
@@ -398,23 +400,27 @@ function AudioMenu({
           // Handled: an open thread beneath must not also close on this Escape.
           event.preventDefault();
           onOpenChange(false);
-          event.currentTarget.querySelector<HTMLButtonElement>(".call-settings-trigger")?.focus();
+          event.currentTarget.querySelector<HTMLButtonElement>(".call-settings-trigger, .account-profile")?.focus();
         }
       }}
     >
-      {/* The same styled tooltip as Mute/Deafen beside it, not the slower native title. */}
-      <Tooltip content={open ? undefined : icon ? tooltip : label}>
-        <button
-          type="button"
-          className={`call-settings-trigger ${triggerClassName ?? ""}`}
-          aria-label={label}
-          aria-expanded={open}
-          aria-controls={open ? panelId : undefined}
-          onClick={() => onOpenChange(!open)}
-        >
-          {icon ?? (settings ? <Settings aria-hidden="true" /> : <ChevronDown aria-hidden="true" />)}
-        </button>
-      </Tooltip>
+      {trigger ? (
+        trigger({ open, panelId, toggle: () => onOpenChange(!open) })
+      ) : (
+        /* The same styled tooltip as Mute/Deafen beside it, not the slower native title. */
+        <Tooltip content={open ? undefined : icon ? tooltip : label}>
+          <button
+            type="button"
+            className={`call-settings-trigger ${triggerClassName ?? ""}`}
+            aria-label={label}
+            aria-expanded={open}
+            aria-controls={open ? panelId : undefined}
+            onClick={() => onOpenChange(!open)}
+          >
+            {icon ?? (settings ? <Settings aria-hidden="true" /> : <ChevronDown aria-hidden="true" />)}
+          </button>
+        </Tooltip>
+      )}
       {open && (
         <div
           ref={panelRef}
@@ -562,9 +568,6 @@ export interface VoiceSlot {
   /** Wraps the row's line, always in the same element so the line survives becoming a card. */
   frame: (line: ReactNode) => ReactNode;
 }
-
-/** A long press on a face (touch) opens everyone's volume, as a right-click does. */
-const LONG_PRESS_MS = 500;
 
 interface CallProps {
   channel?: {
@@ -723,7 +726,7 @@ export default function Call({
   const [identityReady, setIdentityReady] = useState(!!initialAccount);
   const [availability, setAvailability] = useState<Record<string, boolean>>({});
   const [audioPanel, setAudioPanel] = useState<"mic" | "connection">();
-  const [audioMenu, setAudioMenu] = useState<"input" | "output" | "dnd">();
+  const [audioMenu, setAudioMenu] = useState<"input" | "output" | "profile">();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const closeSettings = () => setSettingsOpen(false);
@@ -781,7 +784,7 @@ export default function Call({
     const update = () => {
       setNarrow(media.matches);
       setMembersVisible(media.matches || membersForThread.current.hidden ? false : wideMembersVisible.current);
-      if (media.matches) setAudioMenu((menu) => (menu === "dnd" ? menu : undefined));
+      if (media.matches) setAudioMenu((menu) => (menu === "profile" ? menu : undefined));
     };
     update();
     media.addEventListener("change", update);
@@ -856,11 +859,6 @@ export default function Call({
   // right-click or long press on its faces; a plain press opens the call's chat.
   const [everyoneOpen, setEveryoneOpen] = useState(false);
   const everyoneRef = useRef<HTMLDivElement>(null);
-  const facePress = useRef<{ timer?: ReturnType<typeof setTimeout>; x: number; y: number; opened: boolean }>({
-    x: 0,
-    y: 0,
-    opened: false,
-  });
   const [publicParticipants, setPublicParticipants] = useState<Record<string, PublicPresence>>({});
   const [voiceChannel, setVoiceChannel] = useState(channel);
   const clientRef = useRef<PublicCallClient | undefined>(undefined);
@@ -1355,7 +1353,7 @@ export default function Call({
       if (event.key !== "Escape" || event.defaultPrevented || event.target instanceof HTMLSelectElement) return;
       event.preventDefault();
       setAudioMenu(undefined);
-      audioMenuRef.current?.querySelector<HTMLButtonElement>(".call-settings-trigger")?.focus();
+      audioMenuRef.current?.querySelector<HTMLButtonElement>(".call-settings-trigger, .account-profile")?.focus();
     };
     document.addEventListener("pointerdown", dismiss);
     document.addEventListener("focusin", dismiss);
@@ -1789,46 +1787,40 @@ export default function Call({
   const inCall = !idle && !pendingJoin;
   const personName = (person: { id: string; name: string }) =>
     person.id === state.selfId ? (account?.displayName ?? person.name) : person.name;
-  // Whether the channel list has a row for a channel: its voice shows there, not above.
-  const listed = (channelId?: string) =>
-    typeof channelNavigation === "function"
-      ? !!channelId && !!voiceChannels?.some((item) => item.id === channelId)
-      : channelId === channel?.id;
   const voiceFor = (channelId?: string): VoiceSlot | null => {
     if ((voiceless && (!channelId || channelId === channel?.id)) || (channelId === channel?.id && !channelJoined))
       return null;
-    // Your call's row becomes its card. Where a join would be, it shows the call's status
-    // and time instead, so the row never shifts.
-    if (inCall && voiceChannel?.id === channelId)
-      return { live: null, join: callStatus(), card: "call", frame: callCard };
-    const { people, startedAt } = rosterFor(channelId);
+    const isOwnCall = inCall && voiceChannel?.id === channelId;
+    const { people, startedAt } = isOwnCall ? callPeople() : rosterFor(channelId);
     const activeHere = !idle && voiceChannel?.id === channelId;
     const item = voiceChannels?.find((entry) => entry.id === channelId) ?? {
       id: channelId,
       name: channelLabel(channelId),
     };
+    if (isOwnCall) {
+      return {
+        live: null,
+        join: null,
+        card: "call",
+        frame: (line: ReactNode) => channelSubRow(item, people, startedAt, true, line),
+      };
+    }
+    if (people.length > 0) {
+      return {
+        live: null,
+        join: null,
+        card: "room",
+        frame: (line: ReactNode) => channelSubRow(item, people, startedAt, false, line),
+      };
+    }
     return {
-      live:
-        people.length > 0 ? (
-          <span
-            className="channel-live"
-            data-active={activeHere ? "" : undefined}
-            role="img"
-            aria-label={`${people.length} in voice`}
-          >
-            <AudioLines aria-hidden="true" />
-            <span aria-hidden="true">{people.length}</span>
-          </span>
-        ) : null,
-      // Your call's channel keeps the button's slot, so connecting never shifts its row.
+      live: null,
       join: activeHere ? (
         <span className="channel-quick-join" data-placeholder="" aria-hidden="true" />
       ) : (
-        voiceAction(channelId, "row", people.length > 0)
+        voiceAction(channelId, "row", false)
       ),
-      ...(people.length > 0
-        ? { card: "room" as const, frame: (line: ReactNode) => roomCard(item, people, startedAt, line) }
-        : { frame: (line: ReactNode) => <div className="channel-card">{line}</div> }),
+      frame: (line: ReactNode) => <div className="channel-card">{line}</div>,
     };
   };
   /**
@@ -1938,21 +1930,6 @@ export default function Call({
         onClick={toggleDeafen}
       >
         {state.deafened ? <VolumeX aria-hidden="true" /> : <Headphones aria-hidden="true" />}
-      </button>
-    </Tooltip>
-  );
-  const cardMuteToggle = (
-    <Tooltip content={muteTooltip}>
-      <button
-        type="button"
-        className={`voice-icon-button live-toggle live-mute-wide${state.muted ? " active" : ""}`}
-        aria-disabled={muteLocked}
-        aria-label={state.muted ? "Unmute microphone" : "Mute microphone"}
-        aria-pressed={state.muted}
-        onClick={toggleMute}
-      >
-        {state.muted ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-        <span>{state.muted ? "Muted" : "Mute"}</span>
       </button>
     </Tooltip>
   );
@@ -2101,189 +2078,150 @@ export default function Call({
       <i />
     </span>
   );
-  /** Quiet top-right duration timer (or connecting bars while joining) on the channel row. */
-  const callStatus = () => {
-    const { startedAt } = callPeople();
-    const joining = state.phase === "joining";
-    return (
-      <span className="live-call-status">
-        {joining ? connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
-      </span>
-    );
-  };
   // Presses that open a card's chat skip its controls, menus and popovers.
   const cardControl = (target: EventTarget) =>
     !!(target as Element).closest("button, a, input, label, details, [popover]");
-  // The face (or "+N", "") a press or right-click landed on.
-  const pressedFace = (target: EventTarget) =>
-    (target as Element).closest<HTMLElement>("[data-person]")?.dataset.person;
-  /** A long press on a face opens everyone's volume on touch, where there is no right-click. */
-  const longPress = (open: (personId: string) => void) => {
-    const press = facePress.current;
-    const cancel = () => clearTimeout(press.timer);
-    return {
-      onPointerDown: (event: ReactPointerEvent) => {
-        cancel();
-        press.opened = false;
-        const person = pressedFace(event.target);
-        if (event.pointerType === "mouse" || person === undefined) return;
-        press.x = event.clientX;
-        press.y = event.clientY;
-        press.timer = setTimeout(() => {
-          press.opened = true;
-          open(person);
-        }, LONG_PRESS_MS);
-      },
-      onPointerMove: (event: ReactPointerEvent) => {
-        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) cancel();
-      },
-      onPointerUp: cancel,
-      onPointerCancel: cancel,
-    };
+  const openCallChat = () => {
+    if (voiceChannel) onOpenChannel?.(voiceChannel.spaceId, voiceChannel.id);
+  };
+  const openEveryone = (personId?: string) => {
+    const { own } = callPeople();
+    if (!own) return;
+    setEveryoneOpen(true);
+    setVolumeParticipant(personId && personId !== state.selfId ? personId : undefined);
   };
   /**
-   * Your call: who is in it, with mute, deafen and Leave. Pressing it opens the call's
-   * chat; a right-click or long press on its faces opens everyone's volume. In this
-   * space's list it wraps the channel's own row line; elsewhere it has its own heading.
+   * B1 nested presence sub-row directly beneath a live channel line. Keeping
+   * avatars out of the channel line guarantees hovering `#general` never shifts
+   * them sideways.
    */
-  const callCard = (line?: ReactNode) => {
+  const channelSubRow = (
+    item: { id?: string; name: string; private?: boolean },
+    people: typeof roster,
+    startedAt?: number | null,
+    isOwn = false,
+    line?: ReactNode,
+  ) => {
+    const names = people.map((person) => (isOwn && person.id === state.selfId ? "You" : personName(person)));
+    const summary = isOwn && people.length <= 1 ? "In voice" : liveNames(names);
+    return (
+      <div className={`channel-card${isOwn ? " channel-card-own" : " channel-card-live"}`}>
+        {line ?? (
+          <div className="live-card-heading">
+            {item.private ? <LockKeyhole aria-hidden="true" /> : <Hash aria-hidden="true" />}
+            <button
+              type="button"
+              className="live-channel"
+              disabled={!onOpenChannel}
+              onClick={() => item.id && item.id !== channel?.id && onOpenChannel?.(spaceId, item.id)}
+            >
+              <span>{item.name}</span>
+            </button>
+          </div>
+        )}
+        <div
+          role="group"
+          className="channel-voice-sub"
+          data-own={isOwn ? "" : undefined}
+          aria-label={`Voice in #${item.name}, ${people.length} in voice`}
+          onClick={(event) => {
+            if (!cardControl(event.target) && item.id && item.id !== channel?.id) onOpenChannel?.(spaceId, item.id);
+          }}
+          onContextMenu={(event) => {
+            if (!isOwn) return;
+            event.preventDefault();
+            openEveryone();
+          }}
+        >
+          <span className="live-stack" aria-hidden="true">
+            {people.slice(0, 3).map(liveFace)}
+            {people.length > 3 && <span className="live-chip">+{people.length - 3}</span>}
+          </span>
+          <span className="channel-voice-sub-label">
+            <span className="channel-voice-sub-names">{summary}</span>
+            {startedAt != null && (isOwn ? people.length <= 1 : true) && <VoiceSessionTimer startedAt={startedAt} />}
+          </span>
+          {!isOwn && voiceAction(item.id, "card")}
+        </div>
+      </div>
+    );
+  };
+  /**
+   * A2 attached voice drawer inside the top of `.voice-panel`: exact same card
+   * container as the user row below, zero duplicate Mute/Deafen on desktop,
+   * space name only when viewing another space, and never duplicates your own
+   * profile above your user row.
+   */
+  const voiceDrawer = (() => {
+    if (!inCall) return null;
     const { people, startedAt, own } = callPeople();
+    const otherPeople = people.filter((person) => person.id !== state.selfId);
     const name = voiceChannelName ?? "general";
-    // A DM call is named after its people, without a channel's #.
     const place = voiceChannel?.direct ? name : `#${name}`;
-    const { shown, hidden } = callCardFaces(people);
     const elsewhere = !!voiceChannel?.spaceId && !voiceHere;
     const joining = state.phase === "joining";
     const statusText = callStatusText();
-    const openChat = () => {
-      if (voiceChannel) onOpenChannel?.(voiceChannel.spaceId, voiceChannel.id);
-    };
-    const openEveryone = (personId?: string) => {
-      if (!own) return;
-      setEveryoneOpen(true);
-      setVolumeParticipant(personId && personId !== state.selfId ? personId : undefined);
-    };
     return (
       <div
         role="group"
-        className="live-card live-call"
+        className="voice-drawer live-call"
         data-phase={state.phase}
-        // Marks a card wrapping its channel's row. A `:has()` test here restyled the
-        // whole page whenever the timeline added or removed a message row.
-        data-row={line ? "" : undefined}
         aria-label={`Your call in ${place}`}
-        onClick={(event) => {
-          if (cardControl(event.target)) return;
-          // The press that ended a long press on a face opened everyone's volume instead.
-          if (facePress.current.opened && pressedFace(event.target) !== undefined) facePress.current.opened = false;
-          else openChat();
-        }}
-        // A right-click, or the context menu key on the focused row, lists everyone.
         onContextMenu={(event) => {
           if (!own || (event.target as Element).closest("details, [popover], input")) return;
           event.preventDefault();
-          openEveryone(pressedFace(event.target) || undefined);
+          openEveryone();
         }}
       >
-        <div className="live-call-upper">
-          {line ?? (
-            <div className="live-card-heading">
-              <span className="live-dot" aria-hidden="true" />
-              <button
-                type="button"
-                className="live-channel"
-                disabled={!onOpenChannel || !voiceChannel}
-                onClick={openChat}
-              >
-                <span>{place}</span>
-                {elsewhere && voiceSpaceName && <small>{voiceSpaceName}</small>}
-              </button>
+        <div className="voice-drawer-head">
+          <span className="live-dot" aria-hidden="true" />
+          <button
+            type="button"
+            className="voice-drawer-target"
+            disabled={!onOpenChannel || !voiceChannel}
+            onClick={openCallChat}
+          >
+            <span className="voice-drawer-title">
+              <strong>{place}</strong>
               {joining ? connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
-            </div>
-          )}
-          {statusText && (
-            <span className="live-status live-call-substatus" data-quiet={statusText === "No answer" ? "" : undefined}>
-              {statusText}
             </span>
-          )}
-          {!joining && people.length > 0 && (
-            <ul
-              className="live-faces"
-              aria-label={`${people.length} in this call`}
-              {...longPress((personId) => openEveryone(personId || undefined))}
-            >
-              {shown.map((participant) => {
-                const self = participant.id === state.selfId;
-                const muted = self ? state.muted : participant.muted;
-                const deafened = self ? state.deafened : participant.deafened;
-                const listening = self ? !!state.listening : !!participant.listening;
-                const label = (speaking: boolean) =>
-                  [
-                    `${personName(participant)}${self ? " (you)" : ""}`,
-                    speaking && "speaking",
-                    deafened ? "deafened" : listening ? "listening only" : muted && "muted",
-                    isSharing(participant) && "sharing their screen",
-                  ]
-                    .filter(Boolean)
-                    .join(", ");
-                return (
-                  <li key={participant.id} data-person={participant.id}>
-                    <Tooltip content={personName(participant)}>
-                      <Speaking store={speakingStore} people={[audible(participant)]}>
-                        {(speaking) => (
-                          <span className="live-face" role="img" aria-label={label(speaking)}>
-                            {liveAvatar(participant, speaking)}
-                            {isSharing(participant) && (
-                              <span className="live-screen-badge">
-                                <ScreenShare aria-hidden="true" />
-                              </span>
-                            )}
-                            {(muted || deafened) && (
-                              <span className="live-badge">
-                                {deafened ? (
-                                  <HeadphoneOff aria-hidden="true" />
-                                ) : listening ? (
-                                  <Ear aria-hidden="true" />
-                                ) : (
-                                  <MicOff aria-hidden="true" />
-                                )}
-                              </span>
-                            )}
-                          </span>
-                        )}
-                      </Speaking>
-                    </Tooltip>
-                  </li>
-                );
-              })}
-              {hidden.length > 0 && (
-                <li data-person="">
-                  <Speaking store={speakingStore} people={hidden.map(audible)}>
-                    {(speaking) => (
-                      <span
-                        className="live-more"
-                        role="img"
-                        data-speaking={speaking ? "" : undefined}
-                        aria-label={`${hidden.length} more: ${liveNames(hidden.map(personName))}`}
-                      >
-                        +{hidden.length}
-                      </span>
-                    )}
-                  </Speaking>
-                </li>
-              )}
-            </ul>
-          )}
-          <span className="live-people-count sr-only">
-            {people.length} {people.length === 1 ? "person" : "people"}
-          </span>
+            {statusText && (
+              <span className="live-status" data-quiet={statusText === "No answer" ? "" : undefined}>
+                {statusText}
+              </span>
+            )}
+            {elsewhere && voiceSpaceName && <small className="voice-drawer-space">{voiceSpaceName}</small>}
+          </button>
+          <div className="voice-drawer-actions">
+            {narrow && muteToggle}
+            {narrow && deafenToggle}
+            {shareToggle}
+            {cardLeaveControl}
+          </div>
         </div>
-        <div className="live-controls">
-          {cardMuteToggle}
-          {deafenToggle}
-          {shareToggle}
-          {cardLeaveControl}
-        </div>
+        {!joining && otherPeople.length > 0 && (
+          <button
+            type="button"
+            className="voice-drawer-others"
+            aria-label={`Others in ${place}: ${liveNames(otherPeople.map(personName))}. Open volume controls`}
+            aria-haspopup="dialog"
+            aria-expanded={everyoneOpen}
+            onClick={() => openEveryone()}
+          >
+            <span className="live-stack" aria-hidden="true">
+              {otherPeople.slice(0, 4).map(liveFace)}
+              {otherPeople.length > 4 && <span className="live-chip">+{otherPeople.length - 4}</span>}
+            </span>
+            <span className="voice-drawer-others-names">{liveNames(otherPeople.map(personName))}</span>
+            <span className="voice-drawer-others-cue" aria-hidden="true">
+              Volume
+              <ChevronDown />
+            </span>
+          </button>
+        )}
+        <span className="live-people-count sr-only">
+          {people.length} {people.length === 1 ? "person" : "people"}
+        </span>
         {everyoneOpen && own && (
           <div
             ref={placeEveryone}
@@ -2307,7 +2245,7 @@ export default function Call({
                 onClick={() => {
                   setEveryoneOpen(false);
                   setVolumeParticipant(undefined);
-                  document.querySelector<HTMLButtonElement>(".live-call :is(.channel-select, .live-channel)")?.focus();
+                  document.querySelector<HTMLButtonElement>(".voice-drawer-others, .voice-drawer-target")?.focus();
                 }}
               >
                 <X aria-hidden="true" />
@@ -2318,67 +2256,18 @@ export default function Call({
         )}
       </div>
     );
-  };
-  /**
-   * Another room where people are talking: who is there, for how long, and Join (or
-   * Switch). Pressing it opens the room's chat. In this space's list it wraps the
-   * channel's own row line.
-   */
-  const roomCard = (
-    item: { id?: string; name: string; private?: boolean },
-    people: typeof roster,
-    startedAt?: number | null,
-    line?: ReactNode,
-  ) => (
-    <div
-      role="group"
-      className="live-card live-room"
-      data-row={line ? "" : undefined}
-      aria-label={`Voice in #${item.name}, ${people.length} in voice`}
-      onClick={(event) => {
-        // Its chat may already be open (a visit has no place in this space to open it from).
-        if (!cardControl(event.target) && item.id && item.id !== channel?.id) onOpenChannel?.(spaceId, item.id);
-      }}
-    >
-      {line ?? (
-        <div className="live-card-heading">
-          {item.private ? <LockKeyhole aria-hidden="true" /> : <Hash aria-hidden="true" />}
-          <button
-            type="button"
-            className="live-channel"
-            disabled={!onOpenChannel}
-            onClick={() => item.id && item.id !== channel?.id && onOpenChannel?.(spaceId, item.id)}
-          >
-            <span>{item.name}</span>
-          </button>
-        </div>
-      )}
-      <div className="live-room-body">
-        <span className="live-stack" aria-hidden="true">
-          {people.slice(0, 3).map(liveFace)}
-          {people.length > 3 && <span className="live-chip">+{people.length - 3}</span>}
-        </span>
-        <span className="live-names">{liveNames(people.map((person) => person.name))}</span>
-        {startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
-        {voiceAction(item.id, "card")}
-      </div>
-    </div>
-  );
-  // Voice without a row in this list sits above the channels: your call in another
-  // space (or a visited channel), and the room of a channel you are visiting
-  // (feedback), which has no row here.
+  })();
+  // A visited channel (feedback visit) with people in voice, which has no row in this space.
   const visitedRooms =
     channel?.visitor && !channel.direct && !voiceChannels?.some((item) => item.id === channel.id)
       ? [{ item: { id: channel.id, name: channel.name }, ...rosterFor(channel.id) }].filter(
           (room) => room.people.length > 0 && !(inCall && voiceChannel?.id === room.item.id),
         )
       : [];
-  const callAbove = inCall && !listed(voiceChannel?.id);
-  const liveNow = (callAbove || visitedRooms.length > 0) && (
+  const liveNow = visitedRooms.length > 0 && (
     <section className="live-now" aria-label="Live now">
-      {callAbove && callCard()}
       {visitedRooms.map(({ item, people, startedAt }) => (
-        <Fragment key={item.id}>{roomCard(item, people, startedAt)}</Fragment>
+        <Fragment key={item.id}>{channelSubRow(item, people, startedAt, false)}</Fragment>
       ))}
     </section>
   );
@@ -2550,9 +2439,9 @@ export default function Call({
         {typeof spaceRail === "function" ? spaceRail(connected ? voiceChannel?.spaceId : undefined) : spaceRail}
         <ChannelSidebar>
           <div className="sidebar-channels">{navigation}</div>
-          <div className="voice-panel">
+          <div className="voice-panel" data-voice={inCall ? state.phase : undefined}>
+            {voiceDrawer}
             {accountShortcuts && <div className="account-shortcuts">{accountShortcuts}</div>}
-            {/* Your call itself lives on its card, in place of its channel row. */}
             {voiceError && !audioPanel && !inlineVoiceError && (
               <div className="voice-dock">
                 <p className="voice-error" role="alert">
@@ -2569,52 +2458,110 @@ export default function Call({
               </div>
             )}
             <div className="call-account">
-              <Tooltip content={account && doNotDisturb.on ? `Do Not Disturb · ${doNotDisturb.until}` : undefined}>
-                <button
-                  className="account-profile"
-                  type="button"
-                  disabled={!account && !identityReady}
-                  aria-label={account ? `Edit profile for ${identityName}` : "Sign in to edit your profile"}
-                  onClick={() => (account ? setProfileOpen(true) : window.location.assign("/login"))}
-                >
-                  <span className="account-avatar">
-                    <Avatar person={account} name={identityName} />
-                    {/* Your own avatar wears the moon while Do Not Disturb holds alerts back. */}
-                    {account && doNotDisturb.on ? (
-                      <DoNotDisturbBadge />
-                    ) : (
-                      <PresenceDot
-                        status={accountPresence ? selfPresence : localPresence}
-                        live={accountPresence ? presenceLive : true}
-                      />
+              {(() => {
+                const selfSpeaking = inCall && state.selfId ? [{ id: state.selfId, muted: state.muted }] : [];
+                const profileContent = (
+                  <>
+                    <Speaking store={speakingStore} people={selfSpeaking}>
+                      {(speaking) => (
+                        <span className="account-avatar" data-speaking={speaking ? "" : undefined}>
+                          <Avatar person={account} name={identityName} />
+                          {/* Your own avatar wears the moon while Do Not Disturb holds alerts back. */}
+                          {account && doNotDisturb.on ? (
+                            <DoNotDisturbBadge />
+                          ) : (
+                            <PresenceDot
+                              status={accountPresence ? selfPresence : localPresence}
+                              live={accountPresence ? presenceLive : true}
+                            />
+                          )}
+                        </span>
+                      )}
+                    </Speaking>
+                    <span className="account-label">
+                      <strong className="account-name" title={identityName}>
+                        {identityName || "Loading…"}
+                      </strong>
+                      {account && doNotDisturb.on && (
+                        <small className="account-dnd" title={doNotDisturb.until}>
+                          Do Not Disturb
+                        </small>
+                      )}
+                    </span>
+                  </>
+                );
+                if (!account) {
+                  return (
+                    <button
+                      className="account-profile"
+                      type="button"
+                      disabled={!identityReady}
+                      aria-label="Sign in to edit your profile"
+                      onClick={() => window.location.assign("/login")}
+                    >
+                      {profileContent}
+                    </button>
+                  );
+                }
+                return (
+                  <AudioMenu
+                    label={`Status and profile for ${identityName}`}
+                    settings
+                    className="account-profile-menu"
+                    open={audioMenu === "profile"}
+                    onOpenChange={(open) => setAudioMenu(open ? "profile" : undefined)}
+                    menuRef={audioMenu === "profile" ? audioMenuRef : undefined}
+                    trigger={({ open, panelId, toggle }) => (
+                      <Tooltip
+                        content={
+                          open
+                            ? undefined
+                            : doNotDisturb.on
+                              ? `Do Not Disturb · ${doNotDisturb.until}`
+                              : "Status, Do Not Disturb & Profile"
+                        }
+                      >
+                        <button
+                          className="account-profile"
+                          type="button"
+                          aria-label={`Status and profile for ${identityName}`}
+                          aria-haspopup="menu"
+                          aria-expanded={open}
+                          aria-controls={open ? panelId : undefined}
+                          onClick={toggle}
+                        >
+                          {profileContent}
+                        </button>
+                      </Tooltip>
                     )}
-                  </span>
-                  <span className="account-label">
-                    <strong className="account-name" title={identityName}>
-                      {identityName || "Loading…"}
-                    </strong>
-                    {account && doNotDisturb.on && (
-                      <small className="account-dnd" title={doNotDisturb.until}>
-                        Do Not Disturb
-                      </small>
-                    )}
-                  </span>
-                </button>
-              </Tooltip>
-              {account && (
-                <AudioMenu
-                  label="Do Not Disturb"
-                  tooltip={doNotDisturb.on ? `Do Not Disturb · ${doNotDisturb.until}` : "Do Not Disturb"}
-                  settings
-                  triggerClassName={doNotDisturb.on ? "dnd-active" : undefined}
-                  icon={<Moon aria-hidden="true" />}
-                  open={audioMenu === "dnd"}
-                  onOpenChange={(open) => setAudioMenu(open ? "dnd" : undefined)}
-                  menuRef={audioMenu === "dnd" ? audioMenuRef : undefined}
-                >
-                  <DoNotDisturbMenu onDone={() => setAudioMenu(undefined)} />
-                </AudioMenu>
-              )}
+                  >
+                    <div className="profile-menu-header">
+                      <span className="profile-menu-avatar">
+                        <Avatar person={account} name={identityName} />
+                      </span>
+                      <div className="profile-menu-identity">
+                        <strong>{identityName}</strong>
+                        <small data-dnd={doNotDisturb.on ? "" : undefined}>
+                          {doNotDisturb.on ? `Do Not Disturb · ${doNotDisturb.until}` : "Online"}
+                        </small>
+                      </div>
+                    </div>
+                    <DoNotDisturbMenu onDone={() => setAudioMenu(undefined)} />
+                    <div className="profile-menu-divider" />
+                    <button
+                      type="button"
+                      className="profile-menu-edit"
+                      onClick={() => {
+                        setAudioMenu(undefined);
+                        setProfileOpen(true);
+                      }}
+                    >
+                      <User aria-hidden="true" />
+                      Edit profile…
+                    </button>
+                  </AudioMenu>
+                );
+              })()}
               {!narrow && (
                 <>
                   <div className={`voice-action-group${state.muted ? " active" : ""}`}>

@@ -8,7 +8,7 @@ checks that each row's toolbar, built on hover, is named for its author
 ("Reply to Maya"), and sends a message that must show up in the list. On GTK 4.12 or later, message
 rows must also be named "author, time, text"; GTK 4.8 can't name them. Then
 the gear opens Settings with the shared sections in order, and Do Not Disturb
-turns on there and off again, which the account bar's moon reports.
+turns on there and off again, which the account bar's profile button reports.
 
 Run under `xvfb-run -a dbus-run-session --` with `--binary` pointing at a
 built `caper-linux` and `--api-url` at the fixture. Needs python3-gi,
@@ -250,21 +250,25 @@ def main():
         ]
         print("settings sections:", headings)
         assert headings == SECTIONS, headings
-        moon = wait(
+        profile = wait(
             lambda: (
-                find(app, name="Do Not Disturb", role="button") or find(app, name="Do Not Disturb", role="push button")
+                find(app, name="Profile and status", role="button")
+                or find(app, name="Profile and status", role="push button")
             ),
-            "the account bar's moon",
+            "the account bar's profile button",
         )
         press(wait(lambda: find(settings, name="Until I turn it off"), "the Do Not Disturb presets"))
         wait(lambda: find(settings, name="On · Until you turn it off"), "Do Not Disturb on in Settings")
         # Its tooltip, which GTK also reads as its description.
         wait(
-            lambda: moon.get_description() == "Do Not Disturb · Until you turn it off",
-            "the moon reporting Do Not Disturb",
+            lambda: profile.get_description() == "Do Not Disturb · Until you turn it off",
+            "the profile button reporting Do Not Disturb",
         )
         press(wait(lambda: find(settings, name="Turn off Do Not Disturb"), "Turn off"))
-        wait(lambda: moon.get_description() == "Do Not Disturb · Off", "Do Not Disturb off")
+        wait(
+            lambda: profile.get_description() == "Status, Do Not Disturb & Profile",
+            "Do Not Disturb off",
+        )
         print("do not disturb turned on and off")
     finally:
         app_process.terminate()

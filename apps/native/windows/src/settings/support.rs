@@ -202,6 +202,7 @@ impl App {
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_INBOX, 1000, None);
         }
+        self.dirty.rail = true;
         self.dirty.sidebar = true;
         self.settings_changed();
         self.events |= EV_SCREEN | EV_FOCUS;

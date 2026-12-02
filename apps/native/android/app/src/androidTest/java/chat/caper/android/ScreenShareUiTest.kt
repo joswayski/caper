@@ -65,7 +65,7 @@ class ScreenShareUiTest {
                 Scaffold(containerColor = Blackout) { padding ->
                     Column(Modifier.padding(padding)) {
                         Column(Modifier.width(280.dp).background(SurfaceSidebar).testTag("card")) {
-                            LiveCallCard(voice, null, otherSpaceName = null, sessionStartedAt = null, narrow = false, open = {}, leave = {})
+                            AttachedVoiceDrawer(voice, null, otherSpaceName = null, sessionStartedAt = null, narrow = false, open = {}, leave = {})
                         }
                         Column(Modifier.width(390.dp).background(SurfaceConversation).padding(bottom = 12.dp).testTag("shares")) {
                             ScreenShares(voice, null, Modifier.fillMaxWidth())
@@ -79,8 +79,8 @@ class ScreenShareUiTest {
     @Test fun someoneSharingShowsABadgeAndAWatchCard() {
         show(call(person("self", "Fixture Owner"), person("maya", "Maya", sharing = true)))
         compose.onNodeWithContentDescription("Share your screen").assertExists()
-        compose.onNodeWithContentDescription("Maya, sharing their screen").assertExists()
-        compose.onNodeWithContentDescription("Fixture Owner (you)").assertExists()
+        compose.onNodeWithContentDescription("Maya, sharing their screen", useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("Fixture Owner (you)").assertDoesNotExist()
         compose.onNodeWithText("Watch").assertExists()
         compose.onNodeWithContentDescription("Watch Maya’s screen").assertExists()
         capture("screen-share-card.png", compose.onNodeWithTag("card"))

@@ -692,11 +692,10 @@ impl App {
         state.calls.rosters.get(id).cloned().unwrap_or_default()
     }
 
-    /// A channel's live room under its sidebar row, as the desktop's room
-    /// card: who is there, the session timer, and Join or Switch. Rooms
-    /// you're not in fit one line (faces, names, timer, button); your own
-    /// call lists everyone, with who is speaking. Also returns how many
-    /// are there and whether it's your call.
+    /// The nested presence sub-row under a live channel: compact 19px avatars
+    /// (with speaking rings for your own call), names/status, live timer, and
+    /// Join/Switch for other rooms. Also returns how many are there and whether
+    /// it's your call.
     pub(super) fn channel_voice(
         self: &Rc<Self>,
         state: &State,
@@ -707,15 +706,11 @@ impl App {
             return None;
         }
         let own = self.voice.borrow().state.active_channel() == Some(id);
-        let list = gtk::Box::new(
-            if own {
-                gtk::Orientation::Vertical
-            } else {
-                gtk::Orientation::Horizontal
-            },
-            if own { 2 } else { 6 },
-        );
+        let list = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         list.add_css_class("voice-roster");
+        if own {
+            list.add_css_class("own");
+        }
         let started = if own {
             self.voice.borrow().session_started_at
         } else {
@@ -726,25 +721,16 @@ impl App {
             .as_ref()
             .and_then(|detail| detail.channels.iter().find(|channel| channel.id == id))
             .map_or_else(String::new, |channel| channel.name.clone());
-        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let timer = label(
-            &started.map_or_else(String::new, |started| {
-                voice::session_duration(started, now_ms())
-            }),
-            &["small", "voice-timer"],
-        );
-        timer.set_hexpand(true);
-        timer.set_xalign(0.0);
-        if let Some(started) = started {
-            self.room_timers.borrow_mut().push((timer.clone(), started));
-            self.room_tick();
-        }
-        if !own {
-            // Up to three overlapping faces, then who is there.
-            let faces = gtk::Fixed::new();
-            faces.add_css_class("room-faces");
-            for (index, person) in people.iter().take(3).enumerate() {
-                let avatar = AvatarView::new(24, false);
+
+        // Up to three overlapping 19px faces, with speaking rings in your call.
+        let shown = people.len().min(3);
+        let faces = gtk::Fixed::new();
+        faces.add_css_class("room-faces");
+        {
+            let voice = self.voice.borrow();
+            let now = Instant::now();
+            for (index, person) in people.iter().take(shown).enumerate() {
+                let avatar = AvatarView::new(19, false);
                 avatar.set(
                     &self.images,
                     &Avatar::new(
@@ -754,28 +740,85 @@ impl App {
                         &person.avatar_url,
                     ),
                 );
-                faces.put(&avatar.root, index as f64 * 18.0, 0.0);
+                if own {
+                    if voice.speaking(&person.id, person.muted, now) {
+                        avatar.root.add_css_class("speaking");
+                    }
+                    self.speaking_rings.borrow_mut().push((
+                        avatar.root.clone().upcast(),
+                        person.id.clone(),
+                        person.muted,
+                    ));
+                }
+                faces.put(&avatar.root, index as f64 * 14.0, 0.0);
             }
-            faces.set_size_request(24 + (people.len().min(3) as i32 - 1) * 18, 24);
-            faces.set_valign(gtk::Align::Center);
-            list.append(&faces);
-            if people.len() > 3 {
-                let more = label(&format!("+{}", people.len() - 3), &["room-more"]);
-                more.set_valign(gtk::Align::Center);
-                list.append(&more);
-            }
-            let names: Vec<&str> = people.iter().map(|person| person.name.as_str()).collect();
-            let names = label(
-                &voice::room_names(&names),
-                &["small", "muted", "room-names"],
-            );
-            names.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            names.set_hexpand(true);
-            names.set_xalign(0.0);
-            list.append(&names);
-            timer.set_hexpand(false);
         }
-        top.append(&timer);
+        faces.set_size_request(19 + (shown.saturating_sub(1) as i32) * 14, 19);
+        faces.set_valign(gtk::Align::Center);
+        list.append(&faces);
+        if people.len() > 3 {
+            let more = label(&format!("+{}", people.len() - 3), &["room-more"]);
+            more.set_valign(gtk::Align::Center);
+            list.append(&more);
+        }
+
+        let timer = started.map(|started| {
+            let clock = label(
+                &voice::session_duration(started, now_ms()),
+                &["small", "voice-timer"],
+            );
+            clock.set_valign(gtk::Align::Center);
+            self.room_timers.borrow_mut().push((clock.clone(), started));
+            self.room_tick();
+            clock
+        });
+
+        if own {
+            let me = self.voice.borrow().self_id.clone();
+            let label_text = if people.len() <= 1 {
+                "In voice".to_owned()
+            } else {
+                let mut names = Vec::with_capacity(people.len());
+                if people.iter().any(|person| person.id == me) {
+                    names.push("You");
+                }
+                for person in &people {
+                    if person.id != me {
+                        names.push(person.name.as_str());
+                    }
+                }
+                voice::room_names(&names)
+            };
+            let info = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            info.set_hexpand(true);
+            info.set_valign(gtk::Align::Center);
+            let names_label = label(&label_text, &["small", "room-names"]);
+            names_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            names_label.set_xalign(0.0);
+            info.append(&names_label);
+            if let Some(clock) = timer {
+                let dot = label("·", &["small", "voice-timer"]);
+                dot.set_valign(gtk::Align::Center);
+                info.append(&dot);
+                info.append(&clock);
+            }
+            list.append(&info);
+            return Some((list, people.len(), own));
+        }
+
+        let names: Vec<&str> = people.iter().map(|person| person.name.as_str()).collect();
+        let names_label = label(
+            &voice::room_names(&names),
+            &["small", "muted", "room-names"],
+        );
+        names_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        names_label.set_hexpand(true);
+        names_label.set_xalign(0.0);
+        names_label.set_valign(gtk::Align::Center);
+        list.append(&names_label);
+        if let Some(clock) = timer {
+            list.append(&clock);
+        }
         let action = match self.action(state, id) {
             Action::Join { switching, enabled } => {
                 let button: gtk::Button = crate::app::named(
@@ -821,21 +864,7 @@ impl App {
         if let Some(button) = action {
             button.add_css_class("room-action");
             button.set_valign(gtk::Align::Center);
-            top.append(&button);
-        }
-        if !own {
-            // One line: the timer and button follow the names.
-            while let Some(child) = top.first_child() {
-                top.remove(&child);
-                list.append(&child);
-            }
-            return Some((list, people.len(), own));
-        }
-        if started.is_some() || top.last_child() != top.first_child() {
-            list.append(&top);
-        }
-        for person in &people {
-            list.append(&self.occupant(person, own, 18));
+            list.append(&button);
         }
         Some((list, people.len(), own))
     }
@@ -1080,8 +1109,23 @@ impl App {
             .as_ref()
             .map(|context| self.voice_people(&state, &context.channel_id))
             .unwrap_or_default();
+        // Show `context.space_name` as a muted subtitle only when viewing a
+        // different space or browsing DMs (never when already viewing that space).
+        let show_space = context.as_ref().is_some_and(|context| {
+            !context.space_name.is_empty()
+                && if voice.direct {
+                    state.direct.as_deref() != Some(context.channel_id.as_str())
+                } else {
+                    state.direct.is_some()
+                        || state
+                            .detail
+                            .as_ref()
+                            .map(|detail| detail.space.name.as_str())
+                            != Some(context.space_name.as_str())
+                }
+        });
         let key = format!(
-            "{:?}|{:?}|{:?}|{}|{:?}|{}|{}|{}|{}",
+            "{:?}|{:?}|{:?}|{}|{:?}|{}|{}|{}|{}|{}",
             voice.state.phase,
             error,
             toggles,
@@ -1090,6 +1134,7 @@ impl App {
             voice.can_share() && !stream_denied,
             voice.share.is_some(),
             voice.shares_full(),
+            show_space,
             people
                 .iter()
                 .map(|person| format!(
@@ -1114,6 +1159,15 @@ impl App {
                 }
                 true
             });
+        // Light the bottom dock's own avatar ring when you speak in a call.
+        let self_speaking = matches!(voice.state.phase, Phase::Connected(_))
+            && !voice.self_id.is_empty()
+            && voice.speaking(&voice.self_id, audio.muted, now);
+        if self_speaking {
+            ui.account_avatar.root.add_css_class("speaking");
+        } else {
+            ui.account_avatar.root.remove_css_class("speaking");
+        }
         drop(voice);
         drop(state);
         {
@@ -1139,7 +1193,7 @@ impl App {
         if let Ok(mut state) = self.state.try_borrow_mut() {
             state.layout += 1;
         }
-        self.build_call_card(context, error, timer, &people, !stream_denied);
+        self.build_call_card(context, error, timer, &people, !stream_denied, show_space);
     }
 
     fn build_call_card(
@@ -1149,17 +1203,38 @@ impl App {
         timer: Option<String>,
         people: &[VoiceOccupant],
         stream: bool,
+        show_space: bool,
     ) {
         let card = &self.ui.call_card;
+        let panel = &self.ui.account_panel;
         clear(card);
         *self.voice_timer.borrow_mut() = None;
+        let set_panel_state = |connected: bool, pending: bool, failed: bool| {
+            for (class, on) in [
+                ("voice-connected", connected),
+                ("voice-pending", pending),
+                ("voice-failed", failed),
+            ] {
+                if on {
+                    panel.add_css_class(class);
+                } else {
+                    panel.remove_css_class(class);
+                }
+            }
+        };
         let phase = self.voice.borrow().state.phase.clone();
         let Some(context) = context else {
+            card.remove_css_class("pending");
             // An error from a join that never started (a failed check).
             if let Some(error) = error {
+                card.add_css_class("failed");
+                set_panel_state(false, false, true);
+                let upper = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                upper.add_css_class("call-upper");
                 let text = label(&error, &["error", "small"]);
                 text.set_wrap(true);
-                card.append(&text);
+                text.set_xalign(0.0);
+                upper.append(&text);
                 let dismiss = gtk::Button::with_label("Dismiss");
                 dismiss.set_halign(gtk::Align::Start);
                 let weak = Rc::downgrade(self);
@@ -1169,9 +1244,14 @@ impl App {
                         app.later_render();
                     }
                 });
-                card.append(&dismiss);
+                upper.append(&dismiss);
+                card.append(&upper);
+                card.set_visible(true);
+            } else {
+                card.remove_css_class("failed");
+                set_panel_state(false, false, false);
+                card.set_visible(false);
             }
-            card.set_visible(card.first_child().is_some());
             return;
         };
         card.set_visible(true);
@@ -1183,27 +1263,43 @@ impl App {
         } else {
             card.remove_css_class("pending");
         }
+        if failed {
+            card.add_css_class("failed");
+        } else {
+            card.remove_css_class("failed");
+        }
+        set_panel_state(!failed && !pending, pending, failed);
+
         let upper = gtk::Box::new(gtk::Orientation::Vertical, 6);
         upper.add_css_class("call-upper");
 
-        let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        title.append(&self.images.icon_image(
-            Icon::AudioLines,
-            if failed {
-                "#ff6e7f"
-            } else if pending {
-                "#d8a64f"
-            } else {
-                "#4cc970"
-            },
-            15,
-        ));
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        header.add_css_class("call-header");
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("call-dot");
+        if failed {
+            dot.add_css_class("failed");
+        } else if pending {
+            dot.add_css_class("pending");
+        }
+        dot.set_valign(gtk::Align::Center);
+        header.append(&dot);
+
+        let meta = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        meta.set_hexpand(true);
+        meta.set_valign(gtk::Align::Center);
+
+        let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let direct = self.voice.borrow().direct;
         let name = gtk::Button::with_label(&Voice::call_title(&context, direct));
+        if let Some(child) = name.child().and_downcast::<gtk::Label>() {
+            child.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            child.set_xalign(0.0);
+        }
         name.add_css_class("flat");
         name.add_css_class("call-channel");
-        name.set_hexpand(true);
         name.set_halign(gtk::Align::Start);
+        name.set_valign(gtk::Align::Center);
         name.set_tooltip_text(Some("Open the call's chat"));
         let weak = Rc::downgrade(self);
         let (channel, space) = (
@@ -1228,19 +1324,27 @@ impl App {
             }
             app.later_render();
         });
-        title.append(&name);
+        title_line.append(&name);
         let clock = label(
-            if joining {
+            if joining || failed {
                 ""
             } else {
                 timer.as_deref().unwrap_or_default()
             },
             &["small", "call-timer"],
         );
-        clock.set_visible(!joining);
-        title.append(&clock);
-        *self.voice_timer.borrow_mut() = if joining { None } else { Some(clock) };
-        upper.append(&title);
+        clock.set_valign(gtk::Align::Center);
+        clock.set_visible(!joining && !failed);
+        title_line.append(&clock);
+        *self.voice_timer.borrow_mut() = if joining || failed { None } else { Some(clock) };
+        meta.append(&title_line);
+
+        if show_space {
+            let space_label = label(&context.space_name, &["small", "muted", "call-space"]);
+            space_label.set_xalign(0.0);
+            space_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            meta.append(&space_label);
+        }
 
         let status_text = match phase {
             Phase::Joining(_) => "Connecting…",
@@ -1260,73 +1364,90 @@ impl App {
         };
         if !status_text.is_empty() {
             let status = label(status_text, &["small", "call-status"]);
-            status.set_halign(gtk::Align::Start);
-            upper.append(&status);
+            status.set_xalign(0.0);
+            status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            meta.append(&status);
         }
-        if !joining {
-            let me = self.voice.borrow().self_id.clone();
-            for person in people {
-                let row = self.occupant(person, true, 22);
-                if person.id == me {
-                    upper.append(&row);
-                    continue;
+        header.append(&meta);
+
+        // Compact Share + Disconnect/Cancel live right on the header line;
+        // permanent Mic & Deafen split controls live in `.dock` right below.
+        if !failed {
+            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            actions.add_css_class("call-actions");
+            actions.set_valign(gtk::Align::Center);
+            if let Some(share) = self.share_button(stream) {
+                actions.append(&share);
+            }
+            let leave: gtk::Button = crate::app::named("GtkButton", "Disconnect");
+            if joining {
+                let inner = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+                inner.set_halign(gtk::Align::Center);
+                inner.set_valign(gtk::Align::Center);
+                inner.append(&self.images.icon_image(Icon::PhoneOff, "#ff6e7f", 14));
+                inner.append(&label("Cancel", &["small", "strong"]));
+                leave.set_child(Some(&inner));
+                leave.add_css_class("call-cancel");
+                leave.set_tooltip_text(Some("Cancel join"));
+            } else {
+                let icon = self.images.icon_image(Icon::PhoneOff, "#ff6e7f", 14);
+                icon.set_halign(gtk::Align::Center);
+                icon.set_valign(gtk::Align::Center);
+                leave.set_child(Some(&icon));
+                leave.set_tooltip_text(Some("Disconnect"));
+            }
+            leave.add_css_class("call-leave");
+            let weak = Rc::downgrade(self);
+            leave.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.leave_voice();
                 }
-                // Others' audio controls: what you hear from them.
-                let button: gtk::Button =
-                    crate::app::named("GtkButton", &format!("{} audio", person.name));
-                button.add_css_class("flat");
-                button.add_css_class("voice-person-button");
-                button.set_child(Some(&row));
-                button.set_tooltip_text(Some("User volume"));
-                let (weak, id) = (Rc::downgrade(self), person.id.clone());
-                button.connect_clicked(move |button| {
-                    if let Some(app) = weak.upgrade() {
-                        app.participant_audio(&id, button);
-                    }
-                });
-                upper.append(&button);
+            });
+            actions.append(&leave);
+            header.append(&actions);
+        }
+        upper.append(&header);
+
+        // Others-only participants: omit yourself so the bottom dock's profile
+        // is never duplicated, leaving a slim 1-row drawer when alone.
+        if !joining && !failed {
+            let me = self.voice.borrow().self_id.clone();
+            let others: Vec<&VoiceOccupant> =
+                people.iter().filter(|person| person.id != me).collect();
+            if !others.is_empty() {
+                let roster = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                roster.add_css_class("call-others");
+                for person in others {
+                    let row = self.occupant(person, true, 20);
+                    // Others' audio controls: what you hear from them.
+                    let button: gtk::Button =
+                        crate::app::named("GtkButton", &format!("{} audio", person.name));
+                    button.add_css_class("flat");
+                    button.add_css_class("voice-person-button");
+                    button.set_child(Some(&row));
+                    button.set_tooltip_text(Some("User volume"));
+                    let (weak, id) = (Rc::downgrade(self), person.id.clone());
+                    button.connect_clicked(move |button| {
+                        if let Some(app) = weak.upgrade() {
+                            app.participant_audio(&id, button);
+                        }
+                    });
+                    roster.append(&button);
+                }
+                upper.append(&roster);
             }
         }
         if let Some(error) = error {
             let text = label(&error, &["error", "small"]);
             text.set_wrap(true);
+            text.set_xalign(0.0);
             upper.append(&text);
         }
         card.append(&upper);
 
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        buttons.add_css_class("call-deck");
-        let audio = self.voice.borrow().state.audio;
-        let toggle =
-            |icon: Icon, off: Icon, active: bool, name: &str, on_name: &str, text: Option<&str>| {
-                let button: gtk::Button =
-                    crate::app::named("GtkButton", if active { on_name } else { name });
-                let image = self.images.icon_image(
-                    if active { off } else { icon },
-                    if active { "#ff6e7f" } else { "#f3f4f5" },
-                    15,
-                );
-                if let Some(caption) = text {
-                    let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                    inner.set_halign(gtk::Align::Center);
-                    inner.set_valign(gtk::Align::Center);
-                    inner.append(&image);
-                    inner.append(&label(caption, &["small", "strong"]));
-                    button.set_child(Some(&inner));
-                    button.set_hexpand(true);
-                } else {
-                    image.set_halign(gtk::Align::Center);
-                    image.set_valign(gtk::Align::Center);
-                    button.set_child(Some(&image));
-                }
-                button.set_tooltip_text(Some(if active { on_name } else { name }));
-                button.add_css_class("call-toggle");
-                if active {
-                    button.add_css_class("active");
-                }
-                button
-            };
         if failed {
+            let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            buttons.add_css_class("call-deck");
             let again = gtk::Button::with_label("Try again");
             again.add_css_class("primary");
             again.set_hexpand(true);
@@ -1339,67 +1460,18 @@ impl App {
                 }
             });
             buttons.append(&again);
-        } else {
-            let mute = toggle(
-                Icon::Mic,
-                Icon::MicOff,
-                audio.muted,
-                "Mute",
-                "Unmute",
-                Some(if audio.muted { "Muted" } else { "Mute" }),
-            );
+            let dismiss: gtk::Button = crate::app::named("GtkButton", "Dismiss");
+            dismiss.set_child(Some(&label("Dismiss", &["strong"])));
+            dismiss.add_css_class("flat");
             let weak = Rc::downgrade(self);
-            mute.connect_clicked(move |_| {
+            dismiss.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
-                    app.toggle_mute();
+                    app.leave_voice();
                 }
             });
-            buttons.append(&mute);
-            let deafen = toggle(
-                Icon::Headphones,
-                Icon::HeadphoneOff,
-                audio.deafened,
-                "Deafen",
-                "Undeafen",
-                None,
-            );
-            let weak = Rc::downgrade(self);
-            deafen.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.toggle_deafen();
-                }
-            });
-            buttons.append(&deafen);
-            if let Some(share) = self.share_button(stream) {
-                buttons.append(&share);
-            }
+            buttons.append(&dismiss);
+            card.append(&buttons);
         }
-        // Disconnect is icon-only while connected, or Cancel while joining.
-        let leave: gtk::Button =
-            crate::app::named("GtkButton", if failed { "Dismiss" } else { "Disconnect" });
-        if failed {
-            leave.set_child(Some(&label("Dismiss", &["strong"])));
-        } else if joining {
-            let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            inner.set_halign(gtk::Align::Center);
-            inner.set_valign(gtk::Align::Center);
-            inner.append(&self.images.icon_image(Icon::PhoneOff, "#ff6e7f", 15));
-            inner.append(&label("Cancel", &["small", "strong"]));
-            leave.set_child(Some(&inner));
-            leave.set_tooltip_text(Some("Cancel join"));
-        } else {
-            leave.set_child(Some(&self.images.icon_image(Icon::PhoneOff, "#ff6e7f", 15)));
-            leave.set_tooltip_text(Some("Disconnect"));
-        }
-        leave.add_css_class(if failed { "flat" } else { "call-leave" });
-        let weak = Rc::downgrade(self);
-        leave.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.leave_voice();
-            }
-        });
-        buttons.append(&leave);
-        card.append(&buttons);
     }
 
     /// A participant's volume and Mute for me, as the desktop's call list.

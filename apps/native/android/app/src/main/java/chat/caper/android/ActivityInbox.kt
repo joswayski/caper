@@ -42,15 +42,9 @@ import chat.caper.android.ui.*
 import kotlinx.coroutines.delay
 
 /** A modal inbox keeps the underlying chat draft and voice call mounted. */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable internal fun ActivityInboxEntry(viewModel: CaperViewModel, modifier: Modifier = Modifier.padding(horizontal = 16.dp), onOpened: () -> Unit) {
     val inbox by viewModel.activityInbox.collectAsState()
-    val state by viewModel.state.collectAsState()
-    val epoch = viewModel.accountEpoch
-    val own = state.chatAuthorId ?: state.account?.id
     var shown by remember { mutableStateOf(false) }
-    var reacting by remember(epoch) { mutableStateOf<ActivityItem?>(null) }
-    var picking by remember(epoch) { mutableStateOf(emptySet<String>()) }
     Row(modifier.fillMaxWidth().heightIn(min = 40.dp).clip(MaterialTheme.shapes.small)
         .clickable(role = Role.Button) { shown = true }.padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -60,7 +54,19 @@ import kotlinx.coroutines.delay
         if (inbox.unreadCount > 0) Text(if (inbox.unreadCount > 99) "99+" else "${inbox.unreadCount}",
             Modifier.clearAndSetSemantics { contentDescription = "${inbox.unreadCount} unread notifications" }, color = TerracottaBright, fontSize = 13.sp)
     }
+    ActivityInboxModal(shown = shown, onDismiss = { shown = false }, viewModel = viewModel, onOpened = onOpened)
+}
+
+/** Modal Activity/Notifications inbox shared by the rail footer and onboarding screens. */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable internal fun ActivityInboxModal(shown: Boolean, onDismiss: () -> Unit, viewModel: CaperViewModel, onOpened: () -> Unit) {
     if (!shown) return
+    val inbox by viewModel.activityInbox.collectAsState()
+    val state by viewModel.state.collectAsState()
+    val epoch = viewModel.accountEpoch
+    val own = state.chatAuthorId ?: state.account?.id
+    var reacting by remember(epoch) { mutableStateOf<ActivityItem?>(null) }
+    var picking by remember(epoch) { mutableStateOf(emptySet<String>()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(viewModel) {
         viewModel.setActivityVisible(true)
@@ -81,7 +87,7 @@ import kotlinx.coroutines.delay
         Column(bodyModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Notifications", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Text)
-                TextButton({ shown = false }, enabled = picking.isEmpty() && reacting == null) { Text("Done") }
+                TextButton(onDismiss, enabled = picking.isEmpty() && reacting == null) { Text("Done") }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ActivityFilter.entries.forEach { filter ->
@@ -138,7 +144,7 @@ import kotlinx.coroutines.delay
                             Spacer(Modifier.width(10.dp))
                             Text("${if (group.unread) "● " else ""}$name",
                                 Modifier.weight(1f).clickable(enabled = !inbox.stale && inbox.opening != group.id, role = Role.Button) {
-                                    viewModel.readActivity(group, open = true) { shown = false; onOpened() }
+                                    viewModel.readActivity(group, open = true) { onDismiss(); onOpened() }
                                 // The dot is unread state (web: aria-label "Unread"), not a glyph to read out.
                                 }.semantics { contentDescription = name; if (group.unread) stateDescription = "Unread" }, fontWeight = if (group.unread) FontWeight.Bold else FontWeight.Medium, color = Text, fontSize = 13.sp)
                             Text(feedbackAge(item.createdAt), color = TextMuted, fontSize = 11.sp)
@@ -149,7 +155,7 @@ import kotlinx.coroutines.delay
                             }
                         }
                         Column(Modifier.fillMaxWidth().clickable(enabled = !inbox.stale && inbox.opening != group.id, role = Role.Button) {
-                            viewModel.readActivity(group, open = true) { shown = false; onOpened() }
+                            viewModel.readActivity(group, open = true) { onDismiss(); onOpened() }
                         }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             group.summary?.let { summary ->
                                 // Custom emoji draw their pictures in the line; the text reads the same.
@@ -201,10 +207,10 @@ import kotlinx.coroutines.delay
         // Phones: a bottom sheet over the conversation, as web and iPhone, not a full-screen page.
         val canClose by rememberUpdatedState(closable)
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || canClose })
-        ModalBottomSheet({ if (canClose) shown = false }, sheetState = sheet, containerColor = SurfaceConversation, contentColor = Text) {
+        ModalBottomSheet({ if (canClose) onDismiss() }, sheetState = sheet, containerColor = SurfaceConversation, contentColor = Text) {
             body(Modifier.fillMaxHeight(0.76f).padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
         }
-    } else Dialog({ if (closable) shown = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    } else Dialog({ if (closable) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth().fillMaxHeight(0.94f).padding(12.dp).widthIn(max = 620.dp),
             color = SurfaceConversation, shape = DialogShape) {
             body(Modifier.padding(16.dp))

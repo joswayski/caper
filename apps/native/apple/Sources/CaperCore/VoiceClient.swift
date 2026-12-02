@@ -679,6 +679,11 @@ public final class VoiceClient {
 
     public var currentSelfID: String? { selfID }
     public func isSelf(participantID: String) -> Bool { participantID == selfID }
+    /// Whether you are currently speaking in your active voice call.
+    public var isSelfSpeaking: Bool {
+        guard phase == .connected || phase == .reconnecting, !muted, let selfID else { return false }
+        return speakingParticipants.contains(selfID)
+    }
 
     // Loopback UI fixture only: displays controls without opening capture,
     // constructing a peer, or sending media to the fixture's 503-only endpoint.

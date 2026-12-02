@@ -89,9 +89,13 @@ impl App {
     }
 
     /// Whether channel `i` has people in voice: it stays shown in a
-    /// collapsed category, as web keeps live rows.
-    fn channel_live(&self, i: usize) -> bool {
-        let (Some(live), Some(id)) = (&self.live, self.ids.channels.get(i)) else {
+    /// collapsed category, as web keeps live rows, and allocates a nested
+    /// presence sub-row underneath its main channel row.
+    pub fn channel_live(&self, i: usize) -> bool {
+        let Some(live) = self.live.as_ref().filter(|_| self.c.is_live()) else {
+            return false;
+        };
+        let Some(id) = self.ids.channels.get(i) else {
             return false;
         };
         !live.voice_people(id).is_empty()
@@ -102,9 +106,12 @@ impl App {
         let mut rows = vec![None; n];
         let first = self.c.categories.first().map_or(n, |c| c.start.min(n));
         let mut y = CHANNEL_TOP;
-        for row in rows.iter_mut().take(first) {
+        for (i, row) in rows.iter_mut().enumerate().take(first) {
             *row = Some(y);
             y += CHANNEL_H;
+            if self.channel_live(i) {
+                y += CHANNEL_PRESENCE_H;
+            }
         }
         let mut headings = Vec::new();
         for k in self.shown_categories() {
@@ -114,9 +121,13 @@ impl App {
             let collapsed = self.category_collapsed(k);
             let end = (c.start + c.count).min(n);
             for (i, row) in rows.iter_mut().enumerate().take(end).skip(c.start) {
-                if !collapsed || self.channel_live(i) {
+                let live = self.channel_live(i);
+                if !collapsed || live {
                     *row = Some(y);
                     y += CHANNEL_H;
+                    if live {
+                        y += CHANNEL_PRESENCE_H;
+                    }
                 }
             }
         }
@@ -129,9 +140,6 @@ impl App {
 
     /// Channel row `i`'s top, None while a collapsed category hides it.
     pub fn channel_top(&self, i: usize) -> Option<f32> {
-        if self.c.categories.is_empty() {
-            return (i < self.c.channels.len()).then_some(CHANNEL_TOP + CHANNEL_H * i as f32);
-        }
         self.channel_layout().rows.get(i).copied().flatten()
     }
 

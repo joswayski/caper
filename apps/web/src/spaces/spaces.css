@@ -4137,3 +4137,80 @@ html[data-resizing-sections] * {
 .space-actions .menu-toggle[aria-pressed="true"] .menu-checkbox svg {
   visibility: visible;
 }
+
+/* D1 · Account-wide utility icons pinned to the bottom of the Space Rail */
+.space-rail-footer {
+  margin-top: auto;
+  flex: 0 0 auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+  position: relative;
+}
+.space-rail-footer::before {
+  content: "";
+  width: 28px;
+  height: 1px;
+  margin-bottom: 4px;
+  background: var(--border-subtle);
+}
+.space-rail .space-rail-utility {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--text-muted);
+  background: transparent;
+}
+.space-rail .space-rail-utility svg {
+  width: 18px;
+  height: 18px;
+}
+.space-rail .space-rail-utility[data-dnd] {
+  color: #d8a64f;
+}
+@media (hover: hover) {
+  .space-rail .space-rail-utility:hover {
+    border-color: var(--border);
+    color: var(--text);
+    background: var(--surface-raised);
+  }
+}
+.space-rail-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border: 2px solid var(--blackout);
+  border-radius: var(--radius-pill);
+  background: var(--accent-bright);
+  color: #090a0c;
+  font-size: 0.62rem;
+  font-weight: 800;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.space-rail-badge[data-muted] {
+  background: var(--text-muted);
+  color: var(--blackout);
+}
+.feedback-dialog-section {
+  margin: 0;
+  padding: 0;
+}
+.feedback-dialog-section > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+}

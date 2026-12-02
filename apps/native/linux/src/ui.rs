@@ -1195,6 +1195,8 @@ pub struct Ui {
     /// "Notifications" on the first-space page.
     pub first_inbox: gtk::Button,
     pub rail: gtk::Box,
+    /// Space tiles, invitations and create/join at the top of the rail.
+    pub rail_spaces: gtk::Box,
     /// The selected space's glow behind the rail; its host shows and hides
     /// in place of the rail.
     pub rail_glow: std::rc::Rc<crate::glow::RailGlow>,
@@ -1219,22 +1221,24 @@ pub struct Ui {
     pub channels: gtk::ListBox,
     /// "Message requests" (its first row toggles) and the incoming requests.
     pub requests: gtk::ListBox,
-    /// The account panel's first row: a bell, "Notifications" and, as on
-    /// the web, a terracotta unread count at the far end: opens the inbox.
+    /// Pinned in the rail footer: a bell (or bell-off while Do Not Disturb is
+    /// on) with an unread badge overlay; opens the notifications inbox.
     pub inbox: gtk::Button,
     pub inbox_count: gtk::Label,
     pub directs: gtk::ListBox,
+    /// The bottom sidebar card holding the attached voice drawer above the
+    /// account dock.
+    pub account_panel: gtk::Box,
     pub account_profile: gtk::Button,
     pub account_avatar: AvatarView,
     pub account_name: gtk::Label,
-    /// "Do Not Disturb" under your name, the moon on your avatar, and the
-    /// moon button that opens its menu.
+    /// "Do Not Disturb" under your name and the moon badge on your avatar.
     pub account_status: gtk::Label,
     pub account_moon: gtk::Box,
-    pub dnd: gtk::Button,
     pub settings: gtk::Button,
     pub new_direct: gtk::Button,
-    /// The call card above the account bar, and the bar's voice toggles.
+    /// The attached voice drawer inside the top of `account_panel`, and the
+    /// dock's voice toggles.
     pub call_card: gtk::Box,
     /// "Update available" above the account bar.
     pub update_dock: gtk::Button,
@@ -1248,8 +1252,10 @@ pub struct Ui {
     /// An incoming DM call: the caller, Accept and Decline.
     pub incoming_call: gtk::Box,
     pub visit_back: gtk::Button,
-    /// Team accounts: "Feedback" in the account panel, under Notifications.
-    pub feedback: gtk::ListBox,
+    /// Team accounts: Feedback icon button in the rail footer, with its
+    /// waiting badge overlay.
+    pub feedback: gtk::Button,
+    pub feedback_item: gtk::Overlay,
     pub feedback_waiting: gtk::Label,
     pub feedback_page: gtk::Box,
     /// A DM's person, before its name (as desktop).
@@ -1557,8 +1563,50 @@ impl Ui {
         chat.add_css_class("popover-host");
         let rail: gtk::Box = crate::app::named("GtkBox", "Spaces");
         rail.set_orientation(gtk::Orientation::Vertical);
-        rail.set_spacing(8);
+        rail.set_spacing(0);
         rail.add_css_class("rail");
+        let rail_spaces = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        rail_spaces.add_css_class("rail-spaces");
+        rail_spaces.set_vexpand(true);
+        rail.append(&rail_spaces);
+        let rail_footer = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        rail_footer.add_css_class("rail-footer");
+        rail_footer.set_halign(gtk::Align::Center);
+        let rail_footer_divider = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        rail_footer_divider.add_css_class("rail-footer-divider");
+        rail_footer_divider.set_halign(gtk::Align::Center);
+        rail_footer.append(&rail_footer_divider);
+        let inbox: gtk::Button = crate::app::named("GtkButton", "Notifications");
+        inbox.add_css_class("rail-utility");
+        inbox.set_child(Some(&images.icon_image(Icon::Bell, "#b9bcbe", 18)));
+        inbox.set_tooltip_text(Some("Notifications"));
+        let inbox_count = label("", &["rail-badge"]);
+        inbox_count.set_halign(gtk::Align::End);
+        inbox_count.set_valign(gtk::Align::Start);
+        inbox_count.set_can_target(false);
+        inbox_count.set_visible(false);
+        let inbox_item = gtk::Overlay::new();
+        inbox_item.add_css_class("rail-utility-item");
+        inbox_item.set_child(Some(&inbox));
+        inbox_item.add_overlay(&inbox_count);
+        rail_footer.append(&inbox_item);
+        // The Caper team's inbox, for team members only (`app::feedback`).
+        let feedback: gtk::Button = crate::app::named("GtkButton", "Feedback");
+        feedback.add_css_class("rail-utility");
+        feedback.set_child(Some(&images.icon_image(Icon::LifeBuoy, "#b9bcbe", 18)));
+        feedback.set_tooltip_text(Some("Feedback"));
+        let feedback_waiting = label("", &["rail-badge", "muted"]);
+        feedback_waiting.set_halign(gtk::Align::End);
+        feedback_waiting.set_valign(gtk::Align::Start);
+        feedback_waiting.set_can_target(false);
+        feedback_waiting.set_visible(false);
+        let feedback_item = gtk::Overlay::new();
+        feedback_item.add_css_class("rail-utility-item");
+        feedback_item.set_child(Some(&feedback));
+        feedback_item.add_overlay(&feedback_waiting);
+        feedback_item.set_visible(false);
+        rail_footer.append(&feedback_item);
+        rail.append(&rail_footer);
         let rail_glow = crate::glow::RailGlow::new(&rail);
         chat.append(&rail_glow.host);
 
@@ -1678,47 +1726,15 @@ impl Ui {
         sidebar_lists.set_shrink_end_child(false);
         sidebar_lists.set_vexpand(true);
         sidebar.append(&sidebar_lists);
-        // The account panel: Notifications and, for the team, Feedback
-        // stacked over the account row, on one raised surface.
+        // The account panel: the attached voice drawer (when in a call)
+        // stacked directly over the account dock inside one raised card.
         let account_panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
         account_panel.add_css_class("account-panel");
-        let panel_rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        panel_rows.add_css_class("account-panel-rows");
-        // The notifications inbox, with its unread count.
-        // Unnamed, so screen readers read the label and its count.
-        let inbox = gtk::Button::new();
-        inbox.add_css_class("flat");
-        inbox.add_css_class("inbox-row-button");
-        let inbox_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        inbox_line.append(&images.icon_image(Icon::Bell, "#b9bcbe", 16));
-        let inbox_label = label("Notifications", &[]);
-        inbox_label.set_hexpand(true);
-        inbox_label.set_xalign(0.0);
-        inbox_line.append(&inbox_label);
-        let inbox_count = label("", &["inbox-count"]);
-        inbox_count.set_visible(false);
-        inbox_line.append(&inbox_count);
-        inbox.set_child(Some(&inbox_line));
-        panel_rows.append(&inbox);
-        // The Caper team's inbox, for team members only (`app::feedback`).
-        let feedback: gtk::ListBox = crate::app::named("GtkListBox", "Feedback");
-        feedback.add_css_class("channels");
-        feedback.add_css_class("panel-feedback");
-        feedback.set_visible(false);
-        let feedback_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        feedback_line.append(&images.icon_image(Icon::LifeBuoy, "#b9bcbe", 16));
-        let feedback_name = label("Feedback", &[]);
-        feedback_name.set_hexpand(true);
-        feedback_name.set_xalign(0.0);
-        feedback_line.append(&feedback_name);
-        let feedback_waiting = label("", &["count", "mention"]);
-        // A pill, not the row's full height.
-        feedback_waiting.set_valign(gtk::Align::Center);
-        feedback_waiting.set_visible(false);
-        feedback_line.append(&feedback_waiting);
-        feedback.append(&feedback_line);
-        panel_rows.append(&feedback);
-        account_panel.append(&panel_rows);
+        account_panel.set_overflow(gtk::Overflow::Hidden);
+        let call_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        call_card.add_css_class("call-card");
+        call_card.set_visible(false);
+        account_panel.append(&call_card);
         let dock = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         dock.add_css_class("dock");
         let account_avatar = AvatarView::new(30, true);
@@ -1749,20 +1765,17 @@ impl Ui {
         account_moon.set_can_target(false);
         account_moon.set_visible(false);
         account_avatar.root.add_overlay(&account_moon);
-        // Your avatar and name open Edit profile; the moon button opens Do Not Disturb.
+        // Your avatar and name open the Profile & Status popover (Do Not Disturb + Edit profile).
         let profile_row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
         profile_row.append(&account_avatar.root);
         profile_row.append(&names);
-        let account_profile: gtk::Button = crate::app::named("GtkButton", "Edit profile");
+        let account_profile: gtk::Button = crate::app::named("GtkButton", "Profile and status");
         account_profile.set_child(Some(&profile_row));
+        account_profile.set_tooltip_text(Some("Status, Do Not Disturb & Profile"));
         account_profile.add_css_class("flat");
         account_profile.add_css_class("account-profile");
         account_profile.set_hexpand(true);
         account_profile.set_valign(gtk::Align::Center);
-        let dnd: gtk::Button = crate::app::named("GtkButton", "Do Not Disturb");
-        dnd.set_child(Some(&images.icon_image(Icon::Moon, "#b9bcbe", 18)));
-        dnd.set_tooltip_text(Some("Do Not Disturb"));
-        dnd.add_css_class("flat");
         let settings: gtk::Button = crate::app::named("GtkButton", "User Settings");
         settings.set_child(Some(&images.icon_image(Icon::Settings, "#b9bcbe", 18)));
         settings.set_tooltip_text(Some("User Settings"));
@@ -1789,17 +1802,12 @@ impl Ui {
         let input_options = options("Input Options");
         let output_options = options("Output Options");
         dock.append(&account_profile);
-        dock.append(&dnd);
         let audio = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         audio.append(&split(&mic, &input_options));
         audio.append(&split(&deafen, &output_options));
         dock.append(&audio);
         dock.append(&settings);
-        let call_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        call_card.add_css_class("call-card");
-        call_card.set_visible(false);
-        sidebar.append(&call_card);
-        // A known update, above the account bar: opens its review.
+        // A known update, above the account panel: opens its review.
         let update_dock = gtk::Button::with_label("Update available");
         update_dock.add_css_class("update-dock");
         update_dock.set_visible(false);
@@ -2264,6 +2272,7 @@ impl Ui {
             first_logout,
             first_inbox,
             rail,
+            rail_spaces,
             rail_glow,
             sidebar,
             browse,
@@ -2283,12 +2292,12 @@ impl Ui {
             inbox,
             inbox_count,
             directs,
+            account_panel,
             account_profile,
             account_avatar,
             account_name,
             account_status,
             account_moon,
-            dnd,
             settings,
             new_direct,
             call_card,
@@ -2302,6 +2311,7 @@ impl Ui {
             incoming_call,
             visit_back,
             feedback,
+            feedback_item,
             feedback_waiting,
             feedback_page,
             channel_avatar,

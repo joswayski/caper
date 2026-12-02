@@ -2759,7 +2759,6 @@ impl App {
             Side::Inbox(_) => Side::Inbox(k),
             Side::Space(_) => Side::Space(k),
         };
-        let directs = self.direct_rows().len();
         // Rows a collapsed category hides are passed over.
         let shown = |i: usize| !matches!(side, Side::Channel(_)) || self.channel_shown(i);
         let up = (0..k).rev().find(|&i| shown(i));
@@ -2767,11 +2766,11 @@ impl App {
         match vk {
             VK_UP if up.is_some() => self.focus_side(to(up.unwrap_or(k))),
             VK_DOWN if down.is_some() => self.focus_side(to(down.unwrap_or(k))),
-            VK_DOWN if matches!(side, Side::Direct(_)) && !self.inbox_rows().is_empty() => {
+            VK_DOWN if matches!(side, Side::Space(_)) && !self.inbox_rows().is_empty() => {
                 self.focus_side(Side::Inbox(0))
             }
-            VK_UP if matches!(side, Side::Inbox(_)) && directs > 0 => {
-                self.focus_side(Side::Direct(directs - 1))
+            VK_UP if matches!(side, Side::Inbox(_)) && !self.c.spaces.is_empty() => {
+                self.focus_side(Side::Space(self.c.spaces.len() - 1))
             }
             VK_UP | VK_DOWN => {}
             VK_RETURN | VK_SPACE => match side {
@@ -2981,7 +2980,11 @@ impl App {
         let (mut space, mut channel, mut member, mut direct) = (None, None, None, None);
         let (mut channel_options, mut space_options) = (false, false);
         if let Some((x, y)) = self.pointer {
-            space = (0..self.c.spaces.len()).find(|&i| inside(Self::space_rect(i), x, y));
+            space = if self.inbox_at(x, y).is_some() {
+                None
+            } else {
+                (0..self.c.spaces.len()).find(|&i| inside(Self::space_rect(i), x, y))
+            };
             // A lifted tile stays hovered wherever the pointer takes it.
             if let Some(d) = self.rail_drag.as_ref().filter(|d| d.lifted) {
                 space = Some(d.index);
@@ -2996,7 +2999,7 @@ impl App {
                     .find(|&k| inside(self.member_slot_rect(k, online, more), x, y))
                     .map(|k| shown[k]);
             }
-            // The call card covers the DM rows under it.
+            // The voice drawer covers the DM rows under it.
             direct = if self.on_call(x, y) {
                 None
             } else {
@@ -3006,7 +3009,7 @@ impl App {
                 self.channel_scope(i).is_some() && inside(self.channel_options_rect(i), x, y)
             });
             space_options = self.space_scope().is_some() && inside(self.space_options_rect(), x, y);
-            // The account panel covers the sidebar rows under it.
+            // The bottom account card (and its attached voice drawer) covers sidebar rows under it.
             if self.on_account_panel(x, y) {
                 channel = None;
                 direct = None;
@@ -3027,7 +3030,11 @@ impl App {
         }
         let invite = self
             .pointer
-            .filter(|&(x, y)| self.navigation_shown() && !self.on_account_panel(x, y))
+            .filter(|&(x, y)| {
+                self.navigation_shown()
+                    && !self.on_account_panel(x, y)
+                    && self.inbox_at(x, y).is_none()
+            })
             .and_then(|(x, y)| self.invite_at(x, y));
         if invite != self.hover_invite {
             self.hover_invite = invite;
@@ -3621,7 +3628,7 @@ impl App {
                     self.audio_pressed = Some(b);
                     self.foot_button_activate(b);
                 } else if self.on_me(x, y) {
-                    self.open_profile_editor();
+                    self.toggle_account_menu(settings::MenuKind::DoNotDisturb);
                 } else if let Some(k) = self.inbox_at(x, y) {
                     self.pick_inbox(k);
                 } else if self.on_members_toggle(x, y) {
@@ -5326,6 +5333,23 @@ impl App {
                 Some(Side::Space(i)) if self.side_ring && !self.is_narrow() => Some(i),
                 _ => None,
             };
+            let inbox_ring = match self.side_focus {
+                Some(Side::Inbox(k)) if self.side_ring && !self.is_narrow() => Some(k),
+                _ => None,
+            };
+            let rail_inbox: Vec<(directs::Row, (f32, f32, f32, f32))> = self
+                .inbox_rows()
+                .into_iter()
+                .enumerate()
+                .map(|(k, row)| (row, self.inbox_rect(k)))
+                .collect();
+            let inbox_hover = self.hover_inbox;
+            let dnd_on = self.live.as_ref().is_some_and(|l| l.paused().is_some());
+            let rail_foot_bottom = if self.is_narrow() {
+                self.h - self.account_h()
+            } else {
+                self.h
+            };
             // The selected space's glow, under its tile and melting into
             // the sidebar.
             let glow_paint = selected.and_then(|_| {
@@ -5504,6 +5528,89 @@ impl App {
                 if let Some(names) = &rail_invites {
                     invites::draw_rail(g, dc, names, c.spaces.len(), invite_hover, create_space)?;
                 }
+                if let Some((_, (_, first_y, _, _))) = rail_inbox.first() {
+                    let band_top = first_y - 16.0;
+                    if rail_foot_bottom > band_top {
+                        dc.FillRectangle(
+                            &rect(0.0, band_top, RAIL_W, rail_foot_bottom),
+                            &g.solid(theme::blackout())?,
+                        );
+                    }
+                    let line_y = first_y - 10.0;
+                    dc.FillRectangle(
+                        &rect(
+                            (RAIL_W - 28.0) / 2.0,
+                            line_y,
+                            (RAIL_W + 28.0) / 2.0,
+                            line_y + 1.0,
+                        ),
+                        &g.brushes.border,
+                    );
+                    for (k, (row, (x, y, w, h))) in rail_inbox.iter().enumerate() {
+                        let r = rect(*x, *y, *x + *w, *y + *h);
+                        let tile_radius = *w * 0.32;
+                        let lit = inbox_hover == Some(k);
+                        fill_round(
+                            dc,
+                            r,
+                            tile_radius,
+                            if lit || row.active {
+                                &g.brushes.raised
+                            } else {
+                                &g.brushes.composer
+                            },
+                        );
+                        if inbox_ring == Some(k) {
+                            stroke_round(
+                                dc,
+                                rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
+                                tile_radius + 3.0,
+                                &g.brushes.terracotta,
+                            );
+                        } else if row.active {
+                            stroke_round(dc, r, tile_radius, &g.brushes.border);
+                        }
+                        let icon = match row.kind {
+                            directs::RowKind::Feedback => icons::Icon::LifeBuoy,
+                            _ if dnd_on => icons::Icon::BellOff,
+                            _ => icons::Icon::Bell,
+                        };
+                        let cx = r.left + *w / 2.0;
+                        let cy = r.top + *h / 2.0;
+                        icons::draw(
+                            dc,
+                            icon,
+                            rect(cx - 9.0, cy - 9.0, cx + 9.0, cy + 9.0),
+                            if lit || row.active {
+                                theme::text()
+                            } else {
+                                theme::text_muted()
+                            },
+                            1.0,
+                        );
+                        if let Some(count) = row.count
+                            && count > 0
+                        {
+                            let label = if count > 99 {
+                                "99+".to_owned()
+                            } else {
+                                count.to_string()
+                            };
+                            let n = g.layout(&gfx::wide(&label), &g.formats.badge, 100.0)?;
+                            let bw = (gfx::metrics(&n).widthIncludingTrailingWhitespace + 10.0)
+                                .max(20.0);
+                            let b =
+                                rect(r.right + 3.0 - bw, r.top - 5.0, r.right + 3.0, r.top + 15.0);
+                            fill_round(dc, b, RADIUS_PILL, &g.solid(theme::blackout())?);
+                            let inner =
+                                rect(b.left + 2.0, b.top + 2.0, b.right - 2.0, b.bottom - 2.0);
+                            fill_round(dc, inner, RADIUS_PILL, &g.brushes.terracotta);
+                            n.SetMaxWidth(inner.right - inner.left)?;
+                            n.SetMaxHeight(inner.bottom - inner.top)?;
+                            text::draw(dc, &n, inner.left, inner.top, &g.solid(0xFFFFFF)?);
+                        }
+                    }
+                }
                 Ok(())
             })?;
             // The rail edge's line spilling softly past it, over the sidebar.
@@ -5543,9 +5650,13 @@ impl App {
                 })
                 .collect();
             let options_hover = self.hover_channel_options;
-            // A hovered row's Join (Switch from a call elsewhere).
+            // A hovered quiet row's Join headphones; live rows show their
+            // Join/Switch pill inside the nested presence sub-row instead.
             let joins: Vec<Option<(bool, bool)>> = (0..c.channels.len())
-                .map(|i| self.join_action(i).filter(|_| hover == Some(i)))
+                .map(|i| {
+                    self.join_action(i)
+                        .filter(|_| hover == Some(i) && !self.channel_live(i))
+                })
                 .collect();
             let voice_hover = self.voice_hover;
             let side_ring = self
@@ -5632,8 +5743,8 @@ impl App {
                     }
                     let (menu, muted, error, shown) = &channel_menus[i];
                     let cy = y + h / 2.0;
-                    // From the right: the options button while revealed,
-                    // the unread dot, then the bell-slash.
+                    // From the right: fixed hover slot (`•••`, and `[🎧]` when
+                    // quiet), unread dot, then muted bell.
                     let mut right = r.right - 8.0;
                     if *menu && (hover == Some(i) || *shown) {
                         let b = rect(r.right - 30.0, cy - 12.0, r.right - 6.0, cy + 12.0);
@@ -5680,7 +5791,6 @@ impl App {
                         );
                         right -= 16.0;
                     }
-                    right = self.draw_voice_row(g, dc, i, right, cy)?;
                     if *muted {
                         icons::draw(
                             dc,
@@ -5740,6 +5850,9 @@ impl App {
                             text::draw(dc, &el, nx, y + 7.0, &g.brushes.error);
                         }
                     }
+                    if self.channel_live(i) {
+                        self.draw_channel_presence(g, dc, i)?;
+                    }
                 }
                 invites::draw_channel_plus(g, dc, channel_plus, invite_hover, sw);
                 invites::draw_sidebar(g, dc, &side_invites, invites_top, invite_hover, sw)?;
@@ -5759,9 +5872,6 @@ impl App {
                         RADIUS,
                         &g.brushes.terracotta,
                     );
-                }
-                if !self.inline_voice_error() {
-                    self.draw_call(g, dc, RAIL_W)?;
                 }
                 if self.is_narrow() {
                     self.draw_update_dock(g, dc)?;

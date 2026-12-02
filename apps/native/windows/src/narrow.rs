@@ -505,7 +505,7 @@ impl App {
                     } else if let Some(b) = self.foot_button_at(at.0, at.1) {
                         self.foot_button_activate(b);
                     } else if self.on_me(at.0, at.1) {
-                        self.open_profile_editor();
+                        self.toggle_account_menu(crate::settings::MenuKind::DoNotDisturb);
                     } else if let Some(k) = self.inbox_at(at.0, at.1) {
                         self.open_inbox_row(k);
                     } else if self.on_update_dock(at.0, at.1) {

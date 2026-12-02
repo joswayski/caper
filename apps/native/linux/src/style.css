@@ -408,12 +408,12 @@ button.remove:hover {
 
 /* The tiles' 12px sides are their own, so a space's row spans the rail and
    its unread dot sits at the rail's edge. */
-.rail > button,
+.rail-spaces > button,
 .rail-item > button {
   margin: 0 12px;
 }
 
-.rail button {
+.rail-spaces button {
   min-width: 40px;
   min-height: 40px;
   padding: 0;
@@ -426,7 +426,7 @@ button.remove:hover {
   font-size: 16px;
 }
 
-.rail button:hover {
+.rail-spaces button:hover {
   background: @caper_surface_raised;
 }
 
@@ -443,17 +443,17 @@ button.remove:hover {
   opacity: 0;
 }
 
-.rail button.selected {
+.rail-spaces button.selected {
   background: @caper_surface_raised;
 }
 
 /* A space tile lifted to rearrange the rail follows the pointer while the
    others step aside (rail_drag.rs), decelerating (--motion-base, --ease-out). */
-.rail.dragging > .rail-item {
+.rail.dragging .rail-item {
   transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.rail.dragging > .rail-item.lifted {
+.rail.dragging .rail-item.lifted {
   transition: none;
 }
 
@@ -462,6 +462,61 @@ button.remove:hover {
     0 0 0 2px @caper_blackout,
     0 0 0 3.5px alpha(@caper_text, 0.26),
     0 8px 18px rgba(0, 0, 0, 0.45);
+}
+
+/* Pinned account-wide utility buttons at the bottom of the space rail
+   (Notifications + team Feedback). */
+.rail-footer {
+  padding-top: 8px;
+}
+
+.rail-footer-divider {
+  min-width: 28px;
+  min-height: 1px;
+  margin-bottom: 4px;
+  background: @caper_border_subtle;
+}
+
+.rail-footer button.rail-utility {
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+  color: @caper_text_muted;
+}
+
+.rail-footer button.rail-utility:hover {
+  border-color: @caper_border;
+  background: @caper_surface_raised;
+  color: @caper_text;
+}
+
+.rail-footer button.rail-utility.selected {
+  border-color: @caper_border;
+  background: @caper_surface_raised;
+  color: @caper_text;
+}
+
+.rail-badge {
+  min-width: 16px;
+  min-height: 16px;
+  margin: -2px -2px 0 0;
+  padding: 0 4px;
+  border: 2px solid @caper_blackout;
+  border-radius: 999px;
+  background: @caper_terracotta_bright;
+  color: @caper_on_action;
+  font-size: 10px;
+  font-weight: 800;
+  font-feature-settings: "tnum";
+}
+
+.rail-badge.muted {
+  background: @caper_text_muted;
+  color: @caper_blackout;
 }
 
 @keyframes space-bloom {
@@ -1099,8 +1154,8 @@ popover.emoji-picker .mine {
   background: @caper_text;
 }
 
-/* As desktop: the account panel is a raised card. Notifications and, for
-   the team, Feedback sit over the 42px account row, behind a thin line. */
+/* The account panel: a single raised card holding the attached voice drawer
+   (when in a call) directly over the account dock. */
 .account-panel {
   background: @caper_surface_raised;
   border: 1px solid @caper_border;
@@ -1108,12 +1163,19 @@ popover.emoji-picker .mine {
   margin: 8px 12px 16px;
 }
 
-.account-panel-rows {
-  padding: 4px;
+.account-panel.voice-connected {
+  border-color: alpha(@caper_voice_green, 0.35);
+}
+
+.account-panel.voice-pending {
+  border-color: alpha(#d8a64f, 0.35);
+}
+
+.account-panel.voice-failed {
+  border-color: alpha(@caper_danger, 0.35);
 }
 
 .dock {
-  border-top: 1px solid @caper_border;
   padding: 5px;
 }
 
@@ -1139,11 +1201,35 @@ popover.emoji-picker .mine {
   font-size: 11px;
 }
 
-/* Your avatar and name open Edit profile directly. */
+/* Your avatar and name open the Profile & Status popover. */
 .dock button.flat.account-profile {
   min-width: 0;
   min-height: 0;
   padding: 2px 4px;
+}
+
+/* Self speaking ring on the bottom dock's own avatar. */
+.dock .speaking > .avatar {
+  box-shadow:
+    0 0 0 2px @caper_surface_raised,
+    0 0 0 4px @caper_voice_green;
+}
+
+.profile-menu-header {
+  padding: 6px 9px 8px;
+}
+
+.profile-menu-name {
+  font-size: 13px;
+}
+
+.profile-menu-status {
+  color: @caper_voice_green;
+  font-size: 11.5px;
+}
+
+.profile-menu-status.dnd {
+  color: #d8a64f;
 }
 
 .thread {
@@ -2335,45 +2421,87 @@ button.space-header .space-name {
   padding: 14px 22px;
 }
 
+/* B1 · Nested presence sub-row beneath a live channel. */
 .voice-roster {
-  margin: 2px 0 4px 22px;
+  margin: 2px 0 2px 16px;
+  padding: 4px 6px 4px 9px;
+  border-left: 2px solid @caper_border;
+  border-radius: 0 8px 8px 0;
+}
+
+.voice-roster.own {
+  border-left-color: @caper_voice_green;
+  background: alpha(@caper_voice_green, 0.11);
+}
+
+.voice-roster.own .room-names {
+  color: @caper_voice_green;
+  font-weight: 600;
 }
 
 .voice-person {
   min-height: 24px;
 }
 
-.avatar.speaking {
-  box-shadow: 0 0 0 2px @caper_green;
+.avatar.speaking,
+.speaking > .avatar {
+  box-shadow: 0 0 0 2px @caper_voice_green;
 }
 
+/* A2 · Attached voice drawer inside the top of `.account-panel`. */
 .call-card {
-  margin: 6px 8px;
-  border: 1px solid alpha(@caper_voice_green, 0.28);
-  border-radius: 16px;
+  margin: 0;
+  border: none;
+  border-bottom: 1px solid @caper_border;
+  border-radius: 0;
   padding: 0;
-  overflow: hidden;
-  background: linear-gradient(180deg, alpha(@caper_voice_green, 0.14) 0%, #121615 52%);
+  background: linear-gradient(180deg, alpha(@caper_voice_green, 0.14) 0%, transparent 100%);
 }
 
 .call-card.pending {
-  border-color: alpha(#d8a64f, 0.3);
-  background: linear-gradient(180deg, alpha(#d8a64f, 0.13) 0%, #121615 52%);
+  background: linear-gradient(180deg, alpha(#d8a64f, 0.14) 0%, transparent 100%);
+}
+
+.call-card.failed {
+  background: linear-gradient(180deg, alpha(@caper_danger, 0.12) 0%, transparent 100%);
 }
 
 .call-card .call-upper {
-  padding: 10px 12px 11px;
+  padding: 8px 10px;
+}
+
+.call-card .call-dot {
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: 9999px;
+  background: @caper_voice_green;
+}
+
+.call-card .call-dot.pending {
+  background: #d8a64f;
+}
+
+.call-card .call-dot.failed {
+  background: #ff6e7f;
 }
 
 .call-card .call-channel {
   font-weight: 700;
-  padding: 0 4px;
+  font-size: 13px;
+  padding: 0 2px;
   min-height: 0;
+  min-width: 0;
+}
+
+.call-card .call-space {
+  font-size: 11px;
+  padding-left: 2px;
 }
 
 .call-card .call-status {
   color: #d8a64f;
   font-weight: 600;
+  padding-left: 2px;
 }
 
 .call-card .call-timer {
@@ -2386,17 +2514,23 @@ button.space-header .space-name {
   color: @caper_text_muted;
 }
 
+.call-card .call-others {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid alpha(#ffffff, 0.055);
+}
+
 .call-card .call-deck {
-  padding: 8px 12px;
-  background: alpha(#000000, 0.28);
+  padding: 8px 10px;
+  background: alpha(#000000, 0.24);
   border-top: 1px solid alpha(#ffffff, 0.055);
 }
 
 .call-card button.call-toggle {
-  min-width: 36px;
-  min-height: 32px;
-  padding: 0 10px;
-  border-radius: 10px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 8px;
   background: alpha(#ffffff, 0.065);
   border: 1px solid alpha(#ffffff, 0.075);
 }
@@ -2405,20 +2539,19 @@ button.space-header .space-name {
   background: alpha(#ffffff, 0.115);
 }
 
-.call-card button.call-toggle.active {
-  background: alpha(#eb5265, 0.16);
-  border-color: alpha(#eb5265, 0.26);
-  color: #ff6e7f;
-}
-
 .call-card button.call-leave {
-  min-width: 36px;
-  min-height: 32px;
-  padding: 0 10px;
-  border-radius: 10px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 8px;
   background: alpha(#eb5265, 0.14);
   border: 1px solid alpha(#eb5265, 0.22);
   color: #ff6e7f;
+}
+
+.call-card button.call-leave.call-cancel {
+  min-width: 0;
+  padding: 0 8px;
 }
 
 .call-card button.call-leave:hover {
@@ -3248,37 +3381,6 @@ button.inbox-button:hover {
   background: @caper_surface_hover;
 }
 
-/* The account panel's Notifications and Feedback rows. */
-button.inbox-row-button {
-  min-height: 30px;
-  margin: 0;
-  padding: 0 8px;
-  border-radius: 8px;
-  color: @caper_text;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-button.inbox-row-button:hover {
-  background: @caper_surface_hover;
-  color: @caper_text;
-}
-
-button.inbox-row-button .inbox-count {
-  color: @caper_terracotta_bright;
-  font-feature-settings: "tnum";
-}
-
-/* 10px lines its icon up with the button's bell. */
-list.channels.panel-feedback > row {
-  min-height: 30px;
-  margin: 0;
-  padding: 0 10px;
-  color: @caper_text;
-  font-size: 13px;
-  font-weight: 500;
-}
-
 .inbox-row {
   padding: 6px 0;
 }
@@ -3629,38 +3731,29 @@ button.history-button {
   font-size: 12px;
 }
 
-/* A live room in the sidebar, as the desktop's room card. */
-.room-card {
-  margin: 2px 0;
-  padding: 8px 10px;
-  border-radius: 16px;
-  background: #18231f;
-  border: 1px solid #28362f;
-}
-
-.room-card .voice-roster {
-  margin: 0;
-}
-
+/* Overlapping avatars inside the nested channel voice sub-row. */
 .room-faces .avatar {
   border-radius: 9999px;
-  box-shadow: 0 0 0 2px #18231f;
+  box-shadow: 0 0 0 2px @caper_surface_sidebar;
+}
+
+.voice-roster.own .room-faces .avatar {
+  box-shadow: 0 0 0 2px #142219;
+}
+
+.voice-roster.own .room-faces .speaking > .avatar {
+  box-shadow: 0 0 0 2px @caper_voice_green;
 }
 
 .room-more {
-  padding: 0 5px;
+  min-width: 19px;
+  min-height: 19px;
+  padding: 0 4px;
   border-radius: 999px;
-  background: #28362f;
+  background: @caper_surface_raised;
   color: @caper_text_muted;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-}
-
-.room-live-count {
-  color: #4aa86b;
-  font-size: 11.5px;
-  font-weight: 500;
-  font-feature-settings: "tnum";
 }
 
 /* Direct messages: your notes' unread dot. */

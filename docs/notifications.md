@@ -114,9 +114,9 @@ counts, badges and the inbox keep updating, and nothing is delivered later.
   and 04:59), and Until I turn it off (`forever`). Turn off sends `null`.
 - **Display:** Settings → Notifications starts with a Do Not Disturb group
   (status, the presets, Turn off). Every client's account bar opens the same
-  choices from a standalone moon button beside the audio controls (or beside the
-  gear on phones/narrow layouts), while clicking your name and avatar opens Edit
-  profile directly.
+  choices alongside Edit profile from clicking your name and avatar, while
+  Notifications lives in the Space Rail footer (switching to a bell-slash icon
+  with a muted badge while Do Not Disturb is active).
   While on, a moon replaces the presence dot on your own
   avatar and "Do Not Disturb" shows under your name, with the end as `Until 3:45
   PM`, `Until tomorrow at 8:00 AM`, `Until Thu 8:00 AM`, `Until Dec 3, 8:00 AM` or

@@ -156,7 +156,7 @@ final class CaperUIKitTests: XCTestCase {
         app.buttons["back-to-browse"].firstMatch.tap()
         let profile = app.buttons["account-profile"]
         XCTAssertTrue(profile.waitForExistence(timeout: 10))
-        XCTAssertEqual(profile.label, "Edit profile for Fixture New", "The account bar shows the saved profile")
+        XCTAssertEqual(profile.label, "Status and profile for Fixture New", "The account bar shows the saved profile")
         screenshot("uikit-finish-setup-done")
     }
 
@@ -418,6 +418,9 @@ final class CaperUIKitTests: XCTestCase {
         XCTAssertEqual(divider.value as? String, "50 percent channels", "Double-tap evens them out")
 
         app.buttons["account-profile"].tap()
+        let editProfile = app.buttons["Edit profile…"].firstMatch
+        XCTAssertTrue(editProfile.waitForExistence(timeout: 5))
+        editProfile.tap()
         XCTAssertTrue(app.staticTexts["Edit profile"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["Close profile"].firstMatch.tap()
         app.buttons["Close navigation"].tap()
@@ -1168,11 +1171,11 @@ final class CaperUIKitTests: XCTestCase {
         XCTAssertTrue(update.waitForExistence(timeout: 10))
         XCTAssertEqual(update.label, "Update available")
         XCTAssertTrue(update.isHittable)
-        XCTAssertLessThanOrEqual(update.frame.maxY, app.buttons["activity-inbox"].frame.minY, "It sits above the account bar")
+        XCTAssertLessThanOrEqual(update.frame.maxY, app.buttons["account-profile"].frame.minY, "It sits above the account bar")
         screenshot("uikit-update-available")
     }
 
-    /// Notifications sits in the account bar, above the account row, and opens the activity inbox.
+    /// Notifications sits pinned to the Space Rail footer and opens the activity inbox.
     func testActivityInbox() {
         let app = launch()
         XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30))
@@ -1180,7 +1183,7 @@ final class CaperUIKitTests: XCTestCase {
         let entry = app.buttons["activity-inbox"]
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
         XCTAssertFalse(app.cells["activity-inbox"].exists, "Notifications is not a Direct messages row")
-        XCTAssertLessThanOrEqual(entry.frame.maxY, app.buttons["account-profile"].frame.minY, "Notifications stacks above the account row")
+        XCTAssertLessThanOrEqual(entry.frame.maxX, app.collectionViews["channel-list"].frame.minX, "Notifications sits in the Space Rail footer")
         XCTAssertEqual(entry.label, "Notifications")
         entry.tap()
         let mention = app.buttons["activity-open-inbox0000002"]
@@ -1192,7 +1195,7 @@ final class CaperUIKitTests: XCTestCase {
         XCTAssertTrue(entry.exists)
     }
 
-    /// The feedback team's inbox: Feedback in the account bar pushes the
+    /// The feedback team's inbox: Feedback in the Space Rail footer pushes the
     /// list; a report visits a space the owner is not in, at the report; Back
     /// returns to the inbox.
     func testFeedbackInboxVisitsAReport() {
@@ -1203,7 +1206,7 @@ final class CaperUIKitTests: XCTestCase {
         let inbox = app.buttons["feedback-inbox"]
         XCTAssertTrue(inbox.waitForExistence(timeout: 10))
         XCTAssertFalse(app.cells["feedback-inbox"].exists, "Feedback is not a Direct messages row")
-        XCTAssertLessThanOrEqual(inbox.frame.maxY, app.buttons["account-profile"].frame.minY, "Feedback stacks above the account row")
+        XCTAssertLessThanOrEqual(inbox.frame.maxX, app.collectionViews["channel-list"].frame.minX, "Feedback sits in the Space Rail footer")
         let waiting = NSPredicate(format: "value == %@", "1 feedback conversation waiting for a reply")
         XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: waiting, evaluatedWith: inbox)], timeout: 10), .completed,
                        "The row counts reports waiting for a reply")
@@ -1897,6 +1900,11 @@ final class CaperUIKitParityTests: XCTestCase {
             sleep(1)
 
             app.buttons["account-profile"].firstMatch.tap()
+            if prefix == "uikit" {
+                let edit = app.buttons["Edit profile…"].firstMatch
+                XCTAssertTrue(edit.waitForExistence(timeout: 5), prefix)
+                edit.tap()
+            }
             XCTAssertTrue(app.staticTexts["Edit profile"].firstMatch.waitForExistence(timeout: 10), prefix)
             sleep(1)
             capture("\(prefix)-profile")
@@ -1957,8 +1965,7 @@ final class CaperUIKitParityTests: XCTestCase {
     }
 
     /// Your call (the local seven-person roster) in each app: the strip, the
-    /// call card in Browse, and the participant sheet a held face opens from
-    /// inside the hosted channel row.
+    /// attached drawer / call card in Browse, and the participant sheet.
     func testCallCardAndParticipantSheetPairs() throws {
         try requireSwiftUI()
         for (bundle, prefix) in [(Self.uiKit, "uikit"), (Self.swiftUI, "swiftui")] {
@@ -1974,9 +1981,13 @@ final class CaperUIKitParityTests: XCTestCase {
             XCTAssertTrue(card.waitForExistence(timeout: 10), prefix)
             sleep(2)
             capture("\(prefix)-call-card")
-            app.descendants(matching: .any)["voice-face-fixture-remote"].firstMatch.press(forDuration: 0.8)
+            if prefix == "uikit" {
+                app.buttons["voice-drawer-others"].firstMatch.tap()
+            } else {
+                app.descendants(matching: .any)["voice-face-fixture-remote"].firstMatch.press(forDuration: 0.8)
+            }
             let title = app.descendants(matching: .any)["voice-list-title"]
-            XCTAssertTrue(title.waitForExistence(timeout: 10), "\(prefix): holding a face opens everyone in the call")
+            XCTAssertTrue(title.waitForExistence(timeout: 10), "\(prefix): opens everyone in the call")
             sleep(1)
             capture("\(prefix)-call-participants")
             app.descendants(matching: .any)["voice-list-close"].firstMatch.tap()

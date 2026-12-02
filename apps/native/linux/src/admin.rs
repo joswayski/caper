@@ -4499,7 +4499,7 @@ impl App {
                     app.open_confirm(Some(Confirm::Invitation(space.clone())));
                 }
             });
-            ui.rail.append(&tile);
+            ui.rail_spaces.append(&tile);
         }
         let create: gtk::Button = crate::app::named("GtkButton", "Create space");
         create.set_child(Some(&{
@@ -4520,7 +4520,7 @@ impl App {
                 app.open_create_space();
             }
         });
-        ui.rail.append(&create);
+        ui.rail_spaces.append(&create);
         // Joining by link never counts against owned spaces.
         let join: gtk::Button = crate::app::named("GtkButton", "Join with invite link");
         join.set_child(Some(&{
@@ -4539,7 +4539,7 @@ impl App {
                 app.open_join_invite();
             }
         });
-        ui.rail.append(&join);
+        ui.rail_spaces.append(&join);
     }
 
     pub(super) fn render_admin_sidebar(self: &Rc<Self>, state: &State) {

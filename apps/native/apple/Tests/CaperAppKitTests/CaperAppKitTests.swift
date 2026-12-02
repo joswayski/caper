@@ -2614,8 +2614,11 @@ import XCTest
         try await Self.resetFixture()
         let app = launch(fixture: "voice-crowd")
         defer { app.terminate() }
-        let mute = app.buttons["voice-call-mute"]
-        XCTAssertTrue(mute.waitForExistence(timeout: 15))
+        let leave = app.buttons["voice-call-leave"]
+        XCTAssertTrue(leave.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["voice-call-mute"].exists, "macOS attached drawer omits duplicate Mute")
+        XCTAssertFalse(app.buttons["voice-call-deafen"].exists, "macOS attached drawer omits duplicate Deafen")
+        let mute = app.buttons["microphone-toggle"]
         capture("voice crowd", app: app)
         revealSidebar(app.buttons["channel-chan00000003"], in: app.scrollViews["sidebar-channels-scroll"])
         app.buttons["channel-chan00000002"].hover(); app.buttons["channel-chan00000003"].hover()
@@ -2624,9 +2627,8 @@ import XCTest
         mute.click()
         let muted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Muted"), object: mute)
         XCTAssertEqual(XCTWaiter.wait(for: [muted], timeout: 5), .completed)
-        XCTAssertEqual(app.buttons["microphone-toggle"].value as? String, "Muted")
         XCTAssertTrue(app.staticTexts["# design"].exists, "Mute must not navigate to the call")
-        app.buttons["voice-call-deafen"].click()
+        app.buttons["deafen-toggle"].click()
         let deafened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Deafened"), object: app.buttons["deafen-toggle"])
         XCTAssertEqual(XCTWaiter.wait(for: [deafened], timeout: 5), .completed)
         let remote = app.buttons["voice-face-fixture-remote"]
@@ -2648,7 +2650,7 @@ import XCTest
         XCTAssertTrue(app.staticTexts["# general"].waitForExistence(timeout: 10), "A face opens the call's chat")
         revealSidebar(app.buttons["channels-toggle"], in: app.scrollViews["sidebar-channels-scroll"])
         app.buttons["channels-toggle"].click()
-        XCTAssertTrue(mute.exists)
+        XCTAssertTrue(leave.exists)
         XCTAssertTrue(app.buttons["channel-chan00000002"].exists, "The fixture's other live room also stays visible")
         XCTAssertFalse(app.buttons["channel-chan00000003"].exists, "Quiet channels collapse")
         capture("voice channels collapsed", app: app)
@@ -2663,14 +2665,14 @@ import XCTest
         XCTAssertTrue(app.sliders["Output volume"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.popUpButtons["Output device"].exists)
         app.typeKey(.escape, modifierFlags: [])
-        app.buttons["voice-call-leave"].click()
-        XCTAssertTrue(mute.waitForNonExistence(timeout: 5))
+        leave.click()
+        XCTAssertTrue(leave.waitForNonExistence(timeout: 5))
         let composer = app.textViews["message-composer"]
         composer.click(); composer.typeText("TEST FIXTURE — call left, draft still usable")
         XCTAssertEqual(composer.value as? String, "TEST FIXTURE — call left, draft still usable")
     }
 
-    func testElsewhereVoiceRemainsAboveCollapsedChannels() async throws {
+    func testElsewhereVoiceRemainsInAttachedDrawerWhenChannelsCollapse() async throws {
         continueAfterFailure = false
         try await Self.resetFixture()
         let app = launch(fixture: "voice-elsewhere")
@@ -2678,7 +2680,8 @@ import XCTest
         let call = app.buttons["voice-call-channel"]
         XCTAssertTrue(call.waitForExistence(timeout: 15))
         XCTAssertTrue(call.label.contains("TEST FIXTURE Elsewhere"))
-        XCTAssertLessThan(call.frame.maxY, app.buttons["channels-toggle"].frame.minY)
+        XCTAssertGreaterThanOrEqual(call.frame.minY, app.buttons["channels-toggle"].frame.maxY)
+        XCTAssertLessThanOrEqual(call.frame.maxY, app.buttons["account-profile"].frame.minY)
         app.buttons["channels-toggle"].click()
         XCTAssertTrue(app.buttons["voice-call-leave"].exists)
         XCTAssertTrue(app.staticTexts["# general"].exists)
@@ -3317,6 +3320,7 @@ import XCTest
         XCTAssertTrue(composer.waitForExistence(timeout: 15))
         composer.click(); composer.typeText("Keep this draft")
         app.buttons["account-profile"].click()
+        app.menus["caper-menu"].menuItems["Edit profile…"].click()
         let name = app.textFields["Display name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click(); name.typeKey("a", modifierFlags: .command); name.typeText("Unsaved native profile")
@@ -3816,8 +3820,9 @@ import XCTest
         let heading = channels.buttons["channels-toggle"]
         let general = channels.buttons["channel-chan00000001"]
         let design = channels.buttons["channel-chan00000002"]
-        let mute = channels.buttons["voice-call-mute"]
-        // Notifications is an account panel row, outside both sidebar sections.
+        let mute = app.buttons["microphone-toggle"]
+        let leave = app.buttons["voice-call-leave"]
+        // Notifications sits in the rail footer, outside both sidebar sections.
         let activity = app.buttons["activity-inbox"]
         let notes = directs.buttons["dm-self"]
         let requests = directs.buttons["message-requests"]
@@ -3829,19 +3834,18 @@ import XCTest
         XCTAssertTrue(divider.exists); XCTAssertEqual(divider.label, "Channels and direct messages divider")
         XCTAssertEqual(divider.value as? String, "50 percent channels")
         XCTAssertEqual(channels.frame.height, directs.frame.height, accuracy: 1)
-        XCTAssertTrue(heading.exists); XCTAssertTrue(mute.waitForExistence(timeout: 10))
+        XCTAssertTrue(heading.exists); XCTAssertTrue(leave.waitForExistence(timeout: 10))
         XCTAssertTrue(directs.staticTexts["Direct messages"].exists)
         XCTAssertTrue(directs.buttons["dm-self"].exists)
         XCTAssertTrue(directs.buttons["dm-dm0000000004"].waitForExistence(timeout: 10))
         XCTAssertTrue(directs.buttons["dm-dm0000000001"].waitForExistence(timeout: 5))
         XCTAssertFalse(channels.buttons["activity-inbox"].exists)
-        XCTAssertFalse(directs.buttons["activity-inbox"].exists, "Notifications sits in the account panel, not under Direct messages")
+        XCTAssertFalse(directs.buttons["activity-inbox"].exists, "Notifications sits in the rail footer, not under Direct messages")
         XCTAssertTrue(activity.exists)
-        XCTAssertGreaterThanOrEqual(activity.frame.minY, directs.frame.maxY)
-        XCTAssertLessThanOrEqual(activity.frame.maxY, account.frame.minY, "Notifications stacks above the account row")
+        XCTAssertLessThanOrEqual(activity.frame.maxX, channels.frame.minX, "Notifications sits pinned inside the 60pt space rail")
         XCTAssertFalse(directs.buttons["channels-toggle"].exists)
         composer.click(); composer.typeText(draft)
-        revealSidebar(mute, in: channels); mute.click()
+        mute.click()
         let muted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Muted"), object: mute)
         XCTAssertEqual(XCTWaiter.wait(for: [muted], timeout: 5), .completed)
         revealSidebar(requests, in: directs); requests.click()
@@ -3856,7 +3860,6 @@ import XCTest
             XCTAssertTrue((general.value as? String ?? "").contains("Selected"))
             XCTAssertTrue((design.value as? String ?? "").contains("Unread activity"))
             XCTAssertEqual(mute.value as? String, "Muted")
-            XCTAssertEqual(app.buttons["microphone-toggle"].value as? String, "Muted")
             XCTAssertEqual(app.buttons["deafen-toggle"].value as? String, "On")
             XCTAssertEqual(activity.value as? String, "2 unread")
             XCTAssertEqual(requests.value as? String, "1 request, Expanded")
@@ -3909,7 +3912,7 @@ import XCTest
             directs.scroll(byDeltaX: 0, deltaY: -10000)
             XCTAssertTrue(newMessage.isHittable); XCTAssertTrue(directs.frame.contains(newMessage.frame))
             XCTAssertLessThan(notes.frame.minY, notesFrame.minY - 20)
-            XCTAssertEqual(activity.frame, activityFrame, "The account panel's Notifications row never scrolls")
+            XCTAssertEqual(activity.frame, activityFrame, "The rail footer's Notifications button never scrolls")
             XCTAssertEqual(lastRow.frame, resultFrame, "Scrolling direct messages must not scroll channels")
             // These are real pointer movements over a DM, its separate menu,
             // New message and the fixed account bar, not a fabricated hover.
@@ -4310,11 +4313,11 @@ import XCTest
         defer { app.terminate() }
         let composer = app.textViews["message-composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 15)); resize(app, width: 1280)
-        // An account panel row above the account row, not under Direct messages.
+        // Pinned to the rail footer below Notifications, not under Direct messages.
         let entry = app.buttons["feedback-inbox"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5)); XCTAssertTrue(entry.isHittable)
         XCTAssertFalse(app.scrollViews["sidebar-direct-scroll"].buttons["feedback-inbox"].exists)
-        XCTAssertLessThanOrEqual(entry.frame.maxY, app.buttons["account-profile"].frame.minY)
+        XCTAssertLessThanOrEqual(entry.frame.maxX, app.scrollViews["sidebar-channels-scroll"].frame.minX)
         let waiting = NSPredicate(format: "value BEGINSWITH %@", "1 feedback conversation waiting for a reply")
         XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: waiting, evaluatedWith: entry)], timeout: 10), .completed,
                        "The entry counts reports waiting for a reply, in the singular for one")

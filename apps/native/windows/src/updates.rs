@@ -487,7 +487,7 @@ impl App {
 
     /// The dock's height with its gap, for what stacks above it.
     pub fn update_dock_h(&self) -> f32 {
-        if self.update_dock_rect().is_some() {
+        if self.update_dock.is_some() && self.foot_shown() {
             DOCK_H + DOCK_GAP
         } else {
             0.0

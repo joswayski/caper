@@ -17,8 +17,12 @@ import CaperCore
     /// Your status dot reads every member's status: observed on its own so a
     /// presence change elsewhere in the space doesn't render the whole sidebar.
     private let presenceObservation = NativeObservation()
+    /// Self speaking ring: observed on its own so voice level ticks never re-render the sidebar.
+    private let speakingObservation = NativeObservation()
     private let rail = NativeView(NativeStyle.blackout)
     private let railScroll = NSScrollView()
+    private let railFooter = NativeView(NativeStyle.blackout)
+    private let railFooterRule = NativeView(NativeStyle.border)
     private var railButtons: [String: NativeButton] = [:]
     private var railOrder: [NativeButton] = []
     /// The selected space's liquid plate, behind the tiles and scrolling with them.
@@ -64,11 +68,12 @@ import CaperCore
     private var categoryHeadings: [String: NativeCategoryHeading] = [:]
     private var externalCards: [String: NativeVoiceCard] = [:]
     private lazy var voicePanels = NativeVoicePanels(model: model)
-    /// Notifications and the team's Feedback are account rows, stacked above
-    /// the account row inside its panel rather than under Direct messages.
-    private lazy var activity = NativeActivityEntry { [weak self] in self?.showActivity?() }
+    /// D1 rail footer: Notifications and team-only Feedback sit pinned to the
+    /// bottom of the 60pt Space Rail below a hairline.
+    private lazy var activity = NativeRailUtilityButton(symbol: "bell", label: "Notifications", identifier: "activity-inbox") { [weak self] in
+        self?.showActivity?()
+    }
     private let panelDivider = NativeView(NativeStyle.border)
-    private static let panelRowHeight: CGFloat = 30
     private lazy var selfNotes = NativeDirectRow { [weak self] in
         guard let self else { return }; Task { await self.model.openSelfDirectMessage() }
     }
@@ -90,10 +95,10 @@ import CaperCore
         guard let self else { return }; self.model.showingMessageRequests.toggle()
     }
     // The feedback team's inbox: open a report to visit its conversation
-    // without joining, archive or restore its thread. The entry is an account
-    // panel row; its list opens upward from the panel in its own scrollport.
+    // without joining, archive or restore its thread. Toggled from the rail
+    // footer; its list opens upward above the account panel in its own scrollport.
     private let feedbackList = NativeSidebarList("Feedback", identifier: "sidebar-feedback-scroll")
-    private lazy var feedback = NativeFeedbackEntry { [weak self] in
+    private lazy var feedback = NativeRailUtilityButton(symbol: "lifepreserver", label: FeedbackInbox.title, identifier: "feedback-inbox") { [weak self] in
         guard let self else { return }
         self.model.showingFeedback.toggle()
         if self.model.showingFeedback { Task { await self.model.refreshFeedback() } }
@@ -133,12 +138,14 @@ import CaperCore
     private lazy var browseHeading = NativeSidebarHeading(title: NativeStyle.label("Browse channels", size: 13, bold: true), actions: [exitBrowse])
     /// Web's voice panel: the account row floats in its own bordered card,
     /// 42 points tall and 16 above the bottom like the message field beside it.
-    /// Notifications and Feedback rows grow the card upward, above a hairline.
+    /// An active voice call attaches directly inside the top of the card.
     private let accountPanel = NativeView(NativeStyle.raised)
+    private lazy var voiceDrawer = NativeVoiceDrawer(model: model, panels: voicePanels)
     private let accountAvatar = NativeAvatar()
+    private let accountSpeakingRing = CALayer()
     private let accountPresence = CALayer()
     private let accountName = NativeStyle.label("", size: 13)
-    private lazy var account = NativeButton("") { [weak self] in self?.show?(.profile) }
+    private lazy var account = NativeButton("") { [weak self] in self?.openProfileMenu() }
     private lazy var mute: NativeButton = NativeButton.icon("Mute microphone", symbol: "mic") { [weak self] in
         guard let self else { return }; VoicePresentation.toggleMute(self.model.voice); self.mute.squashGlyph()
     }
@@ -153,11 +160,6 @@ import CaperCore
     }
     /// The gear opens Settings, where every account preference lives.
     private lazy var settings = NativeButton.icon("Account settings", symbol: "gearshape") { [weak self] in self?.showSettings?() }
-    /// Do Not Disturb's quick menu; while it is on, a moon replaces the
-    /// presence dot and “Do Not Disturb” shows under your name.
-    private lazy var doNotDisturb: NativeButton = NativeButton.icon(DoNotDisturbLabels.title, symbol: "moon") { [weak self] in
-        self?.openDoNotDisturbMenu()
-    }
     private let accountStatus = NativeStyle.label(DoNotDisturbLabels.title, size: 11)
     private let moonBadge = NSImageView()
     private var paused = false
@@ -176,14 +178,17 @@ import CaperCore
     init(model: AppModel) {
         self.model = model
         super.init()
-        [railScroll, sidebar].forEach { addSubview($0) }
+        [railScroll, railFooter, sidebar].forEach { addSubview($0) }
         railScroll.documentView = rail; railScroll.drawsBackground = false
         rail.addSubview(glow)
         glow.sidebarColor = { NativeStyle.sidebar }
+        [railFooterRule, activity, feedback].forEach { railFooter.addSubview($0) }
+        railFooterRule.setAccessibilityElement(false)
         // The rail edge's line spills over the sidebar's first points.
         addSubview(glow.spillView)
-        [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel, panelDivider, activity, feedback,
-         accountAvatar, accountName, accountStatus, account, doNotDisturb, mute, inputOptions, deafen, outputOptions, settings,
+        [voiceDrawer, panelDivider].forEach { accountPanel.addSubview($0) }
+        [space, close, channels, sectionsDivider, directs, feedbackList, updateButton, accountPanel,
+         accountAvatar, accountName, accountStatus, account, mute, inputOptions, deafen, outputOptions, settings,
          moonBadge].forEach { sidebar.addSubview($0) }
         accountStatus.setAccessibilityElement(false)
         accountStatus.usesSingleLineMode = true
@@ -195,15 +200,25 @@ import CaperCore
         moonBadge.layer?.cornerRadius = 6
         moonBadge.setAccessibilityElement(false)
         moonBadge.isHidden = true
-        doNotDisturb.setAccessibilityIdentifier("do-not-disturb")
-        accountPanel.layer?.cornerRadius = CaperTheme.Radius.control; accountPanel.layer?.borderWidth = 1
+        accountPanel.layer?.cornerRadius = CaperTheme.Radius.card
+        accountPanel.layer?.masksToBounds = true
+        accountPanel.layer?.borderWidth = 1
         accountPanel.layer?.borderColor = NativeStyle.border.cgColor
+        voiceDrawer.changed = { [weak self] in
+            self?.updateAccountPanelBorder()
+            self?.needsLayout = true
+        }
         feedbackList.isHidden = true; feedback.isHidden = true
         panelDivider.setAccessibilityElement(false)
         updateButton.isHidden = true
         updateButton.setAccessibilityIdentifier("desktop-update-action")
         updateButton.toolTip = "Review the update before restarting Caper."
         updateButton.focusChanged = { [weak self] focused in self?.updateShine.focusChanged(focused) }
+        accountSpeakingRing.borderWidth = 2
+        accountSpeakingRing.borderColor = NativeStyle.voiceSessionGreen.cgColor
+        accountSpeakingRing.backgroundColor = NSColor.clear.cgColor
+        accountSpeakingRing.isHidden = true
+        sidebar.layer?.addSublayer(accountSpeakingRing)
         sidebar.layer?.addSublayer(accountPresence)
         accountPresence.cornerRadius = 5; accountPresence.borderWidth = 2
         accountPresence.borderColor = NativeStyle.raised.cgColor
@@ -261,15 +276,36 @@ import CaperCore
         error.textColor = NativeStyle.error
         observation.start { [weak self] in self?.render() }
         presenceObservation.start(reading: { [model] in model.ownPresence }) { [weak self] in self?.renderPresence($0) }
+        speakingObservation.start(reading: { [model] in model.voice.isSelfSpeaking }) { [weak self] in self?.renderSpeaking($0) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func applyTheme() {
         super.applyTheme()
-        accountPanel.layer?.borderColor = NativeStyle.border.cgColor
+        updateAccountPanelBorder()
+        accountSpeakingRing.borderColor = NativeStyle.voiceSessionGreen.cgColor
         accountPresence.borderColor = NativeStyle.raised.cgColor
         moonBadge.layer?.backgroundColor = NativeStyle.raised.cgColor
-        render(); renderPresence(model.ownPresence)
+        render(); renderPresence(model.ownPresence); renderSpeaking(model.voice.isSelfSpeaking)
+    }
+
+    private func updateAccountPanelBorder() {
+        if voiceDrawer.isActive {
+            accountPanel.layer?.borderColor = (voiceDrawer.isPending ? CaperThemeStore.callAmberBorderColor : CaperThemeStore.callBorderColor).cgColor
+            panelDivider.layer?.backgroundColor = CaperThemeStore.callTrayBorderColor.cgColor
+        } else {
+            accountPanel.layer?.borderColor = NativeStyle.border.cgColor
+            panelDivider.layer?.backgroundColor = NativeStyle.border.cgColor
+        }
+    }
+
+    private func renderSpeaking(_ speaking: Bool) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        accountSpeakingRing.isHidden = !speaking
+        accountSpeakingRing.cornerRadius = model.account?.avatarPicture != nil
+            ? ProfilePicturePolicy.cornerRadius(side: accountSpeakingRing.bounds.width)
+            : accountSpeakingRing.bounds.width / 2
+        CATransaction.commit()
     }
 
     private func renderPresence(_ presence: PresenceStatus?) {
@@ -285,11 +321,22 @@ import CaperCore
 
     override func layout() {
         super.layout()
-        railScroll.frame = NSRect(x: 0, y: 0, width: Self.railWidth, height: bounds.height)
+        let footerButtons: [NSView] = [activity, feedback].filter { !$0.isHidden }
+        let footerHeight: CGFloat = footerButtons.isEmpty ? 0
+            : 1 + 10 + CGFloat(footerButtons.count) * NativeRailUtilityButton.height
+                + CGFloat(max(0, footerButtons.count - 1)) * 6 + 12
+        railFooter.isHidden = footerButtons.isEmpty
+        railScroll.frame = NSRect(x: 0, y: 0, width: Self.railWidth, height: max(0, bounds.height - footerHeight))
+        railFooter.frame = NSRect(x: 0, y: railScroll.frame.maxY, width: Self.railWidth, height: footerHeight)
+        railFooterRule.frame = NSRect(x: 12, y: 0, width: Self.railWidth - 24, height: 1)
+        for (index, child) in footerButtons.enumerated() {
+            child.frame = NSRect(x: 0, y: 11 + CGFloat(index) * (NativeRailUtilityButton.height + 6),
+                                 width: Self.railWidth, height: NativeRailUtilityButton.height)
+        }
         // Each button spans the rail so its unread dot and badges stay inside it;
         // the 40-point face starts 14 points down, as web's rail padding.
-        rail.frame.size = NSSize(width: Self.railWidth, height: max(bounds.height, CGFloat(railOrder.count) * Self.railPitch + 18))
-        glow.spillView.frame = NSRect(x: Self.railWidth, y: 0, width: CGFloat(SpaceGlow.spill), height: bounds.height)
+        rail.frame.size = NSSize(width: Self.railWidth, height: max(railScroll.bounds.height, CGFloat(railOrder.count) * Self.railPitch + 18))
+        glow.spillView.frame = NSRect(x: Self.railWidth, y: 0, width: CGFloat(SpaceGlow.spill), height: railScroll.frame.height)
         glow.frame = rail.bounds
         layoutRail(animated: false)
         sidebar.frame = NSRect(x: Self.railWidth, y: 0, width: bounds.width - Self.railWidth, height: bounds.height)
@@ -297,14 +344,15 @@ import CaperCore
         close.isHidden = !narrow
         close.frame = NSRect(x: width - 44, y: 8, width: 28, height: 34)
         space.frame = NSRect(x: 16, y: 8, width: width - (narrow ? 64 : 32), height: 34)
-        // Bottom up: the account panel (grown upward by its Notifications and
-        // Feedback rows), the update button, then an open feedback list.
-        let panelRows: [NSView] = [activity, feedback].filter { !$0.isHidden }
-        let panelHeight = 42 + (panelRows.isEmpty ? 0 : CGFloat(panelRows.count) * Self.panelRowHeight + 8)
+        // Bottom up: the account panel (with attached voice drawer above the 42pt
+        // account row), the update button, then an open feedback list.
+        let panelWidth = max(0, width - 24)
+        let drawerHeight = voiceDrawer.isActive ? voiceDrawer.height(width: panelWidth) : 0
+        let panelHeight = 42 + (drawerHeight > 0 ? drawerHeight + 1 : 0)
         let panelTop = bounds.height - 16 - panelHeight
         var stackTop = panelTop - 8
         if !updateButton.isHidden {
-            updateButton.frame = NSRect(x: 12, y: stackTop - 36, width: width - 24, height: 36)
+            updateButton.frame = NSRect(x: 12, y: stackTop - 36, width: panelWidth, height: 36)
             stackTop -= 44
         }
         if !feedbackList.isHidden {
@@ -324,16 +372,10 @@ import CaperCore
         directs.frame = NSRect(x: 0, y: sectionsDivider.frame.maxY, width: width, height: max(0, available - channelHeight))
         channels.layoutRows(); directs.layoutRows()
         updateShine.layout()
-        accountPanel.frame = NSRect(x: 12, y: panelTop, width: width - 24, height: panelHeight)
-        // Account rows stack from the panel's top, 4 points inside its border,
-        // with a hairline between them and the account row.
-        for (index, child) in panelRows.enumerated() {
-            child.frame = NSRect(x: accountPanel.frame.minX + 5, y: panelTop + 4 + CGFloat(index) * Self.panelRowHeight,
-                                 width: max(0, accountPanel.frame.width - 10), height: Self.panelRowHeight)
-        }
-        panelDivider.isHidden = panelRows.isEmpty
-        panelDivider.frame = NSRect(x: accountPanel.frame.minX + 1, y: accountPanel.frame.maxY - 42 - 1,
-                                    width: max(0, accountPanel.frame.width - 2), height: 1)
+        accountPanel.frame = NSRect(x: 12, y: panelTop, width: panelWidth, height: panelHeight)
+        voiceDrawer.frame = NSRect(x: 0, y: 0, width: panelWidth, height: drawerHeight)
+        panelDivider.isHidden = drawerHeight == 0
+        panelDivider.frame = NSRect(x: 1, y: drawerHeight, width: max(0, panelWidth - 2), height: 1)
         // Controls sit 4 points inside the panel's 1-point border, as web's call-account.
         let row = accountPanel.frame.maxY - 42 + 5, right = accountPanel.frame.maxX - 5
         settings.frame = NSRect(x: right - 28, y: row, width: 28, height: 32)
@@ -341,10 +383,13 @@ import CaperCore
         deafen.frame = NSRect(x: outputOptions.frame.minX - 28, y: row, width: 28, height: 32)
         inputOptions.frame = NSRect(x: deafen.frame.minX - 18, y: row, width: 16, height: 32)
         mute.frame = NSRect(x: inputOptions.frame.minX - 28, y: row, width: 28, height: 32)
-        doNotDisturb.frame = NSRect(x: mute.frame.minX - 28, y: row, width: 28, height: 32)
-        account.frame = NSRect(x: accountPanel.frame.minX + 5, y: row, width: max(0, doNotDisturb.frame.minX - 4 - accountPanel.frame.minX - 5), height: 32)
+        account.frame = NSRect(x: accountPanel.frame.minX + 5, y: row, width: max(0, mute.frame.minX - 4 - accountPanel.frame.minX - 5), height: 32)
         accountAvatar.frame = NSRect(x: account.frame.minX + 4, y: row + 1, width: 30, height: 30)
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        accountSpeakingRing.frame = accountAvatar.frame.insetBy(dx: -2, dy: -2)
+        accountSpeakingRing.cornerRadius = model.account?.avatarPicture != nil
+            ? ProfilePicturePolicy.cornerRadius(side: accountSpeakingRing.bounds.width)
+            : accountSpeakingRing.bounds.width / 2
         accountPresence.frame = NSRect(x: accountAvatar.frame.maxX - 8, y: accountAvatar.frame.maxY - 8, width: 10, height: 10)
         CATransaction.commit()
         moonBadge.frame = NSRect(x: accountAvatar.frame.maxX - 9, y: accountAvatar.frame.maxY - 9, width: 12, height: 12)
@@ -609,7 +654,19 @@ import CaperCore
             })
         }
         directs.append(directHeading, height: 28)
-        activity.update(unread: AppKitWorkspacePresenter.activityUnread(model))
+        let pause = model.account != nil ? model.doNotDisturb : nil
+        let end = pause.map { DoNotDisturbLabels.endLabel($0) }
+        let activityUnread = AppKitWorkspacePresenter.activityUnread(model)
+        activity.update(
+            symbol: pause != nil ? "bell.slash" : "bell",
+            label: "Notifications",
+            badge: activityUnread,
+            mutedBadge: pause != nil,
+            selected: false,
+            value: pause != nil ? "\(activityUnread) unread, \(DoNotDisturbLabels.title)" : "\(activityUnread) unread",
+            toolTip: end.map { "Notifications · \(DoNotDisturbLabels.title) (\($0))" }
+                ?? (activityUnread > 0 ? "Notifications (\(activityUnread) unread)" : "Notifications")
+        )
         if activity.isHidden != (model.account == nil) { activity.isHidden = model.account == nil }
         renderFeedback()
         var nextRequests: [String: NativeButton] = [:]
@@ -698,25 +755,21 @@ import CaperCore
         }
         requestButtons = nextRequests
         accountName.stringValue = model.account?.displayName ?? ""
-        account.setAccessibilityLabel("Edit profile for \(model.account?.displayName ?? "your account")")
+        account.setAccessibilityLabel(model.account == nil
+            ? "Sign in to edit your profile"
+            : "Status and profile for \(model.account?.displayName ?? "your account")")
         if let current = model.account { accountAvatar.update(current) }
         // Do Not Disturb: the moon over the avatar, the subtitle, and its end
         // in the tooltip; re-read when a timed pause ends.
-        let pause = model.account != nil ? model.doNotDisturb : nil
-        let end = pause.map { DoNotDisturbLabels.endLabel($0) }
         if paused != (pause != nil) { paused = pause != nil; needsLayout = true }
         accountStatus.textColor = NativeStyle.muted
         accountPresence.isHidden = paused
         moonBadge.isHidden = !paused
         moonBadge.contentTintColor = NativeStyle.muted
         moonBadge.layer?.backgroundColor = NativeStyle.raised.cgColor
-        account.toolTip = end.map { "\(DoNotDisturbLabels.title) · \($0)" }
+        account.toolTip = end.map { "\(DoNotDisturbLabels.title) · \($0)" } ?? "Status, Do Not Disturb & Profile"
         account.setAccessibilityHelp(end.map { "\(DoNotDisturbLabels.title), \($0)" })
-        doNotDisturb.isHidden = model.account == nil
-        doNotDisturb.image = NSImage(systemSymbolName: paused ? "moon.fill" : "moon", accessibilityDescription: nil)
-        doNotDisturb.contentTintColor = paused ? NativeStyle.text : NativeStyle.muted
-        doNotDisturb.toolTip = end.map { "\(DoNotDisturbLabels.title) · \($0)" } ?? DoNotDisturbLabels.title
-        doNotDisturb.setAccessibilityValue(end ?? DoNotDisturbLabels.off)
+        updateAccountPanelBorder()
         mute.image = NSImage(systemSymbolName: model.voice.muted ? "mic.slash" : "mic", accessibilityDescription: nil)
         mute.setAccessibilityLabel(model.voice.muted ? "Unmute microphone" : "Mute microphone")
         mute.setAccessibilityValue(model.voice.muted ? "Muted" : "On")
@@ -808,19 +861,15 @@ import CaperCore
         func add(id: String, title: String, open: @escaping () -> Void) {
             let button = externalCards[id]?.heading as? NativeButton ?? NativeButton(title, action: open)
             button.title = title; button.setAccessibilityLabel(title)
-            button.setAccessibilityIdentifier("voice-call-channel")
+            button.setAccessibilityIdentifier("live-room-channel-\(id)")
             button.alignment = .left; button.font = NativeStyle.font(13, bold: true)
             button.layer?.backgroundColor = NSColor.clear.cgColor
             let card = externalCards[id] ?? NativeVoiceCard(model: model, channelID: id, heading: button, panels: voicePanels, openChat: open)
             card.changed = { [weak self] in self?.needsLayout = true }
             next[id] = card; channels.append(card)
         }
-        if VoicePresentation.active(model.voice), let context = model.voice.context,
-           !LiveNow.hasRow(context.channelID, rows: joined.map(\.id)) {
-            add(id: context.channelID, title: context.direct ? context.channelName : "#\(context.channelName) · \(context.spaceName)") { [weak self] in
-                guard let self else { return }; Task { await self.model.openVoiceContext() }
-            }
-        }
+        // Your own active call lives in the attached voiceDrawer inside accountPanel;
+        // only keep visited/DM live rooms here when others are in them and you are not.
         if let channel = model.visitChannel, VoicePresentation.isVisit(model, channel), !model.voice.isActive(channelID: channel.id),
            !VoicePresentation.occupants(model, channelID: channel.id).isEmpty {
             add(id: channel.id, title: "#\(channel.name) · \(model.visit?.spaceName ?? "")") { [weak self] in
@@ -837,8 +886,8 @@ import CaperCore
         externalCards = next
     }
 
-    /// Team only: an account panel row under Notifications; its open list
-    /// sits directly above the panel in its own scrollport.
+    /// Team only: pinned to the rail footer below Notifications; its open list
+    /// sits directly above the account panel in its own scrollport.
     private func renderFeedback() {
         var next: [String: NativeFeedbackRow] = [:]
         feedbackList.beginUpdates()
@@ -848,7 +897,18 @@ import CaperCore
         if feedback.isHidden == team { feedback.isHidden = !team }
         if feedbackList.isHidden == expanded { feedbackList.isHidden = !expanded }
         guard team else { return }
-        feedback.update(title: archived ? FeedbackInbox.archivedTitle : FeedbackInbox.title, waiting: model.feedbackWaiting, expanded: expanded)
+        let title = archived ? FeedbackInbox.archivedTitle : FeedbackInbox.title
+        let waiting = model.feedbackWaiting
+        feedback.update(
+            symbol: "lifepreserver",
+            label: title,
+            badge: waiting,
+            mutedBadge: true,
+            selected: expanded,
+            value: [waiting > 0 ? FeedbackInbox.waitingLabel(waiting) : "", expanded ? "Expanded" : "Collapsed"]
+                .filter { !$0.isEmpty }.joined(separator: ", "),
+            toolTip: waiting > 0 ? "\(title) (\(waiting) waiting)" : title
+        )
         guard expanded else { return }
         let now = Date()
         for report in model.feedbackReports {
@@ -934,9 +994,10 @@ import CaperCore
         } else { popup(items, at: self.space) }
     }
 
-    /// Off: "Pause notifications" and the presets. On: "Do Not Disturb ·
-    /// <end>", Turn off, and the presets to change its end.
-    private func openDoNotDisturbMenu() {
+    /// Profile & Status menu: live status (Online / Do Not Disturb · <until>),
+    /// Turn off Do Not Disturb when on, all DND presets, separator, Edit profile….
+    private func openProfileMenu() {
+        guard let current = model.account else { show?(.profile); return }
         let model = self.model
         model.refreshNotificationSettingsIfStale()
         let ready = model.notificationSettings != nil
@@ -945,21 +1006,31 @@ import CaperCore
             item.setAccessibilityIdentifier("do-not-disturb-\(preset.key)")
             return item
         }
-        var items: [NSMenuItem]
+        var items: [NSMenuItem] = []
         if let pause = model.doNotDisturb {
             let heading = NSMenuItem(title: DoNotDisturbLabels.menuTitle(pause), action: nil, keyEquivalent: "")
             heading.caperRole = .note
             heading.caperSymbol = "moon.fill"
-            let off = NavigationMenuItem(DoNotDisturbLabels.turnOff, symbol: "bell", enabled: ready) { Task { await model.setDoNotDisturb(nil) } }
+            let off = NavigationMenuItem("Turn off Do Not Disturb", symbol: "bell", enabled: ready) { Task { await model.setDoNotDisturb(nil) } }
             off.setAccessibilityIdentifier("do-not-disturb-off")
             items = [heading, off, .separator()] + presets
         } else {
-            let heading = NSMenuItem(title: DoNotDisturbLabels.pause, action: nil, keyEquivalent: "")
+            let liveStatus = model.ownPresence.flatMap { $0 == .unknown ? nil : $0.rawValue.capitalized } ?? "Online"
+            let name = current.displayName ?? current.username ?? "Account"
+            let heading = NSMenuItem(title: "\(name) · \(liveStatus)", action: nil, keyEquivalent: "")
             heading.caperRole = .note
-            heading.caperSymbol = "moon"
-            items = [heading] + presets
+            heading.caperSymbol = "circle.fill"
+            let pauseNote = NSMenuItem(title: DoNotDisturbLabels.pause, action: nil, keyEquivalent: "")
+            pauseNote.caperRole = .note
+            pauseNote.caperSymbol = "moon"
+            items = [heading, .separator(), pauseNote] + presets
         }
-        popup(items, at: doNotDisturb)
+        let editProfile = NavigationMenuItem("Edit profile…", symbol: "person.crop.circle") { [weak self] in
+            self?.show?(.profile)
+        }
+        editProfile.setAccessibilityIdentifier("account-edit-profile")
+        items += [.separator(), editProfile]
+        popup(items, at: account)
     }
 
     private func popup(_ items: [NSMenuItem], at view: NSView) {
@@ -1370,47 +1441,122 @@ private final class NativeNewMessageRow: NativeView {
     }
 }
 
-/// The unread count belongs to the same action, not a second focus stop.
-private final class NativeActivityEntry: NativeView {
+/// A utility icon tile pinned to the bottom of the 60pt Space Rail
+/// (Notifications and team-only Feedback), with its corner unread/waiting badge.
+private final class NativeRailUtilityButton: NativeView {
+    static let height: CGFloat = 44
+    private static let side: CGFloat = 40
     private let open: NativeButton
+    private let tile = NativeView(NativeStyle.surface)
+    private let ring = CALayer()
     private let iconView = NSImageView()
-    private let titleLabel = NativeStyle.label("Notifications", size: 13)
-    private let count = NativeStyle.label("", size: 12, bold: true)
+    private let count = NativeStyle.label("", size: 10, bold: true)
+    private var isSelected = false
+    private var isMutedBadge = false
+    private var hovered = false
+    private var focused = false
+    private var symbolName: String
 
-    init(action: @escaping () -> Void) {
+    init(symbol: String, label: String, identifier: String, action: @escaping () -> Void) {
+        symbolName = symbol
         open = NativeButton("", action: action)
         super.init()
-        open.profileFeedback = true
+        open.showsDefaultHover = false
+        open.focusRingType = .none
         open.layer?.backgroundColor = NSColor.clear.cgColor
-        open.setAccessibilityIdentifier("activity-inbox")
-        open.setAccessibilityLabel("Notifications")
-        iconView.image = NSImage(systemSymbolName: "bell", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
+        open.setAccessibilityIdentifier(identifier)
+        open.setAccessibilityLabel(label)
+        open.toolTip = label
+        open.hoverChanged = { [weak self] hovering in self?.hovered = hovering; self?.refreshAppearance() }
+        open.focusChanged = { [weak self] focused in self?.focused = focused; self?.refreshAppearance() }
+        layer?.addSublayer(ring)
+        ring.backgroundColor = NSColor.clear.cgColor
+        ring.cornerRadius = 15.5
+        ring.cornerCurve = .continuous
+        ring.borderWidth = 0
+        ring.isHidden = true
+        tile.layer?.cornerRadius = NativeRailFace.corner
+        tile.layer?.cornerCurve = .continuous
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .medium))
         iconView.contentTintColor = NativeStyle.muted
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.setAccessibilityElement(false)
-        titleLabel.textColor = NativeStyle.text
-        titleLabel.setAccessibilityElement(false)
-        count.textColor = NativeStyle.accentBright; count.alignment = .right
-        count.setAccessibilityElement(false)
-        addSubview(open); addSubview(iconView); addSubview(titleLabel); addSubview(count)
+        iconView.imageScaling = .scaleNone
+        count.alignment = .center
+        count.wantsLayer = true
+        count.layer?.cornerRadius = 8
+        count.layer?.borderWidth = 1.5
+        count.layer?.borderColor = NativeStyle.blackout.cgColor
+        count.layer?.masksToBounds = true
+        [tile, iconView, count].forEach { $0.setAccessibilityElement(false) }
+        addSubview(open)
+        addSubview(tile)
+        tile.addSubview(iconView)
+        addSubview(count)
+        refreshAppearance()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(unread: Int) {
-        count.stringValue = unread > 0 ? String(unread) : ""
-        open.setAccessibilityValue("\(unread) unread")
+    override func applyTheme() {
+        super.applyTheme()
+        count.layer?.borderColor = NativeStyle.blackout.cgColor
+        refreshAppearance()
+    }
+
+    func update(symbol: String, label: String, badge: Int, mutedBadge: Bool, selected: Bool, value: String, toolTip: String) {
+        if symbolName != symbol {
+            symbolName = symbol
+            iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+        }
+        isSelected = selected
+        isMutedBadge = mutedBadge
+        open.setAccessibilityLabel(label)
+        open.setAccessibilityValue(value)
+        open.toolTip = toolTip
+        count.stringValue = badge > 0 ? (badge > 99 ? "99+" : String(badge)) : ""
+        count.isHidden = badge == 0
+        refreshAppearance()
         needsLayout = true
     }
+
+    private func refreshAppearance() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if focused {
+            ring.isHidden = false
+            ring.borderWidth = 2
+            ring.borderColor = NativeStyle.accentBright.cgColor
+        } else if hovered && !isSelected {
+            ring.isHidden = false
+            ring.borderWidth = 1.5
+            ring.borderColor = NativeStyle.text.withAlphaComponent(0.26).cgColor
+        } else {
+            ring.isHidden = true
+            ring.borderWidth = 0
+        }
+        tile.layer?.backgroundColor = (isSelected ? NativeStyle.accent.withAlphaComponent(0.22)
+            : hovered ? NativeStyle.raised : NativeStyle.surface).cgColor
+        iconView.contentTintColor = (isSelected || hovered) ? NativeStyle.text : NativeStyle.muted
+        count.textColor = isMutedBadge ? NativeStyle.text : NativeStyle.onAction
+        count.layer?.backgroundColor = (isMutedBadge ? NativeStyle.raised : NativeStyle.accent).cgColor
+        CATransaction.commit()
+    }
+
     override func layout() {
         super.layout()
         open.frame = bounds
-        iconView.frame = NSRect(x: 9, y: ((bounds.height - 16) / 2).rounded(), width: 18, height: 16)
-        let width = count.stringValue.isEmpty ? 0 : ceil(count.cell?.cellSize.width ?? 0) + 2
-        let titleEnd = bounds.width - (width > 0 ? width + 14 : 8)
-        titleLabel.frame = NSRect(x: 35, y: ((bounds.height - 18) / 2).rounded(), width: max(0, titleEnd - 35), height: 18)
-        count.frame = NSRect(x: bounds.width - width - 8, y: ((bounds.height - 16) / 2).rounded(), width: width, height: 16)
+        let side = Self.side
+        let x = ((bounds.width - side) / 2).rounded()
+        let y = ((bounds.height - side) / 2).rounded()
+        tile.frame = NSRect(x: x, y: y, width: side, height: side)
+        iconView.frame = tile.bounds
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        ring.frame = tile.frame.insetBy(dx: -3, dy: -3)
+        CATransaction.commit()
+        let width: CGFloat = count.stringValue.isEmpty ? 0 : max(18, ceil(count.cell?.cellSize.width ?? 0) + 8)
+        let badgeX = min(bounds.width - width - 2, x + side - width + 3)
+        count.frame = NSRect(x: max(0, badgeX), y: max(0, y - 2), width: width, height: 16)
     }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard super.hitTest(point) != nil else { return nil }
         return open
@@ -1491,66 +1637,6 @@ final class NavigationRow: NativeView {
             return
         }
         layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : isHovered ? NativeStyle.hoverWash : .clear).cgColor
-    }
-}
-
-/// "Feedback" with its waiting count: one action that shows or hides the list.
-private final class NativeFeedbackEntry: NativeView {
-    private let open: NativeButton
-    private let iconView = NSImageView()
-    private let titleLabel = NativeStyle.label(FeedbackInbox.title, size: 13)
-    private let count = NativeStyle.label("", size: 12, bold: true)
-    private var isExpanded = false
-
-    init(action: @escaping () -> Void) {
-        open = NativeButton("", action: action)
-        super.init()
-        open.profileFeedback = true
-        open.layer?.backgroundColor = NSColor.clear.cgColor
-        open.setAccessibilityIdentifier("feedback-inbox")
-        open.setAccessibilityLabel(FeedbackInbox.title)
-        iconView.image = NSImage(systemSymbolName: "lifepreserver", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
-        iconView.contentTintColor = NativeStyle.muted
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.setAccessibilityElement(false)
-        titleLabel.textColor = NativeStyle.text
-        titleLabel.setAccessibilityElement(false)
-        count.textColor = NativeStyle.accentBright; count.alignment = .right
-        count.setAccessibilityElement(false)
-        addSubview(open); addSubview(iconView); addSubview(titleLabel); addSubview(count)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func applyTheme() {
-        super.applyTheme()
-        layer?.backgroundColor = (isExpanded ? NativeStyle.accent.withAlphaComponent(0.16) : .clear).cgColor
-    }
-
-    func update(title: String, waiting: Int, expanded: Bool) {
-        isExpanded = expanded
-        titleLabel.stringValue = title
-        open.setAccessibilityLabel(title)
-        count.stringValue = waiting > 0 ? String(waiting) : ""
-        open.setAccessibilityValue([waiting > 0 ? FeedbackInbox.waitingLabel(waiting) : "", expanded ? "Expanded" : "Collapsed"]
-            .filter { !$0.isEmpty }.joined(separator: ", "))
-        // Selected while its list is open, as the panel's other selected states.
-        layer?.cornerRadius = CaperTheme.Radius.control
-        layer?.backgroundColor = (expanded ? NativeStyle.accent.withAlphaComponent(0.16) : .clear).cgColor
-        needsLayout = true
-    }
-    override func layout() {
-        super.layout()
-        open.frame = bounds
-        iconView.frame = NSRect(x: 9, y: ((bounds.height - 16) / 2).rounded(), width: 18, height: 16)
-        let width = count.stringValue.isEmpty ? 0 : ceil(count.cell?.cellSize.width ?? 0) + 2
-        let titleEnd = bounds.width - (width > 0 ? width + 14 : 8)
-        titleLabel.frame = NSRect(x: 35, y: ((bounds.height - 18) / 2).rounded(), width: max(0, titleEnd - 35), height: 18)
-        count.frame = NSRect(x: bounds.width - width - 8, y: ((bounds.height - 16) / 2).rounded(), width: width, height: 16)
-    }
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard super.hitTest(point) != nil else { return nil }
-        return open
     }
 }
 

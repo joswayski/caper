@@ -1279,10 +1279,10 @@ impl App {
         });
         let app = self.clone();
         ui.first_logout.connect_clicked(move |_| app.sign_out());
-        // Your avatar and name open Edit profile; the moon button opens Do Not Disturb.
+        // Your avatar and name open the Profile & Status popover (Do Not Disturb + Edit profile).
         let app = self.clone();
         ui.account_profile
-            .connect_clicked(move |_| app.open_profile_editor());
+            .connect_clicked(move |button| app.dnd_menu(button));
         let app = self.clone();
         ui.code_button.button.connect_clicked(move |_| {
             // Out of attempts, it asks for a new code instead.
@@ -1308,8 +1308,6 @@ impl App {
         });
         let app = self.clone();
         ui.settings.connect_clicked(move |_| app.open_settings());
-        let app = self.clone();
-        ui.dnd.connect_clicked(move |button| app.dnd_menu(button));
 
         let app = self.clone();
         // Showing or hiding the member list is the reader's choice, kept
@@ -7771,7 +7769,7 @@ impl App {
             self.sync_rail_selection(selected_space);
         } else if rail_changed {
             *self.rail_key.borrow_mut() = Some(next_rail_key);
-            clear(&ui.rail);
+            clear(&ui.rail_spaces);
             let mut buttons = Vec::with_capacity(state.spaces.len());
             for space in &state.spaces {
                 let connected = voice_state(&space.id) == 2;
@@ -7861,7 +7859,7 @@ impl App {
                     app.select_space(id.clone());
                 });
                 self.rail_menu_on(&button, space);
-                ui.rail.append(&overlay);
+                ui.rail_spaces.append(&overlay);
                 buttons.push((space.id.clone(), button));
             }
             *self.rail_buttons.borrow_mut() = buttons;
@@ -8055,17 +8053,8 @@ impl App {
                 if let Some((_, people, _)) = &roster {
                     spoken.push(format!("{people} in voice"));
                 }
-                // As desktop: a live room you're not in says how many are there.
-                if let Some((_, people, false)) = &roster {
-                    let live = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-                    live.add_css_class("room-live");
-                    live.append(&self.images.icon_image(Icon::AudioLines, "#4aa86b", 14));
-                    live.append(&label(&people.to_string(), &["room-live-count"]));
-                    live.set_tooltip_text(Some(&format!("{people} in voice")));
-                    line.append(&live);
-                }
-                // A live room's card offers Join; quiet rows keep egui's
-                // headphones shortcut.
+                // Live channels put their presence and Join/Switch in the nested
+                // sub-row below; quiet rows keep the headphones shortcut.
                 if roster.is_none()
                     && channel.joined
                     && let Some(join) = self.row_join(&state, &channel.id, &channel.name)
@@ -8080,8 +8069,8 @@ impl App {
                 let row: gtk::ListBoxRow = named("GtkListBoxRow", &spoken.join(", "));
                 match roster {
                     Some((roster, _, _)) => {
-                        let entry = gtk::Box::new(gtk::Orientation::Vertical, 4);
-                        entry.add_css_class("room-card");
+                        let entry = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                        entry.add_css_class("channel-live");
                         entry.append(&line);
                         entry.append(&roster);
                         row.set_child(Some(&entry));
@@ -8253,20 +8242,28 @@ impl App {
             ui.account_status.set_visible(paused.is_some());
             ui.account_moon.set_visible(paused.is_some());
             ui.account_status.set_tooltip_text(paused.as_deref());
-            ui.account_profile.set_tooltip_text(paused.as_deref());
-            // Also the moon's accessible description (GTK 4.8 has no other
-            // way to set one after building).
-            ui.dnd.set_tooltip_text(Some(&format!(
-                "Do Not Disturb · {}",
-                paused.as_deref().unwrap_or("Off")
-            )));
-            let (moon_icon, moon_color) = if paused.is_some() {
-                (Icon::MoonFill, "#f4f4f6")
+            // Also the profile button's accessible description (GTK 4.8 has no
+            // other way to set one after building).
+            ui.account_profile.set_tooltip_text(Some(&match &paused {
+                Some(until) => format!("Do Not Disturb · {until}"),
+                None => "Status, Do Not Disturb & Profile".into(),
+            }));
+            let (bell_icon, bell_color) = if paused.is_some() {
+                (Icon::BellOff, "#d8a64f")
             } else {
-                (Icon::Moon, "#b9bcbe")
+                (Icon::Bell, "#b9bcbe")
             };
-            ui.dnd
-                .set_child(Some(&self.images.icon_image(moon_icon, moon_color, 18)));
+            ui.inbox
+                .set_child(Some(&self.images.icon_image(bell_icon, bell_color, 18)));
+            if paused.is_some() {
+                ui.inbox.add_css_class("dnd");
+            } else {
+                ui.inbox.remove_css_class("dnd");
+            }
+            ui.inbox.set_tooltip_text(Some(&match &paused {
+                Some(until) => format!("Notifications · Do Not Disturb ({until})"),
+                None => "Notifications".into(),
+            }));
             ui.account_avatar.set(
                 &self.images,
                 &Avatar::new(

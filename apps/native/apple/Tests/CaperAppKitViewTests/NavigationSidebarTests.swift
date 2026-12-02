@@ -151,16 +151,15 @@ import XCTest
     }
 
     func testVoiceCardPreservesFocusAndLiveRowWhenChannelsCollapse() async throws {
-        // Fixed cases for 344/300-point outer widths: overlay leaves five/four
-        // face columns, while a visible legacy scroller leaves four/three.
-        try await checkVoiceCard(scrollerStyle: .overlay, wideFaces: 9, wideOverflow: "3 more in the call",
-            narrowFaces: 7, narrowOverflow: "5 more in the call")
-        try await checkVoiceCard(scrollerStyle: .legacy, wideFaces: 7, wideOverflow: "5 more in the call",
-            narrowFaces: 5, narrowOverflow: "7 more in the call")
+        // B1 nested presence sub-row caps compact faces at 3 (+N overflow) and A2
+        // attaches the active call drawer inside accountPanel with zero duplicate
+        // Mute/Deafen controls on macOS.
+        for scrollerStyle in [NSScroller.Style.overlay, .legacy] {
+            try await checkVoiceCard(scrollerStyle: scrollerStyle)
+        }
     }
 
-    private func checkVoiceCard(scrollerStyle: NSScroller.Style, wideFaces: Int, wideOverflow: String,
-                               narrowFaces: Int, narrowOverflow: String) async throws {
+    private func checkVoiceCard(scrollerStyle: NSScroller.Style) async throws {
         _ = NSApplication.shared
         let model = AppModel(api: APIClient(baseURL: URL(string: "https://caper.invalid")!))
         let text = Channel(id: "text", spaceId: "space", name: "general", private: false)
@@ -200,9 +199,11 @@ import XCTest
             }
         }
         layoutSidebar()
-        XCTAssertEqual(visible(sidebar).filter { $0.accessibilityIdentifier().hasPrefix("voice-face-") }.count, wideFaces, "\(scrollerStyle), width 344")
-        XCTAssertEqual(button("voice-faces-more")?.accessibilityLabel(), wideOverflow, "\(scrollerStyle), width 344")
-        XCTAssertEqual(button("voice-faces-more")?.accessibilityCustomActions()?.map(\.name), ["Show everyone"])
+        // B1 nested presence sub-row shows up to 3 compact faces + "+N" overflow.
+        XCTAssertEqual(visible(sidebar).filter { $0.accessibilityIdentifier().hasPrefix("voice-face-") }.count, 3, "\(scrollerStyle), width 344")
+        let callMore = try XCTUnwrap(visible(sidebar).first { $0.accessibilityIdentifier() == "voice-faces-more" } as? NSTextField)
+        XCTAssertEqual(callMore.stringValue, "+9")
+        XCTAssertEqual(callMore.accessibilityLabel(), "9 more in the call")
         let roomMore = try XCTUnwrap(visible(sidebar).first { $0.accessibilityIdentifier() == "room-faces-more" } as? NSTextField)
         XCTAssertEqual(roomMore.stringValue, "+4")
         XCTAssertEqual(roomMore.accessibilityLabel(), "4 more in the room")
@@ -214,11 +215,21 @@ import XCTest
         XCTAssertEqual(ownFace.accessibilityCustomActions()?.map(\.name), ["Show everyone"])
         XCTAssertEqual(firstRemote.accessibilityCustomActions()?.map(\.name), ["Volume"])
         XCTAssertLessThan(ownFace.frame.minX, firstRemote.frame.minX, "Self leads join order, not speaking order")
-        let deafen = try XCTUnwrap(button("voice-call-deafen"))
+
+        // A2 attached voice drawer has no duplicate Mute/Deafen on macOS; permanent
+        // controls live directly beneath it in accountPanel.
+        XCTAssertNil(button("voice-call-mute"), "macOS attached drawer must not duplicate Mute")
+        XCTAssertNil(button("voice-call-deafen"), "macOS attached drawer must not duplicate Deafen")
+        let drawerChannel = try XCTUnwrap(button("voice-call-channel"))
+        XCTAssertEqual(drawerChannel.accessibilityLabel(), "#design", "Same-space call hides redundant space subtitle")
+        let othersStrip = try XCTUnwrap(button("voice-drawer-others"))
+        XCTAssertFalse(othersStrip.accessibilityLabel()?.contains("Person 3") ?? false, "Others strip excludes self")
+
+        let deafen = try XCTUnwrap(button("deafen-toggle"))
         XCTAssertTrue(window.makeFirstResponder(deafen))
         deafen.performClick(nil)
         let deafened = expectation(for: NSPredicate { _, _ in
-            MainActor.assumeIsolated { button("voice-call-deafen")?.accessibilityValue() as? String == "Deafened" }
+            MainActor.assumeIsolated { button("deafen-toggle")?.accessibilityValue() as? String == "Deafened" }
         }, evaluatedWith: sidebar)
         await fulfillment(of: [deafened], timeout: 3)
         layoutSidebar()
@@ -245,17 +256,14 @@ import XCTest
         layoutSidebar()
         XCTAssertNil(button("channel-text"))
         XCTAssertNotNil(button("channel-call"), "Collapsing Channels must not hide its live call")
-        sidebar.frame.size.width = 300
-        layoutSidebar()
-        XCTAssertEqual(visible(sidebar).filter { $0.accessibilityIdentifier().hasPrefix("voice-face-") }.count, narrowFaces, "\(scrollerStyle), width 300")
-        XCTAssertEqual(button("voice-faces-more")?.accessibilityLabel(), narrowOverflow, "Narrow cards keep two rows, not ten overflowing faces (\(scrollerStyle))")
+        XCTAssertNotNil(button("voice-call-leave"), "Attached voice drawer stays visible when Channels collapses")
         try XCTUnwrap(button("voice-call-leave")).performClick(nil)
         XCTAssertEqual(model.voice.phase, .idle)
         XCTAssertEqual(model.selectedChannelID, text.id)
         await model.voicePresence.stop()
     }
 
-    func testElsewhereCallStaysAboveChannelsWithoutReplacingSelectedChat() throws {
+    func testElsewhereCallStaysInAttachedDrawerWithoutReplacingSelectedChat() throws {
         _ = NSApplication.shared
         let model = AppModel(api: APIClient(baseURL: URL(string: "https://caper.invalid")!))
         let channel = Channel(id: "text", spaceId: "space", name: "general", private: false)
@@ -269,9 +277,15 @@ import XCTest
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let card = try XCTUnwrap(descendants(sidebar).first { $0.accessibilityIdentifier() == "voice-call-card" })
         let heading = try XCTUnwrap(descendants(sidebar).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "channels-toggle" })
-        XCTAssertLessThan(card.convert(card.bounds, to: sidebar).maxY, heading.convert(heading.bounds, to: sidebar).minY)
+        let account = try XCTUnwrap(descendants(sidebar).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "account-profile" })
+        XCTAssertGreaterThanOrEqual(card.convert(card.bounds, to: sidebar).minY, heading.convert(heading.bounds, to: sidebar).maxY,
+                                    "Active call lives in the attached drawer above the account row, not above Channels")
+        XCTAssertLessThanOrEqual(card.convert(card.bounds, to: sidebar).maxY, account.convert(account.bounds, to: sidebar).minY)
+        let callChannel = try XCTUnwrap(descendants(sidebar).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "voice-call-channel" })
+        XCTAssertTrue(callChannel.accessibilityLabel()?.contains("TEST FIXTURE Elsewhere") == true,
+                      "Elsewhere call shows its space name in the attached drawer")
         heading.performClick(nil); sidebar.layoutSubtreeIfNeeded()
-        XCTAssertNotNil(card.superview)
+        XCTAssertFalse(card.isHidden)
         XCTAssertEqual(model.selectedChannelID, channel.id)
         XCTAssertEqual(model.voice.context?.channelID, "fixture-elsewhere-lobby")
     }

@@ -69,35 +69,47 @@ pub const LEVELS: [NotificationLevel; 3] = [
 /// The sidebar's account footer: a card as tall as the one-line message
 /// field and 16 above the bottom like it, so their edges line up across the
 /// window, as web's and macOS's account panels. `FOOT_H` is the band the
-/// account row reserves, card and bottom margin; the panel's rows above it
-/// (`App::account_h`) grow the card upward.
+/// account row reserves, card and bottom margin; an attached voice drawer
+/// (`App::attached_call_h`) grows the card upward.
 const FOOT_CARD_H: f32 = crate::composer::LINE + 2.0 * crate::composer::PAD;
 const FOOT_MARGIN: f32 = 16.0;
-const FOOT_H: f32 = FOOT_CARD_H + FOOT_MARGIN;
-/// The panel's Notifications and Feedback rows, and the inset around them
-/// above the line over the account row.
-const INBOX_ROW_H: f32 = 30.0;
-const INBOX_PAD: f32 = 4.0;
+pub const FOOT_H: f32 = FOOT_CARD_H + FOOT_MARGIN;
+/// Rail footer tiles (`Notifications` and team-only `Feedback`), pinned to
+/// the bottom of the 60 DIP Space Rail.
+const RAIL_FOOT_ITEM: f32 = 38.0;
+const RAIL_FOOT_GAP: f32 = 8.0;
+const RAIL_FOOT_PITCH: f32 = RAIL_FOOT_ITEM + RAIL_FOOT_GAP;
 const MENU_W: f32 = 232.0;
 const MENU_ITEM_H: f32 = 32.0;
 /// A menu's heading row above its items.
 const MENU_HEAD_H: f32 = 30.0;
-/// The Do Not Disturb menu's item after its presets (`PAUSE_PRESETS`).
+/// A menu's hairline separator row.
+const MENU_SEP_H: f32 = 9.0;
+/// The Profile & Status menu's item after its presets (`PAUSE_PRESETS`).
 pub const MENU_TURN_OFF: usize = PAUSE_PRESETS.len();
-/// The account bar's Do Not Disturb, microphone and speaker buttons and their
-/// device chevrons, between your name and the gear (web's, Linux's and macOS's).
+/// The Profile & Status menu's "Edit profile…" item.
+pub const MENU_EDIT_PROFILE: usize = PAUSE_PRESETS.len() + 1;
+/// The account bar's microphone and speaker buttons and their device chevrons,
+/// between your name and the gear.
 const FOOT_BUTTON_W: f32 = 28.0;
 const FOOT_CHEVRON_W: f32 = 16.0;
 
-/// The Do Not Disturb menu's item `k`: a preset or Turn off.
+/// The Profile & Status menu's item `k`: a preset, Turn off, or Edit profile.
 fn menu_item(k: usize) -> &'static str {
-    PAUSE_PRESETS.get(k).map_or("Turn off", |p| p.0)
+    if k == MENU_EDIT_PROFILE {
+        "Edit profile\u{2026}"
+    } else if k == MENU_TURN_OFF {
+        "Turn off Do Not Disturb"
+    } else {
+        PAUSE_PRESETS
+            .get(k)
+            .map_or("Turn off Do Not Disturb", |p| p.0)
+    }
 }
 
 /// The account bar's quick controls, left to right.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FootButton {
-    DoNotDisturb,
     Mute,
     InputOptions,
     Deafen,
@@ -105,23 +117,20 @@ pub enum FootButton {
 }
 
 impl FootButton {
-    pub const ALL: [Self; 5] = [
-        Self::DoNotDisturb,
+    pub const ALL: [Self; 4] = [
         Self::Mute,
         Self::InputOptions,
         Self::Deafen,
         Self::OutputOptions,
     ];
 
-    pub const NARROW: [Self; 1] = [Self::DoNotDisturb];
-
     pub fn index(self) -> usize {
         self as usize
     }
 }
 
-/// What the account bar's menu lists: Do Not Disturb (the moon button),
-/// or the microphones or speakers (a chevron).
+/// What the account bar's menu lists: Profile & Status (clicking your avatar
+/// or name), or the microphones or speakers (a chevron).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuKind {
     DoNotDisturb,
@@ -134,6 +143,7 @@ pub enum MenuKind {
 enum Line {
     Heading(String),
     Item(usize),
+    Separator,
 }
 
 impl Line {
@@ -141,6 +151,7 @@ impl Line {
         match self {
             Self::Heading(_) => MENU_HEAD_H,
             Self::Item(_) => MENU_ITEM_H,
+            Self::Separator => MENU_SEP_H,
         }
     }
 }
@@ -2182,17 +2193,7 @@ impl Builder<'_> {
     }
 }
 
-/// The height `n` panel rows add above the account row: the rows, their
-/// inset and the line between them and the account row.
-fn inbox_band_h(n: usize) -> f32 {
-    if n == 0 {
-        0.0
-    } else {
-        n as f32 * INBOX_ROW_H + 2.0 * INBOX_PAD + 1.0
-    }
-}
-
-/// The gear's menu over the account footer.
+/// The account bar's popover menu (Profile & Status, or input/output devices).
 pub struct AccountMenu {
     pub hover: Option<usize>,
     pub kind: MenuKind,
@@ -2250,6 +2251,7 @@ impl App {
             live.open_activity();
         }
         unsafe { SetTimer(Some(self.hwnd), TIMER_INBOX, 1000, None) };
+        self.dirty.rail = true;
         self.dirty.sidebar = true;
         self.settings_changed();
         self.events |= EV_SCREEN | EV_FOCUS;
@@ -2283,8 +2285,8 @@ impl App {
                 self.close_settings();
             }
         }
+        self.dirty.rail = true;
         self.dirty.sidebar = true;
-        // The narrow account panel's Notifications row.
         self.dirty.narrow = true;
         self.need = true;
     }
@@ -2341,6 +2343,7 @@ impl App {
                 && let Some(live) = &mut self.live
             {
                 live.feedback_shown = false;
+                self.dirty.rail = true;
                 self.dirty.sidebar = true;
             }
             if s.page == Page::WhatsNew
@@ -2359,6 +2362,7 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd), TIMER_INBOX);
                 }
+                self.dirty.rail = true;
                 self.dirty.sidebar = true;
             }
             self.dirty.settings = true;
@@ -2965,7 +2969,7 @@ impl App {
         self.foot_shown() && contains(self.gear_rect(), x, y)
     }
 
-    /// Your avatar and name before the quick controls (client DIPs): Edit profile.
+    /// Your avatar and name before the quick controls (client DIPs): Profile & Status menu.
     pub fn me_rect(&self) -> Rect {
         let (x, _) = self.foot_span();
         let (gx, gy, _, gh) = self.gear_rect();
@@ -2986,13 +2990,11 @@ impl App {
         self.foot_shown() && !self.is_narrow()
     }
 
-    /// Visible quick controls beside the gear: all five wide, Do Not Disturb
-    /// alone in narrow mode (matching web, iOS and Android).
+    /// Visible quick controls beside the gear: Mic & Deafen split controls
+    /// on desktop, none in narrow mode (the attached voice drawer carries them).
     pub fn visible_foot_buttons(&self) -> &'static [FootButton] {
-        if !self.foot_shown() {
+        if !self.foot_shown() || self.is_narrow() {
             &[]
-        } else if self.is_narrow() {
-            &FootButton::NARROW
         } else {
             &FootButton::ALL
         }
@@ -3004,7 +3006,7 @@ impl App {
         let mut x = gx - 2.0;
         for &f in self.visible_foot_buttons().iter().rev() {
             x -= match f {
-                FootButton::DoNotDisturb | FootButton::Mute | FootButton::Deafen => FOOT_BUTTON_W,
+                FootButton::Mute | FootButton::Deafen => FOOT_BUTTON_W,
                 FootButton::InputOptions | FootButton::OutputOptions => FOOT_CHEVRON_W,
             };
             if f == b {
@@ -3012,7 +3014,7 @@ impl App {
             }
         }
         let w = match b {
-            FootButton::DoNotDisturb | FootButton::Mute | FootButton::Deafen => FOOT_BUTTON_W,
+            FootButton::Mute | FootButton::Deafen => FOOT_BUTTON_W,
             FootButton::InputOptions | FootButton::OutputOptions => FOOT_CHEVRON_W,
         };
         (x, gy - 2.0, w, gh + 4.0)
@@ -3029,7 +3031,6 @@ impl App {
     /// Mute and Deafen apply to the next call when none is under way, as on web.
     pub fn foot_button_activate(&mut self, b: FootButton) {
         match b {
-            FootButton::DoNotDisturb => self.toggle_account_menu(MenuKind::DoNotDisturb),
             FootButton::Mute => {
                 if let Some(live) = &mut self.live {
                     live.toggle_mute();
@@ -3052,7 +3053,6 @@ impl App {
     pub fn foot_button_name(&self, b: FootButton) -> String {
         let audio = self.live.as_ref().map(|l| &l.voice.state.audio);
         match b {
-            FootButton::DoNotDisturb => return self.pause_heading(),
             FootButton::Mute if audio.is_some_and(|a| a.muted) => "Unmute",
             FootButton::Mute => "Mute",
             FootButton::Deafen if audio.is_some_and(|a| a.deafened) => "Undeafen",
@@ -3077,12 +3077,12 @@ impl App {
         match self.account_menu.as_ref().map(|m| m.kind) {
             Some(MenuKind::Input) => "Input device".into(),
             Some(MenuKind::Output) => "Output device".into(),
-            _ => "Do Not Disturb".into(),
+            _ => "Profile and status".into(),
         }
     }
 
-    /// The open menu's lines: Do Not Disturb's choices under their heading,
-    /// or a chevron's System default and devices.
+    /// The open menu's lines: Profile & Status (Do Not Disturb choices +
+    /// Edit profile…) or a chevron's System default and devices.
     fn account_lines(&self) -> Vec<Line> {
         let Some(m) = &self.account_menu else {
             return Vec::new();
@@ -3094,6 +3094,8 @@ impl App {
                     lines.push(Line::Item(MENU_TURN_OFF));
                 }
                 lines.extend((0..MENU_TURN_OFF).map(Line::Item));
+                lines.push(Line::Separator);
+                lines.push(Line::Item(MENU_EDIT_PROFILE));
                 lines
             }
             MenuKind::Input | MenuKind::Output => {
@@ -3156,7 +3158,8 @@ impl App {
         }
     }
 
-    /// The panel's rows above the account row, while the footer shows.
+    /// The rail footer's tiles (`Notifications`, and team-only `Feedback`),
+    /// while the account footer shows.
     pub fn inbox_rows(&self) -> Vec<crate::directs::Row> {
         if !self.foot_shown() {
             return Vec::new();
@@ -3166,14 +3169,14 @@ impl App {
             .map_or_else(Vec::new, crate::live::Live::inbox_rows)
     }
 
-    /// The band the whole account panel reserves at the sidebar's bottom:
-    /// the account row's, and the rows stacked above it.
+    /// The band the whole bottom account card reserves at the sidebar's
+    /// bottom: the account row plus any attached voice drawer.
     pub fn account_h(&self) -> f32 {
-        FOOT_H + inbox_band_h(self.inbox_rows().len())
+        FOOT_H + self.attached_call_h()
     }
 
-    /// The panel card's left edge and width (client DIPs).
-    fn foot_span(&self) -> (f32, f32) {
+    /// The bottom account card's left edge and width (client DIPs).
+    pub fn foot_span(&self) -> (f32, f32) {
         if self.is_narrow() {
             (12.0, self.w - 24.0)
         } else {
@@ -3181,15 +3184,24 @@ impl App {
         }
     }
 
-    /// Panel row `k` (client DIPs).
+    /// Rail footer tile `k` (client DIPs), pinned to the bottom of the 60 DIP
+    /// Space Rail (or right above the full-width bottom card in narrow mode).
     pub fn inbox_rect(&self, k: usize) -> Rect {
         let n = self.inbox_rows().len();
-        let (x, w) = self.foot_span();
+        if n == 0 {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let total = n as f32 * RAIL_FOOT_ITEM + n.saturating_sub(1) as f32 * RAIL_FOOT_GAP;
+        let bottom = if self.is_narrow() {
+            self.h - self.account_h() - 10.0
+        } else {
+            self.h - FOOT_MARGIN
+        };
         (
-            x + INBOX_PAD,
-            self.h - FOOT_H - inbox_band_h(n) + INBOX_PAD + k as f32 * INBOX_ROW_H,
-            w - 2.0 * INBOX_PAD,
-            INBOX_ROW_H,
+            (RAIL_W - RAIL_FOOT_ITEM) / 2.0,
+            bottom - total + k as f32 * RAIL_FOOT_PITCH,
+            RAIL_FOOT_ITEM,
+            RAIL_FOOT_ITEM,
         )
     }
 
@@ -3197,15 +3209,15 @@ impl App {
         (0..self.inbox_rows().len()).find(|&k| contains(self.inbox_rect(k), x, y))
     }
 
-    /// Whether (`x`, `y`) is on the account panel's band, which covers the
-    /// sidebar rows under it.
+    /// Whether (`x`, `y`) is on the bottom account card's band (including any
+    /// attached voice drawer), which covers the sidebar rows under it.
     pub fn on_account_panel(&self, x: f32, y: f32) -> bool {
         let (l, w) = self.foot_span();
         let h = self.account_h();
         self.foot_shown() && contains((l - 12.0, self.h - h, w + 24.0, h), x, y)
     }
 
-    /// Opens panel row `k`: the notification inbox, or the feedback page.
+    /// Opens rail footer tile `k`: the notification inbox, or the feedback page.
     pub fn open_inbox_row(&mut self, k: usize) {
         match self.inbox_rows().get(k).map(|r| r.kind) {
             Some(crate::directs::RowKind::Notifications) => self.open_inbox(),
@@ -3214,9 +3226,7 @@ impl App {
         }
     }
 
-    /// The same, keeping keyboard focus on the row as a DM row does. The
-    /// inbox and feedback open over the conversation and take the keys
-    /// until they close.
+    /// The same, keeping keyboard focus on the rail tile.
     pub fn pick_inbox(&mut self, k: usize) {
         self.open_inbox_row(k);
         self.focus_side(crate::Side::Inbox(k));
@@ -3226,7 +3236,7 @@ impl App {
         let hover = self.pointer.and_then(|(x, y)| self.inbox_at(x, y));
         if hover != self.hover_inbox {
             self.hover_inbox = hover;
-            self.dirty.sidebar = true;
+            self.dirty.rail = true;
             self.dirty.narrow = true;
             self.need = true;
         }
@@ -3239,11 +3249,11 @@ impl App {
         let x = match self.account_menu.as_ref().map(|m| m.kind) {
             Some(MenuKind::Input) => self.foot_button_rect(FootButton::Mute).0,
             Some(MenuKind::Output) => self.foot_button_rect(FootButton::Deafen).0,
-            _ => self.foot_button_rect(FootButton::DoNotDisturb).0,
+            _ => self.me_rect().0,
         };
         let (left, w) = self.foot_span();
         let x = x.min(left + w - MENU_W).max(left);
-        (x, my - 6.0 - h, MENU_W, h)
+        (x, (my - 6.0 - h).max(8.0), MENU_W, h)
     }
 
     /// Item `k` of the open menu (client DIPs).
@@ -3306,12 +3316,16 @@ impl App {
                 self.pick_device(kind == MenuKind::Input, k);
                 return;
             }
+            MenuKind::DoNotDisturb if k == MENU_EDIT_PROFILE => {
+                self.open_profile_editor();
+                return;
+            }
             MenuKind::DoNotDisturb => {}
         }
         if let Some(live) = &mut self.live {
             live.pause((k < MENU_TURN_OFF).then_some(k));
         }
-        // The moon and status follow at once; a failed save reverts them.
+        // The moon, rail bell icon, and status follow at once; a failed save reverts them.
         self.mutes_changed();
         if self.settings.is_some() {
             self.settings_changed();
@@ -3336,7 +3350,7 @@ impl App {
         let kind = self.account_menu.as_ref()?.kind;
         // The control that opened the menu: its own click only closes it.
         let opener = match kind {
-            MenuKind::DoNotDisturb => self.foot_button_at(x, y) == Some(FootButton::DoNotDisturb),
+            MenuKind::DoNotDisturb => self.on_me(x, y),
             MenuKind::Input => self.foot_button_at(x, y) == Some(FootButton::InputOptions),
             MenuKind::Output => self.foot_button_at(x, y) == Some(FootButton::OutputOptions),
         };
@@ -3417,7 +3431,8 @@ impl App {
         self.set_signin_focus(true);
     }
 
-    /// Draws the footer in the sidebar (sidebar-local DIPs).
+    /// Draws the unified bottom account card (optional attached voice drawer
+    /// on top + user row below) in sidebar-local or narrow-local DIPs.
     pub fn draw_foot(&self, g: &Gfx, dc: &ID2D1DeviceContext, h: f32) -> Result<()> {
         if !self.foot_shown() {
             return Ok(());
@@ -3428,15 +3443,22 @@ impl App {
         if !self.is_narrow() {
             self.draw_update_dock(g, dc)?;
         }
-        // The account row's top; the panel's rows stack above it in the
-        // same card, over a line.
         let top = h - FOOT_H;
-        let rows = self.inbox_rows();
-        let card_top = top - inbox_band_h(rows.len());
+        let drawer_h = self.attached_call_h();
+        let card_top = top - drawer_h;
         let width = if self.is_narrow() {
             self.w
         } else {
             self.sidebar_w()
+        };
+        let dx = if self.is_narrow() { 0.0 } else { RAIL_W };
+        let call_pending = if drawer_h > 0.0 {
+            match self.voice_card() {
+                Some(crate::call::Card::Call(c)) => Some(c.status.is_some()),
+                _ => None,
+            }
+        } else {
+            None
         };
         unsafe {
             dc.FillRectangle(
@@ -3469,12 +3491,19 @@ impl App {
             fill_round(dc, r, RADIUS_CARD + s, &shade);
         }
         unsafe { dc.PopAxisAlignedClip() };
-        let fill = mix(
-            crate::theme::surface_sidebar(),
-            crate::theme::surface_raised(),
-            0.86,
-        );
+        let fill = if call_pending.is_some() {
+            crate::call::live_card()
+        } else {
+            mix(
+                crate::theme::surface_sidebar(),
+                crate::theme::surface_raised(),
+                0.86,
+            )
+        };
         fill_round(dc, card, RADIUS_CARD, &g.solid(fill)?);
+        if let Some(pending) = call_pending {
+            crate::call::draw_live_wash(dc, card, pending)?;
+        }
         if !light {
             let shine = unsafe { dc.CreateSolidColorBrush(&gfx::color(0xFFFFFF, 0.06), None)? };
             unsafe {
@@ -3489,34 +3518,15 @@ impl App {
                 );
             }
         }
-        stroke_round(dc, card, RADIUS_CARD, &g.brushes.border);
-        if !rows.is_empty() {
+        if drawer_h > 0.0 {
+            self.draw_call_drawer(g, dc, dx)?;
             unsafe {
                 dc.FillRectangle(&rect(13.0, top - 1.0, width - 13.0, top), &g.brushes.border);
             }
         }
-        let dx = if self.is_narrow() { 0.0 } else { RAIL_W };
-        let ring = self
-            .side_focus
-            .filter(|_| self.side_ring && !self.is_narrow());
-        for (k, row) in rows.iter().enumerate() {
-            let (x, y, w, rh) = self.inbox_rect(k);
-            let r = rect(x - dx, y, x - dx + w, y + rh);
-            let lit = self.hover_inbox == Some(k);
-            if row.active {
-                fill_round(dc, r, RADIUS, &g.brushes.selected);
-            } else if lit {
-                fill_round(dc, r, RADIUS, &g.brushes.hover);
-            }
-            crate::directs::draw_inbox(g, dc, row, r, lit)?;
-            if ring == Some(crate::Side::Inbox(k)) {
-                let f = rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0);
-                stroke_round(dc, f, RADIUS, &g.brushes.terracotta);
-            }
-        }
-        // Your avatar and name open Edit profile directly.
+        // Your avatar and name open the anchored Profile & Status menu.
         let open = self.account_menu.as_ref().map(|m| m.kind);
-        if self.me_hover {
+        if self.me_hover || open == Some(MenuKind::DoNotDisturb) {
             let (mx, my, mw, mh) = self.me_rect();
             fill_round(
                 dc,
@@ -3528,7 +3538,34 @@ impl App {
         let me = live.account_id.as_deref().unwrap_or_default();
         let p = crate::live::person(me, &live.account_name, live.account_avatar.clone());
         let (cx, cy) = (12.0 + 8.0 + 15.0, top + FOOT_CARD_H / 2.0);
-        crate::avatars::circle(g, dc, &p.avatar, (cx, cy, 15.0), p.color, &p.initials)?;
+        let bounds = rect(cx - 15.0, cy - 15.0, cx + 15.0, cy + 15.0);
+        let picture = crate::avatars::draw(dc, &p.avatar, bounds, 30.0 * 0.3);
+        if !picture {
+            crate::avatars::circle(g, dc, &p.avatar, (cx, cy, 15.0), p.color, &p.initials)?;
+        }
+        let self_speaking = live.in_voice()
+            && live.voice.speaking(
+                &live.voice.self_id,
+                live.voice.state.audio.muted,
+                Instant::now(),
+            );
+        if self_speaking {
+            let ring_r = rect(cx - 17.0, cy - 17.0, cx + 17.0, cy + 17.0);
+            let radius = if picture { 30.0 * 0.3 + 2.0 } else { 17.0 };
+            let ring_brush = g.solid(crate::theme::voice_green())?;
+            unsafe {
+                dc.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: ring_r,
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    &ring_brush,
+                    2.0,
+                    None,
+                );
+            }
+        }
         let paused = live.paused().is_some();
         if paused {
             // Do Not Disturb's moon on the avatar's corner.
@@ -3657,26 +3694,16 @@ impl App {
                 let (bx, by, bw, bh) = self.foot_button_rect(b);
                 let r = rect(bx - dx, by, bx - dx + bw, by + bh);
                 let menu = match b {
-                    FootButton::DoNotDisturb => Some(MenuKind::DoNotDisturb),
                     FootButton::InputOptions => Some(MenuKind::Input),
                     FootButton::OutputOptions => Some(MenuKind::Output),
                     _ => None,
                 };
                 let lit = self.audio_hover == Some(b) || (menu.is_some() && open == menu);
                 let on = match b {
-                    FootButton::DoNotDisturb => false,
                     FootButton::Mute | FootButton::InputOptions => audio.muted,
                     FootButton::Deafen | FootButton::OutputOptions => audio.deafened,
                 };
-                // Do Not Disturb stands alone; the pairs drew their fills above.
-                if lit && b == FootButton::DoNotDisturb {
-                    fill_round(dc, r, RADIUS, &g.brushes.hover);
-                }
                 let (icon, inset, kind) = match b {
-                    FootButton::DoNotDisturb if paused => {
-                        (Icon::MoonFill, 5.0, icon_motion::Kind::Moon)
-                    }
-                    FootButton::DoNotDisturb => (Icon::Moon, 5.0, icon_motion::Kind::Moon),
                     FootButton::Mute if on => (Icon::MicOff, 5.0, icon_motion::Kind::Mic),
                     FootButton::Mute => (Icon::Mic, 5.0, icon_motion::Kind::Mic),
                     FootButton::Deafen if on => (Icon::VolumeX, 5.0, icon_motion::Kind::Headphones),
@@ -3695,7 +3722,7 @@ impl App {
                     rect(ix, iy, ix + side, iy + side),
                     if on {
                         crate::theme::voice_off()
-                    } else if lit || (b == FootButton::DoNotDisturb && paused) {
+                    } else if lit {
                         crate::theme::text()
                     } else {
                         crate::theme::text_muted()
@@ -3707,7 +3734,7 @@ impl App {
             }
         }
         let (gx, gy, gw, gh) = self.gear_rect();
-        let gx = gx - if self.is_narrow() { 0.0 } else { RAIL_W };
+        let gx = gx - dx;
         let lit = self.gear_hover;
         if lit {
             fill_round(dc, rect(gx, gy, gx + gw, gy + gh), RADIUS, &g.brushes.hover);
@@ -3725,10 +3752,20 @@ impl App {
             (icon_motion::Surface::Sidebar, icon_motion::Kind::Gear, 0),
             lit,
         );
+        // Stroke the unified outer card border last so the emerald/amber tint
+        // wraps both the attached voice drawer and the account row seamlessly.
+        if let Some(pending) = call_pending {
+            let (border_hex, border_alpha) = crate::call::live_card_border(pending);
+            let border_brush =
+                unsafe { dc.CreateSolidColorBrush(&gfx::color(border_hex, border_alpha), None)? };
+            stroke_round(dc, card, RADIUS_CARD, &border_brush);
+        } else {
+            stroke_round(dc, card, RADIUS_CARD, &g.brushes.border);
+        }
         Ok(())
     }
 
-    /// Redraws Settings or the gear's menu when they changed.
+    /// Redraws Settings or the account bar's popover menu when they changed.
     pub fn draw_settings(&mut self) -> Result<()> {
         if !std::mem::take(&mut self.dirty.settings) {
             return Ok(());
@@ -3796,20 +3833,27 @@ impl App {
                         let lm = gfx::metrics(&l);
                         text::draw(dc, &l, 16.0, y + (h - lm.height) / 2.0, &g.brushes.muted);
                     }
+                    Line::Separator => unsafe {
+                        dc.FillRectangle(
+                            &rect(12.0, y + 4.0, mw - 12.0, y + 5.0),
+                            &g.brushes.border,
+                        );
+                    },
                     Line::Item(k) => {
                         let (x, w) = (6.0, mw - 12.0);
                         if m.hover == Some(*k) {
                             fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
                         }
-                        let dnd = m.kind == MenuKind::DoNotDisturb;
-                        let brush = if dnd && !can_pause {
+                        let disabled = m.kind == MenuKind::DoNotDisturb
+                            && *k != MENU_EDIT_PROFILE
+                            && !can_pause;
+                        let brush = if disabled {
                             &g.brushes.muted
                         } else {
                             &g.brushes.text
                         };
-                        // Each item's icon leads: Do Not Disturb's end and
-                        // its lengths, or the device kind.
                         let icon = match m.kind {
+                            MenuKind::DoNotDisturb if *k == MENU_EDIT_PROFILE => Icon::Pencil,
                             MenuKind::DoNotDisturb if *k == MENU_TURN_OFF => Icon::Bell,
                             MenuKind::DoNotDisturb => Icon::Moon,
                             MenuKind::Input => Icon::Mic,
@@ -3819,7 +3863,7 @@ impl App {
                             dc,
                             icon,
                             rect(x + 8.0, y + h / 2.0 - 8.0, x + 24.0, y + h / 2.0 + 8.0),
-                            if dnd && !can_pause {
+                            if disabled {
                                 crate::theme::text_muted()
                             } else {
                                 crate::theme::text()

@@ -25,6 +25,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
 
     private let rail = UIStackView()
     private let railScroll = UIScrollView()
+    private let railFooter = UIStackView()
+    private let railFooterRule = UIView()
     /// The selected space's liquid plate, behind the tiles and scrolling with them.
     private let glow = SpaceGlowView()
     private var glowSpaces: [Space] = []
@@ -70,21 +72,32 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
     private var nativeChannels: [String: NativeChannelView] = [:]
     private lazy var liveNow = NativeLiveNowView(model: model) { [weak self] controller in self?.present(controller, animated: false) }
     private lazy var notificationError = NativeNotificationError(model: model)
-    /// Notifications and the team's Feedback: rows above the account row,
-    /// inside the account bar, over a hairline.
-    private let accountRows = UIStackView()
-    private let accountRule = UIView()
-    private lazy var notificationsRow = AccountPanelRow(icon: UIKitStyle.icon("bell"), title: "Notifications",
-                                                        identifier: "activity-inbox", hint: "Opens your notifications") { [weak self] in
+    /// D1 rail footer: Notifications and team-only Feedback sit pinned to the
+    /// bottom of the 60pt Space Rail below a subtle hairline.
+    private lazy var notificationsRailButton = NativeRailUtilityTile(
+        icon: UIKitStyle.icon("bell"),
+        label: "Notifications",
+        identifier: "activity-inbox",
+        hint: "Opens your notifications"
+    ) { [weak self] in
         guard let self, self.live, self.presentedViewController == nil else { return }
         self.present(UIKitActivity.inbox(model: self.model), animated: !UIKitStyle.reduceMotion)
     }
-    private lazy var feedbackRow = AccountPanelRow(icon: UIImage(systemName: "lifepreserver"), title: FeedbackInbox.title,
-                                                   identifier: "feedback-inbox", hint: "Opens the feedback inbox") { [weak self] in
+    private lazy var feedbackRailButton = NativeRailUtilityTile(
+        icon: UIImage(systemName: "lifepreserver"),
+        label: FeedbackInbox.title,
+        identifier: "feedback-inbox",
+        hint: "Opens the feedback inbox"
+    ) { [weak self] in
         guard let self, self.live else { return }
         self.model.showingFeedback = true
     }
+    /// A2 account panel container: holds the attached voice drawer above the 52pt user row.
+    private let accountBox = UIStackView()
+    private lazy var voiceDrawer = NativeVoiceDrawer(model: model) { [weak self] controller in self?.present(controller, animated: false) }
+    private let voiceRule = UIView()
     private let accountAvatar = AvatarView(side: 30)
+    private let accountSpeakingRing = UIView()
     private let accountName = UIKitStyle.label(size: 13, weight: .medium)
     private let presenceDot = UIView()
     private let voiceError = UIStackView()
@@ -104,21 +117,9 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         button.translatesAutoresizingMaskIntoConstraints = false
         return button
     }()
-    /// Do Not Disturb's quick menu: the presets, and Turn off while on.
-    private lazy var doNotDisturb: UIButton = {
-        let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: "moon", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17)), for: .normal)
-        button.tintColor = UIKitStyle.muted
-        button.accessibilityLabel = DoNotDisturbLabels.title
-        button.accessibilityIdentifier = "do-not-disturb"
-        button.showsMenuAsPrimaryAction = true
-        button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
-            completion(self?.doNotDisturbItems() ?? [])
-        }])
-        button.translatesAutoresizingMaskIntoConstraints = false
-        return button
-    }()
     private let observer = ModelObserver()
+    /// Observed on its own so speaking level ticks only toggle the self avatar ring.
+    private let speakingObserver = ModelObserver()
     private lazy var updateButton = UpdateAvailableButton(api: model.api)
 
     private func openSettings() {
@@ -126,10 +127,10 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         present(UIKitHosting.settings(model: model), animated: !UIKitStyle.reduceMotion)
     }
 
-    /// Off: "Pause notifications" and the presets. On: "Do Not Disturb ·
-    /// <end>", Turn off, and the presets to change its end.
-    private func doNotDisturbItems() -> [UIMenuElement] {
-        guard live, model.account != nil else { return [] }
+    /// Profile & Status menu: live status (Online / Do Not Disturb · <until>),
+    /// Turn off Do Not Disturb when on, all DND presets, separator, Edit profile….
+    private func profileMenuItems() -> [UIMenuElement] {
+        guard live, let account = model.account else { return [] }
         let model = self.model
         model.refreshNotificationSettingsIfStale()
         let ready = model.notificationSettings != nil
@@ -140,15 +141,27 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             action.accessibilityIdentifier = "do-not-disturb-\(preset.key)"
             return action
         }
-        guard let pause = model.doNotDisturb else {
-            return [UIMenu(title: DoNotDisturbLabels.pause, options: .displayInline, children: presets)]
+        var items: [UIMenuElement] = []
+        if let pause = model.doNotDisturb {
+            let off = UIAction(title: "Turn off Do Not Disturb", image: UIImage(systemName: "bell"), attributes: ready ? [] : .disabled) { _ in
+                Task { await model.setDoNotDisturb(nil) }
+            }
+            off.accessibilityIdentifier = "do-not-disturb-off"
+            items.append(UIMenu(title: DoNotDisturbLabels.menuTitle(pause), options: .displayInline, children: [off]))
+            items.append(UIMenu(options: .displayInline, children: presets))
+        } else {
+            let liveStatus = model.ownPresence.flatMap { $0 == .unknown ? nil : $0.rawValue.capitalized } ?? "Online"
+            let displayName = account.displayName ?? account.username ?? "Account"
+            let statusItem = UIAction(title: "\(displayName) · \(liveStatus)", image: UIImage(systemName: "circle.fill"), attributes: .disabled) { _ in }
+            items.append(UIMenu(options: .displayInline, children: [statusItem]))
+            items.append(UIMenu(title: DoNotDisturbLabels.pause, options: .displayInline, children: presets))
         }
-        let off = UIAction(title: DoNotDisturbLabels.turnOff, image: UIImage(systemName: "bell"), attributes: ready ? [] : .disabled) { _ in
-            Task { await model.setDoNotDisturb(nil) }
+        let editProfile = UIAction(title: "Edit profile…", image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in
+            self?.dialog(.profile)
         }
-        off.accessibilityIdentifier = "do-not-disturb-off"
-        return [UIMenu(title: DoNotDisturbLabels.menuTitle(pause), options: .displayInline, children: [off]),
-                UIMenu(options: .displayInline, children: presets)]
+        editProfile.accessibilityIdentifier = "account-edit-profile"
+        items.append(UIMenu(options: .displayInline, children: [editProfile]))
+        return items
     }
 
     init(model: AppModel) {
@@ -163,7 +176,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         buildRail()
         buildCard()
         buildAccountBar()
-        // The rail edge's line spills over the sidebar's first points, from the card's top to the rail's bottom.
+        // The rail edge's line spills over the sidebar's first points, strictly along the scrollable space tiles.
         let spill = glow.spillView
         spill.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(spill)
@@ -175,6 +188,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         ])
         applyWide()
         observer.start { [weak self] in self?.render() }
+        speakingObserver.start { [weak self] in self?.renderSpeaking() }
     }
 
     private func applyWide() {
@@ -199,10 +213,31 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         // A group, so VoiceOver names the column when focus enters it.
         railScroll.accessibilityContainerType = .semanticGroup
         railScroll.accessibilityLabel = "Spaces"
+
+        railFooter.axis = .vertical
+        railFooter.alignment = .center
+        railFooter.spacing = 8
+        railFooter.isLayoutMarginsRelativeArrangement = true
+        railFooter.directionalLayoutMargins = .zero
+        railFooter.backgroundColor = UIKitStyle.blackout
+        railFooter.translatesAutoresizingMaskIntoConstraints = false
+        railFooterRule.backgroundColor = UIKitStyle.border
+        railFooterRule.translatesAutoresizingMaskIntoConstraints = false
+        railFooterRule.isHidden = true
+        notificationsRailButton.isHidden = true
+        feedbackRailButton.isHidden = true
+        [railFooterRule, notificationsRailButton, feedbackRailButton].forEach(railFooter.addArrangedSubview)
+        view.addSubview(railFooter)
+
         NSLayoutConstraint.activate([
             railScroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             railScroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             railScroll.widthAnchor.constraint(equalToConstant: 60),
+            railScroll.bottomAnchor.constraint(equalTo: railFooter.topAnchor),
+            railFooter.leadingAnchor.constraint(equalTo: railScroll.leadingAnchor),
+            railFooter.trailingAnchor.constraint(equalTo: railScroll.trailingAnchor),
+            railFooterRule.widthAnchor.constraint(equalToConstant: 36),
+            railFooterRule.heightAnchor.constraint(equalToConstant: 1),
             rail.topAnchor.constraint(equalTo: railScroll.contentLayoutGuide.topAnchor, constant: 14),
             rail.bottomAnchor.constraint(equalTo: railScroll.contentLayoutGuide.bottomAnchor, constant: -14),
             rail.centerXAnchor.constraint(equalTo: railScroll.frameLayoutGuide.centerXAnchor),
@@ -317,7 +352,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         phoneConstraints += [
             card.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             card.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
-            railScroll.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            railFooter.bottomAnchor.constraint(equalTo: card.bottomAnchor),
         ]
         [sidebarColumn, railRule, sidebarRule].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
@@ -332,7 +367,7 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         wideConstraints += [
             card.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             card.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            railScroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            railFooter.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             sidebarColumn.topAnchor.constraint(equalTo: view.topAnchor),
             sidebarColumn.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             sidebarColumn.leadingAnchor.constraint(equalTo: card.leadingAnchor),
@@ -505,11 +540,10 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         }])
     }
 
-    /// SwiftUI's phone account bar: a bordered raised box with your voice
-    /// error (dismissible) over the avatar and name, which open Profile, and
-    /// the account menu.
+    /// A2/D1 account bar: a bordered raised card holding the attached voice
+    /// drawer above the 52pt user row (tapping opens Profile & Status menu) and Settings.
     private func buildAccountBar() {
-        let box = UIStackView()
+        let box = accountBox
         // "Update available" sits above the account bar, as on desktop.
         let column = UIStackView(arrangedSubviews: [updateButton, box])
         column.axis = .vertical
@@ -526,11 +560,17 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         ]
         box.axis = .vertical
         box.backgroundColor = UIKitStyle.raised
-        box.layer.cornerRadius = CaperTheme.Radius.control
+        box.layer.cornerRadius = CaperTheme.Radius.card
         box.layer.borderWidth = 1
         box.layer.borderColor = UIKitStyle.border.cgColor
         box.clipsToBounds = true
         view.addSubview(column)
+
+        voiceRule.backgroundColor = UIColor(VoicePresentation.callTrayBorder)
+        voiceRule.isHidden = true
+        voiceDrawer.onStateChange = { [weak self] active, pending in
+            self?.updateAccountBoxBorder(active: active, pending: pending)
+        }
 
         voiceErrorText.numberOfLines = 0
         let dismiss = IconButton(icon: "x", label: "Dismiss voice error", size: 14, side: 44) { [weak self] in self?.model.voice.error = nil }
@@ -545,6 +585,12 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
 
         let row = UIView()
         accountName.lineBreakMode = .byTruncatingTail
+        accountSpeakingRing.layer.borderWidth = 2
+        accountSpeakingRing.layer.borderColor = CaperTheme.UI.voiceSessionGreen.cgColor
+        accountSpeakingRing.layer.cornerRadius = 17
+        accountSpeakingRing.isUserInteractionEnabled = false
+        accountSpeakingRing.isHidden = true
+        accountSpeakingRing.translatesAutoresizingMaskIntoConstraints = false
         // SwiftUI's PresenceDot: a 10pt dot under a 2pt centred stroke, over
         // the avatar's corner; outside the avatar, which clips to its circle.
         presenceDot.layer.cornerRadius = 5.5
@@ -570,32 +616,36 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         identity.translatesAutoresizingMaskIntoConstraints = false
         let profile = UIButton(type: .custom)
         profile.translatesAutoresizingMaskIntoConstraints = false
+        profile.addSubview(accountSpeakingRing)
         profile.addSubview(identity)
         presenceDot.isUserInteractionEnabled = false
         profile.addSubview(presenceDot)
         profile.addSubview(moonBadge)
         profile.accessibilityIdentifier = "account-profile"
-        profile.addAction(UIAction { [weak self] _ in self?.dialog(.profile) }, for: .primaryActionTriggered)
+        profile.showsMenuAsPrimaryAction = true
+        profile.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.profileMenuItems() ?? [])
+        }])
+        profile.addAction(UIAction { [weak self] _ in
+            if self?.model.account == nil { self?.dialog(.profile) }
+        }, for: .primaryActionTriggered)
         self.profile = profile
         row.addSubview(profile)
-        row.addSubview(doNotDisturb)
         row.addSubview(accountMenu)
         accountMenu.tintColor = UIKitStyle.muted
-        accountRows.axis = .vertical
-        accountRows.isLayoutMarginsRelativeArrangement = true
-        accountRows.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
-        [notificationsRow, feedbackRow].forEach(accountRows.addArrangedSubview)
-        accountRule.backgroundColor = UIKitStyle.border
-        accountRows.isHidden = true; accountRule.isHidden = true; feedbackRow.isHidden = true
-        [voiceError, accountRows, accountRule, row].forEach(box.addArrangedSubview)
+        [voiceDrawer, voiceRule, voiceError, row].forEach(box.addArrangedSubview)
         NSLayoutConstraint.activate([
             column.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 12),
             column.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             // 52pt, taller when a large text size wraps the name's line.
-            accountRule.heightAnchor.constraint(equalToConstant: 1),
+            voiceRule.heightAnchor.constraint(equalToConstant: 1),
             row.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
             row.heightAnchor.constraint(equalToConstant: 52).withPriority(.defaultLow),
             identity.topAnchor.constraint(greaterThanOrEqualTo: profile.topAnchor),
+            accountSpeakingRing.widthAnchor.constraint(equalToConstant: 34),
+            accountSpeakingRing.heightAnchor.constraint(equalToConstant: 34),
+            accountSpeakingRing.centerXAnchor.constraint(equalTo: accountAvatar.centerXAnchor),
+            accountSpeakingRing.centerYAnchor.constraint(equalTo: accountAvatar.centerYAnchor),
             presenceDot.widthAnchor.constraint(equalToConstant: 11),
             presenceDot.heightAnchor.constraint(equalToConstant: 11),
             presenceDot.trailingAnchor.constraint(equalTo: accountAvatar.trailingAnchor, constant: 0.5),
@@ -604,14 +654,10 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             moonBadge.heightAnchor.constraint(equalToConstant: 13),
             moonBadge.trailingAnchor.constraint(equalTo: accountAvatar.trailingAnchor, constant: 1.5),
             moonBadge.bottomAnchor.constraint(equalTo: accountAvatar.bottomAnchor, constant: 1.5),
-            profile.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
+            profile.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
             profile.topAnchor.constraint(equalTo: row.topAnchor, constant: 4),
             profile.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -4),
-            profile.trailingAnchor.constraint(equalTo: doNotDisturb.leadingAnchor, constant: -5),
-            doNotDisturb.trailingAnchor.constraint(equalTo: accountMenu.leadingAnchor),
-            doNotDisturb.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            doNotDisturb.widthAnchor.constraint(equalToConstant: 44),
-            doNotDisturb.heightAnchor.constraint(equalToConstant: 44),
+            profile.trailingAnchor.constraint(equalTo: accountMenu.leadingAnchor, constant: -4),
             identity.leadingAnchor.constraint(equalTo: profile.leadingAnchor),
             identity.centerYAnchor.constraint(equalTo: profile.centerYAnchor),
             identity.trailingAnchor.constraint(lessThanOrEqualTo: profile.trailingAnchor),
@@ -622,6 +668,20 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         ])
     }
     private var profile: UIButton!
+
+    private func updateAccountBoxBorder(active: Bool, pending: Bool) {
+        voiceRule.isHidden = !active
+        accountBox.layer.borderColor = active
+            ? UIColor(pending ? VoicePresentation.callAmberBorder : VoicePresentation.callBorder).cgColor
+            : UIKitStyle.border.cgColor
+    }
+
+    private func renderSpeaking() {
+        let speaking = model.voice.isSelfSpeaking
+        accountSpeakingRing.isHidden = !speaking
+        accountSpeakingRing.layer.cornerRadius = model.account?.avatarPicture != nil
+            ? ProfilePicturePolicy.cornerRadius(side: 34) : 17
+    }
 
     // MARK: Rendering
 
@@ -723,7 +783,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         let name = account?.displayName ?? account?.username ?? ""
         accountName.text = name
         accountAvatar.show(name: name, avatarID: account?.avatarId, picture: account?.avatarPicture)
-        profile.accessibilityLabel = name.isEmpty ? "Sign in to edit your profile" : "Edit profile for \(name)"
+        profile.accessibilityLabel = name.isEmpty ? "Sign in to edit your profile" : "Status and profile for \(name)"
+        profile.showsMenuAsPrimaryAction = live && account != nil
         let presence = live ? model.ownPresence : nil
         presenceDot.backgroundColor = switch presence {
         case .online?: UIKitStyle.green
@@ -738,21 +799,30 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         presenceDot.isHidden = pause != nil
         moonBadge.isHidden = pause == nil
         accountStatus.isHidden = pause == nil
-        doNotDisturb.isHidden = !(live && account != nil)
-        doNotDisturb.setImage(UIImage(systemName: pause == nil ? "moon" : "moon.fill",
-                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 17)), for: .normal)
-        doNotDisturb.tintColor = pause == nil ? UIKitStyle.muted : UIKitStyle.text
-        doNotDisturb.accessibilityValue = end ?? DoNotDisturbLabels.off
-        // The account panel's rows, shown whenever signed in; Feedback for the team only.
+        // D1 rail footer: Notifications (with bell-off when DND) and team-only Feedback.
         let signedIn = live && account != nil
         let activityUnread = UIKitActivity.unread(model)
-        notificationsRow.update(count: activityUnread > 0 ? activityUnread : nil, countStyle: .text, selected: false,
-                                value: activityUnread > 0 ? "\(activityUnread) unread" : "")
+        notificationsRailButton.update(
+            icon: UIKitStyle.icon(pause != nil ? "bell-off" : "bell"),
+            count: activityUnread > 0 ? activityUnread : nil,
+            mutedBadge: pause != nil,
+            selected: false,
+            value: [activityUnread > 0 ? "\(activityUnread) unread" : "", pause != nil ? DoNotDisturbLabels.title : ""]
+                .filter { !$0.isEmpty }.joined(separator: ", ")
+        )
         let waiting = model.feedbackWaiting
-        feedbackRow.update(count: waiting > 0 ? waiting : nil, countStyle: .capsule, selected: showingFeedback,
-                           value: waiting > 0 ? FeedbackInbox.waitingLabel(waiting) : "")
-        if feedbackRow.isHidden == (signedIn && model.isFeedbackTeam) { feedbackRow.isHidden = !(signedIn && model.isFeedbackTeam) }
-        if accountRows.isHidden == signedIn { accountRows.isHidden = !signedIn; accountRule.isHidden = !signedIn }
+        feedbackRailButton.update(
+            icon: UIImage(systemName: "lifepreserver"),
+            count: waiting > 0 ? waiting : nil,
+            mutedBadge: true,
+            selected: showingFeedback,
+            value: waiting > 0 ? FeedbackInbox.waitingLabel(waiting) : ""
+        )
+        railFooterRule.isHidden = !signedIn
+        notificationsRailButton.isHidden = !signedIn
+        feedbackRailButton.isHidden = !(signedIn && model.isFeedbackTeam)
+        railFooter.directionalLayoutMargins = signedIn
+            ? NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 10, trailing: 0) : .zero
         let error = live ? model.voice.error : nil
         voiceErrorText.text = error
         voiceError.isHidden = error == nil
@@ -1523,84 +1593,81 @@ final class SectionDivider: UIView {
     override func accessibilityDecrement() { step?(false) }
 }
 
-/// A row in the account bar above the account row: an icon, its title and a
-/// right-aligned terracotta count, with 8pt hover, pressed and selected washes.
-final class AccountPanelRow: UIControl {
-    enum CountStyle { case text, capsule }
+/// A 44x44 utility tile pinned to the bottom of the 60pt Space Rail
+/// (Notifications and team-only Feedback), with a corner unread/waiting badge.
+final class NativeRailUtilityTile: UIControl {
+    private let tile = UIView()
     private let icon = UIImageView()
-    private let title = UIKitStyle.label(size: 13, weight: .medium)
-    private let count = PaddedLabel()
+    private let badge = PaddedLabel()
     private let action: () -> Void
     private var hovered = false
-    private var selectedRow = false
+    private var selectedTile = false
+    private var mutedBadge = false
 
-    init(icon image: UIImage?, title text: String, identifier: String, hint: String, action: @escaping () -> Void) {
+    init(icon image: UIImage?, label text: String, identifier: String, hint: String, action: @escaping () -> Void) {
         self.action = action
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerRadius = CaperTheme.Radius.control
-        icon.image = image?.resized(to: 16).withRenderingMode(.alwaysTemplate)
+        tile.translatesAutoresizingMaskIntoConstraints = false
+        tile.layer.cornerRadius = NativeSpaceTile.corner
+        tile.layer.cornerCurve = .continuous
+        tile.isUserInteractionEnabled = false
+        addSubview(tile)
+
+        icon.image = image?.resized(to: 18).withRenderingMode(.alwaysTemplate)
         icon.tintColor = UIKitStyle.muted
         icon.contentMode = .center
-        title.text = text
-        title.lineBreakMode = .byTruncatingTail
-        count.font = UIKitStyle.font(13, .medium)
-        count.textAlignment = .right
-        count.setContentCompressionResistancePriority(.required, for: .horizontal)
-        count.layer.masksToBounds = true
-        count.isHidden = true
-        let stack = UIStackView(arrangedSubviews: [icon, title, count])
-        stack.spacing = 9
-        stack.alignment = .center
-        stack.isUserInteractionEnabled = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.isUserInteractionEnabled = false
+        tile.addSubview(icon)
+
+        badge.padding = 8
+        badge.font = UIKitStyle.font(10, .bold, scaled: false)
+        badge.textAlignment = .center
+        badge.layer.cornerRadius = 9
+        badge.layer.borderWidth = 2
+        badge.layer.borderColor = UIKitStyle.blackout.cgColor
+        badge.clipsToBounds = true
+        badge.isHidden = true
+        badge.isUserInteractionEnabled = false
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(badge)
+
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-            // Preferred 36pt, so the account bar keeps its height and the card
-            // above takes the rest; larger text still grows it.
-            heightAnchor.constraint(equalToConstant: 36).withPriority(.defaultHigh),
-            icon.widthAnchor.constraint(equalToConstant: 24),
-            count.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
-            stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            widthAnchor.constraint(equalToConstant: 44),
+            heightAnchor.constraint(equalToConstant: 44),
+            tile.centerXAnchor.constraint(equalTo: centerXAnchor),
+            tile.centerYAnchor.constraint(equalTo: centerYAnchor),
+            tile.widthAnchor.constraint(equalToConstant: 40),
+            tile.heightAnchor.constraint(equalToConstant: 40),
+            icon.centerXAnchor.constraint(equalTo: tile.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: tile.centerYAnchor),
+            badge.heightAnchor.constraint(equalToConstant: 18),
+            badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            badge.topAnchor.constraint(equalTo: tile.topAnchor, constant: -4),
+            badge.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: 4),
         ])
         isAccessibilityElement = true
         accessibilityTraits = .button
         accessibilityLabel = text
         accessibilityHint = hint
         accessibilityIdentifier = identifier
-        // A plain UIControl never sends .primaryActionTriggered (only UIButton and
-        // friends do), so a tap would highlight the row and do nothing.
         addAction(UIAction { [weak self] _ in self?.action() }, for: .touchUpInside)
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
         refresh()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(count value: Int?, countStyle: CountStyle, selected: Bool, value accessibility: String) {
-        selectedRow = selected
-        if let value {
-            count.text = String(value)
-            count.isHidden = false
-            switch countStyle {
-            case .text:
-                count.padding = 0
-                count.textColor = UIKitStyle.terracotta
-                count.backgroundColor = .clear
-                count.layer.cornerRadius = 0
-            case .capsule:
-                count.padding = 12
-                count.textAlignment = .center
-                count.font = UIKitStyle.font(10, .bold)
-                count.textColor = UIKitStyle.text
-                count.backgroundColor = UIKitStyle.terracotta
-                count.layer.cornerRadius = 9
-            }
-        } else { count.isHidden = true }
-        // The value says "Selected", as the list rows' do; a selected trait would repeat it.
+    func update(icon image: UIImage?, count value: Int?, mutedBadge: Bool, selected: Bool, value accessibility: String) {
+        icon.image = image?.resized(to: 18).withRenderingMode(.alwaysTemplate)
+        selectedTile = selected
+        self.mutedBadge = mutedBadge
+        if let value, value > 0 {
+            badge.text = value > 99 ? "99+" : String(value)
+            badge.isHidden = false
+        } else {
+            badge.isHidden = true
+        }
         accessibilityValue = [selected ? "Selected" : "", accessibility].filter { !$0.isEmpty }.joined(separator: ", ")
         refresh()
     }
@@ -1614,8 +1681,11 @@ final class AccountPanelRow: UIControl {
         refresh()
     }
     private func refresh() {
-        backgroundColor = selectedRow ? UIKitStyle.terracotta.withAlphaComponent(0.16)
-            : isHighlighted || hovered ? UIKitStyle.hoverWash : .clear
+        tile.backgroundColor = selectedTile ? UIKitStyle.terracotta.withAlphaComponent(0.22)
+            : isHighlighted || hovered ? UIKitStyle.raised : UIKitStyle.surface
+        icon.tintColor = selectedTile || isHighlighted || hovered ? UIKitStyle.text : UIKitStyle.muted
+        badge.backgroundColor = mutedBadge ? UIKitStyle.raised : UIKitStyle.terracotta
+        badge.textColor = mutedBadge ? UIKitStyle.text : UIKitStyle.onAction
     }
 }
 

@@ -649,62 +649,6 @@ fn badge(g: &Gfx, dc: &ID2D1DeviceContext, n: u64, right: f32, cy: f32) -> Resul
     Ok(b.left)
 }
 
-/// An account panel row in `r`: a bell ("Notifications") or life buoy
-/// ("Feedback"), the label, and the count.
-pub fn draw_inbox(
-    g: &Gfx,
-    dc: &ID2D1DeviceContext,
-    row: &Row,
-    r: D2D_RECT_F,
-    lit: bool,
-) -> Result<()> {
-    let cy = (r.top + r.bottom) / 2.0;
-    let on = lit || row.active;
-    crate::icons::draw(
-        dc,
-        if row.kind == RowKind::Feedback {
-            crate::icons::Icon::LifeBuoy
-        } else {
-            crate::icons::Icon::Bell
-        },
-        rect(r.left + 10.0, cy - 7.5, r.left + 25.0, cy + 7.5),
-        if on {
-            crate::theme::text()
-        } else {
-            crate::theme::text_muted()
-        },
-        1.0,
-    );
-    let mut right = r.right - 8.0;
-    if let Some(n) = row.count {
-        if row.kind == RowKind::Notifications {
-            let label = if n > 99 { "99+".into() } else { n.to_string() };
-            let l = g.layout(&gfx::wide(&label), &g.formats.direct_name, 1e6)?;
-            let lm = gfx::metrics(&l);
-            let left = right - lm.widthIncludingTrailingWhitespace;
-            text::draw(
-                dc,
-                &l,
-                left,
-                cy - 1.0 - lm.height / 2.0,
-                &g.brushes.terracotta_bright,
-            );
-            right = left - 8.0;
-        } else {
-            right = badge(g, dc, n, right, cy)? - 8.0;
-        }
-    }
-    let x = r.left + 32.0;
-    let name = g.layout(
-        &gfx::wide(&row.name),
-        &g.formats.direct_name,
-        (right - x).max(1.0),
-    )?;
-    let m = gfx::metrics(&name);
-    text::draw(dc, &name, x, cy - 1.0 - m.height / 2.0, &g.brushes.text);
-    Ok(())
-}
-
 /// "Message requests": egui's chevron (pointing down while open), the
 /// label, and the count at the row's right.
 fn draw_requests(

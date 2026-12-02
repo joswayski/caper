@@ -3353,3 +3353,416 @@ button.voice-strip-open {
     animation: none;
   }
 }
+
+/* A2 · Single Attached Voice Drawer inside the top of .voice-panel */
+.voice-panel {
+  overflow: hidden;
+}
+.voice-panel[data-voice="connected"] {
+  border-color: color-mix(in srgb, var(--voice-session-green) 34%, var(--border));
+}
+.voice-panel[data-voice]:not([data-voice="connected"]) {
+  border-color: color-mix(in srgb, #d8a64f 34%, var(--border));
+}
+.voice-drawer {
+  --live-call: #121615;
+  --live-call-top: rgb(76 201 112 / 14%);
+  --live-call-glow: rgb(99 142 70 / 16%);
+  --live-call-border: rgb(76 201 112 / 26%);
+  --live-call-top-amber: rgb(216 166 79 / 13%);
+  --live-call-glow-amber: rgb(216 166 79 / 15%);
+  --live-call-border-amber: rgb(216 166 79 / 28%);
+  --live-ctrl-bg: rgb(255 255 255 / 6.5%);
+  --live-ctrl-bg-hover: rgb(255 255 255 / 11.5%);
+  --live-ctrl-border: rgb(255 255 255 / 7.5%);
+  --live-leave-bg: rgb(235 82 101 / 14%);
+  --live-leave-border: rgb(235 82 101 / 24%);
+  --live-face-gap: var(--live-call);
+  --live-ring: var(--voice-session-green);
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--live-call-border);
+  background:
+    radial-gradient(120% 110% at 8% 0%, var(--live-call-glow) 0%, transparent 62%),
+    linear-gradient(180deg, var(--live-call-top) 0%, var(--live-call) 72%);
+  animation: live-arrive var(--motion-base) var(--ease-out);
+}
+:root[data-appearance="light"] .voice-drawer {
+  --live-call: #f5fbf6;
+  --live-call-top: rgb(35 135 66 / 10%);
+  --live-call-glow: rgb(86 125 59 / 10%);
+  --live-call-border: rgb(35 135 66 / 26%);
+  --live-call-top-amber: rgb(180 120 25 / 10%);
+  --live-call-glow-amber: rgb(180 120 25 / 10%);
+  --live-call-border-amber: rgb(180 120 25 / 28%);
+  --live-ctrl-bg: rgb(15 23 42 / 5%);
+  --live-ctrl-bg-hover: rgb(15 23 42 / 9%);
+  --live-ctrl-border: rgb(15 23 42 / 8%);
+  --live-leave-bg: rgb(214 59 78 / 10%);
+  --live-leave-border: rgb(214 59 78 / 22%);
+}
+.voice-drawer:not([data-phase="connected"]) {
+  border-bottom-color: var(--live-call-border-amber);
+  background:
+    radial-gradient(120% 110% at 8% 0%, var(--live-call-glow-amber) 0%, transparent 62%),
+    linear-gradient(180deg, var(--live-call-top-amber) 0%, var(--live-call) 72%);
+}
+.voice-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.voice-drawer-target {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: grid;
+  gap: 1px;
+  padding: 0;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.voice-drawer-target:disabled {
+  cursor: default;
+}
+.voice-drawer-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.voice-drawer-title strong {
+  overflow: hidden;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.voice-drawer-title .voice-session-timer {
+  flex: none;
+  color: var(--voice-session-green);
+  opacity: 0.85;
+  font-size: 0.69rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.voice-drawer-space {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .voice-drawer-target:not(:disabled):hover .voice-drawer-title strong {
+    text-decoration: underline;
+  }
+}
+.voice-drawer-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.voice-drawer-actions .voice-icon-button {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--live-ctrl-border);
+  border-radius: var(--radius-item);
+  color: var(--text);
+  background: var(--live-ctrl-bg);
+}
+.voice-drawer-actions .voice-icon-button.active {
+  color: var(--voice-off);
+  border-color: rgb(235 82 101 / 26%);
+  background: var(--voice-off-wash);
+}
+.voice-drawer-actions .voice-icon-button.live-sharing {
+  color: var(--voice-session-green);
+  border-color: var(--live-call-border);
+  background: rgb(76 201 112 / 14%);
+}
+.voice-drawer-actions .voice-leave {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--live-leave-border);
+  border-radius: var(--radius-item);
+  color: var(--voice-off);
+  background: var(--live-leave-bg);
+}
+.voice-drawer-actions .voice-leave.live-leave-cancel {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.voice-drawer-actions :is(.voice-icon-button, .voice-leave) svg {
+  width: 15px;
+  height: 15px;
+}
+@media (hover: hover) {
+  .voice-drawer-actions .voice-icon-button:not([aria-disabled="true"]):hover {
+    color: var(--text);
+    background: var(--live-ctrl-bg-hover);
+  }
+  .voice-drawer-actions .voice-leave:hover {
+    color: var(--on-danger);
+    border-color: var(--danger);
+    background: var(--danger);
+  }
+}
+.voice-drawer-others {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 5px;
+  margin: 0 -5px;
+  border: 0;
+  border-radius: var(--radius-item);
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+@media (hover: hover) {
+  .voice-drawer-others:hover {
+    background: var(--surface-hover);
+  }
+}
+.voice-drawer-others .live-stack > .live-avatar {
+  width: 20px;
+  height: 20px;
+}
+.voice-drawer-others-names {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.voice-drawer-others-cue {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+}
+.voice-drawer-others-cue svg {
+  width: 12px;
+  height: 12px;
+}
+.voice-drawer .live-everyone > ul {
+  min-height: 0;
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+/* B1 · Nested Presence Sub-Row beneath live channels (zero channel-line slide) */
+.channel-card-own,
+.channel-card-live {
+  display: grid;
+  gap: 2px;
+}
+.channel-voice-sub {
+  --live-face-gap: var(--surface-sidebar);
+  --live-ring: var(--voice-session-green);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin: 1px 4px 4px 16px;
+  padding: 4px 6px 4px 9px;
+  border-left: 2px solid var(--border);
+  border-radius: 0 var(--radius-item) var(--radius-item) 0;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+.channel-voice-sub[data-own] {
+  --live-face-gap: color-mix(in srgb, var(--voice-session-green) 11%, var(--surface-sidebar));
+  border-left-color: var(--voice-session-green);
+  background: color-mix(in srgb, var(--voice-session-green) 11%, transparent);
+}
+@media (hover: hover) {
+  .channel-voice-sub:not([data-own]):hover {
+    background: var(--surface-hover);
+  }
+}
+.channel-voice-sub .live-stack > .live-avatar {
+  width: 19px;
+  height: 19px;
+}
+.channel-voice-sub .live-chip {
+  height: 19px;
+  min-width: 19px;
+  font-size: 0.6rem;
+}
+.channel-voice-sub-label {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.channel-voice-sub-names {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.channel-voice-sub[data-own] .channel-voice-sub-names {
+  color: var(--voice-session-green);
+  font-weight: 600;
+}
+.channel-voice-sub .voice-session-timer {
+  flex: none;
+  color: var(--voice-session-green);
+  opacity: 0.8;
+  font-size: 0.67rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.channel-voice-sub .live-join {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-item);
+  font-size: 0.7rem;
+}
+
+/* D1 · Self speaking ring on bottom avatar + Profile & Status Popover */
+.account-avatar[data-speaking] {
+  box-shadow:
+    0 0 0 2px var(--surface-raised),
+    0 0 0 4px var(--voice-session-green);
+}
+.account-profile-menu {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+}
+.account-profile-menu > .account-profile {
+  width: 100%;
+}
+.call-settings-panel > .profile-menu-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.profile-menu-avatar {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-avatar);
+  overflow: hidden;
+}
+.profile-menu-identity {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.call-settings-panel .profile-menu-identity strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-menu-identity small {
+  overflow: hidden;
+  color: var(--voice-session-green);
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-menu-identity small[data-dnd] {
+  color: #d8a64f;
+}
+.call-settings-panel > .profile-menu-divider {
+  display: block;
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border);
+}
+.call-settings-panel > .profile-menu-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-item);
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.call-settings-panel > .profile-menu-edit svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--text-muted);
+}
+@media (hover: hover) {
+  .call-settings-panel > .profile-menu-edit:hover {
+    background: var(--surface-hover);
+  }
+}
+
+@media (max-width: 760px), (hover: none), (pointer: coarse) {
+  .voice-drawer-actions :is(.voice-icon-button, .voice-leave) {
+    width: 38px;
+    height: 38px;
+  }
+  .voice-drawer-others {
+    min-height: 38px;
+  }
+  .channel-voice-sub {
+    min-height: 38px;
+  }
+  .channel-voice-sub .live-join {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 0.78rem;
+  }
+  .profile-menu-edit {
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-drawer {
+    animation: none;
+  }
+}

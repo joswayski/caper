@@ -28,6 +28,7 @@ import {
   FolderPlus,
   EyeOff,
   Hash,
+  LifeBuoy,
   Link,
   LockKeyhole,
   LogOut,
@@ -52,6 +53,7 @@ import {
   withLatestProfile,
   type Account,
 } from "../account/client";
+import { useDoNotDisturb } from "../account/DoNotDisturb";
 import { watchBrowserNotifications } from "../account/browser-notifications";
 import EmojiButton from "../chat/EmojiButton";
 import { emojiAsset, emojiCode } from "../chat/emoji";
@@ -2666,6 +2668,7 @@ const SpaceRail = memo(function SpaceRail({
   onSpaceMenu,
   onReorder,
   onDragStart,
+  footer,
 }: {
   spaces: Space[];
   invitations: Space[];
@@ -2687,6 +2690,8 @@ const SpaceRail = memo(function SpaceRail({
   onReorder?: (spaceIds: string[]) => void;
   /** A drag began, so a menu opened by the same press should close. */
   onDragStart?: () => void;
+  /** Account-wide utility buttons pinned to the bottom of the rail (Notifications, Feedback). */
+  footer?: ReactNode;
 }) {
   const nav = useRef<HTMLElement>(null);
   const [drag, showDrag] = useState<{ index: number; target: number; delta: number }>();
@@ -2904,6 +2909,7 @@ const SpaceRail = memo(function SpaceRail({
           Opening {spaces.find((space) => space.id === busySpaceId)?.name}…
         </span>
       )}
+      {footer && <div className="space-rail-footer">{footer}</div>}
     </nav>
   );
 });
@@ -3212,6 +3218,8 @@ export default function Spaces({
   const [unreadSpaces, setUnreadSpaces] = useState<UnreadSpace[]>([]);
   const [feedbackWaiting, setFeedbackWaiting] = useState(0);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const doNotDisturb = useDoNotDisturb();
   const [badgeCount, setBadgeCount] = useState(0);
   const [inboxAhead, setInboxAhead] = useState<PreloadedInbox & { accountId: string }>();
   const inboxFocus = useRef<FocusTarget | undefined>(undefined);
@@ -3707,7 +3715,8 @@ export default function Spaces({
       threadRootId: report.threadRootId,
       reporter: report.reporter,
     });
-    // On phones, keep the report list visible until its context is ready.
+    setFeedbackOpen(false);
+    setNavigationOpen(false);
   };
 
   const openDirect = (conversation: DirectConversation) => {
@@ -4540,25 +4549,33 @@ export default function Spaces({
       // Keep the remaining rows and older pages in place after a successful write.
       .finally(() => void refreshUnread());
   };
-  const feedbackNavigation = feedbackTeam && (
-    <FeedbackInbox
-      waiting={feedbackWaiting}
-      reports={(feedback?.reports ?? []).map((report) => ({
-        ...report,
-        reporter: withLatestProfile(report.reporter, account, profiles),
-      }))}
-      more={!!feedback?.cursor}
-      loading={feedbackLoading}
-      error={feedbackError}
-      current={visitView && `${visitView.target.channelId}:${visitView.target.threadRootId}`}
-      archived={feedback?.archived ?? feedbackArchived}
-      switching={!!feedback && feedback.archived !== feedbackArchived}
-      onShowArchived={setFeedbackArchived}
-      onArchive={archiveFeedbackThread}
-      onOpen={openVisit}
-      onMore={() => feedback?.archived === feedbackArchived && void refreshFeedback(feedback.cursor ?? undefined)}
-      onRetry={() => void refreshFeedback()}
-    />
+  const feedbackPanel = feedbackTeam && feedbackOpen && (
+    <Dialog
+      title={feedbackArchived ? "Archived feedback" : "Feedback"}
+      titleIcon={<LifeBuoy aria-hidden="true" />}
+      dismissOnBackdrop
+      onClose={() => setFeedbackOpen(false)}
+    >
+      <FeedbackInbox
+        alwaysOpen
+        waiting={feedbackWaiting}
+        reports={(feedback?.reports ?? []).map((report) => ({
+          ...report,
+          reporter: withLatestProfile(report.reporter, account, profiles),
+        }))}
+        more={!!feedback?.cursor}
+        loading={feedbackLoading}
+        error={feedbackError}
+        current={visitView && `${visitView.target.channelId}:${visitView.target.threadRootId}`}
+        archived={feedback?.archived ?? feedbackArchived}
+        switching={!!feedback && feedback.archived !== feedbackArchived}
+        onShowArchived={setFeedbackArchived}
+        onArchive={archiveFeedbackThread}
+        onOpen={openVisit}
+        onMore={() => feedback?.archived === feedbackArchived && void refreshFeedback(feedback.cursor ?? undefined)}
+        onRetry={() => void refreshFeedback()}
+      />
+    </Dialog>
   );
   const sidebarActions = useRef({
     chooseSpace: (spaceId: string) => choose(spaceId),
@@ -5235,6 +5252,57 @@ export default function Spaces({
     </details>
   );
 
+  const railFooter = account && !embedded && (
+    <>
+      <button
+        className="space-rail-utility"
+        type="button"
+        title={
+          doNotDisturb.on
+            ? `Notifications · Do Not Disturb (${doNotDisturb.until})`
+            : badgeCount > 0
+              ? `Notifications (${badgeCount} unread)`
+              : "Notifications"
+        }
+        aria-label={badgeCount > 0 ? `Notifications, ${badgeCount} unread` : "Notifications"}
+        aria-haspopup="dialog"
+        data-dnd={doNotDisturb.on ? "" : undefined}
+        onClick={() => setInboxOpen(true)}
+      >
+        {doNotDisturb.on ? <BellOff aria-hidden="true" /> : <Bell aria-hidden="true" />}
+        {badgeCount > 0 && (
+          <span className="space-rail-badge" data-muted={doNotDisturb.on ? "" : undefined} aria-hidden="true">
+            {badgeCount > 99 ? "99+" : badgeCount}
+          </span>
+        )}
+      </button>
+      {feedbackTeam && (
+        <button
+          className="space-rail-utility"
+          type="button"
+          title={feedbackWaiting > 0 ? `Feedback (${feedbackWaiting} waiting)` : "Feedback"}
+          aria-label={
+            feedbackWaiting > 0
+              ? `Feedback, ${feedbackWaiting} ${feedbackWaiting === 1 ? "conversation" : "conversations"} waiting for a reply`
+              : "Feedback"
+          }
+          aria-haspopup="dialog"
+          onClick={() => {
+            setFeedbackOpen(true);
+            void refreshFeedback();
+          }}
+        >
+          <LifeBuoy aria-hidden="true" />
+          {feedbackWaiting > 0 && (
+            <span className="space-rail-badge" data-muted="" aria-hidden="true">
+              {feedbackWaiting > 99 ? "99+" : feedbackWaiting}
+            </span>
+          )}
+        </button>
+      )}
+    </>
+  );
+
   const rail = (connectedSpaceId: string | undefined) => (
     <SpaceRail
       spaces={spaces}
@@ -5255,6 +5323,7 @@ export default function Spaces({
       onSpaceMenu={onSpaceMenu}
       onReorder={account ? reorderSpaces : undefined}
       onDragStart={closeRailMenu}
+      footer={railFooter}
     />
   );
   // Outside the rail: phones hide the rail, and its tile styles must not apply.
@@ -5737,6 +5806,7 @@ export default function Spaces({
   return (
     <MessageLinkContext value={(link) => void openMessageLink(link)}>
       {inboxPanel}
+      {feedbackPanel}
       {ringing && <IncomingCall call={ringing} onAccept={acceptCall} onDecline={declineCall} />}
       <Call
         answerCall={answer}
@@ -5906,14 +5976,6 @@ export default function Spaces({
         }}
         spaceRail={rail}
         channelNavigation={channelNavigation}
-        accountShortcuts={
-          (inboxEntry || feedbackNavigation) && (
-            <>
-              {inboxEntry}
-              {feedbackNavigation}
-            </>
-          )
-        }
         membersPanel={
           directView || visitView || !channel || channel.joined === false
             ? undefined

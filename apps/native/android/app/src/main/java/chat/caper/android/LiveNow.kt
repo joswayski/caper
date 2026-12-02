@@ -1,7 +1,5 @@
 package chat.caper.android
 
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,9 +7,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,36 +20,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -73,11 +64,12 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-// Voice "Live now" (Ambient Deck): live channels grow into cards in place in the channel list
-// (your call's row becomes your call card; another live room's row gains its faces, names and Join),
-// voice with no row in the list sits in a card above Channels, and on phones a strip under the chat
-// header shows your call. Joining never changes the chat being read; the conversation header carries
-// no voice, and nothing says who is speaking except the green rings on faces.
+// Voice "Live now": live channels show a compact nested presence sub-row underneath their title
+// row ([ChannelVoiceSubRow]), your active call always lives in the attached voice drawer inside
+// [AccountBar] ([AttachedVoiceDrawer]), visited feedback rooms sit above Channels ([LiveNowSection]),
+// and on phones a strip under the chat header shows your call. Joining never changes the chat being
+// read; the conversation header carries no voice, and nothing says who is speaking except the green
+// rings on faces.
 
 /** Ambient Deck ceramic surface, top wash, border, and recessed control tray. */
 internal val LiveCallSurface = Color(0xFF121615)
@@ -101,10 +93,6 @@ internal val VoiceAmber = Color(0xFFD8A64F)
 internal val QuietJoin = Color(0xFF687174)
 /** Leave's destructive tint (web's #FF6E7F). */
 internal val LeaveRed = Color(0xFFFF6E7F)
-
-/** A face in your call card: a 36dp avatar inside a 44dp touch target that also holds its speaking ring. */
-private val CallFaceSize = 36.dp
-private val CallFaceSlot = 44.dp
 
 /** Your call card shows everyone up to this many; beyond it, the first ones and a "+N" tile. */
 internal const val CALL_FACES_MAX = 10
@@ -169,6 +157,32 @@ internal fun liveRoomNames(names: List<String>): String = when {
 internal fun callFaceOrder(people: List<Participant>, selfId: String?): List<Participant> {
     val self = people.firstOrNull { it.id == selfId } ?: return people
     return listOf(self) + people.filter { it.id != selfId }
+}
+
+/** Other participants in your call (excluding yourself so the attached drawer never duplicates your user row). */
+internal fun otherCallParticipants(people: List<Participant>, selfId: String?): List<Participant> =
+    people.filter { it.id != selfId }
+
+/**
+ * Space subtitle for [AttachedVoiceDrawer]: shown ONLY when viewing a different space
+ * (`voice.spaceId != currentSpaceId`), hidden when already viewing that space or in a DM call.
+ */
+internal fun voiceDrawerOtherSpaceName(voice: VoiceState, currentSpaceId: String?): String? =
+    voice.spaceName?.takeIf { !voice.direct && voice.spaceId != null && voice.spaceId != currentSpaceId }
+
+/**
+ * Concise label for [ChannelVoiceSubRow]:
+ * - Own call alone: "In voice" (paired with the session timer when known)
+ * - Own call with others: "You" first, then others via [liveRoomNames]
+ * - Other live rooms: [liveRoomNames]
+ */
+internal fun channelVoiceSubRowLabel(people: List<Participant>, isOwnCall: Boolean, selfId: String?): String {
+    if (isOwnCall) {
+        val ordered = callFaceOrder(people, selfId)
+        if (ordered.size <= 1) return "In voice"
+        return liveRoomNames(ordered.map { if (it.id == selfId) "You" else it.name })
+    }
+    return liveRoomNames(people.map { it.name })
 }
 
 /**
@@ -321,15 +335,6 @@ internal fun formatVoiceSessionDuration(startedAt: Long, now: Long): String {
     }
 }
 
-/** A live channel row's end: a small green waveform and how many are in voice. It is not a control. */
-@Composable internal fun LiveVoiceCount(count: Int, modifier: Modifier = Modifier) {
-    Row(modifier.padding(horizontal = 6.dp).clearAndSetSemantics { contentDescription = "$count in voice" }, verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(R.drawable.lucide_audio_lines), null, Modifier.size(14.dp), tint = VoiceSessionGreen)
-        Spacer(Modifier.width(4.dp))
-        Text("$count", color = VoiceSessionGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers)
-    }
-}
-
 /** A quiet channel row's one-tap join: dim headphones in a 44dp target, always shown on touch. */
 @Composable internal fun RowVoiceJoin(channelName: String, action: VoiceJoinAction, join: () -> Unit, prepare: () -> Unit) {
     val interactions = remember { MutableInteractionSource() }
@@ -365,50 +370,54 @@ private fun Modifier.keepsTaps(): Modifier = pointerInput(Unit) { detectTapGestu
     ) { Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
 }
 
+/** Compact Join/Switch pill inside [ChannelVoiceSubRow]. */
+@Composable private fun VoiceJoinPill(channelName: String, action: VoiceJoinAction, join: () -> Unit, prepare: () -> Unit, modifier: Modifier = Modifier) {
+    val label = when { action.joining -> "Joining…"; action.switch -> "Switch"; else -> "Join" }
+    val colors = if (action.switch) ButtonDefaults.buttonColors(
+        containerColor = SurfaceRaised, contentColor = Text, disabledContainerColor = SurfaceRaised, disabledContentColor = TextMuted,
+    ) else primaryButtonColors()
+    Button(
+        join,
+        modifier.keepsTaps().heightIn(min = 30.dp).prepareVoiceOnPress(action.enabled, prepare).semantics {
+            contentDescription = action.label(channelName)
+            if (action.joining) stateDescription = "Busy"
+        },
+        enabled = action.enabled,
+        shape = PillShape,
+        colors = colors,
+        border = if (action.switch) BorderStroke(1.dp, Border) else null,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+    ) { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+}
+
 /**
- * Voice with no row in the channel list, above Channels and without a heading: your call when its
- * channel is not a row here (another space, a visited channel), then a feedback visit's live room.
- * The open space's live rows show their cards in place instead ([RowCallCard], [RowRoomCard]).
- * Absent otherwise.
+ * Visited feedback channel's live room above Channels when it has no row in the open space's list.
+ * Your active call always lives in [AttachedVoiceDrawer] inside [AccountBar], never here.
  */
 @Composable internal fun LiveNowSection(
     state: AppUiState,
     voice: VoiceState,
     pendingVoiceJoin: VoiceJoinIntent?,
-    /** Phones open the full list as a bottom sheet; wider layouts as a popover beside the sidebar. */
-    narrow: Boolean,
     joinVoice: (Channel) -> Unit,
     prepareVoice: (Channel) -> Unit,
     openChannel: (Channel) -> Unit,
-    openCall: () -> Unit,
-    leaveVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val detail = state.selectedSpace
-    val inCall = inVoice(voice)
-    val call = inCall && callRowChannelId(detail, voice) == null
-    val room = if (BuildConfig.ENABLE_NATIVE_VOICE) visitedLiveRoom(state, voice.channelId.takeIf { inCall }) else null
-    if (!call && room == null) return
+    val room = if (BuildConfig.ENABLE_NATIVE_VOICE) visitedLiveRoom(state, voice.channelId.takeIf { inVoice(voice) }) else null
+    if (room == null) return
     Column(modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (call) LiveCallCard(
-            voice, state.account,
-            // A DM's call is named by the DM, with "Call" where another space's name would go.
-            otherSpaceName = if (voice.direct) "Call" else voice.spaceName?.takeIf { voice.spaceId != null && voice.spaceId != detail?.space?.id },
-            sessionStartedAt = callSessionStartedAt(state, voice), narrow = narrow, open = openCall, leave = leaveVoice,
-        )
-        room?.let { room ->
-            key(room.channel.id) {
-                LiveRoomCard(
-                    room, voiceJoinAction(state, voice, pendingVoiceJoin, room.channel),
-                    state.voiceSessionStartedAt[voiceRootKey(detail?.space?.let { it.demo && it.id == room.channel.spaceId } == true, room.channel.id)],
-                    open = { openChannel(room.channel) }, join = { joinVoice(room.channel) }, prepare = { prepareVoice(room.channel) },
-                )
-            }
+        key(room.channel.id) {
+            LiveRoomCard(
+                room, voiceJoinAction(state, voice, pendingVoiceJoin, room.channel),
+                state.voiceSessionStartedAt[voiceRootKey(detail?.space?.let { it.demo && it.id == room.channel.spaceId } == true, room.channel.id)],
+                open = { openChannel(room.channel) }, join = { joinVoice(room.channel) }, prepare = { prepareVoice(room.channel) },
+            )
         }
     }
 }
 
-/** Above the channels, another live room: its name and timer, then who is there and Join or Switch. A tap anywhere but Join opens its chat. */
+/** Above the channels, a visited channel's live room: its name and timer, then who is there and Join or Switch. A tap anywhere but Join opens its chat. */
 @Composable internal fun LiveRoomCard(
     room: LiveRoom,
     action: VoiceJoinAction,
@@ -419,7 +428,11 @@ private fun Modifier.keepsTaps(): Modifier = pointerInput(Unit) { detectTapGestu
     modifier: Modifier = Modifier,
 ) {
     val channel = room.channel
-    RoomCard(room, action, bodyStartedAt = null, open, join, prepare, rowHeading = false, modifier) {
+    Column(
+        modifier.entrance(MOTION_BASE, dy = 4.dp).fillMaxWidth().clip(CardShape)
+            .background(LiveRoomSurface).border(1.dp, LiveRoomBorder, CardShape)
+            .clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open).padding(bottom = 8.dp),
+    ) {
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 2.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(if (channel.private) R.drawable.lucide_lock_keyhole else R.drawable.lucide_hash), null, Modifier.size(15.dp), tint = TextMuted)
             Spacer(Modifier.width(4.dp))
@@ -427,49 +440,8 @@ private fun Modifier.keepsTaps(): Modifier = pointerInput(Unit) { detectTapGestu
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             sessionStartedAt?.let { VoiceSessionTimer(it, Modifier.padding(start = 8.dp), color = TextMuted) }
         }
-    }
-}
-
-/**
- * In the channel list, a live room's [row] (with its waveform count) above who is there, the room's
- * timer and Join or Switch. A tap anywhere but Join and the row's own controls opens its chat.
- */
-@Composable internal fun RowRoomCard(
-    room: LiveRoom,
-    action: VoiceJoinAction,
-    sessionStartedAt: Long?,
-    open: () -> Unit,
-    join: () -> Unit,
-    prepare: () -> Unit,
-    modifier: Modifier = Modifier,
-    row: @Composable () -> Unit,
-) = RoomCard(room, action, sessionStartedAt, open, join, prepare, rowHeading = true, modifier, row)
-
-/**
- * A live room: [heading], up to three faces and "+N", one line of names, the timer when
- * [bodyStartedAt] is known, and Join or Switch. Names give way first. No speaking rings: there is
- * no audio from rooms you are not in. Under a listed row only the body arrives; above the channels
- * the whole card does.
- */
-@Composable private fun RoomCard(
-    room: LiveRoom,
-    action: VoiceJoinAction,
-    bodyStartedAt: Long?,
-    open: () -> Unit,
-    join: () -> Unit,
-    prepare: () -> Unit,
-    rowHeading: Boolean,
-    modifier: Modifier,
-    heading: @Composable () -> Unit,
-) {
-    Column(
-        modifier.then(if (rowHeading) Modifier else Modifier.entrance(MOTION_BASE, dy = 4.dp)).fillMaxWidth().clip(CardShape)
-            .background(LiveRoomSurface).border(1.dp, LiveRoomBorder, CardShape)
-            .clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open).padding(bottom = 8.dp),
-    ) {
-        heading()
         Row(
-            Modifier.then(if (rowHeading) Modifier.entrance(MOTION_BASE, dy = 4.dp) else Modifier).fillMaxWidth().padding(horizontal = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
@@ -482,47 +454,167 @@ private fun Modifier.keepsTaps(): Modifier = pointerInput(Unit) { detectTapGestu
             Spacer(Modifier.width(6.dp))
             Text(liveRoomNames(room.people.map { it.name }), Modifier.weight(1f), color = TextMuted, fontSize = 12.sp,
                 maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-            bodyStartedAt?.let { VoiceSessionTimer(it, Modifier.padding(start = 8.dp), color = TextMuted) }
             Spacer(Modifier.width(8.dp))
             VoiceJoinButton(room.channel.name, action, join, prepare)
         }
     }
 }
 
-/** Opens the full list, with [openId]'s audio controls already open. */
-private class VoiceListRequest(val openId: String?)
+private val SubRowFaceSize = 20.dp
 
-/** Amber connection progress and the call's quiet de-emphasized timer. */
-@Composable internal fun CallStatus(voice: VoiceState, sessionStartedAt: Long?, modifier: Modifier = Modifier) {
-    val reconnecting = voice.phase == VoiceState.Phase.RECONNECTING
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        callStatusLabel(voice)?.let {
-            // Ringing is live, not trouble; nobody answering is quiet.
-            val color = when (it) { CallRing.CALLING.label -> VoiceSessionGreen; CallRing.NO_ANSWER.label -> TextMuted; else -> VoiceAmber }
-            Text(it, color = color, fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, style = TabularNumbers)
-        }
-        if (voice.phase != VoiceState.Phase.CONNECTING) {
-            sessionStartedAt?.let {
-                VoiceSessionTimer(
-                    it,
-                    Modifier.padding(start = 6.dp),
-                    color = if (reconnecting) TextMuted.copy(alpha = 0.75f) else VoiceSessionGreen.copy(alpha = 0.78f),
-                )
+/**
+ * Compact nested voice presence sub-row directly underneath a live channel row (B1):
+ * indented 16dp with a 2dp vertical start bar (emerald + subtle wash for your call, amber while
+ * connecting/reconnecting, subtle border for other rooms), 20dp avatars with speaking rings,
+ * concise label + timer, and a right-aligned Join/Switch pill for other rooms.
+ */
+@Composable internal fun ChannelVoiceSubRow(
+    channelName: String,
+    people: List<Participant>,
+    isOwnCall: Boolean,
+    sessionStartedAt: Long?,
+    voice: VoiceState?,
+    account: Account?,
+    joinAction: VoiceJoinAction?,
+    open: () -> Unit,
+    join: () -> Unit,
+    prepare: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ordered = if (isOwnCall) callFaceOrder(people, voice?.selfId) else people
+    val pending = isOwnCall && (voice?.phase == VoiceState.Phase.CONNECTING || voice?.phase == VoiceState.Phase.RECONNECTING)
+    val barColor = when {
+        pending -> VoiceAmber
+        isOwnCall -> VoiceSessionGreen
+        else -> Border
+    }
+    val washColor = when {
+        pending -> VoiceAmber.copy(alpha = 0.08f)
+        isOwnCall -> VoiceSessionGreen.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+    val label = channelVoiceSubRowLabel(ordered, isOwnCall, voice?.selfId)
+    val subShape = RoundedCornerShape(topEnd = RadiusItem, bottomEnd = RadiusItem)
+    Row(
+        modifier.entrance(MOTION_BASE, dy = 4.dp)
+            .fillMaxWidth()
+            .padding(start = 16.dp, top = 2.dp, bottom = 4.dp)
+            .clip(subShape)
+            .background(washColor)
+            .drawBehind {
+                val barWidth = 2.dp.toPx()
+                drawRect(barColor, topLeft = Offset.Zero, size = Size(barWidth, size.height))
             }
+            .clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open)
+            .semantics {
+                contentDescription = "Voice in #$channelName, ${peopleCount(ordered.size)}"
+            }
+            .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (ordered.isNotEmpty()) {
+            SubRowFaces(ordered, isOwnCall = isOwnCall, voice = voice, account = account, ring = SurfaceSidebar)
+        }
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            if (isOwnCall && ordered.size <= 1) {
+                val status = voice?.let(::callStatusLabel)
+                if (status != null) {
+                    Text(
+                        status,
+                        color = when (status) {
+                            CallRing.CALLING.label -> VoiceSessionGreen
+                            CallRing.NO_ANSWER.label -> TextMuted
+                            else -> VoiceAmber
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(label, color = VoiceSessionGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    if (sessionStartedAt != null && voice?.phase != VoiceState.Phase.CONNECTING) {
+                        Text(" · ", color = VoiceSessionGreen.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1)
+                        VoiceSessionTimer(sessionStartedAt, color = VoiceSessionGreen.copy(alpha = 0.85f))
+                    }
+                }
+            } else {
+                Text(
+                    label,
+                    Modifier.weight(1f, fill = false),
+                    color = if (isOwnCall) Text else TextMuted,
+                    fontSize = 12.sp,
+                    fontWeight = if (isOwnCall) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!isOwnCall && sessionStartedAt != null) {
+                    VoiceSessionTimer(sessionStartedAt, Modifier.padding(start = 6.dp), color = TextMuted)
+                }
+            }
+        }
+        if (!isOwnCall && joinAction != null) {
+            VoiceJoinPill(channelName, joinAction, join, prepare)
+        }
+    }
+}
+
+@Composable private fun SubRowFaces(people: List<Participant>, isOwnCall: Boolean, voice: VoiceState?, account: Account?, ring: Color) {
+    val shown = people.take(3)
+    val overflow = people.size - shown.size
+    if (shown.isEmpty()) return
+    val step = SubRowFaceSize - 5.dp
+    Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
+        if (isOwnCall && voice != null) {
+            Box(Modifier.size(width = step * (shown.size - 1) + SubRowFaceSize, height = SubRowFaceSize)) {
+                shown.forEachIndexed { index, person ->
+                    key(person.id) {
+                        val name = callName(person, voice, account)
+                        val (asset, url) = callPicture(person, voice, account)
+                        val speaking = person.id in voice.speakingParticipants
+                        Avatar(
+                            name, SubRowFaceSize,
+                            Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f),
+                            avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
+                            outline = BorderStroke(1.5.dp, ring), voiceRing = true,
+                        )
+                        if (voice.isSharing(person)) ScreenShareBadge(
+                            Modifier.offset(x = step * index + SubRowFaceSize - 11.dp, y = (-3).dp).zIndex(2f),
+                            size = 13.dp, ring = ring,
+                        )
+                    }
+                }
+            }
+        } else {
+            VoiceFaces(people, 3, SubRowFaceSize, ring)
+        }
+        if (overflow > 0) {
+            val foldedSpeaking = isOwnCall && voice != null && people.drop(3).any { it.id in voice.speakingParticipants }
+            Box(
+                Modifier.padding(start = 4.dp).height(SubRowFaceSize).clip(PillShape).background(LiveRoomBorder)
+                    .then(if (foldedSpeaking) Modifier.border(1.5.dp, VoiceSessionGreen, PillShape) else Modifier)
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text("+$overflow", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers) }
         }
     }
 }
 
 /**
- * Above the channels, your call when its channel has no row in the list: a waveform, its channel
- * (and its space when that is not the one being viewed), status and timer, then the faces and
- * controls of [RowCallCard]. A tap anywhere but the controls opens its chat, in its own space.
+ * Single attached voice drawer rendered directly inside the top of [AccountBar]'s card (A2):
+ * - Header: glowing live dot + clickable `#channel`/DM target + timer/status + optional space
+ *   subtitle (ONLY when viewing a different space) + right-aligned actions:
+ *   - Wide (`!narrow`): ONLY ScreenShareToggle (when available) + crimson Disconnect/Cancel (zero duplicate Mute/Deafen)
+ *   - Narrow (`narrow`): Mute + Deafen + ScreenShareToggle (when available) + crimson Disconnect/Cancel
+ * - Others-only participant strip (rendered ONLY when other people are in the call; zero duplicate
+ *   self-profile, slim 1-row drawer when alone) that opens [VoiceCallListSheet].
  */
-@Composable internal fun LiveCallCard(
+@Composable internal fun AttachedVoiceDrawer(
     voice: VoiceState,
     account: Account?,
-    /** The call's space, named when it is not the space being viewed. */
+    /** Shown as a muted subtitle ONLY when viewing a different space (`voiceSpaceId != currentSpaceId`). */
     otherSpaceName: String?,
     sessionStartedAt: Long?,
     narrow: Boolean,
@@ -530,283 +622,257 @@ private class VoiceListRequest(val openId: String?)
     leave: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    CallCard(voice, account, narrow, open, leave, rowHeading = false, modifier) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(8.dp).clip(CircleShape)
-                    .background(if (voice.phase == VoiceState.Phase.CONNECTED) VoiceSessionGreen else VoiceAmber),
-            )
-            Spacer(Modifier.width(8.dp))
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text(voice.channelName.orEmpty(), Modifier.weight(1f, fill = false), color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                otherSpaceName?.let {
-                    Spacer(Modifier.width(5.dp))
-                    Text(it, Modifier.weight(1f, fill = false), color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            CallStatus(voice, sessionStartedAt, Modifier.padding(start = 6.dp))
-        }
-    }
-}
-
-/**
- * In the channel list, your call's channel [row] (its status and timer at the end, see [CallStatus])
- * grown into your call card: everyone's faces (at most two rows) and Mute, Deafen and Disconnect (also
- * while joining). A tap anywhere but those and the row's menu opens the chat, as the row does; a
- * long press on a face or "+N" (or its accessibility action) opens the full list.
- */
-@Composable internal fun RowCallCard(
-    voice: VoiceState,
-    account: Account?,
-    narrow: Boolean,
-    open: () -> Unit,
-    leave: () -> Unit,
-    modifier: Modifier = Modifier,
-    row: @Composable () -> Unit,
-) = CallCard(voice, account, narrow, open, leave, rowHeading = true, modifier, row)
-
-/**
- * Your call (Ambient Deck): [heading], subtle emerald/amber top wash, clean faces, and a recessed
- * bottom control deck with a wide Mute control, Deafen, and crimson Disconnect.
- */
-@Composable private fun CallCard(
-    voice: VoiceState,
-    account: Account?,
-    narrow: Boolean,
-    open: () -> Unit,
-    leave: () -> Unit,
-    rowHeading: Boolean,
-    modifier: Modifier,
-    heading: @Composable () -> Unit,
-) {
     val context = LocalContext.current
     val view = LocalView.current
-    val people = callFaceOrder(voice.participants, voice.selfId)
     val joining = voice.phase == VoiceState.Phase.CONNECTING
-    val pending = joining || voice.phase == VoiceState.Phase.RECONNECTING
-    val cardBorder = if (pending) LiveCallAmberBorder else LiveCallBorder
+    val reconnecting = voice.phase == VoiceState.Phase.RECONNECTING
+    val pending = joining || reconnecting
+    val dotColor = if (pending) VoiceAmber else VoiceSessionGreen
     val washTop = if (pending) LiveCallAmberWash else LiveCallTopWash
-    var list by remember { mutableStateOf<VoiceListRequest?>(null) }
-    var cardSize by remember { mutableStateOf(IntSize.Zero) }
-    Box(modifier.then(if (rowHeading) Modifier else Modifier.entrance(MOTION_BASE, dy = 4.dp)).fillMaxWidth().onSizeChanged { cardSize = it }) {
-        Column(
-            Modifier.fillMaxWidth().clip(CardShape)
-                .background(LiveCallSurface)
-                .background(Brush.verticalGradient(0f to washTop, 0.55f to Color.Transparent))
-                .border(1.dp, cardBorder, CardShape)
-                .clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open),
+    val place = if (voice.direct) voice.channelName.orEmpty() else "#${voice.channelName.orEmpty()}"
+    val others = otherCallParticipants(voice.participants, voice.selfId)
+    val statusText = callStatusLabel(voice)
+    var listOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(voice.phase) { if (!inVoice(voice)) listOpen = false }
+
+    Column(
+        modifier.fillMaxWidth()
+            .background(LiveCallSurface)
+            .background(Brush.verticalGradient(0f to washTop, 1f to Color.Transparent)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            heading()
-            if (!joining && people.isNotEmpty()) {
-                Column(
-                    Modifier.then(if (rowHeading) Modifier.entrance(MOTION_BASE, dy = 4.dp) else Modifier)
-                        .fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    CallFaces(people, voice, account, open) { list = VoiceListRequest(it) }
-                }
-            }
-            // Recessed bottom control deck.
-            Box(Modifier.fillMaxWidth().height(1.dp).background(LiveCallTrayBorder))
-            Row(
-                Modifier.fillMaxWidth().background(LiveCallTray).padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Box(
+                Modifier.size(8.dp)
+                    .drawBehind {
+                        drawCircle(dotColor.copy(alpha = 0.28f), radius = size.minDimension / 2 + 3.dp.toPx())
+                    }
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Column(
+                Modifier.weight(1f)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(onClickLabel = "Open chat", role = Role.Button, onClick = open)
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
             ) {
-                val muteShape = ControlShape
-                val muteLabel = if (voice.muted) "Unmute microphone" else "Mute microphone"
-                val muteInteractions = remember { MutableInteractionSource() }
-                Row(
-                    Modifier.weight(1f).keepsTaps().height(44.dp).clip(muteShape)
-                        .background(if (voice.muted) LeaveRed.copy(alpha = 0.16f) else LiveCallControlFill, muteShape)
-                        .border(1.dp, if (voice.muted) LeaveRed.copy(alpha = 0.26f) else LiveCallControlBorder, muteShape)
-                        .semantics {
-                            contentDescription = muteLabel
-                            if (voice.monitoring) stateDescription = "Stop mic test to change mute"
-                        }
-                        .clickable(muteInteractions, LocalIndication.current, enabled = !voice.monitoring, role = Role.Button) {
-                            Haptics.toggle(view, on = !voice.muted)
-                            VoiceCallService.toggleMute(context)
-                        }
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                ) {
-                    val tint = (if (voice.muted) LeaveRed else Text).copy(alpha = if (voice.monitoring) 0.4f else 1f)
-                    Icon(painterResource(if (voice.muted) R.drawable.lucide_mic_off else R.drawable.lucide_mic), null, Modifier.size(16.dp).iconMotion(IconMotion.Mic, muteInteractions, toggled = voice.muted), tint = tint)
-                    Text(if (voice.muted) "Muted" else "Mute", color = tint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        place,
+                        Modifier.weight(1f, fill = false),
+                        color = Text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!joining && sessionStartedAt != null) {
+                        VoiceSessionTimer(
+                            sessionStartedAt,
+                            Modifier.padding(start = 6.dp),
+                            color = if (reconnecting) TextMuted.copy(alpha = 0.75f) else VoiceSessionGreen.copy(alpha = 0.85f),
+                        )
+                    }
                 }
-                CallToggle(
-                    voice.deafened, if (voice.deafened) R.drawable.lucide_volume_x else R.drawable.lucide_headphones,
-                    if (voice.deafened) "Undeafen audio" else "Deafen audio", voice.monitoring, "Stop mic test to change deafen",
-                ) { VoiceCallService.toggleDeafen(context) }
-                voice.screenShareSettings?.takeIf { screenSharingOffered && it.maxShares > 0 && voice.phase == VoiceState.Phase.CONNECTED && (voice.streamAllowed || voice.screenShare != null) }?.let { ScreenShareToggle(voice, it.maxShares) }
+                statusText?.let { status ->
+                    Text(
+                        status,
+                        color = when (status) {
+                            CallRing.CALLING.label -> VoiceSessionGreen
+                            CallRing.NO_ANSWER.label -> TextMuted
+                            else -> VoiceAmber
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                otherSpaceName?.let { space ->
+                    Text(
+                        space,
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (narrow) {
+                    CallToggle(
+                        voice.muted,
+                        if (voice.muted) R.drawable.lucide_mic_off else R.drawable.lucide_mic,
+                        if (voice.muted) "Unmute microphone" else "Mute microphone",
+                        voice.monitoring,
+                        "Stop mic test to change mute",
+                        size = 36.dp,
+                    ) { VoiceCallService.toggleMute(context) }
+                    CallToggle(
+                        voice.deafened,
+                        if (voice.deafened) R.drawable.lucide_volume_x else R.drawable.lucide_headphones,
+                        if (voice.deafened) "Undeafen audio" else "Deafen audio",
+                        voice.monitoring,
+                        "Stop mic test to change deafen",
+                        size = 36.dp,
+                    ) { VoiceCallService.toggleDeafen(context) }
+                }
+                voice.screenShareSettings?.takeIf {
+                    screenSharingOffered && it.maxShares > 0 && voice.phase == VoiceState.Phase.CONNECTED && (voice.streamAllowed || voice.screenShare != null)
+                }?.let { ScreenShareToggle(voice, it.maxShares, size = 36.dp) }
                 val leaveShape = ControlShape
-                LabelTooltip("Disconnect") {
+                LabelTooltip(if (joining) "Cancel join" else "Disconnect") {
                     val interactions = remember { MutableInteractionSource() }
-                    IconButton(
-                        leave,
-                        Modifier.size(44.dp)
-                            .background(LeaveRed.copy(alpha = 0.14f), leaveShape)
-                            .border(1.dp, LeaveRed.copy(alpha = 0.22f), leaveShape),
-                        interactionSource = interactions,
+                    if (joining) {
+                        Row(
+                            Modifier.keepsTaps().height(36.dp).clip(leaveShape)
+                                .background(LeaveRed.copy(alpha = 0.14f), leaveShape)
+                                .border(1.dp, LeaveRed.copy(alpha = 0.22f), leaveShape)
+                                .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = leave)
+                                .semantics { contentDescription = "Disconnect" }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(painterResource(R.drawable.lucide_phone_off), null, Modifier.size(16.dp).iconMotion(IconMotion.Phone, interactions), tint = LeaveRed)
+                            Text("Cancel", color = LeaveRed, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    } else {
+                        IconButton(
+                            { Haptics.toggle(view, on = false); leave() },
+                            Modifier.keepsTaps().size(36.dp)
+                                .background(LeaveRed.copy(alpha = 0.14f), leaveShape)
+                                .border(1.dp, LeaveRed.copy(alpha = 0.22f), leaveShape),
+                            interactionSource = interactions,
+                        ) {
+                            Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(16.dp).iconMotion(IconMotion.Phone, interactions), tint = LeaveRed)
+                        }
+                    }
+                }
+            }
+        }
+        if (!joining && others.isNotEmpty()) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(LiveCallTrayBorder))
+            val otherNames = liveRoomNames(others.map { callName(it, voice, account) })
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable(role = Role.Button, onClickLabel = "Open volume controls") { listOpen = true }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().clearAndSetSemantics {
+                        contentDescription = "Others in $place: $otherNames. Open volume controls"
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DrawerOtherFaces(others, voice, account)
+                    Text(
+                        otherNames,
+                        Modifier.weight(1f),
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(18.dp).iconMotion(IconMotion.Phone, interactions), tint = LeaveRed)
-                    }
-                }
-            }
-        }
-        list?.let { request ->
-            if (narrow) VoiceCallListSheet(voice, account, request.openId) { list = null }
-            else {
-                val density = LocalDensity.current
-                // A popover beside the sidebar, its top level with the card's; it scrolls when tall.
-                DropdownMenu(
-                    true, { list = null }, Modifier.width(320.dp),
-                    offset = with(density) { DpOffset(cardSize.width.toDp() + 24.dp, -cardSize.height.toDp()) },
-                    containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border),
-                ) { key(request) { VoiceCallList(voice, account, request.openId, { list = null }) } }
-            }
-        }
-    }
-}
-
-/**
- * A long press here calls [onLongPress] (with the long-press haptic) and keeps the rest of that press
- * from the card around it. A shorter press is left to the card, which opens the chat; a scroll, a
- * swipe or moving off cancels it.
- */
-@Composable private fun Modifier.longPressOnly(onLongPress: () -> Unit): Modifier {
-    val latest by rememberUpdatedState(onLongPress)
-    val haptics = LocalHapticFeedback.current
-    return pointerInput(Unit) {
-        awaitEachGesture {
-            // The Final pass comes after the card (whose tap consumes the down), any scroller and
-            // swipeCancelsPresses have seen each change: only a later consumed change cancels.
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
-            val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Final)
-                    if (event.changes.any { !it.pressed || it.isConsumed || it.isOutOfBounds(size, extendedTouchPadding) }) break
-                }
-            }
-            if (ended != null) return@awaitEachGesture
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            latest()
-            // The card sees the rest of this press consumed, so it never taps.
-            do {
-                val event = awaitPointerEvent()
-                event.changes.forEach { it.consume() }
-            } while (event.changes.any { it.pressed })
-        }
-    }
-}
-
-/**
- * Faces in join order (you first), wrapping onto at most two rows; past that a "+N" tile holds the
- * rest. A tap is the card's ([open]); a long press on a face opens the full list with that person's
- * audio open ([showList], none for yours), and on "+N" with none open.
- */
-@Composable private fun CallFaces(people: List<Participant>, voice: VoiceState, account: Account?, open: () -> Unit, showList: (String?) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val perRow = (maxWidth / CallFaceSlot).toInt().coerceAtLeast(1)
-        val shown = callFacesShown(people.size, perRow * 2)
-        val folded = people.drop(shown)
-        val tiles: List<Participant?> = people.take(shown) + if (folded.isEmpty()) emptyList() else listOf(null)
-        Column {
-            tiles.chunked(perRow).forEach { row ->
-                Row {
-                    row.forEach { person ->
-                        if (person == null) MoreFacesTile(folded.size, folded.any { it.id in voice.speakingParticipants }, open) { showList(null) }
-                        else key(person.id) { CallFace(person, voice, account, open) { showList(person.id.takeIf { it != voice.selfId }) } }
+                        Text("Volume", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(12.dp), tint = TextMuted)
                     }
                 }
             }
         }
     }
+
+    if (listOpen) {
+        VoiceCallListSheet(voice, account, openId = null) { listOpen = false }
+    }
 }
 
-@Composable private fun CallFace(person: Participant, voice: VoiceState, account: Account?, open: () -> Unit, showList: () -> Unit) {
-    val self = person.id == voice.selfId
-    val name = callName(person, voice, account)
-    val (asset, url) = callPicture(person, voice, account)
-    val speaking = person.id in voice.speakingParticipants
-    val muted = if (self) voice.muted else person.muted
-    val deafened = if (self) voice.deafened else person.deafened
-    val status = voiceListStatus(self, speaking, locallyMuted = !self && person.id in voice.locallyMutedParticipants, deafened = deafened, muted = muted)
-    val listLabel = if (self) "Show everyone in voice" else "Audio controls for ${person.name}"
-    val sharing = voice.isSharing(person)
-    Box(
-        Modifier.size(CallFaceSlot).longPressOnly(showList)
-            .semantics(mergeDescendants = true) {
-                contentDescription = (if (self) "$name (you)" else name) + if (sharing) ", sharing their screen" else ""
-                status?.let { stateDescription = voiceListStatusLabel(it, person.name) }
-                onClick("Open chat") { open(); true }
-                customActions = listOf(CustomAccessibilityAction(listLabel) { showList(); true })
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Avatar(name, CallFaceSize, avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url, voiceRing = true)
-        if (deafened || muted) Box(
-            Modifier.align(Alignment.BottomEnd).padding(end = 2.dp, bottom = 2.dp).size(16.dp).background(LiveCallSurface, CircleShape).padding(2.dp),
-        ) {
-            Icon(painterResource(if (deafened) R.drawable.lucide_headphone_off else R.drawable.lucide_mic_off), null, Modifier.fillMaxSize(), tint = ErrorText)
+private val DrawerFaceSize = 20.dp
+
+@Composable private fun DrawerOtherFaces(others: List<Participant>, voice: VoiceState, account: Account?) {
+    val shown = others.take(4)
+    val overflow = others.size - shown.size
+    if (shown.isEmpty()) return
+    val step = DrawerFaceSize - 5.dp
+    Row(Modifier.padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(width = step * (shown.size - 1) + DrawerFaceSize, height = DrawerFaceSize)) {
+            shown.forEachIndexed { index, person ->
+                key(person.id) {
+                    val name = callName(person, voice, account)
+                    val (asset, url) = callPicture(person, voice, account)
+                    val speaking = person.id in voice.speakingParticipants
+                    val sharing = voice.isSharing(person)
+                    Avatar(
+                        name, DrawerFaceSize,
+                        Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f)
+                            .semantics { contentDescription = if (sharing) "$name, sharing their screen" else name },
+                        avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
+                        outline = BorderStroke(1.5.dp, LiveCallSurface), voiceRing = true,
+                    )
+                    if (sharing) ScreenShareBadge(
+                        Modifier.offset(x = step * index + DrawerFaceSize - 11.dp, y = (-3).dp).zIndex(2f),
+                        size = 13.dp, ring = LiveCallSurface,
+                    )
+                }
+            }
         }
-        if (sharing) ScreenShareBadge(Modifier.align(Alignment.TopEnd), ring = LiveCallSurface)
+        if (overflow > 0) {
+            val foldedSpeaking = others.drop(4).any { it.id in voice.speakingParticipants }
+            Box(
+                Modifier.padding(start = 4.dp).height(DrawerFaceSize).clip(PillShape).background(LiveRoomBorder)
+                    .then(if (foldedSpeaking) Modifier.border(1.5.dp, VoiceSessionGreen, PillShape) else Modifier)
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text("+$overflow", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers) }
+        }
     }
 }
 
-/** The "+N" tile; it rings when someone folded into it is speaking. */
-@Composable private fun MoreFacesTile(count: Int, speaking: Boolean, open: () -> Unit, showList: () -> Unit) {
-    Box(
-        Modifier.size(CallFaceSlot).longPressOnly(showList)
-            .semantics(mergeDescendants = true) {
-                contentDescription = "$count more in voice"
-                if (speaking) stateDescription = "Speaking"
-                onClick("Open chat") { open(); true }
-                customActions = listOf(CustomAccessibilityAction("Show everyone in voice") { showList(); true })
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier.size(CallFaceSize)
-                .then(if (speaking) Modifier.drawBehind {
-                    val stroke = 2.dp.toPx()
-                    drawCircle(VoiceSessionGreen, radius = size.minDimension / 2 + 2.dp.toPx() + stroke / 2, style = Stroke(stroke))
-                } else Modifier)
-                .clip(CircleShape).background(LiveRoomBorder),
-            contentAlignment = Alignment.Center,
-        ) { Text("+$count", color = Text, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, style = TabularNumbers) }
-    }
-}
-
-/** Mute with a pressed state, in your call card and the phone strip; it matches the account bar's. */
+/** Mute with a pressed state, in the phone strip; it matches the account bar's. */
 @Composable internal fun CallMuteToggle(voice: VoiceState, onToggle: () -> Unit) {
     CallToggle(
         voice.muted, if (voice.muted) R.drawable.lucide_mic_off else R.drawable.lucide_mic,
-        if (voice.muted) "Unmute microphone" else "Mute microphone", voice.monitoring, "Stop mic test to change mute", onToggle,
+        if (voice.muted) "Unmute microphone" else "Mute microphone", voice.monitoring, "Stop mic test to change mute", onToggle = onToggle,
     )
 }
 
 /**
- * A 44dp call toggle: pressed reads as a soft red fill. Like the account bar's, it waits while the
- * Audio test holds the microphone, and meanwhile a tap on it does nothing (not the card's or strip's action).
+ * A call toggle: pressed reads as a soft red fill. Like the account bar's, it waits while the
+ * Audio test holds the microphone, and meanwhile a tap on it does nothing (not the drawer's or strip's action).
  */
-@Composable internal fun CallToggle(pressed: Boolean, icon: Int, label: String, monitoring: Boolean, monitoringLabel: String, onToggle: () -> Unit) {
+@Composable internal fun CallToggle(
+    pressed: Boolean,
+    icon: Int,
+    label: String,
+    monitoring: Boolean,
+    monitoringLabel: String,
+    size: Dp = 44.dp,
+    onToggle: () -> Unit,
+) {
     val shape = ControlShape
     val view = LocalView.current
     val interactions = remember { MutableInteractionSource() }
+    val iconSize = if (size < 40.dp) 16.dp else 18.dp
     LabelTooltip(label) { IconButton(
         { Haptics.toggle(view, on = !pressed); onToggle() },
-        Modifier.keepsTaps().size(44.dp)
+        Modifier.keepsTaps().size(size)
             .background(if (pressed) LeaveRed.copy(alpha = 0.16f) else LiveCallControlFill, shape)
             .border(1.dp, if (pressed) LeaveRed.copy(alpha = 0.26f) else LiveCallControlBorder, shape)
             .semantics { if (monitoring) stateDescription = monitoringLabel },
         enabled = !monitoring,
         interactionSource = interactions,
     ) {
-        Icon(painterResource(icon), label, Modifier.size(18.dp).iconMotion(iconMotionOf(icon), interactions, toggled = pressed), tint = (if (pressed) LeaveRed else Text).copy(alpha = if (monitoring) 0.4f else 1f))
+        Icon(painterResource(icon), label, Modifier.size(iconSize).iconMotion(iconMotionOf(icon), interactions, toggled = pressed), tint = (if (pressed) LeaveRed else Text).copy(alpha = if (monitoring) 0.4f else 1f))
     } }
 }
 
@@ -814,20 +880,21 @@ private class VoiceListRequest(val openId: String?)
  * Share your screen, or stop sharing it: green while you share. When the call already has its
  * [maxShares] shares it says so and does nothing.
  */
-@Composable private fun ScreenShareToggle(voice: VoiceState, maxShares: Int) {
+@Composable private fun ScreenShareToggle(voice: VoiceState, maxShares: Int, size: Dp = 44.dp) {
     val view = LocalView.current
     val start = rememberScreenShareStarter()
     val sharing = voice.screenShare != null
     val full = !sharing && voice.sharers().size >= maxShares
     val label = screenShareToggleLabel(sharing, full, maxShares)
     val shape = ControlShape
+    val iconSize = if (size < 40.dp) 16.dp else 18.dp
     LabelTooltip(label) { IconButton(
         {
             if (full) return@IconButton
             Haptics.toggle(view, on = !sharing)
             if (sharing) VoiceCallService.stopScreenShare() else start()
         },
-        Modifier.keepsTaps().size(44.dp)
+        Modifier.keepsTaps().size(size)
             .background(if (sharing) VoiceSessionGreen.copy(alpha = 0.14f) else LiveCallControlFill, shape)
             .border(1.dp, if (sharing) VoiceSessionGreen.copy(alpha = 0.32f) else LiveCallControlBorder, shape)
             .semantics {
@@ -835,14 +902,14 @@ private class VoiceListRequest(val openId: String?)
                 if (full) { stateDescription = label; disabled() }
             },
     ) {
-        Icon(painterResource(if (sharing) R.drawable.lucide_screen_share_off else R.drawable.lucide_screen_share), null, Modifier.size(18.dp),
+        Icon(painterResource(if (sharing) R.drawable.lucide_screen_share_off else R.drawable.lucide_screen_share), null, Modifier.size(iconSize),
             tint = if (sharing) VoiceSessionGreen else Text.copy(alpha = if (full) 0.4f else 1f))
     } }
 }
 
-/** Phones: the full list as a bottom sheet. */
+/** Full participant list & per-user volume controls as a bottom sheet. */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun VoiceCallListSheet(voice: VoiceState, account: Account?, openId: String?, onDismiss: () -> Unit) {
+@Composable internal fun VoiceCallListSheet(voice: VoiceState, account: Account?, openId: String?, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = SurfaceRaised, contentColor = Text) {
         VoiceCallList(voice, account, openId, onDismiss,
             Modifier.fillMaxWidth().swipeCancelsPresses().verticalScroll(rememberScrollState()).padding(bottom = 24.dp))

@@ -103,10 +103,10 @@ test("audio controls remain available before joining; joining is a channel row a
   expect(markup).not.toContain('aria-label="Disconnect"');
 });
 
-test("signed-in account bar exposes direct Edit profile and standalone Do Not Disturb button", () => {
+test("signed-in account bar puts Do Not Disturb and Edit profile behind the profile/status button", () => {
   const markup = renderToStaticMarkup(<Call initialAccount={{ id: "me", username: "maya", displayName: "Maya" }} />);
-  expect(markup).toContain('aria-label="Edit profile for Maya"');
-  expect(markup).toContain('aria-label="Do Not Disturb"');
+  expect(markup).toContain('aria-label="Status and profile for Maya"');
+  expect(markup).not.toContain('aria-label="Do Not Disturb"');
   expect(markup).not.toContain('aria-label="Account menu for Maya"');
 });
 

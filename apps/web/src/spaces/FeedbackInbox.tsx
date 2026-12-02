@@ -42,6 +42,7 @@ export default function FeedbackInbox({
   current,
   archived,
   switching = false,
+  alwaysOpen = false,
   onShowArchived,
   onArchive,
   onOpen,
@@ -61,41 +62,49 @@ export default function FeedbackInbox({
   archived: boolean;
   /** The other list (Show archived / Back to feedback) is loading; the current one stays until it arrives. */
   switching?: boolean;
+  /** Render expanded without the collapsible header (used inside the rail Feedback dialog). */
+  alwaysOpen?: boolean;
   onShowArchived: (archived: boolean) => void;
   onArchive: (report: FeedbackReport, archived: boolean) => void;
   onOpen: (report: FeedbackReport) => void;
   onMore: () => void;
   onRetry: () => void;
 }) {
-  // Collapsed by default: it sits in the account bar, which should stay small.
-  const [open, setOpen] = useState(false);
+  // Collapsed by default when embedded inline; expanded inside the rail dialog.
+  const [open, setOpen] = useState(alwaysOpen);
   const [shown, setShown] = useState(SHOWN);
   const threads = feedbackThreads(reports);
   const visible = threads.slice(0, shown);
+  const expanded = alwaysOpen || open;
   return (
-    <section className="direct-section feedback-section" aria-label="Feedback">
-      <div className="channel-section-heading">
-        <button
-          type="button"
-          className="direct-section-title feedback-section-title"
-          aria-expanded={open}
-          aria-controls="feedback-list"
-          onClick={() => setOpen(!open)}
-        >
-          <LifeBuoy aria-hidden="true" />
-          {archived ? "Archived feedback" : "Feedback"}
-          <ChevronDown className="feedback-chevron" aria-hidden="true" />
-        </button>
-        {waiting > 0 && (
-          <span
-            className="feedback-waiting-count"
-            aria-label={`${waiting} feedback ${waiting === 1 ? "conversation" : "conversations"} waiting for a reply`}
+    <section
+      className={`direct-section feedback-section${alwaysOpen ? " feedback-dialog-section" : ""}`}
+      aria-label="Feedback"
+    >
+      {!alwaysOpen && (
+        <div className="channel-section-heading">
+          <button
+            type="button"
+            className="direct-section-title feedback-section-title"
+            aria-expanded={open}
+            aria-controls="feedback-list"
+            onClick={() => setOpen(!open)}
           >
-            {waiting}
-          </span>
-        )}
-      </div>
-      {open && (
+            <LifeBuoy aria-hidden="true" />
+            {archived ? "Archived feedback" : "Feedback"}
+            <ChevronDown className="feedback-chevron" aria-hidden="true" />
+          </button>
+          {waiting > 0 && (
+            <span
+              className="feedback-waiting-count"
+              aria-label={`${waiting} feedback ${waiting === 1 ? "conversation" : "conversations"} waiting for a reply`}
+            >
+              {waiting}
+            </span>
+          )}
+        </div>
+      )}
+      {expanded && (
         <>
           <ul id="feedback-list">
             {visible.map((report) => {

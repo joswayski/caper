@@ -131,38 +131,29 @@ class VoiceStripUiTest {
         compose.onNodeWithContentDescription("speaking", substring = true, ignoreCase = true).assertDoesNotExist()
     }
 
-    @Test fun stripFacesAreTheCardsFacesUpToFiveThenFourAndPlusN() {
+    @Test fun stripFacesShowYouFirstThenJoinOrderUpToFiveThenFourAndPlusN() {
         val people = mutableStateOf((1..5).map { person("p$it", "Person $it") })
         compose.setContent {
             CaperTheme {
                 // Speaking never reorders: Person 3 is speaking, you are still first.
                 val voice = VoiceState(phase = VoiceState.Phase.CONNECTED, channelId = "design", channelName = "design", selfId = "p2",
                     participants = people.value, speakingParticipants = setOf("p3"))
-                Column {
-                    Row(Modifier.testTag("strip")) { VoiceStripFaces(voice, null) }
-                    Column(Modifier.width(280.dp).testTag("card")) {
-                        LiveCallCard(voice, null, otherSpaceName = null, sessionStartedAt = null, narrow = false, open = {}, leave = {})
-                    }
-                }
+                Row(Modifier.testTag("strip")) { VoiceStripFaces(voice, null) }
             }
         }
-        fun faces(tag: String, names: List<String>) = names.map { name ->
-            compose.onNode(hasContentDescription(name) and hasAnyAncestor(hasTestTag(tag))).assertExists().getUnclippedBoundsInRoot().left
+        fun faces(names: List<String>) = names.map { name ->
+            compose.onNode(hasContentDescription(name) and hasAnyAncestor(hasTestTag("strip"))).assertExists().getUnclippedBoundsInRoot().left
         }
         val order = listOf("Person 2 (you)", "Person 1", "Person 3", "Person 4", "Person 5")
-        // Up to five: the same people in the same order, you first, then join order.
-        for (tag in listOf("strip", "card")) {
-            val lefts = faces(tag, order)
-            assertEquals(lefts.sorted(), lefts)
-        }
+        val lefts = faces(order)
+        assertEquals(lefts.sorted(), lefts)
 
         compose.runOnIdle { people.value = (1..7).map { person("p$it", "Person $it") } }
-        // Beyond five the strip shows the card's first four and "+3"; the card still shows all seven.
-        val strip = faces("strip", order.take(4))
+        // Beyond five the strip shows the first four and "+3".
+        val strip = faces(order.take(4))
         assertEquals(strip.sorted(), strip)
         compose.onNode(hasContentDescription("Person 5") and hasAnyAncestor(hasTestTag("strip"))).assertDoesNotExist()
         compose.onNode(hasText("+3") and hasAnyAncestor(hasTestTag("strip"))).assertExists()
-        faces("card", order + listOf("Person 6", "Person 7"))
     }
 
     @Test fun joinStripCountsWhoIsTalkingAndJoinsThisChannel() {
@@ -192,14 +183,13 @@ class VoiceStripUiTest {
         compose.runOnIdle { assertEquals(1, joined) }
     }
 
-    @Test fun quietRowsKeepAOneTapJoinAndLiveRowsCountWhoIsInVoice() {
+    @Test fun quietRowsKeepAOneTapJoin() {
         val action = mutableStateOf(VoiceJoinAction(switch = false, joining = false, enabled = true, unavailableLabel = null))
         var joined = 0
         compose.setContent {
             CaperTheme {
                 Row {
                     RowVoiceJoin("general", action.value, join = { joined++ }, prepare = {})
-                    LiveVoiceCount(4)
                 }
             }
         }
@@ -207,8 +197,6 @@ class VoiceStripUiTest {
         compose.onNodeWithContentDescription("Join voice in #general").assertIsEnabled()
             .assertWidthIsAtLeast(44.dp).assertHeightIsAtLeast(44.dp).performClick()
         compose.runOnIdle { assertEquals(1, joined) }
-        // A live row's count is a label, not a control.
-        compose.onNodeWithContentDescription("4 in voice").assertExists()
 
         compose.runOnIdle { action.value = action.value.copy(switch = true) }
         compose.onNodeWithContentDescription("Switch voice to #general").assertIsEnabled().performClick()

@@ -848,36 +848,75 @@ impl App {
             .unwrap_or_else(|| self.ui.window.clone().upcast())
     }
 
-    /// The account bar's moon: "Pause notifications" with the presets
-    /// while Do Not Disturb is off; its end, Turn off and the presets (to
-    /// change the end) while it is on.
+    /// The account bar's Profile & Status popover: your avatar, name and live
+    /// status ("Online" or "Do Not Disturb · …"), Do Not Disturb controls,
+    /// and "Edit profile…".
     pub(super) fn dnd_menu(self: &Rc<Self>, anchor: &gtk::Button) {
-        let (paused, ready, error) = {
+        let (paused, ready, error, identity) = {
             let mut state = self.state.borrow_mut();
             if !state.settings.notifications.ready() {
                 self.load_notifications(&mut state);
             }
             let notifications = &state.settings.notifications;
+            let identity = state.account.as_ref().map(|account| {
+                let name = state.name();
+                let avatar = Avatar::new(
+                    &name,
+                    account.avatar_id,
+                    &account.avatar_asset,
+                    &account.avatar_url,
+                );
+                (name, avatar)
+            });
             (
                 pause_label(notifications),
                 notifications.ready(),
                 state.settings.pause_last && notifications.error(&Scope::Account).is_some(),
+                identity,
             )
         };
         let popover = gtk::Popover::new();
         popover.add_css_class("menu");
         let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let heading = match &paused {
-            Some(until) => format!("Do Not Disturb · {until}"),
-            None => "Pause notifications".to_owned(),
-        };
-        let title = label(&heading, &["title"]);
-        title.set_xalign(0.0);
-        title.set_margin_start(12);
-        title.set_margin_end(12);
-        title.set_margin_top(6);
-        title.set_margin_bottom(4);
-        items.append(&title);
+        items.add_css_class("profile-menu");
+        if let Some((name, avatar_data)) = identity {
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+            header.add_css_class("profile-menu-header");
+            let avatar = AvatarView::new(32, false);
+            avatar.set(&self.images, &avatar_data);
+            avatar.root.set_valign(gtk::Align::Center);
+            header.append(&avatar.root);
+            let meta = gtk::Box::new(gtk::Orientation::Vertical, 1);
+            meta.set_hexpand(true);
+            meta.set_valign(gtk::Align::Center);
+            let display = label(&name, &["strong", "profile-menu-name"]);
+            display.set_xalign(0.0);
+            display.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            meta.append(&display);
+            let status_text = match &paused {
+                Some(until) => format!("Do Not Disturb · {until}"),
+                None => "Online".to_owned(),
+            };
+            let status_classes: &[&str] = if paused.is_some() {
+                &["small", "profile-menu-status", "dnd"]
+            } else {
+                &["small", "profile-menu-status"]
+            };
+            let status_line = label(&status_text, status_classes);
+            status_line.set_xalign(0.0);
+            status_line.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            meta.append(&status_line);
+            header.append(&meta);
+            items.append(&header);
+            items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        let heading = label("Pause notifications", &["title"]);
+        heading.set_xalign(0.0);
+        heading.set_margin_start(12);
+        heading.set_margin_end(12);
+        heading.set_margin_top(6);
+        heading.set_margin_bottom(4);
+        items.append(&heading);
         let add = |text: &str, preset: Option<notifications::PausePreset>| {
             let button = gtk::Button::with_label(text);
             button.add_css_class("flat");
@@ -898,7 +937,7 @@ impl App {
             items.append(&button);
         };
         if paused.is_some() {
-            add("Turn off", None);
+            add("Turn off Do Not Disturb", None);
             items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
         for (text, preset) in PAUSE_PRESETS {
@@ -914,6 +953,25 @@ impl App {
             line.set_margin_bottom(6);
             items.append(&line);
         }
+        items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let edit = gtk::Button::new();
+        edit.add_css_class("flat");
+        edit.add_css_class("menu-item");
+        let edit_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        edit_line.append(&self.images.icon_image(Icon::User, "#b9bcbe", 15));
+        let edit_label = label("Edit profile…", &[]);
+        edit_label.set_xalign(0.0);
+        edit_label.set_hexpand(true);
+        edit_line.append(&edit_label);
+        edit.set_child(Some(&edit_line));
+        let (weak, menu) = (Rc::downgrade(self), popover.clone());
+        edit.connect_clicked(move |_| {
+            menu.popdown();
+            if let Some(app) = weak.upgrade() {
+                app.open_profile_editor();
+            }
+        });
+        items.append(&edit);
         popover.set_child(Some(&items));
         super::popup(&popover, anchor.upcast_ref());
     }

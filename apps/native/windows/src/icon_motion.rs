@@ -88,8 +88,6 @@ pub enum Kind {
     Phone,
     /// Grows 10%.
     More,
-    /// Do Not Disturb: leans 20° back.
-    Moon,
 }
 
 /// A glyph's displacement from rest: degrees clockwise, DIPs right and
@@ -134,7 +132,6 @@ impl Kind {
             Self::Users => Pose::new(0.0, 0.0, 0.0, 0.06),
             Self::Send => Pose::new(0.0, 2.0, -2.0, 0.0),
             Self::More => Pose::new(0.0, 0.0, 0.0, 0.1),
-            Self::Moon => Pose::new(-20.0, 0.0, 0.0, 0.0),
             Self::Phone => return Err((12.0, 2.0)),
             Self::Headphones => return Err((8.0, 1.0)),
         })

@@ -220,4 +220,42 @@ class LiveNowTest {
         assertEquals(5_000L, callSessionStartedAt(state, VoiceState(phase = VoiceState.Phase.CONNECTED, channelId = "design", sessionStartedAt = 5_000L)))
         assertEquals(7_000L, callSessionStartedAt(AppUiState(), VoiceState(phase = VoiceState.Phase.CONNECTING, channelId = "design", sessionStartedAt = 7_000L)))
     }
+
+    @Test fun `attached drawer excludes yourself and stays empty when alone`() {
+        val me = person("me", "Jose")
+        val maya = person("a", "Maya")
+        val sam = person("b", "Sam")
+        assertEquals(emptyList<Participant>(), otherCallParticipants(listOf(me), "me"))
+        assertEquals(listOf("a", "b"), otherCallParticipants(listOf(me, maya, sam), "me").map { it.id })
+        assertEquals(listOf("a", "b"), otherCallParticipants(listOf(maya, me, sam), "me").map { it.id })
+        assertEquals(listOf("a", "b"), otherCallParticipants(listOf(maya, sam), null).map { it.id })
+    }
+
+    @Test fun `attached drawer shows space name only when viewing a different space`() {
+        val call = VoiceState(phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space-a", spaceName = "Studio")
+        assertNull(voiceDrawerOtherSpaceName(call, currentSpaceId = "space-a"))
+        assertEquals("Studio", voiceDrawerOtherSpaceName(call, currentSpaceId = "space-b"))
+        assertEquals("Studio", voiceDrawerOtherSpaceName(call, currentSpaceId = null))
+        // DM calls have no spaceId and never show a space subtitle.
+        val dm = VoiceState(phase = VoiceState.Phase.CONNECTED, channelId = "dm1", spaceId = null, spaceName = "Studio")
+        assertNull(voiceDrawerOtherSpaceName(dm, currentSpaceId = "space-a"))
+    }
+
+    @Test fun `channel voice sub-row label summarizes own call and other live rooms`() {
+        val me = person("me", "Jose")
+        val mazu = person("a", "Mazu")
+        val sam = person("b", "Sam")
+        val jo = person("c", "Jo")
+        assertEquals("In voice", channelVoiceSubRowLabel(emptyList(), isOwnCall = true, selfId = "me"))
+        assertEquals("In voice", channelVoiceSubRowLabel(listOf(me), isOwnCall = true, selfId = "me"))
+        assertEquals("You and Mazu", channelVoiceSubRowLabel(listOf(mazu, me), isOwnCall = true, selfId = "me"))
+        assertEquals("You, Mazu and Sam", channelVoiceSubRowLabel(listOf(mazu, sam, me), isOwnCall = true, selfId = "me"))
+        assertEquals("You, Mazu and 2 more", channelVoiceSubRowLabel(listOf(mazu, sam, jo, me), isOwnCall = true, selfId = "me"))
+        assertEquals("Mazu and Sam", channelVoiceSubRowLabel(listOf(mazu, sam), isOwnCall = false, selfId = "me"))
+    }
+
+    @Test fun `profile status menu header shows Online or Do Not Disturb with end label`() {
+        assertEquals("Online", profileMenuStatusText(null))
+        assertEquals("Do Not Disturb · Until 3:45 PM", profileMenuStatusText("Until 3:45 PM"))
+    }
 }

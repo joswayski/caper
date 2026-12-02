@@ -855,14 +855,14 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                             // Browse, account bar included, stays still beneath the conversation, which slides off to reveal it.
                             if (navigationOpen || browseUncovered) Column(Modifier.fillMaxHeight().fillMaxWidth(BROWSE_SHARE).then(if (navigationOpen) Modifier else Modifier.clearAndSetSemantics {})) {
                                 Row(Modifier.weight(1f).browseSwipeRegion(drawer, enabled = state.selectedChannel != null || state.selectedDirectId != null || state.feedbackShown)) {
-                                    SpaceRail(state, voice, viewModel, show, browseChannels, Modifier.width(60.dp))
+                                    SpaceRail(state, voice, viewModel, show, browseChannels, Modifier.width(60.dp), closeNavigation = { setNavigationOpen(false) })
                                     ChannelSidebar(state, voice, viewModel, show,
                                         Modifier.weight(1f).padding(top = 8.dp, end = 8.dp).clip(RoundedCornerShape(RadiusCanvas)),
                                         channelsExpanded, { channelsExpanded = it }, browsing, { browsing = it }, pendingVoiceJoin, voicePermissionError,
                                         { voicePermissionError = null }, joinVoice, leaveVoice, showAccountBar = false) { setNavigationOpen(false) }
                                 }
                                 // The full width, below the rail too.
-                                AccountBar(state, voice, viewModel, show, narrow = true) { setNavigationOpen(false) }
+                                AccountBar(state, voice, viewModel, show, leaveVoice = leaveVoice, narrow = true) { setNavigationOpen(false) }
                             }
                             Box(Modifier.fillMaxSize().conversationLayer(drawer).background(Surface)
                                 .browseDrag(members, direction = -1f,
@@ -957,7 +957,15 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     var target by mutableIntStateOf(index)
 }
 
-@Composable private fun SpaceRail(state: AppUiState, voice: VoiceState, viewModel: CaperViewModel, show: (Overlay) -> Unit, browseChannels: () -> Unit, modifier: Modifier = Modifier) {
+@Composable private fun SpaceRail(
+    state: AppUiState,
+    voice: VoiceState,
+    viewModel: CaperViewModel,
+    show: (Overlay) -> Unit,
+    browseChannels: () -> Unit,
+    modifier: Modifier = Modifier,
+    closeNavigation: (() -> Unit)? = null,
+) {
     val now = rememberMuteClock(state.notificationSettings)
     // Press and hold a tile: the space name's menu, beside the tile. Browse and
     // the dialogs open its space first, then run once it is selected.
@@ -1001,7 +1009,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     var settleId by remember { mutableStateOf<String?>(null) }
     val reorderable = state.account != null
     // Drawn after the sidebar beside it, so the glow's spill past the rail's edge shows over it.
-    Column(modifier.zIndex(1f).fillMaxHeight().background(Blackout).verticalScroll(scroll).padding(vertical = 14.dp)
+    Column(modifier.zIndex(1f).fillMaxHeight().background(Blackout), horizontalAlignment = Alignment.CenterHorizontally) {
+      Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 14.dp)
         // Tiles are 48dp avatar squircles ([PictureShape]: 30% corners, 14.4dp).
         .spaceGlow(spaces, currentSpaceId, tileCentres, tileHalf = 24f, tileRadius = 14.4f)
         .pointerInput(reorderable, still) {
@@ -1211,6 +1220,95 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             Modifier.size(48.dp).clip(PictureShape).clickable(role = Role.Button) { show(Overlay.JoinInvite) }.semantics { contentDescription = "Join with invite link" },
             color = Surface, shape = PictureShape, border = BorderStroke(1.dp, Border),
         ) { Box(contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.lucide_link), null, Modifier.size(20.dp), tint = TextMuted) } }
+      }
+      if (state.account != null) {
+        val dndLabel = rememberDndLabel(state.notificationSettings?.pausedUntil)
+        val dndOn = dndLabel != null
+        val inbox by viewModel.activityInbox.collectAsState()
+        val unreadCount = inbox.unreadCount
+        var activityOpen by remember { mutableStateOf(false) }
+        HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = BorderSubtle)
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val notifTooltip = when {
+                dndOn -> "Notifications · Do Not Disturb ($dndLabel)"
+                unreadCount > 0 -> "Notifications ($unreadCount unread)"
+                else -> "Notifications"
+            }
+            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                LabelTooltip(notifTooltip) {
+                    IconButton(
+                        { activityOpen = true },
+                        Modifier.size(44.dp).clip(ControlShape).background(Surface, ControlShape)
+                            .border(1.dp, Border, ControlShape)
+                            .semantics {
+                                contentDescription = if (unreadCount > 0) "Notifications, $unreadCount unread" else "Notifications"
+                                if (dndOn) stateDescription = "Do Not Disturb, $dndLabel"
+                            },
+                    ) {
+                        Icon(
+                            painterResource(if (dndOn) R.drawable.lucide_bell_off else R.drawable.lucide_bell),
+                            null,
+                            Modifier.size(19.dp),
+                            tint = if (dndOn) TextMuted.copy(alpha = 0.65f) else TextMuted,
+                        )
+                    }
+                }
+                if (unreadCount > 0) Box(
+                    Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp)
+                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                        .background(if (dndOn) Border else Terracotta, CircleShape)
+                        .border(2.dp, Blackout, CircleShape)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .clearAndSetSemantics {},
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(if (unreadCount > 99) "99+" else "$unreadCount", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, style = TabularNumbers)
+                }
+            }
+            if (state.account.feedbackTeam) {
+                val feedbackSelected = state.feedbackShown || state.visit != null
+                val waiting = state.feedbackWaiting
+                val feedbackTooltip = if (waiting > 0) "Feedback ($waiting waiting)" else "Feedback"
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    LabelTooltip(feedbackTooltip) {
+                        IconButton(
+                            { viewModel.openFeedbackInbox(); closeNavigation?.invoke() },
+                            Modifier.size(44.dp).clip(ControlShape)
+                                .background(if (feedbackSelected) TerracottaWash else Surface, ControlShape)
+                                .border(1.dp, if (feedbackSelected) TerracottaBorder else Border, ControlShape)
+                                .semantics {
+                                    contentDescription = if (waiting > 0) "Feedback, $waiting ${if (waiting == 1) "conversation" else "conversations"} waiting for a reply" else "Feedback"
+                                    if (feedbackSelected) selected = true
+                                },
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.lucide_life_buoy),
+                                null,
+                                Modifier.size(19.dp),
+                                tint = if (feedbackSelected) TerracottaBright else TextMuted,
+                            )
+                        }
+                    }
+                    if (waiting > 0) Box(
+                        Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp)
+                            .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                            .background(Terracotta, CircleShape)
+                            .border(2.dp, Blackout, CircleShape)
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .clearAndSetSemantics {},
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(if (waiting > 99) "99+" else "$waiting", color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold, style = TabularNumbers)
+                    }
+                }
+            }
+        }
+        ActivityInboxModal(shown = activityOpen, onDismiss = { activityOpen = false }, viewModel = viewModel, onOpened = { closeNavigation?.invoke() })
+      }
     }
 }
 
@@ -1245,7 +1343,6 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     viewModel: CaperViewModel,
     show: (Overlay) -> Unit,
     joinVoice: (Channel) -> Unit,
-    leaveVoice: () -> Unit,
     closeNavigation: (() -> Unit)?,
 ) {
     val channelVoice = channel.joined && BuildConfig.ENABLE_NATIVE_VOICE
@@ -1259,8 +1356,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
         if (channel.joined && BuildConfig.ENABLE_NATIVE_VOICE && available == null) viewModel.checkVoiceAvailability(channel)
     }
     val openChannel: () -> Unit = { viewModel.selectChannel(channel); closeNavigation?.invoke() }
-    // The channel's row. In a voice card the whole card opens the chat, so the row itself doesn't.
-    val row: @Composable () -> Unit = {
+    Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().height(48.dp).clip(MaterialTheme.shapes.small)
                 .background(if (selected) TerracottaWash else Color.Transparent),
@@ -1268,8 +1364,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
         ) {
             // The press starts at the row's edge; only the content is inset.
             Row(Modifier.weight(1f).fillMaxHeight().alpha(if (channelMuted) MUTED_ALPHA else 1f)
-                .then(if (kind == RowVoice.QUIET) Modifier.clickable(onClickLabel = "Preview".takeUnless { channel.joined }, role = Role.Button, onClick = openChannel) else Modifier).padding(start = 9.dp)
-                // In a voice card this merges into the card, which opens the chat instead.
+                .clickable(onClickLabel = "Preview".takeUnless { channel.joined }, role = Role.Button, onClick = openChannel).padding(start = 9.dp)
                 // The lock icon is decorative: a private channel says so (web: ", private").
                 .semantics {
                     if (selected) this.selected = true
@@ -1283,15 +1378,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 Spacer(Modifier.width(9.dp)); Text(channel.name, Modifier.weight(1f), color = if (selected) Text else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (unread) Box(Modifier.padding(horizontal = 6.dp).size(6.dp).background(Text, CircleShape).semantics { contentDescription = "Unread activity" })
                 if (ownMute) MutedBell(Modifier.padding(horizontal = 6.dp))
-                // A live room's row ends with a waveform and its count, your call's with its status and timer.
-                when (kind) {
-                    RowVoice.ROOM -> LiveVoiceCount(people.size)
-                    // The ⋯ button's own inset spaces it from the menu; the name gives way first.
-                    RowVoice.CALL -> CallStatus(voice!!, callStartedAt, Modifier.padding(start = 6.dp))
-                    RowVoice.QUIET -> Unit
-                }
             }
-            // Touch keeps a quiet row's one-tap join in view; a live room's card has its Join.
+            // Quiet rows keep their one-tap headphones join; live channels carry presence + Join in their nested sub-row below.
             if (channelVoice && kind == RowVoice.QUIET) RowVoiceJoin(channel.name, joinAction,
                 { joinVoice(channel) }) { viewModel.prepareVoiceJoin(channel) }
             val canInvite = spaceBits.holds(Permission.CREATE_INVITES)
@@ -1321,18 +1409,32 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 }
             }
         }
-    }
-    Column(Modifier.fillMaxWidth()) {
-        // In its place in the list: your call's row grows into your call card, a live room's gains who is there and Join.
         when (kind) {
-            RowVoice.CALL -> RowCallCard(voice!!, account, narrow = closeNavigation != null, open = openChannel, leave = leaveVoice,
-                Modifier.padding(vertical = 4.dp), row = row)
-            RowVoice.ROOM -> RowRoomCard(
-                LiveRoom(channel, people), joinAction,
-                roomStartedAt, open = openChannel, join = { joinVoice(channel) },
-                prepare = { viewModel.prepareVoiceJoin(channel) }, Modifier.padding(vertical = 4.dp), row = row,
+            RowVoice.CALL -> ChannelVoiceSubRow(
+                channelName = channel.name,
+                people = people,
+                isOwnCall = true,
+                sessionStartedAt = callStartedAt,
+                voice = voice,
+                account = account,
+                joinAction = null,
+                open = openChannel,
+                join = {},
+                prepare = {},
             )
-            RowVoice.QUIET -> row()
+            RowVoice.ROOM -> ChannelVoiceSubRow(
+                channelName = channel.name,
+                people = people,
+                isOwnCall = false,
+                sessionStartedAt = roomStartedAt,
+                voice = null,
+                account = account,
+                joinAction = joinAction,
+                open = openChannel,
+                join = { joinVoice(channel) },
+                prepare = { viewModel.prepareVoiceJoin(channel) },
+            )
+            RowVoice.QUIET -> Unit
         }
         NotificationSaveError(notificationError, Modifier.padding(start = 35.dp)) { viewModel.dismissNotificationError(channelKey(channel.id)) }
     }
@@ -1471,14 +1573,12 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             Column(Modifier.fillMaxSize()) {
             Column(Modifier.weight(if (state.account == null) 1f else clampedShare).verticalScroll(rememberScrollState())) {
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-            // Voice with no row in this list (your call elsewhere, a visited channel's room) sits above
-            // Channels; listed channels show theirs in place. Joining keeps the chat being read.
+            // Visited feedback channel's live room sits above Channels when it has no row here.
+            // Your active call always lives in the attached voice drawer inside AccountBar.
             LiveNowSection(
-                state, voice, pendingVoiceJoin, narrow = closeNavigation != null, joinVoice = joinVoice, prepareVoice = viewModel::prepareVoiceJoin,
+                state, voice, pendingVoiceJoin, joinVoice = joinVoice, prepareVoice = viewModel::prepareVoiceJoin,
                 // A visited channel's room is the conversation already open.
                 openChannel = { if (state.visit?.channelId != it.id) viewModel.selectChannel(it); closeNavigation?.invoke() },
-                openCall = { viewModel.openVoiceChannel(voice) { closeNavigation?.invoke() } },
-                leaveVoice = leaveVoice,
             )
             if (browsing) OutlinedTextField(channelQuery, { channelQuery = it }, Modifier.fillMaxWidth().padding(top = 8.dp).browseSwipeExcluded(LocalBrowseDrawer.current), singleLine = true, label = { Text("Search channels") })
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1586,7 +1686,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                         notifiable = state.account != null && !detail.space.demo,
                         settings = settings, now = now, notificationSaving = state.notificationSaving,
                         notificationError = state.notificationErrors[channelKey(channel.id)],
-                        viewModel = viewModel, show = show, joinVoice = joinVoice, leaveVoice = leaveVoice, closeNavigation = closeNavigation,
+                        viewModel = viewModel, show = show, joinVoice = joinVoice, closeNavigation = closeNavigation,
                     )
                 } }
             }
@@ -1738,7 +1838,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
         }
         // Voice errors keep their panel above the account bar, with a dismiss button.
         (voicePermissionError ?: voice.error)?.let { error -> VoiceErrorBanner(error, dismissVoicePermissionError) }
-        if (showAccountBar) AccountBar(state, voice, viewModel, show, closeNavigation = closeNavigation)
+        if (showAccountBar) AccountBar(state, voice, viewModel, show, leaveVoice = leaveVoice, closeNavigation = closeNavigation)
     }
 }
 
@@ -1977,7 +2077,7 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
     }
 }
 
-@Composable private fun AccountAvatar(state: AppUiState, viewModel: CaperViewModel, dnd: Boolean = false) {
+@Composable private fun AccountAvatar(state: AppUiState, viewModel: CaperViewModel, dnd: Boolean = false, speaking: Boolean = false) {
     val name = state.account?.displayName ?: "Guest"
     // Web: account spaces show the server's presence for you; General and guests show local presence.
     val accountPresence = state.account != null && state.selectedSpace?.space?.demo == false
@@ -1986,7 +2086,14 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
         while (true) { local = viewModel.localPresence(); kotlinx.coroutines.delay(1_000) }
     }
     Box {
-        Avatar(name, 30.dp, avatarId = state.account?.avatarId, avatarAsset = state.account?.avatarAsset, avatarUrl = state.account?.avatarUrl)
+        Avatar(
+            name, 30.dp,
+            avatarId = state.account?.avatarId,
+            speaking = speaking,
+            avatarAsset = state.account?.avatarAsset,
+            avatarUrl = state.account?.avatarUrl,
+            voiceRing = speaking,
+        )
         PresenceDot(if (accountPresence) state.presence[state.account?.id] else local,
             live = !accountPresence || state.presenceLive, SurfaceRaised, Modifier.align(Alignment.BottomEnd))
         // Do Not Disturb: a moon on the avatar's top corner (the account bar names it).
@@ -2009,81 +2116,105 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     if (status == null) "Status unavailable"
     else status.replaceFirstChar { it.uppercase() } + if (live) "" else " (last known; reconnecting)"
 
-@Composable private fun AccountBar(state: AppUiState, voice: VoiceState, viewModel: CaperViewModel, show: (Overlay) -> Unit, narrow: Boolean = false, closeNavigation: (() -> Unit)? = null) {
-    val context = LocalContext.current
-    val view = LocalView.current
+@Composable private fun AccountBar(
+    state: AppUiState,
+    voice: VoiceState,
+    viewModel: CaperViewModel,
+    show: (Overlay) -> Unit,
+    leaveVoice: () -> Unit,
+    narrow: Boolean = false,
+    closeNavigation: (() -> Unit)? = null,
+) {
     // Do Not Disturb's end label while it is on (it turns off by itself at the end).
     val dndLabel = state.account?.let { rememberDndLabel(state.notificationSettings?.pausedUntil) }
+    val inCall = inVoice(voice)
+    val voicePending = voice.phase == VoiceState.Phase.CONNECTING || voice.phase == VoiceState.Phase.RECONNECTING
+    val cardBorder = when {
+        !inCall -> Border
+        voicePending -> LiveCallAmberBorder
+        else -> LiveCallBorder
+    }
+    val selfSpeaking = inCall && !voice.muted && voice.selfId != null && voice.selfId in voice.speakingParticipants
+    var profileMenuOpen by remember { mutableStateOf(false) }
     // "Update available" above the account bar, as on desktop.
     val updateAvailable by viewModel.phoneUpdate.available.collectAsStateWithLifecycle()
     if (updateAvailable) UpdateAvailableButton(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp))
     // Match the one-line Material composer and its bottom inset, retaining touch targets.
-    Surface(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (updateAvailable) 8.dp else 12.dp, bottom = 16.dp), color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {
-      Column {
-        // Signed in, the panel grows upward: Notifications and (feedback team only) Feedback sit above the account row.
-        if (state.account != null) {
-            Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp)) {
-                ActivityInboxEntry(viewModel, Modifier) { closeNavigation?.invoke() }
-                if (state.account.feedbackTeam) {
-                    val feedbackSelected = state.feedbackShown || state.visit != null
-                    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(MaterialTheme.shapes.small)
-                        .background(if (feedbackSelected) TerracottaWash else Color.Transparent)
-                        .clickable(role = Role.Button) { viewModel.openFeedbackInbox(); closeNavigation?.invoke() }
-                        .semantics { if (feedbackSelected) selected = true }
-                        .padding(horizontal = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(painterResource(R.drawable.lucide_life_buoy), null, Modifier.size(17.dp), tint = if (feedbackSelected) TerracottaBright else TextMuted)
-                        Spacer(Modifier.width(9.dp))
-                        Text("Feedback", Modifier.weight(1f), color = Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        if (state.feedbackWaiting > 0) {
-                            Text(state.feedbackWaiting.toString(),
-                                Modifier.padding(start = 6.dp).background(Terracotta, CircleShape)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    .clearAndSetSemantics { contentDescription = "${state.feedbackWaiting} feedback ${if (state.feedbackWaiting == 1) "conversation" else "conversations"} waiting for a reply" },
-                                color = Text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    Surface(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (updateAvailable) 8.dp else 12.dp, bottom = 16.dp),
+        color = SurfaceRaised,
+        shape = CardShape,
+        border = BorderStroke(1.dp, cardBorder),
+    ) {
+        Column {
+            if (inCall) {
+                AttachedVoiceDrawer(
+                    voice = voice,
+                    account = state.account,
+                    otherSpaceName = voiceDrawerOtherSpaceName(voice, state.selectedSpace?.space?.id),
+                    sessionStartedAt = callSessionStartedAt(state, voice),
+                    narrow = narrow,
+                    open = { viewModel.openVoiceChannel(voice) { closeNavigation?.invoke() } },
+                    leave = leaveVoice,
+                )
+                Box(Modifier.fillMaxWidth().height(1.dp).background(if (voicePending) LiveCallAmberBorder else LiveCallBorder))
+            }
+            Row(Modifier.height(56.dp).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    BoxWithConstraints(
+                        Modifier.fillMaxSize().clip(MaterialTheme.shapes.small)
+                            .clickable(role = Role.Button) {
+                                if (state.account == null) viewModel.showLogin()
+                                else {
+                                    profileMenuOpen = true
+                                    viewModel.refreshNotificationSettings()
+                                }
+                            }
+                            .semantics {
+                                contentDescription = if (state.account == null) "Sign in to edit your profile"
+                                    else "Status and profile for ${state.account.displayName ?: "Guest"}" + (dndLabel?.let { ", Do Not Disturb, $it" } ?: "")
+                            }
+                            .padding(start = 6.dp, end = 4.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        // Web: where the controls would leave the name a letter or two ("F…"), the
+                        // avatar shows alone; the button above still names the account.
+                        val nameFits = maxWidth >= 30.dp + 7.dp + 44.dp
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AccountAvatar(state, viewModel, dnd = dndLabel != null, speaking = selfSpeaking)
+                            if (nameFits) {
+                                Spacer(Modifier.width(7.dp))
+                                Column {
+                                    Text(state.account?.displayName ?: "Guest", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    if (dndLabel != null) Text("Do Not Disturb", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = TextMuted)
+                                }
+                            }
                         }
+                    }
+                    if (state.account != null) {
+                        ProfileStatusMenu(
+                            expanded = profileMenuOpen,
+                            onDismiss = { profileMenuOpen = false },
+                            state = state,
+                            viewModel = viewModel,
+                            onEditProfile = { show(Overlay.Profile) },
+                        )
+                    }
+                }
+                // Phones use the attached voice drawer's Mute/Deafen controls and Settings → Voice & audio → Audio test for devices/volume.
+                if (!narrow && BuildConfig.ENABLE_NATIVE_VOICE) {
+                    // Web: mute and deafen wait while the Audio test holds the microphone.
+                    AudioSplitControl(input = true, voice = voice)
+                    AudioSplitControl(input = false, voice = voice)
+                }
+                LabelTooltip("User Settings") {
+                    val interactions = remember { MutableInteractionSource() }
+                    IconButton({ show(Overlay.Settings) }, Modifier.size(40.dp).then(LocalSettingsFocus.current?.let { Modifier.focusRequester(it) } ?: Modifier), interactionSource = interactions) {
+                        Icon(painterResource(R.drawable.lucide_settings), "User Settings", Modifier.size(18.dp).iconMotion(IconMotion.Gear, interactions), tint = TextMuted)
                     }
                 }
             }
-            HorizontalDivider(Modifier.padding(top = 4.dp), color = Border)
         }
-        Row(Modifier.height(56.dp).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().clip(MaterialTheme.shapes.small)
-                .clickable(role = Role.Button) { if (state.account == null) viewModel.showLogin() else show(Overlay.Profile) }
-                .semantics {
-                    contentDescription = if (state.account == null) "Sign in to edit your profile"
-                        else "Edit profile for ${state.account.displayName ?: "Guest"}" + (dndLabel?.let { ", Do Not Disturb, $it" } ?: "")
-                }
-                .padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
-                // Web: where the controls would leave the name a letter or two ("F…"), the
-                // avatar shows alone; the button above still names the account.
-                val nameFits = maxWidth >= 30.dp + 7.dp + 44.dp
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AccountAvatar(state, viewModel, dnd = dndLabel != null)
-                    if (nameFits) {
-                        Spacer(Modifier.width(7.dp))
-                        Column {
-                            Text(state.account?.displayName ?: "Guest", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            if (dndLabel != null) Text("Do Not Disturb", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = TextMuted)
-                        }
-                    }
-                }
-            }
-            // Phones use the call card's controls and Settings → Voice & audio → Audio test for devices/volume.
-            if (!narrow && BuildConfig.ENABLE_NATIVE_VOICE) {
-                // Web: mute and deafen wait while the Audio test holds the microphone.
-                AudioSplitControl(input = true, voice = voice)
-                AudioSplitControl(input = false, voice = voice)
-            }
-            if (state.account != null) DoNotDisturbButton(state, viewModel)
-            LabelTooltip("User Settings") {
-                val interactions = remember { MutableInteractionSource() }
-                IconButton({ show(Overlay.Settings) }, Modifier.size(40.dp).then(LocalSettingsFocus.current?.let { Modifier.focusRequester(it) } ?: Modifier), interactionSource = interactions) {
-                    Icon(painterResource(R.drawable.lucide_settings), "User Settings", Modifier.size(18.dp).iconMotion(IconMotion.Gear, interactions), tint = TextMuted)
-                }
-            }
-        }
-      }
     }
 }
 
