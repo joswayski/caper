@@ -101,7 +101,7 @@ import Observation
             return MainActor.assumeIsolated {
                 guard let sheet else { return nil }
                 let width = sheet.view.bounds.width > 0 ? sheet.view.bounds.width : self?.view.window?.bounds.width ?? 390
-                return min(sheet.fittingHeight(width: width), maximum)
+                return min(sheet.cachedFittingHeight(width: width), maximum)
             }
         }
         sheet.sheetPresentationController?.detents = [fit, .large()]
@@ -126,19 +126,56 @@ import Observation
     private(set) var display: WhatsNewDisplay
     /// Kept across renders so its "Copied" feedback and focus survive.
     private let version = UIKitVersionControl()
+    /// Pinned under the notes, so a long list never hides it.
+    private var done: UIButton!
+    /// The fit detent's last measurement. Measuring lays out every note, and
+    /// the sheet resolves its detents many times while it moves.
+    private var fitted: (width: CGFloat, height: CGFloat)?
+    private var horizontalInsets: (CGFloat, CGFloat)?
     init(notes: WhatsNewModel, display: WhatsNewDisplay, close: @escaping () -> Void) {
         self.notes = notes; self.display = display; super.init(title: "What’s new", closeLabel: "Close What’s new", close: close)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     /// Done, a swipe down or a tap outside closes it.
     override var showsCloseButton: Bool { false }
-    override func viewDidLoad() { super.viewDidLoad(); view.accessibilityIdentifier = "whats-new"; observe() }
-    /// The fit detent measures inside the safe area, which the sheet learns once it is on screen.
+    override func viewDidLoad() {
+        super.viewDidLoad(); view.accessibilityIdentifier = "whats-new"
+        // A normal-width button on the trailing edge, as on Android and web,
+        // rather than a full-width bar that outweighs a short note.
+        done = Self.button(display.automatic ? "Got it" : "Done", primary: true, action: close)
+        done.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
+        done.translatesAutoresizingMaskIntoConstraints = false
+        let footer = UIView(), rule = UIView()
+        rule.backgroundColor = UIColor(CaperTheme.border); rule.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(rule); footer.addSubview(done)
+        NSLayoutConstraint.activate([
+            rule.topAnchor.constraint(equalTo: footer.topAnchor), rule.heightAnchor.constraint(equalToConstant: 1),
+            rule.leadingAnchor.constraint(equalTo: footer.leadingAnchor), rule.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            done.topAnchor.constraint(equalTo: rule.bottomAnchor, constant: 12),
+            done.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -12),
+            done.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
+        ])
+        setFooter(footer)
+        observe()
+    }
+    /// The fit detent measures inside the safe area, which the sheet learns
+    /// once it is on screen. Only the side insets change what fits: the top
+    /// one changes on every frame of a drag.
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        let insets = (view.safeAreaInsets.left, view.safeAreaInsets.right)
+        guard horizontalInsets.map({ $0 != insets }) ?? true else { return }
+        horizontalInsets = insets; fitted = nil
         if view.window != nil, let sheet = sheetPresentationController { sheet.animateChanges { sheet.invalidateDetents() } }
     }
+    func cachedFittingHeight(width: CGFloat) -> CGFloat {
+        if let fitted, fitted.width == width { return fitted.height }
+        let height = fittingHeight(width: width)
+        fitted = (width, height)
+        return height
+    }
     override func render() {
+        fitted = nil
         if display.releases == nil, let next = notes.presentation, next.id == display.id { display = next }
         body.arrangedSubviews.forEach { body.removeArrangedSubview($0); $0.removeFromSuperview() }
         let face = UIImageView(image: UIImage(named: "caper-face", in: caperResourceBundle, compatibleWith: nil))
@@ -163,31 +200,28 @@ import Observation
                 }
             }
             // Like captures: one list under the installed version; only older releases name theirs.
-            for release in releases {
+            for (index, release) in releases.enumerated() {
                 // Web's spacing: the link 6 above its highlights, each title
-                // 4 above its text, 12 between highlights, 20 around the rule.
+                // 4 above its text, 12 between highlights, 20 around the rule
+                // between releases (the footer's rule follows the last).
+                if index > 0 {
+                    if let last = body.arrangedSubviews.last { body.setCustomSpacing(20, after: last) }
+                    let rule = UIView(); rule.backgroundColor = UIColor(CaperTheme.border); rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+                    body.addArrangedSubview(rule); body.setCustomSpacing(20, after: rule)
+                }
                 if release.revision != notes.revision {
                     let source = link(release.version.map { "Version \($0)" } ?? String(release.revision.prefix(7)),
                                       url: URL(string: "https://github.com/joswayski/caper/commit/\(release.revision)"))
                     body.addArrangedSubview(source); body.setCustomSpacing(6, after: source)
                 }
                 if !release.highlights.isEmpty { body.addArrangedSubview(Self.selectable(release.highlights)) }
-                if let last = body.arrangedSubviews.last { body.setCustomSpacing(20, after: last) }
-                let rule = UIView(); rule.backgroundColor = UIColor(CaperTheme.border); rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
-                body.addArrangedSubview(rule); body.setCustomSpacing(20, after: rule)
             }
         } else if notes.loading { body.addArrangedSubview(Self.label("Loading release highlights…")) }
         else if let error = notes.error {
             body.addArrangedSubview(Self.label(error, error: true))
             body.addArrangedSubview(Self.button("Retry") { [notes] in Task { await notes.refresh() } })
         }
-        // A normal-width button on the trailing edge, as on Android and web,
-        // rather than a full-width bar that outweighs a short note.
-        let done = Self.button(display.automatic ? "Got it" : "Done", primary: true, action: close)
-        done.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
-        done.setContentHuggingPriority(.required, for: .horizontal)
-        let spacer = UIView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        body.addArrangedSubview(UIStackView(arrangedSubviews: [spacer, done]))
+        done.configuration?.title = display.automatic ? "Got it" : "Done"
         if view.window != nil, let sheet = sheetPresentationController { sheet.animateChanges { sheet.invalidateDetents() } }
     }
     /// A release's notes can be selected and copied, like text on web: one

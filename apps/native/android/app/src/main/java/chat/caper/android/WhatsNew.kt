@@ -71,6 +71,12 @@ internal class WhatsNewClient(context: Context, private val api: CaperApi) {
     state: WhatsNewUi, displayed: WhatsNewSnapshot?, automatic: Boolean, retry: () -> Unit, close: () -> Unit,
 ) = CaperDialog(
     "What’s new", close, heroIcon = R.drawable.caper_face, showClose = false,
+    // Pinned under the notes, so a long list never hides it.
+    footer = {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp), horizontalArrangement = Arrangement.End) {
+            Button(close) { Text(if (automatic) "Got it" else "Done") }
+        }
+    },
     // Like the update review on desktop: the installed version right under the title.
     subtitle = {
         val version = "Installed version ${BuildConfig.VERSION_NAME}"
@@ -97,7 +103,9 @@ internal class WhatsNewClient(context: Context, private val api: CaperApi) {
         // Release notes can be selected and copied, like text on web: one selection
         // container for the whole list, so a selection runs from one highlight into the next.
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            releases.forEach { release ->
+            releases.forEachIndexed { index, release ->
+                // Between releases; the footer's rule follows the last.
+                if (index > 0) HorizontalDivider(color = Border)
                 // Like captures: one list under the installed version; only older releases name theirs.
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (release.revision != BuildConfig.SOURCE_REVISION) DisableSelection {
@@ -110,12 +118,8 @@ internal class WhatsNewClient(context: Context, private val api: CaperApi) {
                         }
                     }
                 }
-                HorizontalDivider(color = Border)
             }
         }
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Button(close) { Text(if (automatic) "Got it" else "Done") }
     }
 }
 
