@@ -48,17 +48,24 @@ class RunnerRoutingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
-    def test_quarantined_desktops_stay_hosted_even_when_online_and_enabled(self):
+    def test_enabled_online_desktops_route_self_hosted(self):
         for event in ("push", "workflow_dispatch"):
             with self.subTest(event=event):
                 self.assertEqual(
                     self.route(EVENT=event),
-                    {"windows": "false", "linux": "false", "linux_arm": "true"},
+                    {"windows": "true", "linux": "true", "linux_arm": "true"},
                 )
 
-    def test_linux_arm_routes_fail_closed(self):
+    def test_each_route_uses_its_own_switch_and_label(self):
+        outputs = self.route(
+            WINDOWS="off",
+            RUNNER_RESPONSE=json.dumps({"runners": [{"status": "online", "labels": [{"name": "josewin"}]}]}),
+        )
+        self.assertEqual(outputs, {"windows": "false", "linux": "false", "linux_arm": "false"})
+
+    def test_self_hosted_routes_fail_closed(self):
         for overrides in (
-            {"MAC": "off"},
+            {"MAC": "off", "WINDOWS": "off", "LINUX": "off"},
             {"EVENT": "pull_request"},
             {"REF": "refs/heads/feature"},
             {"ATTEMPT": "2"},
@@ -68,7 +75,7 @@ class RunnerRoutingTests(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides):
                 outputs = self.route(**overrides)
-                self.assertEqual(outputs["linux_arm"], "false")
+                self.assertEqual(outputs, {"windows": "false", "linux": "false", "linux_arm": "false"})
 
     def test_fallback_never_cancels_unfinished_local_mac_work(self):
         workflow = WORKFLOW.with_name("mac-runner-fallback.yml")

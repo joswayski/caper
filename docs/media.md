@@ -4701,12 +4701,10 @@ releases retain their automatic `main` triggers. Coordinate these jobs with
 manual testing on the physical Mac, since the VMs share its CPU, memory and disk.
 
 `.github/workflows/mac-route.yml` selects only Windows/Linux runners.
-`SELF_HOSTED_MAC` controls its Linux arm64 VM selection, not macOS routing.
-Windows and Linux x64 jobs
-are explicitly quarantined to GitHub-hosted runners after lost runner
-communication, whatever `SELF_HOSTED_WINDOWS`/`SELF_HOSTED_LINUX` say; removing a
-quarantine takes a change to that workflow after the host is recovered and a
-complete native build passes. Host recovery is in the infrastructure runbooks
+`SELF_HOSTED_MAC` controls its Linux arm64 VM selection, not macOS routing;
+`SELF_HOSTED_WINDOWS`/`SELF_HOSTED_LINUX` control the Windows PC's `josewin`
+runners and `joselinux` VM. To keep jobs off a host that is misbehaving, set
+its variable to `off`. Host recovery is in the infrastructure runbooks
 ([Mac](https://github.com/joswayski/infrastructure/blob/main/docs/mac-ci-runner.md),
 [Windows/Linux](https://github.com/joswayski/infrastructure/blob/main/docs/windows-ci-runner.md)):
 do not start recovery while jobs or manual tests are active. Use

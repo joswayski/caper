@@ -4,13 +4,10 @@ name: Choose Linux and Windows runners
 # (joswayski/infrastructure: the Mac, label "josemac" and, for linux/arm64 image
 # builds in its Linux VM, "joselinux-arm", see docs/mac-ci-runner.md; the
 # Windows PC, labels "josewin" and "joselinux", see docs/windows-ci-runner.md).
-# Windows and Linux x64 runners are quarantined after lost runner
-# communication: the windows and linux outputs stay false until recovery is
-# verified. The Mac's VMs were rebuilt on Xcode 27.1 on October 31, 2026.
 # See docs/media.md, "Native distribution and acceptance".
 # macOS jobs select josemac-ui/josemac-sim directly in their workflows and
 # never fall back to cloud Macs. This router only selects Windows/Linux jobs.
-# The Linux arm64 output is 'true' only when all of these hold:
+# Each output is 'true' only when all of these hold:
 #   - the repository variable (SELF_HOSTED_MAC for the Mac's Linux VM,
 #     SELF_HOSTED_WINDOWS or SELF_HOSTED_LINUX) is "on" (the kill switch),
 #   - the run is a push or manual run on main (never a pull request or fork),
@@ -63,11 +60,7 @@ jobs:
           fi
           route() { # output enabled label description
             local output="$1" enabled="$2" label="$3" what="$4" use=false reason online
-            if [[ "$output" == linux ]]; then
-              reason="Linux x64 runners are quarantined after lost runner communication"
-            elif [[ "$output" == windows ]]; then
-              reason="Windows runners are quarantined after lost runner communication"
-            elif [[ "$enabled" != on ]]; then
+            if [[ "$enabled" != on ]]; then
               reason="its repository variable is not 'on'"
             elif [[ "$EVENT" != push && "$EVENT" != workflow_dispatch ]] || [[ "$REF" != refs/heads/main ]]; then
               reason="only pushes and manual runs on main use self-hosted runners"
