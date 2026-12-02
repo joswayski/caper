@@ -190,8 +190,16 @@ private val FrameSide = 112.dp
         }
     }
     if (!hasPicture) {
-        IconButton(onClick = { draft.regenerate() }, enabled = !busy) {
-            Icon(painterResource(R.drawable.lucide_rotate_ccw), "Regenerate avatar", Modifier.size(20.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = draft::previousMascot, enabled = !busy && draft.canGoBack) {
+                Icon(painterResource(R.drawable.lucide_chevron_left), "Previous avatar", Modifier.size(20.dp))
+            }
+            IconButton(onClick = { draft.regenerate() }, enabled = !busy) {
+                Icon(painterResource(R.drawable.lucide_rotate_ccw), "Regenerate avatar", Modifier.size(20.dp))
+            }
+            IconButton(onClick = draft::nextMascot, enabled = !busy && draft.canGoForward) {
+                Icon(painterResource(R.drawable.lucide_chevron_right), "Next avatar", Modifier.size(20.dp))
+            }
         }
     }
 }

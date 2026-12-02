@@ -14,6 +14,10 @@ public final class ProfileEditDraft {
     public private(set) var preparedPicture: PreparedPicture?
     public private(set) var stagedAsset: String?
     public private(set) var saving = false
+    /// Every mascot shown this visit, so Back and Forward return to one the
+    /// person liked, and which of them is showing.
+    private var mascots: [Int] = []
+    private var mascotAt = 0
 
     public init(account: Account) {
         baseline = account
@@ -22,6 +26,7 @@ public final class ProfileEditDraft {
         avatarId = account.avatarId
         avatarAsset = account.avatarAsset
         avatarPicture = account.avatarPicture
+        mascots = CaperAvatar.index(for: account.avatarId).map { [$0] } ?? []
     }
 
     public var avatarChanged: Bool {
@@ -60,11 +65,26 @@ public final class ProfileEditDraft {
         avatarPicture = nil
     }
 
+    /// A new mascot goes to the end of the visited list, so none is lost by going back first.
     public func regenerate() {
         guard !saving else { return }
         let previous = CaperAvatar.index(for: avatarId)
         let candidate = Int.random(in: 0..<(previous == nil ? 800 : 799))
-        avatarId = previous.map { candidate >= $0 ? candidate + 1 : candidate } ?? candidate
+        mascots.append(previous.map { candidate >= $0 ? candidate + 1 : candidate } ?? candidate)
+        showMascot(mascots.count - 1)
+    }
+
+    public var canGoBack: Bool { mascotAt > 0 }
+    public var canGoForward: Bool { mascotAt < mascots.count - 1 }
+
+    public func previousMascot() { if canGoBack { showMascot(mascotAt - 1) } }
+
+    public func nextMascot() { if canGoForward { showMascot(mascotAt + 1) } }
+
+    private func showMascot(_ index: Int) {
+        guard !saving else { return }
+        mascotAt = index
+        avatarId = mascots[index]
         removePicture()
     }
 

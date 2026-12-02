@@ -92,6 +92,8 @@ private final class NonInteractiveLabel: NSTextField {
         return view
     }()
     private var regenerate: AppKitKitButton!
+    private var previousMascot: AppKitKitButton!
+    private var nextMascot: AppKitKitButton!
     private var save: AppKitKitButton!
     private var data: Data?
     override var dismissDisabled: Bool { state.saving }
@@ -124,7 +126,14 @@ private final class NonInteractiveLabel: NSTextField {
         ])
         regenerate = AppKitKitButton("Regenerate avatar") { [state] in if !state.busy { state.draft?.regenerate() } }
         regenerate.setAccessibilityIdentifier("regenerate-avatar"); regenerate.toolTip = "Generate a new random avatar"
-        let pictures = AppKitKit.stack([picture, regenerate], spacing: 12)
+        // Back and Forward through the mascots shown this visit.
+        previousMascot = AppKitKitButton("", icon: "chevron.left") { [state] in if !state.busy { state.draft?.previousMascot() } }
+        previousMascot.setAccessibilityLabel("Previous avatar"); previousMascot.toolTip = "Previous avatar"
+        previousMascot.setAccessibilityIdentifier("previous-avatar")
+        nextMascot = AppKitKitButton("", icon: "chevron.right") { [state] in if !state.busy { state.draft?.nextMascot() } }
+        nextMascot.setAccessibilityLabel("Next avatar"); nextMascot.toolTip = "Next avatar"
+        nextMascot.setAccessibilityIdentifier("next-avatar")
+        let pictures = AppKitKit.stack([picture, previousMascot, regenerate, nextMascot], spacing: 12)
         for (field, title) in [(username, "Username"), (displayName, "Display name")] {
             field.delegate = self; field.setAccessibilityLabel(title)
         }
@@ -180,6 +189,8 @@ private final class NonInteractiveLabel: NSTextField {
         error.stringValue = state.error ?? (state.pictureBusy ? "Preparing picture…" : ""); error.isHidden = error.stringValue.isEmpty
         unsaved.isHidden = !draft.hasChanges; save.isEnabled = state.canSave; save.title = state.saving ? "Saving…" : "Save profile"
         header.close.isEnabled = !state.saving; picture.isEnabled = !state.busy; regenerate.isEnabled = !state.busy; regenerate.isHidden = state.hasPicture
+        previousMascot.isEnabled = !state.busy && draft.canGoBack; previousMascot.isHidden = state.hasPicture
+        nextMascot.isEnabled = !state.busy && draft.canGoForward; nextMascot.isHidden = state.hasPicture
         badge.layer?.borderColor = AppKitKit.surface.cgColor
         badge.layer?.backgroundColor = (state.busy ? AppKitKit.border : AppKitKit.action).cgColor
         pencil.contentTintColor = state.busy ? AppKitKit.muted : AppKitKit.onAction
@@ -457,6 +468,8 @@ struct NativeProfileForm: UIViewControllerRepresentable {
     private let badge = UIView()
     private let pencil = UIImageView(image: UIKitVoiceControls.icon("pencil", size: 15))
     private var regenerate: UIButton!
+    private var previousMascot: UIButton!
+    private var nextMascot: UIButton!
     private var save: UIButton!
     private var data: Data?
     private var decoding: Task<Void, Never>?
@@ -494,7 +507,17 @@ struct NativeProfileForm: UIViewControllerRepresentable {
         ])
         regenerate = Self.button("Regenerate avatar") { [state] in if !state.busy { state.draft?.regenerate() } }; regenerate.accessibilityIdentifier = "regenerate-avatar"
         regenerate.configuration?.image = UIKitVoiceControls.icon("rotate-ccw", size: 16); regenerate.configuration?.imagePadding = 8
-        let pictures = UIStackView(arrangedSubviews: [picture, regenerate]); pictures.axis = .vertical; pictures.spacing = 12; pictures.alignment = .leading
+        // Back and Forward through the mascots shown this visit, either side of Regenerate.
+        previousMascot = Self.button("", icon: "chevron.left") { [state] in if !state.busy { state.draft?.previousMascot() } }
+        previousMascot.accessibilityLabel = "Previous avatar"; previousMascot.accessibilityIdentifier = "previous-avatar"
+        nextMascot = Self.button("", icon: "chevron.right") { [state] in if !state.busy { state.draft?.nextMascot() } }
+        nextMascot.accessibilityLabel = "Next avatar"; nextMascot.accessibilityIdentifier = "next-avatar"
+        for button in [previousMascot!, nextMascot!] {
+            button.configuration?.imagePadding = 0
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        }
+        let mascotRow = UIStackView(arrangedSubviews: [previousMascot, regenerate, nextMascot]); mascotRow.spacing = 8
+        let pictures = UIStackView(arrangedSubviews: [picture, mascotRow]); pictures.axis = .vertical; pictures.spacing = 12; pictures.alignment = .leading
         for (field, label) in [(username, "Username"), (displayName, "Display name")] {
             field.borderStyle = .roundedRect; field.delegate = self; field.accessibilityLabel = label
             field.font = UIFont(name: "Figtree-Regular", size: 14); field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -537,7 +560,10 @@ struct NativeProfileForm: UIViewControllerRepresentable {
         hint.text = nameError ?? "This is what people see in conversations."; hint.textColor = UIColor(nameError == nil ? CaperTheme.muted : CaperTheme.error)
         error.text = state.error ?? (state.pictureBusy ? "Preparing picture…" : nil); error.isHidden = error.text == nil
         unsaved.isHidden = !draft.hasChanges; save.isEnabled = state.canSave; save.configuration?.title = state.saving ? "Saving…" : "Save profile"
-        picture.isEnabled = !state.busy; regenerate.isEnabled = !state.busy; regenerate.isHidden = state.hasPicture
+        picture.isEnabled = !state.busy; regenerate.isEnabled = !state.busy
+        // The whole row hides with a custom picture, so it doesn't leave a gap.
+        previousMascot.isEnabled = !state.busy && draft.canGoBack; nextMascot.isEnabled = !state.busy && draft.canGoForward
+        previousMascot.superview?.isHidden = state.hasPicture
         badge.backgroundColor = UIColor(state.busy ? CaperTheme.border : CaperTheme.action)
         // The ink is baked into the image: a tinted template left the chalk badge blank on iPhone.
         pencil.image = UIKitVoiceControls.icon("pencil", size: 15)?

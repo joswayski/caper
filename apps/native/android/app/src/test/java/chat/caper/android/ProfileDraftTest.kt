@@ -42,6 +42,31 @@ class ProfileDraftTest {
         assertNull(draft.avatar()!!.expectedAvatarAsset)
     }
 
+    @Test fun `back and forward revisit regenerated mascots and regenerating keeps every one`() {
+        val draft = ProfileDraft(account.copy(avatarAsset = null, avatarUrl = null))
+        val random = Random(7)
+        assertFalse(draft.canGoBack)
+        draft.regenerate(random)
+        val first = draft.avatarId
+        draft.regenerate(random)
+        val second = draft.avatarId
+        draft.previousMascot()
+        draft.previousMascot()
+        assertEquals(17, draft.avatarId)
+        assertFalse(draft.canGoBack)
+        assertFalse(draft.pictureChanged)
+        draft.nextMascot()
+        assertEquals(first, draft.avatarId)
+        // Regenerating from the middle adds a third; the second is still ahead of the first.
+        draft.regenerate(random)
+        val third = draft.avatarId
+        assertFalse(draft.canGoForward)
+        draft.previousMascot()
+        assertEquals(second, draft.avatarId)
+        draft.nextMascot()
+        assertEquals(third, draft.avatarId)
+    }
+
     @Test fun `prepared photo stays local and keeps staged id until replaced or discarded`() {
         val directory = Files.createTempDirectory("profile-draft-test").toFile()
         try {

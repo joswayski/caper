@@ -49,6 +49,10 @@ pub struct Draft {
     pub uploaded: Arc<Mutex<Option<String>>>,
     pub preparing: Option<mpsc::Receiver<Preparation>>,
     pub confirm_discard: bool,
+    /// Every mascot shown this visit, so Back and Forward return to one the
+    /// person liked, and which of them is showing.
+    mascots: Vec<i32>,
+    mascot_at: usize,
 }
 
 impl Draft {
@@ -60,6 +64,8 @@ impl Draft {
             uploaded: Arc::default(),
             preparing: None,
             confirm_discard: false,
+            mascots: account.avatar_id.into_iter().collect(),
+            mascot_at: 0,
         }
     }
 
@@ -83,10 +89,39 @@ impl Draft {
         self.uploaded = Arc::default();
     }
 
+    /// A new mascot goes to the end of the visited list, so none is lost by
+    /// going back first.
     pub fn regenerate(&mut self) {
         // UUID entropy is local, and a nonzero offset guarantees a new mascot.
         let offset = (uuid::Uuid::new_v4().as_u128() % 799) as i32 + 1;
-        self.preview.avatar_id = Some((self.preview.avatar_id.unwrap_or(0) + offset) % 800);
+        self.mascots
+            .push((self.preview.avatar_id.unwrap_or(0) + offset) % 800);
+        self.show_mascot(self.mascots.len() - 1);
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.mascot_at > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.mascot_at + 1 < self.mascots.len()
+    }
+
+    pub fn previous_mascot(&mut self) {
+        if self.can_go_back() {
+            self.show_mascot(self.mascot_at - 1);
+        }
+    }
+
+    pub fn next_mascot(&mut self) {
+        if self.can_go_forward() {
+            self.show_mascot(self.mascot_at + 1);
+        }
+    }
+
+    fn show_mascot(&mut self, index: usize) {
+        self.mascot_at = index;
+        self.preview.avatar_id = Some(self.mascots[index]);
         self.select(None, None);
     }
 
@@ -251,6 +286,34 @@ mod tests {
         }
         assert_eq!(account.avatar_id, Some(799));
         assert_eq!(draft.baseline.avatar_id, Some(799));
+    }
+
+    #[test]
+    fn back_and_forward_revisit_mascots_and_regenerating_keeps_every_one() {
+        let account: Account = serde_json::from_value(serde_json::json!({
+            "id":"self", "username":"alice", "displayName":"Alice", "avatarId":17
+        }))
+        .unwrap();
+        let mut draft = Draft::new(&account);
+        assert!(!draft.can_go_back() && !draft.can_go_forward());
+        draft.regenerate();
+        let first = draft.preview.avatar_id;
+        draft.regenerate();
+        let second = draft.preview.avatar_id;
+        draft.previous_mascot();
+        draft.previous_mascot();
+        assert_eq!(draft.preview.avatar_id, Some(17));
+        assert!(!draft.can_go_back() && !draft.avatar_dirty());
+        draft.next_mascot();
+        assert_eq!(draft.preview.avatar_id, first);
+        // Regenerating from the middle adds a third; the second stays reachable.
+        draft.regenerate();
+        let third = draft.preview.avatar_id;
+        assert!(!draft.can_go_forward());
+        draft.previous_mascot();
+        assert_eq!(draft.preview.avatar_id, second);
+        draft.next_mascot();
+        assert_eq!(draft.preview.avatar_id, third);
     }
 
     #[test]

@@ -648,6 +648,27 @@ final class ProfilePictureTests: XCTestCase {
     }
 
     @MainActor
+    func testBackAndForwardRevisitMascotsAndRegeneratingKeepsEveryOne() {
+        let draft = ProfileEditDraft(account: Account(id: "self", username: "maya", displayName: "Maya", avatarId: 17))
+        XCTAssertFalse(draft.canGoBack)
+        draft.regenerate(); let first = draft.avatarId
+        draft.regenerate(); let second = draft.avatarId
+        draft.previousMascot(); draft.previousMascot()
+        XCTAssertEqual(draft.avatarId, 17)
+        XCTAssertFalse(draft.canGoBack)
+        XCTAssertFalse(draft.hasChanges)
+        draft.nextMascot()
+        XCTAssertEqual(draft.avatarId, first)
+        // Regenerating from the middle adds a third; the second stays reachable.
+        draft.regenerate(); let third = draft.avatarId
+        XCTAssertFalse(draft.canGoForward)
+        draft.previousMascot()
+        XCTAssertEqual(draft.avatarId, second)
+        draft.nextMascot()
+        XCTAssertEqual(draft.avatarId, third)
+    }
+
+    @MainActor
     func testNameOnlyProfileSaveOmitsAvatarAndPublishesOnlyOnSave() async throws {
         PictureURLProtocol.handler = { _ in
             (200, Data(#"{"id":"self","username":"maya","displayName":"New name","avatarId":4}"#.utf8))

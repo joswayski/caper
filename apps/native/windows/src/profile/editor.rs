@@ -26,6 +26,9 @@ pub enum Control {
     Edit,
     Remove,
     Regenerate,
+    /// Back and Forward through the mascots shown this visit.
+    PreviousMascot,
+    NextMascot,
     Gallery,
     Previous(usize),
     More,
@@ -41,6 +44,8 @@ impl Control {
             Self::Gallery => 4,
             Self::More => 5,
             Self::Picture => 6,
+            Self::PreviousMascot => 7,
+            Self::NextMascot => 8,
             Self::Previous(k) => 10 + k,
         }
     }
@@ -243,6 +248,8 @@ impl Dialog {
                 Control::Edit => "Edit picture".into(),
                 Control::Remove => "Remove picture".into(),
                 Control::Regenerate => "Regenerate avatar".into(),
+                Control::PreviousMascot => "Previous avatar".into(),
+                Control::NextMascot => "Next avatar".into(),
                 Control::Gallery => "Previous pictures".into(),
                 Control::More => if e.history_error.is_some() {
                     "Retry pictures"
@@ -303,6 +310,12 @@ impl Dialog {
             }
             Part::Profile(Control::Edit | Control::Remove) => d.preview.avatar_asset.is_some(),
             Part::Profile(Control::Regenerate) => d.preview.avatar_asset.is_none(),
+            Part::Profile(Control::PreviousMascot) => {
+                d.preview.avatar_asset.is_none() && d.can_go_back()
+            }
+            Part::Profile(Control::NextMascot) => {
+                d.preview.avatar_asset.is_none() && d.can_go_forward()
+            }
             Part::Profile(Control::More | Control::Gallery) => e.history_loading.is_none(),
             _ => true,
         }
@@ -426,7 +439,9 @@ impl Dialog {
             y += PICTURE_CONTROL;
             if !has_picture {
                 y += 12.0;
-                parts.push((Part::Profile(Control::Regenerate), (0.0, y, 168.0, 36.0)));
+                parts.push((Part::Profile(Control::PreviousMascot), (0.0, y, 36.0, 36.0)));
+                parts.push((Part::Profile(Control::Regenerate), (44.0, y, 168.0, 36.0)));
+                parts.push((Part::Profile(Control::NextMascot), (220.0, y, 36.0, 36.0)));
                 y += 36.0;
             }
             y += 24.0;
@@ -697,6 +712,10 @@ impl Dialog {
                     }
                     let label = if p == Part::Close {
                         "×".into()
+                    } else if p == Part::Profile(Control::PreviousMascot) {
+                        "‹".into()
+                    } else if p == Part::Profile(Control::NextMascot) {
+                        "›".into()
                     } else {
                         self.profile_name(p)
                     };
@@ -835,6 +854,12 @@ impl App {
             }
             Part::Profile(Control::Regenerate) => {
                 e.draft.as_mut().unwrap().regenerate();
+            }
+            Part::Profile(Control::PreviousMascot) => {
+                e.draft.as_mut().unwrap().previous_mascot();
+            }
+            Part::Profile(Control::NextMascot) => {
+                e.draft.as_mut().unwrap().next_mascot();
             }
             Part::Profile(Control::Gallery | Control::More) => {
                 e.history_open = true;

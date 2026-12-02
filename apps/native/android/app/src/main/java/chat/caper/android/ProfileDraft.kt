@@ -1,6 +1,8 @@
 package chat.caper.android
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import chat.caper.android.data.PreparedPicture
@@ -27,13 +29,30 @@ internal class ProfileDraft(val baseline: Account) {
     var stagedAsset: String? = null
     val pictureChanged: Boolean get() = prepared != null || avatarId != baseline.avatarId || avatarAsset != baseline.avatarAsset
 
+    // Every mascot shown this visit, so Back and Forward return to one the person liked.
+    private val mascots = mutableStateListOf<Int>().apply { baseline.avatarId?.takeIf { it in 0..799 }?.let(::add) }
+    private var mascotAt by mutableIntStateOf(0)
+    val canGoBack: Boolean get() = mascotAt > 0
+    val canGoForward: Boolean get() = mascotAt < mascots.lastIndex
+
+    /** A new mascot goes to the end of the visited list, so none is lost by going back first. */
     fun regenerate(random: Random = Random.Default) {
         val current = avatarId
         val next = if (current != null && current in 0..799) {
             random.nextInt(799).let { if (it >= current) it + 1 else it }
         } else random.nextInt(800)
+        mascots += next
+        showMascot(mascots.lastIndex)
+    }
+
+    fun previousMascot() { if (canGoBack) showMascot(mascotAt - 1) }
+
+    fun nextMascot() { if (canGoForward) showMascot(mascotAt + 1) }
+
+    private fun showMascot(index: Int) {
+        mascotAt = index
         remove()
-        avatarId = next
+        avatarId = mascots[index]
     }
 
     fun remove() {

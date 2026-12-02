@@ -1,4 +1,4 @@
-import { Images, ImageUp, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Images, ImageUp, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { PictureSourceSheet, touchLayout } from "../chat/AttachmentPicker";
 import type { AttachmentEdit } from "../chat/edit";
@@ -30,6 +30,9 @@ function uploadError(error: unknown) {
   return pictureMessages.failed;
 }
 
+const stepClass =
+  "inline-flex size-11 items-center justify-center rounded-control border border-border bg-surface text-content hover:bg-surface-raised disabled:cursor-default disabled:text-content-muted disabled:hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta";
+
 /** The current picture in a frame with an edit badge on it. Without a custom picture the frame opens the
  * system picker (GIFs allowed); with one it offers a new picture or removal. Progress and errors show beneath. */
 function PictureEditor({
@@ -44,6 +47,7 @@ function PictureEditor({
   onRemove,
   onHistory,
   onRegenerate,
+  mascotSteps,
   localDraft = false,
   onBusyChange,
 }: {
@@ -59,6 +63,8 @@ function PictureEditor({
   onRemove: () => Promise<void>;
   onHistory?: () => void;
   onRegenerate?: () => Promise<void>;
+  /** Back and Forward through the mascots shown this visit; `undefined` when there's none to go to. */
+  mascotSteps?: { back?: () => void; forward?: () => void };
   localDraft?: boolean;
   onBusyChange?: (busy: boolean) => void;
 }) {
@@ -325,33 +331,59 @@ function PictureEditor({
         )}
       </div>
       {onRegenerate && !removable && (
-        <button
-          type="button"
-          className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-control border border-border bg-surface px-3 text-[.85rem] text-content hover:bg-surface-raised disabled:cursor-wait disabled:text-content-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
-          disabled={busy}
-          onClick={async () => {
-            if (busy) return;
-            setMenu(false);
-            setError(undefined);
-            setDone(undefined);
-            setPhase({ kind: "regenerating" });
-            try {
-              await onRegenerate();
-              setDone(localDraft ? "Avatar ready to save." : "Avatar regenerated.");
-            } catch (reason) {
-              setError(
-                reason instanceof AccountApiError && reason.status === 409
-                  ? "Your picture changed elsewhere. Remove your custom picture before regenerating."
-                  : "Your avatar couldn’t be regenerated. Try again.",
-              );
-            } finally {
-              setPhase({ kind: "idle" });
-            }
-          }}
-        >
-          <RefreshCw size={16} aria-hidden="true" />
-          Regenerate avatar
-        </button>
+        <div className="mt-2 flex items-center gap-2">
+          {mascotSteps && (
+            <button
+              type="button"
+              className={stepClass}
+              aria-label="Previous avatar"
+              title="Previous avatar"
+              disabled={busy || !mascotSteps.back}
+              onClick={mascotSteps.back}
+            >
+              <ChevronLeft size={16} aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="inline-flex min-h-11 items-center gap-2 rounded-control border border-border bg-surface px-3 text-[.85rem] text-content hover:bg-surface-raised disabled:cursor-wait disabled:text-content-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
+            disabled={busy}
+            onClick={async () => {
+              if (busy) return;
+              setMenu(false);
+              setError(undefined);
+              setDone(undefined);
+              setPhase({ kind: "regenerating" });
+              try {
+                await onRegenerate();
+                setDone(localDraft ? "Avatar ready to save." : "Avatar regenerated.");
+              } catch (reason) {
+                setError(
+                  reason instanceof AccountApiError && reason.status === 409
+                    ? "Your picture changed elsewhere. Remove your custom picture before regenerating."
+                    : "Your avatar couldn’t be regenerated. Try again.",
+                );
+              } finally {
+                setPhase({ kind: "idle" });
+              }
+            }}
+          >
+            <RefreshCw size={16} aria-hidden="true" />
+            Regenerate avatar
+          </button>
+          {mascotSteps && (
+            <button
+              type="button"
+              className={stepClass}
+              aria-label="Next avatar"
+              title="Next avatar"
+              disabled={busy || !mascotSteps.forward}
+              onClick={mascotSteps.forward}
+            >
+              <ChevronRight size={16} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       )}
       <input
         ref={(element) => {
@@ -480,6 +512,13 @@ export function ProfilePictureSettings({
     return () => URL.revokeObjectURL(url);
   }, [draft.upload]);
   const hasPicture = !!draft.upload || !!draft.avatarAsset;
+  // Every mascot shown this visit, so Back and Forward return to one the person liked.
+  // Regenerating adds to the end, so going back first never loses one.
+  const [mascots, setMascots] = useState(() => ({ ids: [draft.avatarId], at: 0 }));
+  const showMascot = (ids: number[], at: number) => {
+    setMascots({ ids, at });
+    onChange({ avatarId: ids[at]! });
+  };
   return (
     <>
       <PictureEditor
@@ -509,7 +548,12 @@ export function ProfilePictureSettings({
         }}
         onHistory={() => setHistory(true)}
         onRegenerate={async () => {
-          onChange({ avatarId: (draft.avatarId + 1 + Math.floor(Math.random() * 799)) % 800 });
+          const ids = [...mascots.ids, (draft.avatarId + 1 + Math.floor(Math.random() * 799)) % 800];
+          showMascot(ids, ids.length - 1);
+        }}
+        mascotSteps={{
+          back: mascots.at > 0 ? () => showMascot(mascots.ids, mascots.at - 1) : undefined,
+          forward: mascots.at < mascots.ids.length - 1 ? () => showMascot(mascots.ids, mascots.at + 1) : undefined,
         }}
       />
       {history && (

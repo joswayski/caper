@@ -35,6 +35,10 @@ pub(super) struct ProfileDialog {
     frame: AvatarView,
     picture_menu: gtk::Button,
     regenerate: gtk::Button,
+    /// Back and Forward through the mascots shown this visit.
+    previous_mascot: gtk::Button,
+    next_mascot: gtk::Button,
+    mascot_nav: gtk::Box,
     picture_status: gtk::Label,
     gallery: gtk::FlowBox,
     gallery_box: gtk::Box,
@@ -127,6 +131,20 @@ impl App {
         pictures_row.set_halign(gtk::Align::Start);
         pictures_row.set_margin_top(6);
         root.append(&pictures_row);
+        let mascot_button = |icon, name: &str| {
+            let button: gtk::Button = crate::app::named("GtkButton", name);
+            button.set_child(Some(&self.images.icon_image(icon, "#0c0d0f", 15)));
+            button.set_tooltip_text(Some(name));
+            button.add_css_class("picture-badge");
+            button
+        };
+        let previous_mascot = mascot_button(Icon::ChevronLeft, "Previous avatar");
+        let next_mascot = mascot_button(Icon::ChevronRight, "Next avatar");
+        let mascot_nav = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        mascot_nav.append(&previous_mascot);
+        mascot_nav.append(&next_mascot);
+        mascot_nav.set_halign(gtk::Align::Start);
+        root.append(&mascot_nav);
         let picture_status = label("", &["muted", "small"]);
         picture_status.set_wrap(true);
         root.append(&picture_status);
@@ -274,6 +292,23 @@ impl App {
             crate::ui::menu_icons(&popover);
             popover.popup();
         });
+        for (button, forward) in [(&previous_mascot, false), (&next_mascot, true)] {
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    if let Some(dialog) = app.profile_dialog.borrow_mut().as_mut() {
+                        if forward {
+                            dialog.draft.next_mascot();
+                        } else {
+                            dialog.draft.previous_mascot();
+                        }
+                        dialog.local = None;
+                        dialog.picture_error = None;
+                    }
+                    app.render_profile_editor();
+                }
+            });
+        }
         let weak = Rc::downgrade(self);
         regenerate.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
@@ -373,6 +408,9 @@ impl App {
             frame,
             picture_menu,
             regenerate,
+            previous_mascot,
+            next_mascot,
+            mascot_nav,
             picture_status,
             gallery,
             gallery_box,
@@ -645,6 +683,13 @@ impl App {
         dialog.picture_menu.set_visible(named);
         dialog.regenerate.set_visible(named && !custom);
         dialog.regenerate.set_sensitive(idle);
+        dialog.mascot_nav.set_visible(named && !custom);
+        dialog
+            .previous_mascot
+            .set_sensitive(idle && dialog.draft.can_go_back());
+        dialog
+            .next_mascot
+            .set_sensitive(idle && dialog.draft.can_go_forward());
         dialog.picture_menu.set_sensitive(idle);
         let status = if preparing {
             Some("Preparing picture…".to_owned())
