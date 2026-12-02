@@ -343,14 +343,16 @@ function GifTile({ item }: { item: Extract<KlipyItem, { type: "item" }> }) {
 }
 
 /** A KLIPY ad, isolated from Caper: a sandboxed frame with no same-origin
- * access, whose links open in a new tab. */
+ * access, whose links open in a new tab. App-install ads open the App Store
+ * (itms-apps://) or Google Play (market://), which needs the custom-protocols
+ * permission; it never lets the ad navigate Caper itself. */
 function GifAd({ ad }: { ad: Extract<KlipyItem, { type: "ad" }> }) {
   return (
     <div className="chat-gif-ad">
       <small>Sponsored</small>
       <iframe
         title="Sponsored"
-        sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+        sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-to-custom-protocols"
         referrerPolicy="origin"
         loading="lazy"
         srcDoc={`<!doctype html><base target="_blank"><style>html,body{margin:0}</style>${ad.html}`}

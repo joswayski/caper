@@ -604,7 +604,8 @@ struct KlipyAdWebView: UIViewRepresentable {
         }
 
         private func open(_ url: URL) {
-            guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return }
+            // App-install ads land on the App Store (itms-apps://) rather than a web page.
+            guard let scheme = url.scheme?.lowercased(), ["https", "http", "itms-apps", "itms-appss"].contains(scheme) else { return }
             lastTap = .distantPast
             UIApplication.shared.open(url)
         }

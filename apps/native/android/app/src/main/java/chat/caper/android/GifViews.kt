@@ -310,9 +310,10 @@ private fun adRequest(context: Context, gridWidth: Int): KlipyAdRequest {
     }
 }
 
-/** Opens an ad's link in the system browser; Caper never navigates to it. */
+/** Opens an ad's link in the system browser, or Google Play for app-install ads (market://);
+ * Caper never navigates to it. */
 private fun openAdLink(context: Context, uri: Uri) {
-    if (uri.scheme != "https" && uri.scheme != "http") return
+    if (uri.scheme?.lowercase() !in setOf("https", "http", "market")) return
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
