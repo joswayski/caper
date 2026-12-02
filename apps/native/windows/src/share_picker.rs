@@ -973,24 +973,18 @@ impl App {
                             self.open_share_picker();
                             return Some(Some(LRESULT(0)));
                         }
-                        Some(Part::Tab(tab)) => {
-                            if p.tab != tab {
-                                p.tab = tab;
-                                p.scroll = 0.0;
-                                p.selected = p.active_indices().first().copied();
-                                p.relayout(self.w, self.h);
-                            }
+                        Some(Part::Tab(tab)) if p.tab != tab => {
+                            p.tab = tab;
+                            p.scroll = 0.0;
+                            p.selected = p.active_indices().first().copied();
+                            p.relayout(self.w, self.h);
                         }
-                        Some(Part::AudioToggle) => {
-                            if p.audio_supported {
-                                p.audio_enabled = !p.audio_enabled;
-                            }
+                        Some(Part::AudioToggle) if p.audio_supported => {
+                            p.audio_enabled = !p.audio_enabled;
                         }
-                        Some(Part::Share) => {
-                            if p.selected.is_some() {
-                                self.confirm_share_picker();
-                                return Some(Some(LRESULT(0)));
-                            }
+                        Some(Part::Share) if p.selected.is_some() => {
+                            self.confirm_share_picker();
+                            return Some(Some(LRESULT(0)));
                         }
                         _ => {}
                     }
@@ -1003,11 +997,7 @@ impl App {
                 let key = VIRTUAL_KEY(wp.0 as u16);
                 match key {
                     VK_ESCAPE => self.close_share_picker(),
-                    VK_RETURN => {
-                        if p.selected.is_some() {
-                            self.confirm_share_picker();
-                        }
-                    }
+                    VK_RETURN if p.selected.is_some() => self.confirm_share_picker(),
                     VK_TAB => {
                         let next = if p.tab == Tab::Screens {
                             Tab::Windows
