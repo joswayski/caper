@@ -83,7 +83,9 @@ final class NotificationService: UNNotificationServiceExtension {
             content: content.body, speakableGroupName: group.map { INSpeakableString(spokenPhrase: $0) },
             conversationIdentifier: conversation, serviceName: nil, sender: sender, attachments: nil)
         let metadata = INSendMessageIntentDonationMetadata()
-        metadata.recipientCount = 1
+        // The count overrides `recipients` and excludes the current user, whom
+        // iOS always adds: a one-to-one DM leaves it at 0, or iPhone titles it
+        // "To you & 1 other".
         if let group, !group.isEmpty {
             // A group DM always has at least two other people; channels say how many.
             guard let count = (data["recipientCount"] as? Int) ?? (directGroup != nil ? 2 : nil), count > 0 else { return nil }
