@@ -226,6 +226,45 @@ pub enum CaptureError {
     Permanent,
 }
 
+#[derive(Clone, Debug)]
+pub struct SourcePreview {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+    pub detail: String,
+}
+
+pub fn is_window_shareable(id: u64) -> bool {
+    imp_dc::is_window_shareable(id)
+}
+
+pub fn capture_source_preview(
+    source_type: DesktopCaptureSourceType,
+    id: u64,
+    max_width: u32,
+    max_height: u32,
+) -> (Option<SourcePreview>, String) {
+    let kind = match source_type {
+        DesktopCaptureSourceType::Screen => imp_dc::SourceType::Screen,
+        DesktopCaptureSourceType::Window => imp_dc::SourceType::Window,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        DesktopCaptureSourceType::Generic => imp_dc::SourceType::Generic,
+    };
+    let raw = imp_dc::capture_source_preview(kind, id, max_width, max_height);
+    let detail = raw.detail;
+    let preview = if raw.valid && raw.width > 0 && raw.height > 0 && !raw.pixels.is_empty() {
+        Some(SourcePreview {
+            width: raw.width,
+            height: raw.height,
+            pixels: raw.pixels,
+            detail: detail.clone(),
+        })
+    } else {
+        None
+    };
+    (preview, detail)
+}
+
 fn capture_result_from_sys(
     result: Result<imp_dc::DesktopFrame, imp_dc::CaptureError>,
 ) -> Result<DesktopFrame, CaptureError> {

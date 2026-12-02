@@ -25,6 +25,8 @@ class DesktopFrame;
 class DesktopCapturer;
 class DesktopCapturerOptions;
 class Source;
+struct SourcePreview;
+enum class SourceType : uint8_t;
 }  // namespace livekit_ffi
 
 #include "webrtc-sys/src/desktop_capturer.rs.h"
@@ -34,7 +36,7 @@ namespace livekit_ffi {
 class DesktopCapturer : public webrtc::DesktopCapturer::Callback {
  public:
   explicit DesktopCapturer(std::unique_ptr<webrtc::DesktopCapturer> capturer)
-      : capturer(std::move(capturer)), callback(std::nullopt) {}
+      : callback(std::nullopt), capturer(std::move(capturer)) {}
 
   void OnCaptureResult(webrtc::DesktopCapturer::Result result,
                        std::unique_ptr<webrtc::DesktopFrame> frame) final;
@@ -45,28 +47,34 @@ class DesktopCapturer : public webrtc::DesktopCapturer::Callback {
   void capture_frame() const { capturer->CaptureFrame(); }
 
  private:
-  std::unique_ptr<webrtc::DesktopCapturer> capturer;
+  // Destroy `capturer` before `callback` so late teardown callbacks stay valid.
   std::optional<rust::Box<DesktopCapturerCallbackWrapper>> callback;
+  std::unique_ptr<webrtc::DesktopCapturer> capturer;
 };
 
 class DesktopFrame {
  public:
   DesktopFrame(std::unique_ptr<webrtc::DesktopFrame> frame) : frame(std::move(frame)) {}
-  int32_t width() const { return frame->size().width(); }
+  int32_t width() const { return frame ? frame->size().width() : 0; }
 
-  int32_t height() const { return frame->size().height(); }
+  int32_t height() const { return frame ? frame->size().height() : 0; }
 
-  int32_t left() const { return frame->rect().left(); }
+  int32_t left() const { return frame ? frame->rect().left() : 0; }
 
-  int32_t top() const { return frame->rect().top(); }
+  int32_t top() const { return frame ? frame->rect().top() : 0; }
 
-  int32_t stride() const { return frame->stride(); }
+  int32_t stride() const { return frame ? frame->stride() : 0; }
 
-  const uint8_t* data() const { return frame->data(); }
+  const uint8_t* data() const { return frame ? frame->data() : nullptr; }
 
  private:
   std::unique_ptr<webrtc::DesktopFrame> frame;
 };
 
 std::unique_ptr<DesktopCapturer> new_desktop_capturer(DesktopCapturerOptions options);
+bool is_window_shareable(uint64_t id);
+SourcePreview capture_source_preview(SourceType source_type,
+                                     uint64_t id,
+                                     uint32_t max_width,
+                                     uint32_t max_height);
 }  // namespace livekit_ffi

@@ -14,7 +14,7 @@ use crate::theme::*;
 use crate::{App, EV_FOCUS, EV_ROWS, text};
 use caper_client::model::VoiceOccupant;
 use caper_client::voice_media::screen_share::{ShareChoice, ShareSource};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -32,13 +32,12 @@ const PAGE_H: f32 = 26.0;
 const ERROR_H: f32 = 60.0;
 /// A sharer's row: \u{201c}Maya is sharing\u{201d} with Watch or Stop sharing.
 const SHARE_H: f32 = 34.0;
+/// Live 16:9 local preview of your own active screen share inside the call card.
+const PREVIEW_H: f32 = 128.0;
 /// Why a share stopped or was refused, or that it has no sound: two lines.
 const NOTICE_H: f32 = 36.0;
 /// \u{201c}Still sharing your screen?\u{201d} with its countdown and two buttons.
 const CHECK_H: f32 = 92.0;
-/// Asks the window, outside the app borrow, to show the screens and windows
-/// to share: the menu runs a modal loop.
-pub const WM_SHARE_MENU: u32 = WM_APP + 41;
 const VOICE_AMBER: u32 = 0xD8A64F;
 /// Disconnect's crimson icon & hover fill.
 const LEAVE_ICON: u32 = 0xFF6E7F;
@@ -122,6 +121,10 @@ pub enum VPart {
     Next,
     /// Share your screen, or Stop sharing, in the deck.
     Share,
+    /// Click your own live preview thumbnail to open a larger preview window.
+    OwnPreview,
+    /// Hide or show your own live screen-share preview.
+    TogglePreview,
     /// Sharer `k`'s Watch, Stop watching, or (yours) Stop sharing.
     Screen(usize),
     /// \u{201c}Still sharing?\u{201d}'s Keep sharing and Stop sharing.
@@ -145,46 +148,12 @@ impl VPart {
             Self::Share => 10,
             Self::KeepSharing => 11,
             Self::StopCheck => 12,
+            Self::OwnPreview => 13,
+            Self::TogglePreview => 14,
             Self::Screen(k) => 16 + k,
             Self::Join(i) => 32 + i,
             Self::Person(i) => i, // Separate UIA runtime-id group.
         }
-    }
-}
-
-/// The screens and windows to share, at the pointer. Runs a modal loop,
-/// so the app must not be borrowed meanwhile.
-pub fn share_menu(hwnd: HWND, choices: &[ShareChoice]) -> Option<ShareSource> {
-    // SAFETY: the menu lives until DestroyMenu below.
-    unsafe {
-        let menu = CreatePopupMenu().ok()?;
-        for (k, choice) in choices.iter().enumerate() {
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                k + 1,
-                &HSTRING::from(choice.title.as_str()),
-            );
-        }
-        let mut at = POINT::default();
-        let _ = GetCursorPos(&mut at);
-        let _ = SetForegroundWindow(hwnd);
-        let chosen = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
-            at.x,
-            at.y,
-            None,
-            hwnd,
-            None,
-        )
-        .0 as usize;
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        chosen
-            .checked_sub(1)
-            .and_then(|k| choices.get(k))
-            .map(|choice| choice.source.clone())
     }
 }
 
@@ -198,6 +167,12 @@ pub struct People {
     generation: Option<u64>,
     pub focus: Option<VPart>,
     dragging: bool,
+    /// Hide your own local screen-share preview (avoids infinity mirror).
+    pub preview_hidden: bool,
+    /// Pop-out full-size local preview window is open.
+    pub preview_popout: bool,
+    /// Cached Direct2D bitmap for the live self-preview in the call card.
+    preview_bitmap: Option<(u64, u32, u32, ID2D1Bitmap1)>,
     /// What the last `TIMER_CALL` step showed.
     shown: Option<(Option<Card>, Vec<bool>)>,
 }
@@ -507,10 +482,158 @@ impl App {
             );
             Ok(())
         };
+        if let Some((title, has_audio)) = &call.own_share
+            && !self.call_ui.preview_hidden
+            && let Some((px, py, pw, ph)) = local(VPart::OwnPreview)
+        {
+            let pr = rect(px, py, px + pw, py + ph);
+            fill_round(dc, pr, RADIUS_ITEM, &g.solid(crate::theme::blackout())?);
+            if let Some((_, bw, bh, bmp)) = &self.call_ui.preview_bitmap {
+                let scale = (pw / *bw as f32).min(ph / *bh as f32);
+                let dw = (*bw as f32 * scale).round();
+                let dh = (*bh as f32 * scale).round();
+                let dx = px + (pw - dw) / 2.0;
+                let dy = py + (ph - dh) / 2.0;
+                unsafe {
+                    dc.PushAxisAlignedClip(&pr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    dc.DrawBitmap(
+                        bmp,
+                        Some(&rect(dx, dy, dx + dw, dy + dh)),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                        None,
+                        None,
+                    );
+                    dc.PopAxisAlignedClip();
+                }
+            } else {
+                let wl = g.layout(
+                    &gfx::wide("Starting preview\u{2026}"),
+                    &g.formats.direct_note,
+                    pw - 16.0,
+                )?;
+                let wm = gfx::metrics(&wl);
+                text::draw(
+                    dc,
+                    &wl,
+                    px + (pw - wm.widthIncludingTrailingWhitespace) / 2.0,
+                    py + (ph - wm.height) / 2.0,
+                    &g.brushes.muted,
+                );
+            }
+            let badge_bg = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x090A0C, 0.78), None)? };
+            // Top-left LIVE + audio pill.
+            let pill_w = 64.0;
+            fill_round(
+                dc,
+                rect(px + 6.0, py + 6.0, px + 6.0 + pill_w, py + 24.0),
+                RADIUS_PILL,
+                &badge_bg,
+            );
+            fill_round(
+                dc,
+                rect(px + 12.0, py + 12.0, px + 18.0, py + 18.0),
+                3.0,
+                &g.solid(crate::theme::voice_green())?,
+            );
+            let live_l = g.layout(&gfx::wide("LIVE"), &g.formats.badge, 32.0)?;
+            let live_m = gfx::metrics(&live_l);
+            text::draw(
+                dc,
+                &live_l,
+                px + 21.0,
+                py + 6.0 + (18.0 - live_m.height) / 2.0,
+                &g.solid(0xF4F4F6)?,
+            );
+            icons::draw(
+                dc,
+                if *has_audio {
+                    Icon::Volume
+                } else {
+                    Icon::VolumeX
+                },
+                rect(px + 50.0, py + 9.0, px + 62.0, py + 21.0),
+                if *has_audio {
+                    crate::theme::voice_green()
+                } else {
+                    0x9C9EA8
+                },
+                1.0,
+            );
+
+            // Top-right Hide preview button.
+            if let Some((tx, ty, tw, th)) = local(VPart::TogglePreview) {
+                let on = self.voice_hover == Some(VPart::TogglePreview);
+                let pill = unsafe {
+                    dc.CreateSolidColorBrush(
+                        &gfx::color(0x090A0C, if on { 0.92 } else { 0.72 }),
+                        None,
+                    )?
+                };
+                fill_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS_ITEM, &pill);
+                icons::draw(
+                    dc,
+                    Icon::EyeOff,
+                    rect(tx + 5.0, ty + 5.0, tx + tw - 5.0, ty + th - 5.0),
+                    0xF4F4F6,
+                    if on { 1.0 } else { 0.85 },
+                );
+            }
+
+            // Bottom overlay bar with source title + pop-out icon.
+            let bar_h = 24.0;
+            let bar_r = rect(px, py + ph - bar_h, px + pw, py + ph);
+            unsafe {
+                dc.PushAxisAlignedClip(&pr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                dc.FillRectangle(&bar_r, &badge_bg);
+                dc.PopAxisAlignedClip();
+            }
+            let caption = if title.is_empty() {
+                "Your screen"
+            } else {
+                title.as_str()
+            };
+            label(
+                g,
+                dc,
+                caption,
+                (px + 8.0, py + ph - bar_h, (pw - 32.0).max(1.0), bar_h),
+                0xF4F4F6,
+            )?;
+            let expand_hover = self.voice_hover == Some(VPart::OwnPreview);
+            icons::draw(
+                dc,
+                Icon::Maximize,
+                rect(
+                    px + pw - 20.0,
+                    py + ph - bar_h + 6.0,
+                    px + pw - 8.0,
+                    py + ph - bar_h + 18.0,
+                ),
+                0xF4F4F6,
+                if expand_hover { 1.0 } else { 0.72 },
+            );
+
+            let edge = unsafe {
+                dc.CreateSolidColorBrush(
+                    &gfx::color(
+                        crate::theme::voice_green(),
+                        if expand_hover { 0.65 } else { 0.35 },
+                    ),
+                    None,
+                )?
+            };
+            stroke_round(dc, pr, RADIUS_ITEM, &edge);
+        }
         if let Some(notice) = &call.share_notice
             && let Some((_, by, _, _)) = local(VPart::Leave)
         {
-            let top = by - 6.0 - self.share_block_h();
+            let top = by - 6.0 - self.share_block_h()
+                + if call.own_share.is_some() && !self.call_ui.preview_hidden {
+                    PREVIEW_H
+                } else {
+                    0.0
+                };
             let l = g.layout(&gfx::wide(notice), &g.formats.direct_note, cw - 24.0)?;
             unsafe {
                 dc.PushAxisAlignedClip(
@@ -540,17 +663,47 @@ impl App {
                 1.0,
             );
             let who = if *own {
-                "You are sharing".to_owned()
+                if call.own_share.as_ref().is_some_and(|(_, audio)| *audio) {
+                    "Sharing \u{b7} Audio on".to_owned()
+                } else {
+                    "You are sharing".to_owned()
+                }
             } else {
                 format!("{name} is sharing")
+            };
+            let text_right = if *own && self.call_ui.preview_hidden {
+                bx - 34.0
+            } else {
+                bx
             };
             label(
                 g,
                 dc,
                 &who,
-                (x + 34.0, by, (bx - x - 40.0).max(1.0), bh),
+                (x + 34.0, by, (text_right - x - 40.0).max(1.0), bh),
                 crate::theme::text(),
             )?;
+            if *own
+                && self.call_ui.preview_hidden
+                && let Some((tx, ty, tw, th)) = local(VPart::TogglePreview)
+            {
+                let on = self.voice_hover == Some(VPart::TogglePreview);
+                let (fill_hex, fill_alpha) = call_button_fill(on);
+                fill_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS, &unsafe {
+                    dc.CreateSolidColorBrush(&gfx::color(fill_hex, fill_alpha), None)?
+                });
+                let (b_hex, b_alpha) = call_tray_border();
+                stroke_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS, &unsafe {
+                    dc.CreateSolidColorBrush(&gfx::color(b_hex, b_alpha), None)?
+                });
+                icons::draw(
+                    dc,
+                    Icon::Eye,
+                    rect(tx + 6.0, ty + 6.0, tx + tw - 6.0, ty + th - 6.0),
+                    crate::theme::text(),
+                    1.0,
+                );
+            }
             let (caption, primary) = if *own {
                 ("Stop sharing", false)
             } else if *watching {
@@ -980,6 +1133,13 @@ impl App {
                     }
                 }
                 if let Some(Card::Call(call)) = self.voice_card() {
+                    if call.own_share.is_some() {
+                        // Put TogglePreview before OwnPreview so hit-testing hits the eye button first.
+                        parts.push(VPart::TogglePreview);
+                        if !self.call_ui.preview_hidden {
+                            parts.push(VPart::OwnPreview);
+                        }
+                    }
                     parts.extend((0..call.sharers.len()).map(VPart::Screen));
                     if call.share_check.is_some() {
                         parts.extend([VPart::StopCheck, VPart::KeepSharing]);
@@ -1005,20 +1165,27 @@ impl App {
         }
         let card = self.voice_card()?;
         let call = matches!(card, Card::Call(_));
-        let (sharers, notice, check, share) = match &card {
+        let (sharers, own_index, notice, check, share, own_share) = match &card {
             Card::Call(c) => (
                 c.sharers.len(),
+                c.sharers.iter().position(|(_, _, own, _)| *own),
                 c.share_notice.is_some(),
                 c.share_check.is_some(),
                 c.share.is_some(),
+                c.own_share.is_some(),
             ),
-            Card::Error(_) => (0, false, false, false),
+            Card::Error(_) => (0, None, false, false, false, false),
         };
         let (x, y, w, h) = self.call_rect()?;
         let row = y + h - 44.0;
         // Shares sit just above the deck, under the people and their audio.
         let block = row - 6.0 - self.share_block_h();
-        let shares_top = block + if notice { NOTICE_H } else { 0.0 };
+        let preview_h = if own_share && !self.call_ui.preview_hidden {
+            PREVIEW_H
+        } else {
+            0.0
+        };
+        let shares_top = block + preview_h + if notice { NOTICE_H } else { 0.0 };
         let check_top = shares_top + sharers as f32 * SHARE_H;
         // The deck: a wide Mute, then 36px Deafen, Share and Leave.
         let small = if share { 3.0 } else { 2.0 };
@@ -1048,6 +1215,16 @@ impl App {
             }
             VPart::LocalMute if self.call_audio().is_some() => {
                 (x + 16.0, block + 6.0 - 48.0, w - 32.0, 26.0)
+            }
+            VPart::OwnPreview if own_share && !self.call_ui.preview_hidden => {
+                (x + 12.0, block + 2.0, w - 24.0, PREVIEW_H - 8.0)
+            }
+            VPart::TogglePreview if own_share && !self.call_ui.preview_hidden => {
+                (x + w - 12.0 - 30.0, block + 8.0, 24.0, 24.0)
+            }
+            VPart::TogglePreview if own_share && self.call_ui.preview_hidden => {
+                let row_y = shares_top + own_index.unwrap_or(0) as f32 * SHARE_H + 3.0;
+                (x + w - 12.0 - 96.0 - 6.0 - 28.0, row_y, 28.0, 28.0)
             }
             VPart::Screen(k) if k < sharers => (
                 x + w - 12.0 - 96.0,
@@ -1204,6 +1381,14 @@ impl App {
                 Some(c) if c.shares_full => c.share_tooltip.clone(),
                 _ => "Share your screen".into(),
             },
+            VPart::OwnPreview => "Open larger preview of your shared screen".into(),
+            VPart::TogglePreview => {
+                if self.call_ui.preview_hidden {
+                    "Show screen share preview".into()
+                } else {
+                    "Hide screen share preview".into()
+                }
+            }
             VPart::Screen(k) => call.and_then(|c| c.sharers.get(k)).map_or_else(
                 String::new,
                 |(_, name, own, watching)| {
@@ -1253,12 +1438,26 @@ impl App {
                     );
                 }
             }
+            VPart::OwnPreview => {
+                self.call_ui.preview_popout = true;
+                self.sync_screen_views();
+                return;
+            }
+            VPart::TogglePreview => {
+                self.call_ui.preview_hidden = !self.call_ui.preview_hidden;
+                self.voice_changed();
+                return;
+            }
             _ => {}
         }
         let id = match p {
             VPart::Join(i) => self.ids.channels.get(i).cloned(),
             _ => None,
         };
+        if p == VPart::Share && self.live.as_ref().is_some_and(|l| l.voice.share.is_none()) {
+            self.open_share_picker();
+            return;
+        }
         let Some(live) = &mut self.live else { return };
         match p {
             VPart::Join(_) => {
@@ -1269,10 +1468,6 @@ impl App {
             VPart::Mute => live.toggle_mute(),
             VPart::Deafen => live.toggle_deafen(),
             VPart::Share if live.voice.share.is_some() => live.voice.stop_sharing(),
-            // The menu of screens and windows runs outside the app borrow.
-            VPart::Share => unsafe {
-                let _ = PostMessageW(Some(self.hwnd), WM_SHARE_MENU, WPARAM(0), LPARAM(0));
-            },
             VPart::Screen(k) => {
                 let sharer = live.voice.sharers().get(k).map(|p| p.id.clone());
                 if let Some(id) = sharer {
@@ -1308,6 +1503,10 @@ impl App {
                 generation,
                 ..Default::default()
             };
+        }
+        if self.live.as_ref().is_none_or(|l| l.voice.share.is_none()) {
+            self.call_ui.preview_bitmap = None;
+            self.call_ui.preview_popout = false;
         }
         if self.call_audio().is_none() {
             self.call_ui.audio = None;
@@ -1361,7 +1560,7 @@ impl App {
     }
 
     /// The 80 ms step: the sidebar redraws only when the card's clock or
-    /// connection state, or who is lit, changed since the last step.
+    /// connection state, who is lit, or your live share preview frame changed.
     pub fn call_tick(&mut self) {
         let now = std::time::Instant::now();
         let speaking = self.live.as_ref().map_or_else(Vec::new, |live| {
@@ -1370,25 +1569,53 @@ impl App {
                 .map(|p| live.voice.speaking(&p.id, p.muted, now))
                 .collect()
         });
+        let mut preview_updated = false;
+        if let Some(live) = &self.live {
+            if live.voice.share.is_some()
+                && !self.call_ui.preview_hidden
+                && let Some(frame) = live.voice.own_screen_frame()
+            {
+                let prev_seq = self.call_ui.preview_bitmap.as_ref().map(|(seq, ..)| *seq);
+                if prev_seq != Some(frame.sequence)
+                    && let Some(bmp) = crate::share_picker::bgra_bitmap(
+                        &self.g.dc,
+                        frame.width,
+                        frame.height,
+                        &frame.pixels,
+                    )
+                {
+                    self.call_ui.preview_bitmap =
+                        Some((frame.sequence, frame.width, frame.height, bmp));
+                    preview_updated = true;
+                }
+            } else if live.voice.share.is_none() && self.call_ui.preview_bitmap.is_some() {
+                self.call_ui.preview_bitmap = None;
+                preview_updated = true;
+            }
+        }
         self.sync_screen_views();
         let shown = Some((self.voice_card(), speaking));
-        if shown != self.call_ui.shown {
+        if shown != self.call_ui.shown || preview_updated {
             self.call_ui.shown = shown;
             self.dirty.sidebar = true;
             self.need = true;
         }
     }
 
-    /// The card's share block: a notice, a row per sharer, and
-    /// \u{201c}Still sharing?\u{201d}; 0 without any.
+    /// The card's share block: your live preview, a notice, a row per sharer,
+    /// and \u{201c}Still sharing?\u{201d}; 0 without any.
     fn share_block_h(&self) -> f32 {
         match self.voice_card() {
             Some(Card::Call(call)) => {
-                (if call.share_notice.is_some() {
+                (if call.own_share.is_some() && !self.call_ui.preview_hidden {
+                    PREVIEW_H
+                } else {
+                    0.0
+                }) + if call.share_notice.is_some() {
                     NOTICE_H
                 } else {
                     0.0
-                }) + call.sharers.len() as f32 * SHARE_H
+                } + call.sharers.len() as f32 * SHARE_H
                     + if call.share_check.is_some() {
                         CHECK_H
                     } else {
@@ -1399,13 +1626,32 @@ impl App {
         }
     }
 
-    /// One viewer window per watched share: a viewer the person closed stops
-    /// watching, and one whose share is no longer watched closes.
+    /// One viewer window per watched share (plus an optional pop-out preview
+    /// of your own share): a viewer the person closed stops watching, and one
+    /// whose share is no longer watched closes.
     fn sync_screen_views(&mut self) {
         let Some(live) = self.live.as_mut() else {
             self.screen_views.clear();
+            self.own_screen_view = None;
             return;
         };
+        if let Some(view) = &self.own_screen_view
+            && view.closed()
+        {
+            self.own_screen_view = None;
+            self.call_ui.preview_popout = false;
+        }
+        if live.voice.share.is_none() || !self.call_ui.preview_popout {
+            self.own_screen_view = None;
+        } else if self.own_screen_view.is_none()
+            && let (Some(share), Some(control)) =
+                (live.voice.share.as_ref(), live.voice.screen_control())
+        {
+            match crate::screen_view::Viewer::open_self(self.hwnd, control, &share.title) {
+                Ok(view) => self.own_screen_view = Some(view),
+                Err(_) => self.call_ui.preview_popout = false,
+            }
+        }
         for view in &self.screen_views {
             if view.closed() {
                 live.voice.unwatch(&view.participant);
@@ -1434,7 +1680,7 @@ impl App {
         }
     }
 
-    /// The screens and windows this computer can share, for the menu.
+    /// The screens and windows this computer can share, for the picker.
     pub fn share_choices(&self) -> Vec<ShareChoice> {
         self.live
             .as_ref()
@@ -1442,11 +1688,11 @@ impl App {
             .map_or_else(Vec::new, |live| live.voice.share_choices())
     }
 
-    /// Shares what the menu chose, or says nothing can be shared.
-    pub fn share_screen(&mut self, choice: Option<ShareSource>, none: bool) {
+    /// Shares what the picker chose, or says nothing can be shared.
+    pub fn share_screen(&mut self, choice: Option<(ShareSource, String, bool)>, none: bool) {
         if let Some(live) = self.live.as_mut() {
             match choice {
-                Some(source) => live.voice.share_screen(source),
+                Some((source, title, audio)) => live.voice.share_screen(source, title, audio),
                 None if none => {
                     live.voice.share_notice =
                         Some("This computer can\u{2019}t share its screen.".into());

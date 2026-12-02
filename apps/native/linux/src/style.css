@@ -2498,8 +2498,57 @@ button.space-header .space-name {
 .screen-view-caption button {
   min-width: 28px;
   min-height: 28px;
-  padding: 0;
+  padding: 0 8px;
   border-radius: 8px;
+}
+
+.share-picker-dialog {
+  background: @caper_surface_raised;
+  color: @caper_text;
+}
+
+.share-picker-tabs {
+  padding: 3px;
+  border-radius: 10px;
+  background: @caper_surface;
+  border: 1px solid @caper_border;
+}
+
+.share-picker-tab {
+  min-height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: transparent;
+  color: @caper_text_muted;
+  font-weight: 650;
+}
+
+.share-picker-tab:checked {
+  background: @caper_surface_composer;
+  color: @caper_text;
+  border: 1px solid @caper_border;
+}
+
+.share-picker-card {
+  padding: 8px;
+  border-radius: 12px;
+  background: @caper_surface;
+  border: 1px solid @caper_border;
+}
+
+flowboxchild:selected .share-picker-card {
+  border: 2px solid @caper_terracotta_bright;
+  background: @caper_surface_composer;
+}
+
+.share-picker-thumb {
+  border-radius: 8px;
+  background: @caper_blackout;
+}
+
+.share-picker-footer {
+  padding-top: 10px;
+  border-top: 1px solid @caper_border;
 }
 
 .live-dot {

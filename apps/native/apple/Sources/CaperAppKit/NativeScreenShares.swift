@@ -12,6 +12,7 @@ import CaperCore
     private var viewers: [String: NativeScreenViewer] = [:]
     private var order: [NSView] = []
     private var fullScreen: NativeScreenWindow?
+    private var previewHidden = false
     private var shownHeight: CGFloat = 0
     var changed: (() -> Void)?
 
@@ -41,15 +42,24 @@ import CaperCore
         var nextCards: [String: NativeShareCard] = [:], nextViewers: [String: NativeScreenViewer] = [:]
         order = []
         for sharer in sharers {
-            if sharer.watching && !sharer.isSelf {
-                let viewer = viewers[sharer.id] ?? NativeScreenViewer(voice: voice, id: sharer.id) { [weak self] in
-                    self?.openFullScreen(sharer.id)
-                }
-                viewer.update(name: sharer.name)
+            let showSelfPreview = sharer.isSelf && !previewHidden && voice.ownScreenVideo != nil
+            if showSelfPreview || (sharer.watching && !sharer.isSelf) {
+                let viewer = viewers[sharer.id] ?? NativeScreenViewer(
+                    voice: voice,
+                    id: sharer.id,
+                    isSelf: sharer.isSelf,
+                    onHidePreview: sharer.isSelf ? { [weak self] in self?.previewHidden = true; self?.render() } : nil,
+                    openFullScreen: { [weak self] in self?.openFullScreen(sharer.id, isSelf: sharer.isSelf) }
+                )
+                viewer.update(name: sharer.isSelf ? "Your screen" : sharer.name)
                 nextViewers[sharer.id] = viewer; order.append(viewer)
             } else {
-                let card = cards[sharer.id] ?? NativeShareCard(voice: voice, id: sharer.id)
-                card.update(sharer)
+                let card = cards[sharer.id] ?? NativeShareCard(
+                    voice: voice,
+                    id: sharer.id,
+                    onShowPreview: { [weak self] in self?.previewHidden = false; self?.render() }
+                )
+                card.update(sharer, canShowPreview: sharer.isSelf && voice.ownScreenVideo != nil)
                 nextCards[sharer.id] = card; order.append(card)
             }
         }
@@ -59,7 +69,9 @@ import CaperCore
         }
         for view in order where view.superview == nil { addSubview(view) }
         cards = nextCards; viewers = nextViewers
-        if let fullScreen, !voice.watching.contains(fullScreen.participantID) { fullScreen.close() }
+        if let fullScreen, fullScreen.isSelf ? voice.ownScreenVideo == nil : !voice.watching.contains(fullScreen.participantID) {
+            fullScreen.close()
+        }
         setAccessibilityChildren([notice] + order)
         needsLayout = true
         let next = height(width: bounds.width, available: superview?.bounds.height ?? 600)
@@ -100,23 +112,29 @@ import CaperCore
         }
     }
 
-    private func openFullScreen(_ id: String) {
+    private func openFullScreen(_ id: String, isSelf: Bool) {
         fullScreen?.close()
-        let name = ScreenSharePresentation.sharers(model).first { $0.id == id }?.name ?? "Guest"
-        let window = NativeScreenWindow(voice: model.voice, participantID: id, name: name)
+        let name = isSelf ? "Your screen" : (ScreenSharePresentation.sharers(model).first { $0.id == id }?.name ?? "Guest")
+        let window = NativeScreenWindow(voice: model.voice, participantID: id, name: name, isSelf: isSelf)
         window.closed = { [weak self, weak window] in if self?.fullScreen === window { self?.fullScreen = nil } }
         fullScreen = window
         window.present()
     }
 }
 
-/// "Sam is sharing their screen · Watch", or your own share's "Stop sharing".
+/// "Sam is sharing their screen · Watch", or your own share's "Show preview" + "Stop sharing".
 @MainActor private final class NativeShareCard: NativeView {
     private let voice: VoiceClient
     private let id: String
+    private let onShowPreview: () -> Void
     private let icon = NSImageView()
     private let text = NativeStyle.label("", size: 13)
     private var isSelf = false
+    private var canShowPreview = false
+    private lazy var preview = NativeButton("Show preview") { [weak self] in
+        CaperHaptics.tap()
+        self?.onShowPreview()
+    }
     private lazy var action = NativeButton("Watch", primary: true) { [weak self] in
         guard let self else { return }
         CaperHaptics.tap()
@@ -124,16 +142,18 @@ import CaperCore
         else { Task { await self.voice.watchScreen(participantID: self.id) } }
     }
 
-    init(voice: VoiceClient, id: String) {
-        self.voice = voice; self.id = id
+    init(voice: VoiceClient, id: String, onShowPreview: @escaping () -> Void) {
+        self.voice = voice; self.id = id; self.onShowPreview = onShowPreview
         super.init(NativeStyle.raised)
         layer?.cornerRadius = CaperTheme.Radius.card
         layer?.borderWidth = 1
         icon.image = NSImage(systemSymbolName: "display", accessibilityDescription: nil)
         icon.contentTintColor = NativeStyle.voiceSessionGreen
         icon.setAccessibilityElement(false)
+        preview.font = NativeStyle.font(12, bold: true)
+        preview.isHidden = true
         action.font = NativeStyle.font(12, bold: true)
-        [icon, text, action].forEach { addSubview($0) }
+        [icon, text, preview, action].forEach { addSubview($0) }
         setAccessibilityElement(true); setAccessibilityRole(.group)
         setAccessibilityIdentifier("screen-share-card-\(id)")
         applyTheme()
@@ -144,8 +164,10 @@ import CaperCore
         layer?.borderColor = NativeStyle.border.cgColor
     }
 
-    func update(_ sharer: ScreenSharer) {
+    func update(_ sharer: ScreenSharer, canShowPreview: Bool) {
         isSelf = sharer.isSelf
+        self.canShowPreview = canShowPreview
+        preview.isHidden = !canShowPreview
         let words = ScreenSharePresentation.cardText(sharer)
         let line = NSMutableAttributedString(string: words.name, attributes: [.font: NativeStyle.font(13, bold: true), .foregroundColor: NativeStyle.text])
         line.append(NSAttributedString(string: words.rest, attributes: [.font: NativeStyle.font(13), .foregroundColor: NativeStyle.text]))
@@ -165,28 +187,38 @@ import CaperCore
         let buttonWidth = max(76, ceil(action.fittingSize.width) + 24)
         icon.frame = NSRect(x: 12, y: (bounds.height - 18) / 2, width: 18, height: 18)
         action.frame = NSRect(x: bounds.width - 8 - buttonWidth, y: 8, width: buttonWidth, height: bounds.height - 16)
-        text.frame = NSRect(x: 40, y: (bounds.height - 18) / 2, width: max(0, action.frame.minX - 48), height: 18)
+        var textRight = action.frame.minX - 8
+        if canShowPreview {
+            let previewWidth = max(92, ceil(preview.fittingSize.width) + 20)
+            preview.frame = NSRect(x: action.frame.minX - 8 - previewWidth, y: 8, width: previewWidth, height: bounds.height - 16)
+            textRight = preview.frame.minX - 8
+        }
+        text.frame = NSRect(x: 40, y: (bounds.height - 18) / 2, width: max(0, textRight - 40), height: 18)
     }
 }
 
-/// A watched share inline: its picture, the sharer's name, Full screen and Stop watching.
+/// A watched share (or your own live preview) inline: its picture, name, Hide preview (for self), Full screen and Stop.
 @MainActor private final class NativeScreenViewer: NativeView {
     private let voice: VoiceClient
     private let id: String
+    private let isSelf: Bool
+    private let onHidePreview: (() -> Void)?
     private let video = ScreenVideoView()
     private let waiting = NativeStyle.label("", size: 12)
     private let caption = NativeView()
     private let dot = CALayer()
     private let name = NativeStyle.label("", size: 12, bold: true)
     private let openFullScreen: () -> Void
+    private lazy var hide = NativeButton.icon("Hide preview", symbol: "eye.slash") { [weak self] in self?.onHidePreview?() }
     private lazy var full = NativeButton.icon("Full screen", symbol: "arrow.up.left.and.arrow.down.right") { [weak self] in self?.openFullScreen() }
     private lazy var close = NativeButton.icon("Stop watching", symbol: "xmark") { [weak self] in
         guard let self else { return }
-        Task { await self.voice.unwatchScreen(participantID: self.id) }
+        if self.isSelf { Task { await self.voice.stopScreenShare() } }
+        else { Task { await self.voice.unwatchScreen(participantID: self.id) } }
     }
 
-    init(voice: VoiceClient, id: String, openFullScreen: @escaping () -> Void) {
-        self.voice = voice; self.id = id; self.openFullScreen = openFullScreen
+    init(voice: VoiceClient, id: String, isSelf: Bool, onHidePreview: (() -> Void)?, openFullScreen: @escaping () -> Void) {
+        self.voice = voice; self.id = id; self.isSelf = isSelf; self.onHidePreview = onHidePreview; self.openFullScreen = openFullScreen
         super.init(NSColor.black)
         layer?.cornerRadius = CaperTheme.Radius.card
         layer?.masksToBounds = true
@@ -194,12 +226,13 @@ import CaperCore
         caption.layer?.backgroundColor = NativeStyle.raised.cgColor
         dot.backgroundColor = NativeStyle.voiceSessionGreen.cgColor; dot.cornerRadius = 3.5
         caption.layer?.addSublayer(dot)
-        [name, full, close].forEach { caption.addSubview($0) }
+        hide.isHidden = !isSelf
+        [name, hide, full, close].forEach { caption.addSubview($0) }
         [video, waiting, caption].forEach { addSubview($0) }
         full.setAccessibilityIdentifier("screen-view-full-screen-\(id)")
-        close.setAccessibilityIdentifier("screen-view-close-\(id)")
+        close.setAccessibilityIdentifier(isSelf ? "screen-share-stop" : "screen-view-close-\(id)")
         video.receivingChanged = { [weak self] receiving in self?.waiting.isHidden = receiving }
-        video.show(participantID: id, voice: voice)
+        if isSelf { video.showOwn(voice: voice) } else { video.show(participantID: id, voice: voice) }
         setAccessibilityElement(true); setAccessibilityRole(.group)
         setAccessibilityIdentifier("screen-view-\(id)")
     }
@@ -207,12 +240,14 @@ import CaperCore
 
     func update(name value: String) {
         name.stringValue = value
-        waiting.stringValue = "Connecting to \(value)’s screen…"
-        setAccessibilityLabel("\(value)’s screen")
-        full.setAccessibilityLabel("Show \(value)’s screen full screen")
-        close.setAccessibilityLabel("Stop watching \(value)’s screen")
+        waiting.stringValue = isSelf ? "Starting your screen preview…" : "Connecting to \(value)’s screen…"
+        setAccessibilityLabel(isSelf ? "Your shared screen preview" : "\(value)’s screen")
+        full.setAccessibilityLabel(isSelf ? "Show your screen preview full screen" : "Show \(value)’s screen full screen")
+        close.setAccessibilityLabel(isSelf ? "Stop sharing" : "Stop watching \(value)’s screen")
     }
-    func detach() { video.show(participantID: nil, voice: nil) }
+    func detach() {
+        if isSelf { video.showOwn(voice: nil) } else { video.show(participantID: nil, voice: nil) }
+    }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 { openFullScreen() } else { super.mouseDown(with: event) }
@@ -229,27 +264,34 @@ import CaperCore
         CATransaction.commit()
         close.frame = NSRect(x: caption.bounds.width - 36, y: 6, width: 28, height: 28)
         full.frame = NSRect(x: close.frame.minX - 32, y: 6, width: 28, height: 28)
-        name.frame = NSRect(x: 26, y: 11, width: max(0, full.frame.minX - 34), height: 18)
+        var nameRight = full.frame.minX - 8
+        if isSelf {
+            hide.frame = NSRect(x: full.frame.minX - 32, y: 6, width: 28, height: 28)
+            nameRight = hide.frame.minX - 8
+        }
+        name.frame = NSRect(x: 26, y: 11, width: max(0, nameRight - 26), height: 18)
     }
 }
 
-/// A watched share filling the screen; leaving full screen or Escape closes it.
+/// A watched share (or your own preview) filling the screen; leaving full screen or Escape closes it.
 @MainActor final class NativeScreenWindow: NSWindow, NSWindowDelegate {
     let participantID: String
+    let isSelf: Bool
     private let video = ScreenVideoView()
     var closed: (() -> Void)?
 
-    init(voice: VoiceClient, participantID: String, name: String) {
+    init(voice: VoiceClient, participantID: String, name: String, isSelf: Bool = false) {
         self.participantID = participantID
+        self.isSelf = isSelf
         super.init(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 720),
                    styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        title = "\(name)’s screen"
+        title = isSelf ? "Your screen preview" : "\(name)’s screen"
         isReleasedWhenClosed = false
         collectionBehavior = [.fullScreenPrimary]
         backgroundColor = .black
         contentView = video
         delegate = self
-        video.show(participantID: participantID, voice: voice)
+        if isSelf { video.showOwn(voice: voice) } else { video.show(participantID: participantID, voice: voice) }
         setAccessibilityIdentifier("screen-view-window")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

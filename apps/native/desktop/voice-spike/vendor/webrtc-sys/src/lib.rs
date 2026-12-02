@@ -23,6 +23,8 @@ pub mod candidate;
 pub mod data_channel;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod desktop_capturer;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub mod screen_audio;
 pub mod frame_cryptor;
 pub mod helper;
 pub mod jsep;

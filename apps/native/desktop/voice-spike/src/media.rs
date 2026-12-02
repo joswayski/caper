@@ -20,7 +20,7 @@ pub use self::input_processing::AudioProcessingDiagnostics;
 use self::input_processing::VoiceProcessor;
 use self::input_processing::{InputProcessing, ProcessedVoice};
 use self::mic_test::{MicTest, MicTestControl};
-use self::screen_share::{Capture, CaptureFailure, ShareSource};
+use self::screen_share::{AudioCapture, Capture, CaptureFailure, ShareSource};
 use crate::state::AudioIntent;
 use libwebrtc::MediaType;
 use libwebrtc::audio_frame::AudioFrame;
@@ -622,11 +622,13 @@ pub struct NativeSession {
 pub struct CapturedShare {
     capture: Capture,
     video: NativeVideoSource,
+    audio: Option<(AudioCapture, NativeAudioSource)>,
 }
 
 /// Your screen share: its capture and the senders that carry it.
 struct OwnShare {
     capture: Capture,
+    _audio: Option<AudioCapture>,
     transceivers: Vec<RtpTransceiver>,
 }
 
@@ -801,6 +803,8 @@ pub struct JoinControl {
     issued: Arc<Mutex<Option<IssuedHook>>>,
     /// The latest picture of each pulled screen, by track.
     screens: Arc<Mutex<BTreeMap<String, ScreenFrame>>>,
+    /// The latest local preview frame of your own active screen share.
+    own_screen: Arc<Mutex<Option<ScreenFrame>>>,
 }
 
 type IssuedHook = Box<dyn FnOnce(&str) + Send>;
@@ -977,6 +981,7 @@ impl JoinControl {
             activity: Arc::new(Mutex::new(ActivityLog::default())),
             issued: Arc::new(Mutex::new(None)),
             screens: Arc::new(Mutex::new(BTreeMap::new())),
+            own_screen: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -994,6 +999,21 @@ impl JoinControl {
                 .map(|(track, _)| track.clone())?
         };
         self.screens.lock().ok()?.get(&track).cloned()
+    }
+
+    /// The latest local preview picture of your own screen share.
+    pub fn own_screen_frame(&self) -> Option<ScreenFrame> {
+        self.own_screen.lock().ok()?.clone()
+    }
+
+    pub(crate) fn own_screen_sink(&self) -> Arc<Mutex<Option<ScreenFrame>>> {
+        self.own_screen.clone()
+    }
+
+    pub(crate) fn clear_own_screen(&self) {
+        if let Ok(mut guard) = self.own_screen.lock() {
+            *guard = None;
+        }
     }
 
     fn track_kind(&self, id: &str) -> Option<String> {
@@ -2337,6 +2357,8 @@ impl NativeSession {
     pub async fn capture_share(
         settings: ShareSettings,
         source: ShareSource,
+        share_audio: bool,
+        control: JoinControl,
     ) -> Result<Option<CapturedShare>, VoiceError> {
         let height = settings.max_height.max(2);
         let video = NativeVideoSource::new(
@@ -2346,25 +2368,57 @@ impl NativeSession {
             },
             true,
         );
-        match Capture::start(source, video.clone(), height, settings.max_frame_rate).await {
-            Ok(capture) => Ok(Some(CapturedShare { capture, video })),
-            Err(CaptureFailure::Cancelled) => Ok(None),
-            Err(CaptureFailure::Failed(detail)) => Err(VoiceError::Local(detail)),
+        let audio = if share_audio {
+            let audio_source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 2, 0);
+            AudioCapture::start(&source, audio_source.clone())
+                .map(|capture| (capture, audio_source))
+        } else {
+            None
+        };
+        let preview = Some(control.own_screen_sink());
+        match Capture::start(
+            source,
+            video.clone(),
+            height,
+            settings.max_frame_rate,
+            preview,
+        )
+        .await
+        {
+            Ok(capture) => Ok(Some(CapturedShare {
+                capture,
+                video,
+                audio,
+            })),
+            Err(CaptureFailure::Cancelled) => {
+                control.clear_own_screen();
+                Ok(None)
+            }
+            Err(CaptureFailure::Failed(detail)) => {
+                control.clear_own_screen();
+                Err(VoiceError::Local(detail))
+            }
         }
     }
 
-    /// Publishes a captured share: adds a send-only video transceiver to the
-    /// call's connection and sends `share`. A refused share (limit, sharing
-    /// off, no permission) is rolled back without touching the microphone.
-    pub async fn publish_share(&mut self, captured: CapturedShare) -> Result<(), VoiceError> {
+    /// Publishes a captured share: adds send-only video (and optional audio)
+    /// transceivers to the call's connection and sends `share`. Returns
+    /// whether the published share carries sound. A refused share (limit,
+    /// sharing off, no permission) is rolled back without touching the
+    /// microphone.
+    pub async fn publish_share(&mut self, captured: CapturedShare) -> Result<bool, VoiceError> {
         let settings = self
             .share_settings
             .filter(|settings| settings.max_shares > 0)
             .ok_or("Screen sharing is turned off.")?;
         if self.share.is_some() {
-            return Ok(());
+            return Ok(self.share.as_ref().is_some_and(|s| s._audio.is_some()));
         }
-        let CapturedShare { capture, video } = captured;
+        let CapturedShare {
+            capture,
+            video,
+            audio,
+        } = captured;
         let track = self.factory.create_video_track("caper-screen", video);
         let transceiver = self
             .peer
@@ -2381,7 +2435,33 @@ impl NativeSession {
                 },
             )
             .map_err(|error| error.to_string())?;
-        let transceivers = vec![transceiver.clone()];
+        let mut transceivers = vec![transceiver.clone()];
+        let (audio_capture, audio_transceiver) = match audio {
+            Some((audio_capture, audio_source)) => {
+                let audio_track = self
+                    .factory
+                    .create_audio_track("caper-screen-audio", audio_source);
+                match self.peer.add_transceiver(
+                    audio_track.into(),
+                    RtpTransceiverInit {
+                        direction: RtpTransceiverDirection::SendOnly,
+                        stream_ids: vec!["caper-screen".into()],
+                        send_encodings: vec![RtpEncodingParameters {
+                            max_bitrate: Some(128_000),
+                            ..RtpEncodingParameters::default()
+                        }],
+                    },
+                ) {
+                    Ok(tx) => {
+                        transceivers.push(tx.clone());
+                        (Some(audio_capture), Some(tx))
+                    }
+                    Err(_) => (None, None),
+                }
+            }
+            None => (None, None),
+        };
+        let has_audio = audio_transceiver.is_some();
         let offered = async {
             let offer = self
                 .peer
@@ -2395,13 +2475,24 @@ impl NativeSession {
             let mid = transceiver
                 .mid()
                 .ok_or("native WebRTC did not assign a media identifier")?;
-            Ok::<_, String>(json!({"mid":mid,"sessionDescription":local_sdp(&self.peer)?}))
+            let mut body = json!({
+                "mid": mid,
+                "sessionDescription": local_sdp(&self.peer)?,
+            });
+            if let Some(audio_tx) = &audio_transceiver {
+                let audio_mid = audio_tx
+                    .mid()
+                    .ok_or("native WebRTC did not assign an audio media identifier")?;
+                body["audioMid"] = json!(audio_mid);
+            }
+            Ok::<_, String>(body)
         }
         .await;
         let body = match offered {
             Ok(body) => body,
             Err(detail) => {
                 retire(&transceivers);
+                self.local_control.clear_own_screen();
                 return Err(VoiceError::Local(detail));
             }
         };
@@ -2410,6 +2501,7 @@ impl NativeSession {
                 Ok(response) => response,
                 Err(error) => {
                     retire(&transceivers);
+                    self.local_control.clear_own_screen();
                     // Refused before reaching the provider: the offer was never
                     // answered, so roll it back. A provider failure ended this
                     // participant on the server, as a failed publication does.
@@ -2438,13 +2530,15 @@ impl NativeSession {
         };
         if let Err(detail) = answered {
             retire(&transceivers);
+            self.local_control.clear_own_screen();
             return Err(VoiceError::Local(detail));
         }
         self.share = Some(OwnShare {
             capture,
+            _audio: audio_capture,
             transceivers,
         });
-        Ok(())
+        Ok(has_audio)
     }
 
     /// Stops your screen share (the server's too, even with nothing running
@@ -2454,6 +2548,7 @@ impl NativeSession {
         if let Some(share) = self.share.take() {
             retire(&share.transceivers);
         }
+        self.local_control.clear_own_screen();
         match self
             .api
             .post_empty("share-stop", &self.token, json!({}))
@@ -2651,6 +2746,8 @@ impl NativeSession {
     }
 
     fn close_local(&mut self) {
+        self.share = None;
+        self.local_control.clear_own_screen();
         self.local_control.cancel();
         self.silence_task.abort();
         self.live_task.abort();
@@ -2815,6 +2912,37 @@ mod tests {
             ["ana-mic", "ana-screen", "ana-sound", "sam-mic"],
             "a watched share brings its sound; unknown kinds and your own stay unpulled"
         );
+    }
+
+    #[tokio::test]
+    async fn retire_clears_sender_track_without_crashing() {
+        let factory = PeerConnectionFactory::default();
+        let peer = factory
+            .create_peer_connection(RtcConfiguration::default())
+            .expect("peer");
+        let video = NativeVideoSource::new(
+            VideoResolution {
+                width: 640,
+                height: 360,
+            },
+            true,
+        );
+        let track = factory.create_video_track("caper-screen", video);
+        let transceiver = peer
+            .add_transceiver(
+                track.into(),
+                RtpTransceiverInit {
+                    direction: RtpTransceiverDirection::SendOnly,
+                    stream_ids: vec!["caper-screen".into()],
+                    send_encodings: vec![],
+                },
+            )
+            .expect("transceiver");
+        assert!(transceiver.sender().track().is_some());
+        retire(std::slice::from_ref(&transceiver));
+        assert!(transceiver.sender().track().is_none());
+        assert_eq!(transceiver.direction(), RtpTransceiverDirection::Inactive);
+        peer.close();
     }
 
     #[test]

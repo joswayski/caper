@@ -197,8 +197,32 @@ impl DesktopFrame {
 
     pub(crate) fn data(&self) -> &[u8] {
         let data = self.sys_handle.data();
-        unsafe { std::slice::from_raw_parts(data, self.stride() as usize * self.height() as usize) }
+        let h = self.height();
+        let stride = self.stride();
+        if data.is_null() || h <= 0 || stride == 0 {
+            return &[];
+        }
+        unsafe { std::slice::from_raw_parts(data, stride as usize * h as usize) }
     }
+}
+
+pub(crate) fn is_window_shareable(id: u64) -> bool {
+    sys_dc::ffi::is_window_shareable(id)
+}
+
+pub(crate) fn capture_source_preview(
+    source_type: SourceType,
+    id: u64,
+    max_width: u32,
+    max_height: u32,
+) -> sys_dc::ffi::SourcePreview {
+    let kind = match source_type {
+        SourceType::Screen => sys_dc::ffi::SourceType::Screen,
+        SourceType::Window => sys_dc::ffi::SourceType::Window,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        SourceType::Generic => sys_dc::ffi::SourceType::Generic,
+    };
+    sys_dc::ffi::capture_source_preview(kind, id, max_width, max_height)
 }
 
 struct DesktopCallback<T: FnMut(Result<DesktopFrame, CaptureError>) + Send> {

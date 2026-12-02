@@ -892,6 +892,9 @@ class VoiceEngine(
             ?.let { (_, mid) -> remoteVideoByMid[mid] }
     }
 
+    /** Local video track of your own active screen share, for live self-preview. */
+    fun ownScreenVideo(): VideoTrack? = share?.track
+
     private fun associateRemoteLocked(trackId: String, mid: String) {
         val participant = participantForTrack[trackId] ?: return
         val tracks = remoteAudioByMid[mid] ?: return

@@ -309,12 +309,15 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   period; with no answer within a minute the client stops the share, and the
   API's expiry worker stops any share whose last confirmation is older than
   31 minutes, so an abandoned share never runs unbounded.
-- **Watching.** Rosters list screen tracks; presence-only rosters (people not
-  in the call) carry `sharing: true` instead. Clients pull every microphone
-  automatically but a share only when the person clicks Watch, and drop it when
-  they stop watching or leave the call's channel view, so unwatched shares cost
-  no bandwidth. The share's sound plays with the call's audio and follows the
-  sharer's volume and mute; the video plays muted in its viewer.
+- **Watching and self-preview.** Rosters list screen tracks; presence-only
+  rosters (people not in the call) carry `sharing: true` instead. Clients pull
+  every microphone automatically but a share only when the person clicks Watch,
+  and drop it when they stop watching or leave the call's channel view, so
+  unwatched shares cost no bandwidth. The share's sound plays with the call's
+  audio and follows the sharer's volume and mute; the video plays muted in its
+  viewer. Sharers see a live local preview of what they are sharing (directly
+  from local capture, with no SFU round trip) and can hide/show the preview at
+  any time.
 - **No echo.** Shared computer sound must not carry the call back to the
   people in it. The web client asks the browser to leave its own playback out
   (`restrictOwnAudio`) and keeps sound only for a shared browser tab or when the
@@ -324,36 +327,46 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
 - Mobile browsers cannot capture a screen; they can watch.
 - **Apple clients.** The Mac app shares a display, window or app from the
   system's ScreenCaptureKit picker (Caper's own windows are left out), sent
-  through the call's existing connection at the `screenShare` caps. It shares
-  without sound: its custom audio device feeds every audio track the
-  microphone, so there is no separate track for computer sound, and the share
-  says so. iPhone and iPad watch only (sharing would need a broadcast upload
-  extension). Both pull a share only while it is open, play its sound with the
-  call's audio, and show it full screen on request.
+  through the call's existing connection at the `screenShare` caps, with a live
+  local self-preview (hideable) above the conversation. It shares without sound:
+  its custom audio device feeds every audio track the microphone, so there is no
+  separate track for computer sound, and the share says so. iPhone and iPad
+  watch only (sharing would need a broadcast upload extension). Both pull a
+  share only while it is open, play its sound with the call's audio, and show it
+  full screen on request.
 - **Rust desktop (Windows and Linux).** The voice engine pulls microphones
   automatically and a share's `screen`/`screenAudio` tracks only while it is
   watched; other track kinds are listed and never pulled. Share your screen sits
-  in the call card's deck: Windows lists screens and windows (Caper's own
-  excluded) and captures through Windows Graphics Capture; Linux uses the
-  desktop portal's picker and PipeWire on Wayland, or lists screens and windows
-  on X11. Frames are scaled to the join's `maxHeight`, paced at `maxFrameRate`
-  and sent at up to `maxBitrateKbps`. Desktop shares carry no computer sound yet
-  and say so. Linux shows shares above the call's conversation, with a viewer
-  (Full screen, Stop watching) that leaving the conversation closes; Windows
-  lists them in the call card and opens each watched share in a window of its
-  own (double-click or F11 for full screen; closing it stops watching).
+  in the call card's deck: Windows and Linux X11 open a themed visual picker
+  modal with Screens and Windows tabs, live preview thumbnails, and a Share
+  audio toggle (Caper's own windows and hidden/cloaked system windows are left
+  out on Windows); Linux Wayland uses the desktop portal's picker and PipeWire.
+  Frames are scaled to the join's `maxHeight`, paced at `maxFrameRate` and sent
+  at up to `maxBitrateKbps`. Echo-free sound sharing publishes a stereo 48 kHz
+  `screenAudio` track alongside video: Windows uses WASAPI process loopback
+  (Windows 10 build 20348+ / Windows 11, capturing the shared window's process
+  tree or all system sound excluding Caper's PID for displays); Linux monitors
+  non-Caper PulseAudio / PipeWire-Pulse sink inputs via `libpulse.so.0`. When
+  sound was requested but unavailable without echoing the call, the share falls
+  back to video-only and says so. Linux shows watched shares and a live local
+  self-preview above the call's conversation (with Hide/Show preview, Full
+  screen, and Stop sharing); Windows shows a live 16:9 self-preview card right
+  inside the sidebar call card (with LIVE/audio indicator, Hide/Show preview,
+  and click-to-popout full viewer) and opens each watched share in a window of
+  its own (double-click or F11 for full screen; closing it stops watching).
 - **Android.** Watching works; sharing ships turned off (`screenSharingOffered`
   in `ScreenShareViews.kt`) until the Play Console's Foreground Service
   declaration lists media projection, because Play refuses a release whose
   manifest asks for that permission undeclared. Turned on, it shares the whole
-  screen through Android's capture prompt
-  (MediaProjection; the call's foreground service adds the media projection
-  type while sharing), scaled to fit the quality cap and resized when the phone
-  turns. It shares without sound and says so: its WebRTC build sends one audio
-  source, the microphone, so the screen's sound could only reach everyone mixed
-  into the voice, not just the people watching. "Still sharing?" also appears as
-  a notification with Keep sharing and Stop sharing, since another app is usually
-  in front. Shares from other clients play with their sound.
+  screen through Android's capture prompt (MediaProjection; the call's
+  foreground service adds the media projection type while sharing), scaled to
+  fit the quality cap and resized when the phone turns, with a live local
+  self-preview above the channel. It shares without sound and says so: its
+  WebRTC build sends one audio source, the microphone, so the screen's sound
+  could only reach everyone mixed into the voice, not just the people watching.
+  "Still sharing?" also appears as a notification with Keep sharing and Stop
+  sharing, since another app is usually in front. Shares from other clients play
+  with their sound.
 
 Shares and views are recorded like voice stays (see Voice history):
 `screen_shares` has one row per share (sharer, channel, whether it carried

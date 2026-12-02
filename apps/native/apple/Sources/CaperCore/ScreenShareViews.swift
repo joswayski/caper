@@ -56,6 +56,15 @@ public typealias ScreenVideoBase = UIView
         }) { [weak self] track in self?.attach(track) }
     }
 
+    /// Shows your own active screen share's local video track.
+    public func showOwn(voice: VoiceClient?) {
+        self.participantID = nil; self.voice = voice
+        guard let voice else { attach(nil); observation.stop(); return }
+        observation.start(reading: { voice.ownScreenVideo }) { [weak self] track in
+            self?.attach(track)
+        }
+    }
+
     private func attach(_ next: RTCVideoTrack?) {
         guard next !== track else { return }
         track?.remove(renderer)

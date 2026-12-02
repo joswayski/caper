@@ -859,6 +859,8 @@ pub struct CallView {
     pub sharers: Vec<(String, String, bool, bool)>,
     /// Why a share stopped or was refused, or that it has no sound.
     pub share_notice: Option<String>,
+    /// Your active share's title and whether sound is shared.
+    pub own_share: Option<(String, bool)>,
     /// "Still sharing your screen?" is showing, with this many seconds left.
     pub share_check: Option<u64>,
 }
@@ -6642,6 +6644,11 @@ impl Live {
                 })
                 .collect(),
             share_notice: self.voice.share_notice.clone(),
+            own_share: self
+                .voice
+                .share
+                .as_ref()
+                .map(|share| (share.title.clone(), share.audio)),
             share_check: self
                 .voice
                 .share

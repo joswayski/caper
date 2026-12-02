@@ -271,6 +271,8 @@ public final class VoiceClient {
     public private(set) var watching: Set<String> = []
     /// Watched shares' pictures by sharer, once their video arrives.
     private(set) var screenVideo: [String: RTCVideoTrack] = [:]
+    /// Local video track of your own active screen share, for live self-preview.
+    public private(set) var ownScreenVideo: RTCVideoTrack?
     /// Whether this Mac can share: shares need ScreenCaptureKit's picker. iPhone and iPad watch only.
     public static var canShareScreen: Bool {
         #if os(macOS)
@@ -945,6 +947,7 @@ public final class VoiceClient {
             defer { releaseSignaling(generation: attempt, peer: peer) }
             guard share === session else { return }
             let track = factory.videoTrack(with: source, trackId: "caper-screen")
+            ownScreenVideo = track
             let options = RTCRtpTransceiverInit()
             options.direction = .sendOnly
             options.streamIds = ["caper-screen"]
@@ -1051,7 +1054,7 @@ public final class VoiceClient {
     /// the server closes its MID, and later offers list it as inactive.
     private func endScreenShare() {
         guard let session = share else { return }
-        share = nil; screenShare = nil
+        share = nil; screenShare = nil; ownScreenVideo = nil
         session.timer?.cancel()
         session.stopCapture()
         if let transceiver = session.transceiver, !transceiver.isStopped {

@@ -49,6 +49,7 @@ mod roles;
 mod schedule;
 mod screen_view;
 mod settings;
+mod share_picker;
 mod space_emoji;
 mod space_order;
 mod space_settings;
@@ -209,6 +210,8 @@ struct Dirty {
     typing: bool,
     /// The Pins dialog.
     pins: bool,
+    /// The visual screen-share picker modal.
+    share_picker: bool,
     /// The zoom notice.
     zoom: bool,
 }
@@ -427,6 +430,11 @@ pub struct App {
     call_ui: call::People,
     /// A window per watched screen share (`call::sync_screen_views`).
     screen_views: Vec<screen_view::Viewer>,
+    /// Optional pop-out local preview window for your own active share.
+    own_screen_view: Option<screen_view::Viewer>,
+    /// Visual screen & window picker modal and its composition panel.
+    pub share_picker: Option<share_picker::Picker>,
+    share_picker_p: Panel,
     /// The request bar's hovered and pressed buttons.
     bar_hover: Option<directs::BarPart>,
     bar_pressed: Option<directs::BarPart>,
@@ -805,6 +813,7 @@ impl App {
             let dialog_card_p = Panel::new(&g)?.entering(&g, motion::Kind::Dialog);
             let viewer_p = Panel::new(&g)?;
             let pins_p = Panel::new(&g)?.entering(&g, motion::Kind::Fade);
+            let share_picker_p = Panel::new(&g)?.entering(&g, motion::Kind::Fade);
             let picker_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let gifs_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let empty_p = Panel::new(&g)?;
@@ -895,7 +904,8 @@ impl App {
             // Over dialogs: the category dialog chooses its emoji with it.
             root.AddVisual(&picker_p.visual, true, &dialog_card_p.visual)?;
             root.AddVisual(&pins_p.visual, true, &picker_p.visual)?;
-            root.AddVisual(&viewer_p.visual, true, &pins_p.visual)?;
+            root.AddVisual(&share_picker_p.visual, true, &pins_p.visual)?;
+            root.AddVisual(&viewer_p.visual, true, &share_picker_p.visual)?;
             root.AddVisual(&signin_p.visual, true, &viewer_p.visual)?;
             // Over the sign-in screen: the wordmark opens the Caper Clicker.
             root.AddVisual(&settings_p.visual, true, &signin_p.visual)?;
@@ -964,6 +974,9 @@ impl App {
                 voice_hover: None,
                 call_ui: Default::default(),
                 screen_views: Vec::new(),
+                own_screen_view: None,
+                share_picker: None,
+                share_picker_p,
                 space_options_hover: false,
                 hover_member: None,
                 member_more_hover: false,
@@ -2567,6 +2580,7 @@ impl App {
         }
         let covered = self.settings.is_some()
             || self.pins.is_some()
+            || self.share_picker.is_some()
             || self.profile.is_some()
             || self.signin.is_some()
             || self.viewer.is_some()
@@ -3312,6 +3326,11 @@ impl App {
         if let Some(r) = self.viewer_input(msg, wp, x, y, shift) {
             return r;
         }
+        if self.share_picker.is_some()
+            && let Some(r) = self.share_picker_input(msg, wp, x, y)
+        {
+            return r;
+        }
         if self.pins.is_some()
             && let Some(r) = self.pins_input(msg, wp, x, y)
         {
@@ -3480,6 +3499,7 @@ impl App {
                 video::TIMER_VIDEO_COPIED => self.video_copied_tick(),
                 thread::TIMER_MEDIA => self.thread_media_tick(),
                 pins::TIMER_PINS => self.pins_tick(),
+                share_picker::TIMER_SHARE_PICKER => self.share_picker_tick(),
                 viewer::TIMER_VIEWER => self.viewer_tick(),
                 TIMER_MUTE => {
                     // Do Not Disturb's status in Settings ends with it.
@@ -4617,6 +4637,9 @@ impl App {
         self.viewer_changed();
         if self.pins.is_some() {
             self.pins_changed();
+        }
+        if self.share_picker.is_some() {
+            self.share_picker_changed();
         }
         if self.settings.is_some() {
             self.settings_changed();
@@ -6326,6 +6349,7 @@ impl App {
         avatars_drawn(&mut animated.overlay);
         self.draw_pins()?;
         avatars_drawn(&mut animated.pins);
+        self.draw_share_picker()?;
         self.draw_settings()?;
         avatars_drawn(&mut animated.settings);
         self.draw_dm_menu()?;
@@ -6521,17 +6545,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if with_app(App::close_to_tray) == Some(true) {
                     return LRESULT(0);
                 }
-            }
-            // Share your screen's menu runs its modal loop outside the app borrow.
-            call::WM_SHARE_MENU => {
-                let choices = with_app(|a| a.share_choices()).unwrap_or_default();
-                let chosen = match choices.as_slice() {
-                    [] => None,
-                    _ => call::share_menu(hwnd, &choices),
-                };
-                let none = choices.is_empty();
-                with_app(|a| a.share_screen(chosen, none));
-                return LRESULT(0);
             }
             tray::WM_TRAY => {
                 // The menu's modal loop runs outside the app borrow.

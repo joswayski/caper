@@ -77,10 +77,10 @@ pub const MICROPHONE_DISCONNECTED: &str = "Microphone disconnected";
 /// What the call says when it mutes for a lost input, or cannot unmute.
 pub const MICROPHONE_DISCONNECTED_DETAIL: &str =
     "Your microphone disconnected. Connect a microphone or choose another input and try again.";
-/// Said once a share is live: desktop shares carry no computer sound yet.
-/// Sound may only be shared once Caper's own output (the call) can be left
-/// out of it (Windows process loopback, PipeWire without Caper's streams).
-pub const SHARE_WITHOUT_SOUND: &str = "Your screen is shared without sound: Caper can\u{2019}t share this computer\u{2019}s sound yet.";
+/// Said when sound was requested for a share but could not be captured
+/// without echoing Caper's own output (e.g. an older Windows build or no
+/// PipeWire/PulseAudio loopback available).
+pub const SHARE_WITHOUT_SOUND: &str = "Your screen is shared without sound: this computer couldn\u{2019}t capture sound without echoing the call.";
 /// Said when nobody answered "Still sharing?" in time.
 pub const SHARE_UNANSWERED: &str =
     "Your screen share stopped because nobody answered \u{201c}Still sharing?\u{201d}.";
@@ -92,6 +92,10 @@ const SHARE_ROSTER_GRACE: Duration = Duration::from_secs(5);
 /// Your screen share, from Share until it stops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnShare {
+    /// The shared screen or window's title for local preview labels.
+    pub title: String,
+    /// Whether sound was requested (while starting) or is live (once published).
+    pub audio: bool,
     /// The API accepted it: until then the picker or publication is pending.
     pub published: Option<Instant>,
     /// When \u{201c}Still sharing?\u{201d} next appears.
@@ -397,7 +401,7 @@ enum Operation {
     Mute(bool),
     Deafen(bool),
     Watch(String, bool),
-    Share(ShareSource),
+    Share { source: ShareSource, audio: bool },
     StopShare,
     ConfirmShare,
 }
@@ -426,8 +430,8 @@ enum Report {
     MicPrepared(u64, Recorded),
     SpeakerFailed(u64),
     ShareSettings(u64, Option<ShareSettings>),
-    /// Your share is live, or not: Ok(false) when the picker was dismissed.
-    Shared(u64, Result<bool, VoiceError>),
+    /// Your share is live (`Ok(Some(has_audio))`), or picker dismissed (`Ok(None)`).
+    Shared(u64, Result<Option<bool>, VoiceError>),
     /// Your shared screen or window went away and the share stopped.
     ShareEnded(u64),
     ShareConfirmed(u64, Result<(), VoiceError>),
@@ -756,10 +760,10 @@ impl Voice {
                         .block_on(capturing.take().unwrap())
                         .unwrap_or_else(|_| Err("Your screen couldn't be captured.".into()));
                     let result = match captured {
-                        Ok(Some(captured)) => runtime
-                            .block_on(session.publish_share(captured))
-                            .map(|()| true),
-                        Ok(None) => Ok(false),
+                        Ok(Some(captured)) => {
+                            runtime.block_on(session.publish_share(captured)).map(Some)
+                        }
+                        Ok(None) => Ok(None),
                         Err(error) => Err(error),
                     };
                     // A provider failure removed you from the call on the
@@ -776,12 +780,16 @@ impl Voice {
                         session.set_watching(&participant, watching);
                         next_snapshot = Instant::now();
                     }
-                    Ok(Operation::Share(source)) => {
+                    Ok(Operation::Share { source, audio }) => {
                         if let Some(settings) = session.share_settings()
                             && capturing.is_none()
                         {
-                            capturing =
-                                Some(runtime.spawn(NativeSession::capture_share(settings, source)));
+                            capturing = Some(runtime.spawn(NativeSession::capture_share(
+                                settings,
+                                source,
+                                audio,
+                                control.clone(),
+                            )));
                         }
                     }
                     Ok(Operation::ConfirmShare) => {
@@ -1626,6 +1634,11 @@ impl Voice {
         }
     }
 
+    /// Whether this computer can capture screen/app sound without echoing the call.
+    pub fn supports_screen_audio(&self) -> bool {
+        media::screen_share::supports_screen_audio()
+    }
+
     /// The screens and windows this computer can share. Blocks briefly
     /// while the platform lists them.
     pub fn share_choices(&self) -> Vec<ShareChoice> {
@@ -1633,17 +1646,19 @@ impl Voice {
     }
 
     /// Shares `source`; the share shows as pending until it is live.
-    pub fn share_screen(&mut self, source: ShareSource) {
+    pub fn share_screen(&mut self, source: ShareSource, title: String, audio: bool) {
         if !self.can_share() || self.share.is_some() || self.shares_full() {
             return;
         }
         self.share_notice = None;
         self.share = Some(OwnShare {
+            title,
+            audio,
             published: None,
             check_at: None,
             check_deadline: None,
         });
-        self.send(Operation::Share(source));
+        self.send(Operation::Share { source, audio });
     }
 
     /// Stops your screen share; the call and microphone carry on.
@@ -1696,6 +1711,11 @@ impl Voice {
     /// The latest picture of a watched screen.
     pub fn screen_frame(&self, participant: &str) -> Option<ScreenFrame> {
         self.control.as_ref()?.screen_frame(participant)
+    }
+
+    /// The latest local preview picture of your own screen share.
+    pub fn own_screen_frame(&self) -> Option<ScreenFrame> {
+        self.control.as_ref()?.own_screen_frame()
     }
 
     /// The call's media, for a viewer that reads watched screens' pictures
@@ -1950,17 +1970,24 @@ impl Voice {
                     self.share_settings = settings;
                 }
                 Report::Shared(g, result) if g == self.state.generation => match result {
-                    Ok(true) if self.share.is_some() => {
+                    Ok(Some(has_audio)) if self.share.is_some() => {
                         let now = Instant::now();
+                        let mut requested_audio = false;
                         if let Some(share) = &mut self.share {
+                            requested_audio = share.audio;
+                            share.audio = has_audio;
                             share.published = Some(now);
                         }
                         self.share_checked(now);
-                        self.share_notice = Some(SHARE_WITHOUT_SOUND.into());
+                        self.share_notice = if requested_audio && !has_audio {
+                            Some(SHARE_WITHOUT_SOUND.into())
+                        } else {
+                            None
+                        };
                     }
                     // Stopped while its picker was open: the stop covered it.
-                    Ok(true) => self.send(Operation::StopShare),
-                    Ok(false) => self.share = None,
+                    Ok(Some(_)) => self.send(Operation::StopShare),
+                    Ok(None) => self.share = None,
                     Err(error) => {
                         self.share = None;
                         self.share_notice = Some(share_failure(&error));
@@ -2563,7 +2590,7 @@ mod tests {
         assert_eq!(sharers, ["ana"]);
         assert!(voice.can_share() && voice.shares_full());
         assert_eq!(voice.share_tooltip(), "Someone is already sharing");
-        voice.share_screen(ShareSource::Screen(1));
+        voice.share_screen(ShareSource::Screen(1), "Entire screen".into(), true);
         assert!(voice.share.is_none(), "a full call refuses before asking");
         voice.watch("me");
         voice.watch("ana");
@@ -2573,14 +2600,17 @@ mod tests {
         // Ana stops: watching her is forgotten, and sharing is free again.
         roster(&mut voice, 2, None);
         assert!(voice.watching.is_empty() && !voice.shares_full());
-        voice.share_screen(ShareSource::Screen(1));
+        voice.share_screen(ShareSource::Screen(1), "Entire screen".into(), true);
         assert!(matches!(
             commands.try_recv(),
-            Ok(Operation::Share(ShareSource::Screen(1)))
+            Ok(Operation::Share {
+                source: ShareSource::Screen(1),
+                audio: true,
+            })
         ));
         voice
             .events
-            .send(Report::Shared(generation, Ok(true)))
+            .send(Report::Shared(generation, Ok(Some(false))))
             .unwrap();
         voice.receive();
         assert_eq!(voice.share_notice.as_deref(), Some(SHARE_WITHOUT_SOUND));
@@ -2588,12 +2618,31 @@ mod tests {
             voice
                 .share
                 .as_ref()
-                .is_some_and(|s| s.check_deadline.is_some()),
+                .is_some_and(|s| s.check_deadline.is_some() && !s.audio),
             "\u{201c}Still sharing?\u{201d} shows once its period ends"
         );
         voice.receive();
         assert!(voice.share.is_none());
         assert_eq!(voice.share_notice.as_deref(), Some(SHARE_UNANSWERED));
+        assert!(matches!(commands.try_recv(), Ok(Operation::StopShare)));
+
+        // Sharing with sound live produces no without-sound notice.
+        voice.share_screen(ShareSource::Screen(1), "Entire screen".into(), true);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Operation::Share {
+                source: ShareSource::Screen(1),
+                audio: true,
+            })
+        ));
+        voice
+            .events
+            .send(Report::Shared(generation, Ok(Some(true))))
+            .unwrap();
+        voice.receive();
+        assert_eq!(voice.share_notice, None);
+        assert!(voice.share.as_ref().is_some_and(|s| s.audio));
+        voice.stop_sharing();
         assert!(matches!(commands.try_recv(), Ok(Operation::StopShare)));
 
         // A roster still listing your share after it stopped asks again.

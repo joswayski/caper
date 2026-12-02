@@ -60,6 +60,7 @@ fn main() {
 
     if is_desktop {
         rust_files.push("src/desktop_capturer.rs");
+        rust_files.push("src/screen_audio.rs");
     }
 
     let mut builder = cxx_build::bridges(rust_files);
@@ -103,6 +104,7 @@ fn main() {
 
     if is_desktop {
         builder.file("src/desktop_capturer.cpp");
+        builder.file("src/screen_audio.cpp");
     }
 
     let webrtc_dir = webrtc_sys_build::webrtc_dir();
@@ -154,6 +156,7 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=dxgi");
             println!("cargo:rustc-link-lib=dylib=dwmapi");
             println!("cargo:rustc-link-lib=dylib=shcore");
+            println!("cargo:rustc-link-lib=dylib=mmdevapi");
 
             //let path = env::current_dir().unwrap();
             //println!("cargo:rustc-link-search=native={}/vaapi-windows/x64/lib", path.display());

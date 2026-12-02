@@ -48,6 +48,8 @@ export interface OwnScreenShare {
   published: boolean;
   /** It carries the computer's sound. */
   audio: boolean;
+  /** Local capture stream for live self-preview (never pulled back from the SFU). */
+  stream?: MediaStream;
   /** "Still sharing?" is showing and the share stops at this time (Unix ms). */
   checkDeadline?: number;
 }

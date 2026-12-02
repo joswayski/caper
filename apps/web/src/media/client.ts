@@ -383,6 +383,7 @@ export class PublicCallClient {
       screenShare: this.screenShare && {
         published: this.screenShare.published,
         audio: this.screenShare.audio,
+        stream: this.screenShare.stream,
         checkDeadline: this.screenShare.checkDeadline,
       },
       watching: [...this.watching],

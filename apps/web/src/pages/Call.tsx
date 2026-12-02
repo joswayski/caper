@@ -21,6 +21,7 @@ import {
   ChevronDown,
   Copy,
   Ear,
+  EyeOff,
   Hash,
   LockKeyhole,
   HeadphoneOff,
@@ -195,40 +196,83 @@ function ConnectionDiagnostics({ diagnostics }: { diagnostics: NonNullable<CallV
   );
 }
 
-/** Someone's shared screen, played muted: its sound plays with the call's audio. */
-function ScreenView({ stream, name, onClose }: Readonly<{ stream?: MediaStream; name: string; onClose: () => void }>) {
+/** Someone's shared screen (or your own local preview), played muted: its sound plays with the call's audio. */
+function ScreenView({
+  stream,
+  name,
+  self,
+  audio,
+  onHidePreview,
+  onClose,
+}: Readonly<{
+  stream?: MediaStream;
+  name: string;
+  self?: boolean;
+  audio?: boolean;
+  onHidePreview?: () => void;
+  onClose: () => void;
+}>) {
   const video = useRef<HTMLVideoElement>(null);
   const frame = useRef<HTMLElement>(null);
   useEffect(() => {
     if (video.current) video.current.srcObject = stream ?? null;
   }, [stream]);
   return (
-    <figure ref={frame} className="screen-view" aria-label={`${name}’s screen`}>
+    <figure ref={frame} className="screen-view" aria-label={self ? "Your shared screen preview" : `${name}’s screen`}>
       <video ref={video} autoPlay playsInline muted onDoubleClick={() => void frame.current?.requestFullscreen()} />
-      {!stream && <p className="screen-view-waiting">Connecting to {name}’s screen…</p>}
+      {!stream && (
+        <p className="screen-view-waiting">
+          {self ? "Starting your screen preview…" : `Connecting to ${name}’s screen…`}
+        </p>
+      )}
       <figcaption>
         <span className="live-dot" aria-hidden="true" />
-        <strong>{name}</strong>
+        <strong>{self ? "Your screen" : name}</strong>
+        {self && (
+          <Tooltip content={audio ? "Sharing audio" : "Audio off"}>
+            <span className="voice-icon-button" aria-label={audio ? "Sharing audio" : "Audio off"}>
+              {audio ? <Volume2 aria-hidden="true" /> : <VolumeX aria-hidden="true" />}
+            </span>
+          </Tooltip>
+        )}
+        {self && onHidePreview && (
+          <Tooltip content="Hide preview">
+            <button
+              type="button"
+              className="voice-icon-button"
+              aria-label="Hide screen share preview"
+              onClick={onHidePreview}
+            >
+              <EyeOff aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
         <Tooltip content="Full screen">
           <button
             type="button"
             className="voice-icon-button"
-            aria-label={`Show ${name}’s screen full screen`}
+            aria-label={self ? "Show your screen preview full screen" : `Show ${name}’s screen full screen`}
             onClick={() => void frame.current?.requestFullscreen()}
           >
             <Maximize aria-hidden="true" />
           </button>
         </Tooltip>
-        <Tooltip content="Stop watching">
-          <button
-            type="button"
-            className="voice-icon-button"
-            aria-label={`Stop watching ${name}’s screen`}
-            onClick={onClose}
-          >
-            <X aria-hidden="true" />
+        {self ? (
+          <button type="button" className="secondary" onClick={onClose}>
+            Stop sharing
           </button>
-        </Tooltip>
+        ) : (
+          <Tooltip content="Stop watching">
+            <button
+              type="button"
+              className="voice-icon-button"
+              aria-label={`Stop watching ${name}’s screen`}
+              onClick={onClose}
+            >
+              <X aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
       </figcaption>
     </figure>
   );
@@ -757,6 +801,7 @@ export default function Call({
   // Like desktop: Members sit beside the conversation while it keeps 320px,
   // otherwise they float over its right edge below the header.
   const [membersBeside, setMembersBeside] = useState<boolean>();
+  const [hideOwnSharePreview, setHideOwnSharePreview] = useState(false);
   const membersShown = (membersVisible || members.closing) && !!membersPanel;
   useLayoutEffect(() => {
     const room = roomRef.current;
@@ -2710,6 +2755,18 @@ export default function Call({
               {sharers.map((person) => {
                 const self = person.id === state.selfId;
                 const personLabel = self ? "You" : personName(person);
+                if (self && state.screenShare?.stream && !hideOwnSharePreview)
+                  return (
+                    <ScreenView
+                      key={person.id}
+                      self
+                      name="Your screen"
+                      stream={state.screenShare.stream}
+                      audio={state.screenShare.audio}
+                      onHidePreview={() => setHideOwnSharePreview(true)}
+                      onClose={() => void act(() => clientRef.current!.stopScreenShare())}
+                    />
+                  );
                 if (!self && state.watching?.includes(person.id))
                   return (
                     <ScreenView
@@ -2730,6 +2787,11 @@ export default function Call({
                     <span>
                       <strong>{personLabel}</strong> {self ? "are" : "is"} sharing {self ? "your" : "their"} screen
                     </span>
+                    {self && state.screenShare?.stream && (
+                      <button type="button" className="secondary" onClick={() => setHideOwnSharePreview(false)}>
+                        Show preview
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={self ? "secondary" : "primary"}

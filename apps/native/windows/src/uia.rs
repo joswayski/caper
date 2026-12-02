@@ -2413,6 +2413,8 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                                 | crate::call::VPart::Previous
                                 | crate::call::VPart::Next
                                 | crate::call::VPart::Share
+                                | crate::call::VPart::OwnPreview
+                                | crate::call::VPart::TogglePreview
                                 | crate::call::VPart::Screen(_)
                                 | crate::call::VPart::KeepSharing
                                 | crate::call::VPart::StopCheck

@@ -22,8 +22,9 @@ struct View {
     control: JoinControl,
     participant: String,
     name: String,
+    is_self: bool,
     frame: Option<ScreenFrame>,
-    /// Closed by the person: the call stops watching.
+    /// Closed by the person: the call stops watching (or closes self preview).
     closed: bool,
     /// The window's style and placement before full screen.
     restore: Option<(isize, WINDOWPLACEMENT)>,
@@ -41,7 +42,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
-/// One watched share's window.
+/// One watched share's window (or a pop-out local preview of your own share).
 pub struct Viewer {
     hwnd: HWND,
     pub participant: String,
@@ -49,6 +50,20 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn open(owner: HWND, control: JoinControl, participant: &str, name: &str) -> Result<Self> {
+        Self::open_inner(owner, control, participant, name, false)
+    }
+
+    pub fn open_self(owner: HWND, control: JoinControl, title: &str) -> Result<Self> {
+        Self::open_inner(owner, control, "", title, true)
+    }
+
+    fn open_inner(
+        owner: HWND,
+        control: JoinControl,
+        participant: &str,
+        name: &str,
+        is_self: bool,
+    ) -> Result<Self> {
         unsafe {
             let instance = GetModuleHandleW(None)?;
             let class = WNDCLASSW {
@@ -62,7 +77,16 @@ impl Viewer {
             };
             // Registering again fails harmlessly once the class exists.
             RegisterClassW(&class);
-            let mut title = wide(&format!("{name}\u{2019}s screen"));
+            let window_title = if is_self {
+                if name.is_empty() {
+                    "Your screen preview".to_owned()
+                } else {
+                    format!("Your screen \u{b7} {name}")
+                }
+            } else {
+                format!("{name}\u{2019}s screen")
+            };
+            let mut title = wide(&window_title);
             title.push(0);
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
@@ -85,6 +109,7 @@ impl Viewer {
                         control,
                         participant: participant.to_owned(),
                         name: name.to_owned(),
+                        is_self,
                         frame: None,
                         closed: false,
                         restore: None,
@@ -351,10 +376,12 @@ unsafe fn paint(hwnd: HWND) {
                 }
                 None => {
                     SetTextColor(dc, COLORREF(0x009C918F));
-                    let mut text = wide(&format!(
-                        "Connecting to {}\u{2019}s screen\u{2026}",
-                        view.name
-                    ));
+                    let waiting = if view.is_self {
+                        "Starting your screen preview\u{2026}".to_owned()
+                    } else {
+                        format!("Connecting to {}\u{2019}s screen\u{2026}", view.name)
+                    };
+                    let mut text = wide(&waiting);
                     let mut r = area;
                     DrawTextW(
                         dc,
@@ -384,7 +411,16 @@ unsafe fn paint(hwnd: HWND) {
                 let _ = DeleteObject(green.into());
                 SetTextColor(dc, COLORREF(0x00F6F4F4));
                 let (full_button, stop_button) = buttons(&client);
-                let mut name = wide(&view.name);
+                let heading = if view.is_self {
+                    if view.name.is_empty() {
+                        "Your screen (preview)".to_owned()
+                    } else {
+                        format!("Your screen \u{b7} {}", view.name)
+                    }
+                } else {
+                    view.name.clone()
+                };
+                let mut name = wide(&heading);
                 let mut r = RECT {
                     left: 34,
                     right: full_button.left - 12,
@@ -397,9 +433,12 @@ unsafe fn paint(hwnd: HWND) {
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
                 let chrome = CreateSolidBrush(COLORREF(0x00302A28));
-                for (button, label) in
-                    [(full_button, "Full screen"), (stop_button, "Stop watching")]
-                {
+                let close_label = if view.is_self {
+                    "Close preview"
+                } else {
+                    "Stop watching"
+                };
+                for (button, label) in [(full_button, "Full screen"), (stop_button, close_label)] {
                     FillRect(dc, &button, chrome);
                     let mut text = wide(label);
                     let mut r = button;
@@ -431,7 +470,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let Some(view) = views.get_mut(&key(hwnd)) else {
                         return false;
                     };
-                    let frame = view.control.screen_frame(&view.participant);
+                    let frame = if view.is_self {
+                        view.control.own_screen_frame()
+                    } else {
+                        view.control.screen_frame(&view.participant)
+                    };
                     let fresh = frame.as_ref().map(|frame| frame.sequence)
                         != view.frame.as_ref().map(|frame| frame.sequence);
                     if fresh {

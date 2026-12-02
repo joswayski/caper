@@ -46,6 +46,14 @@ pub mod ffi {
         ErrorPermanent,
     }
 
+    struct SourcePreview {
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        detail: String,
+        valid: bool,
+    }
+
     unsafe extern "C++" {
         include!("livekit/desktop_capturer.h");
 
@@ -53,6 +61,13 @@ pub mod ffi {
         type DesktopFrame;
 
         fn new_desktop_capturer(options: DesktopCapturerOptions) -> UniquePtr<DesktopCapturer>;
+        fn is_window_shareable(id: u64) -> bool;
+        fn capture_source_preview(
+            source_type: SourceType,
+            id: u64,
+            max_width: u32,
+            max_height: u32,
+        ) -> SourcePreview;
         fn capture_frame(self: &DesktopCapturer);
         fn get_source_list(self: &DesktopCapturer) -> Vec<Source>;
         fn select_source(self: &DesktopCapturer, id: u64) -> bool;

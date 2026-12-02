@@ -1052,6 +1052,7 @@ class VoiceCallService : Service() {
         }
         /** [id]'s shared screen once its video arrives. */
         fun screenVideo(id: String): org.webrtc.VideoTrack? = active?.engine?.screenVideo(id)
+        fun ownScreenVideo(): org.webrtc.VideoTrack? = active?.engine?.ownScreenVideo()
         fun setParticipantVolume(context: Context, id: String, value: Int) { context.startService(Intent(context, VoiceCallService::class.java).setAction(ACTION_PARTICIPANT_VOLUME).putExtra(EXTRA_PARTICIPANT_ID, id).putExtra(EXTRA_VOLUME, value)) }
         fun toggleParticipantMute(context: Context, id: String) { context.startService(Intent(context, VoiceCallService::class.java).setAction(ACTION_PARTICIPANT_MUTE).putExtra(EXTRA_PARTICIPANT_ID, id)) }
     }
