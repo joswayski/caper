@@ -97,6 +97,15 @@ internal object SpaceGlow {
     private const val BULGE = 1f
 
     /**
+     * How far a stretched cell swells out at its middle on a long jump, in points, and the glide spans
+     * over which it turns from dividing (a waist, between neighbours) to round (a swelling, further). A
+     * waist held all the way down a long jump reads as two lobes, an "M", travelling.
+     */
+    private const val SWELL = 7f
+    private const val ROUND_FROM = 60f
+    private const val ROUND_TO = 110f
+
+    /**
      * How the cell's ends chase its centre: angular frequency in radians per second, damping ratio, and
      * seconds ahead. The leading end is quick, chases where the centre will be a moment on, and
      * overshoots a little; the trailing end lags, then snaps in after it. The leading end never
@@ -133,6 +142,8 @@ internal object SpaceGlow {
          */
         val upper: Float = y,
         val lower: Float = y,
+        /** How round the stretched cell is, from [Spring]: 0 pinches a waist, as between neighbours; 1 swells out, as on a long jump. */
+        val round: Float = 0f,
     )
 
     /**
@@ -151,6 +162,9 @@ internal object SpaceGlow {
         var upper = start
             private set
         var lower = start
+            private set
+        /** How round the stretched cell is: see [Frame.round]. */
+        var round = 0f
             private set
         private var upperVelocity = 0f
         private var lowerVelocity = 0f
@@ -172,6 +186,8 @@ internal object SpaceGlow {
                 startVelocity = sign(span) * toward.coerceIn(2f * average, 3f * average)
                 from = y
                 to = target
+                // Never less round within a chain of glides, so a waist does not pop in on a cell still stretched.
+                round = max(smoothstep(ROUND_FROM, ROUND_TO, abs(span)), round)
                 elapsed = 0f
             }
             // At most 1/30 s a step, so a frame the app was too busy to draw slows the glide rather
@@ -207,7 +223,7 @@ internal object SpaceGlow {
             val still = { p: Float, v: Float -> abs(p - y) < 0.15f && abs(v) < 4f }
             if (elapsed >= duration && still(upper, upperVelocity) && still(lower, lowerVelocity)) {
                 y = target; velocity = 0f; upper = target; lower = target; upperVelocity = 0f; lowerVelocity = 0f
-                from = target; startVelocity = 0f; elapsed = 0f; duration = 0f
+                from = target; startVelocity = 0f; elapsed = 0f; duration = 0f; round = 0f
                 return false
             }
             return true
@@ -315,8 +331,8 @@ internal object SpaceGlow {
         val dy = py - by
         val across = dy / halfH
         val plate = sdBox(px - 6f - halfW, dy, halfW, halfH, f.tileRadius + 2f) +
-            WAIST * smoothstep(6f, STRETCH, length) * exp(-(dy / WAIST_SPREAD) * (dy / WAIST_SPREAD)) -
-            BULGE * max(-length, 0f) * max(1f - across * across, 0f)
+            WAIST * smoothstep(6f, STRETCH, length) * (1f - f.round) * exp(-(dy / WAIST_SPREAD) * (dy / WAIST_SPREAD)) -
+            (BULGE * max(-length, 0f) + SWELL * smoothstep(6f, STRETCH, length) * f.round) * max(1f - across * across, 0f)
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there).
         if (plate > 16f && px < w - 12f) return FloatArray(9)
@@ -466,6 +482,7 @@ uniform float tiles[$MAX_TILES];
 uniform float plateY;
 uniform float upper;
 uniform float lower;
+uniform float roundness;
 uniform float sinceSelect;
 uniform float time;
 uniform float3 colorA;
@@ -533,6 +550,7 @@ const float STRETCH = 40.0;
 const float WAIST = 12.0;
 const float WAIST_SPREAD = 16.0;
 const float BULGE = 1.0;
+const float SWELL = 7.0;
 
 half4 main(float2 fragCoord) {
     float w = railWidth;
@@ -551,8 +569,8 @@ half4 main(float2 fragCoord) {
     float dy = py - by;
     float across = dy / halfH;
     float plate = sdBox(px - 6.0 - halfW, dy, halfW, halfH, tileRadius + 2.0)
-        + WAIST * smoothstepClamped(6.0, STRETCH, len) * exp(-(dy / WAIST_SPREAD) * (dy / WAIST_SPREAD))
-        - BULGE * max(-len, 0.0) * max(1.0 - across * across, 0.0);
+        + WAIST * smoothstepClamped(6.0, STRETCH, len) * (1.0 - roundness) * exp(-(dy / WAIST_SPREAD) * (dy / WAIST_SPREAD))
+        - (BULGE * max(-len, 0.0) + SWELL * smoothstepClamped(6.0, STRETCH, len) * roundness) * max(1.0 - across * across, 0.0);
     if (plate > 16.0 && px < w - 12.0) {
         return half4(0.0);
     }
@@ -623,6 +641,7 @@ private class GlowShader {
         shader.setFloatUniform("plateY", f.y)
         shader.setFloatUniform("upper", f.upper)
         shader.setFloatUniform("lower", f.lower)
+        shader.setFloatUniform("roundness", f.round)
         shader.setFloatUniform("sinceSelect", f.sinceSelect)
         shader.setFloatUniform("time", f.time)
         shader.setFloatUniform("colorA", a.r, a.g, a.b)
@@ -688,6 +707,7 @@ private class SpaceGlowMotion {
     var velocity by mutableFloatStateOf(0f)
     var upper by mutableFloatStateOf(0f)
     var lower by mutableFloatStateOf(0f)
+    var round by mutableFloatStateOf(0f)
     var sinceSelect by mutableFloatStateOf(SWEEP_DONE)
     var time by mutableFloatStateOf(0f)
     private var selection: String? = null
@@ -720,6 +740,7 @@ private class SpaceGlowMotion {
                 velocity = 0f
                 upper = goal
                 lower = goal
+                round = 0f
                 glide = SpaceGlow.Spring.at(goal)
                 placed = true
             }
@@ -741,6 +762,7 @@ private class SpaceGlowMotion {
                 velocity = glide.velocity
                 upper = glide.upper
                 lower = glide.lower
+                round = glide.round
             }
             sinceSelect = min(sinceSelect + dt, SWEEP_DONE)
             time += dt
@@ -782,6 +804,7 @@ private class SpaceGlowMotion {
             sidebar = SpaceGlow.Rgb(SurfaceSidebar.red, SurfaceSidebar.green, SurfaceSidebar.blue),
             upper = motion.upper,
             lower = motion.lower,
+            round = motion.round,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) shader.draw(this, frame) else drawStaticGlow(frame)
     }

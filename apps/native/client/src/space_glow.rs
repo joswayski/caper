@@ -53,6 +53,13 @@ const WAIST: f32 = 12.0;
 const WAIST_SPREAD: f32 = 16.0;
 const BULGE: f32 = 1.0;
 
+/// How far a stretched cell swells out at its middle on a long jump, in
+/// points, and the glide spans over which it turns from dividing (a waist,
+/// between neighbours) to round (a swelling, further), in points. A waist
+/// held all the way down a long jump reads as two lobes, an "M", travelling.
+const SWELL: f32 = 7.0;
+const ROUND: (f32, f32) = (60.0, 110.0);
+
 /// How the cell's ends chase its centre: (angular frequency in radians per
 /// second, damping ratio). The leading end is quick and overshoots a little;
 /// the trailing end lags, then snaps in after it. The leading end chases
@@ -81,6 +88,9 @@ pub struct Frame<'a> {
     pub velocity: f32,
     pub upper: f32,
     pub lower: f32,
+    /// How round the stretched cell is, from [`Spring`]: 0 pinches a waist,
+    /// as between neighbours; 1 swells out, as on a long jump.
+    pub round: f32,
     /// Seconds since the selection changed, for the rim's light sweep.
     pub since_select: f32,
     /// A free-running clock in seconds, for the glow's slow drift and breathing.
@@ -109,6 +119,8 @@ pub struct Spring {
     /// The cell's ends: see [`Frame::upper`].
     pub upper: f32,
     pub lower: f32,
+    /// How round the stretched cell is: see [`Frame::round`].
+    pub round: f32,
     upper_velocity: f32,
     lower_velocity: f32,
     from: f32,
@@ -127,6 +139,7 @@ impl Spring {
             lower: y,
             upper_velocity: 0.0,
             lower_velocity: 0.0,
+            round: 0.0,
             from: y,
             to: y,
             start_velocity: 0.0,
@@ -153,6 +166,9 @@ impl Spring {
             *self = Self {
                 from: self.y,
                 to: target,
+                // Never less round within a chain of glides, so a waist does not
+                // pop in on a cell that is still stretched.
+                round: smoothstep(ROUND.0, ROUND.1, span.abs()).max(self.round),
                 start_velocity,
                 elapsed: 0.0,
                 duration,
@@ -436,16 +452,19 @@ impl<'a> Scene<'a> {
     fn new(f: &'a Frame<'a>, pixel: f32) -> Self {
         let (h, w) = (f.tile_half, f.rail_width);
         // The cell: the resting tab, from just inside the rail's left edge out
-        // under the sidebar, spanning its two ends. Stretched, it pinches a
-        // waist in at its middle, as a cell does dividing; squashed, it bulges.
+        // under the sidebar, spanning its two ends. Stretched between
+        // neighbours, it pinches a waist in at its middle, as a cell does
+        // dividing; stretched on a long jump, it swells into a round drop;
+        // squashed, it bulges.
         // Its right side reaches far under the sidebar, so near the rail only
         // its top, bottom and left edges count.
         let (half_w, r) = ((w + 44.0) * 0.5, f.tile_radius + 2.0);
         let length = f.lower - f.upper;
         let half_h = (h + 5.0 + length * 0.5).max(h);
         let body = [6.0 + half_w, (f.upper + f.lower) * 0.5, half_w, half_h, r];
-        let waist = WAIST * smoothstep(6.0, STRETCH, length);
-        let bulge = BULGE * (-length).max(0.0);
+        let stretched = smoothstep(6.0, STRETCH, length);
+        let waist = WAIST * stretched * (1.0 - f.round);
+        let bulge = BULGE * (-length).max(0.0) + SWELL * stretched * f.round;
         let mut shadows = Vec::new();
         // Only tiles near the liquid shade its light.
         for &t in f.tiles.iter().filter(|&&t| (t - f.y).abs() < REACH + 60.0) {
@@ -713,6 +732,7 @@ mod tests {
             velocity,
             upper: y,
             lower: y,
+            round: 0.0,
             since_select: 5.0,
             time: 1.0,
             colors: [[0.2, 0.3, 1.0], [1.0, 0.2, 0.3]],
@@ -781,6 +801,14 @@ mod tests {
         assert!(shade(&stretched, &tiles, 8.0, 134.0, 0.5)[3] > 0.99);
         assert!(shade(&stretched, &tiles, 8.0, 109.0, 0.5)[3] < 0.5);
         assert!(shade(&stretched, &tiles, 20.0, 109.0, 0.5)[3] > 0.99);
+        // Stretched on a long jump it is one round drop instead: no waist, and
+        // swelling out past where it rests.
+        let long = Frame {
+            round: 1.0,
+            ..stretched
+        };
+        assert!(shade(&long, &tiles, 8.0, 109.0, 0.5)[3] > 0.99);
+        assert!(shade(&long, &tiles, 3.0, 109.0, 0.5)[3] > 0.99);
         // Squashed, it bulges out past where it rests.
         let resting = cell(134.0, 134.0, 134.0);
         let squashed = cell(134.0, 139.0, 129.0);
@@ -798,6 +826,7 @@ mod tests {
                 let f = Frame {
                     upper: spring.upper,
                     lower: spring.lower,
+                    round: spring.round,
                     since_select: i as f32 / 120.0,
                     ..frame(&tiles, spring.y, spring.velocity)
                 };

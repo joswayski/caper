@@ -64,6 +64,15 @@ class SpaceGlowTest {
         assertTrue(SpaceGlow.shade(stretched, tiles, 8f, 134f, 0.5f)[3] > 0.99f)
         assertTrue(SpaceGlow.shade(stretched, tiles, 8f, 109f, 0.5f)[3] < 0.5f)
         assertTrue(SpaceGlow.shade(stretched, tiles, 20f, 109f, 0.5f)[3] > 0.99f)
+        // Stretched on a long jump it is one round drop instead: no waist, and swelling out past where
+        // it rests.
+        val long = Frame(
+            railWidth = 60f, tileHalf = 20f, tileRadius = 13f, tiles = tiles, y = 109f, velocity = 0f,
+            sinceSelect = 5f, time = 1f, colors = Rgb(0.2f, 0.3f, 1f) to Rgb(1f, 0.2f, 0.3f), sidebar = sidebar,
+            upper = 92f, lower = 126f, round = 1f,
+        )
+        assertTrue(SpaceGlow.shade(long, tiles, 8f, 109f, 0.5f)[3] > 0.99f)
+        assertTrue(SpaceGlow.shade(long, tiles, 3f, 109f, 0.5f)[3] > 0.99f)
         // Squashed, it bulges out past where it rests.
         assertTrue(SpaceGlow.shade(cell(134f, 134f, 134f), tiles, 3f, 134f, 0.5f)[3] < 0.99f)
         assertTrue(SpaceGlow.shade(cell(134f, 139f, 129f), tiles, 3f, 134f, 0.5f)[3] > 0.99f)

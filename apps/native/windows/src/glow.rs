@@ -56,6 +56,7 @@ pub struct Paint {
     pub velocity: f32,
     pub upper: f32,
     pub lower: f32,
+    pub round: f32,
     pub since_select: f32,
     pub time: f32,
     pub colors: [Rgb; 2],
@@ -141,6 +142,7 @@ impl Glow {
             velocity: spring.velocity,
             upper: spring.upper,
             lower: spring.lower,
+            round: spring.round,
             since_select: self.since_select(),
             // A wrapped clock keeps its precision.
             time: if motion {
@@ -235,6 +237,7 @@ fn blit(
         velocity: p.velocity,
         upper: p.upper,
         lower: p.lower,
+        round: p.round,
         since_select: p.since_select,
         time: p.time,
         colors: p.colors,

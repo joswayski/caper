@@ -30,6 +30,13 @@ const WAIST = 12;
 const WAIST_SPREAD = 16;
 const BULGE = 1;
 /**
+ * How far a stretched cell swells out at its middle on a long jump, and the glide spans over which
+ * it turns from dividing (a waist, between neighbours) to round (a swelling, further). A waist held
+ * all the way down a long jump reads as two lobes, an "M", travelling.
+ */
+const SWELL = 7;
+const ROUND = [60, 110] as const;
+/**
  * How the cell's ends chase its centre: [angular frequency in radians per second, damping ratio,
  * seconds ahead]. The leading end is quick, chases where the centre will be a moment on, and
  * overshoots a little; the trailing end lags, then snaps in after it. The leading end never reaches
@@ -57,6 +64,8 @@ export class Glide {
   /** The cell's ends: its top edge sits a tab's half-height above `upper`, its bottom as far below `lower`. */
   upper: number;
   lower: number;
+  /** How round the stretched cell is: 0 pinches a waist, as between neighbours; 1 swells out, as on a long jump. */
+  round = 0;
   private upperVelocity = 0;
   private lowerVelocity = 0;
   private from: number;
@@ -81,6 +90,8 @@ export class Glide {
       this.startVelocity = Math.sign(span) * Math.min(Math.max(toward, 2 * average), 3 * average);
       this.from = this.y;
       this.to = target;
+      // Never less round within a chain of glides, so a waist does not pop in on a cell still stretched.
+      this.round = Math.max(smooth(ROUND[0], ROUND[1], Math.abs(span)), this.round);
       this.elapsed = 0;
     }
     dt = Math.min(Math.max(dt, 0), 1 / 30);
@@ -243,7 +254,7 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uUpper, uLower, uSince, uTime;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uUpper, uLower, uRound, uSince, uTime;
 uniform vec3 uA, uB, uSidebar;
 uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
@@ -253,6 +264,7 @@ const float STRETCH = ${STRETCH.toFixed(1)};
 const float WAIST = ${WAIST.toFixed(1)};
 const float WAIST_SPREAD = ${WAIST_SPREAD.toFixed(1)};
 const float BULGE = ${BULGE.toFixed(1)};
+const float SWELL = ${SWELL.toFixed(1)};
 // |x| rounded off within a device pixel of zero, so the rim's line never gets thinner than a pixel
 // and stays smooth instead of beading where pixel centres land on it.
 float soft(float x) { float p = 1. / uScale; return sqrt(x * x + p * p) - p; }
@@ -284,8 +296,8 @@ void main() {
   vec2 body = vec2((w + 44.) * .5, max(h + 5. + len * .5, h));
   float by = (uUpper + uLower) * .5, dy = p.y - by, across = dy / body.y;
   float plate = sdBox(vec2(p.x - 6. - body.x, dy), body, uRadius + 2.)
-    + WAIST * ss(6., STRETCH, len) * exp(-(dy / WAIST_SPREAD) * (dy / WAIST_SPREAD))
-    - BULGE * max(-len, 0.) * max(1. - across * across, 0.);
+    + WAIST * ss(6., STRETCH, len) * (1. - uRound) * exp(-(dy / WAIST_SPREAD) * (dy / WAIST_SPREAD))
+    - (BULGE * max(-len, 0.) + SWELL * ss(6., STRETCH, len) * uRound) * max(1. - across * across, 0.);
   if (plate > 16. && p.x < w - 12.) { gl_FragColor = vec4(0.); return; }
   float shadow = 1.;
   for (int i = 0; i < ${MAX_TILES}; i++) {
@@ -351,6 +363,7 @@ const UNIFORMS = [
   "uY",
   "uUpper",
   "uLower",
+  "uRound",
   "uSince",
   "uTime",
   "uA",
@@ -465,7 +478,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         since += step;
       }
       fast = moving || since < 1.2;
-      const { y, upper, lower } = spring;
+      const { y, upper, lower, round } = spring;
 
       const colors = items.map((item) => {
         const url = item.dataset.icon;
@@ -514,6 +527,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         gl.uniform1f(u.uY, y);
         gl.uniform1f(u.uUpper, upper);
         gl.uniform1f(u.uLower, lower);
+        gl.uniform1f(u.uRound, round);
         gl.uniform1f(u.uSince, since);
         // A frozen clock under reduced motion; a wrapped one keeps float precision.
         gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);
