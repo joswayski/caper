@@ -788,7 +788,7 @@ impl Cache {
                 viewer.blocked.clone(),
             ));
         }
-        std::mem::take(&mut self.rows)
+        std::mem::replace(&mut self.rows, HashMap::with_capacity(self.rows.len()))
     }
 }
 

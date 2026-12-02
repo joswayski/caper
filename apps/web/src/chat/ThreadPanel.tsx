@@ -485,12 +485,17 @@ export default function ThreadPanel({
       clearInterval(timer);
     };
   }, [client, rootId, replies, readActive, state.thread?.loading, state.thread?.hasNewer, state.unreadThreads]);
+  const observedThreadIds = useMemo(
+    () =>
+      pending
+        ? [...replies.map((message) => message.clientMessageId), pending.clientMessageId]
+        : replies.map((message) => message.clientMessageId),
+    [replies, pending],
+  );
   arrivals.observe(
     "thread",
     rootId ?? "",
-    pending
-      ? [...replies.map((message) => message.clientMessageId), pending.clientMessageId]
-      : replies.map((message) => message.clientMessageId),
+    observedThreadIds,
     !!state.thread && !state.thread.loading && !state.thread.hasNewer,
   );
   const viewerId = state.author?.id;

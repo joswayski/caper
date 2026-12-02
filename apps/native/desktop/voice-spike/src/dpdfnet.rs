@@ -2,7 +2,7 @@
 //! exact assets shipped by the web client; each capture owns a separate state.
 
 use super::dpdfnet_dsp::{DpdfnetStream, HOP};
-use ort::{session::Session, value::Tensor};
+use ort::{session::Session, value::TensorRef};
 use serde::Deserialize;
 
 const MODEL: &[u8] =
@@ -83,9 +83,8 @@ impl Dpdfnet {
         state: &[f32],
     ) -> Result<(Vec<f32>, Vec<f32>), String> {
         let spec =
-            Tensor::from_array(([1usize, 1, 481, 2], spec.to_vec())).map_err(|e| e.to_string())?;
-        let state =
-            Tensor::from_array(([90228usize], state.to_vec())).map_err(|e| e.to_string())?;
+            TensorRef::from_array_view(([1usize, 1, 481, 2], spec)).map_err(|e| e.to_string())?;
+        let state = TensorRef::from_array_view(([90228usize], state)).map_err(|e| e.to_string())?;
         let outputs = session
             .run(ort::inputs!["spec" => spec, "state_in" => state])
             .map_err(|e| e.to_string())?;

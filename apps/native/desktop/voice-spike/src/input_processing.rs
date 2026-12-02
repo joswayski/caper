@@ -206,37 +206,38 @@ impl VoiceProcessor {
         let warmth = 10.0_f32.powf(2.0 * amount / 20.0) - 1.0;
         let presence = 10.0_f32.powf(1.5 * amount / 20.0) - 1.0;
         let makeup = 1.35_f32.powf(amount);
-        let threshold = 10.0_f32.powf(-24.0 / 20.0);
-        let limit = 10.0_f32.powf(-2.0 / 20.0);
+        // Fixed compressor constants for 48 kHz voice: 10^(-24/20), 10^(-2/20),
+        // and 8 ms / 180 ms envelope steps.
+        const THRESHOLD: f32 = 0.063_095_73;
+        const LIMIT: f32 = 0.794_328_2;
+        const ATTACK: f32 = 0.002_600_780_3;
+        const RELEASE: f32 = 0.000_115_734_05;
         let ratio = 1.0 + 2.0 * amount;
-        // The envelope's attack and release steps, once per hop rather than
-        // an `exp` per sample.
-        let attack = 1.0 - (-dt / 0.008_f32).exp();
-        let release = 1.0 - (-dt / 0.18_f32).exp();
-        input
-            .iter()
-            .map(|sample| {
-                let value = f32::from(*sample) * gain / 32768.0;
-                self.high = hp_alpha * (self.high + value - self.prev);
-                self.prev = value;
-                self.low += low_alpha * (self.high - self.low);
-                self.upper += presence_alpha * (self.high - self.upper);
-                let shaped = self.high + self.low * warmth + (self.upper - self.low) * presence;
-                let level = shaped.abs();
-                let step = if level > self.envelope {
-                    attack
-                } else {
-                    release
-                };
-                self.envelope += step * (level - self.envelope);
-                let compressed = if self.envelope > threshold {
-                    shaped * (threshold / self.envelope).powf(1.0 - 1.0 / ratio)
-                } else {
-                    shaped
-                } * makeup;
-                (compressed.clamp(-limit, limit) * 32768.0) as i16
-            })
-            .collect()
+        let comp_exp = 1.0 - 1.0 / ratio;
+        let gain_scale = gain / 32768.0;
+        let mut out = Vec::with_capacity(input.len());
+        for &sample in input {
+            let value = f32::from(sample) * gain_scale;
+            self.high = hp_alpha * (self.high + value - self.prev);
+            self.prev = value;
+            self.low += low_alpha * (self.high - self.low);
+            self.upper += presence_alpha * (self.high - self.upper);
+            let shaped = self.high + self.low * warmth + (self.upper - self.low) * presence;
+            let level = shaped.abs();
+            let step = if level > self.envelope {
+                ATTACK
+            } else {
+                RELEASE
+            };
+            self.envelope += step * (level - self.envelope);
+            let compressed = if self.envelope > THRESHOLD {
+                shaped * (THRESHOLD / self.envelope).powf(comp_exp)
+            } else {
+                shaped
+            } * makeup;
+            out.push((compressed.clamp(-LIMIT, LIMIT) * 32768.0) as i16);
+        }
+        out
     }
 }
 

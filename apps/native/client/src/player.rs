@@ -277,7 +277,8 @@ impl Player {
             show(self.size, &frame.pixels);
         }
         if paused {
-            return session.shown_any.then_some(Duration::from_millis(250));
+            return (!session.shown_any && !session.video_done)
+                .then_some(Duration::from_millis(10));
         }
         let audio_done = session.audio.as_ref().is_none_or(Audio::finished);
         if session.video_done && session.next.is_none() && audio_done {

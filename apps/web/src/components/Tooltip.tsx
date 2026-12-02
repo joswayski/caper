@@ -18,6 +18,23 @@ const SHOW_DELAY_MS = 300;
 const WARM_MS = 300;
 let closeOpenTooltip: (() => void) | undefined;
 let lastHiddenAt = -Infinity;
+let lastTouchPointer = false;
+let pointerTrackerAttached = false;
+
+function ensurePointerTracker() {
+  if (pointerTrackerAttached || typeof document === "undefined") return;
+  pointerTrackerAttached = true;
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      lastTouchPointer = event.pointerType === "touch";
+    },
+    true,
+  );
+  document.addEventListener("keydown", () => {
+    lastTouchPointer = false;
+  });
+}
 
 /** Points the caret at the anchor's centre, on the side facing it, even when the tooltip is clamped. */
 export function placeCaret(tooltip: HTMLElement, anchor: DOMRect, left: number, width: number, below: boolean) {
@@ -56,18 +73,22 @@ export default function Tooltip({
   const anchorRef = useRef<HTMLElement | null>(null);
   const focusedRef = useRef(false);
   const hoveredRef = useRef(false);
-  const touchPointerRef = useRef(false);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const showTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const followFrame = useRef(0);
+  const followCleanup = useRef<(() => void) | undefined>(undefined);
   // Stable identity for the module-level "currently open" slot.
   const hideRef = useRef<() => void>(() => {});
   const close = useRef(() => hideRef.current()).current;
 
+  const stopFollowing = () => {
+    followCleanup.current?.();
+    followCleanup.current = undefined;
+  };
+
   const hide = () => {
     clearTimeout(hideTimer.current);
     clearTimeout(showTimer.current);
-    cancelAnimationFrame(followFrame.current);
+    stopFollowing();
     if (closeOpenTooltip === close) closeOpenTooltip = undefined;
     const tooltip = tooltipRef.current;
     if (tooltip?.matches(":popover-open")) {
@@ -123,20 +144,49 @@ export default function Tooltip({
     closeOpenTooltip = close;
     if (!tooltip.matches(":popover-open")) tooltip.showPopover();
     position();
-    // Stay with the control when the layout moves it (a call card arriving above a
-    // channel row, say), rather than covering whatever slides underneath.
-    cancelAnimationFrame(followFrame.current);
+    // Attach global dismiss/reposition listeners and layout tracking only while open.
+    stopFollowing();
     let last = "";
-    const follow = () => {
-      if (!tooltip.matches(":popover-open")) return;
+    const sync = () => {
+      if (!tooltip.matches(":popover-open")) return stopFollowing();
       if (!anchor.isConnected) return hide();
       const bounds = anchor.getBoundingClientRect();
       const key = `${bounds.left},${bounds.top},${bounds.width},${bounds.height}`;
       if (last && key !== last) position();
       last = key;
-      followFrame.current = requestAnimationFrame(follow);
     };
-    followFrame.current = requestAnimationFrame(follow);
+    const onResize = () => tooltip.matches(":popover-open") && position();
+    const onScroll = () => hide();
+    const onPointerDown = (event: PointerEvent) => {
+      if (!anchor.contains(event.target as Node) && !tooltip.contains(event.target as Node)) hide();
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && tooltip.matches(":popover-open")) {
+        event.preventDefault();
+        event.stopPropagation();
+        hide();
+      }
+    };
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : undefined;
+    observer?.observe(anchor);
+    if (anchor.parentElement) observer?.observe(anchor.parentElement);
+    const poll = setInterval(sync, 200);
+    window.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("scroll", onScroll);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("scroll", onScroll, true);
+    document.addEventListener("keydown", onKeyDown);
+    followCleanup.current = () => {
+      clearInterval(poll);
+      observer?.disconnect();
+      window.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("scroll", onScroll);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   };
   const showAfterDelay = (anchor: HTMLElement) => {
     clearTimeout(hideTimer.current);
@@ -150,38 +200,12 @@ export default function Tooltip({
   };
 
   useEffect(() => {
-    const onResize = () => tooltipRef.current?.matches(":popover-open") && position();
-    const onScroll = () => hide();
-    const onPointerDown = (event: PointerEvent) => {
-      touchPointerRef.current = event.pointerType === "touch";
-      if (!anchorRef.current?.contains(event.target as Node) && !tooltipRef.current?.contains(event.target as Node))
-        hide();
-    };
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      touchPointerRef.current = false;
-      if (event.key === "Escape" && tooltipRef.current?.matches(":popover-open")) {
-        event.preventDefault();
-        event.stopPropagation();
-        hide();
-      }
-    };
-    window.addEventListener("resize", onResize);
-    window.visualViewport?.addEventListener("resize", onResize);
-    window.visualViewport?.addEventListener("scroll", onScroll);
-    document.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("scroll", onScroll, true);
-    document.addEventListener("keydown", onKeyDown);
+    ensurePointerTracker();
     return () => {
       clearTimeout(hideTimer.current);
       clearTimeout(showTimer.current);
-      cancelAnimationFrame(followFrame.current);
+      stopFollowing();
       if (closeOpenTooltip === close) closeOpenTooltip = undefined;
-      window.removeEventListener("resize", onResize);
-      window.visualViewport?.removeEventListener("resize", onResize);
-      window.visualViewport?.removeEventListener("scroll", onScroll);
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("scroll", onScroll, true);
-      document.removeEventListener("keydown", onKeyDown);
     };
   }, []);
   useEffect(() => hide, [content]);
@@ -194,7 +218,7 @@ export default function Tooltip({
         hide();
         return;
       }
-      if (touchPointerRef.current && tooltipRef.current?.matches(":popover-open")) hide();
+      if (lastTouchPointer && tooltipRef.current?.matches(":popover-open")) hide();
       else show(event.currentTarget);
     },
     onMouseEnter: (event) => {
@@ -215,7 +239,7 @@ export default function Tooltip({
     onFocus: (event) => {
       children.props.onFocus?.(event);
       // Visible (keyboard) focus only: not touch, clicks, or focus a script restores after pointer use.
-      if (touchPointerRef.current || !event.currentTarget.matches(":focus-visible")) return;
+      if (lastTouchPointer || !event.currentTarget.matches(":focus-visible")) return;
       focusedRef.current = true;
       show(event.currentTarget);
     },

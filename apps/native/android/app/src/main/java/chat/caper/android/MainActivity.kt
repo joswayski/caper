@@ -411,7 +411,16 @@ internal data class VoiceJoinIntent(
         }
     }
     val links = remember(viewModel, handler) { MessageLinks(viewModel::resolveMessageLink, handler::openUri) }
-    CompositionLocalProvider(LocalUriHandler provides handler, LocalMessageLinks provides links) { CaperAppContent(viewModel) }
+    val appContext = LocalContext.current
+    val reduced = observeReducedMotion()
+    val timeFormat = chat.caper.android.data.TimeFormatStore.format
+    val hour24 = remember(appContext, timeFormat) { chat.caper.android.data.TimeFormatStore.hour24(appContext) }
+    CompositionLocalProvider(
+        LocalUriHandler provides handler,
+        LocalMessageLinks provides links,
+        LocalReducedMotion provides reduced,
+        chat.caper.android.data.LocalHour24 provides hour24,
+    ) { CaperAppContent(viewModel) }
 }
 
 @Composable private fun CaperAppContent(viewModel: CaperViewModel) {
@@ -443,17 +452,19 @@ internal data class VoiceJoinIntent(
             } while (isActive)
         }
     }
-    LaunchedEffect(workspaceReady, lifecycle) {
-        if (!workspaceReady) return@LaunchedEffect
+    LaunchedEffect(workspaceReady, lifecycle, whatsNew.unread.isNotEmpty()) {
+        if (!workspaceReady || whatsNew.unread.isEmpty()) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 delay(500)
                 val notes = viewModel.whatsNew.state.value
+                if (notes.unread.isEmpty()) break
                 // Native dialogs, sheets, permission prompts and focusable menus take
                 // window focus, including ones owned by nested message views.
                 val idle = VoiceCallService.state.value.phase.let { it == VoiceState.Phase.IDLE || it == VoiceState.Phase.FAILED }
                 if (overlay == null && settingsPage == null && idle && view.hasWindowFocus() && notes.unread.isNotEmpty()) {
                     overlay = Overlay.WhatsNew(notes.snapshot?.copy(releases = notes.unread.asReversed()), automatic = true)
+                    break
                 }
             }
         }
@@ -3355,19 +3366,22 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         } else null
     // Recheck while stationary too: foreground return and failed acknowledgements need no scroll.
     // The bottom of a real reply must be visible (also works for replies taller than the viewport).
-    LaunchedEffect(inThread, state.selectedChannel?.id, state.thread, rows) {
+    val threadLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(inThread, state.selectedChannel?.id, state.thread, rows, threadLifecycle) {
         if (!inThread) return@LaunchedEffect
         val channel = state.selectedChannel?.id ?: return@LaunchedEffect
         val root = state.thread?.rootId ?: return@LaunchedEffect
-        while (true) {
-            val layout = listState.layoutInfo
-            val visible = layout.visibleItemsInfo.filter {
-                it.offset + it.size > layout.viewportStartOffset && it.offset + it.size <= layout.viewportEndOffset - layout.afterContentPadding
-            }.map { it.key }.toSet()
-            rows.filterIsInstance<TimelineRow.Message>().map { it.message }
-                .filter { it.id in visible && it.threadRootId == root }
-                .maxByOrNull { it.seq.toBigInteger() }?.let { viewModel.threadReplyVisible(channel, root, it.seq) }
-            delay(1_000)
+        threadLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                val layout = listState.layoutInfo
+                val visible = layout.visibleItemsInfo.filter {
+                    it.offset + it.size > layout.viewportStartOffset && it.offset + it.size <= layout.viewportEndOffset - layout.afterContentPadding
+                }.map { it.key }.toSet()
+                rows.filterIsInstance<TimelineRow.Message>().map { it.message }
+                    .filter { it.id in visible && it.threadRootId == root }
+                    .maxByOrNull { it.seq.toBigInteger() }?.let { viewModel.threadReplyVisible(channel, root, it.seq) }
+                delay(1_000)
+            }
         }
     }
     val listedPending = state.pendingMessage?.takeIf { inThread || it.threadRootId == null }
@@ -4567,18 +4581,7 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     val quoted = remember(text, reference.mentions, reference.deleted) { quotedText(text, if (reference.deleted) emptyList() else reference.mentions) }
     var expanded by rememberSaveable(reference.id, hidden) { mutableStateOf(false) }
     var clipped by remember(reference.id, hidden, text) { mutableStateOf(false) }
-    val context = LocalContext.current
-    val still by produceState(false, context) {
-        val resolver = context.contentResolver
-        val setting = android.provider.Settings.Global.ANIMATOR_DURATION_SCALE
-        fun disabled() = android.provider.Settings.Global.getFloat(resolver, setting, 1f) == 0f
-        value = disabled()
-        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) { value = disabled() }
-        }
-        resolver.registerContentObserver(android.provider.Settings.Global.getUriFor(setting), false, observer)
-        awaitDispose { resolver.unregisterContentObserver(observer) }
-    }
+    val still = reducedMotion()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
     val canExpand = !hidden && !reference.deleted && (expanded || clipped)

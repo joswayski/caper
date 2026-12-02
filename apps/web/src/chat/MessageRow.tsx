@@ -54,12 +54,29 @@ export const isTouchLayout = () => window.matchMedia(TOUCH_LAYOUT).matches;
 // chat.css hides a row's action buttons until hover or focus for a mouse, and
 // all but the actions menu on touch layouts. Anything else (a wide window with
 // no hovering pointer) shows every button on every row.
-const toolsAlwaysShown = () => !window.matchMedia(TOUCH_LAYOUT).matches && !window.matchMedia(HOVER_POINTER).matches;
+let toolsQueries: [MediaQueryList, MediaQueryList] | undefined;
+const toolsListeners = new Set<() => void>();
+const onToolsMediaChange = () => {
+  for (const listener of toolsListeners) listener();
+};
+const getToolsQueries = () => {
+  if (!toolsQueries) toolsQueries = [window.matchMedia(TOUCH_LAYOUT), window.matchMedia(HOVER_POINTER)];
+  return toolsQueries;
+};
+const toolsAlwaysShown = () => {
+  const [touch, hover] = getToolsQueries();
+  return !touch.matches && !hover.matches;
+};
 function subscribeToolsShown(listener: () => void) {
-  const queries = [window.matchMedia(TOUCH_LAYOUT), window.matchMedia(HOVER_POINTER)];
-  for (const query of queries) query.addEventListener("change", listener);
+  if (toolsListeners.size === 0) {
+    for (const query of getToolsQueries()) query.addEventListener("change", onToolsMediaChange);
+  }
+  toolsListeners.add(listener);
   return () => {
-    for (const query of queries) query.removeEventListener("change", listener);
+    toolsListeners.delete(listener);
+    if (toolsListeners.size === 0 && toolsQueries) {
+      for (const query of toolsQueries) query.removeEventListener("change", onToolsMediaChange);
+    }
   };
 }
 

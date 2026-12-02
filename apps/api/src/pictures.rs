@@ -784,6 +784,16 @@ pub(crate) fn mentioned(bytes: &[u8]) -> bool {
 /// Adds a signed `avatarUrl`/`iconUrl`/`emojiUrl` beside every
 /// `avatarAsset`/`iconAsset`/`emojiAsset`.
 pub(crate) fn sign(value: &mut Value, signer: &CdnSigner, now: i64) {
+    let mut cache = std::collections::HashMap::<String, String>::new();
+    sign_cached(value, signer, now, &mut cache);
+}
+
+fn sign_cached(
+    value: &mut Value,
+    signer: &CdnSigner,
+    now: i64,
+    cache: &mut std::collections::HashMap<String, String>,
+) {
     match value {
         Value::Object(object) => {
             for (asset, url) in [
@@ -793,8 +803,14 @@ pub(crate) fn sign(value: &mut Value, signer: &CdnSigner, now: i64) {
             ] {
                 match object.get(asset).and_then(Value::as_str) {
                     Some(id) if valid_id(id) => {
-                        let signed = signer.url(&original_key(id), now);
-                        object.insert(url.into(), json!(signed));
+                        let signed = if let Some(cached) = cache.get(id) {
+                            cached.clone()
+                        } else {
+                            let computed = signer.url(&original_key(id), now);
+                            cache.insert(id.to_owned(), computed.clone());
+                            computed
+                        };
+                        object.insert(url.into(), Value::String(signed));
                     }
                     _ => {
                         // SQL builds `null` for people without a picture.
@@ -806,12 +822,12 @@ pub(crate) fn sign(value: &mut Value, signer: &CdnSigner, now: i64) {
                 }
             }
             for child in object.values_mut() {
-                sign(child, signer, now);
+                sign_cached(child, signer, now, cache);
             }
         }
         Value::Array(items) => {
             for item in items {
-                sign(item, signer, now);
+                sign_cached(item, signer, now, cache);
             }
         }
         _ => {}

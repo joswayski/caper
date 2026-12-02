@@ -273,8 +273,12 @@ impl RailGlow {
 
     /// Renders on the next frames, and keeps going as long as it moves.
     pub fn kick(self: &Rc<Self>) {
+        self.kick_with_settle(2);
+    }
+
+    fn kick_with_settle(self: &Rc<Self>, settle: u8) {
         let mut state = self.state.borrow_mut();
-        state.settle = 2;
+        state.settle = state.settle.max(settle);
         if let Some(timer) = state.timer.take() {
             timer.remove();
         }
@@ -300,7 +304,7 @@ impl RailGlow {
                         state.timer = Some(glib::timeout_add_local_once(DRIFT, move || {
                             if let Some(glow) = weak.upgrade() {
                                 glow.state.borrow_mut().timer = None;
-                                glow.kick();
+                                glow.kick_with_settle(1);
                             }
                         }));
                     }

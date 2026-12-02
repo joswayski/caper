@@ -38,11 +38,13 @@ import Observation
     }
     isolated deinit { timer?.invalidate(); refresh?.cancel() }
     @objc private func becameActive() {
+        speaking.sampling = true
         guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
     }
     /// What an inactive tick() did: stop a refresh, and start afresh next time.
     @objc private func resigningActive() {
+        speaking.sampling = false
         timer?.invalidate(); timer = nil
         refreshGeneration += 1; refresh?.cancel(); refresh = nil; wasActive = false
     }
@@ -63,6 +65,11 @@ import Observation
         guard active else { refreshGeneration += 1; refresh?.cancel(); refresh = nil; return }
         if !wasActive { lastRefresh = nil }
         let notes = model.whatsNew
+        if notes.settled {
+            timer?.invalidate(); timer = nil
+            sync()
+            return
+        }
         if !notes.hasSnapshot, refresh == nil, lastRefresh.map({ Date().timeIntervalSince($0) >= 60 }) ?? true {
             lastRefresh = Date()
             refreshGeneration += 1; let token = refreshGeneration

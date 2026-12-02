@@ -6,6 +6,7 @@ import Observation
 /// Composer edits must not invalidate the timeline or navigation views.
 @MainActor final class NativeObservation {
     private var track: (() -> Void)?
+    private var scheduled = false
 
     func start(_ update: @escaping () -> Void) {
         start(reading: update, update: { _ in })
@@ -16,11 +17,20 @@ import Observation
     func start<Value>(reading: @escaping () -> Value, update: @escaping (Value) -> Void) {
         track = { [weak self] in
             let value = withObservationTracking(reading) { [weak self] in
-                Task { @MainActor [weak self] in self?.track?() }
+                Task { @MainActor [weak self] in self?.schedule() }
             }
             update(value)
         }
         track?()
+    }
+
+    private func schedule() {
+        guard !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.scheduled = false
+            self?.track?()
+        }
     }
 }
 

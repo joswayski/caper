@@ -205,27 +205,64 @@ internal inline fun <T> List<T>.mapRetaining(transform: (T) -> T): List<T> {
 }
 
 private inline fun <K, V> Map<K, V>.mapValuesRetaining(transform: (V) -> V): Map<K, V> {
-    val next = mapValues { (_, value) -> transform(value) }
-    return if (next.all { (key, value) -> value === getValue(key) }) this else next
+    var changed: LinkedHashMap<K, V>? = null
+    for ((key, value) in this) {
+        val next = transform(value)
+        if (changed == null && next !== value) {
+            changed = LinkedHashMap<K, V>(size).apply {
+                for ((prevKey, prevValue) in this@mapValuesRetaining) {
+                    if (prevKey == key) break
+                    put(prevKey, prevValue)
+                }
+            }
+        }
+        changed?.put(key, next)
+    }
+    return changed ?: this
 }
 
 /** [person]'s name and picture on this author; other authors are returned unchanged. */
 fun ChatAuthor.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false): ChatAuthor {
     if (id != person.id) return this
+    val nextName = person.displayName ?: name
+    val nextAvatarId = person.avatarId ?: avatarId
     val (asset, url) = person.picture(avatarAsset, avatarUrl, keepSignedUrls)
-    return copy(name = person.displayName ?: name, avatarId = person.avatarId ?: avatarId, avatarAsset = asset, avatarUrl = url, admin = person.admin ?: admin).retaining(this)
+    val nextAdmin = person.admin ?: admin
+    if (nextName == name && nextAvatarId == avatarId && asset == avatarAsset && url == avatarUrl && nextAdmin == admin) {
+        return this
+    }
+    return copy(name = nextName, avatarId = nextAvatarId, avatarAsset = asset, avatarUrl = url, admin = nextAdmin)
 }
 
 /** The message's author, pinner, thread participants, reply reference and forwarded original; this message when none is [person]. */
 fun ChatMessage.withPerson(person: ProfilePerson, keepSignedUrls: Boolean = false): ChatMessage {
-    if (authors().none { it.id == person.id }) return this
+    val nextAuthor = author.withPerson(person, keepSignedUrls)
+    val nextPin = pin?.let { p ->
+        val pa = p.author.withPerson(person, keepSignedUrls)
+        if (pa === p.author) p else p.copy(author = pa)
+    }
+    val nextThread = thread?.let { summary ->
+        val participants = summary.participants.mapRetaining { it.withPerson(person, keepSignedUrls) }
+        if (participants === summary.participants) summary else summary.copy(participants = participants)
+    }
+    val nextForward = forward?.let { f ->
+        val fm = f.message?.withPerson(person, keepSignedUrls)
+        if (fm === f.message) f else f.copy(message = fm)
+    }
+    val nextReplyTo = replyTo?.let { r ->
+        val ra = r.author.withPerson(person, keepSignedUrls)
+        if (ra === r.author) r else r.copy(author = ra)
+    }
+    if (nextAuthor === author && nextPin === pin && nextThread === thread && nextForward === forward && nextReplyTo === replyTo) {
+        return this
+    }
     return copy(
-        author = author.withPerson(person, keepSignedUrls),
-        pin = pin?.let { it.copy(author = it.author.withPerson(person, keepSignedUrls)) },
-        thread = thread?.let { summary -> summary.copy(participants = summary.participants.map { it.withPerson(person, keepSignedUrls) }) },
-        forward = forward?.let { it.copy(message = it.message?.withPerson(person, keepSignedUrls)) },
-        replyTo = replyTo?.let { it.copy(author = it.author.withPerson(person, keepSignedUrls)) },
-    ).retaining(this)
+        author = nextAuthor,
+        pin = nextPin,
+        thread = nextThread,
+        forward = nextForward,
+        replyTo = nextReplyTo,
+    )
 }
 
 fun Reactor.withPerson(person: ProfilePerson): Reactor {

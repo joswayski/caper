@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { pictureSource } from "../account/pictures";
 import type { Space } from "./client";
 
@@ -245,11 +245,21 @@ export function iconColors(rgba: Uint8ClampedArray): Glow | undefined {
 }
 
 // Icon colours by picture URL; null while loading or when the picture has none.
+const MAX_ICON_CACHE = 128;
 const iconCache = new Map<string, Glow | null>();
+
+function rememberIcon(url: string, colors: Glow | null) {
+  if (iconCache.has(url)) iconCache.delete(url);
+  else if (iconCache.size >= MAX_ICON_CACHE) {
+    const oldest = iconCache.keys().next().value;
+    if (oldest !== undefined) iconCache.delete(oldest);
+  }
+  iconCache.set(url, colors);
+}
 
 function sampleIcon(url: string, done: () => void) {
   if (iconCache.has(url)) return;
-  iconCache.set(url, null);
+  rememberIcon(url, null);
   const image = new Image();
   // The media CDN allows cross-origin reads, so the pixels can be sampled.
   image.crossOrigin = "anonymous";
@@ -263,7 +273,7 @@ function sampleIcon(url: string, done: () => void) {
       context.drawImage(image, 0, 0, 24, 24);
       const colors = iconColors(context.getImageData(0, 0, 24, 24).data);
       if (colors) {
-        iconCache.set(url, colors);
+        rememberIcon(url, colors);
         done();
       }
     } catch {
@@ -447,7 +457,7 @@ function cssColor(value: string, probe: CanvasRenderingContext2D | null): Rgb {
   return [r / 255, g / 255, b / 255];
 }
 
-export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; activeSpaceId: string }) {
+const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; activeSpaceId: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const spillCanvas = useRef<HTMLCanvasElement>(null);
   const kick = useRef<() => void>(() => {});
@@ -464,9 +474,10 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
     }
     // The spill draws with its own context of the same shader, over the sidebar beside the rail.
     const spillSetup = setUp(spill);
-    let spillAt = [0, 0];
+    let spillAt: [number, number] = [0, 0];
     const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    const colorScheme = matchMedia("(prefers-color-scheme: dark)");
     let spring: Glide | undefined;
     let selected: string | undefined;
     let since = 99;
@@ -474,33 +485,101 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
     // starts from where it rests instead of a drift frame's long step.
     let fast = false;
     let frame = 0;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let last = 0;
-    let drawn = 0;
     let sidebar: Rgb = [13 / 255, 14 / 255, 17 / 255];
-    let sidebarRead = -Infinity;
+    let themeDirty = true;
+    let layoutDirty = true;
+    // Cached rail/tile geometry so idle drift frames avoid DOM queries and reflows.
+    let cachedTiles: number[] = [];
+    let cachedColors: Glow[] = [];
+    let cachedIndex = -1;
+    let cachedId: string | undefined;
+    let cachedContent = 1;
+    let cachedWidth = 0;
+    let cachedRailRect:
+      | { top: number; bottom: number; left: number; clientTop: number; clientLeft: number; scrollTop: number }
+      | undefined;
+    let cachedSpillOrigin: [number, number] = [0, 0];
+    let lastElemHeight = "";
+    let lastElemTransform = "";
+    let lastSpillHeight = "";
+    let lastSpillTransform = "";
+    let lastSpillClip = "";
+    let lastHidden: boolean | undefined;
+    const tileBuffer = new Float32Array(MAX_TILES);
     const active = () => !document.hidden && document.hasFocus();
+
+    const cancelScheduled = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
+      }
+    };
+
+    const readLayout = () => {
+      // Batch all DOM layout reads together before any style mutations to avoid forced reflows.
+      const items = [...rail.querySelectorAll<HTMLElement>(".space-rail-item")];
+      cachedTiles = items.map((item) => item.offsetTop + item.offsetHeight / 2);
+      cachedIndex = items.findIndex((item) => item.dataset.active === "true");
+      cachedId = items[cachedIndex]?.dataset.spaceId;
+      cachedColors = items.map((item) => {
+        const url = item.dataset.icon;
+        return (url && iconCache.get(url)) || DEFAULT_COLORS;
+      });
+      cachedWidth = rail.clientWidth;
+      let content = 1;
+      for (const child of rail.children) {
+        if (child !== element && child !== spill && child instanceof HTMLElement) {
+          content = Math.max(content, child.offsetTop + child.offsetHeight);
+        }
+      }
+      cachedContent = content;
+      if (spillSetup) {
+        const box = rail.getBoundingClientRect();
+        const at = spill.getBoundingClientRect();
+        cachedRailRect = {
+          top: box.top,
+          bottom: box.bottom,
+          left: box.left,
+          clientTop: rail.clientTop,
+          clientLeft: rail.clientLeft,
+          scrollTop: rail.scrollTop,
+        };
+        cachedSpillOrigin = [at.left - spillAt[0], at.top - spillAt[1]];
+      }
+      layoutDirty = false;
+    };
 
     const draw = (now: number) => {
       frame = 0;
       const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
       last = now;
-      const items = [...rail.querySelectorAll<HTMLElement>(".space-rail-item")];
-      const tiles = items.map((item) => item.offsetTop + item.offsetHeight / 2);
-      const index = items.findIndex((item) => item.dataset.active === "true");
-      const id = items[index]?.dataset.spaceId;
-      if (index < 0 || !rail.clientWidth) {
-        element.style.visibility = spill.style.visibility = "hidden";
+      if (layoutDirty) readLayout();
+      if (cachedIndex < 0 || !cachedWidth) {
+        if (lastHidden !== true) {
+          element.style.visibility = spill.style.visibility = "hidden";
+          lastHidden = true;
+        }
         spring = undefined;
         selected = undefined;
         return;
       }
-      element.style.visibility = "";
-      spill.style.visibility = spillSetup ? "" : "hidden";
-      const target = tiles[index];
-      if (id !== selected) {
+      if (lastHidden !== false) {
+        element.style.visibility = "";
+        spill.style.visibility = spillSetup ? "" : "hidden";
+        lastHidden = false;
+      }
+      const tiles = cachedTiles;
+      const target = tiles[cachedIndex];
+      if (cachedId !== selected) {
         // The first selection appears in place; later ones travel and sweep.
         if (selected !== undefined && !reduced.matches) since = 0;
-        selected = id;
+        selected = cachedId;
       }
       let moving = false;
       if (!spring || reduced.matches) {
@@ -513,42 +592,47 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
       fast = moving || since < 1.2;
       const { y, upper, lower, round, lean } = spring;
 
-      const colors = items.map((item) => {
-        const url = item.dataset.icon;
-        return (url && iconCache.get(url)) || DEFAULT_COLORS;
-      });
-      const [a, b] = colorsAt(tiles, colors, y);
-      if (now - sidebarRead > 1000) {
+      const [a, b] = colorsAt(tiles, cachedColors, y);
+      if (themeDirty) {
         sidebar = cssColor(getComputedStyle(rail).getPropertyValue("--surface-sidebar").trim(), probe);
-        sidebarRead = now;
+        themeDirty = false;
       }
 
-      // Only a band around the plate is drawn, kept inside the rail's content so
-      // it never lengthens the rail's scroll.
-      let content = 1;
-      for (const child of rail.children) {
-        if (child !== element && child !== spill && child instanceof HTMLElement) {
-          content = Math.max(content, child.offsetTop + child.offsetHeight);
-        }
-      }
       // REACH around the cell; whole 64px steps, so a gliding cell seldom resizes the canvas.
+      const content = cachedContent;
       const [bandTop, bandBottom] = [Math.min(y, upper) - REACH, Math.max(y, lower) + REACH];
       const band = Math.min(Math.ceil((bandBottom - bandTop) / 64) * 64, content);
       const top = Math.min(Math.max(0, bandTop), content - band);
-      const width = rail.clientWidth;
+      const width = cachedWidth;
       // Device pixels, so the line stays crisp at any zoom.
       const scale = Math.min(devicePixelRatio || 1, 4);
-      const near = tiles.filter((tile) => Math.abs(tile - y) < REACH + 60).slice(0, MAX_TILES);
-      const list = new Float32Array(MAX_TILES);
-      list.set(near);
-      const paint = (target: HTMLCanvasElement, { gl, u }: NonNullable<typeof setup>, left: number, span: number) => {
+      let nearCount = 0;
+      for (let i = 0; i < tiles.length && nearCount < MAX_TILES; i++) {
+        if (Math.abs(tiles[i] - y) < REACH + 60) tileBuffer[nearCount++] = tiles[i];
+      }
+      const paint = (
+        targetCanvas: HTMLCanvasElement,
+        { gl, u }: NonNullable<typeof setup>,
+        left: number,
+        span: number,
+        isSpill: boolean,
+      ) => {
         const bufferWidth = Math.round(span * scale);
         const bufferHeight = Math.round(band * scale);
-        if (target.width !== bufferWidth || target.height !== bufferHeight) {
-          target.width = bufferWidth;
-          target.height = bufferHeight;
+        if (targetCanvas.width !== bufferWidth || targetCanvas.height !== bufferHeight) {
+          targetCanvas.width = bufferWidth;
+          targetCanvas.height = bufferHeight;
         }
-        target.style.height = `${band}px`;
+        const heightCss = `${band}px`;
+        if (isSpill) {
+          if (heightCss !== lastSpillHeight) {
+            targetCanvas.style.height = heightCss;
+            lastSpillHeight = heightCss;
+          }
+        } else if (heightCss !== lastElemHeight) {
+          targetCanvas.style.height = heightCss;
+          lastElemHeight = heightCss;
+        }
         gl.viewport(0, 0, bufferWidth, bufferHeight);
         gl.uniform1f(u.uBuffer, bufferHeight);
         gl.uniform1f(u.uScale, scale);
@@ -568,69 +652,102 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         gl.uniform3fv(u.uA, a);
         gl.uniform3fv(u.uB, b);
         gl.uniform3fv(u.uSidebar, sidebar);
-        gl.uniform1fv(u.uTiles, list);
-        gl.uniform1i(u.uCount, near.length);
+        gl.uniform1fv(u.uTiles, tileBuffer);
+        gl.uniform1i(u.uCount, nearCount);
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       };
-      element.style.transform = `translateY(${top}px)`;
-      paint(element, setup, 0, width);
-      if (spillSetup) {
+      const elemTransform = `translateY(${top}px)`;
+      if (elemTransform !== lastElemTransform) {
+        element.style.transform = elemTransform;
+        lastElemTransform = elemTransform;
+      }
+      paint(element, setup, 0, width, false);
+      if (spillSetup && cachedRailRect) {
         // The spill is fixed, outside the rail's scroll clip: placed beside the rail's edge level
         // with the band, it follows the rail's scroll by hand and stops at the rail's ends.
-        const box = rail.getBoundingClientRect();
-        const at = spill.getBoundingClientRect();
-        const origin = [at.left - spillAt[0], at.top - spillAt[1]];
-        const bandTop = box.top + rail.clientTop + top - rail.scrollTop;
-        spillAt = [box.left + rail.clientLeft + width - origin[0], bandTop - origin[1]];
-        spill.style.transform = `translate(${spillAt[0]}px, ${spillAt[1]}px)`;
-        const above = Math.max(0, box.top - bandTop);
-        const below = Math.max(0, bandTop + band - box.bottom);
-        spill.style.clipPath = `inset(${above}px 0 ${below}px 0)`;
-        paint(spill, spillSetup, width, SPILL);
+        const box = cachedRailRect;
+        const spillBandTop = box.top + box.clientTop + top - box.scrollTop;
+        spillAt = [box.left + box.clientLeft + width - cachedSpillOrigin[0], spillBandTop - cachedSpillOrigin[1]];
+        const spillTransform = `translate(${spillAt[0]}px, ${spillAt[1]}px)`;
+        if (spillTransform !== lastSpillTransform) {
+          spill.style.transform = spillTransform;
+          lastSpillTransform = spillTransform;
+        }
+        const above = Math.max(0, box.top - spillBandTop);
+        const below = Math.max(0, spillBandTop + band - box.bottom);
+        const spillClip = `inset(${above}px 0 ${below}px 0)`;
+        if (spillClip !== lastSpillClip) {
+          spill.style.clipPath = spillClip;
+          lastSpillClip = spillClip;
+        }
+        paint(spill, spillSetup, width, SPILL, true);
       }
-      drawn = now;
 
       // Full rate while the plate moves or the light sweeps; then a slow drift at
-      // about 20 fps, paused while the window is in the background.
+      // ~20 fps using a timer (not a 60-120 Hz rAF spin), paused in the background.
       if (reduced.matches || !active()) return;
-      if (fast) schedule();
-      else
-        frame = requestAnimationFrame(function idle(time) {
-          if (time - drawn < 48) frame = requestAnimationFrame(idle);
-          else draw(time);
-        });
+      if (fast) {
+        schedule();
+      } else {
+        idleTimer = setTimeout(() => {
+          idleTimer = undefined;
+          if (!reduced.matches && active()) schedule();
+        }, 48);
+      }
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(draw);
     };
     kick.current = () => {
-      if (frame) cancelAnimationFrame(frame);
-      frame = 0;
+      layoutDirty = true;
+      cancelScheduled();
       if (!active()) last = 0;
       schedule();
     };
     const wake = () => kick.current();
+    const onBlur = () => {
+      cancelScheduled();
+      last = 0;
+    };
+    const onTheme = () => {
+      themeDirty = true;
+      kick.current();
+    };
+    const themeObserver = new MutationObserver(onTheme);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class", "data-theme"],
+    });
     const resize = new ResizeObserver(wake);
     resize.observe(rail);
     rail.addEventListener("scroll", wake, { passive: true });
     window.addEventListener("resize", wake);
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
+    window.addEventListener("blur", onBlur);
     reduced.addEventListener("change", wake);
+    colorScheme.addEventListener("change", onTheme);
     const lost = (event: Event) => event.preventDefault();
     element.addEventListener("webglcontextlost", lost);
+    spill.addEventListener("webglcontextlost", lost);
     schedule();
     return () => {
-      cancelAnimationFrame(frame);
+      cancelScheduled();
+      themeObserver.disconnect();
       resize.disconnect();
       rail.removeEventListener("scroll", wake);
       window.removeEventListener("resize", wake);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("focus", wake);
+      window.removeEventListener("blur", onBlur);
       reduced.removeEventListener("change", wake);
+      colorScheme.removeEventListener("change", onTheme);
       element.removeEventListener("webglcontextlost", lost);
+      spill.removeEventListener("webglcontextlost", lost);
+      setup.gl.getExtension("WEBGL_lose_context")?.loseContext();
+      spillSetup?.gl.getExtension("WEBGL_lose_context")?.loseContext();
       kick.current = () => {};
       delete rail.dataset.glow;
     };
@@ -650,4 +767,6 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
       <canvas ref={spillCanvas} className="space-glow-spill" aria-hidden="true" />
     </>
   );
-}
+});
+
+export default SpaceGlow;

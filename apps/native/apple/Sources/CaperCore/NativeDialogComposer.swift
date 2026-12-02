@@ -202,6 +202,9 @@ import UIKit
         update(editable: true); renderControls()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit {
+        if let textChanges { NotificationCenter.default.removeObserver(textChanges) }
+    }
 
     func update(editable: Bool) {
         configuration.editable = editable

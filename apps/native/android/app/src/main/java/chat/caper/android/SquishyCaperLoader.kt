@@ -40,6 +40,9 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -248,6 +251,10 @@ internal class SquishyCaperEngine(var reducedMotion: Boolean = false) {
     var callout: SquishyCallout? = null
 
     val totalSquish: Float get() = squish + idleSquish
+    val isIdleAtRest: Boolean
+        get() = reducedMotion && !pressed && mood == SquishyMood.Idle &&
+            particles.isEmpty() && callout == null &&
+            abs(squish) < 0.002f && abs(squishV) < 0.002f
     val showBlush: Boolean
         get() = mood == SquishyMood.Squished || mood == SquishyMood.Happy || mood == SquishyMood.Blep ||
             mood == SquishyMood.Dizzy || mood == SquishyMood.Love || mood == SquishyMood.Starry ||
@@ -797,14 +804,22 @@ internal fun SquishyCaperMascot(
         }
     }
 
-    LaunchedEffect(engine) {
-        var lastNanos = 0L
-        while (true) {
-            withFrameNanos { now ->
-                val dt = if (lastNanos == 0L) 1f / 60f else (now - lastNanos) / 1_000_000_000f
-                lastNanos = now
-                engine.step(dt)
-                frameTick++
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(engine, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastNanos = 0L
+            while (true) {
+                if (engine.isIdleAtRest) {
+                    lastNanos = 0L
+                    delay(100)
+                    continue
+                }
+                withFrameNanos { now ->
+                    val dt = if (lastNanos == 0L) 1f / 60f else (now - lastNanos) / 1_000_000_000f
+                    lastNanos = now
+                    engine.step(dt)
+                    frameTick++
+                }
             }
         }
     }

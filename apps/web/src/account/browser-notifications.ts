@@ -241,7 +241,8 @@ export function watchBrowserNotifications(
   const visibleKey = `caper.notificationVisible.${accountId}`;
   const tab = crypto.randomUUID();
   // A background tab must also suppress the conversation visible in another tab.
-  const visibility = () => {
+  let visibleTimer: ReturnType<typeof setInterval> | undefined;
+  const writeVisibility = () => {
     try {
       if (document.visibilityState === "visible" && document.hasFocus()) {
         localStorage.setItem(visibleKey, JSON.stringify({ tab, conversation: showing(), at: Date.now() }));
@@ -252,8 +253,17 @@ export function watchBrowserNotifications(
       /* Tab coordination is best effort when storage is unavailable. */
     }
   };
+  const visibility = () => {
+    writeVisibility();
+    const focused = document.visibilityState === "visible" && document.hasFocus();
+    if (focused && visibleTimer === undefined) {
+      visibleTimer = setInterval(writeVisibility, 5_000);
+    } else if (!focused && visibleTimer !== undefined) {
+      clearInterval(visibleTimer);
+      visibleTimer = undefined;
+    }
+  };
   visibility();
-  const visibleTimer = setInterval(visibility, 1_000);
   window.addEventListener("focus", visibility);
   window.addEventListener("blur", visibility);
   document.addEventListener("visibilitychange", visibility);
@@ -310,7 +320,7 @@ export function watchBrowserNotifications(
       let visible = document.visibilityState === "visible" && document.hasFocus() && showing() === subject;
       try {
         const other = JSON.parse(localStorage.getItem(visibleKey) ?? "null");
-        visible ||= other?.conversation === subject && Date.now() - other.at < 3_000;
+        visible ||= other?.conversation === subject && Date.now() - other.at < 15_000;
       } catch {
         /* Storage may be unavailable. */
       }

@@ -42,12 +42,14 @@ export function VoicePlayer({
   const audio = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
+  const positionRef = useRef(0);
   const [mediaDuration, setMediaDuration] = useState<number>();
   const pendingSeek = useRef<number>(undefined);
   const duration = attachment.durationMs || mediaDuration || 0;
   const waveform = useMemo(() => decodeWaveform(attachment.waveform), [attachment.waveform]);
   // As many evenly spaced bars as fit the waveform's width.
   const wave = useRef<HTMLDivElement>(null);
+  const timeEl = useRef<HTMLSpanElement>(null);
   const [count, setCount] = useState(VOICE_BARS);
   useLayoutEffect(() => {
     const element = wave.current;
@@ -63,18 +65,56 @@ export function VoicePlayer({
   const bars = useMemo(() => resampleWaveform(waveform, count), [waveform, count]);
   const progress = duration ? Math.min(1, position / duration) : 0;
   const started = playing || position > 0;
+  positionRef.current = playing ? positionRef.current : position;
 
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
-    const tick = () => {
-      const element = audio.current;
-      if (element) setPosition(element.currentTime * 1_000);
+    let lastDraw = 0;
+    let lastTimeLabel = "";
+    let lastSecond = -1;
+    const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
+      if (now - lastDraw < 32) return;
+      lastDraw = now;
+      const element = audio.current;
+      if (!element) return;
+      const ms = element.currentTime * 1_000;
+      positionRef.current = ms;
+      const nextProgress = duration ? Math.min(1, ms / duration) : 0;
+      const waveEl = wave.current;
+      if (waveEl) {
+        const children = waveEl.children;
+        for (let index = 0; index < children.length; index++) {
+          const bar = children[index] as HTMLElement;
+          const fill = barFill(index, children.length, nextProgress);
+          if (fill >= 1) {
+            if (!bar.hasAttribute("data-played")) bar.setAttribute("data-played", "true");
+            if (bar.style.getPropertyValue("--fill")) bar.style.removeProperty("--fill");
+          } else {
+            if (bar.hasAttribute("data-played")) bar.removeAttribute("data-played");
+            if (fill > 0) bar.style.setProperty("--fill", `${fill * 100}%`);
+            else if (bar.style.getPropertyValue("--fill")) bar.style.removeProperty("--fill");
+          }
+        }
+        const second = Math.round(ms / 1_000);
+        if (second !== lastSecond) {
+          lastSecond = second;
+          waveEl.setAttribute("aria-valuenow", String(second));
+          waveEl.setAttribute("aria-valuetext", `${spokenDuration(ms)} of ${spokenDuration(duration)}`);
+        }
+      }
+      if (timeEl.current) {
+        const label = formatVoiceDuration(Math.max(0, duration - ms), "ceil");
+        if (label !== lastTimeLabel) {
+          lastTimeLabel = label;
+          timeEl.current.textContent = label;
+        }
+      }
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing]);
+  }, [playing, duration, bars.length]);
   useEffect(() => {
     const element = audio.current;
     return () => {
@@ -98,6 +138,7 @@ export function VoicePlayer({
   const seek = (ms: number) => {
     const element = audio.current;
     const target = Math.max(0, Math.min(duration, ms));
+    positionRef.current = target;
     setPosition(target);
     if (!element) return;
     if (element.readyState >= HTMLMediaElement.HAVE_METADATA) element.currentTime = target / 1_000;
@@ -152,7 +193,7 @@ export function VoicePlayer({
               : event.key === "ArrowRight" || event.key === "ArrowUp"
                 ? SEEK_STEP_MS
                 : undefined;
-          if (step !== undefined) seek(position + step);
+          if (step !== undefined) seek(positionRef.current + step);
           else if (event.key === "Home") seek(0);
           else if (event.key === "End") seek(duration);
           else if (event.key === " " || event.key === "Enter") toggle();
@@ -174,7 +215,7 @@ export function VoicePlayer({
           );
         })}
       </div>
-      <span className="chat-voice-time" aria-hidden="true">
+      <span ref={timeEl} className="chat-voice-time" aria-hidden="true">
         {time}
       </span>
       <span className="sr-only">Voice message, {spokenDuration(duration)}</span>
@@ -185,11 +226,16 @@ export function VoicePlayer({
         onPlay={() => setPlaying(true)}
         onPause={() => {
           setPlaying(false);
-          if (audio.current) setPosition(audio.current.currentTime * 1_000);
+          if (audio.current) {
+            const ms = audio.current.currentTime * 1_000;
+            positionRef.current = ms;
+            setPosition(ms);
+          }
         }}
         onEnded={() => {
           const element = audio.current;
           setPlaying(false);
+          positionRef.current = 0;
           setPosition(0);
           if (element) {
             element.currentTime = 0;

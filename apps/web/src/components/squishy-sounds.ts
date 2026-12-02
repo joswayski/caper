@@ -16,6 +16,18 @@ const PITCH_VARIATIONS = [1.0, 1.06, 1.12, 1.19, 0.94] as const;
 
 let sharedCtx: AudioContext | null = null;
 let lastPlayedMs = 0;
+let suspendTimer: ReturnType<typeof setTimeout> | undefined;
+const IDLE_SUSPEND_MS = 3_000;
+
+function scheduleSuspend(): void {
+  if (suspendTimer !== undefined) clearTimeout(suspendTimer);
+  suspendTimer = setTimeout(() => {
+    suspendTimer = undefined;
+    if (sharedCtx && sharedCtx.state === "running") {
+      void sharedCtx.suspend().catch(() => undefined);
+    }
+  }, IDLE_SUSPEND_MS);
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -69,6 +81,7 @@ export function playSquishySound(kind: SquishySoundKind, pokeIndex = 0, muted = 
         playDizzy(ctx, t0, pitch);
         break;
     }
+    scheduleSuspend();
   } catch {
     // Ignore audio context edge failures (e.g., locked autoplay or headless browsers)
   }

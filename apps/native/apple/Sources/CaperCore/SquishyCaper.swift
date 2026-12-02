@@ -175,6 +175,11 @@ public final class SquishyCaperEngine {
     public var particles: [Particle] = []
     public var callout: Callout?
 
+    public var isIdleAtRest: Bool {
+        reducedMotion && !pressed && mood == .idle && particles.isEmpty && callout == nil
+            && abs(squish) < 0.002 && abs(squishVelocity) < 0.002
+    }
+
     public init(reducedMotion: Bool = false) {
         self.reducedMotion = reducedMotion
     }
@@ -1346,9 +1351,14 @@ private final class WeakDisplayLinkProxy: NSObject {
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
+        if window?.windowScene?.activationState != .foregroundActive {
+            lastTimestamp = 0
+            return
+        }
         let dt = lastTimestamp == 0 ? 1.0 / 60.0 : link.timestamp - lastTimestamp
         lastTimestamp = link.timestamp
         engine.reducedMotion = CaperAccessibility.reduceMotion
+        if engine.isIdleAtRest { return }
         engine.step(rawDt: CGFloat(dt))
         updateCallout()
         notifyCaptionIfNeeded()
@@ -1594,10 +1604,16 @@ public struct SquishyCaperView: UIViewRepresentable {
     }
 
     private func tick() {
+        guard let window, NSApp.isActive, !isHiddenOrHasHiddenAncestor,
+              window.occlusionState.contains(.visible) else {
+            lastTick = ProcessInfo.processInfo.systemUptime
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let dt = now - lastTick
         lastTick = now
         engine.reducedMotion = CaperAccessibility.reduceMotion
+        if engine.isIdleAtRest { return }
         engine.step(rawDt: CGFloat(dt))
         updateCallout()
         notifyCaptionIfNeeded()

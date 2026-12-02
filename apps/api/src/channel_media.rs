@@ -64,12 +64,18 @@ async fn dispatch(
     *request.uri_mut() = format!("/api/media/{operation}{query}")
         .parse()
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid media operation"))?;
-    let response = media_routes().with_state(state).oneshot(request).await;
+    let response = MEDIA_ROUTER
+        .clone()
+        .with_state(state)
+        .oneshot(request)
+        .await;
     match response {
         Ok(response) => Ok(response),
         Err(never) => match never {},
     }
 }
+
+static MEDIA_ROUTER: std::sync::LazyLock<Router<AppState>> = std::sync::LazyLock::new(media_routes);
 
 impl AppState {
     pub(super) async fn check_media_access(&self) -> Result<(), ApiError> {

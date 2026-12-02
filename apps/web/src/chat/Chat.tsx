@@ -1208,6 +1208,52 @@ export default function Chat({
   useEffect(() => {
     if (draftKey) reportStagedFiles(draftKey, latestDrafts.current);
   }, [draftKey, drafts]);
+  useEffect(() => {
+    // Reclaim blob URLs for sent files once they leave drafts and pendingSend,
+    // and cap retained sender previews so long sessions don't pin raw files in RAM.
+    const MAX_RETAINED_PREVIEWS = 8;
+    const pinnedIds = new Set<string>();
+    for (const draft of drafts) if (draft.attachment?.id) pinnedIds.add(draft.attachment.id);
+    for (const entry of parked.current.values())
+      if (entry.draft.attachment?.id) pinnedIds.add(entry.draft.attachment.id);
+    for (const file of state.pendingSend?.attachments ?? []) pinnedIds.add(file.id);
+    for (const id of Object.keys(state.attachmentProgress)) pinnedIds.add(id);
+
+    const previewEntries = Object.entries(localPreviews);
+    let activePreviews = localPreviews;
+    if (previewEntries.length > MAX_RETAINED_PREVIEWS) {
+      const evictable = previewEntries.filter(([id]) => !pinnedIds.has(id));
+      const excess = previewEntries.length - MAX_RETAINED_PREVIEWS;
+      if (evictable.length > 0 && excess > 0) {
+        const drop = new Set(evictable.slice(0, excess).map(([id]) => id));
+        const next: Record<string, LocalPreview> = {};
+        for (const [id, preview] of previewEntries) if (!drop.has(id)) next[id] = preview;
+        activePreviews = next;
+        setLocalPreviews(next);
+      }
+    }
+
+    const inUse = stagedUrls();
+    for (const draft of drafts) {
+      if (draft.localUrl) inUse.add(draft.localUrl);
+      if (draft.thumbnailUrl) inUse.add(draft.thumbnailUrl);
+    }
+    for (const entry of parked.current.values()) {
+      if (entry.draft.localUrl) inUse.add(entry.draft.localUrl);
+      if (entry.draft.thumbnailUrl) inUse.add(entry.draft.thumbnailUrl);
+    }
+    for (const file of state.pendingSend?.attachments ?? []) {
+      if (file.url) inUse.add(file.url);
+      if (file.previewUrl) inUse.add(file.previewUrl);
+    }
+    for (const preview of Object.values(activePreviews)) inUse.add(preview.url);
+    for (const url of objectUrls.current) {
+      if (!inUse.has(url)) {
+        URL.revokeObjectURL(url);
+        objectUrls.current.delete(url);
+      }
+    }
+  }, [drafts, state.pendingSend, localPreviews, state.attachmentProgress]);
   useEffect(
     () => () => {
       const kept = stagedUrls();

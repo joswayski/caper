@@ -22,47 +22,51 @@ const MAX_SESSIONS: u64 = 32;
 const RENEW: &str = r#"
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-local previous = redis.call('HGET', KEYS[1], '__status') or 'offline'
 local entries = redis.call('HGETALL', KEYS[1])
+local previous = nil
 local sessions = 0
+local has_self = false
+local other_active = false
+local idle_ms = tonumber(ARGV[3])
 
 for i = 1, #entries, 2 do
     local connection = entries[i]
-    if connection ~= '__status' then
+    if connection == '__status' then
+        previous = entries[i + 1]
+    else
         local lease, activity = string.match(entries[i + 1], '^(%d+):(%d+)$')
         if not lease or tonumber(lease) <= now then
             redis.call('HDEL', KEYS[1], connection)
         else
             sessions = sessions + 1
+            if connection == ARGV[1] then
+                has_self = true
+            elseif now - tonumber(activity) < idle_ms then
+                other_active = true
+            end
         end
     end
 end
 
 local rejected = false
-if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 0 and sessions >= tonumber(ARGV[8]) then
+local self_active = false
+if not has_self and sessions >= tonumber(ARGV[8]) then
     rejected = true
 else
-    local age = math.min(tonumber(ARGV[2]), tonumber(ARGV[3]))
+    local age = math.min(tonumber(ARGV[2]), idle_ms)
     local activity = math.max(0, now - age)
     local value = string.format('%.0f:%.0f', now + tonumber(ARGV[4]), activity)
     redis.call('HSET', KEYS[1], ARGV[1], value)
+    self_active = (now - activity) < idle_ms
 end
 
-local current = 'idle'
-entries = redis.call('HGETALL', KEYS[1])
-for i = 1, #entries, 2 do
-    if entries[i] ~= '__status' then
-        local _, activity = string.match(entries[i + 1], '^(%d+):(%d+)$')
-        if activity and now - tonumber(activity) < tonumber(ARGV[3]) then
-            current = 'online'
-            break
-        end
-    end
-end
-
-redis.call('HSET', KEYS[1], '__status', current)
-if not rejected then redis.call('PEXPIRE', KEYS[1], ARGV[5]) end
+local current = (other_active or self_active) and 'online' or 'idle'
+local prev_status = previous or 'offline'
 if current ~= previous then
+    redis.call('HSET', KEYS[1], '__status', current)
+end
+if not rejected then redis.call('PEXPIRE', KEYS[1], ARGV[5]) end
+if current ~= prev_status then
     redis.call('PUBLISH', ARGV[6], cjson.encode({userId = ARGV[7], status = current}))
 end
 if rejected then return -1 end
@@ -72,20 +76,23 @@ return 1
 const STATUS: &str = r#"
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-local previous = redis.call('HGET', KEYS[1], '__status')
 local entries = redis.call('HGETALL', KEYS[1])
+local previous = nil
 local connected = false
 local active = false
+local idle_ms = tonumber(ARGV[1])
 
 for i = 1, #entries, 2 do
     local connection = entries[i]
-    if connection ~= '__status' then
+    if connection == '__status' then
+        previous = entries[i + 1]
+    else
         local lease, activity = string.match(entries[i + 1], '^(%d+):(%d+)$')
         if not lease or tonumber(lease) <= now then
             redis.call('HDEL', KEYS[1], connection)
         else
             connected = true
-            if now - tonumber(activity) < tonumber(ARGV[1]) then active = true end
+            if now - tonumber(activity) < idle_ms then active = true end
         end
     end
 end
@@ -98,8 +105,8 @@ elseif connected then
 end
 
 if current == 'offline' then
-    redis.call('DEL', KEYS[1])
-else
+    if #entries > 0 then redis.call('DEL', KEYS[1]) end
+elseif current ~= previous then
     redis.call('HSET', KEYS[1], '__status', current)
 end
 if previous and current ~= previous then

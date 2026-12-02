@@ -66,7 +66,8 @@ import SwiftUI
         guard let attachment, !attachment.unavailable, attachment.status != .failed else { return }
         let chat = chat
         task = Task { [weak self] in
-            var preview = await loadAttachmentImage(attachment, preview: true, chat: chat).image
+            let previewResult = await loadAttachmentImage(attachment, preview: true, chat: chat)
+            var preview = previewResult.image
             guard !Task.isCancelled, let self, active else { return }
             if attachment.spoiler && !revealed {
                 if preview == nil && attachment.kind == .image {
@@ -89,11 +90,16 @@ import SwiftUI
                     guard !Task.isCancelled else { return }; image.contents = still
                 }
             } else if attachment.kind == .image {
-                let result = await loadAttachmentOriginal(attachment, chat: chat, inline: true)
-                guard !Task.isCancelled else { return }
-                frames = result.frames; failed = result.failed; image.contents = frames?.images.first ?? preview
-                if result.refusedURL { chat?.requestFreshAttachmentURLs(ids: [attachment.id]) }
-                animate()
+                let needsAnimation = attachment.animated || attachment.contentType == "image/gif"
+                if needsAnimation || preview == nil {
+                    let result = await loadAttachmentOriginal(attachment, chat: chat, inline: true)
+                    guard !Task.isCancelled else { return }
+                    frames = result.frames; failed = result.failed; image.contents = frames?.images.first ?? preview
+                    if result.refusedURL { chat?.requestFreshAttachmentURLs(ids: [attachment.id]) }
+                    animate()
+                } else {
+                    failed = previewResult.failed
+                }
             } else if attachment.kind == .video, attachment.animated, !CaperAccessibility.reduceMotion {
                 await playAnimation(attachment)
             }

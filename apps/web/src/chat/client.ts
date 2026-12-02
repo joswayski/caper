@@ -454,12 +454,16 @@ export class ChatClient {
     if (this.state.phase !== "ready" || this.spaceId === undefined || !this.channel) return;
     const pinnedMessages = this.timeline.pinnedMessages;
     const visible = new Set(this.state.channelMessages?.map((message) => message.id));
+    const all = this.timeline.messages.filter((message) => visible.has(message.id));
+    const MAX_SNAPSHOT_MESSAGES = 100;
+    const trimmed = all.length > MAX_SNAPSHOT_MESSAGES;
+    const messages = trimmed ? all.slice(-MAX_SNAPSHOT_MESSAGES) : all;
     return {
       space: { id: this.spaceId, name: this.state.spaceName },
       channel: this.channel,
-      messages: this.timeline.messages.filter((message) => visible.has(message.id)),
+      messages,
       cursor: this.timeline.cursor,
-      hasMore: this.state.hasMore,
+      hasMore: this.state.hasMore || trimmed,
       ...(this.state.hasNewer ? { hasNewer: true } : {}),
       ...(pinnedMessages.length ? { pinnedMessages } : {}),
     };

@@ -1220,9 +1220,6 @@ button.chat-reply-source {
   .chat-message-tools {
     border-color: var(--border);
     background: var(--surface-glass-bg);
-    -webkit-backdrop-filter: blur(14px);
-    backdrop-filter: blur(14px);
-    box-shadow: var(--popover-shadow);
   }
   .chat-message-tools,
   .chat-pinned-message > .chat-message-actions-trigger {
@@ -1230,7 +1227,12 @@ button.chat-reply-source {
   }
   .chat-message:hover .chat-message-tools,
   .chat-message:has(:focus-visible) .chat-message-tools,
-  .chat-message-tools:has(> [aria-expanded="true"]),
+  .chat-message-tools:has(> [aria-expanded="true"]) {
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+    box-shadow: var(--popover-shadow);
+    opacity: 1;
+  }
   .chat-pinned-message:hover > .chat-message-actions-trigger,
   .chat-pinned-message:has(:focus-visible) > .chat-message-actions-trigger,
   .chat-pinned-message > .chat-message-actions-trigger[aria-expanded="true"] {

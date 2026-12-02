@@ -29,7 +29,8 @@ export default function HoverTips() {
     if (!tooltip) return;
     let anchor: HTMLElement | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let frame = 0;
+    let watchTimer: ReturnType<typeof setInterval> | undefined;
+    let targetObserver: ResizeObserver | undefined;
     let hiddenAt = -Infinity;
     const open = () => tooltip.matches(":popover-open");
 
@@ -51,9 +52,17 @@ export default function HoverTips() {
       tooltip.style.top = `${Math.max(edge, top)}px`;
       placeCaret(tooltip, bounds, left, size.width, below);
     };
+    const stopWatching = () => {
+      if (watchTimer !== undefined) {
+        clearInterval(watchTimer);
+        watchTimer = undefined;
+      }
+      targetObserver?.disconnect();
+      targetObserver = undefined;
+    };
     const hide = () => {
       clearTimeout(timer);
-      cancelAnimationFrame(frame);
+      stopWatching();
       anchor = undefined;
       if (open()) {
         tooltip.hidePopover();
@@ -69,13 +78,16 @@ export default function HoverTips() {
       }
       position(target);
       // Leave with the control: rows re-render and toolbars hide under a moving pointer.
-      cancelAnimationFrame(frame);
-      const follow = () => {
+      stopWatching();
+      const checkAlive = () => {
         if (anchor !== target) return;
-        if (!target.isConnected || !target.dataset.tip || target.getClientRects().length === 0) return hide();
-        frame = requestAnimationFrame(follow);
+        if (!target.isConnected || !target.dataset.tip || target.getClientRects().length === 0) hide();
       };
-      frame = requestAnimationFrame(follow);
+      if (typeof ResizeObserver !== "undefined") {
+        targetObserver = new ResizeObserver(checkAlive);
+        targetObserver.observe(target);
+      }
+      watchTimer = setInterval(checkAlive, 250);
     };
     const showSoon = (target: HTMLElement) => {
       clearTimeout(timer);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
@@ -150,14 +150,14 @@ export default function MemberPresence({
   loadMoreRef.current = loadMore;
   // Mounted only when there is a next page; each page remounts it, so the
   // observer fires again if the list still ends in view.
-  const sentinel = (element: HTMLDivElement | null) => {
+  const sentinel = useCallback((element: HTMLDivElement | null) => {
     if (!element) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) loadMoreRef.current();
     });
     observer.observe(element);
     return () => observer.disconnect();
-  };
+  }, []);
   const { inChannel, others } = memberGroups(visible, channel?.memberIds);
 
   const closeSearch = () => {

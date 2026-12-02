@@ -731,6 +731,9 @@ internal object SpaceGlowColors {
             val request = pictureRequest(context, picture, 32, animate = false).newBuilder()
                 .memoryCacheKey("picture:${picture.asset}:glow").allowHardware(false).build()
             val result = AttachmentImages.loader(context).execute(request) as? SuccessResult ?: return
+            if (sampled.size >= 128) {
+                sampled.keys.firstOrNull()?.let { sampled.remove(it) }
+            }
             sampled[picture.asset] = withContext(Dispatchers.Default) {
                 val decoded = result.image.asDrawable(context.resources).toBitmap()
                 val side = max(decoded.width, decoded.height)

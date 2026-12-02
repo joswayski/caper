@@ -196,7 +196,16 @@ fn build_squishy_area_with_caption(
     let tick_engine = engine.clone();
     let tick_batch = batcher.clone();
     let tick_report = on_report.clone();
+    let drawn_at_rest = Rc::new(Cell::new(false));
     area.add_tick_callback(move |widget, clock| {
+        let active = widget
+            .root()
+            .and_downcast::<gtk::Window>()
+            .is_none_or(|w| w.is_active());
+        if !active {
+            last_frame.set(0);
+            return glib::ControlFlow::Continue;
+        }
         let now = clock.frame_time();
         let prev = last_frame.replace(now);
         let dt = if prev == 0 {
@@ -206,6 +215,17 @@ fn build_squishy_area_with_caption(
         };
         let mut state = tick_engine.borrow_mut();
         state.set_reduced_motion(!crate::images::motion());
+        if state.is_idle_at_rest() {
+            drop(state);
+            if let Some((squishes, flings)) = tick_batch.borrow_mut().tick(dt) {
+                tick_report(squishes, flings);
+            }
+            if !drawn_at_rest.replace(true) {
+                widget.queue_draw();
+            }
+            return glib::ControlFlow::Continue;
+        }
+        drawn_at_rest.set(false);
         state.step(dt);
         if let Some(sub_ref) = &sub {
             if let Some(caption) = state.sub_caption() {

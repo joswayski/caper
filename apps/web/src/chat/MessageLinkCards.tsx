@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, memo, useContext, useEffect, useState } from "react";
 import { Link, Lock } from "lucide-react";
 import { linkSegments } from "./links.ts";
 import { messageLink, type MessageLink } from "./message-links.ts";
@@ -37,11 +37,17 @@ export async function resolveMessageLink(link: MessageLink, signal?: AbortSignal
 
 /** Cards refresh this often while shown, so edits, reactions and deletions follow the original. */
 const REFRESH_MS = 30_000;
+const MAX_LINK_CACHE = 128;
 const cache = new Map<string, { at: number; value: Promise<ResolvedMessageLink | null> }>();
 function cached(link: MessageLink) {
   const key = `${link.channel}/${link.message}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < REFRESH_MS) return hit.value;
+  if (hit) cache.delete(key);
+  else if (cache.size >= MAX_LINK_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
   const value = resolveMessageLink(link);
   cache.set(key, { at: Date.now(), value });
   // A failure is retried on the next refresh rather than remembered.
@@ -51,6 +57,7 @@ function cached(link: MessageLink) {
 
 /** The distinct message links in a message's text, up to five like link previews. */
 export function messageLinksIn(text: string) {
+  if (!text.includes("/m/")) return [];
   const found: MessageLink[] = [];
   for (const segment of linkSegments(text)) {
     const link = segment.href ? messageLink(segment.href) : undefined;
@@ -60,6 +67,12 @@ export function messageLinksIn(text: string) {
   return found;
 }
 
+const sameResolved = (a: ResolvedMessageLink | null | undefined, b: ResolvedMessageLink | null) => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.spaceId === b.spaceId && JSON.stringify(a.message) === JSON.stringify(b.message);
+};
+
 function MessageLinkCard({ link, href }: { link: MessageLink; href: string }) {
   const open = useOpenMessageLink();
   const [state, setState] = useState<{ value?: ResolvedMessageLink | null; failed?: boolean }>({});
@@ -68,7 +81,7 @@ function MessageLinkCard({ link, href }: { link: MessageLink; href: string }) {
     const load = () => {
       if (document.visibilityState !== "visible") return;
       cached(link).then(
-        (value) => !cancelled && setState({ value }),
+        (value) => !cancelled && setState((current) => (sameResolved(current.value, value) ? current : { value })),
         () => !cancelled && setState((current) => (current.value === undefined ? { failed: true } : current)),
       );
     };
@@ -120,10 +133,10 @@ function MessageLinkCard({ link, href }: { link: MessageLink; href: string }) {
 }
 
 /** Cards for the message links in `text`, below the message like link previews. */
-export function MessageLinkCards({ text }: { text: string }) {
+export const MessageLinkCards = memo(function MessageLinkCards({ text }: { text: string }) {
   const links = messageLinksIn(text);
   if (!links.length) return null;
   return links.map((link) => (
     <MessageLinkCard key={link.message} link={link} href={`/m/${link.channel}/${link.message}`} />
   ));
-}
+});

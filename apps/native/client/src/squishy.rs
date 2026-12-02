@@ -407,6 +407,18 @@ impl Default for SquishyCaper {
 }
 
 impl SquishyCaper {
+    /// True when reduced motion is active and no interaction/mood/particle
+    /// animation is in flight, so native hosts can skip per-frame redraws.
+    pub fn is_idle_at_rest(&self) -> bool {
+        self.reduced_motion
+            && !self.pressed
+            && self.mood == Mood::Idle
+            && self.particles.is_empty()
+            && self.callout.is_none()
+            && self.squish.abs() < 0.002
+            && self.squish_v.abs() < 0.002
+    }
+
     pub fn new(reduced_motion: bool) -> Self {
         Self {
             elapsed: 0.0,

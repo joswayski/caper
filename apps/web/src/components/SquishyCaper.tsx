@@ -686,9 +686,12 @@ export default function SquishyCaper({
   const syncDomRef = useRef(syncDom);
   syncDomRef.current = syncDom;
 
+  const wakeLoopRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     setSquishyOptions(stateRef.current!, { reducedMotion: effectiveReducedMotion, error });
     syncDomRef.current();
+    wakeLoopRef.current();
   }, [effectiveReducedMotion, error]);
 
   useImperativeHandle(
@@ -698,19 +701,23 @@ export default function SquishyCaper({
         pokeSquishy(stateRef.current!, false);
         playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
         syncDomRef.current();
+        wakeLoopRef.current();
       },
       fling: () => {
         pokeSquishy(stateRef.current!, true);
         playSquishySound(releaseSoundFor(stateRef.current!.mood), stateRef.current!.pokes, mutedRef.current);
         syncDomRef.current();
+        wakeLoopRef.current();
       },
       crouch: () => {
         crouchSquishy(stateRef.current!);
         syncDomRef.current();
+        wakeLoopRef.current();
       },
       reset: () => {
         stateRef.current = createSquishyState({ reducedMotion: effectiveReducedMotion, error });
         syncDomRef.current();
+        wakeLoopRef.current();
       },
     }),
     [effectiveReducedMotion, error],
@@ -722,10 +729,32 @@ export default function SquishyCaper({
     let telemetryCarry = 0;
     // Off screen (scrolled away or in a hidden panel), the mascot pauses like a hidden tab.
     let visible = true;
+    let focused = typeof document === "undefined" || document.hasFocus();
+
+    const needsFrames = () => {
+      const state = stateRef.current;
+      if (!state) return false;
+      if (!state.reducedMotion) return true;
+      return (
+        state.pressed ||
+        state.mood !== "idle" ||
+        state.particles.length > 0 ||
+        state.callout !== null ||
+        Math.abs(state.squish) > 0.002 ||
+        Math.abs(state.squishV) > 0.002
+      );
+    };
+
+    const stop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
 
     const frame = (now: number) => {
       rafId = 0;
-      if (document.hidden || !visible) return;
+      if (document.hidden || !visible || !focused) return;
       const dt = (now - lastTime) / 1000;
       lastTime = now;
       const state = stateRef.current!;
@@ -745,24 +774,27 @@ export default function SquishyCaper({
           particles: state.particles.length,
         });
       }
-      rafId = requestAnimationFrame(frame);
+      if (needsFrames()) rafId = requestAnimationFrame(frame);
     };
 
     const start = () => {
-      if (rafId || document.hidden || !visible) return;
+      if (rafId || document.hidden || !visible || !focused || !needsFrames()) return;
       lastTime = performance.now();
       rafId = requestAnimationFrame(frame);
     };
+    wakeLoopRef.current = start;
 
     const onVisibility = () => {
-      if (document.hidden) {
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-      } else {
-        start();
-      }
+      if (document.hidden) stop();
+      else start();
+    };
+    const onFocus = () => {
+      focused = true;
+      start();
+    };
+    const onBlur = () => {
+      focused = false;
+      stop();
     };
 
     const stage = stageRef.current;
@@ -770,17 +802,24 @@ export default function SquishyCaper({
       stage && typeof IntersectionObserver !== "undefined"
         ? new IntersectionObserver(([entry]) => {
             visible = entry?.isIntersecting ?? true;
-            start();
+            if (!visible) stop();
+            else start();
           })
         : undefined;
     if (stage) observer?.observe(stage);
 
+    syncDomRef.current();
     start();
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
     return () => {
+      wakeLoopRef.current = () => {};
       observer?.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
-      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      stop();
     };
   }, []);
 
@@ -828,6 +867,7 @@ export default function SquishyCaper({
     });
     playSquishySound(releaseSoundFor(state.mood), state.pokes, mutedRef.current);
     syncDomRef.current();
+    wakeLoopRef.current();
   };
   const finishReleaseRef = useRef(finishRelease);
   finishReleaseRef.current = finishRelease;
@@ -945,6 +985,7 @@ export default function SquishyCaper({
     onInteractionRef.current?.({ type: "press", pokes: stateRef.current!.pokes });
     playSquishySound("squish", stateRef.current!.pokes, mutedRef.current);
     syncDomRef.current();
+    wakeLoopRef.current();
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -987,6 +1028,7 @@ export default function SquishyCaper({
       onInteractionRef.current?.({ type: "poke", pokes: stateRef.current!.pokes, flung, mood });
       playSquishySound(releaseSoundFor(mood), stateRef.current!.pokes, mutedRef.current);
       syncDomRef.current();
+      wakeLoopRef.current();
     }
   };
 

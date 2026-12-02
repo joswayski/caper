@@ -38,12 +38,15 @@ export function useTimelineMotion(
     let watchUntil = 0;
     let pinUntil = 0;
     let frame = 0;
+    let scrollFrame = 0;
     let near = true;
     // More than a screen above the live end nothing can glide, so skip the
     // per-row layout reads that would otherwise run on every scrolled frame.
     let far = false;
+    const observed = new Set<HTMLElement>();
     const rows = () => [...scroller.querySelectorAll<HTMLElement>("[data-motion-key]")];
     const shift = (row: HTMLElement) => {
+      if (!animations.has(row)) return 0;
       const transform = getComputedStyle(row).transform;
       return transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m42;
     };
@@ -52,6 +55,8 @@ export function useTimelineMotion(
       watchUntil = 0;
       cancelAnimationFrame(frame);
       frame = 0;
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = 0;
       for (const animation of animations.values()) animation.cancel();
       animations.clear();
     };
@@ -118,11 +123,36 @@ export function useTimelineMotion(
     };
     // Observe only DOM/layout changes: idle timelines do no per-frame work.
     const resize = new ResizeObserver(measure);
-    const changed = () => {
+    resize.observe(scroller);
+    const syncObserved = () => {
+      const current = new Set(rows());
+      for (const row of observed) {
+        if (!current.has(row)) {
+          resize.unobserve(row);
+          observed.delete(row);
+        }
+      }
+      for (const row of current) {
+        if (!observed.has(row)) {
+          resize.observe(row);
+          observed.add(row);
+        }
+      }
+    };
+    const changed = (records?: MutationRecord[]) => {
       if (far) return;
-      resize.disconnect();
-      resize.observe(scroller);
-      for (const row of rows()) resize.observe(row);
+      // Hovering a row mounts quick-reaction buttons inside .chat-message-tools;
+      // those never shift row vertical positions, so skip re-observing and measuring.
+      if (
+        records &&
+        records.every(
+          (record) =>
+            record.target instanceof Element &&
+            record.target.closest(".chat-message-tools, .chat-reactions-menu") !== null,
+        )
+      )
+        return;
+      syncObserved();
       measure();
     };
     const mutations = new MutationObserver(changed);
@@ -149,13 +179,18 @@ export function useTimelineMotion(
       if (far && !wasFar) {
         // Coming back measures afresh, so the scroll itself never glides.
         stop();
-        resize.disconnect();
-        resize.observe(scroller);
+        for (const row of observed) resize.unobserve(row);
+        observed.clear();
         positions = new Map();
         near = false;
       } else if (!far) {
         if (wasFar) changed();
-        else measure();
+        else if (!scrollFrame) {
+          scrollFrame = requestAnimationFrame(() => {
+            scrollFrame = 0;
+            measure();
+          });
+        }
       }
     };
     scroller.addEventListener("scroll", scrolled, { passive: true });
@@ -164,6 +199,7 @@ export function useTimelineMotion(
       carryRef.current = undefined;
       stop();
       resize.disconnect();
+      observed.clear();
       mutations.disconnect();
       for (const input of inputs) scroller.removeEventListener(input, interrupt);
       scroller.removeEventListener("scroll", scrolled);

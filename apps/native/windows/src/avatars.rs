@@ -78,6 +78,8 @@ impl Picture {
     }
 }
 
+const MAX_PICTURES: usize = 512;
+
 struct Cache {
     api: Option<Api>,
     hwnd: isize,
@@ -87,6 +89,8 @@ struct Cache {
     /// Decoded pictures awaiting their bitmaps, then the bitmaps.
     decoded: HashMap<String, caper_client::pictures::Frames>,
     pictures: HashMap<String, std::rc::Rc<Picture>>,
+    used: HashMap<String, u64>,
+    clock: u64,
     /// Windows' animation setting, read once a second at most.
     motion: (bool, Option<Instant>),
     loading: HashSet<String>,
@@ -111,12 +115,37 @@ impl Default for Cache {
             mascots: HashMap::new(),
             decoded: HashMap::new(),
             pictures: HashMap::new(),
+            used: HashMap::new(),
+            clock: 0,
             motion: (true, None),
             loading: HashSet::new(),
             failed: HashMap::new(),
             glows: HashMap::new(),
             whole: HashSet::new(),
             emoji_loaded: false,
+        }
+    }
+}
+
+impl Cache {
+    fn touch(&mut self, asset: &str) {
+        self.clock = self.clock.wrapping_add(1);
+        self.used.insert(asset.to_owned(), self.clock);
+    }
+
+    fn trim_pictures(&mut self) {
+        while self.pictures.len() > MAX_PICTURES {
+            let Some(oldest) = self
+                .pictures
+                .keys()
+                .min_by_key(|k| self.used.get(*k).copied().unwrap_or(0))
+                .cloned()
+            else {
+                break;
+            };
+            self.pictures.remove(&oldest);
+            self.used.remove(&oldest);
+            self.glows.remove(&oldest);
         }
     }
 }
@@ -150,6 +179,7 @@ pub fn clear() {
     CACHE.with_borrow_mut(|c| {
         c.decoded.clear();
         c.pictures.clear();
+        c.used.clear();
         c.failed.clear();
         c.glows.clear();
         c.whole.clear();
@@ -302,7 +332,8 @@ fn picture_frame(
                 c.motion = (crate::files::motion(), Some(Instant::now()));
             }
             let motion = c.motion.0;
-            if let Some(p) = c.pictures.get(asset) {
+            if let Some(p) = c.pictures.get(asset).cloned() {
+                c.touch(asset);
                 let (b, next) = p.now(motion);
                 return Some((b.clone(), true, next));
             }
@@ -320,6 +351,8 @@ fn picture_frame(
                     let total = frames.iter().map(|(_, d)| *d).sum();
                     let p = std::rc::Rc::new(Picture { frames, total });
                     c.pictures.insert(asset.clone(), p.clone());
+                    c.touch(asset);
+                    c.trim_pictures();
                     let (b, next) = p.now(motion);
                     return Some((b.clone(), true, next));
                 }

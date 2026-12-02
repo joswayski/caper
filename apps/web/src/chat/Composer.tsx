@@ -263,20 +263,34 @@ export default function Composer({
     previousPending.current = pendingId;
   }, [pendingId]);
 
+  const baseHeightRef = useRef(0);
   const resize = () =>
     onResize(() => {
       const composer = composerRef.current;
       if (!composer) return false;
       const height = composer.offsetHeight;
-      // Collapsing the textarea to measure it must not shrink the form for that
-      // moment: the conversation would grow and clamp its scroll position, so
-      // every keystroke in a multi-line draft scrolled the messages up.
+      const clientHeight = composer.clientHeight;
+      const scrollHeight = composer.scrollHeight;
+      const border = height - clientHeight;
+      if (draft === "" && height > 0) baseHeightRef.current = height;
+      // Single-line typing that does not overflow needs no style writes or reflow.
+      if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) return false;
+      // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
+      if (scrollHeight > clientHeight) {
+        const nextHeight = scrollHeight + border;
+        composer.style.height = `${nextHeight}px`;
+        return composer.offsetHeight !== height;
+      }
+      // Collapsing the textarea to measure shrinking multi-line drafts must not shrink the form
+      // for that moment: the conversation would grow and clamp its scroll position.
       const form = composer.closest("form");
       if (form) form.style.minHeight = `${form.offsetHeight}px`;
       composer.style.height = "0px";
       composer.style.height = `${composer.scrollHeight + composer.offsetHeight - composer.clientHeight}px`;
       if (form) form.style.minHeight = "";
-      return composer.offsetHeight !== height;
+      const next = composer.offsetHeight;
+      if (draft === "" && next > 0) baseHeightRef.current = next;
+      return next !== height;
     });
   const resizeRef = useRef(resize);
   resizeRef.current = resize;

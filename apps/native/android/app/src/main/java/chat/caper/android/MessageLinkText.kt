@@ -93,6 +93,11 @@ import chat.caper.android.ui.RadiusSmall
         customActions = actions + reveals
         if (reveals.isNotEmpty()) contentDescription = spokenText(text)
     }
+    val urlRanges = remember(text) {
+        text.getLinkAnnotations(0, text.length)
+            .filter { it.item is LinkAnnotation.Url }
+            .map { it.start until it.end }
+    }
     Text(
         text,
         modifier.then(described).drawBehind {
@@ -100,8 +105,7 @@ import chat.caper.android.ui.RadiusSmall
             // Until the fade starts, a just-revealed spoiler keeps its hidden colour rather than flashing.
             drawFormatting(result) { range -> if (range !in arriving) null else if (previous != shown) Border else lerp(Border, SpoilerShown, revealing.value) }
             // Clickable mentions/history deliberately do not receive the URL treatment.
-            drawLinkPills(result, text.getLinkAnnotations(0, text.length)
-                .filter { it.item is LinkAnnotation.Url }.map { it.start until it.end })
+            drawLinkPills(result, urlRanges)
         },
         color = color, fontSize = fontSize, lineHeight = lineHeight,
         overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis, maxLines = maxLines,

@@ -206,6 +206,9 @@ impl Avatar {
     }
 }
 
+const MAX_PICTURES: usize = 512;
+const MAX_ANIMATED_PICTURES: usize = 64;
+
 #[derive(Default)]
 struct Pictures {
     /// Each loaded picture (an animation's first frame), and the edge it
@@ -213,6 +216,9 @@ struct Pictures {
     ready: HashMap<String, (gdk::Texture, u32)>,
     /// Animated pictures' frames, beside their first frame in `ready`.
     animations: HashMap<String, Rc<AnimationFrames>>,
+    /// Least-recently-used clock for bounding `ready` and `animations`.
+    used: HashMap<String, u64>,
+    clock: u64,
     /// The largest avatar that has asked for each picture, in device pixels.
     shown: HashMap<String, u32>,
     /// Asset ids being fetched, and the URL each last failed with (a
@@ -227,6 +233,41 @@ struct Pictures {
     glows: HashMap<String, Option<[caper_client::space_glow::Rgb; 2]>>,
     /// Custom emoji: decoded whole and letterboxed, never cropped.
     whole: HashSet<String>,
+}
+
+impl Pictures {
+    fn touch(&mut self, asset: &str) {
+        self.clock = self.clock.wrapping_add(1);
+        self.used.insert(asset.to_owned(), self.clock);
+    }
+
+    fn trim(&mut self) {
+        while self.animations.len() > MAX_ANIMATED_PICTURES {
+            let Some(oldest) = self
+                .animations
+                .keys()
+                .min_by_key(|k| self.used.get(*k).copied().unwrap_or(0))
+                .cloned()
+            else {
+                break;
+            };
+            self.animations.remove(&oldest);
+        }
+        while self.ready.len() > MAX_PICTURES {
+            let Some(oldest) = self
+                .ready
+                .keys()
+                .min_by_key(|k| self.used.get(*k).copied().unwrap_or(0))
+                .cloned()
+            else {
+                break;
+            };
+            self.ready.remove(&oldest);
+            self.animations.remove(&oldest);
+            self.used.remove(&oldest);
+            self.glows.remove(&oldest);
+        }
+    }
 }
 
 pub struct Images {
@@ -396,6 +437,9 @@ impl Images {
             }
         }
         let ready = pictures.ready.get(asset).cloned();
+        if ready.is_some() {
+            pictures.touch(asset);
+        }
         if pictures.outgrown(asset) {
             self.fetch(&mut pictures, asset, url);
         }
@@ -475,10 +519,12 @@ impl Images {
                     .ready
                     .insert(asset.clone(), (frames[0].0.clone(), edge));
                 if frames.len() > 1 {
-                    pictures.animations.insert(asset, Rc::new(frames));
+                    pictures.animations.insert(asset.clone(), Rc::new(frames));
                 } else {
                     pictures.animations.remove(&asset);
                 }
+                pictures.touch(&asset);
+                pictures.trim();
             }
             None => {
                 pictures.failed.insert(asset, url);
@@ -588,9 +634,11 @@ impl Images {
 
     pub fn clear_pictures(&self) {
         self.media.clear();
+        *self.emoji_sheet.borrow_mut() = None;
         let mut pictures = self.pictures.borrow_mut();
         pictures.ready.clear();
         pictures.animations.clear();
+        pictures.used.clear();
         pictures.shown.clear();
         pictures.waiting.clear();
         pictures.failed.clear();

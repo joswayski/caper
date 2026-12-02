@@ -124,7 +124,7 @@ enum EmojiArtwork {
         }()
         private let sheetCache: NSCache<NSNumber, SheetBox> = {
             let cache = NSCache<NSNumber, SheetBox>()
-            cache.countLimit = 1
+            cache.countLimit = 3
             return cache
         }()
         private let lock = NSLock()
@@ -138,7 +138,6 @@ enum EmojiArtwork {
             if let existing = sheetCache.object(forKey: key) {
                 sheet = existing
             } else {
-                sheetCache.removeAllObjects()
                 guard let url = EmojiArtwork.resourceURL(name: "sheet-\(entry.sheet)", extension: "png"),
                       let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                       let loaded = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),

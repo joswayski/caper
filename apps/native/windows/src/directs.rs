@@ -1871,6 +1871,12 @@ impl App {
             self.set_empty_squishy_timer(false);
             return;
         }
+        let inactive =
+            unsafe { IsIconic(self.hwnd).as_bool() || GetForegroundWindow() != self.hwnd };
+        if inactive {
+            self.empty_squishy_last = None;
+            return;
+        }
         let now = std::time::Instant::now();
         let dt = self
             .empty_squishy_last
@@ -1878,6 +1884,14 @@ impl App {
             .map_or(1.0 / 60.0, |prev| now.duration_since(prev).as_secs_f32());
         self.empty_squishy
             .set_reduced_motion(!crate::files::motion());
+        if self.empty_squishy.is_idle_at_rest() {
+            if let Some((squishes, flings)) = self.empty_squishy_batcher.tick(dt)
+                && let Some(l) = &self.live
+            {
+                l.report_squishes(squishes, flings);
+            }
+            return;
+        }
         self.empty_squishy.step(dt);
         if let Some((squishes, flings)) = self.empty_squishy_batcher.tick(dt)
             && let Some(l) = &self.live

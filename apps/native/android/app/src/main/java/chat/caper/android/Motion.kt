@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
@@ -103,8 +104,11 @@ internal fun Modifier.recede(list: LazyListState, key: Any, enabled: Boolean): M
 internal fun Modifier.displacementViewport(motion: TimelineDisplacement): Modifier =
     onPlaced { motion.viewportY = it.positionInRoot().y }
 
-/** True when the system's animator duration scale is 0 (Remove animations), web's `prefers-reduced-motion`. */
-@Composable internal fun reducedMotion(): Boolean {
+/** App-wide reduced-motion value provided once at the root so scrolling rows never register per-row ContentObservers. */
+internal val LocalReducedMotion = staticCompositionLocalOf<Boolean?> { null }
+
+/** Observes the system animator duration scale once; install at the app root and provide via [LocalReducedMotion]. */
+@Composable internal fun observeReducedMotion(): Boolean {
     val context = LocalContext.current
     val initial = remember(context) { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
     val still by produceState(initial, context) {
@@ -120,6 +124,9 @@ internal fun Modifier.displacementViewport(motion: TimelineDisplacement): Modifi
     }
     return still
 }
+
+/** True when the system's animator duration scale is 0 (Remove animations), web's `prefers-reduced-motion`. */
+@Composable internal fun reducedMotion(): Boolean = LocalReducedMotion.current ?: observeReducedMotion()
 
 /** A jumped-to row's highlight: full for a second, then (1 - t)² over four (web's cubic-bezier(0.33, 0.67, 0.67, 1)). */
 internal fun jumpHighlightStrength(elapsedMillis: Long): Float = when {

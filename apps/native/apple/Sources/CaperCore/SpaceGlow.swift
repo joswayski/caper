@@ -1059,6 +1059,13 @@ public typealias SpaceGlowColor = UIColor
         #endif
     }
 
+    isolated deinit {
+        if link != nil { link = nil; driver.stop() }
+        #if os(macOS)
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+        #endif
+    }
+
     // MARK: Pacing
 
     private var displayScale: CGFloat {

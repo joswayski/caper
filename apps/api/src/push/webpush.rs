@@ -105,6 +105,7 @@ impl WebPush {
 
     /// One JWT per push service origin (its `aud`), reused for an hour.
     fn vapid(&self, audience: &str) -> Result<String, ()> {
+        const MAX_CACHED_TOKENS: usize = 256;
         let mut tokens = self.tokens.lock().unwrap();
         if let Some((token, issued)) = tokens.get(audience)
             && issued.elapsed() < TOKEN_LIFETIME
@@ -120,6 +121,17 @@ impl WebPush {
                 "sub": self.subject,
             }),
         )?;
+        if tokens.len() >= MAX_CACHED_TOKENS {
+            tokens.retain(|_, (_, issued)| issued.elapsed() < TOKEN_LIFETIME);
+            if tokens.len() >= MAX_CACHED_TOKENS
+                && let Some(oldest) = tokens
+                    .iter()
+                    .min_by_key(|(_, (_, issued))| *issued)
+                    .map(|(k, _)| k.clone())
+            {
+                tokens.remove(&oldest);
+            }
+        }
         tokens.insert(audience.to_owned(), (token.clone(), Instant::now()));
         Ok(token)
     }

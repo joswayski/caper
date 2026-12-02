@@ -2,6 +2,7 @@ package chat.caper.android.data
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -156,8 +157,12 @@ internal object TimeFormatStore {
     fun hour24(): Boolean = format.hour24(system24)
 }
 
+/** App-wide 24-hour clock flag provided at the root so scrolling message rows skip per-row Settings.System IPC. */
+internal val LocalHour24 = compositionLocalOf<Boolean?> { null }
+
 /** [TimeFormatStore.hour24] for a composable: it redraws when the time format changes. */
 @Composable internal fun rememberHour24(): Boolean {
+    LocalHour24.current?.let { return it }
     val context = LocalContext.current
     val format = TimeFormatStore.format
     return remember(context, format) { TimeFormatStore.hour24(context) }

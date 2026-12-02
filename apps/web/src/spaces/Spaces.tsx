@@ -3235,7 +3235,7 @@ export default function Spaces({
       try {
         const result = await (starting ? startingUnreadSpaces() : listUnreadSpaces());
         if (unreadAccount.current === accountId && unreadRevision.current === revision) {
-          setUnreadSpaces(result.spaces);
+          setUnreadSpaces(unlessSame(result.spaces));
           setFeedbackWaiting(result.feedbackWaiting ?? 0);
           if (result.badgeCount !== undefined) {
             setApplicationBadge(result.badgeCount);
@@ -4052,6 +4052,9 @@ export default function Spaces({
     }
     setNavigationOpen(false);
   };
+  const openMessageLinkRef = useRef(openMessageLink);
+  openMessageLinkRef.current = openMessageLink;
+  const openMessageLinkStable = useCallback((link: MessageLink) => void openMessageLinkRef.current(link), []);
   const openLinkFromUrl = useRef(true);
   useEffect(() => {
     if (loading || embedded || !account || !openLinkFromUrl.current) return;
@@ -5804,7 +5807,7 @@ export default function Spaces({
   const spaceChannelBits = (item: Channel) => channelBits(item, detail.space, account?.id);
 
   return (
-    <MessageLinkContext value={(link) => void openMessageLink(link)}>
+    <MessageLinkContext value={openMessageLinkStable}>
       {inboxPanel}
       {feedbackPanel}
       {ringing && <IncomingCall call={ringing} onAccept={acceptCall} onDecline={declineCall} />}

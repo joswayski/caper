@@ -354,9 +354,9 @@ pub fn render(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u8> {
         return out;
     }
     let scene = Scene::new(frame, 1.0 / scale);
-    let paint = |first: usize, band: &mut [u8]| {
+    let paint = |scratch: &mut Line, first: usize, band: &mut [u8]| {
         for (i, line) in band.chunks_exact_mut(width * 4).enumerate() {
-            scene.row(scale, top + first + i, line);
+            scene.row(scale, top + first + i, line, scratch);
         }
     };
     // Its own pool, kept between frames: starting threads every frame costs
@@ -381,9 +381,14 @@ pub fn render(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u8> {
         Some(pool) if rows > BAND => pool.install(|| {
             out.par_chunks_mut(BAND * width * 4)
                 .enumerate()
-                .for_each(|(i, band)| paint(i * BAND, band));
+                .for_each_init(Line::default, |scratch, (i, band)| {
+                    paint(scratch, i * BAND, band);
+                });
         }),
-        _ => paint(0, &mut out),
+        _ => {
+            let mut scratch = Line::default();
+            paint(&mut scratch, 0, &mut out);
+        }
     }
     out
 }
@@ -396,8 +401,9 @@ pub fn render_spill(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u
     let width = (SPILL * scale).ceil() as usize;
     let mut out = vec![0u8; width * rows * 4];
     let scene = Scene::new(frame, 1.0 / scale);
+    let mut l = Line::default();
     for (i, line) in out.chunks_exact_mut(width * 4).enumerate() {
-        let l = scene.line((top + i) as f32 / scale + 0.5 / scale);
+        scene.fill_line((top + i) as f32 / scale + 0.5 / scale, &mut l);
         let (_, c, strength, d) = scene.shade_parts(&l, frame.rail_width);
         if scene.spill(c, strength, d, 0.0)[3] * 255.0 < 0.5 {
             continue;
@@ -418,7 +424,8 @@ pub fn render_spill(frame: &Frame, scale: f32, top: usize, rows: usize) -> Vec<u
 pub fn shade(f: &Frame, tiles: &[f32], px: f32, py: f32, pixel: f32) -> [f32; 4] {
     let frame = Frame { tiles, ..*f };
     let scene = Scene::new(&frame, pixel);
-    let l = scene.line(py);
+    let mut l = Line::default();
+    scene.fill_line(py, &mut l);
     if px > f.rail_width {
         let (_, c, strength, d) = scene.shade_parts(&l, f.rail_width);
         return scene.spill(c, strength, d, px - f.rail_width);
@@ -448,10 +455,15 @@ struct Scene<'a> {
     reach: f32,
 }
 
-/// What a row's pixels share.
+/// What a row's pixels share, reused across rows in each worker thread so
+/// rasterising a frame does zero per-scanline heap allocations.
+#[derive(Default)]
 struct Line {
     py: f32,
     qy: f32,
+    dy: f32,
+    /// Row-constant waist, bulge, and taper adjustment to `plate`.
+    plate_offset: f32,
     shadows: Vec<(f32, f32)>,
     trail_off: f32,
     /// Each noise octave's lattice values down this row, already blended
@@ -526,45 +538,62 @@ impl<'a> Scene<'a> {
         }
     }
 
-    fn line(&self, py: f32) -> Line {
+    fn fill_line(&self, py: f32, line: &mut Line) {
         let f = self.f;
         let along = (py - f.y).abs();
-        Line {
-            py,
-            qy: py - f.y,
-            // A shadow further than 32 points away is below a 255th.
-            shadows: self
-                .shadows
-                .iter()
-                .copied()
-                .filter(|&(t, _)| (py - t - 3.0).abs() - f.tile_half < 32.0)
-                .collect(),
-            trail_off: (-along / 70.0).exp() * (1.0 - smoothstep(REACH * 0.6, REACH, along)),
-            noise: {
-                // The row's pixels run from x = 0 to just past the rail's width.
-                let t = f.time;
-                let (mut x0, mut x1) = (t * 0.14, (f.rail_width + 1.0) * 0.05 + t * 0.14);
-                let mut y = py * 0.05 - t * 0.1;
-                std::array::from_fn(|_| {
-                    let iy = y.floor();
-                    let fy = y - iy;
-                    let uy = fy * fy * (3.0 - 2.0 * fy);
-                    let (first, last) = (x0.floor() as i32, x1.floor() as i32 + 1);
-                    let column = (first..=last)
-                        .map(|ix| mix(hash(ix as f32, iy), hash(ix as f32, iy + 1.0), uy))
-                        .collect();
-                    x0 = x0 * 2.03 + 1.7;
-                    x1 = x1 * 2.03 + 1.7;
-                    y = y * 2.03 + 9.2;
-                    (first, column)
-                })
-            },
+        let [_, by, _, half_h, _] = self.body;
+        let dy = py - by;
+        let across = dy / half_h;
+        // Leaning, the swelling peaks toward the leading end, the waist slides
+        // back toward the trailing one, and the trailing end tapers in.
+        let lean = self.lean;
+        let peak = LEAN_SHIFT * lean;
+        let room = if across > peak {
+            1.0 - peak
+        } else {
+            1.0 + peak
+        };
+        let u = (across - peak) / room;
+        let waist_at = dy + 0.3 * lean * (half_h - f.tile_half - 5.0).max(0.0);
+        let plate_offset = self.waist * (-(waist_at / WAIST_SPREAD).powi(2)).exp()
+            - self.bulge * (1.0 - u * u).max(0.0)
+            + TAPER * lean.abs() * smoothstep(0.0, 1.0, -across * lean.signum());
+
+        line.py = py;
+        line.qy = py - f.y;
+        line.dy = dy;
+        line.plate_offset = plate_offset;
+        line.shadows.clear();
+        // A shadow further than 32 points away is below a 255th.
+        for &(t, other) in &self.shadows {
+            if (py - t - 3.0).abs() - f.tile_half < 32.0 {
+                line.shadows.push((t, other));
+            }
+        }
+        line.trail_off = (-along / 70.0).exp() * (1.0 - smoothstep(REACH * 0.6, REACH, along));
+        // The row's pixels run from x = 0 to just past the rail's width.
+        let t = f.time;
+        let (mut x0, mut x1) = (t * 0.14, (f.rail_width + 1.0) * 0.05 + t * 0.14);
+        let mut y = py * 0.05 - t * 0.1;
+        for (first_slot, column) in &mut line.noise {
+            let iy = y.floor();
+            let fy = y - iy;
+            let uy = fy * fy * (3.0 - 2.0 * fy);
+            let (first, last) = (x0.floor() as i32, x1.floor() as i32 + 1);
+            *first_slot = first;
+            column.clear();
+            for ix in first..=last {
+                column.push(mix(hash(ix as f32, iy), hash(ix as f32, iy + 1.0), uy));
+            }
+            x0 = x0 * 2.03 + 1.7;
+            x1 = x1 * 2.03 + 1.7;
+            y = y * 2.03 + 9.2;
         }
     }
 
     /// Writes device-pixel row `row`.
-    fn row(&self, scale: f32, row: usize, out: &mut [u8]) {
-        let line = self.line(row as f32 / scale + 0.5 / scale);
+    fn row(&self, scale: f32, row: usize, out: &mut [u8], line: &mut Line) {
+        self.fill_line(row as f32 / scale + 0.5 / scale, line);
         // Rows clear of every shape show only the rim along the rail's edge.
         let start = if line.qy.abs() > self.reach + 16.0 {
             ((self.f.rail_width - 12.0) * scale).floor().max(0.0) as usize
@@ -578,7 +607,7 @@ impl<'a> Scene<'a> {
             .enumerate()
             .skip(start)
         {
-            let c = self.shade_parts(&line, col as f32 / scale + 0.5 / scale).0;
+            let c = self.shade_parts(line, col as f32 / scale + 0.5 / scale).0;
             for (o, v) in px.iter_mut().zip(c) {
                 *o = (v * 255.0 + 0.5) as u8;
             }
@@ -593,23 +622,8 @@ impl<'a> Scene<'a> {
         let h = f.tile_half;
         let cx = self.cx;
         let (qx, qy, py) = (px - cx, l.qy, l.py);
-        let [bx, by, half_w, half_h, r] = self.body;
-        let (dy, across) = (py - by, (py - by) / half_h);
-        // Leaning, the swelling peaks toward the leading end, the waist slides
-        // back toward the trailing one, and the trailing end tapers in.
-        let lean = self.lean;
-        let peak = LEAN_SHIFT * lean;
-        let room = if across > peak {
-            1.0 - peak
-        } else {
-            1.0 + peak
-        };
-        let u = (across - peak) / room;
-        let waist_at = dy + 0.3 * lean * (half_h - h - 5.0).max(0.0);
-        let plate = sd_box(px - bx, dy, half_w, half_h, r)
-            + self.waist * (-(waist_at / WAIST_SPREAD).powi(2)).exp()
-            - self.bulge * (1.0 - u * u).max(0.0)
-            + TAPER * lean.abs() * smoothstep(0.0, 1.0, -across * lean.signum());
+        let [bx, _, half_w, half_h, r] = self.body;
+        let plate = sd_box(px - bx, l.dy, half_w, half_h, r) + l.plate_offset;
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there), which keeps CPU rendering cheap.
         if plate > 16.0 && px < w - 12.0 {

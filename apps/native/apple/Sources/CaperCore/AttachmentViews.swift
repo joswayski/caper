@@ -121,7 +121,11 @@ final class AttachmentImageLoader: @unchecked Sendable {
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpShouldSetCookies = false
         session = URLSession(configuration: configuration)
+        #if os(iOS)
+        cache.totalCostLimit = 80 * 1024 * 1024
+        #else
         cache.totalCostLimit = 160 * 1024 * 1024
+        #endif
     }
 
     func cached(_ key: String) -> CGImage? { cache.object(forKey: key as NSString)?.image }

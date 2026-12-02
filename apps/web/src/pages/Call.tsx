@@ -1546,6 +1546,7 @@ export default function Call({
       y = 0;
     const check = () => {
       frame = 0;
+      if (hasWarmVoice()) return;
       for (const button of document.querySelectorAll<HTMLElement>(
         '.channel-join[data-channel][aria-disabled="false"]:not([data-connected])',
       )) {
@@ -1558,7 +1559,7 @@ export default function Call({
       }
     };
     const move = (event: PointerEvent) => {
-      if (event.pointerType === "touch") return; // Touch has no approach; pointerdown covers it.
+      if (event.pointerType === "touch" || hasWarmVoice()) return; // Touch has no approach; warm voice needs no prepare.
       x = event.clientX;
       y = event.clientY;
       frame ||= requestAnimationFrame(check);

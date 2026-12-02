@@ -14,8 +14,8 @@ use crate::ai::Ai;
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::time::Duration;
-use tokio::{sync::mpsc, time::Instant};
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::Semaphore, task::JoinSet, time::Instant};
 
 pub(super) const RATE: u32 = 16_000;
 /// One level reading: 20 ms.
@@ -186,21 +186,24 @@ struct Transcribed {
 }
 
 pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
-    let (results, mut transcribed) = mpsc::unbounded_channel::<Transcribed>();
-    let transcribe = |phrase: usize, interim: bool, samples: &[i16]| {
-        let (ai, pool, results) = (ai.clone(), pool.clone(), results.clone());
-        let audio = wav(samples);
-        tokio::spawn(async move {
-            let source = json!({"dictation": "live", "phrase": phrase, "interim": interim});
-            let (text, calls) = ai.transcribe(&audio, "wav", source).await;
-            record(&pool, calls).await;
-            let _ = results.send(Transcribed {
-                phrase,
-                interim,
-                text,
+    let mut tasks = JoinSet::<Transcribed>::new();
+    let limit = Arc::new(Semaphore::new(4));
+    let transcribe =
+        |tasks: &mut JoinSet<Transcribed>, phrase: usize, interim: bool, samples: &[i16]| {
+            let (ai, pool, limit) = (ai.clone(), pool.clone(), limit.clone());
+            let audio = wav(samples);
+            tasks.spawn(async move {
+                let _permit = limit.acquire_owned().await.ok();
+                let source = json!({"dictation": "live", "phrase": phrase, "interim": interim});
+                let (text, calls) = ai.transcribe(&audio, "wav", source).await;
+                record(&pool, calls).await;
+                Transcribed {
+                    phrase,
+                    interim,
+                    text,
+                }
             });
-        });
-    };
+        };
     let mut endpointer = Endpointer::default();
     let mut phrases: Vec<Phrase> = Vec::new();
     let mut open_interim: Option<String> = None;
@@ -241,7 +244,7 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                             .collect();
                         received += samples.len();
                         for phrase in endpointer.push(&samples) {
-                            transcribe(phrases.len(), false, &phrase);
+                            transcribe(&mut tasks, phrases.len(), false, &phrase);
                             phrases.push(Phrase {
                                 interim: open_interim.take(),
                                 ..Phrase::default()
@@ -254,7 +257,7 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                         {
                             interim_busy = true;
                             interim_frames = frames;
-                            transcribe(phrases.len(), true, open);
+                            transcribe(&mut tasks, phrases.len(), true, open);
                         }
                     }
                     Message::Text(text) => {
@@ -264,7 +267,7 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                             return;
                         }
                         if let Some(phrase) = endpointer.finish() {
-                            transcribe(phrases.len(), false, &phrase);
+                            transcribe(&mut tasks, phrases.len(), false, &phrase);
                             phrases.push(Phrase {
                                 interim: open_interim.take(),
                                 ..Phrase::default()
@@ -277,7 +280,7 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                     Message::Ping(_) | Message::Pong(_) => {}
                 }
             }
-            Some(result) = transcribed.recv() => {
+            Some(Ok(result)) = tasks.join_next(), if !tasks.is_empty() => {
                 if result.interim {
                     interim_busy = false;
                     if result.phrase == phrases.len() {

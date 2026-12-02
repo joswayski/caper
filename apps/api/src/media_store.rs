@@ -323,14 +323,22 @@ impl ValkeyStore {
                             state.notify_rooms(channel.as_ref());
                         },
                         _ = async { tokio::select! { _ = ping.tick() => {}, _ = state.room_interest.notified() => {} } } => {
-                            let next: std::collections::HashSet<String> = {
+                            let (next, added_channels): (std::collections::HashSet<String>, Vec<Option<String>>) = {
                                 let mut rooms = state.room_events.lock().unwrap();
                                 rooms.retain(|_, sender| sender.receiver_count() > 0);
-                                rooms.keys().map(|id| format!("{topic}:{}", id.as_deref().unwrap_or("demo"))).collect()
+                                let mut next = std::collections::HashSet::with_capacity(rooms.len());
+                                let mut added_channels = Vec::new();
+                                for id in rooms.keys() {
+                                    let room_topic = format!("{topic}:{}", id.as_deref().unwrap_or("demo"));
+                                    if !topics.contains(&room_topic) {
+                                        added_channels.push(id.clone());
+                                    }
+                                    next.insert(room_topic);
+                                }
+                                (next, added_channels)
                             };
                             let added: Vec<_> = next.difference(&topics).cloned().collect();
                             let removed: Vec<_> = topics.difference(&next).cloned().collect();
-                            let changed = !added.is_empty();
                             let result = tokio::time::timeout(IO_TIMEOUT, async {
                                 if !added.is_empty() { sink.subscribe(added).await?; }
                                 if !removed.is_empty() { sink.unsubscribe(removed).await?; }
@@ -339,8 +347,10 @@ impl ValkeyStore {
                             if !matches!(result, Ok(Ok(_))) { break; }
                             topics = next;
                             // Registration can race the initial snapshot. Read
-                            // again after subscribing to close that loss window.
-                            if changed { state.notify_rooms(None); }
+                            // again only for newly subscribed rooms to close that loss window.
+                            for channel in &added_channels {
+                                state.notify_rooms(Some(channel));
+                            }
                         }
                     }
                 }

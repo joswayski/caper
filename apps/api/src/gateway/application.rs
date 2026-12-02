@@ -277,6 +277,10 @@ impl Application {
                         }
                     }
                 }
+                {
+                    let mut feeds = app.profiles.lock().unwrap();
+                    feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
+                }
                 // Expiration is checked once per watched person per gateway,
                 // not once per viewer. No whole-population index or snapshot.
                 let people: Vec<String> = {
