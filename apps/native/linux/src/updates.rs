@@ -154,20 +154,44 @@ fn face() -> gtk::Image {
     face
 }
 
-fn highlight(title: &str, body: &str) -> gtk::Box {
-    let item = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let heading = label(&format!("• {title}"), &["highlight-title"]);
-    heading.set_xalign(0.0);
-    heading.set_wrap(true);
-    // Release notes can be selected and copied, like text on web.
-    heading.set_selectable(true);
-    item.append(&heading);
-    let text = label(body, &["muted", "highlight-body"]);
+/// Release highlights, each a bold title over a muted description, in one
+/// label: release notes can be selected and copied like text on web, and a
+/// selection runs from one note into the next, which separate labels can't.
+fn highlights<'a>(items: impl IntoIterator<Item = (&'a str, &'a str)>) -> gtk::Label {
+    let text = label("", &["highlight-body"]);
     text.set_xalign(0.0);
     text.set_wrap(true);
     text.set_selectable(true);
-    item.append(&text);
-    item
+    // The theme's muted text, as the `muted` class colours it.
+    #[allow(deprecated)]
+    let muted = text
+        .style_context()
+        .lookup_color("caper_text_muted")
+        .map_or_else(
+            || "#8f919c".to_owned(),
+            |c| {
+                let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                format!(
+                    "#{:02x}{:02x}{:02x}",
+                    byte(c.red()),
+                    byte(c.green()),
+                    byte(c.blue())
+                )
+            },
+        );
+    let markup: Vec<String> = items
+        .into_iter()
+        .map(|(title, body)| {
+            format!(
+                "<span size=\"107%\" weight=\"bold\">• {}</span>\n<span foreground=\"{muted}\">{}</span>",
+                glib::markup_escape_text(title),
+                glib::markup_escape_text(body)
+            )
+        })
+        .collect();
+    // A short blank line between highlights.
+    text.set_markup(&markup.join("<span size=\"70%\">\n\n</span>"));
+    text
 }
 
 impl State {
@@ -428,11 +452,15 @@ impl App {
                 open.body.append(&version);
                 top = 10;
             }
-            for item in &release.highlights {
-                let item = highlight(&item.title, &item.body);
-                item.set_margin_top(top);
-                open.body.append(&item);
-                top = 10;
+            if !release.highlights.is_empty() {
+                let notes = highlights(
+                    release
+                        .highlights
+                        .iter()
+                        .map(|item| (item.title.as_str(), item.body.as_str())),
+                );
+                notes.set_margin_top(top);
+                open.body.append(&notes);
             }
             let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
             rule.set_margin_top(16);
@@ -773,11 +801,11 @@ impl App {
                     notes.append(&release_link(&self.images, updates::CHANGES_LABEL, &url));
                 }
             }
-            Some(items) => {
-                for item in items {
-                    notes.append(&highlight(&item.title, &item.body));
-                }
-            }
+            Some(items) => notes.append(&highlights(
+                items
+                    .iter()
+                    .map(|item| (item.title.as_str(), item.body.as_str())),
+            )),
             // The highlights could not be read: the updater's plain notes
             // and the signed changelog, unversioned.
             None => {

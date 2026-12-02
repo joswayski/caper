@@ -174,7 +174,10 @@ import AppKit
                 }
                 add(quiet)
             }
-            for item in highlights { add(highlightRow(item)) }
+            if !highlights.isEmpty {
+                add(appKitReleaseNotes(highlights.map { (title: $0.title, body: $0.body) }, titleSize: 15, bodySize: 14,
+                                       titleGap: 2, itemGap: 16, bodyLineSpacing: 3, bullets: true))
+            }
         } else {
             let notes = AppKitKit.label(update.notes, color: AppKitKit.muted); notes.isSelectable = true
             add(notes)
@@ -218,35 +221,39 @@ import AppKit
         }
     }
 
-    /// One release highlight: a bullet, a bold title and a muted description.
-    private func highlightRow(_ item: DesktopUpdate.Highlight) -> NSView {
-        let bullet = NSView(); bullet.wantsLayer = true
-        bullet.layer?.backgroundColor = AppKitKit.muted.cgColor; bullet.layer?.cornerRadius = 2.5
-        bullet.translatesAutoresizingMaskIntoConstraints = false
-        let title = AppKitKit.label(item.title, size: 15, weight: .bold); title.isSelectable = true
-        // Selectable, keeping its line spacing when clicked: without editing
-        // attributes the field editor redraws it with the default spacing.
-        let body = AppKitKit.label(item.body, size: 14, color: AppKitKit.muted)
-        body.isSelectable = true; body.allowsEditingTextAttributes = true
-        let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 3
-        body.attributedStringValue = NSAttributedString(string: item.body, attributes: [
-            .font: AppKitKit.font(14), .foregroundColor: AppKitKit.muted, .paragraphStyle: paragraph])
-        let text = AppKitKit.stack([title, body], spacing: 2)
-        AppKitKit.fillWidth(title, of: text); AppKitKit.fillWidth(body, of: text)
-        let row = NSView(); row.translatesAutoresizingMaskIntoConstraints = false
-        row.addSubview(bullet); row.addSubview(text)
-        row.setAccessibilityElement(true)
-        row.setAccessibilityRole(.staticText)
-        row.setAccessibilityLabel("\(item.title), \(item.body)")
-        NSLayoutConstraint.activate([
-            bullet.widthAnchor.constraint(equalToConstant: 5), bullet.heightAnchor.constraint(equalToConstant: 5),
-            bullet.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            bullet.centerYAnchor.constraint(equalTo: title.centerYAnchor),
-            text.leadingAnchor.constraint(equalTo: bullet.trailingAnchor, constant: 10),
-            text.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            text.topAnchor.constraint(equalTo: row.topAnchor), text.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-        ])
-        return row
+}
+
+/// Release highlights, each a bold title over a muted description, as one
+/// read-only text view, so a selection can be dragged from one note into the
+/// next (separate fields would each keep the selection to themselves).
+@MainActor func appKitReleaseNotes(_ items: [(title: String, body: String)], titleSize: CGFloat, bodySize: CGFloat,
+                                   titleGap: CGFloat, itemGap: CGFloat, bodyLineSpacing: CGFloat = 0,
+                                   bullets: Bool = false) -> NSView {
+    // A bullet, then the title and description hanging past it.
+    let indent: CGFloat = bullets ? 15 : 0
+    func paragraph(before: CGFloat, after: CGFloat, lineSpacing: CGFloat = 0) -> NSMutableParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.paragraphSpacingBefore = before; style.paragraphSpacing = after; style.lineSpacing = lineSpacing
+        style.headIndent = indent; style.firstLineHeadIndent = indent
+        style.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
+        return style
     }
+    let text = NSMutableAttributedString()
+    for (k, item) in items.enumerated() {
+        let title = paragraph(before: k == 0 ? 0 : itemGap, after: titleGap)
+        if bullets {
+            title.firstLineHeadIndent = 0
+            text.append(NSAttributedString(string: "•\t", attributes: [
+                .font: AppKitKit.font(titleSize), .foregroundColor: AppKitKit.muted, .paragraphStyle: title]))
+        }
+        text.append(NSAttributedString(string: item.title + "\n", attributes: [
+            .font: AppKitKit.font(titleSize, weight: .bold), .foregroundColor: AppKitKit.text, .paragraphStyle: title]))
+        text.append(NSAttributedString(string: item.body + (k == items.count - 1 ? "" : "\n"), attributes: [
+            .font: AppKitKit.font(bodySize), .foregroundColor: AppKitKit.muted,
+            .paragraphStyle: paragraph(before: 0, after: 0, lineSpacing: bodyLineSpacing)]))
+    }
+    let view = AppKitMessageBody()
+    view.update(text)
+    return view
 }
 #endif

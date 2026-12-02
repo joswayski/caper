@@ -171,12 +171,7 @@ import Observation
                                       url: URL(string: "https://github.com/joswayski/caper/commit/\(release.revision)"))
                     body.addArrangedSubview(source); body.setCustomSpacing(6, after: source)
                 }
-                for highlight in release.highlights {
-                    let title = Self.selectable(highlight.title, size: 16, bold: true); title.accessibilityTraits.insert(.header)
-                    let text = Self.selectable(highlight.body, size: 14, muted: true)
-                    body.addArrangedSubview(title); body.setCustomSpacing(4, after: title)
-                    body.addArrangedSubview(text); body.setCustomSpacing(12, after: text)
-                }
+                if !release.highlights.isEmpty { body.addArrangedSubview(Self.selectable(release.highlights)) }
                 if let last = body.arrangedSubviews.last { body.setCustomSpacing(20, after: last) }
                 let rule = UIView(); rule.backgroundColor = UIColor(CaperTheme.border); rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
                 body.addArrangedSubview(rule); body.setCustomSpacing(20, after: rule)
@@ -195,15 +190,30 @@ import Observation
         body.addArrangedSubview(UIStackView(arrangedSubviews: [spacer, done]))
         if view.window != nil, let sheet = sheetPresentationController { sheet.animateChanges { sheet.invalidateDetents() } }
     }
-    /// Release notes can be selected and copied, like text on web.
-    private static func selectable(_ text: String, size: CGFloat, bold: Bool = false, muted: Bool = false) -> UITextView {
+    /// A release's notes can be selected and copied, like text on web: one
+    /// text view, so a selection runs from one highlight into the next.
+    private static func selectable(_ highlights: [ReleaseHighlight]) -> UITextView {
+        func font(_ size: CGFloat, bold: Bool) -> UIFont {
+            UIFontMetrics(forTextStyle: .body).scaledFont(for:
+                UIFont(name: bold ? "Figtree-Bold" : "Figtree-Regular", size: size) ?? .systemFont(ofSize: size))
+        }
+        // Web's spacing: each title 4 above its text, 12 between highlights.
+        func paragraph(before: CGFloat, after: CGFloat) -> NSParagraphStyle {
+            let style = NSMutableParagraphStyle(); style.paragraphSpacingBefore = before; style.paragraphSpacing = after
+            return style
+        }
+        let text = NSMutableAttributedString()
+        for (k, highlight) in highlights.enumerated() {
+            text.append(NSAttributedString(string: highlight.title + "\n", attributes: [
+                .font: font(16, bold: true), .foregroundColor: UIColor(CaperTheme.text), .accessibilityTextHeadingLevel: 3,
+                .paragraphStyle: paragraph(before: k == 0 ? 0 : 12, after: 4)]))
+            text.append(NSAttributedString(string: highlight.body + (k == highlights.count - 1 ? "" : "\n"), attributes: [
+                .font: font(14, bold: false), .foregroundColor: UIColor(CaperTheme.muted), .paragraphStyle: paragraph(before: 0, after: 0)]))
+        }
         let view = UITextView()
-        view.text = text; view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
+        view.attributedText = text; view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
         view.backgroundColor = .clear; view.textContainerInset = .zero; view.textContainer.lineFragmentPadding = 0
-        view.font = UIFontMetrics(forTextStyle: .body).scaledFont(for:
-            UIFont(name: bold ? "Figtree-Bold" : "Figtree-Regular", size: size) ?? .systemFont(ofSize: size))
         view.adjustsFontForContentSizeCategory = true
-        view.textColor = UIColor(muted ? CaperTheme.muted : CaperTheme.text)
         return view
     }
     /// A quiet commit link like every other client's: flush with the text,

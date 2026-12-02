@@ -1128,15 +1128,12 @@ import SwiftUI
                    let url = URL(string: "https://github.com/joswayski/caper/commit/\(release.revision)") {
                     rows.append(AppKitKitLink(release.version.map { "Version \($0)" } ?? String(release.revision.prefix(7)), url: url, size: 12))
                 }
-                for highlight in release.highlights {
-                    let title = selectable(AppKitKit.label(highlight.title, size: 16, weight: .bold))
-                    let text = selectable(AppKitKit.label(highlight.body, size: 14, color: AppKitKit.muted))
-                    let item = AppKitKit.stack([title, text], spacing: 4)
-                    AppKitKit.fillWidth(title, of: item); AppKitKit.fillWidth(text, of: item)
-                    rows.append(item)
-                }
+                // Release notes can be selected and copied, like any text on web, across highlights.
+                let notes = appKitReleaseNotes(release.highlights.map { (title: $0.title, body: $0.body) },
+                                               titleSize: 16, bodySize: 14, titleGap: 4, itemGap: 12)
+                rows.append(notes)
                 let release = AppKitKit.stack(rows, spacing: 12)
-                for row in rows where row is NSStackView { AppKitKit.fillWidth(row, of: release) }
+                AppKitKit.fillWidth(notes, of: release)
                 add(release)
                 add(AppKitKit.divider())
             }
@@ -1151,9 +1148,6 @@ import SwiftUI
             add(AppKitKitButton("Retry") { [notes] in Task { await notes.refresh() } }, fill: false)
         }
     }
-
-    /// Release notes can be selected and copied, like any text on web.
-    private func selectable(_ label: NSTextField) -> NSTextField { label.isSelectable = true; return label }
 
     /// Tall enough for the notes, so a short list leaves no empty space under
     /// it; a long one scrolls within the parent window's height.

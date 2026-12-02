@@ -2,6 +2,7 @@ package chat.caper.android
 
 import android.content.Context
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -92,22 +93,26 @@ internal class WhatsNewClient(context: Context, private val api: CaperApi) {
             "https://github.com/joswayski/caper/commits/${BuildConfig.SOURCE_REVISION}",
             onClickLabel = "Open this version’s changes on GitHub",
         )
-    } else releases.forEach { release ->
-        // Like captures: one list under the installed version; only older releases name theirs.
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (release.revision != BuildConfig.SOURCE_REVISION)
-                ReleaseCommitLink(release.version?.let { "Version $it" } ?: release.revision.take(7), release.revision)
-            release.highlights.forEach { highlight ->
-                // Release notes can be selected and copied, like text on web.
-                SelectionContainer {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(highlight.title, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text(highlight.body, fontSize = 14.sp, color = TextMuted)
+    } else SelectionContainer {
+        // Release notes can be selected and copied, like text on web: one selection
+        // container for the whole list, so a selection runs from one highlight into the next.
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            releases.forEach { release ->
+                // Like captures: one list under the installed version; only older releases name theirs.
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (release.revision != BuildConfig.SOURCE_REVISION) DisableSelection {
+                        ReleaseCommitLink(release.version?.let { "Version $it" } ?: release.revision.take(7), release.revision)
+                    }
+                    release.highlights.forEach { highlight ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(highlight.title, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text(highlight.body, fontSize = 14.sp, color = TextMuted)
+                        }
                     }
                 }
+                HorizontalDivider(color = Border)
             }
         }
-        HorizontalDivider(color = Border)
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Button(close) { Text(if (automatic) "Got it" else "Done") }
