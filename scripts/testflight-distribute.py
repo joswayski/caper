@@ -253,6 +253,57 @@ def main() -> None:
                 "Submitted for beta app review; external testers get it once Apple approves (usually quickly after the first build)"
             )
 
+    record_tester_build(app_id, groups, build)
+
+
+def record_tester_build(app_id: str, groups: list[dict], build: dict) -> None:
+    """Write the newest build every tester can install to $GITHUB_OUTPUT.
+
+    The app's "Update available" offers this build, and the public link is an
+    external group, so it must have passed beta app review: an internal-only
+    build would prompt external testers for an update TestFlight doesn't show
+    them. Builds approved after this run are picked up by the next release.
+    """
+    external = [group["id"] for group in groups if not group["attributes"].get("isInternalGroup")]
+    newest = build["attributes"]["version"] if not external else None
+    if external:
+        status, body = call(
+            "GET",
+            "/builds",
+            query={
+                "filter[app]": app_id,
+                "filter[betaGroups]": ",".join(external),
+                "filter[expired]": "false",
+                "filter[processingState]": "VALID",
+                "sort": "-uploadedDate",
+                "include": "buildBetaDetail",
+                "limit": "50",
+            },
+        )
+        if status >= 300:
+            print(f"::warning::Reading which builds external testers have failed with HTTP {status}")
+            return
+        states = {
+            item["id"]: item["attributes"].get("externalBuildState")
+            for item in body.get("included", [])
+            if item["type"] == "buildBetaDetails"
+        }
+        for item in body.get("data", []):
+            detail = (item.get("relationships", {}).get("buildBetaDetail", {}).get("data") or {}).get("id")
+            if states.get(detail) == "IN_BETA_TESTING":
+                newest = item["attributes"]["version"]
+                break
+    # CFBundleVersion 2026120102.1 is release build 2026120102, version 2026.12.01.2.
+    number = (newest or "").split(".")[0]
+    if not (len(number) == 10 and number.isdigit()):
+        print("::warning::No build is available to every TestFlight tester yet")
+        return
+    version = f"{number[:4]}.{number[4:6]}.{number[6:8]}.{int(number[8:])}"
+    print(f"Every tester can install build {number} ({version})")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as file:
+            file.write(f"build={number}\nversion={version}\n")
+
 
 if __name__ == "__main__":
     main()

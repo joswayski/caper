@@ -393,6 +393,7 @@ jobs:
           name: whats-new-answer-native
           path: ${{ runner.temp }}/whats-new-answer
       - name: Give the build to every TestFlight tester group
+        id: distribute
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
@@ -401,14 +402,17 @@ jobs:
           export WHAT_TO_TEST="$(python3 scripts/release_notes.py "$RELEASE_SHA" ios \
             --answer "$RUNNER_TEMP/whats-new-answer/answer.json")"
           uv run --project "$RUNNER_TEMP/python-tooling" --locked --only-group publish python scripts/testflight-distribute.py
-      - name: Tell installed iPhone apps about this build
-        # Testers already have it; a failure here only delays the app's
+      - name: Tell installed iPhone apps about the newest build every tester has
+        # Not necessarily this one: external testers (the public link) only get
+        # a build after beta app review. A failure here only delays the app's
         # "Update available" until the next release.
+        if: steps.distribute.outputs.build != ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CAPER_BUILD_NUMBER: ${{ needs.resolve.outputs.build }}
+          CAPER_BUILD_NUMBER: ${{ steps.distribute.outputs.build }}
+          CAPER_VERSION: ${{ steps.distribute.outputs.version }}
         run: bash scripts/phone-latest.sh ios
       - name: Remove signing material
         if: always()
