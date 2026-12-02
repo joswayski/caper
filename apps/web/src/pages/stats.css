@@ -209,4 +209,7 @@
 .stats-squishy {
   flex-shrink: 0;
   margin: -36px -24px -36px -14px;
+  /* Painted above the count it overlaps, so a squished or stretched Caper isn't hidden behind the number. */
+  position: relative;
+  z-index: 1;
 }
