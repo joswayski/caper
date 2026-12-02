@@ -156,4 +156,38 @@ class SpaceGlowTest {
         paced.step(200f, 1f / 30f)
         assertEquals(paced.y, stalled.y)
     }
+
+    @Test
+    fun eachArrivalGlintsSomewhereElseAndOnlyFaintly() {
+        val tiles = floatArrayOf(34f, 84f, 134f, 184f)
+        val sidebar = Rgb(13f / 255f, 14f / 255f, 17f / 255f)
+        val at = { since: Float, seed: Float ->
+            Frame(
+                railWidth = 60f, tileHalf = 20f, tileRadius = 13f, tiles = tiles, y = 134f, velocity = 0f,
+                sinceSelect = since, time = 1f, colors = Rgb(0.2f, 0.3f, 1f) to Rgb(1f, 0.2f, 0.3f), sidebar = sidebar,
+                seed = seed,
+            )
+        }
+        val rest = at(5f, 0f)
+        // Round the rim: where the glint brightens it most, and by how much.
+        val brightest = { seed: Float ->
+            var best = Triple(0f, 0f, 0f)
+            for (i in 0 until 400) {
+                val a = i / 400f * 2f * Math.PI.toFloat()
+                val px = 30f + 25.5f * kotlin.math.cos(a)
+                val py = 134f + 25.5f * kotlin.math.sin(a)
+                val lit = SpaceGlow.shade(at(0.3f, seed), tiles, px, py, 0.5f)
+                val calm = SpaceGlow.shade(rest, tiles, px, py, 0.5f)
+                val gain = (0..2).maxOf { lit[it] - calm[it] }
+                if (gain > best.first) best = Triple(gain, px, py)
+            }
+            best
+        }
+        val a = brightest(0.12f)
+        val b = brightest(0.3f)
+        assertTrue("$a $b", a.first > 0.02f && b.first > 0.02f)
+        // A subtle flicker, not a white shine.
+        assertTrue("$a $b", a.first < 0.45f && b.first < 0.45f)
+        assertTrue("$a $b", kotlin.math.hypot(a.second - b.second, a.third - b.third) > 10f)
+    }
 }

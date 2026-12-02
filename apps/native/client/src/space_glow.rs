@@ -4,8 +4,9 @@
 //! icon's own colours. Switching spaces moves it like a soft cell: its leading
 //! end reaches ahead, its trailing end lags and then snaps after it, pinching
 //! a waist as it stretches and bulging as it squashes, and it wobbles still,
-//! picking up the colours of the tiles it passes; a light sweeps the rim once
-//! on arrival. Tiles cast soft shadows on the light.
+//! picking up the colours of the tiles it passes; on arrival a faint glint,
+//! different every time, flickers along the rim. Tiles cast soft shadows on
+//! the light.
 //!
 //! [`render`] rasterises one frame into premultiplied RGBA for the band of the
 //! rail around the plate, so callers only redraw a small image. Coordinates are
@@ -107,8 +108,13 @@ pub struct Frame<'a> {
     /// Which way and how far the cell's weight leans, from [`Spring`]: -1
     /// fully up the rail, 1 fully down, 0 even.
     pub lean: f32,
-    /// Seconds since the selection changed, for the rim's light sweep.
+    /// Seconds since the selection changed, for the glint that runs along the
+    /// rim on arrival.
     pub since_select: f32,
+    /// A random number in 0..1 drawn at each selection change, so each
+    /// arrival's glint starts somewhere else, runs its own way and speed, and
+    /// breaks up differently.
+    pub seed: f32,
     /// A free-running clock in seconds, for the glow's slow drift and breathing.
     pub time: f32,
     /// The two glow colours where the plate is now, from [`colors_at`].
@@ -449,8 +455,11 @@ struct Scene<'a> {
     /// Tiles that shade the light: centre y and strength.
     shadows: Vec<(f32, f32)>,
     breathe: f32,
-    sweep_at: f32,
-    sweep_fade: f32,
+    /// The arrival glint: where it is round the plate's centre, how far it
+    /// has faded in and out, and where its grain starts.
+    glint_at: f32,
+    glint_fade: f32,
+    grain: f32,
     /// How far the plate's shapes reach from `f.y`, for skipping empty rows.
     reach: f32,
 }
@@ -532,8 +541,10 @@ impl<'a> Scene<'a> {
             lean,
             shadows,
             breathe: 0.85 + 0.15 * (f.time * 1.3).sin(),
-            sweep_at: -std::f32::consts::FRAC_PI_2 + f.since_select * 7.0,
-            sweep_fade: 1.0 - smoothstep(0.2, 1.1, f.since_select),
+            glint_at: glint_at(f.seed, f.since_select),
+            glint_fade: smoothstep(0.0, 0.15, f.since_select)
+                * (1.0 - smoothstep(0.3, GLINT_DONE, f.since_select)),
+            grain: f.seed * 37.0 + f.since_select * 0.8,
             reach: (body[1] - f.y).abs() + half_h + bulge + 3.0,
         }
     }
@@ -668,12 +679,20 @@ impl<'a> Scene<'a> {
         } else {
             0.0
         };
-        let sweep = if self.sweep_fade > 0.0 && near_plate > 0.0 {
-            // The angle from the sweep, wrapped to -π..π.
+        let glint = if self.glint_fade > 0.0 && near_plate > 0.0 {
+            // The angle from the glint, wrapped to -π..π: a soft, wide patch,
+            // broken up by value noise along the rim so it flickers rather than
+            // sliding round as one clean highlight.
             let tau = std::f32::consts::TAU;
-            let off = (angle - self.sweep_at + std::f32::consts::PI).rem_euclid(tau)
+            let off = (angle - self.glint_at + std::f32::consts::PI).rem_euclid(tau)
                 - std::f32::consts::PI;
-            (-off * off * 5.0).exp() * self.sweep_fade * near_plate
+            let g = py * 0.09 + px * 0.05 + self.grain;
+            let (i, t) = (g.floor(), g - g.floor());
+            let n = mix(hash(i, 7.0), hash(i + 1.0, 7.0), t * t * (3.0 - 2.0 * t));
+            (-off * off * 1.5).exp()
+                * (0.35 + 0.65 * smoothstep(0.2, 0.75, n))
+                * self.glint_fade
+                * near_plate
         } else {
             0.0
         };
@@ -690,9 +709,11 @@ impl<'a> Scene<'a> {
         } else {
             0.0
         };
-        let light = wash + rim + haze + bend;
-        let white = sweep * (rim * 1.3 + haze);
-        let alpha = (fill + light + sweep * rim).clamp(0.0, 1.0);
+        // The glint mostly brightens the rim in its own colours, with only a
+        // touch of white, so it reads as a flicker of emphasis, not a shine.
+        let light = wash + rim + haze + bend + glint * (rim * 0.5 + haze * 0.4);
+        let white = glint * rim * 0.3;
+        let alpha = (fill + light + white).clamp(0.0, 1.0);
         // The light covers the plate rather than adding to it, so it still shows on
         // light themes' near-white sidebars.
         let cover = 1.0 - light.min(1.0);
@@ -740,6 +761,19 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Seconds after a selection change when the arrival glint has faded out.
+pub const GLINT_DONE: f32 = 0.95;
+
+/// Where the arrival glint is, as an angle round the plate's centre, `since`
+/// seconds after a selection change: from the selection's `seed`, it starts
+/// anywhere round the plate and runs either way at 2.4 to 4.4 radians per
+/// second.
+fn glint_at(seed: f32, since: f32) -> f32 {
+    let dir = if seed < 0.5 { -1.0 } else { 1.0 };
+    let speed = 2.4 + 2.0 * (seed * 7.31).fract();
+    seed * std::f32::consts::TAU + dir * speed * since
 }
 
 /// A lattice point's value in 0..1. The GPU ports hash with `sin`; here an
@@ -796,6 +830,7 @@ mod tests {
             round: 0.0,
             lean: 0.0,
             since_select: 5.0,
+            seed: 0.0,
             time: 1.0,
             colors: [[0.2, 0.3, 1.0], [1.0, 0.2, 0.3]],
             sidebar: SIDEBAR,
@@ -923,6 +958,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_arrival_glints_somewhere_else_and_only_faintly() {
+        let tiles = [34.0, 84.0, 134.0, 184.0];
+        let rest = frame(&tiles, 134.0, 0.0);
+        // Round the rim: where the glint brightens it most, and by how much.
+        let brightest = |seed: f32| {
+            let f = Frame {
+                since_select: 0.3,
+                seed,
+                ..frame(&tiles, 134.0, 0.0)
+            };
+            let mut best = (0.0f32, (0.0, 0.0));
+            for i in 0..400 {
+                let a = i as f32 / 400.0 * std::f32::consts::TAU;
+                let (px, py) = (30.0 + 25.5 * a.cos(), 134.0 + 25.5 * a.sin());
+                let (lit, calm) = (
+                    shade(&f, &tiles, px, py, 0.5),
+                    shade(&rest, &tiles, px, py, 0.5),
+                );
+                let gain = (0..3).map(|c| lit[c] - calm[c]).fold(0.0, f32::max);
+                if gain > best.0 {
+                    best = (gain, (px, py));
+                }
+            }
+            best
+        };
+        let (a, b) = (brightest(0.12), brightest(0.3));
+        assert!(a.0 > 0.02 && b.0 > 0.02, "{a:?} {b:?}");
+        // A subtle flicker, not a white shine.
+        assert!(a.0 < 0.45 && b.0 < 0.45, "{a:?} {b:?}");
+        let ((ax, ay), (bx, by)) = (a.1, b.1);
+        assert!((ax - bx).hypot(ay - by) > 10.0, "{a:?} {b:?}");
+        // Gone once it has faded.
+        let late = Frame {
+            since_select: GLINT_DONE,
+            seed: 0.12,
+            ..rest
+        };
+        assert_eq!(
+            shade(&late, &tiles, 6.0, 134.0, 0.5),
+            shade(&rest, &tiles, 6.0, 134.0, 0.5)
+        );
     }
 
     #[test]

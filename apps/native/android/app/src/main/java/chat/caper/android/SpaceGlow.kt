@@ -58,6 +58,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.random.Random
 
 /**
  * The selected space's liquid glow in the space rail, a line-for-line port of
@@ -65,8 +66,8 @@ import kotlin.math.sqrt
  * sidebar's colour that melts out of the sidebar around the selected tile,
  * rimmed in the space icon's own colours. Switching spaces flows the plate to
  * the new tile on a spring, coating each tile it passes and picking up its
- * colours; a light sweeps the rim once on arrival. Tiles cast soft shadows on
- * the light.
+ * colours; on arrival a faint glint, different every time, flickers along the
+ * rim. Tiles cast soft shadows on the light.
  *
  * [shade] is the reference shader; [GLOW_SHADER] runs the same math on the GPU
  * (Android 13+). Coordinates are the rail's points (dp), y down, scrolled with
@@ -143,7 +144,7 @@ internal object SpaceGlow {
         /** The cell's centre and its velocity (points per second), from [Spring]; [upper] and [lower] below complete it. */
         val y: Float,
         val velocity: Float,
-        /** Seconds since the selection changed, for the rim's light sweep. */
+        /** Seconds since the selection changed, for the glint that runs along the rim on arrival. */
         val sinceSelect: Float,
         /** A free-running clock in seconds, for the glow's slow drift and breathing. */
         val time: Float,
@@ -159,6 +160,11 @@ internal object SpaceGlow {
         val lower: Float = y,
         /** How round the stretched cell is, from [Spring]: 0 pinches a waist, as between neighbours; 1 swells out, as on a long jump. */
         val round: Float = 0f,
+        /**
+         * A random number in 0..1 drawn at each selection change, so each arrival's glint starts
+         * somewhere else, runs its own way and speed, and breaks up differently.
+         */
+        val seed: Float = 0f,
         /** Which way and how far the cell's weight leans, from [Spring]: -1 fully up the rail, 1 fully down, 0 even. */
         val lean: Float = 0f,
     )
@@ -402,18 +408,28 @@ internal object SpaceGlow {
         val strength = edge * 0.95f * breathe * mix(1f, shadow, 0.6f)
         val rim = exp(-soft(d, pixel) / 1.3f) * strength * inner
         val haze = if (d >= 0f) exp(-d / 10f) * nearPlate * 0.45f * breathe * shadow else 0f
-        val sweepAt = -(PI.toFloat() / 2f) + f.sinceSelect * 7f
-        val off = atan2(sin(angle - sweepAt), cos(angle - sweepAt))
-        val sweep = exp(-off * off * 5f) * (1f - smoothstep(0.2f, 1.1f, f.sinceSelect)) * nearPlate
+        // The arrival glint: from the selection's seed it starts anywhere round the plate and runs
+        // either way at its own speed, a soft, wide patch broken up by noise along the rim, so it
+        // flickers rather than sliding round as one clean highlight.
+        val glintAt = f.seed * 2f * PI.toFloat() +
+            (if (f.seed < 0.5f) -1f else 1f) * (2.4f + 2f * fract(f.seed * 7.31f)) * f.sinceSelect
+        val off = atan2(sin(angle - glintAt), cos(angle - glintAt))
+        val g = py * 0.09f + px * 0.05f + f.seed * 37f + f.sinceSelect * 0.8f
+        val gi = floor(g)
+        val gt = g - gi
+        val grain = mix(hash(gi, 7f), hash(gi + 1f, 7f), gt * gt * (3f - 2f * gt))
+        val glint = exp(-off * off * 1.5f) * (0.35f + 0.65f * smoothstep(0.2f, 0.75f, grain)) * smoothstep(0f, 0.15f, f.sinceSelect) *
+            (1f - smoothstep(0.3f, GLINT_DONE, f.sinceSelect)) * nearPlate
         // Inside the plate by the rail's edge, the halo the spill carries on past it, so the light wraps
         // round the tab's corners without a seam at the edge.
         val bend = if (d < 0f) {
             val x = soft(d, pixel)
             strength * 0.55f * exp(-x / 6f) * (1f - smoothstep(SPILL - 6f, SPILL, x)) * (1f - blend)
         } else 0f
-        val light = wash + rim + haze + bend
-        val white = sweep * (rim * 1.3f + haze)
-        val alpha = (fill + light + sweep * rim).coerceIn(0f, 1f)
+        // The glint mostly brightens the rim in its own colours, with only a touch of white.
+        val light = wash + rim + haze + bend + glint * (rim * 0.5f + haze * 0.4f)
+        val white = glint * rim * 0.3f
+        val alpha = (fill + light + white).coerceIn(0f, 1f)
         // The light covers the plate rather than adding to it, so it still shows on
         // light themes' near-white sidebars.
         val cover = 1f - min(light, 1f)
@@ -434,6 +450,8 @@ internal object SpaceGlow {
     }
 
     private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
+
+    private fun fract(x: Float) = x - floor(x)
 
     private fun smoothstep(e0: Float, e1: Float, x: Float): Float {
         val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
@@ -495,8 +513,8 @@ internal object SpaceGlow {
     }
 }
 
-/** Seconds after a selection change when the rim's light sweep has faded out. */
-private const val SWEEP_DONE = 1.1f
+/** Seconds after a selection change when the rim's arrival glint has faded out. */
+private const val GLINT_DONE = 0.95f
 
 /** Tiles the GPU shader takes; only tiles within `REACH + 60` of the plate count, which a 58dp tile pitch keeps to eight. */
 private const val MAX_TILES = 12
@@ -520,6 +538,7 @@ uniform float lower;
 uniform float roundness;
 uniform float lean;
 uniform float sinceSelect;
+uniform float seed;
 uniform float time;
 uniform float3 colorA;
 uniform float3 colorB;
@@ -645,9 +664,14 @@ half4 main(float2 fragCoord) {
     float strength = edge * 0.95 * breathe * mix(1.0, shadow, 0.6);
     float rim = exp(-soft(d) / 1.3) * strength * inner;
     float haze = d >= 0.0 ? exp(-d / 10.0) * nearPlate * 0.45 * breathe * shadow : 0.0;
-    float sweepAt = -1.5707964 + sinceSelect * 7.0;
-    float off = atan(sin(angle - sweepAt), cos(angle - sweepAt));
-    float sweep = exp(-off * off * 5.0) * (1.0 - smoothstepClamped(0.2, 1.1, sinceSelect)) * nearPlate;
+    float glintAt = seed * 6.2831855 + (seed < 0.5 ? -1.0 : 1.0) * (2.4 + 2.0 * fract(seed * 7.31)) * sinceSelect;
+    float off = atan(sin(angle - glintAt), cos(angle - glintAt));
+    float g = py * 0.09 + px * 0.05 + seed * 37.0 + sinceSelect * 0.8;
+    float gi = floor(g);
+    float gt = g - gi;
+    float grain = mix(hash(gi, 7.0), hash(gi + 1.0, 7.0), gt * gt * (3.0 - 2.0 * gt));
+    float glint = exp(-off * off * 1.5) * (0.35 + 0.65 * smoothstepClamped(0.2, 0.75, grain)) * smoothstepClamped(0.0, 0.15, sinceSelect)
+        * (1.0 - smoothstepClamped(0.3, 0.95, sinceSelect)) * nearPlate;
     if (beyond > 0.0) {
         float x = soft(sqrt(beyond * beyond + d * d));
         float s = strength * (0.45 * exp(-x / 1.3) + 0.55 * exp(-x / 6.0)) * (1.0 - smoothstepClamped(SPILL - 6.0, SPILL, x));
@@ -656,9 +680,9 @@ half4 main(float2 fragCoord) {
     float bend = d < 0.0
         ? strength * 0.55 * exp(-soft(d) / 6.0) * (1.0 - smoothstepClamped(SPILL - 6.0, SPILL, soft(d))) * (1.0 - blend)
         : 0.0;
-    float light = wash + rim + haze + bend;
-    float white = sweep * (rim * 1.3 + haze);
-    float alpha = clamp(fill + light + sweep * rim, 0.0, 1.0);
+    float light = wash + rim + haze + bend + glint * (rim * 0.5 + haze * 0.4);
+    float white = glint * rim * 0.3;
+    float alpha = clamp(fill + light + white, 0.0, 1.0);
     float cover = 1.0 - min(light, 1.0);
     float3 rgb = min(sidebar * fill * cover + c * light + white, float3(alpha));
     return half4(rgb, alpha);
@@ -689,6 +713,7 @@ private class GlowShader {
         shader.setFloatUniform("roundness", f.round)
         shader.setFloatUniform("lean", f.lean)
         shader.setFloatUniform("sinceSelect", f.sinceSelect)
+        shader.setFloatUniform("seed", f.seed)
         shader.setFloatUniform("time", f.time)
         shader.setFloatUniform("colorA", a.r, a.g, a.b)
         shader.setFloatUniform("colorB", b.r, b.g, b.b)
@@ -758,14 +783,16 @@ private class SpaceGlowMotion {
     var lower by mutableFloatStateOf(0f)
     var round by mutableFloatStateOf(0f)
     var lean by mutableFloatStateOf(0f)
-    var sinceSelect by mutableFloatStateOf(SWEEP_DONE)
+    var sinceSelect by mutableFloatStateOf(GLINT_DONE)
     var time by mutableFloatStateOf(0f)
+    /** The arrival glint's seed, drawn at each selection change. */
+    var seed by mutableFloatStateOf(0f)
     private var selection: String? = null
     private var glide = SpaceGlow.Spring.at(0f)
 
     /**
      * Moves the plate toward [target] (the selected tile's centre, in points). Frames run every vsync
-     * while the spring moves or the light sweeps, then at about 20 fps for the [drift] alone. [still]
+     * while the spring moves or the rim glints, then at about 20 fps for the [drift] alone. [still]
      * (animations off) jumps the plate and freezes the clocks.
      */
     suspend fun run(target: State<Float?>, selected: State<String?>, still: Boolean, drift: Boolean) {
@@ -781,8 +808,11 @@ private class SpaceGlowMotion {
                 continue
             }
             if (id != selection) {
-                // Switching spaces sweeps the rim; the first selection only places the plate.
-                if (placed && !still) sinceSelect = 0f
+                // Switching spaces glints the rim; the first selection only places the plate.
+                if (placed && !still) {
+                    sinceSelect = 0f
+                    seed = Random.nextFloat()
+                }
                 selection = id
             }
             if (!placed || still) {
@@ -796,14 +826,14 @@ private class SpaceGlowMotion {
                 placed = true
             }
             val moving = y != goal || velocity != 0f || upper != goal || lower != goal
-            val sweeping = sinceSelect < SWEEP_DONE
-            if (!moving && !sweeping && (still || !drift)) {
+            val glinting = sinceSelect < GLINT_DONE
+            if (!moving && !glinting && (still || !drift)) {
                 // Nothing changes until the selection or its tile does.
                 snapshotFlow { target.value to selected.value }.first { it != (goal to id) }
                 last = withFrameNanos { it }
                 continue
             }
-            if (!moving && !sweeping) delay(50)
+            if (!moving && !glinting) delay(50)
             val now = withFrameNanos { it }
             val dt = (now - last) / 1_000_000_000f
             last = now
@@ -816,7 +846,7 @@ private class SpaceGlowMotion {
                 round = glide.round
                 lean = glide.lean
             }
-            sinceSelect = min(sinceSelect + dt, SWEEP_DONE)
+            sinceSelect = min(sinceSelect + dt, GLINT_DONE)
             time += dt
         }
     }
@@ -858,6 +888,7 @@ private class SpaceGlowMotion {
             lower = motion.lower,
             round = motion.round,
             lean = motion.lean,
+            seed = motion.seed,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) shader.draw(this, frame) else drawStaticGlow(frame)
     }

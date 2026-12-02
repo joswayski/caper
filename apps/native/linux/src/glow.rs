@@ -2,14 +2,14 @@
 //! (`caper_client::space_glow`, as web's `SpaceGlow.tsx`): a plate in the
 //! sidebar's colour around the selected tile, melting into the sidebar and
 //! rimmed in the icon's colours. Switching spaces moves it on the shared
-//! spring and sweeps a light around the rim once.
+//! spring and glints faintly along the rim on arrival.
 //!
 //! The rail sits in an overlay above one picture, placed on the band of the
 //! rail around the plate and rendered on the CPU as a premultiplied texture.
 //! The picture never measures, so it can't hold the rail open. A second
 //! picture, over the sidebar beside the rail (see [`RailGlow::spill_into`]),
 //! carries the rail edge's line a little past it as a soft halo.
-//! Frames come every display frame while the plate moves or the light sweeps,
+//! Frames come every display frame while the plate moves or the rim glints,
 //! then about 15 a second for the slow drift, and stop while the window is in
 //! the background. With animations off the plate jumps, its clock stands
 //! still and it renders once per change.
@@ -35,8 +35,10 @@ enum Pace {
 struct Motion {
     spring: Option<Spring>,
     space: Option<usize>,
-    /// When the selection last moved, for the rim's sweep.
+    /// When the selection last moved, for the rim's glint.
     selected_at: Option<Instant>,
+    /// The arrival glint's seed, drawn at each selection change.
+    seed: f32,
     /// The previous step's frame time while the plate moves, in µs.
     last: Option<i64>,
     epoch: Instant,
@@ -48,6 +50,7 @@ impl Default for Motion {
             spring: None,
             space: None,
             selected_at: None,
+            seed: 0.0,
             last: None,
             epoch: Instant::now(),
         }
@@ -69,8 +72,12 @@ impl Motion {
         };
         let changed = self.space != Some(space);
         if changed {
-            // The first selection appears in place; later ones travel and sweep.
+            // The first selection appears in place; later ones travel and glint.
             self.selected_at = (self.space.is_some() && animate).then(Instant::now);
+            // Random enough: the clock's nanoseconds at the click.
+            self.seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.subsec_nanos() as f32 / 1e9);
             self.space = Some(space);
         }
         let spring = self.spring.get_or_insert(Spring::at(y));
@@ -252,7 +259,7 @@ impl RailGlow {
                 return;
             }
             // A rearranged rail moves the same space's tile: its plate
-            // glides there without the new selection's sweep.
+            // glides there without the new selection's glint.
             if state.selected_id.as_deref() == space && state.motion.space.is_some() {
                 state.motion.space = selected;
             }
@@ -400,6 +407,7 @@ impl RailGlow {
             round: spring.round,
             lean: spring.lean,
             since_select: state.motion.since_select(),
+            seed: state.motion.seed,
             time: state.motion.time(motion),
             colors: space_glow::colors_at(&tiles, &state.colors, spring.y),
             sidebar: state.sidebar,

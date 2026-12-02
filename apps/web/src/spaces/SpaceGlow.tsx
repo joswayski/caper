@@ -8,7 +8,8 @@ import type { Space } from "./client";
  * space icon's own colours. Switching spaces moves it like a soft cell: its leading
  * end reaches ahead, its trailing end lags and then snaps after it, pinching a
  * waist as it stretches and bulging as it squashes, and it wobbles still, picking
- * up the colours of the tiles it passes; a light sweeps the rim once on arrival. A port of the native clients' reference,
+ * up the colours of the tiles it passes; on arrival a faint glint, different every time, flickers
+ * along the rim. A port of the native clients' reference,
  * apps/native/client/src/space_glow.rs; keep them in step.
  */
 
@@ -285,7 +286,7 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uUpper, uLower, uRound, uLean, uSince, uTime;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uUpper, uLower, uRound, uLean, uSince, uSeed, uTime;
 uniform vec3 uA, uB, uSidebar;
 uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
@@ -372,9 +373,15 @@ void main() {
   float strength = edge * .95 * breathe * mix(1., shadow, .6);
   float rim = exp(-soft(d) / 1.3) * strength * inner;
   float haze = d >= 0. ? exp(-d / 10.) * nearPlate * .45 * breathe * shadow : 0.;
-  float sweepAt = -1.5707964 + uSince * 7.;
-  float off = atan(sin(angle - sweepAt), cos(angle - sweepAt));
-  float sweep = exp(-off * off * 5.) * (1. - ss(.2, 1.1, uSince)) * nearPlate;
+  // The arrival glint: from each selection's seed it starts anywhere round the plate and runs either
+  // way at its own speed, a soft, wide patch broken up by noise along the rim, so it flickers rather
+  // than sliding round as one clean highlight.
+  float glintAt = uSeed * 6.2831855 + (uSeed < .5 ? -1. : 1.) * (2.4 + 2. * fract(uSeed * 7.31)) * uSince;
+  float off = atan(sin(angle - glintAt), cos(angle - glintAt));
+  float g = p.y * .09 + p.x * .05 + uSeed * 37. + uSince * .8, gi = floor(g), gt = g - gi;
+  float grain = mix(hash(vec2(gi, 7.)), hash(vec2(gi + 1., 7.)), gt * gt * (3. - 2. * gt));
+  float glint = exp(-off * off * 1.5) * (.35 + .65 * ss(.2, .75, grain)) * ss(0., .15, uSince) * (1. - ss(.3, .95, uSince))
+    * nearPlate;
   if (beyond > 0.) {
     // The line's own falloff, then a long soft halo that is gone by SPILL, measured from the line
     // itself so the halo wraps round the tab's corners, where the line curves away from the edge.
@@ -386,9 +393,10 @@ void main() {
   // Inside the plate by the rail's edge, the halo the spill carries on past it, so the light
   // wraps round the tab's corners without a seam at the edge.
   float bend = d < 0. ? strength * .55 * exp(-soft(d) / 6.) * (1. - ss(SPILL - 6., SPILL, soft(d))) * (1. - blend) : 0.;
-  float light = wash + rim + haze + bend;
-  float white = sweep * (rim * 1.3 + haze);
-  float alpha = clamp(fill + light + sweep * rim, 0., 1.);
+  // The glint mostly brightens the rim in its own colours, with only a touch of white.
+  float light = wash + rim + haze + bend + glint * (rim * .5 + haze * .4);
+  float white = glint * rim * .3;
+  float alpha = clamp(fill + light + white, 0., 1.);
   // The light covers the plate rather than adding to it, so it shows on light themes too.
   float cover = 1. - min(light, 1.);
   gl_FragColor = vec4(min(uSidebar * fill * cover + c * light + white, vec3(alpha)), alpha);
@@ -408,6 +416,7 @@ const UNIFORMS = [
   "uRound",
   "uLean",
   "uSince",
+  "uSeed",
   "uTime",
   "uA",
   "uB",
@@ -481,6 +490,8 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
     let spring: Glide | undefined;
     let selected: string | undefined;
     let since = 99;
+    // The arrival glint's seed, drawn at each selection change.
+    let seed = 0;
     // Whether the last frame ran at full rate; a glide out of the idle drift
     // starts from where it rests instead of a drift frame's long step.
     let fast = false;
@@ -577,8 +588,11 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
       const tiles = cachedTiles;
       const target = tiles[cachedIndex];
       if (cachedId !== selected) {
-        // The first selection appears in place; later ones travel and sweep.
-        if (selected !== undefined && !reduced.matches) since = 0;
+        // The first selection appears in place; later ones travel and glint.
+        if (selected !== undefined && !reduced.matches) {
+          since = 0;
+          seed = Math.random();
+        }
         selected = cachedId;
       }
       let moving = false;
@@ -647,6 +661,7 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
         gl.uniform1f(u.uRound, round);
         gl.uniform1f(u.uLean, lean);
         gl.uniform1f(u.uSince, since);
+        gl.uniform1f(u.uSeed, seed);
         // A frozen clock under reduced motion; a wrapped one keeps float precision.
         gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);
         gl.uniform3fv(u.uA, a);
@@ -685,7 +700,7 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
         paint(spill, spillSetup, width, SPILL, true);
       }
 
-      // Full rate while the plate moves or the light sweeps; then a slow drift at
+      // Full rate while the plate moves or the rim glints; then a slow drift at
       // ~20 fps using a timer (not a 60-120 Hz rAF spin), paused in the background.
       if (reduced.matches || !active()) return;
       if (fast) {

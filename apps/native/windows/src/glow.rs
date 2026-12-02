@@ -2,9 +2,9 @@
 //! (`caper_client::space_glow`, as web's `SpaceGlow.tsx`): a plate in the
 //! sidebar's colour around the selected tile, melting into the sidebar and
 //! rimmed in the icon's colours. Switching spaces moves it on the shared
-//! spring and sweeps a light around the rim once.
+//! spring and glints faintly along the rim on arrival.
 //!
-//! Pacing: every display frame while the plate moves or the light sweeps,
+//! Pacing: every display frame while the plate moves or the rim glints,
 //! then about 15 fps for the slow drift, nothing while Caper is in the
 //! background or minimized. With Windows' animations off the plate jumps,
 //! its clock stands still and it draws only when the rail changes.
@@ -30,8 +30,10 @@ pub enum Pace {
 pub struct Glow {
     spring: Option<Spring>,
     space: Option<usize>,
-    /// When the selection last moved, for the rim's sweep.
+    /// When the selection last moved, for the rim's glint.
     selected_at: Option<Instant>,
+    /// The arrival glint's seed, drawn at each selection change.
+    seed: f32,
     /// The previous step while the plate moves.
     last: Option<Instant>,
     epoch: Instant,
@@ -43,6 +45,7 @@ impl Default for Glow {
             spring: None,
             space: None,
             selected_at: None,
+            seed: 0.0,
             last: None,
             epoch: Instant::now(),
         }
@@ -59,6 +62,7 @@ pub struct Paint {
     pub round: f32,
     pub lean: f32,
     pub since_select: f32,
+    pub seed: f32,
     pub time: f32,
     pub colors: [Rgb; 2],
     pub sidebar: Rgb,
@@ -78,8 +82,12 @@ impl Glow {
         };
         let changed = self.space != Some(space);
         if changed {
-            // The first selection appears in place; later ones travel and sweep.
+            // The first selection appears in place; later ones travel and glint.
             self.selected_at = (self.space.is_some() && animate).then(Instant::now);
+            // Random enough: the clock's nanoseconds at the click.
+            self.seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.subsec_nanos() as f32 / 1e9);
             self.space = Some(space);
         }
         let spring = self.spring.get_or_insert(Spring::at(y));
@@ -103,7 +111,7 @@ impl Glow {
     }
 
     /// The selected space's tile is now at index `space` (the rail was
-    /// reordered): the plate travels to it without a new selection's sweep.
+    /// reordered): the plate travels to it without a new selection's glint.
     pub fn reindex(&mut self, space: Option<usize>) {
         if self.space.is_some() && space.is_some() {
             self.space = space;
@@ -146,6 +154,7 @@ impl Glow {
             round: spring.round,
             lean: spring.lean,
             since_select: self.since_select(),
+            seed: self.seed,
             // A wrapped clock keeps its precision.
             time: if motion {
                 self.epoch.elapsed().as_secs_f32() % 3600.0
@@ -242,6 +251,7 @@ fn blit(
         round: p.round,
         lean: p.lean,
         since_select: p.since_select,
+        seed: p.seed,
         time: p.time,
         colors: p.colors,
         sidebar: p.sidebar,

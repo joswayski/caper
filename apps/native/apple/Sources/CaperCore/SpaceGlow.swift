@@ -14,8 +14,9 @@ import UIKit
 /// icon's own colours. Switching spaces moves it like a soft cell: its leading
 /// end reaches ahead, its trailing end lags and then snaps after it, pinching
 /// a waist as it stretches and bulging as it squashes, and it wobbles still,
-/// picking up the colours of the tiles it passes; a light sweeps the rim once
-/// on arrival. Tiles cast soft shadows on the light.
+/// picking up the colours of the tiles it passes; on arrival a faint glint,
+/// different every time, flickers along the rim. Tiles cast soft shadows on
+/// the light.
 ///
 /// The functions below port the Rust ones line for line (snake_case names in
 /// camelCase); `shader` is the same `shade` in Metal, which `SpaceGlowView`
@@ -105,8 +106,13 @@ public enum SpaceGlow {
         /// Which way and how far the cell's weight leans, from `Spring`: -1
         /// fully up the rail, 1 fully down, 0 even.
         public var lean: Float
-        /// Seconds since the selection changed, for the rim's light sweep.
+        /// Seconds since the selection changed, for the glint that runs along
+        /// the rim on arrival.
         public var sinceSelect: Float
+        /// A random number in 0..1 drawn at each selection change, so each
+        /// arrival's glint starts somewhere else, runs its own way and speed,
+        /// and breaks up differently.
+        public var seed: Float
         /// A free-running clock in seconds, for the glow's slow drift and breathing.
         public var time: Float
         /// The two glow colours where the plate is now, from `colorsAt`.
@@ -116,10 +122,10 @@ public enum SpaceGlow {
 
         public init(railWidth: Float, tileHalf: Float, tileRadius: Float, tiles: [Float], y: Float, velocity: Float,
                     upper: Float, lower: Float, sinceSelect: Float, time: Float, colors: [Rgb], sidebar: Rgb,
-                    round: Float = 0, lean: Float = 0) {
+                    round: Float = 0, lean: Float = 0, seed: Float = 0) {
             self.railWidth = railWidth; self.tileHalf = tileHalf; self.tileRadius = tileRadius; self.tiles = tiles
             self.y = y; self.velocity = velocity; self.upper = upper; self.lower = lower; self.round = round
-            self.lean = lean
+            self.lean = lean; self.seed = seed
             self.sinceSelect = sinceSelect; self.time = time
             self.colors = colors; self.sidebar = sidebar
         }
@@ -421,9 +427,20 @@ public enum SpaceGlow {
         let strength = edge * 0.95 * breathe * mix(1, shadow, 0.6)
         let rim = exp(-soft(d, pixel) / 1.3) * strength * inner
         let haze: Float = d >= 0 ? exp(-d / 10) * nearPlate * 0.45 * breathe * shadow : 0
-        let sweepAt = -Float.pi / 2 + f.sinceSelect * 7
-        let off = atan2(sin(angle - sweepAt), cos(angle - sweepAt))
-        let sweep = exp(-off * off * 5) * (1 - smoothstep(0.2, 1.1, f.sinceSelect)) * nearPlate
+        // The arrival glint: from the selection's seed it starts anywhere round
+        // the plate and runs either way at its own speed, a soft, wide patch
+        // broken up by noise along the rim, so it flickers rather than sliding
+        // round as one clean highlight.
+        let turn: Float = f.seed < 0.5 ? -1 : 1
+        let spin: Float = 2.4 + 2 * fract(f.seed * 7.31)
+        let glintAt: Float = f.seed * 2 * Float.pi + turn * spin * f.sinceSelect
+        let off = atan2(sin(angle - glintAt), cos(angle - glintAt))
+        let g: Float = py * 0.09 + px * 0.05 + f.seed * 37 + f.sinceSelect * 0.8
+        let gi = g.rounded(.down)
+        let gt = g - gi
+        let grain = mix(hash(gi, 7), hash(gi + 1, 7), gt * gt * (3 - 2 * gt))
+        let fade: Float = smoothstep(0, 0.15, f.sinceSelect) * (1 - smoothstep(0.3, 0.95, f.sinceSelect))
+        let glint: Float = exp(-off * off * 1.5) * (0.35 + 0.65 * smoothstep(0.2, 0.75, grain)) * fade * nearPlate
         // Inside the plate by the rail's edge, the halo the spill carries on
         // past the edge, so the light wraps round the tab's corners without a
         // seam at the edge.
@@ -432,9 +449,11 @@ public enum SpaceGlow {
             let x = soft(d, pixel)
             bend = strength * 0.55 * exp(-x / 6) * (1 - smoothstep(spill - 6, spill, x)) * (1 - blend)
         }
-        let light = wash + rim + haze + bend
-        let white = sweep * (rim * 1.3 + haze)
-        let alpha = clamp(fill + light + sweep * rim, 0, 1)
+        // The glint mostly brightens the rim in its own colours, with only a
+        // touch of white.
+        let light = wash + rim + haze + bend + glint * (rim * 0.5 + haze * 0.4)
+        let white = glint * rim * 0.3
+        let alpha = clamp(fill + light + white, 0, 1)
         // The light covers the plate rather than adding to it, so it still shows on
         // light themes' near-white sidebars.
         let cover = 1 - min(light, 1)
@@ -462,6 +481,8 @@ public enum SpaceGlow {
         let t = clamp((x - e0) / (e1 - e0), 0, 1)
         return t * t * (3 - 2 * t)
     }
+
+    static func fract(_ x: Float) -> Float { x - x.rounded(.down) }
 
     static func hash(_ x: Float, _ y: Float) -> Float {
         let v = sin(x * 127.1 + y * 311.7) * 43758.547
@@ -565,6 +586,7 @@ public enum SpaceGlow {
         float4 color1;  // colors[1], the tile count
         float4 sidebar; // sidebar, the drawable's left edge in points
         float4 cell;    // the cell's upper and lower ends, how round it is, its lean
+        float4 glint;   // the arrival glint's seed, unused
     };
 
     struct GlowVertex {
@@ -681,9 +703,15 @@ public enum SpaceGlow {
         float strength = edge * 0.95f * breathe * mix(1.0f, shadow, 0.6f);
         float rim = exp(-soft(d, pixel) / 1.3f) * strength * inner;
         float haze = d >= 0.0f ? exp(-d / 10.0f) * near_plate * 0.45f * breathe * shadow : 0.0f;
-        float sweep_at = -M_PI_2_F + since_select * 7.0f;
-        float off = atan2(sin(angle - sweep_at), cos(angle - sweep_at));
-        float sweep = exp(-off * off * 5.0f) * (1.0f - smooth_step(0.2f, 1.1f, since_select)) * near_plate;
+        // The arrival glint, different each selection: see `shadeParts`.
+        float seed = f.glint.x;
+        float glint_at = seed * 2.0f * M_PI_F + (seed < 0.5f ? -1.0f : 1.0f) * (2.4f + 2.0f * fract(seed * 7.31f)) * since_select;
+        float off = atan2(sin(angle - glint_at), cos(angle - glint_at));
+        float g = py * 0.09f + px * 0.05f + seed * 37.0f + since_select * 0.8f;
+        float gi = floor(g), gt = g - gi;
+        float grain = mix(glow_hash(gi, 7.0f), glow_hash(gi + 1.0f, 7.0f), gt * gt * (3.0f - 2.0f * gt));
+        float glint = exp(-off * off * 1.5f) * (0.35f + 0.65f * smooth_step(0.2f, 0.75f, grain))
+            * smooth_step(0.0f, 0.15f, since_select) * (1.0f - smooth_step(0.3f, 0.95f, since_select)) * near_plate;
         // The halo the spill carries on past the edge, inside the plate, so the
         // light wraps round the tab's corners without a seam.
         float bend = 0.0f;
@@ -691,9 +719,9 @@ public enum SpaceGlow {
             float x = soft(d, pixel);
             bend = strength * 0.55f * exp(-x / 6.0f) * (1.0f - smooth_step(SPILL - 6.0f, SPILL, x)) * (1.0f - blend);
         }
-        float light = wash + rim + haze + bend;
-        float white = sweep * (rim * 1.3f + haze);
-        float alpha = clamp(fill + light + sweep * rim, 0.0f, 1.0f);
+        float light = wash + rim + haze + bend + glint * (rim * 0.5f + haze * 0.4f);
+        float white = glint * rim * 0.3f;
+        float alpha = clamp(fill + light + white, 0.0f, 1.0f);
         float cover = 1.0f - min(light, 1.0f);
         float3 rgb = min(f.sidebar.xyz * (fill * cover) + c * light + float3(white), float3(alpha));
         light_color = c;
@@ -799,6 +827,7 @@ final class SpaceGlowRenderer: @unchecked Sendable {
                 SIMD4<Float>(b[0], b[1], b[2], Float(min(frame.tiles.count, 256))),
                 SIMD4<Float>(s[0], s[1], s[2], left),
                 SIMD4<Float>(frame.upper, frame.lower, frame.round, frame.lean),
+                SIMD4<Float>(frame.seed, 0, 0, 0),
             ]
             // Metal needs bytes to bind even when no tile is near.
             let tiles = frame.tiles.isEmpty ? [Float(0)] : Array(frame.tiles.prefix(256))
@@ -894,7 +923,7 @@ public typealias SpaceGlowColor = UIColor
 /// only publishes what to draw; `SpaceGlowRenderer`'s thread draws it into a
 /// Metal layer that covers the rail, in the band `SpaceGlow.band` gives: at
 /// the display's rate while the liquid glides or the
-/// rim's light sweeps, at 20 fps for the slow drift, and not at all while the
+/// rim glints, at 20 fps for the slow drift, and not at all while the
 /// window is hidden, the app inactive or `covered` is set. Reduce Motion jumps
 /// the plate, stops the clock and draws once per change.
 @MainActor public final class SpaceGlowView: SpaceGlowBaseView {
@@ -988,6 +1017,7 @@ public typealias SpaceGlowColor = UIColor
                 }
                 if reselected {
                     s.selectedAt = now
+                    s.seed = Float.random(in: 0..<1)
                     // The glide starts at the click, however long ago the last slow-drift frame was.
                     s.lastTick = s.lastTick.map { max($0, now) }
                 }
@@ -1109,7 +1139,7 @@ public typealias SpaceGlowColor = UIColor
             s.visible = visible
             s.reduceMotion = reduceMotion
             guard !animates else { return false }
-            // Holding still: the plate lands and the sweep ends, so the still frame is at rest.
+            // Holding still: the plate lands and the glint ends, so the still frame is at rest.
             if let targetY = s.targetY, s.spring != .at(targetY) { s.spring = .at(targetY); s.stale = true }
             if now - s.selectedAt < 1.1 { s.selectedAt = 0; s.stale = true }
             return visible && s.stale
@@ -1209,6 +1239,8 @@ private struct SpaceGlowState {
     var targetY: Float?
     var spring = SpaceGlow.Spring.at(0)
     var selectedAt: CFTimeInterval = 0
+    /// The arrival glint's seed, drawn at each selection change.
+    var seed: Float = 0
     var time: Float = 0
     /// When the last frame showed; nil restarts the clock.
     var lastTick: CFTimeInterval?
@@ -1282,7 +1314,7 @@ private final class SpaceGlowDriver: @unchecked Sendable {
         pace(now)
     }
 
-    /// The display's rate while the plate glides or the light sweeps; 20 fps for the drift.
+    /// The display's rate while the plate glides or the rim glints; 20 fps for the drift.
     private func pace(_ now: CFTimeInterval) {
         guard let link else { return }
         let fast = mutate { s in (s.targetY.map { s.spring != .at($0) } ?? false) || now - s.selectedAt < 1.1 }
@@ -1312,7 +1344,7 @@ private final class SpaceGlowDriver: @unchecked Sendable {
             y: y, velocity: s.spring.velocity, upper: s.spring.upper, lower: s.spring.lower,
             sinceSelect: s.reduceMotion ? 5 : min(Float(now - s.selectedAt), 5),
             time: s.time, colors: SpaceGlow.colorsAt(s.centers, s.palettes, y), sidebar: s.sidebar,
-            round: s.spring.round, lean: s.spring.lean)
+            round: s.spring.round, lean: s.spring.lean, seed: s.seed)
         // The band's rows, as `render` would draw them.
         let (bandTop, bandBottom) = SpaceGlow.band(frame)
         let top = Int((bandTop * s.scale).rounded(.down))

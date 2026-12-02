@@ -23,6 +23,31 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertTrue(rim[3] > 0.3 && rim[2] > rim[1], "\(rim)")
     }
 
+    func testEachArrivalGlintsSomewhereElseAndOnlyFaintly() {
+        let tiles: [Float] = [34, 84, 134, 184]
+        let rest = frame(tiles, 134, 0)
+        // Round the rim: where the glint brightens it most, and by how much.
+        func brightest(_ seed: Float) -> (gain: Float, x: Float, y: Float) {
+            var f = rest
+            f.sinceSelect = 0.3
+            f.seed = seed
+            var best: (gain: Float, x: Float, y: Float) = (0, 0, 0)
+            for i in 0..<400 {
+                let a = Float(i) / 400 * 2 * Float.pi
+                let (px, py) = (30 + 25.5 * cos(a), 134 + 25.5 * sin(a))
+                let (lit, calm) = (SpaceGlow.shade(f, tiles, px, py, 0.5), SpaceGlow.shade(rest, tiles, px, py, 0.5))
+                let gain = max(lit[0] - calm[0], lit[1] - calm[1], lit[2] - calm[2])
+                if gain > best.gain { best = (gain, px, py) }
+            }
+            return best
+        }
+        let (a, b) = (brightest(0.12), brightest(0.3))
+        XCTAssertTrue(a.gain > 0.02 && b.gain > 0.02, "\(a) \(b)")
+        // A subtle flicker, not a white shine.
+        XCTAssertTrue(a.gain < 0.45 && b.gain < 0.45, "\(a) \(b)")
+        XCTAssertGreaterThan(hypot(a.x - b.x, a.y - b.y), 10)
+    }
+
     func testOnlyTheRailEdgeLineSpillsIntoTheSidebar() {
         let tiles: [Float] = [34, 84, 134, 184]
         let f = frame(tiles, 134, 0)
