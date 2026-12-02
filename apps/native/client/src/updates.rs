@@ -6,8 +6,10 @@
 //! whether a newer signed release exists. When the user accepts, the app
 //! starts `caper-updater apply` and quits; the updater swaps the new version in
 //! and reopens Caper. Development builds carry no build number and never check.
+//! A restart that leaves a call saves a [`Rejoin`], and the reopened Caper
+//! joins that call again.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -19,6 +21,52 @@ pub const DOWNLOAD_URL: &str = if cfg!(windows) {
 } else {
     "https://github.com/joswayski/caper/releases/download/native-latest/Caper-Linux-x64.deb"
 };
+/// The call a restart to update left, saved by the client before it quits
+/// and joined again once the reopened Caper can (`take`n once).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rejoin {
+    /// The call's space; `None` for a DM's call.
+    pub space: Option<String>,
+    pub channel: String,
+    /// When it was saved (Unix ms).
+    pub saved_at: u64,
+}
+
+/// A rejoin older than this is a restart that never reopened: dropped.
+const REJOIN_FOR: Duration = Duration::from_secs(10 * 60);
+
+impl Rejoin {
+    pub fn new(space: Option<String>, channel: String) -> Self {
+        Self {
+            space,
+            channel,
+            saved_at: now_ms(),
+        }
+    }
+
+    /// The saved call, unless it is broken or stale.
+    pub fn restore(json: &str) -> Option<Self> {
+        let rejoin: Self = serde_json::from_str(json).ok()?;
+        let age = now_ms().saturating_sub(rejoin.saved_at);
+        (age < REJOIN_FOR.as_millis() as u64).then_some(rejoin)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Whether the reopened Caper has waited too long to join it again.
+    pub fn expired(&self) -> bool {
+        now_ms().saturating_sub(self.saved_at) >= REJOIN_FOR.as_millis() as u64
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
 const FIRST_CHECK: Duration = Duration::from_secs(20);
 const CHECK_EVERY: Duration = Duration::from_secs(60);
 
@@ -529,6 +577,19 @@ mod tests {
             can_apply: true,
             download_size: None,
         }
+    }
+
+    #[test]
+    fn a_saved_rejoin_restores_until_it_goes_stale() {
+        let fresh = Rejoin::new(Some("space".into()), "channel".into());
+        assert_eq!(Rejoin::restore(&fresh.to_json()), Some(fresh.clone()));
+        let stale = Rejoin {
+            saved_at: fresh.saved_at - REJOIN_FOR.as_millis() as u64,
+            ..fresh
+        };
+        assert!(stale.expired());
+        assert_eq!(Rejoin::restore(&stale.to_json()), None);
+        assert_eq!(Rejoin::restore("broken"), None);
     }
 
     #[test]

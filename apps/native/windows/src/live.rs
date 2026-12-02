@@ -784,6 +784,9 @@ pub struct Live {
     pub preferences: crate::settings::preferences::Preferences,
     /// Category ids whose sidebar headings are collapsed on this device.
     collapsed_categories: Vec<String>,
+    /// The call a restart to update left, joined again once it can be;
+    /// true once its space was opened for it.
+    rejoin: Option<(caper_client::updates::Rejoin, bool)>,
     pub whats_new: caper_client::whats_new::WhatsNew,
     pub highlights: crate::updates::History,
     /// Whether each channel's voice can be joined, as the server said for
@@ -981,6 +984,7 @@ pub fn start(hwnd: HWND) -> Option<Live> {
 /// The preference holding collapsed category ids (a JSON list), as web's
 /// `caper:collapsed-categories`.
 const COLLAPSED_CATEGORIES: &str = "collapsed-categories-v1";
+const REJOIN: &str = "rejoin-call-v1";
 
 impl Live {
     /// A signed-out Live around `worker`, at `generation`.
@@ -991,7 +995,7 @@ impl Live {
         host: WinHost,
         generation: u64,
         voice: Voice,
-        preferences: crate::settings::preferences::Preferences,
+        mut preferences: crate::settings::preferences::Preferences,
     ) -> Self {
         let origin = media
             .api()
@@ -1003,7 +1007,13 @@ impl Live {
             .get(COLLAPSED_CATEGORIES)
             .and_then(|v| serde_json::from_str(v).ok())
             .unwrap_or_default();
+        let rejoin = preferences
+            .get(REJOIN)
+            .and_then(caper_client::updates::Rejoin::restore);
+        // Taken once: a later launch starts out of any call.
+        preferences.set(REJOIN, String::new());
         Live {
+            rejoin: rejoin.map(|rejoin| (rejoin, false)),
             worker,
             switcher_spaces: Vec::new(),
             input_reported: std::time::Instant::now(),
@@ -6506,6 +6516,47 @@ impl Live {
         }
     }
 
+    /// Restart to update: the reopened Caper joins this call again.
+    pub fn save_rejoin(&mut self) {
+        if let Some(rejoin) = self.voice.rejoin() {
+            self.preferences.set(REJOIN, rejoin.to_json());
+        }
+    }
+
+    /// After a restart to update, joins the call it left once its channel
+    /// can be joined, opening the call's space first when another is open.
+    fn rejoin_call(&mut self) {
+        let Some((rejoin, opened)) = self.rejoin.clone() else {
+            return;
+        };
+        if rejoin.expired() || !matches!(self.voice.state.phase, Phase::Idle) {
+            self.rejoin = None;
+            return;
+        }
+        if self.token.is_none() {
+            return;
+        }
+        let channel = rejoin.channel;
+        let joinable = match rejoin.space {
+            None => self.direct_target(&channel).is_some(),
+            Some(space) => match &self.detail {
+                Some(detail) if detail.space.id != space => {
+                    if !opened {
+                        self.rejoin = self.rejoin.take().map(|(rejoin, _)| (rejoin, true));
+                        self.navigate(Some(space), Some(channel.clone()));
+                    }
+                    false
+                }
+                Some(_) => self.voice_target(&channel).is_some(),
+                None => false,
+            },
+        };
+        if joinable {
+            self.rejoin = None;
+            self.join_voice(&channel);
+        }
+    }
+
     /// Disconnect, while in voice or still joining.
     pub fn leave_voice(&mut self) {
         self.pending_join = None;
@@ -6881,6 +6932,7 @@ impl Live {
         self.poll_voice_activity(&mut out);
         self.request_link_cards();
         self.check_ring(&mut out);
+        self.rejoin_call();
         if let Ok(mut r) = self.host.requests.lock() {
             r.draining = false;
         }

@@ -3795,6 +3795,49 @@ public final class AppModel {
         Task { try? await api.media(channelID: channel.id, operation: "prepare", body: [String: String]()) }
     }
 
+    static let rejoinKey = "rejoin-call-v1"
+    /// A rejoin older than this is a restart that never reopened.
+    static let rejoinFor: TimeInterval = 10 * 60
+
+    /// Restart to update: the reopened Caper joins this call again.
+    public func saveRejoin() {
+        guard voice.phase != .idle, voice.phase != .failed, let context = voice.context else { return }
+        landingDefaults.set(["channel": context.channelID, "space": context.direct ? "" : context.spaceID,
+                             "savedAt": Date().timeIntervalSince1970], forKey: Self.rejoinKey)
+    }
+
+    /// After a restart to update, joins the call it left once you are signed
+    /// in and its channel or DM has loaded, opening its space first when
+    /// another one is open. Anything else you join first wins.
+    public func rejoinAfterUpdate() async {
+        guard let saved = landingDefaults.dictionary(forKey: Self.rejoinKey) else { return }
+        landingDefaults.removeObject(forKey: Self.rejoinKey)
+        guard let channelID = saved["channel"] as? String, let spaceID = saved["space"] as? String,
+              let savedAt = saved["savedAt"] as? TimeInterval else { return }
+        var opened = false
+        while Date().timeIntervalSince1970 - savedAt < Self.rejoinFor {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard voice.phase == .idle, pendingVoiceChannelID == nil else { return }
+            guard account != nil else { continue }
+            if spaceID.isEmpty {
+                if let call = directCall(id: channelID) { await joinDirectCall(call); return }
+            } else if let detail, detail.space.id == spaceID {
+                if let channel = detail.channels.first(where: { $0.id == channelID && $0.joined }) {
+                    // Only the channels on screen ask for their media status.
+                    if voiceAvailable(in: channel) == nil { await refreshVoiceAvailability(channel: channel) }
+                    switch voiceAvailable(in: channel) {
+                    case true?: await joinVoice(channel: channel); return
+                    case false?: return
+                    case nil: continue
+                    }
+                }
+            } else if !opened, detail != nil {
+                opened = true
+                await openChannel(spaceID: spaceID, channelID: channelID)
+            }
+        }
+    }
+
     /// Verify at click time; a denied switch must not evict a healthy call.
     public func joinVoice(channel: Channel) async {
         if let call = directCall(id: channel.id) { await joinDirectCall(call); return }

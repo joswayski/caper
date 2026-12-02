@@ -88,6 +88,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         NSApp.activate(ignoringOtherApps: true)
         pendingLinks.forEach(model.openInviteLink); pendingLinks = []
         Task { await model.start() }
+        if updater != nil { Task { await model.rejoinAfterUpdate() } }
         updater?.start()
     }
 
@@ -356,6 +357,8 @@ private final class TabbingFieldEditor: NSTextView {
             close: { updater.dismissReview() },
             restart: {
                 if let sequence = update.sequence { model.whatsNew.markRead(sequence) }
+                // The reopened Caper joins the call this leaves.
+                model.saveRejoin()
                 updater.applyReviewedUpdate()
             },
             download: { updater.download() },

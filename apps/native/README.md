@@ -270,6 +270,10 @@ only the public key compiled into it.
   team), swaps in the new copy and reopens it. On failure it reopens the
   existing copy and logs to `caper-updater.log` (Linux: `$XDG_STATE_HOME/caper`
   or `~/.local/state/caper`; elsewhere the temporary directory).
+- In a call it reads **Restart and leave call**: the client saves the call
+  (`rejoin-call-v1`) and the reopened copy joins it again once its channel or
+  DM loads, opening its space if another is open. A record older than 10
+  minutes, or any call you join first, is ignored.
 - Copies it cannot replace (the Linux `.deb`, or a Mac app in a folder that
   became read-only) get a **Download** link to the matching DMG, Setup or
   `.deb` for manual installation.

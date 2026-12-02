@@ -13,6 +13,7 @@ use caper_client::model::VoiceOccupant;
 use caper_client::os_notifications::Alert;
 use caper_client::permissions;
 use caper_client::state::{CallContext, Phase};
+use caper_client::updates::Rejoin;
 use caper_client::voice::{self, Preferences, Voice, VoiceOperation, VoiceSound};
 use caper_client::worker::{Command, LoadError};
 use gtk::{glib, prelude::*};
@@ -43,7 +44,13 @@ pub(super) struct Calls {
     ring_shown: Option<Instant>,
     /// An accepted call waiting for its DM to load before joining.
     answer: Option<String>,
+    /// The call a restart to update left, joined again once it can be;
+    /// true once its space was opened for it.
+    rejoin: Option<(Rejoin, bool)>,
 }
+
+/// Where a restart to update saves the call it leaves.
+const REJOIN: &str = "rejoin-call-v1";
 
 /// Web's `voiceAction` for one channel.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -110,6 +117,66 @@ impl App {
             .get::<serde_json::Value>(super::audio::PREFERENCES)
         {
             self.voice.borrow_mut().preferences = Preferences::restore(&saved.to_string());
+        }
+        if let Some(saved) = self.prefs.get::<String>(REJOIN) {
+            self.prefs.set(REJOIN, "");
+            self.state.borrow_mut().calls.rejoin =
+                Rejoin::restore(&saved).map(|rejoin| (rejoin, false));
+        }
+    }
+
+    /// Restart to update: the reopened Caper joins this call again.
+    pub(super) fn save_rejoin(&self) {
+        if let Some(rejoin) = self.voice.borrow().rejoin() {
+            self.prefs.set(REJOIN, rejoin.to_json());
+        }
+    }
+
+    /// After a restart to update, joins the call it left once its channel
+    /// can be joined, opening the call's space first when another is open.
+    fn rejoin_call(self: &Rc<Self>) {
+        let idle = matches!(self.voice.borrow().state.phase, Phase::Idle);
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return;
+        };
+        let Some((rejoin, opened)) = state.calls.rejoin.clone() else {
+            return;
+        };
+        if rejoin.expired() || !idle {
+            state.calls.rejoin = None;
+            return;
+        }
+        if state.token.is_none() {
+            return;
+        }
+        let channel = rejoin.channel;
+        let joinable = match rejoin.space {
+            None => state.direct_target(&channel).is_some(),
+            Some(space) => match &state.detail {
+                Some(detail) if detail.space.id != space => {
+                    if !opened {
+                        state.calls.rejoin = state.calls.rejoin.take().map(|(r, _)| (r, true));
+                        let (weak, channel) = (Rc::downgrade(self), channel.clone());
+                        glib::idle_add_local_once(move || {
+                            let Some(app) = weak.upgrade() else { return };
+                            app.navigate(&mut app.state.borrow_mut(), Some(space), Some(channel));
+                            app.render();
+                        });
+                    }
+                    false
+                }
+                Some(_) => state.voice_target(&channel).is_some(),
+                None => false,
+            },
+        };
+        if joinable {
+            state.calls.rejoin = None;
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.join_voice(&channel);
+                }
+            });
         }
     }
 
@@ -520,6 +587,7 @@ impl App {
     /// Reads the call's reports.
     pub(super) fn receive_voice(self: &Rc<Self>) {
         self.receive_reports();
+        self.rejoin_call();
         let voice = self.voice.borrow();
         if let Ok(mut state) = self.state.try_borrow_mut()
             && state

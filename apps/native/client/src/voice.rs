@@ -556,6 +556,17 @@ impl Voice {
         self.direct = self.control.is_some();
     }
 
+    /// The call to join again after a restart to update: the one you are
+    /// in or joining, not one that failed.
+    pub fn rejoin(&self) -> Option<crate::updates::Rejoin> {
+        if matches!(self.state.phase, Phase::Idle | Phase::Failed(_)) {
+            return None;
+        }
+        let channel = self.state.active_channel()?.to_owned();
+        let space = (!self.direct).then(|| self.active_space.clone()).flatten();
+        Some(crate::updates::Rejoin::new(space, channel))
+    }
+
     /// The call's name: `#channel`, or a DM call's person or group.
     pub fn call_title(context: &CallContext, direct: bool) -> String {
         if direct {

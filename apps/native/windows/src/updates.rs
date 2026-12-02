@@ -748,6 +748,10 @@ impl App {
                 if !can_apply {
                     crate::open_link(DOWNLOAD_URL);
                 } else if self.updates.apply() {
+                    // The reopened Caper joins the call this leaves.
+                    if let Some(live) = &mut self.live {
+                        live.save_rejoin();
+                    }
                     // The updater waits for this process to exit.
                     self.quit = true;
                     self.need = true;

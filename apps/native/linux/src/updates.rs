@@ -851,6 +851,8 @@ impl App {
                         app.prefs.set(whats_new.key(), value);
                     }
                 }
+                // The reopened Caper joins the call this leaves.
+                app.save_rejoin();
                 app.voice.borrow_mut().leave();
                 if let Some(application) = app.ui.window.application() {
                     application.quit();
