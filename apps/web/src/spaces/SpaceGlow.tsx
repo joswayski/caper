@@ -746,8 +746,13 @@ const SpaceGlow = memo(function SpaceGlow({ spaces, activeSpaceId }: { spaces: S
       colorScheme.removeEventListener("change", onTheme);
       element.removeEventListener("webglcontextlost", lost);
       spill.removeEventListener("webglcontextlost", lost);
-      setup.gl.getExtension("WEBGL_lose_context")?.loseContext();
-      spillSetup?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+      // Release the contexts only once the canvases have left the page: React's development
+      // remount runs this cleanup and then the effect again on the same canvases, which would
+      // otherwise get their contexts back lost and switch the glow off.
+      setTimeout(() => {
+        if (!element.isConnected) setup.gl.getExtension("WEBGL_lose_context")?.loseContext();
+        if (!spill.isConnected) spillSetup?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+      });
       kick.current = () => {};
       delete rail.dataset.glow;
     };
