@@ -64,6 +64,12 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertGreaterThan(SpaceGlow.shade(stretched, tiles, 8, 134, 0.5)[3], 0.99)
         XCTAssertLessThan(SpaceGlow.shade(stretched, tiles, 8, 109, 0.5)[3], 0.5)
         XCTAssertGreaterThan(SpaceGlow.shade(stretched, tiles, 20, 109, 0.5)[3], 0.99)
+        // Stretched on a long jump it is one round drop instead: no waist, and
+        // swelling out past where it rests.
+        var long = stretched
+        long.round = 1
+        XCTAssertGreaterThan(SpaceGlow.shade(long, tiles, 8, 109, 0.5)[3], 0.99)
+        XCTAssertGreaterThan(SpaceGlow.shade(long, tiles, 3, 109, 0.5)[3], 0.99)
         // Squashed, it bulges out past where it rests.
         let resting = cell(134, 134, 134), squashed = cell(134, 139, 129)
         XCTAssertLessThan(SpaceGlow.shade(resting, tiles, 3, 134, 0.5)[3], 0.99)

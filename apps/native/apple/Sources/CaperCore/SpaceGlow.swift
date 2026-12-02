@@ -50,6 +50,13 @@ public enum SpaceGlow {
     static let waistSpread: Float = 16
     static let bulge: Float = 1
 
+    /// How far a stretched cell swells out at its middle on a long jump, in
+    /// points, and the glide spans over which it turns from dividing (a waist,
+    /// between neighbours) to round (a swelling, further), in points. A waist
+    /// held all the way down a long jump reads as two lobes, an "M", travelling.
+    static let swell: Float = 7
+    static let roundSpan: (Float, Float) = (60, 110)
+
     /// How the cell's ends chase its centre: (angular frequency in radians per
     /// second, damping ratio). The leading end is quick and overshoots a little;
     /// the trailing end lags, then snaps in after it. The leading end chases
@@ -78,6 +85,9 @@ public enum SpaceGlow {
         public var velocity: Float
         public var upper: Float
         public var lower: Float
+        /// How round the stretched cell is, from `Spring`: 0 pinches a waist,
+        /// as between neighbours; 1 swells out, as on a long jump.
+        public var round: Float
         /// Seconds since the selection changed, for the rim's light sweep.
         public var sinceSelect: Float
         /// A free-running clock in seconds, for the glow's slow drift and breathing.
@@ -88,9 +98,10 @@ public enum SpaceGlow {
         public var sidebar: Rgb
 
         public init(railWidth: Float, tileHalf: Float, tileRadius: Float, tiles: [Float], y: Float, velocity: Float,
-                    upper: Float, lower: Float, sinceSelect: Float, time: Float, colors: [Rgb], sidebar: Rgb) {
+                    upper: Float, lower: Float, sinceSelect: Float, time: Float, colors: [Rgb], sidebar: Rgb,
+                    round: Float = 0) {
             self.railWidth = railWidth; self.tileHalf = tileHalf; self.tileRadius = tileRadius; self.tiles = tiles
-            self.y = y; self.velocity = velocity; self.upper = upper; self.lower = lower
+            self.y = y; self.velocity = velocity; self.upper = upper; self.lower = lower; self.round = round
             self.sinceSelect = sinceSelect; self.time = time
             self.colors = colors; self.sidebar = sidebar
         }
@@ -109,6 +120,8 @@ public enum SpaceGlow {
         /// The cell's ends: see `Frame.upper`.
         public var upper: Float
         public var lower: Float
+        /// How round the stretched cell is: see `Frame.round`.
+        public var round: Float = 0
         private var upperVelocity: Float = 0
         private var lowerVelocity: Float = 0
         /// Where the glide started and where it ends.
@@ -138,6 +151,9 @@ public enum SpaceGlow {
                 let sign: Float = span < 0 ? -1 : 1
                 startVelocity = span == 0 ? 0 : sign * SpaceGlow.clamp(velocity * sign, 2 * average, 3 * average)
                 (from, to, elapsed) = (y, target, 0)
+                // Never less round within a chain of glides, so a waist does not
+                // pop in on a cell that is still stretched.
+                round = max(SpaceGlow.smoothstep(SpaceGlow.roundSpan.0, SpaceGlow.roundSpan.1, abs(span)), round)
             }
             if elapsed < duration {
                 elapsed = min(elapsed + dt, duration)
@@ -314,16 +330,18 @@ public enum SpaceGlow {
         let cx = w * 0.5
         let (qx, qy) = (px - cx, py - f.y)
         // The cell: the resting tab, from just inside the rail's left edge out
-        // under the sidebar, spanning its two ends. Stretched, it pinches a
-        // waist in at its middle, as a cell does dividing; squashed, it bulges.
-        // Its right side reaches far under the sidebar, so near the rail only
+        // under the sidebar, spanning its two ends. Stretched between
+        // neighbours, it pinches a waist in at its middle, as a cell does
+        // dividing; stretched on a long jump, it swells into a round drop;
+        // squashed, it bulges. Its right side reaches far under the sidebar, so near the rail only
         // its top, bottom and left edges count.
         let (halfW, r) = ((w + 44) * 0.5, f.tileRadius + 2)
         let length = f.lower - f.upper
         let halfH = max(h + 5 + length * 0.5, h)
         let by = (f.upper + f.lower) * 0.5
-        let pinch = waist * smoothstep(6, stretch, length)
-        let swell = bulge * max(-length, 0)
+        let stretched = smoothstep(6, stretch, length)
+        let pinch = waist * stretched * (1 - f.round)
+        let swell = bulge * max(-length, 0) + SpaceGlow.swell * stretched * f.round
         let (dy, across) = (py - by, (py - by) / halfH)
         let spread = dy / waistSpread
         let plate = sdBox(px - (6 + halfW), dy, halfW, halfH, r)
@@ -498,6 +516,7 @@ public enum SpaceGlow {
     constant float WAIST = 12.0f;
     constant float WAIST_SPREAD = 16.0f;
     constant float BULGE = 1.0f;
+    constant float SWELL = 7.0f;
 
     struct Glow {
         float4 rail;    // rail_width, tile_half, tile_radius, y
@@ -505,7 +524,7 @@ public enum SpaceGlow {
         float4 color0;  // colors[0], the band's top in points
         float4 color1;  // colors[1], the tile count
         float4 sidebar; // sidebar, the drawable's left edge in points
-        float4 cell;    // the cell's upper and lower ends, unused
+        float4 cell;    // the cell's upper and lower ends, how round it is, unused
     };
 
     struct GlowVertex {
@@ -583,8 +602,9 @@ public enum SpaceGlow {
         float by = (upper + lower) * 0.5f;
         float dy = py - by, across = dy / half_h, spread = dy / WAIST_SPREAD;
         float plate = sd_box(px - (6.0f + half_w), dy, half_w, half_h, radius + 2.0f)
-            + WAIST * smooth_step(6.0f, STRETCH, length) * exp(-(spread * spread))
-            - BULGE * max(-length, 0.0f) * max(1.0f - across * across, 0.0f);
+            + WAIST * smooth_step(6.0f, STRETCH, length) * (1.0f - f.cell.z) * exp(-(spread * spread))
+            - (BULGE * max(-length, 0.0f) + SWELL * smooth_step(6.0f, STRETCH, length) * f.cell.z)
+                * max(1.0f - across * across, 0.0f);
         if (plate > 16.0f && px < w - 12.0f) {
             return float4(0.0f);
         }
@@ -733,7 +753,7 @@ final class SpaceGlowRenderer: @unchecked Sendable {
                 SIMD4<Float>(a[0], a[1], a[2], 0),
                 SIMD4<Float>(b[0], b[1], b[2], Float(min(frame.tiles.count, 256))),
                 SIMD4<Float>(s[0], s[1], s[2], left),
-                SIMD4<Float>(frame.upper, frame.lower, 0, 0),
+                SIMD4<Float>(frame.upper, frame.lower, frame.round, 0),
             ]
             // Metal needs bytes to bind even when no tile is near.
             let tiles = frame.tiles.isEmpty ? [Float(0)] : Array(frame.tiles.prefix(256))
@@ -1239,7 +1259,8 @@ private final class SpaceGlowDriver: @unchecked Sendable {
             tiles: s.centers.filter { abs($0 - y) < SpaceGlow.reach + 60 },
             y: y, velocity: s.spring.velocity, upper: s.spring.upper, lower: s.spring.lower,
             sinceSelect: s.reduceMotion ? 5 : min(Float(now - s.selectedAt), 5),
-            time: s.time, colors: SpaceGlow.colorsAt(s.centers, s.palettes, y), sidebar: s.sidebar)
+            time: s.time, colors: SpaceGlow.colorsAt(s.centers, s.palettes, y), sidebar: s.sidebar,
+            round: s.spring.round)
         // The band's rows, as `render` would draw them.
         let (bandTop, bandBottom) = SpaceGlow.band(frame)
         let top = Int((bandTop * s.scale).rounded(.down))
