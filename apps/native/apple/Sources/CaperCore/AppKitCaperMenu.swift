@@ -69,6 +69,11 @@ public extension CaperMenuItem {
     /// The open menu, if any. UI and view tests read and act on it.
     public private(set) static var current: CaperMenu?
 
+    /// Whether the event being handled is a press in a Caper menu. The menu is
+    /// its own window, so a transient popover it opened from sees that press
+    /// as outside and would close before the chosen row acts on it.
+    public static var ownsCurrentEvent: Bool { NSApp.currentEvent?.window is CaperMenuPanel }
+
     private let panel: CaperMenuPanel
     private let content: CaperMenuView
     private weak var parentWindow: NSWindow?

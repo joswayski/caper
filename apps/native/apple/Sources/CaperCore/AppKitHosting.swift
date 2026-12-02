@@ -715,6 +715,8 @@ private enum AppKitWorkspaceDialogItem {
     }
 
     public func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        // Its More, Roles and picture menus: Invite to space and roles act inside the card.
+        if CaperMenu.ownsCurrentEvent { return false }
         // A hover-opened card stays open when its own anchor is then clicked;
         // that click would otherwise close it as an outside click.
         // The close request can arrive with the press or its release.
