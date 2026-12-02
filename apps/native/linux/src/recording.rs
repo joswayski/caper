@@ -454,7 +454,22 @@ impl App {
         let here = self.state.borrow().shows(&origin, thread);
         let failure = match result {
             Err(status) => Some(voice_note::dictation_error(status).to_owned()),
-            Ok(words) if words.trim().is_empty() => Some("No words heard.".to_owned()),
+            // Nothing to keep or retry: the microphone shakes and is ready again.
+            Ok(words) if words.trim().is_empty() => {
+                self.dictation.take();
+                let composer = if thread {
+                    &self.ui.thread_composer
+                } else {
+                    &self.ui.composer
+                };
+                let face = composer.mic_face.clone();
+                face.add_css_class("nudge");
+                glib::timeout_add_local_once(Duration::from_millis(260), move || {
+                    face.remove_css_class("nudge");
+                });
+                self.render();
+                return;
+            }
             Ok(_) if !here => Some("Open the conversation again to insert them.".to_owned()),
             Ok(words) => (!self.insert_dictation(thread, &words))
                 .then(|| "Messages can be at most 4,000 characters.".to_owned()),

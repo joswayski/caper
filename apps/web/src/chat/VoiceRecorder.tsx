@@ -82,7 +82,7 @@ type Mode = "free" | "press" | "hold";
  * while the words come back the microphone spins. A voice message is staged
  * in the composer, or sent when the person chose "Send voice messages as soon
  * as I stop recording". A failed transcription keeps the audio: retry, or keep
- * it as a voice message.
+ * it as a voice message. Hearing no words just shakes the field.
  */
 export function useVoiceRecorder({
   voice,
@@ -174,8 +174,19 @@ export function useVoiceRecorder({
         const text = (await spoken) ?? (abort.signal.aborted ? "" : await transcribeVoice(recording, abort.signal));
         if (abort.signal.aborted) return;
         const input = returnFocus?.current;
-        if (!text) setDictation({ recording, error: "Didn’t catch any speech." });
-        else if (!input || !dictationInsert(input, text))
+        if (!text) {
+          // Nothing to keep or retry: the microphone is right there, so shake
+          // the field and hand it back.
+          setDictation(undefined);
+          haptics.refuse();
+          const form = input?.closest("form");
+          if (form) {
+            form.removeAttribute("data-nudge");
+            void form.offsetWidth;
+            form.setAttribute("data-nudge", "");
+            form.addEventListener("animationend", () => form.removeAttribute("data-nudge"), { once: true });
+          }
+        } else if (!input || !dictationInsert(input, text))
           setDictation({ recording, error: "Messages must be 4,000 characters or fewer." });
         else setDictation(undefined);
       } catch (cause) {

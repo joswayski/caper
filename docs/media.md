@@ -2324,7 +2324,9 @@ transcribes whole clips, so the API does the streaming itself:
 Clients keep recording as before, so any failure (no socket, `failed`, a
 dropped connection, no answer 15 s after Done) falls back to posting the
 recording to `POST /api/dictation`, and Retry always does. An empty `done`
-("Didn't catch any speech.") keeps the audio like any failed transcription.
+(no words heard) shows no error: the recording is dropped, the microphone
+shakes sideways once (a haptic on phones; still under reduced motion) and is
+ready again, since Retry would only transcribe the same silence.
 
 Every client shows the same bar while dictating: the words so far in muted
 italics above the controls (the newest line in view, at most three, older ones

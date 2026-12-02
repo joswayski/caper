@@ -456,7 +456,17 @@ impl App {
         let here = self.ids.open.as_deref() == Some(d.channel.as_str());
         let failure = match result {
             Err(status) => Some(voice_note::dictation_error(status).to_owned()),
-            Ok(words) if words.trim().is_empty() => Some("No words heard.".to_owned()),
+            // Nothing to keep or retry: the microphone shakes and is ready again.
+            Ok(words) if words.trim().is_empty() => {
+                self.rec = None;
+                crate::icon_motion::shake(
+                    crate::icon_motion::Surface::Composer,
+                    crate::icon_motion::Kind::Mic,
+                );
+                self.rec_changed();
+                self.set_composer_focus(true);
+                return;
+            }
             Ok(_) if !here => Some("Open the conversation again to insert them.".to_owned()),
             Ok(words) => (!self.insert_dictation(&words))
                 .then(|| "Messages can be at most 4,000 characters.".to_owned()),

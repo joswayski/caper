@@ -4316,6 +4316,22 @@ window.motion button:hover image.motion-shake {
   animation: caper-shake 300ms cubic-bezier(0.33, 1, 0.68, 1);
 }
 
+/* Dictation that heard no words: the microphone shakes sideways once. */
+window.motion stack.nudge {
+  animation: caper-limit-nudge 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes caper-limit-nudge {
+  20%,
+  60% {
+    transform: translateX(-4px);
+  }
+  40%,
+  80% {
+    transform: translateX(4px);
+  }
+}
+
 /* A mute or deafen toggled: its new icon squashes as it lands. */
 window.motion image.squash {
   animation: caper-squash 200ms cubic-bezier(0.16, 1, 0.3, 1);

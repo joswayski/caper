@@ -125,6 +125,26 @@ enum CaperMotion {
     static let base: Double = 0.2
     static let slow: Double = 0.26
     static func easeOut(_ duration: Double) -> Animation { .timingCurve(0.16, 1, 0.3, 1, duration: duration) }
+    /// A short sideways shake (a full attach drawer, dictation that heard no
+    /// words), as the web's `caper-limit-nudge`, for layer-backed views.
+    static func shake(_ layer: CALayer?) {
+        guard let layer, !CaperAccessibility.reduceMotion else { return }
+        let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        shake.values = [0, -4, 4, -4, 4, 0]; shake.duration = slow
+        layer.add(shake, forKey: "nudge")
+    }
+}
+
+/// SwiftUI's sideways shake: each increment of `nudges` shakes once.
+struct LimitNudge: GeometryEffect {
+    var nudges: CGFloat
+    var animatableData: CGFloat {
+        get { nudges }
+        set { nudges = newValue }
+    }
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 4 * sin(nudges * .pi * 4), y: 0))
+    }
 }
 
 struct TimelineScrollActivity: ViewModifier {

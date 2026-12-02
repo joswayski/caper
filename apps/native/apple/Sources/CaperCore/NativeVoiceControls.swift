@@ -103,6 +103,8 @@ import AppKit
     private let kind: Kind
     private let observation = AppKitObservation()
     private var noticeKey: String?
+    /// The microphone shook for this many nudges already.
+    private var shook: Int?
     private let timer = AppKitKit.label("", size: 12)
     private let waveform = AppKitVoiceMeter()
     private var record: AppKitKitButton!
@@ -230,6 +232,11 @@ import AppKit
         record.setAccessibilityIdentifier("\(target.identifier)-record")
         let busy = (recorder.dictation.map { $0.target.owner == target.owner && $0.error == nil } ?? false) || recorder.settling(for: target.owner) != nil
         record.isHidden = busy; spinner.isHidden = !busy
+        let nudges = recorder.nudges[target.owner] ?? 0
+        if kind == .microphone, nudges != shook {
+            if shook != nil { wantsLayer = true; CaperMotion.shake(layer) }
+            shook = nudges
+        }
         if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         let settling = recorder.settling(for: target.owner)
         timer.stringValue = VoiceDuration.format(ms: settling?.elapsedMs ?? recorder.elapsedMs)
@@ -359,6 +366,8 @@ import UIKit
     private var discard: UIButton!
     private var active = false, generation = 0
     private var noticeKey: String?
+    /// The microphone shook for this many nudges already.
+    private var shook: Int?
     /// The bar's live words, above its controls (not arranged), and the
     /// minimum that keeps the controls' 42-point row under them.
     private let words = UIKitLiveWords()
@@ -423,6 +432,11 @@ import UIKit
         let target = session.current, recorder = VoiceMessageRecorder.shared
         if kind == .notice { renderNotice(target: target, recorder: recorder); return }
         record.render()
+        let nudges = recorder.nudges[target.owner] ?? 0
+        if kind == .microphone, nudges != shook {
+            if shook != nil { CaperMotion.shake(layer) }
+            shook = nudges
+        }
         // After Done, the bar holds still with the words until they reach the draft.
         let settling = recorder.settling(for: target.owner)
         timer.text = VoiceDuration.format(ms: settling?.elapsedMs ?? recorder.elapsedMs); waveform.update()
@@ -472,7 +486,7 @@ import UIKit
         isHidden = arrangedSubviews.isEmpty
     }
 
-    /// `(!) Couldn’t insert your words / No words heard.` over
+    /// `(!) Couldn’t insert your words / <reason>` over
     /// `[≋ Keep as voice note] [↻ Retry]  [trash]`. Keeping the recording is
     /// the chalk primary; Retry and Discard stay neutral.
     private func failedCard(_ dictation: VoiceDictation, identifier: String, recorder: VoiceMessageRecorder) -> UIView {

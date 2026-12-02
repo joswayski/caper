@@ -18,10 +18,12 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -690,6 +692,8 @@ private class VoiceNoteRecorder(private val context: Context) {
      * draft (or fail), so the bar and the draft swap once. */
     data class Settling(val words: String, val elapsedMs: Long)
     var settling by mutableStateOf<Settling?>(null)
+    /** Dictation that heard no words: the microphone shakes once per increment and is ready again. */
+    var nudges by mutableStateOf(0)
         private set
     /** The recording bar shows: recording, or holding Done's words until they land. */
     val showsBar get() = recording || settling != null
@@ -792,7 +796,8 @@ private class VoiceNoteRecorder(private val context: Context) {
 
     /**
      * Inserts the words at the caret: live dictation's [spoken] words when they come back,
-     * otherwise the recording, transcribed (Retry always is); a failure keeps the audio.
+     * otherwise the recording, transcribed (Retry always is); a failure keeps the audio. No words
+     * heard just shakes the microphone: there is nothing worth keeping or retrying.
      */
     fun transcribe(recording: VoiceRecording, spoken: LiveDictation? = null) {
         val post = transcribe
@@ -800,19 +805,21 @@ private class VoiceNoteRecorder(private val context: Context) {
         transcription?.cancel()
         dictation = Dictation(recording)
         transcription = scope.launch {
+            var heard = true
             val failure = try {
                 val text = spoken?.finish() ?: post(recording.file)
-                when {
-                    text.isBlank() -> "No words heard."
-                    insert?.invoke(text) == true -> null
-                    else -> "Messages must be 4,000 characters or fewer."
-                }
+                heard = text.isNotBlank()
+                if (!heard || insert?.invoke(text) == true) null else "Messages must be 4,000 characters or fewer."
             } catch (error: kotlinx.coroutines.CancellationException) { throw error }
             catch (error: Exception) { error.message ?: VoiceMessages.dictationError(null) }
             if (dictation?.recording != recording) return@launch
             settling = null
             if (failure == null) { recording.file.delete(); dictation = null }
             else dictation = Dictation(recording, failure)
+            if (!heard) {
+                nudges++
+                view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS)
+            }
         }.also { job -> if (spoken != null) job.invokeOnCompletion { spoken.close() } }
     }
 
@@ -953,8 +960,19 @@ internal fun voiceRecordBlockedReason(pendingMessage: Boolean, inVoiceCall: Bool
     val usable = enabled && blocked == null && state.dictation == null
     val transcribing = state.dictation?.error == null && state.dictation != null
     val tint = when { state.recording -> Terracotta; usable -> TextMuted; else -> TextMuted.copy(alpha = 0.4f) }
+    val still = reducedMotion()
+    val nudge = remember { Animatable(0f) }
+    LaunchedEffect(state.nudges) {
+        if (state.nudges == 0 || still) return@LaunchedEffect
+        nudge.snapTo(0f)
+        nudge.animateTo(0f, keyframes {
+            durationMillis = MOTION_SLOW
+            -4f at 52; 4f at 104; -4f at 156; 4f at 208
+        })
+    }
     Box(
         Modifier.size(48.dp)
+            .graphicsLayer { translationX = nudge.value.dp.toPx() }
             .semantics {
                 contentDescription = label
                 role = Role.Button

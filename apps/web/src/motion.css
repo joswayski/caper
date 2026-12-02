@@ -126,7 +126,8 @@
 .top-layer-tooltip:popover-open {
   animation: caper-tooltip-in var(--motion-fast) var(--ease-out);
 }
-.chat-attach-hint[data-nudge] {
+.chat-attach-hint[data-nudge],
+form[data-nudge] {
   animation: caper-limit-nudge var(--motion-slow) var(--ease-out);
 }
 /* The connection notice, shown after a second offline, fades in rather than blinking on. */
@@ -233,6 +234,7 @@
   .chat-attach-drawer,
   .chat-attach-drawer:not(.chat-attach-drawer-sheet),
   .chat-attach-hint[data-nudge],
+  form[data-nudge],
   .chat-reaction-tooltip,
   .chat-emoji-tooltip,
   .top-layer-tooltip:popover-open,

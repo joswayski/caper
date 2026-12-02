@@ -700,18 +700,6 @@ private struct AttachLibraryGrid: View, Equatable {
     }
 }
 
-/// A full drawer refuses more files with a short sideways shake.
-private struct LimitNudge: GeometryEffect {
-    var nudges: CGFloat
-    var animatableData: CGFloat {
-        get { nudges }
-        set { nudges = newValue }
-    }
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: 4 * sin(nudges * .pi * 4), y: 0))
-    }
-}
-
 /// What gallery tiles keep between scrolls and drawer openings, so a tile shows
 /// its thumbnail and plays its GIF as soon as it appears. The composer warms it
 /// before the drawer opens. NSCache gives the memory back under pressure.

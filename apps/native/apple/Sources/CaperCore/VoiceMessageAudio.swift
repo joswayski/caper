@@ -147,6 +147,14 @@ final class VoiceMessageRecorder {
     }
     func notice(for owner: VoiceComposerID) -> String? { notice?.owner == owner ? notice?.text : nil }
 
+    /// Dictation that heard no words shakes the composer's microphone (once
+    /// per increment) and hands it back, rather than offering Retry for silence.
+    private(set) var nudges: [VoiceComposerID: Int] = [:]
+    func nudge(_ owner: VoiceComposerID) {
+        nudges[owner, default: 0] += 1
+        Self.haptic()
+    }
+
     /// Shows `text` under the composer for a few seconds.
     func show(_ text: String, for owner: VoiceComposerID, seconds: Double = 3) {
         notice = (owner, text)

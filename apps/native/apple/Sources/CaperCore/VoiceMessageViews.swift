@@ -338,7 +338,8 @@ struct VoiceTarget {
 
     /// Inserts the live words (`live`, when they come back) or else the
     /// recording's (`POST /api/dictation`, as Retry always does); a failure
-    /// keeps the audio for Retry or "Keep as voice note".
+    /// keeps the audio for Retry or "Keep as voice note". No words heard
+    /// just shakes the microphone.
     @MainActor static func transcribe(_ recording: VoiceRecording, for target: VoiceTarget, live: LiveDictation? = nil) {
         guard let transcribe = target.transcribe, let insert = target.insert else {
             live?.close(); VoiceMessageRecorder.shared.finishing = nil; return
@@ -364,8 +365,11 @@ struct VoiceTarget {
                     words = try await transcribe(recording)
                 }
                 guard !Task.isCancelled, recorder.dictation?.recording == recording else { return }
-                if words.isEmpty { fail("No words heard.") }
-                else if insert(words) {
+                if words.isEmpty {
+                    recorder.dictation = nil
+                    AttachmentStaging.remove(recording.fileURL)
+                    recorder.nudge(target.owner)
+                } else if insert(words) {
                     recorder.dictation = nil
                     AttachmentStaging.remove(recording.fileURL)
                 } else { fail("Messages must be 4,000 characters or fewer.") }
@@ -447,6 +451,8 @@ struct VoiceRecordButton: View {
                 .modifier(ControlPointer())
             #endif
         }
+        .modifier(LimitNudge(nudges: CaperAccessibility.reduceMotion ? 0 : CGFloat(recorder.nudges[owner] ?? 0)))
+        .animation(CaperAccessibility.reduceMotion ? nil : CaperMotion.easeOut(CaperMotion.slow), value: recorder.nudges[owner] ?? 0)
         .modifier(VoiceRecordingLifetime(owner: owner))
     }
 

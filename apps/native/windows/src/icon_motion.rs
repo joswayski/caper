@@ -23,6 +23,9 @@ pub const TIMER_ICON_MOTION: usize = 62;
 const LEAVE: f64 = 0.15;
 /// The Mute and Deafen squash: 0.88 back to 1.
 const SQUASH: f64 = 0.2;
+/// A refusal's sideways shake (dictation that heard no words), ±4 twice,
+/// as the web's `caper-limit-nudge`.
+const SHAKE: f64 = 0.26;
 
 /// The panel a glyph is drawn on, so its motion redraws only that panel.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -206,6 +209,7 @@ thread_local! {
     static ANIMS: RefCell<HashMap<Key, Anim>> = RefCell::new(HashMap::new());
     static FADES: RefCell<HashMap<(Surface, u32), (f32, f32, Instant)>> =
         RefCell::new(HashMap::new());
+    static SHAKES: RefCell<HashMap<(Surface, Kind), Instant>> = RefCell::new(HashMap::new());
     /// Surfaces (`Surface::bit`) with a glyph or fade still moving.
     static BUSY: Cell<u32> = const { Cell::new(0) };
 }
@@ -226,6 +230,13 @@ pub fn take_busy() -> Vec<Surface> {
 
 pub fn any_busy() -> bool {
     BUSY.with(Cell::get) != 0
+}
+
+/// Shakes `(surface, kind)`'s glyphs sideways once, from their next draw.
+pub fn shake(surface: Surface, kind: Kind) {
+    if crate::files::motion() {
+        SHAKES.with(|s| s.borrow_mut().insert((surface, kind), Instant::now()));
+    }
 }
 
 /// The glyph `(surface, kind, index)`'s pose now, given whether it is
@@ -263,6 +274,15 @@ pub fn pose(key: Key, hovered: bool, on: bool) -> Pose {
         }
         if a.moving(kind, now) {
             busy(surface);
+        }
+        if let Some(at) = SHAKES.with(|s| s.borrow().get(&(surface, kind)).copied()) {
+            let t = now.saturating_duration_since(at).as_secs_f64() / SHAKE;
+            if t < 1.0 {
+                p.dx += 4.0 * (std::f64::consts::TAU * 2.0 * t).sin() as f32;
+                busy(surface);
+            } else {
+                SHAKES.with(|s| s.borrow_mut().remove(&(surface, kind)));
+            }
         }
         p
     })
