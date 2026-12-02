@@ -60,6 +60,19 @@ const BULGE: f32 = 1.0;
 const SWELL: f32 = 7.0;
 const ROUND: (f32, f32) = (60.0, 110.0);
 
+/// Momentum: the cell's weight leans toward where it is going. Its lean
+/// chases the glide's speed, eased into -1..1 by [`LEAN_SPEED`] points per
+/// second, on a damped spring (angular frequency, damping ratio), so it builds
+/// up as the cell sets off, still leans forward as it brakes into the tile,
+/// and wobbles back once before resting. Leaning, the cell's swelling moves
+/// [`LEAN_SHIFT`] of the way to its leading end, which swells [`HEAD`] points
+/// more, its waist slides back, and its trailing end tapers in by [`TAPER`].
+const LEAN: (f32, f32) = (16.0, 0.5);
+const LEAN_SPEED: f32 = 300.0;
+const LEAN_SHIFT: f32 = 0.45;
+const HEAD: f32 = 4.0;
+const TAPER: f32 = 8.0;
+
 /// How the cell's ends chase its centre: (angular frequency in radians per
 /// second, damping ratio). The leading end is quick and overshoots a little;
 /// the trailing end lags, then snaps in after it. The leading end chases
@@ -91,6 +104,9 @@ pub struct Frame<'a> {
     /// How round the stretched cell is, from [`Spring`]: 0 pinches a waist,
     /// as between neighbours; 1 swells out, as on a long jump.
     pub round: f32,
+    /// Which way and how far the cell's weight leans, from [`Spring`]: -1
+    /// fully up the rail, 1 fully down, 0 even.
+    pub lean: f32,
     /// Seconds since the selection changed, for the rim's light sweep.
     pub since_select: f32,
     /// A free-running clock in seconds, for the glow's slow drift and breathing.
@@ -121,8 +137,11 @@ pub struct Spring {
     pub lower: f32,
     /// How round the stretched cell is: see [`Frame::round`].
     pub round: f32,
+    /// Its momentum's lean: see [`Frame::lean`].
+    pub lean: f32,
     upper_velocity: f32,
     lower_velocity: f32,
+    lean_velocity: f32,
     from: f32,
     to: f32,
     start_velocity: f32,
@@ -140,6 +159,8 @@ impl Spring {
             upper_velocity: 0.0,
             lower_velocity: 0.0,
             round: 0.0,
+            lean: 0.0,
+            lean_velocity: 0.0,
             from: y,
             to: y,
             start_velocity: 0.0,
@@ -207,6 +228,11 @@ impl Spring {
             };
             chase(&mut self.upper, &mut self.upper_velocity, upper);
             chase(&mut self.lower, &mut self.lower_velocity, lower);
+            let (w, z) = LEAN;
+            let toward = self.velocity / (self.velocity.abs() + LEAN_SPEED);
+            self.lean_velocity +=
+                (w * w * (toward - self.lean) - 2.0 * z * w * self.lean_velocity) * h;
+            self.lean += self.lean_velocity * h;
             // The leading end drags the trailing one along past the stretch it
             // holds, and pushes it back past the squash.
             let length = (self.lower - self.upper).clamp(-SQUASH, STRETCH);
@@ -224,6 +250,8 @@ impl Spring {
         if self.elapsed >= self.duration
             && still(self.upper, self.upper_velocity)
             && still(self.lower, self.lower_velocity)
+            && self.lean.abs() < 0.04
+            && self.lean_velocity.abs() < 0.6
         {
             *self = Self::at(target);
             return false;
@@ -405,10 +433,12 @@ struct Scene<'a> {
     pixel: f32,
     cx: f32,
     /// The cell: a rounded box (centre x and y, half width and height,
-    /// radius), how deep its waist pinches in, and how far it bulges.
+    /// radius), how deep its waist pinches in, how far it bulges, and its
+    /// momentum's lean.
     body: [f32; 5],
     waist: f32,
     bulge: f32,
+    lean: f32,
     /// Tiles that shade the light: centre y and strength.
     shadows: Vec<(f32, f32)>,
     breathe: f32,
@@ -464,7 +494,11 @@ impl<'a> Scene<'a> {
         let body = [6.0 + half_w, (f.upper + f.lower) * 0.5, half_w, half_h, r];
         let stretched = smoothstep(6.0, STRETCH, length);
         let waist = WAIST * stretched * (1.0 - f.round);
-        let bulge = BULGE * (-length).max(0.0) + SWELL * stretched * f.round;
+        let lean = f.lean.clamp(-1.0, 1.0);
+        // The cell's rim rests 6 points in from the rail's left edge; leaning
+        // never swells it further out than a long jump's round drop does.
+        let bulge = BULGE * (-length).max(0.0)
+            + (SWELL * stretched * f.round + HEAD * lean.abs()).min(SWELL);
         let mut shadows = Vec::new();
         // Only tiles near the liquid shade its light.
         for &t in f.tiles.iter().filter(|&&t| (t - f.y).abs() < REACH + 60.0) {
@@ -483,6 +517,7 @@ impl<'a> Scene<'a> {
             body,
             waist,
             bulge,
+            lean,
             shadows,
             breathe: 0.85 + 0.15 * (f.time * 1.3).sin(),
             sweep_at: -std::f32::consts::FRAC_PI_2 + f.since_select * 7.0,
@@ -560,9 +595,21 @@ impl<'a> Scene<'a> {
         let (qx, qy, py) = (px - cx, l.qy, l.py);
         let [bx, by, half_w, half_h, r] = self.body;
         let (dy, across) = (py - by, (py - by) / half_h);
+        // Leaning, the swelling peaks toward the leading end, the waist slides
+        // back toward the trailing one, and the trailing end tapers in.
+        let lean = self.lean;
+        let peak = LEAN_SHIFT * lean;
+        let room = if across > peak {
+            1.0 - peak
+        } else {
+            1.0 + peak
+        };
+        let u = (across - peak) / room;
+        let waist_at = dy + 0.3 * lean * (half_h - h - 5.0).max(0.0);
         let plate = sd_box(px - bx, dy, half_w, half_h, r)
-            + self.waist * (-(dy / WAIST_SPREAD).powi(2)).exp()
-            - self.bulge * (1.0 - across * across).max(0.0);
+            + self.waist * (-(waist_at / WAIST_SPREAD).powi(2)).exp()
+            - self.bulge * (1.0 - u * u).max(0.0)
+            + TAPER * lean.abs() * smoothstep(0.0, 1.0, -across * lean.signum());
         // Away from the plate and the rail's edge nothing is drawn (exact: every
         // term below is zero there), which keeps CPU rendering cheap.
         if plate > 16.0 && px < w - 12.0 {
@@ -733,6 +780,7 @@ mod tests {
             upper: y,
             lower: y,
             round: 0.0,
+            lean: 0.0,
             since_select: 5.0,
             time: 1.0,
             colors: [[0.2, 0.3, 1.0], [1.0, 0.2, 0.3]],
@@ -814,6 +862,13 @@ mod tests {
         let squashed = cell(134.0, 139.0, 129.0);
         assert!(shade(&resting, &tiles, 3.0, 134.0, 0.5)[3] < 0.99);
         assert!(shade(&squashed, &tiles, 3.0, 134.0, 0.5)[3] > 0.99);
+        // Moving, its weight leans ahead: the leading end fills out and the
+        // trailing one tapers in, whichever way it goes.
+        let (down, up) = (Frame { lean: 0.8, ..long }, Frame { lean: -0.8, ..long });
+        assert!(shade(&down, &tiles, 4.0, 80.0, 0.5)[3] < 0.5);
+        assert!(shade(&up, &tiles, 4.0, 80.0, 0.5)[3] > 0.99);
+        assert!(shade(&down, &tiles, 4.0, 138.0, 0.5)[3] > 0.99);
+        assert!(shade(&up, &tiles, 4.0, 138.0, 0.5)[3] < 0.5);
     }
 
     #[test]
@@ -827,6 +882,7 @@ mod tests {
                     upper: spring.upper,
                     lower: spring.lower,
                     round: spring.round,
+                    lean: spring.lean,
                     since_select: i as f32 / 120.0,
                     ..frame(&tiles, spring.y, spring.velocity)
                 };
@@ -889,10 +945,11 @@ mod tests {
     #[test]
     fn the_glide_eases_out_and_settles_on_its_target() {
         let mut spring = Spring::at(0.0);
-        let (mut path, mut lengths) = (vec![0.0], vec![]);
+        let (mut path, mut lengths, mut leans) = (vec![0.0], vec![], vec![]);
         while spring.step(200.0, 1.0 / 60.0) {
             path.push(spring.y);
             lengths.push(spring.lower - spring.upper);
+            leans.push(spring.lean);
             assert!(path.len() < 120, "unsettled after two seconds");
         }
         path.push(spring.y);
@@ -913,6 +970,12 @@ mod tests {
             .fold((0.0f32, 0.0f32), |(a, b), &l| (a.max(l), b.min(l)));
         assert!(most > 20.0 && most <= STRETCH, "{lengths:?}");
         assert!((-SQUASH..-2.0).contains(&least), "{lengths:?}");
+        // Its weight leans the way it goes, building up as it sets off, still
+        // leaning as it brakes into the tile, then wobbling back a little.
+        assert!(leans[0] < 0.1 && leans[..arrived].iter().all(|&l| l > 0.0));
+        assert!(leans.iter().copied().fold(0.0, f32::max) > 0.6, "{leans:?}");
+        assert!(leans[arrived - 2] > 0.25, "{leans:?}");
+        assert!(leans.iter().all(|&l| l > -0.15), "{leans:?}");
         // A new target mid-flight carries on from there without a jump.
         let mut spring = Spring::at(0.0);
         for _ in 0..5 {

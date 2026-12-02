@@ -37,6 +37,18 @@ const BULGE = 1;
 const SWELL = 7;
 const ROUND = [60, 110] as const;
 /**
+ * Momentum: the cell's weight leans toward where it is going. Its lean chases the glide's speed,
+ * eased into -1..1 by LEAN_SPEED, on a damped spring [angular frequency, damping ratio], so it
+ * builds up as the cell sets off, still leans forward as it brakes into the tile, and wobbles back
+ * once before resting. Leaning, the swelling moves LEAN_SHIFT of the way to the leading end, which
+ * swells HEAD more, the waist slides back, and the trailing end tapers in by TAPER.
+ */
+const LEAN = [16, 0.5] as const;
+const LEAN_SPEED = 300;
+const LEAN_SHIFT = 0.45;
+const HEAD = 4;
+const TAPER = 8;
+/**
  * How the cell's ends chase its centre: [angular frequency in radians per second, damping ratio,
  * seconds ahead]. The leading end is quick, chases where the centre will be a moment on, and
  * overshoots a little; the trailing end lags, then snaps in after it. The leading end never reaches
@@ -66,8 +78,11 @@ export class Glide {
   lower: number;
   /** How round the stretched cell is: 0 pinches a waist, as between neighbours; 1 swells out, as on a long jump. */
   round = 0;
+  /** Which way and how far the cell's weight leans: -1 fully up the rail, 1 fully down, 0 even. */
+  lean = 0;
   private upperVelocity = 0;
   private lowerVelocity = 0;
+  private leanVelocity = 0;
   private from: number;
   private to: number;
   private startVelocity = 0;
@@ -122,6 +137,10 @@ export class Glide {
           2 * lz * lw * this.lowerVelocity) *
         h;
       this.lower += this.lowerVelocity * h;
+      const [nw, nz] = LEAN;
+      const toward = this.velocity / (Math.abs(this.velocity) + LEAN_SPEED);
+      this.leanVelocity += (nw * nw * (toward - this.lean) - 2 * nz * nw * this.leanVelocity) * h;
+      this.lean += this.leanVelocity * h;
       // The leading end drags the trailing one along past the stretch it holds, and pushes it
       // back past the squash.
       const length = Math.min(Math.max(this.lower - this.upper, -SQUASH), STRETCH);
@@ -139,7 +158,9 @@ export class Glide {
     if (
       this.elapsed >= this.duration &&
       still(this.upper, this.upperVelocity) &&
-      still(this.lower, this.lowerVelocity)
+      still(this.lower, this.lowerVelocity) &&
+      Math.abs(this.lean) < 0.04 &&
+      Math.abs(this.leanVelocity) < 0.6
     ) {
       Object.assign(this, new Glide(target));
       return false;
@@ -254,7 +275,7 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uUpper, uLower, uRound, uSince, uTime;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uHalf, uRadius, uY, uUpper, uLower, uRound, uLean, uSince, uTime;
 uniform vec3 uA, uB, uSidebar;
 uniform float uTiles[${MAX_TILES}];
 uniform int uCount;
@@ -265,6 +286,9 @@ const float WAIST = ${WAIST.toFixed(1)};
 const float WAIST_SPREAD = ${WAIST_SPREAD.toFixed(1)};
 const float BULGE = ${BULGE.toFixed(1)};
 const float SWELL = ${SWELL.toFixed(1)};
+const float LEAN_SHIFT = ${LEAN_SHIFT.toFixed(2)};
+const float HEAD = ${HEAD.toFixed(1)};
+const float TAPER = ${TAPER.toFixed(1)};
 // |x| rounded off within a device pixel of zero, so the rim's line never gets thinner than a pixel
 // and stays smooth instead of beading where pixel centres land on it.
 float soft(float x) { float p = 1. / uScale; return sqrt(x * x + p * p) - p; }
@@ -295,9 +319,17 @@ void main() {
   float len = uLower - uUpper;
   vec2 body = vec2((w + 44.) * .5, max(h + 5. + len * .5, h));
   float by = (uUpper + uLower) * .5, dy = p.y - by, across = dy / body.y;
+  // Moving, its weight leans ahead: the swelling peaks toward the leading end, the waist slides back
+  // toward the trailing one, and the trailing end tapers in. Leaning never swells the rim further
+  // out than a long jump's round drop does.
+  float lean = clamp(uLean, -1., 1.), peak = LEAN_SHIFT * lean;
+  float u = (across - peak) / (across > peak ? 1. - peak : 1. + peak);
+  float waistAt = dy + .3 * lean * max(body.y - h - 5., 0.);
+  float bulge = BULGE * max(-len, 0.) + min(SWELL * ss(6., STRETCH, len) * uRound + HEAD * abs(lean), SWELL);
   float plate = sdBox(vec2(p.x - 6. - body.x, dy), body, uRadius + 2.)
-    + WAIST * ss(6., STRETCH, len) * (1. - uRound) * exp(-(dy / WAIST_SPREAD) * (dy / WAIST_SPREAD))
-    - (BULGE * max(-len, 0.) + SWELL * ss(6., STRETCH, len) * uRound) * max(1. - across * across, 0.);
+    + WAIST * ss(6., STRETCH, len) * (1. - uRound) * exp(-(waistAt / WAIST_SPREAD) * (waistAt / WAIST_SPREAD))
+    - bulge * max(1. - u * u, 0.)
+    + TAPER * abs(lean) * ss(0., 1., -across * sign(lean));
   if (plate > 16. && p.x < w - 12.) { gl_FragColor = vec4(0.); return; }
   float shadow = 1.;
   for (int i = 0; i < ${MAX_TILES}; i++) {
@@ -364,6 +396,7 @@ const UNIFORMS = [
   "uUpper",
   "uLower",
   "uRound",
+  "uLean",
   "uSince",
   "uTime",
   "uA",
@@ -478,7 +511,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         since += step;
       }
       fast = moving || since < 1.2;
-      const { y, upper, lower, round } = spring;
+      const { y, upper, lower, round, lean } = spring;
 
       const colors = items.map((item) => {
         const url = item.dataset.icon;
@@ -528,6 +561,7 @@ export default function SpaceGlow({ spaces, activeSpaceId }: { spaces: Space[]; 
         gl.uniform1f(u.uUpper, upper);
         gl.uniform1f(u.uLower, lower);
         gl.uniform1f(u.uRound, round);
+        gl.uniform1f(u.uLean, lean);
         gl.uniform1f(u.uSince, since);
         // A frozen clock under reduced motion; a wrapped one keeps float precision.
         gl.uniform1f(u.uTime, reduced.matches ? 2 : (now / 1000) % 3600);

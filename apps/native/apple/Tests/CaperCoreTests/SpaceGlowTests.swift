@@ -70,6 +70,15 @@ final class SpaceGlowTests: XCTestCase {
         long.round = 1
         XCTAssertGreaterThan(SpaceGlow.shade(long, tiles, 8, 109, 0.5)[3], 0.99)
         XCTAssertGreaterThan(SpaceGlow.shade(long, tiles, 3, 109, 0.5)[3], 0.99)
+        // Moving, its weight leans ahead: the leading end fills out and the
+        // trailing one tapers in, whichever way it goes.
+        var down = long, up = long
+        down.lean = 0.8
+        up.lean = -0.8
+        XCTAssertLessThan(SpaceGlow.shade(down, tiles, 4, 80, 0.5)[3], 0.5)
+        XCTAssertGreaterThan(SpaceGlow.shade(up, tiles, 4, 80, 0.5)[3], 0.99)
+        XCTAssertGreaterThan(SpaceGlow.shade(down, tiles, 4, 138, 0.5)[3], 0.99)
+        XCTAssertLessThan(SpaceGlow.shade(up, tiles, 4, 138, 0.5)[3], 0.5)
         // Squashed, it bulges out past where it rests.
         let resting = cell(134, 134, 134), squashed = cell(134, 139, 129)
         XCTAssertLessThan(SpaceGlow.shade(resting, tiles, 3, 134, 0.5)[3], 0.99)

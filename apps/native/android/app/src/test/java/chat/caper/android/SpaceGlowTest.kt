@@ -73,6 +73,21 @@ class SpaceGlowTest {
         )
         assertTrue(SpaceGlow.shade(long, tiles, 8f, 109f, 0.5f)[3] > 0.99f)
         assertTrue(SpaceGlow.shade(long, tiles, 3f, 109f, 0.5f)[3] > 0.99f)
+        // Moving, its weight leans ahead: the leading end fills out and the trailing one tapers in,
+        // whichever way it goes.
+        val leaning = { lean: Float ->
+            Frame(
+                railWidth = 60f, tileHalf = 20f, tileRadius = 13f, tiles = tiles, y = 109f, velocity = 0f,
+                sinceSelect = 5f, time = 1f, colors = Rgb(0.2f, 0.3f, 1f) to Rgb(1f, 0.2f, 0.3f), sidebar = sidebar,
+                upper = 92f, lower = 126f, round = 1f, lean = lean,
+            )
+        }
+        val down = leaning(0.8f)
+        val up = leaning(-0.8f)
+        assertTrue(SpaceGlow.shade(down, tiles, 4f, 80f, 0.5f)[3] < 0.5f)
+        assertTrue(SpaceGlow.shade(up, tiles, 4f, 80f, 0.5f)[3] > 0.99f)
+        assertTrue(SpaceGlow.shade(down, tiles, 4f, 138f, 0.5f)[3] > 0.99f)
+        assertTrue(SpaceGlow.shade(up, tiles, 4f, 138f, 0.5f)[3] < 0.5f)
         // Squashed, it bulges out past where it rests.
         assertTrue(SpaceGlow.shade(cell(134f, 134f, 134f), tiles, 3f, 134f, 0.5f)[3] < 0.99f)
         assertTrue(SpaceGlow.shade(cell(134f, 139f, 129f), tiles, 3f, 134f, 0.5f)[3] > 0.99f)
