@@ -3728,6 +3728,12 @@ a.chat-draft-preview {
   width: min(480px, 100%);
   min-width: 0;
 }
+@media (max-width: 760px) {
+  /* Phones: like a single photo's smaller cap in Attachments.tsx. */
+  .chat-gallery {
+    width: min(300px, 100%);
+  }
+}
 .chat-gallery-layout {
   position: relative;
   height: 0;

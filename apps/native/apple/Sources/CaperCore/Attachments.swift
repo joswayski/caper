@@ -352,6 +352,11 @@ public enum AttachmentPolicy {
     }
 
     /// Message display frame that reserves layout space before loading.
+    /// `compact`: a phone, where a photo stays a preview rather than half the
+    /// screen (web's 760px layout uses the same 280 × 220).
+    public static func displaySize(width: Int?, height: Int?, compact: Bool) -> (width: Double, height: Double)? {
+        displaySize(width: width, height: height, maxWidth: compact ? 280 : 360, maxHeight: compact ? 220 : 300)
+    }
     public static func displaySize(width: Int?, height: Int?, maxWidth: Double = 360, maxHeight: Double = 300) -> (width: Double, height: Double)? {
         guard let width, let height, width > 0, height > 0 else { return nil }
         let scale = min(1, maxWidth / Double(width), maxHeight / Double(height))

@@ -37,6 +37,10 @@ const AttachmentEditor = lazy(() => import("./AttachmentEditor.tsx"));
 
 const MAX_WIDTH = 360;
 const MAX_HEIGHT = 300;
+/** Phones (chat.css's 760px layout): a photo stays a preview, not half the screen. */
+const COMPACT_MAX_WIDTH = 280;
+const COMPACT_MAX_HEIGHT = 220;
+const compactQuery = typeof matchMedia === "function" ? matchMedia("(max-width: 760px)") : undefined;
 /** Placeholder for a processing image/video whose dimensions are not known yet. */
 const DEFAULT_FRAME = { width: 240, height: 160 };
 
@@ -44,7 +48,12 @@ const DEFAULT_FRAME = { width: 240, height: 160 };
 function frame(attachment: ChatAttachment) {
   const { width, height } = attachment;
   if (!width || !height) return undefined;
-  const scale = Math.min(1, MAX_WIDTH / width, MAX_HEIGHT / height);
+  const compact = compactQuery?.matches;
+  const scale = Math.min(
+    1,
+    (compact ? COMPACT_MAX_WIDTH : MAX_WIDTH) / width,
+    (compact ? COMPACT_MAX_HEIGHT : MAX_HEIGHT) / height,
+  );
   return { width: Math.round(width * scale), height: Math.round(height * scale) };
 }
 

@@ -176,14 +176,15 @@ private enum SpoilerBlur {
 }
 
 private enum NativeSentFiles {
-    static func frames(_ files: [ChatAttachment], width: CGFloat, height: (String, CGFloat) -> CGFloat) -> [CGRect] {
+    /// `compact`: a phone, whose photos and galleries show smaller (as on web).
+    static func frames(_ files: [ChatAttachment], width: CGFloat, compact: Bool = false, height: (String, CGFloat) -> CGFloat) -> [CGRect] {
         let width = max(1, width), visuals = files.filter { $0.kind == .image || $0.kind == .video }
         var byID: [String: CGRect] = [:], y: CGFloat = 0
         if visuals.count > 1 {
-            let frames = SentGalleryGeometry.frames(count: visuals.count, width: width)
+            let frames = SentGalleryGeometry.frames(count: visuals.count, width: compact ? min(width, 300) : width)
             for (file, frame) in zip(visuals, frames) { byID[file.id] = frame }; y = (frames.map(\.maxY).max() ?? 0) + 6
         } else if let file = visuals.first {
-            let size = AttachmentPolicy.displaySize(width: file.width, height: file.height) ?? (width: 240.0, height: 180.0)
+            let size = AttachmentPolicy.displaySize(width: file.width, height: file.height, compact: compact) ?? (width: 240.0, height: 180.0)
             let w = min(width, size.width), h = w * size.height / max(1, size.width)
             byID[file.id] = CGRect(x: 0, y: 0, width: w, height: h); y = h + 6
         }
@@ -409,7 +410,9 @@ import UIKit
         } }
     }
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: frames.map(\.maxY).max() ?? 0) }
-    private var frames: [CGRect] { NativeSentFiles.frames(files, width: bounds.width) { tiles[$0]?.height(for: $1) ?? 64 } }
+    private var frames: [CGRect] {
+        NativeSentFiles.frames(files, width: bounds.width, compact: traitCollection.horizontalSizeClass == .compact) { tiles[$0]?.height(for: $1) ?? 64 }
+    }
     override func layoutSubviews() {
         super.layoutSubviews(); for (file, frame) in zip(files, frames) { tiles[file.id]?.frame = frame }
         let height = intrinsicContentSize.height

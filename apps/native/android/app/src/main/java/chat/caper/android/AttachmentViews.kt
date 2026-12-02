@@ -1,5 +1,6 @@
 package chat.caper.android
 
+import androidx.compose.ui.platform.LocalConfiguration
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -129,12 +130,20 @@ internal object AttachmentImages {
 
 internal fun Throwable.httpStatus(): Int? = (this as? HttpException)?.response?.code
 
-/** Reserved display size before the image loads (web `frame`: at most 360 × 300). */
-internal fun attachmentFrame(width: Int?, height: Int?, maxWidth: Int = 360, maxHeight: Int = 300): Pair<Int, Int>? {
+/**
+ * Reserved display size before the image loads (web `frame`: at most 360 × 300,
+ * or 280 × 220 on a phone, where a photo stays a preview rather than half the screen).
+ */
+internal fun attachmentFrame(width: Int?, height: Int?, compact: Boolean = false): Pair<Int, Int>? {
+    val maxWidth = if (compact) 280 else 360
+    val maxHeight = if (compact) 220 else 300
     if (width == null || height == null || width <= 0 || height <= 0) return null
     val scale = minOf(1.0, maxWidth.toDouble() / width, maxHeight.toDouble() / height)
     return maxOf(1, Math.round(width * scale).toInt()) to maxOf(1, Math.round(height * scale).toInt())
 }
+
+/** A phone-width window (web's 760px layout): photos and galleries show smaller. */
+@Composable private fun compactMedia(): Boolean = LocalConfiguration.current.screenWidthDp <= 760
 
 internal fun durationLabel(durationMs: Long?): String? {
     val seconds = (durationMs ?: return null) / 1000
@@ -264,7 +273,7 @@ internal fun durationLabel(durationMs: Long?): String? {
     Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         voices.forEach { attachment -> key(attachment.id) { RenderAttachment(attachment, Modifier, CardShape) } }
         if (visuals.size == 1) RenderAttachment(visuals.single(), Modifier, ItemShape)
-        else if (visuals.isNotEmpty()) BoxWithConstraints(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
+        else if (visuals.isNotEmpty()) BoxWithConstraints(Modifier.widthIn(max = if (compactMedia()) 300.dp else 480.dp).fillMaxWidth()) {
             val cells = attachmentGalleryCells(visuals.size, maxWidth.value)
             val height = cells.maxOf { it.y + it.height }
             Box(Modifier.fillMaxWidth().height(height.dp)) {
@@ -370,7 +379,7 @@ internal fun durationLabel(durationMs: Long?): String? {
     attachment: ChatAttachment, onClick: (() -> Unit)?, description: String = attachment.name,
     modifier: Modifier = Modifier, shape: Shape = ItemShape, content: @Composable BoxScope.() -> Unit,
 ) {
-    val frame = attachmentFrame(attachment.width, attachment.height)
+    val frame = attachmentFrame(attachment.width, attachment.height, compactMedia())
     val width: Dp = (frame?.first ?: 240).dp
     val ratio = frame?.let { it.first.toFloat() / it.second } ?: (4f / 3f)
     Box(

@@ -645,9 +645,15 @@ private struct AttachmentFrame: ViewModifier {
     let attachment: ChatAttachment
     let fallback: (width: Double, height: Double)
     @Environment(\.sentGalleryCell) private var galleryCell
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var compact: Bool { sizeClass == .compact }
+    #else
+    private let compact = false
+    #endif
 
     @ViewBuilder func body(content: Content) -> some View {
-        let size = AttachmentPolicy.displaySize(width: attachment.width, height: attachment.height) ?? fallback
+        let size = AttachmentPolicy.displaySize(width: attachment.width, height: attachment.height, compact: compact) ?? fallback
         // Reserve the final aspect ratio before anything loads.
         if galleryCell {
             Color.clear.overlay { content }.clipped()
