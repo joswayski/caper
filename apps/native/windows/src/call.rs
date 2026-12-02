@@ -14,7 +14,7 @@ use crate::theme::*;
 use crate::{App, EV_FOCUS, EV_ROWS, text};
 use caper_client::model::VoiceOccupant;
 use caper_client::voice_media::screen_share::{ShareChoice, ShareSource};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
