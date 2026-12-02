@@ -1990,11 +1990,6 @@ impl App {
             caper_client::squishy::SquishySound::Squish,
             self.empty_squishy.pokes,
         );
-        if let Some((squishes, flings)) = self.empty_squishy_batcher.record(1, 0)
-            && let Some(l) = &self.live
-        {
-            l.report_squishes(squishes, flings);
-        }
         self.empty_drawn = None;
         self.need = true;
         true
@@ -2009,8 +2004,8 @@ impl App {
             caper_client::squishy::SquishySound::for_release(self.empty_squishy.mood),
             self.empty_squishy.pokes,
         );
-        if flung
-            && let Some((squishes, flings)) = self.empty_squishy_batcher.record(0, 1)
+        // A squish counts when it is let go, so a press-and-drag is one squish.
+        if let Some((squishes, flings)) = self.empty_squishy_batcher.record(1, u32::from(flung))
             && let Some(l) = &self.live
         {
             l.report_squishes(squishes, flings);

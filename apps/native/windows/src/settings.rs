@@ -2824,11 +2824,10 @@ impl App {
                     && let Some(bounds) = s.part_rect(SPart::ClickerMascot)
                 {
                     let (nx, ny) = crate::squishy::to_normalized(x, y, bounds);
-                    let flush = s.clicker.as_mut().and_then(|c| c.press(nx, ny));
-                    unsafe { SetCapture(self.hwnd) };
-                    if let (Some((squishes, flings)), Some(live)) = (flush, &self.live) {
-                        live.report_squishes(squishes, flings);
+                    if let Some(c) = s.clicker.as_mut() {
+                        c.press(nx, ny);
                     }
+                    unsafe { SetCapture(self.hwnd) };
                     self.dirty.settings = true;
                     self.need = true;
                     return done;

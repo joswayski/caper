@@ -96,11 +96,10 @@ impl ClickerState {
         save_game(&self.game);
     }
 
-    pub fn press(&mut self, nx: f32, ny: f32) -> Option<(u32, u32)> {
+    pub fn press(&mut self, nx: f32, ny: f32) {
         self.dragging = true;
         self.squishy.press(nx, ny);
         caper_client::voice::play_squishy_sound(SquishySound::Squish, self.squishy.pokes);
-        self.batcher.record(1, 0)
     }
 
     pub fn move_pointer(&mut self, nx: f32, ny: f32) {
@@ -118,11 +117,8 @@ impl ClickerState {
             self.squishy.pokes,
         );
         self.apply_squish(flung, f64::from(self.squishy.last_power));
-        if flung {
-            self.batcher.record(0, 1)
-        } else {
-            None
-        }
+        // A squish counts when it is let go, so a press-and-drag is one squish.
+        self.batcher.record(1, u32::from(flung))
     }
 
     pub fn poke(&mut self, flung: bool) -> Option<(u32, u32)> {

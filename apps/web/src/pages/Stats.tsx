@@ -253,7 +253,7 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
                   reportClient="web"
                   className="stats-squishy"
                   onInteraction={({ type }) => {
-                    if (type === "press" || type === "poke") setPageSquishes((count) => count + 1);
+                    if (type === "release" || type === "poke") setPageSquishes((count) => count + 1);
                   }}
                 />
               }

@@ -143,18 +143,17 @@ impl SignIn {
         self.restoring && contains(self.mascot_rect, x, y)
     }
 
-    pub fn squishy_down(&mut self, x: f32, y: f32) -> (bool, Option<(u32, u32)>) {
+    pub fn squishy_down(&mut self, x: f32, y: f32) -> bool {
         if !self.squishy_hit(x, y) {
-            return (false, None);
+            return false;
         }
         let (nx, ny) = crate::squishy::to_normalized(x, y, self.mascot_rect);
         self.squishy.press(nx, ny);
-        let batch = self.squish_batcher.record(1, 0);
         caper_client::voice::play_squishy_sound(
             caper_client::squishy::SquishySound::Squish,
             self.squishy.pokes,
         );
-        (true, batch)
+        true
     }
 
     pub fn squishy_move(&mut self, x: f32, y: f32) {
@@ -170,11 +169,8 @@ impl SignIn {
             return (false, None);
         }
         let flung = self.squishy.release();
-        let batch = if flung {
-            self.squish_batcher.record(0, 1)
-        } else {
-            None
-        };
+        // A squish counts when it is let go, so a press-and-drag is one squish.
+        let batch = self.squish_batcher.record(1, u32::from(flung));
         caper_client::voice::play_squishy_sound(
             caper_client::squishy::SquishySound::for_release(self.squishy.mood),
             self.squishy.pokes,

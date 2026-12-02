@@ -817,7 +817,8 @@ export default function SquishyCaper({
     const state = stateRef.current;
     if (!state || !state.pressed) return;
     const result = releaseSquishy(state);
-    recordSquishEvent(0, state.mood === "dizzy" ? 1 : 0, state.mood);
+    // A squish counts when it is let go, so a press-and-drag is one squish.
+    recordSquishEvent(1, state.mood === "dizzy" ? 1 : 0, state.mood);
     onInteractionRef.current?.({
       type: "release",
       pokes: result.pokes,
@@ -941,7 +942,6 @@ export default function SquishyCaper({
     }
     const { nx, ny } = toNormalized(event.clientX, event.clientY);
     pressSquishy(stateRef.current!, nx, ny);
-    recordSquishEvent(1, 0);
     onInteractionRef.current?.({ type: "press", pokes: stateRef.current!.pokes });
     playSquishySound("squish", stateRef.current!.pokes, mutedRef.current);
     syncDomRef.current();

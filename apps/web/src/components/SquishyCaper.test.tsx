@@ -232,6 +232,47 @@ test("empty-state SquishyCaper omits loading captions and reports squishes to /a
   }
 });
 
+test("a pointer squish counts when it is let go, not when it is pressed", async () => {
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { vi } = await import("vitest");
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const squishCalls = () => fetchSpy.mock.calls.filter(([url]) => url === "/api/squishes");
+  try {
+    await act(async () => {
+      root.render(<SquishyCaper size={144} showCaption={false} reportClient="web" muted />);
+    });
+    const stage = container.querySelector<HTMLDivElement>(".squishy-caper-stage")!;
+    const down = (pointerId: number) =>
+      stage.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, buttons: 1, pointerId, pointerType: "mouse" }),
+      );
+    const up = (pointerId: number) =>
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId, pointerType: "mouse" }));
+
+    // Two full press-and-release squishes, then one still held.
+    await act(async () => {
+      down(1);
+      up(1);
+      down(2);
+      up(2);
+      down(3);
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    expect(squishCalls()).toHaveLength(1);
+    expect(JSON.parse(String(squishCalls()[0][1]?.body)).squishes).toBe(2);
+  } finally {
+    container.remove();
+    fetchSpy.mockRestore();
+  }
+});
+
 test("idle Caper sneaks a left-right look around, blushes softly, and spawns gentle ambient sparkles", async () => {
   const { sneakyPeekGaze, squishyBlushOpacity } = await import("./squishy-caper");
   expect(sneakyPeekGaze(0.1).lookX).toBe(0);

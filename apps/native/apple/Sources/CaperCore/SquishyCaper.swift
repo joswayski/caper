@@ -1392,7 +1392,6 @@ private final class WeakDisplayLinkProxy: NSObject {
         guard let t = touches.first else { return }
         let n = normalized(t.location(in: self))
         engine.press(nx: n.x, ny: n.y)
-        reporter.record(squishes: 1, flings: 0)
         lightImpact.impactOccurred(intensity: 0.6)
         SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
         setNeedsDisplay()
@@ -1409,8 +1408,9 @@ private final class WeakDisplayLinkProxy: NSObject {
         let flung = engine.release()
         let dizzy = flung || engine.mood == .dizzy
         if wasPressed {
+            // A squish counts when it is let go, so a press-and-drag is one squish.
+            reporter.record(squishes: 1, flings: dizzy ? 1 : 0)
             if dizzy {
-                reporter.record(squishes: 0, flings: 1)
                 mediumImpact.impactOccurred(intensity: 0.85)
             } else {
                 lightImpact.impactOccurred(intensity: 0.7)
@@ -1645,7 +1645,8 @@ public struct SquishyCaperView: UIViewRepresentable {
         guard engine.pressed else { return }
         let flung = engine.release()
         let dizzy = flung || engine.mood == .dizzy
-        if dizzy { reporter.record(squishes: 0, flings: 1) }
+        // A squish counts when it is let go, so a press-and-drag is one squish.
+        reporter.record(squishes: 1, flings: dizzy ? 1 : 0)
         onSquish?(dizzy, Double(engine.lastPower))
         SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
         needsDisplay = true
@@ -1670,7 +1671,6 @@ public struct SquishyCaperView: UIViewRepresentable {
         window?.makeFirstResponder(self)
         let n = normalized(event)
         engine.press(nx: n.x, ny: n.y)
-        reporter.record(squishes: 1, flings: 0)
         SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
         needsDisplay = true
     }

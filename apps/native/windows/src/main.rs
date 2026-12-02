@@ -4048,11 +4048,7 @@ impl App {
                 }
                 let s = self.signin.as_mut()?;
                 if s.restoring {
-                    let (hit, batch) = s.squishy_down(x, y);
-                    if let (Some((squishes, flings)), Some(l)) = (batch, &self.live) {
-                        l.report_squishes(squishes, flings);
-                    }
-                    if hit {
+                    if s.squishy_down(x, y) {
                         self.dirty.signin = true;
                         self.need = true;
                     }

@@ -62,8 +62,6 @@ fn build_squishy_area_with_caption(
 
     {
         let eng = engine.clone();
-        let batch = batcher.clone();
-        let report = on_report.clone();
         let origin = drag_origin.clone();
         let area_ref = area.clone();
         drag.connect_drag_begin(move |_, x, y| {
@@ -71,15 +69,11 @@ fn build_squishy_area_with_caption(
             let (nx, ny) = to_normalized(x, y, area_ref.width(), area_ref.height());
             let mut state = eng.borrow_mut();
             state.press(nx, ny);
-            let flush = batch.borrow_mut().record(1, 0);
             caper_client::voice::play_squishy_sound(
                 caper_client::squishy::SquishySound::Squish,
                 state.pokes,
             );
             drop(state);
-            if let Some((squishes, flings)) = flush {
-                report(squishes, flings);
-            }
             area_ref.set_cursor_from_name(Some("grabbing"));
             area_ref.queue_draw();
         });
@@ -105,8 +99,9 @@ fn build_squishy_area_with_caption(
             let was_pressed = state.pressed;
             let flung = state.release();
             let power = f64::from(state.last_power);
-            let flush = if was_pressed && flung {
-                batch.borrow_mut().record(0, 1)
+            // A squish counts when it is let go, so a press-and-drag is one squish.
+            let flush = if was_pressed {
+                batch.borrow_mut().record(1, u32::from(flung))
             } else {
                 None
             };

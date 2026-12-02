@@ -821,7 +821,6 @@ internal fun SquishyCaperMascot(
                     val cy = this.size.height / 2f + 4f * scale
                     val radius = max(1f, 52f * scale)
                     engine.press((down.position.x - cx) / radius, (down.position.y - cy) / radius)
-                    recordEvent(1, 0)
                     Haptics.tap(view)
                     SquishyCaperSounds.play(context, SquishySoundKind.Squish, engine.pokes)
                     frameTick++
@@ -838,7 +837,8 @@ internal fun SquishyCaperMascot(
                     } finally {
                         if (engine.pressed) {
                             val flung = engine.release()
-                            if (engine.mood == SquishyMood.Dizzy) recordEvent(0, 1)
+                            // A squish counts when it is let go, so a press-and-drag is one squish.
+                            recordEvent(1, if (engine.mood == SquishyMood.Dizzy) 1 else 0)
                             latestSquish?.invoke(flung, engine.lastPower)
                             Haptics.tap(view)
                             SquishyCaperSounds.play(context, SquishyCaperSounds.releaseKind(engine.mood), engine.pokes)
