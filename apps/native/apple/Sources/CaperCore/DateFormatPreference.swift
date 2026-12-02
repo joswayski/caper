@@ -55,6 +55,12 @@ public enum CaperDateFormat: String, CaseIterable, Identifiable, Sendable {
     public func settingsDetail(_ date: Date = Date()) -> String {
         self == .auto ? "\(Self.automaticUsing())\n\(example(date))\n\(Self.automaticNote)" : example(date)
     }
+
+    /// Whether Settings lists this choice: not the order Automatic already
+    /// uses, unless it is the saved choice.
+    public func isListed(selected: CaperDateFormat, locale: Locale = .current) -> Bool {
+        self == selected || self != Self.automaticOrder(locale: locale)
+    }
 }
 
 /// The reader's clock, a per-device preference (`caper.timeFormat.v1`) every
@@ -112,6 +118,12 @@ public enum CaperTimeFormat: String, CaseIterable, Identifiable, Sendable {
     /// clock Automatic uses and where it gets it.
     public func settingsDetail(_ date: Date = Date()) -> String {
         self == .auto ? "\(Self.automaticUsing())\n\(example(date))\n\(Self.automaticNote)" : example(date)
+    }
+
+    /// Whether Settings lists this choice: not the clock Automatic already
+    /// uses, unless it is the saved choice.
+    public func isListed(selected: CaperTimeFormat, locale: Locale = .current) -> Bool {
+        self == selected || self != Self.automaticClock(locale: locale)
     }
 
     /// Settings' description of the choice.

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { BUILTIN_THEMES, loadSavedTheme, selectPresetTheme, subscribeTheme, type CaperThemeDocument } from "./themes";
 import {
   DATE_FORMATS,
@@ -15,6 +15,8 @@ import {
 } from "../chat/dates.ts";
 import "./appearance.css";
 
+const noSubscription = () => () => {};
+
 export default function AppearanceSettings({ compact = false }: { compact?: boolean }) {
   const [active, setActive] = useState<CaperThemeDocument>(() => loadSavedTheme());
 
@@ -27,10 +29,24 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
   const activePresetId = active.id === "paper" ? "paper" : "obsidian";
   const dateFormat = useDateFormat();
   const sample = dateFormatSample();
-  const automatic = DATE_FORMATS.find((format) => format.id === localeDateOrder())?.label;
+  // The locale is the browser's: the server renders every option, then the browser hides the one Automatic
+  // already uses, unless it is the saved choice.
+  const automaticOrder = useSyncExternalStore(
+    noSubscription,
+    () => localeDateOrder(),
+    () => undefined,
+  );
+  const automatic = DATE_FORMATS.find((format) => format.id === automaticOrder)?.label;
+  const dateFormats = DATE_FORMATS.filter((format) => format.id !== automaticOrder || format.id === dateFormat);
   const timeFormat = useTimeFormat();
   const timeSample = timeFormatSample();
-  const automaticClock = TIME_FORMATS.find((format) => format.id === localeTimeFormat())?.label;
+  const automaticTimeFormat = useSyncExternalStore(
+    noSubscription,
+    () => localeTimeFormat(),
+    () => undefined,
+  );
+  const automaticClock = TIME_FORMATS.find((format) => format.id === automaticTimeFormat)?.label;
+  const timeFormats = TIME_FORMATS.filter((format) => format.id !== automaticTimeFormat || format.id === timeFormat);
 
   return (
     <section className="appearance-settings" data-compact={compact ? "" : undefined} aria-label="Appearance">
@@ -75,7 +91,7 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
       <h4 className="appearance-label">Date format</h4>
       <p className="appearance-copy">How dates read in messages, notifications and history on this device.</p>
       <div className="appearance-presets" role="group" aria-label="Date format">
-        {DATE_FORMATS.map((format) => (
+        {dateFormats.map((format) => (
           <button
             key={format.id}
             type="button"
@@ -104,7 +120,7 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
       <h4 className="appearance-label">Time format</h4>
       <p className="appearance-copy">How times read in messages, notifications and schedules on this device.</p>
       <div className="appearance-presets" role="group" aria-label="Time format">
-        {TIME_FORMATS.map((format) => (
+        {timeFormats.map((format) => (
           <button
             key={format.id}
             type="button"

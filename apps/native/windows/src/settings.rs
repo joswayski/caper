@@ -931,6 +931,9 @@ impl Builder<'_> {
         b.text("Date format", Style::Label)?;
         let today = chrono::Local::now().date_naive();
         for (k, format) in DateFormat::ALL.into_iter().enumerate() {
+            if !format.listed(snap.date_format) {
+                continue;
+            }
             b.row(
                 SPart::DateFormat(k),
                 &format!("{} \u{b7} {}", format.label(), format.example(today)),
@@ -948,6 +951,9 @@ impl Builder<'_> {
         b.y += 22.0;
         b.text("Time format", Style::Label)?;
         for (k, format) in TimeFormat::ALL.into_iter().enumerate() {
+            if !format.listed(snap.time_format) {
+                continue;
+            }
             b.row(
                 SPart::TimeFormat(k),
                 &format!("{} \u{b7} {}", format.label(), format.example()),

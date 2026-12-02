@@ -227,9 +227,15 @@ import UIKit
         pauseStatus.text = "\(DoNotDisturbLabels.title): \(DoNotDisturbLabels.status(pause))"
         sendOnStop.isOn = VoiceMessageSettings.shared.sendOnStop
         let dateFormat = CaperDateFormatStore.shared.format
-        for (format, choice) in zip(CaperDateFormat.allCases, dateChoices) { choice.isSelected = format == dateFormat }
+        for (format, choice) in zip(CaperDateFormat.allCases, dateChoices) {
+            choice.isSelected = format == dateFormat
+            choice.isHidden = !format.isListed(selected: dateFormat)
+        }
         let timeFormat = CaperDateFormatStore.shared.timeFormat
-        for (format, choice) in zip(CaperTimeFormat.allCases, timeChoices) { choice.isSelected = format == timeFormat }
+        for (format, choice) in zip(CaperTimeFormat.allCases, timeChoices) {
+            choice.isSelected = format == timeFormat
+            choice.isHidden = !format.isListed(selected: timeFormat)
+        }
         audioTest.isEnabled = model.voice.phase != .leaving
         connection.isHidden = model.voice.phase != .connected
         // In a call; the Audio test has its own, while it captures.

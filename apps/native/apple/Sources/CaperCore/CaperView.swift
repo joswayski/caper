@@ -8512,7 +8512,7 @@ private struct PrivacySheet: View {
     private var dateFormatSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Date format").font(CaperTheme.font(13, weight: .bold)).padding(.top, 18).padding(.bottom, 8)
-            ForEach(CaperDateFormat.allCases) { option in
+            ForEach(CaperDateFormat.allCases.filter { $0.isListed(selected: dateFormat.format) }) { option in
                 let selected = dateFormat.format == option
                 Button { dateFormat.select(option) } label: {
                     HStack(alignment: .top, spacing: 10) {
@@ -8549,7 +8549,7 @@ private struct PrivacySheet: View {
             Text("Time format").font(CaperTheme.font(13, weight: .bold)).padding(.top, 18).padding(.bottom, 4)
             Text(CaperTimeFormat.settingsNote).font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
                 .fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
-            ForEach(CaperTimeFormat.allCases) { option in
+            ForEach(CaperTimeFormat.allCases.filter { $0.isListed(selected: dateFormat.timeFormat) }) { option in
                 let selected = dateFormat.timeFormat == option
                 Button { dateFormat.selectTime(option) } label: {
                     HStack(alignment: .top, spacing: 10) {

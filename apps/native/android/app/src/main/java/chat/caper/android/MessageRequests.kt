@@ -208,7 +208,8 @@ import kotlinx.coroutines.launch
     val automatic = remember { DateOrder.forLocale() }
     val selectedOrder = DateFormatStore.order
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        DateOrder.entries.forEach { option ->
+        // Automatic already shows the order it uses, so that one is hidden unless it is the saved choice.
+        DateOrder.entries.filter { it != automatic || it == selectedOrder }.forEach { option ->
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(MaterialTheme.shapes.small)
                     .selectable(selectedOrder == option, role = Role.RadioButton) { DateFormatStore.select(context, option) }
@@ -241,7 +242,8 @@ import kotlinx.coroutines.launch
     val selectedTime = TimeFormatStore.format
     val systemHour24 = remember(context, selectedTime) { android.text.format.DateFormat.is24HourFormat(context) }
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        TimeFormat.entries.forEach { option ->
+        val automaticClock = if (systemHour24) TimeFormat.H24 else TimeFormat.H12
+        TimeFormat.entries.filter { it != automaticClock || it == selectedTime }.forEach { option ->
             val hour24 = option.hour24(systemHour24)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(MaterialTheme.shapes.small)

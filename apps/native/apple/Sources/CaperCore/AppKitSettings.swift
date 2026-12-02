@@ -690,8 +690,14 @@ import SwiftUI
         view.layer?.backgroundColor = AppKitKit.surface.cgColor
         obsidianCard.isSelected = themeStore.active.id != "paper"
         paperCard.isSelected = themeStore.active.id == "paper"
-        for (format, row) in zip(CaperDateFormat.allCases, dateChoices) { row.isSelected = format == dateFormat.format }
-        for (format, row) in zip(CaperTimeFormat.allCases, timeChoices) { row.isSelected = format == dateFormat.timeFormat }
+        for (format, row) in zip(CaperDateFormat.allCases, dateChoices) {
+            row.isSelected = format == dateFormat.format
+            row.isHidden = !format.isListed(selected: dateFormat.format)
+        }
+        for (format, row) in zip(CaperTimeFormat.allCases, timeChoices) {
+            row.isSelected = format == dateFormat.timeFormat
+            row.isHidden = !format.isListed(selected: dateFormat.timeFormat)
+        }
         launch.isOn = loginItem.registered
         launch.isEnabled = loginItem.available
         startupNotes.arrangedSubviews.forEach { $0.removeFromSuperview() }

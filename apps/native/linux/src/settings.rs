@@ -329,7 +329,7 @@ impl App {
         let today = chrono::Local::now().date_naive();
         let chosen = self.date_format();
         let mut date_group: Option<gtk::CheckButton> = None;
-        for format in DateFormat::ALL {
+        for format in DateFormat::ALL.into_iter().filter(|f| f.listed(chosen)) {
             let check = gtk::CheckButton::with_label(&format!(
                 "{} \u{b7} {}",
                 format.label(),
@@ -365,7 +365,7 @@ impl App {
         root.append(&label("Time format", &["settings-label", "settings-gap"]));
         let chosen = self.time_format();
         let mut time_group: Option<gtk::CheckButton> = None;
-        for format in TimeFormat::ALL {
+        for format in TimeFormat::ALL.into_iter().filter(|f| f.listed(chosen)) {
             let check = gtk::CheckButton::with_label(&format!(
                 "{} \u{b7} {}",
                 format.label(),

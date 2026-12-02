@@ -85,6 +85,12 @@ impl DateFormat {
         let sample = NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap_or(today);
         numeric(sample, self.order())
     }
+
+    /// Whether Settings lists it beside the `chosen` one: not the order
+    /// Automatic already reads in, unless it is the saved choice.
+    pub fn listed(self, chosen: Self) -> bool {
+        self == chosen || self == Self::Auto || self.order() != Self::Auto.order()
+    }
 }
 
 impl DateOrder {
@@ -182,6 +188,12 @@ impl TimeFormat {
             &chrono::NaiveTime::from_hms_opt(13, 45, 0).unwrap_or_default(),
             self.clock(),
         )
+    }
+
+    /// Whether Settings lists it beside the `chosen` one: not the clock
+    /// Automatic already reads in, unless it is the saved choice.
+    pub fn listed(self, chosen: Self) -> bool {
+        self == chosen || self == Self::Auto || self.clock() != Self::Auto.clock()
     }
 }
 
@@ -440,6 +452,34 @@ mod tests {
         assert_eq!(DateFormat::Mdy.example(nov_28()), "12/31/26");
         assert_eq!(DateOrder::Dmy.label(), DateFormat::Dmy.label());
         assert_eq!(DateFormat::Ymd.label(), "Year-Month-Day");
+    }
+
+    #[test]
+    fn settings_hide_the_option_automatic_already_uses_unless_chosen() {
+        let order = DateFormat::Auto.order();
+        let same = DateFormat::ALL[1..]
+            .iter()
+            .copied()
+            .find(|f| f.order() == order)
+            .unwrap();
+        let listed = |chosen| {
+            DateFormat::ALL
+                .into_iter()
+                .filter(|f| f.listed(chosen))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(DateFormat::Auto).len(), 3);
+        assert!(!listed(DateFormat::Auto).contains(&same));
+        assert_eq!(listed(same).len(), 4);
+        let clock = TimeFormat::Auto.clock();
+        let same = if clock == Clock::H24 {
+            TimeFormat::H24
+        } else {
+            TimeFormat::H12
+        };
+        assert!(!same.listed(TimeFormat::Auto));
+        assert!(same.listed(same));
+        assert!(TimeFormat::Auto.listed(same));
     }
 
     #[test]
