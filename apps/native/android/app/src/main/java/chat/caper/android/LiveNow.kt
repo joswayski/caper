@@ -1015,47 +1015,95 @@ private val DrawerFaceSize = 20.dp
 }
 
 /**
- * Phones, in a call, under any conversation's header: the call's channel, your call card's faces
- * ([VoiceStripFaces]), "Connecting…"/"Reconnecting…" until connected, the timer and Mute. Tapping
- * anything but Mute opens Browse, where the call card is.
+ * Phones, in a call, under any conversation's header. It reads like the account card's call drawer
+ * ([AttachedVoiceDrawer]): a live dot, the call's channel and timer over everyone's faces
+ * ([VoiceStripFaces]) and names (or "Connecting…"/"Calling…"), with Mute, Deafen and End call.
+ * Tapping anything but the controls opens Browse, where the call card is.
  */
 @Composable internal fun VoiceCallStrip(
     voice: VoiceState, account: Account?, sessionStartedAt: Long?, openBrowse: () -> Unit, modifier: Modifier = Modifier,
     /** Mute's action; the call service's by default. */
     toggleMute: (() -> Unit)? = null,
+    /** End call's action; the call service's by default. */
+    leave: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val count = voice.participants.size
     val phase = when (voice.phase) {
         VoiceState.Phase.CONNECTING -> "Connecting…"
         VoiceState.Phase.RECONNECTING -> "Reconnecting…"
         else -> null
     }
+    val pending = phase != null
     // Your DM call while nobody has joined: "Calling…", then "No answer".
     val ring = voice.ring?.takeIf { voice.phase == VoiceState.Phase.CONNECTED }
     // A DM's call is named by the DM (the peer or the group), a channel's by "#channel".
     val channel = if (voice.direct) voice.channelName.orEmpty() else "#${voice.channelName.orEmpty()}"
     val summary = if (voice.direct) "In a call with $channel" else "In voice in $channel"
-    VoiceStripFrame(modifier, openBrowse, "Show your call") {
-        Row(
-            Modifier.weight(1f).clearAndSetSemantics {
-                contentDescription = listOfNotNull(summary + if (count > 0) ", ${peopleCount(count)}" else "", phase ?: ring?.label).joinToString(". ")
-            },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val people = callFaceOrder(voice.participants, voice.selfId)
+    val names = liveRoomNames(people.map { if (it.id == voice.selfId) "You" else callName(it, voice, account) })
+    val detail = phase ?: ring?.label ?: if (count <= 1) "Just you" else names
+    val dot = if (pending) VoiceAmber else VoiceSessionGreen
+    Row(
+        modifier.entrance(MOTION_BASE, dy = (-4).dp).fillMaxWidth().height(60.dp)
+            .background(LiveCallSurface)
+            .background(Brush.verticalGradient(0f to if (pending) LiveCallAmberWash else LiveCallTopWash, 1f to Color.Transparent))
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawLine(if (pending) LiveCallAmberBorder else LiveCallBorder, Offset(0f, size.height - stroke / 2), Offset(size.width, size.height - stroke / 2), strokeWidth = stroke)
+            }
+            .padding(start = 14.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Column(
+            Modifier.weight(1f).fillMaxHeight()
+                .clickable(role = Role.Button, onClickLabel = "Show your call", onClick = openBrowse)
+                .clearAndSetSemantics {
+                    contentDescription = listOfNotNull(summary + if (count > 0) ", ${peopleCount(count)}" else "", phase ?: ring?.label).joinToString(". ")
+                },
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         ) {
-            Icon(painterResource(if (voice.direct) R.drawable.lucide_phone else R.drawable.lucide_audio_lines), null, Modifier.size(16.dp), tint = if (phase == null) VoiceSessionGreen else VoiceAmber)
-            Text(channel, Modifier.weight(1f, fill = false), color = Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (count > 0) VoiceStripFaces(voice, account)
-            phase?.let { Text(it, Modifier.weight(1f, fill = false), color = VoiceAmber, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                ?: ring?.let { Text(it.label, Modifier.weight(1f, fill = false), color = if (it == CallRing.NO_ANSWER) TextMuted else VoiceSessionGreen, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(Modifier.size(8.dp).drawBehind { drawCircle(dot.copy(alpha = 0.28f), radius = size.minDimension / 2 + 3.dp.toPx()) }.clip(CircleShape).background(dot))
+                Text(channel, Modifier.weight(1f, fill = false), color = Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                sessionStartedAt?.takeIf { voice.phase != VoiceState.Phase.CONNECTING }?.let {
+                    VoiceSessionTimer(it, color = if (voice.phase == VoiceState.Phase.RECONNECTING) TextMuted else VoiceSessionGreen)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (count > 0) VoiceStripFaces(voice, account)
+                Text(
+                    detail, color = if (pending) VoiceAmber else if (ring == CallRing.NO_ANSWER || ring == null) TextMuted else VoiceSessionGreen,
+                    fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        sessionStartedAt?.takeIf { voice.phase != VoiceState.Phase.CONNECTING }?.let { VoiceSessionTimer(it) }
-        CallMuteToggle(voice, toggleMute ?: { VoiceCallService.toggleMute(context) })
+        CallToggle(
+            voice.muted, if (voice.muted) R.drawable.lucide_mic_off else R.drawable.lucide_mic,
+            if (voice.muted) "Unmute microphone" else "Mute microphone", voice.monitoring, "Stop mic test to change mute", size = 42.dp,
+            onToggle = toggleMute ?: { VoiceCallService.toggleMute(context) },
+        )
+        CallToggle(
+            voice.deafened, if (voice.deafened) R.drawable.lucide_volume_x else R.drawable.lucide_headphones,
+            if (voice.deafened) "Undeafen audio" else "Deafen audio", voice.monitoring, "Stop mic test to change deafen", size = 42.dp,
+        ) { VoiceCallService.toggleDeafen(context) }
+        // The one solid control, so it never reads as another muted toggle.
+        LabelTooltip(if (voice.phase == VoiceState.Phase.CONNECTING) "Cancel join" else "End call") {
+            val interactions = remember { MutableInteractionSource() }
+            IconButton(
+                { Haptics.toggle(view, on = false); (leave ?: { VoiceCallService.stop(context) })() },
+                Modifier.keepsTaps().size(42.dp).background(LeaveRed, ControlShape),
+                interactionSource = interactions,
+            ) {
+                Icon(painterResource(R.drawable.lucide_phone_off), "Disconnect", Modifier.size(18.dp).iconMotion(IconMotion.Phone, interactions), tint = Color.White)
+            }
+        }
     }
 }
 
-private val StripFaceSize = 22.dp
+private val StripFaceSize = 20.dp
 
 /**
  * The strip's faces: your call card's people in its order (you, then join order), overlapping, up
@@ -1080,7 +1128,7 @@ private val StripFaceSize = 22.dp
                     Avatar(name, StripFaceSize, Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f)
                         .semantics { contentDescription = if (person.id == voice.selfId) "$name (you)" else name },
                         avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
-                        outline = BorderStroke(1.5.dp, VoiceStripSurface), voiceRing = true)
+                        outline = BorderStroke(1.5.dp, LiveCallSurface), voiceRing = true)
                 }
             }
         }

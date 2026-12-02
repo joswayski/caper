@@ -33,7 +33,11 @@ pub enum Part {
     Members,
     CloseMembers,
     Call,
+    /// Mute in your call's strip, or Join beside a live room.
     VoiceAction,
+    /// Deafen and End call, in your call's strip only.
+    StripDeafen,
+    StripLeave,
     /// A group DM's name menu: Group settings and Leave group, as web's.
     GroupSettings,
     LeaveGroup,
@@ -131,6 +135,10 @@ impl App {
                 || (self.c.direct.is_none() && self.channel_voice(self.c.channel).is_some()))
     }
 
+    fn strip_calling(&self) -> bool {
+        matches!(self.voice_card(), Some(Card::Call(_)))
+    }
+
     fn strip_action(&self) -> VPart {
         if matches!(self.voice_card(), Some(Card::Call(_))) {
             VPart::Mute
@@ -151,6 +159,9 @@ impl App {
                 parts.extend([Browse, Heading]);
                 if self.strip_shown() {
                     parts.extend([Call, VoiceAction]);
+                    if self.strip_calling() {
+                        parts.extend([StripDeafen, StripLeave]);
+                    }
                 }
                 if self.narrow.menu {
                     parts.push(Pins);
@@ -187,8 +198,13 @@ impl App {
                 36.0,
                 44.0,
             ),
+            // Your call: Mute, Deafen and End call; a live room: Join.
+            Call if self.strip_calling() => (0.0, HEADER_H, self.w - 160.0, STRIP_H),
             Call => (0.0, HEADER_H, self.w - 64.0, STRIP_H),
+            VoiceAction if self.strip_calling() => (self.w - 152.0, HEADER_H + 6.0, 44.0, 44.0),
             VoiceAction => (self.w - 56.0, HEADER_H + 6.0, 44.0, 44.0),
+            StripDeafen => (self.w - 104.0, HEADER_H + 6.0, 44.0, 44.0),
+            StripLeave => (self.w - 56.0, HEADER_H + 6.0, 44.0, 44.0),
         })
     }
 
@@ -211,6 +227,8 @@ impl App {
                 _ => "Browse voice channels".into(),
             },
             VoiceAction => self.voice_name(self.strip_action()),
+            StripDeafen => self.voice_name(VPart::Deafen),
+            StripLeave => "End call".into(),
             GroupSettings => "Group settings".into(),
             LeaveGroup => "Leave group".into(),
         }
@@ -287,6 +305,8 @@ impl App {
                 });
             }
             VoiceAction => self.voice_activate(self.strip_action()),
+            StripDeafen => self.voice_activate(VPart::Deafen),
+            StripLeave => self.voice_activate(VPart::Leave),
             GroupSettings | LeaveGroup => {
                 self.narrow.menu = false;
                 let id = self
@@ -539,6 +559,58 @@ impl App {
         None
     }
 
+    /// Mute or Deafen in your call's strip: the drawer's soft control, soft red while on.
+    fn strip_toggle(&self, dc: &ID2D1DeviceContext, p: Part, icon: Icon, on: bool) -> Result<()> {
+        let Some((x, y, w, h)) = self.narrow_rect(p) else {
+            return Ok(());
+        };
+        let r = rect(x, y, x + w, y + h);
+        let (fill, alpha) = if on {
+            (crate::theme::voice_off(), 0.16)
+        } else if crate::theme::is_light() {
+            (
+                0x0F172A,
+                if self.narrow.hover == Some(p) {
+                    0.09
+                } else {
+                    0.05
+                },
+            )
+        } else {
+            (
+                0xFFFFFF,
+                if self.narrow.hover == Some(p) {
+                    0.115
+                } else {
+                    0.065
+                },
+            )
+        };
+        fill_round(dc, r, RADIUS, &unsafe {
+            dc.CreateSolidColorBrush(&gfx::color(fill, alpha), None)?
+        });
+        if self.narrow.focus == Some(p) {
+            stroke_round(
+                dc,
+                rect(x + 1.0, y + 1.0, x + w - 1.0, y + h - 1.0),
+                RADIUS,
+                &self.g.brushes.terracotta,
+            );
+        }
+        icons::draw(
+            dc,
+            icon,
+            rect(x + 12.0, y + 12.0, x + 32.0, y + 32.0),
+            if on {
+                crate::theme::voice_off()
+            } else {
+                crate::theme::text()
+            },
+            if self.narrow_enabled(p) { 1.0 } else { 0.4 },
+        );
+        Ok(())
+    }
+
     fn narrow_button(
         &self,
         dc: &ID2D1DeviceContext,
@@ -682,44 +754,109 @@ impl App {
                 self.draw_call(&self.g, dc, 0.0)?;
             }
             if self.strip_shown() {
-                unsafe {
-                    dc.FillRectangle(
-                        &rect(0.0, HEADER_H, self.w, HEADER_H + STRIP_H),
-                        &self.g.solid(crate::theme::accent_surface())?,
-                    );
+                let calling = self.strip_calling();
+                let strip = rect(0.0, HEADER_H, self.w, HEADER_H + STRIP_H);
+                let call = match self.voice_card() {
+                    Some(Card::Call(c)) => Some(c),
+                    _ => None,
+                };
+                // "Calling…" is connected; only connection progress turns the strip amber.
+                let pending = call.as_ref().is_some_and(|c| c.status.is_some());
+                if calling {
+                    // Your call, as the account card's call drawer draws it.
+                    unsafe {
+                        dc.FillRectangle(&strip, &self.g.solid(crate::call::live_card())?);
+                        dc.PushAxisAlignedClip(&strip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    }
+                    crate::call::draw_live_wash(
+                        dc,
+                        rect(-24.0, HEADER_H - 24.0, self.w + 24.0, HEADER_H + STRIP_H),
+                        pending,
+                    )?;
+                    unsafe { dc.PopAxisAlignedClip() };
+                    let (line, alpha) = crate::call::live_card_border(pending);
+                    unsafe {
+                        dc.FillRectangle(
+                            &rect(0.0, HEADER_H + STRIP_H - 1.0, self.w, HEADER_H + STRIP_H),
+                            &dc.CreateSolidColorBrush(&gfx::color(line, alpha), None)?,
+                        );
+                    }
+                } else {
+                    unsafe {
+                        dc.FillRectangle(&strip, &self.g.solid(crate::theme::accent_surface())?);
+                    }
                 }
-                let (label, detail, icon) = match self.voice_card() {
-                    Some(Card::Call(c)) => (
-                        format!("#{}", c.channel),
-                        format!(
-                            "{} {}",
-                            c.status.unwrap_or_default(),
-                            c.timer.unwrap_or_default()
-                        ),
-                        if c.muted { Icon::MicOff } else { Icon::Mic },
-                    ),
-                    _ => (
+                let (label, detail) = match &call {
+                    Some(c) => (c.channel.clone(), String::new()),
+                    None => (
                         self.channel_voice(self.c.channel)
                             .map(|(n, _)| format!("{n} talking"))
                             .unwrap_or_default(),
                         "Join voice".into(),
-                        Icon::Headphones,
                     ),
                 };
-                icons::draw(
-                    dc,
-                    Icon::AudioLines,
-                    rect(12.0, HEADER_H + 18.0, 32.0, HEADER_H + 38.0),
-                    crate::theme::text_muted(),
-                    1.0,
-                );
-                self.narrow_label(
-                    dc,
-                    &label,
-                    (42.0, HEADER_H + 5.0, self.w - 112.0, 24.0),
-                    false,
-                )?;
-                let calling = matches!(self.voice_card(), Some(Card::Call(_)));
+                let text_left = if calling { 30.0 } else { 42.0 };
+                if calling {
+                    let dot = if pending {
+                        0xD8A64F
+                    } else {
+                        crate::theme::voice_green()
+                    };
+                    unsafe {
+                        dc.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: windows_numerics::Vector2 {
+                                    X: 18.0,
+                                    Y: HEADER_H + 17.0,
+                                },
+                                radiusX: 4.0,
+                                radiusY: 4.0,
+                            },
+                            &self.g.solid(dot)?,
+                        );
+                    }
+                } else {
+                    icons::draw(
+                        dc,
+                        Icon::AudioLines,
+                        rect(12.0, HEADER_H + 18.0, 32.0, HEADER_H + 38.0),
+                        crate::theme::text_muted(),
+                        1.0,
+                    );
+                }
+                let room = (self.narrow_rect(Part::Call).map_or(self.w, |r| r.2) - text_left - 8.0)
+                    .max(0.0);
+                // The room's name, then its time in green right after it.
+                let title =
+                    self.g
+                        .layout(&gfx::wide(&label), &self.g.formats.channel, room.max(1.0))?;
+                let title_w = gfx::metrics(&title).width.min(room);
+                self.narrow_label(dc, &label, (text_left, HEADER_H + 5.0, room, 24.0), false)?;
+                if let Some(timer) = call
+                    .as_ref()
+                    .filter(|c| c.status != Some("Connecting\u{2026}"))
+                    .and_then(|c| c.timer.clone())
+                {
+                    let l = self
+                        .g
+                        .layout(&gfx::wide(&timer), &self.g.formats.time, 80.0)?;
+                    let x = text_left + title_w + 7.0;
+                    if x + gfx::metrics(&l).width <= text_left + room {
+                        text::draw(
+                            dc,
+                            &l,
+                            x,
+                            HEADER_H + 5.0 + (24.0 - gfx::metrics(&l).height) / 2.0,
+                            &self.g.solid(
+                                if call.as_ref().is_some_and(|c| c.status.is_some()) {
+                                    crate::theme::text_muted()
+                                } else {
+                                    crate::theme::voice_green()
+                                },
+                            )?,
+                        );
+                    }
+                }
                 let channel = self.live.as_ref().and_then(|l| {
                     if calling {
                         l.voice.state.active_channel().map(str::to_owned)
@@ -732,16 +869,40 @@ impl App {
                     .zip(self.live.as_ref())
                     .map(|(id, l)| l.voice_people(id))
                     .unwrap_or_default();
-                let slots = people.len().min(if calling { 5 } else { 2 });
-                let mut left = 42.0;
+                // Your call: everyone's names, you as "You", or how the call stands.
+                let detail = match &call {
+                    Some(c) => c.status.or(c.ring).map(str::to_owned).unwrap_or_else(|| {
+                        let own = self.live.as_ref().map(|l| l.voice.self_id.as_str());
+                        let names: Vec<&str> = people
+                            .iter()
+                            .map(|p| {
+                                if Some(p.id.as_str()) == own {
+                                    "You"
+                                } else {
+                                    p.name.as_str()
+                                }
+                            })
+                            .collect();
+                        if names.len() <= 1 {
+                            "Just you".into()
+                        } else {
+                            caper_client::voice::room_names(&names)
+                        }
+                    }),
+                    None => detail,
+                };
+                let slots = people.len().min(if calling { 3 } else { 2 });
+                let step = if calling { 15.0 } else { 24.0 };
+                let mut left = text_left - if calling { 2.0 } else { 0.0 };
                 for (i, p) in people.iter().take(slots).enumerate() {
                     if i + 1 == slots && people.len() > slots {
                         self.narrow_label(
                             dc,
                             &format!("+{}", people.len() - i),
-                            (left, HEADER_H + 30.0, 26.0, 20.0),
+                            (left + 3.0, HEADER_H + 30.0, 26.0, 20.0),
                             true,
                         )?;
+                        left += 20.0;
                     } else {
                         let speaking = self
                             .live
@@ -756,21 +917,62 @@ impl App {
                             speaking,
                         )?;
                     }
-                    left += 24.0;
+                    left += step;
                 }
+                if calling && slots > 0 {
+                    left += 6.0;
+                }
+                let detail_w =
+                    self.narrow_rect(Part::Call).map_or(self.w, |r| r.2) - 8.0 - left - 4.0;
                 self.narrow_label(
                     dc,
                     &detail,
-                    (
-                        left + 4.0,
-                        HEADER_H + 29.0,
-                        (self.w - 66.0 - left).max(0.0),
-                        22.0,
-                    ),
+                    (left + 4.0, HEADER_H + 29.0, detail_w.max(0.0), 22.0),
                     true,
                 )?;
                 if calling {
-                    self.narrow_button(dc, Part::VoiceAction, icon, None)?;
+                    let c = call.as_ref();
+                    let (muted, deafened) = c.map_or((false, false), |c| (c.muted, c.deafened));
+                    self.strip_toggle(
+                        dc,
+                        Part::VoiceAction,
+                        if muted { Icon::MicOff } else { Icon::Mic },
+                        muted,
+                    )?;
+                    self.strip_toggle(
+                        dc,
+                        Part::StripDeafen,
+                        if deafened {
+                            Icon::VolumeX
+                        } else {
+                            Icon::Headphones
+                        },
+                        deafened,
+                    )?;
+                    // End call is the one solid control, so it never reads as another muted toggle.
+                    if let Some((x, y, w, h)) = self.narrow_rect(Part::StripLeave) {
+                        fill_round(
+                            dc,
+                            rect(x, y, x + w, y + h),
+                            RADIUS,
+                            &self.g.solid(crate::theme::voice_off())?,
+                        );
+                        icons::draw(
+                            dc,
+                            Icon::PhoneOff,
+                            rect(x + 12.0, y + 12.0, x + 32.0, y + 32.0),
+                            0xFFFFFF,
+                            1.0,
+                        );
+                        if self.narrow.focus == Some(Part::StripLeave) {
+                            stroke_round(
+                                dc,
+                                rect(x + 1.0, y + 1.0, x + w - 1.0, y + h - 1.0),
+                                RADIUS,
+                                &self.g.brushes.terracotta,
+                            );
+                        }
+                    }
                 } else if let Some((x, y, w, h)) = self.narrow_rect(Part::VoiceAction) {
                     let action = self.g.solid(crate::theme::action())?;
                     fill_round(

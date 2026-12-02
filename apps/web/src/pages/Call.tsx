@@ -2273,9 +2273,10 @@ export default function Call({
     </section>
   );
   /**
-   * Phones show the conversation without the sidebar, so a slim strip under its
-   * header carries voice: your call (tap to open Browse, where its card is, or mute
-   * in place), or the open channel's live room with Join.
+   * Phones show the conversation without the sidebar, so a strip under its header
+   * carries voice. Your call reads like the account card's call drawer: the room and
+   * its time, everyone in it, and Mute, Deafen and End call in place; tapping it
+   * opens Browse. Otherwise it shows the open channel's live room with Join.
    */
   const voiceStrip = (() => {
     if (!narrow || !onNavigationToggle) return null;
@@ -2283,29 +2284,37 @@ export default function Call({
       const { people, startedAt } = callPeople();
       const name = voiceChannelName ?? "general";
       const place = voiceChannel?.direct ? name : `#${name}`;
-      // The card's faces in the card's order, folding sooner: the strip has one line.
       const { shown, hidden } = callCardFaces(people, STRIP_FACES);
+      const joining = state.phase === "joining";
+      const names = people.map((person) => (person.id === state.selfId ? "You" : personName(person)));
+      const detail = callStatusText() ?? (people.length <= 1 ? "Just you" : liveNames(names));
       return (
-        // Keyed apart from the Join strip, so its Join never becomes this Mute (keeping focus).
-        <div key="call" className="voice-strip" data-phase={state.phase}>
+        // Keyed apart from the Join strip, so its Join never becomes these controls (keeping focus).
+        <div key="call" className="voice-strip voice-strip-call live-call" data-phase={state.phase}>
           <button
             type="button"
             className="voice-strip-open"
             aria-label={`Your call in ${place}, ${people.length} ${people.length === 1 ? "person" : "people"}. Open Browse.`}
             onClick={onNavigationToggle}
           >
-            <AudioLines className="live-wave" aria-hidden="true" />
-            <strong>{place}</strong>
-            <span className="live-stack" aria-hidden="true">
-              {shown.map(liveFace)}
-              {hidden.length > 0 && <span className="live-chip">+{hidden.length}</span>}
+            <span className="voice-strip-title">
+              <span className="live-dot" aria-hidden="true" />
+              <strong>{place}</strong>
+              {joining ? connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
             </span>
-            <span className="voice-strip-detail">
-              {connected ? (ringText ?? "") : state.phase === "joining" ? "Connecting…" : "Reconnecting…"}
+            <span className="voice-strip-people">
+              <span className="live-stack" aria-hidden="true">
+                {shown.map(liveFace)}
+                {hidden.length > 0 && <span className="live-chip">+{hidden.length}</span>}
+              </span>
+              <span className="voice-strip-detail">{detail}</span>
             </span>
-            {startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
           </button>
-          {muteToggle}
+          <div className="voice-strip-actions">
+            {muteToggle}
+            {deafenToggle}
+            {cardLeaveControl}
+          </div>
         </div>
       );
     }

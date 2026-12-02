@@ -919,15 +919,29 @@ final class NativeNotificationError: UIStackView {
     override func didMoveToWindow() { super.didMoveToWindow(); if window != nil { observer.start { [weak self] in self?.text.text = self?.model.notificationError } } else { observer.stop() } }
 }
 
+/// Phones: the strip under the conversation's header. Your call reads like the
+/// account card's call drawer (the room and its time over everyone in it, with
+/// Mute, Deafen and End call); otherwise it shows the channel's live room and Join.
 final class NativeVoiceStripController: UIViewController {
     private let model: AppModel
     private let browse: () -> Void
     private let observer = ModelObserver()
     private let body = UIStackView()
+    private let dot = UIView()
     private let open = UIButton(type: .system)
     private let faces = UIStackView()
-    private let clock = UIKitStyle.label(size: 11, color: UIColor(CaperTheme.voiceSessionGreen))
-    private lazy var mute = IconButton(icon: "mic", label: "Mute microphone", side: 44) { [model] in VoicePresentation.toggleMute(model.voice) }
+    private let detail = UIKitStyle.label(size: 12, color: UIKitStyle.muted)
+    private let clock = UIKitStyle.label(size: 11, weight: .bold, color: UIColor(CaperTheme.voiceSessionGreen))
+    private lazy var mute = IconButton(icon: "mic", label: "Mute microphone", side: 42) { [model] in VoicePresentation.toggleMute(model.voice) }
+    private lazy var deafen = IconButton(icon: "headphones", label: "Deafen audio", side: 42) { [model] in VoicePresentation.toggleDeafen(model.voice) }
+    /// The one solid control, so it never reads as another muted toggle.
+    private lazy var leave: IconButton = {
+        let button = IconButton(icon: "phone-off", label: "Disconnect", size: 18, side: 42) { [model] in VoicePresentation.leave(model) }
+        button.tintColor = .white
+        button.backgroundColor = UIKitStyle.voiceOff
+        button.layer.cornerRadius = CaperTheme.Radius.control
+        return button
+    }()
     private lazy var join = CaperButton("Join", kind: .primary, size: 12) { [weak self] in
         guard let self, let channel = Self.channel(model) else { return }; ChannelVoiceAction(model: model, channel: channel).join()
     }
@@ -949,24 +963,38 @@ final class NativeVoiceStripController: UIViewController {
     static func inVoice(_ model: AppModel) -> Int { channel(model).map { VoicePresentation.occupants(model, channelID: $0.id).count } ?? 0 }
     override func loadView() {
         view = UIView(); view.translatesAutoresizingMaskIntoConstraints = false
-        view.backgroundColor = CaperTheme.themed(0x1A2622, 0xEEF5E9); view.clipsToBounds = true
+        view.clipsToBounds = true
         view.accessibilityIdentifier = "voice-strip"
-        body.spacing = 6; body.alignment = .center; body.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(body)
-        [open, faces, clock, mute, join].forEach(body.addArrangedSubview)
-        faces.spacing = -6; open.titleLabel?.font = UIKitStyle.font(13, .bold); open.titleLabel?.lineBreakMode = .byTruncatingTail
+        dot.layer.cornerRadius = 4; dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8)])
+        open.titleLabel?.font = UIKitStyle.font(14, .bold); open.titleLabel?.lineBreakMode = .byTruncatingTail
         open.contentHorizontalAlignment = .leading; open.tintColor = UIKitStyle.text
-        open.setImage(UIKitStyle.icon("volume-2")?.resized(to: 14), for: .normal)
         open.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        open.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        open.setContentHuggingPriority(.required, for: .horizontal)
         open.addAction(UIAction { [browse] _ in if !SwipeTapGuard.swiping { browse() } }, for: .primaryActionTriggered)
+        clock.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let title = UIStackView(arrangedSubviews: [dot, open, clock, UIView()]); title.spacing = 7; title.alignment = .center
+        faces.spacing = -5; faces.alignment = .center
+        detail.lineBreakMode = .byTruncatingTail; detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let people = UIStackView(arrangedSubviews: [faces, detail]); people.spacing = 7; people.alignment = .center
+        let left = UIStackView(arrangedSubviews: [title, people]); left.axis = .vertical; left.spacing = 2; left.alignment = .leading
+        left.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        left.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // The whole left side opens Browse, as its title does.
+        left.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openBrowse)))
+        body.spacing = 6; body.alignment = .center; body.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(body)
+        [left, mute, deafen, leave, join].forEach(body.addArrangedSubview)
+        for button in [mute, deafen] { button.layer.cornerRadius = CaperTheme.Radius.control; button.layer.borderWidth = 1 }
         join.addAction(UIAction { [model] _ in if let channel = Self.channel(model) { model.prepareVoiceJoin(channel: channel) } }, for: .touchDown)
-        mute.accessibilityIdentifier = "voice-strip-mute"; join.accessibilityIdentifier = "voice-strip-join"
+        mute.accessibilityIdentifier = "voice-strip-mute"; deafen.accessibilityIdentifier = "voice-strip-deafen"
+        leave.accessibilityIdentifier = "voice-strip-leave"; join.accessibilityIdentifier = "voice-strip-join"
         height = view.heightAnchor.constraint(equalToConstant: 0); height.isActive = true
         NSLayoutConstraint.activate([
-            body.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 13), body.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
-            body.centerYAnchor.constraint(equalTo: view.centerYAnchor), body.heightAnchor.constraint(equalToConstant: 56),
+            body.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), body.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            body.centerYAnchor.constraint(equalTo: view.centerYAnchor), body.heightAnchor.constraint(equalToConstant: 60),
         ])
     }
+    @objc private func openBrowse() { if open.isEnabled, !SwipeTapGuard.swiping { browse() } }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated); observer.start { [weak self] in self?.render() }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateClock() } }
@@ -986,31 +1014,58 @@ final class NativeVoiceStripController: UIViewController {
         let own = VoicePresentation.active(model.voice) && model.voice.context != nil
         let occupants = channel.map { VoicePresentation.occupants(model, channelID: $0.id) } ?? []
         let visible = own || !occupants.isEmpty
-        height.constant = visible ? 56 : 0; view.accessibilityElementsHidden = !visible
-        open.isEnabled = own; mute.isHidden = !own; join.isHidden = own; clock.isHidden = !own || view.bounds.width < 360
+        height.constant = visible ? 60 : 0; view.accessibilityElementsHidden = !visible
+        let pending = own ? VoicePresentation.status(model.voice) : nil
+        // "Calling…" is connected; only connection progress turns the strip amber.
+        let connected = !own || VoicePresentation.pending(model.voice) == nil
+        // The call drawer's wash: green once connected, amber while connecting.
+        view.backgroundColor = own
+            ? (connected ? CaperTheme.themed(0x16241B, 0xE9F5EC) : CaperTheme.themed(0x241F14, 0xF8F0E1))
+            : CaperTheme.themed(0x1A2622, 0xEEF5E9)
+        dot.isHidden = !own
+        dot.backgroundColor = connected ? UIColor(CaperTheme.voiceSessionGreen) : UIColor(red: 0.85, green: 0.65, blue: 0.31, alpha: 1)
+        open.isEnabled = own; [mute, deafen, leave].forEach { $0.isHidden = !own }; join.isHidden = own; clock.isHidden = !own
+        let people = VoicePresentation.people(model)
         if own, let context = model.voice.context {
-            let pending = VoicePresentation.status(model.voice)
-            open.setTitle(" \(context.label)\(pending.map { " · \($0)" } ?? "")", for: .normal)
-            open.accessibilityLabel = context.direct ? "Call with \(context.channelName)" : "Voice in #\(context.channelName)"; open.accessibilityValue = [pending, LiveNow.people(VoicePresentation.people(model).count)].compactMap { $0 }.joined(separator: ", ")
+            open.setTitle(context.label, for: .normal)
+            open.accessibilityLabel = context.direct ? "Call with \(context.channelName)" : "Voice in #\(context.channelName)"; open.accessibilityValue = [pending, LiveNow.people(people.count)].compactMap { $0 }.joined(separator: ", ")
             open.accessibilityIdentifier = "voice-strip-open"
+            let names = people.map { $0.isSelf ? "You" : $0.name }
+            detail.text = pending ?? (people.count <= 1 ? "Just you" : LiveNow.names(names))
+            detail.textColor = connected ? UIKitStyle.muted : UIColor(red: 0.85, green: 0.67, blue: 0.36, alpha: 1)
         } else {
             // A DM's call reads "2 in call", beside its Join.
             let summary = channel?.spaceId.isEmpty == true ? DirectCall.inCall(occupants.count) : "\(occupants.count) talking"
-            open.setTitle(" \(summary)", for: .normal); open.accessibilityLabel = summary; open.accessibilityValue = nil; open.accessibilityIdentifier = "voice-strip-count"
+            open.setTitle(summary, for: .normal); open.accessibilityLabel = summary; open.accessibilityValue = nil; open.accessibilityIdentifier = "voice-strip-count"
+            detail.text = LiveNow.names(occupants.map(\.name)); detail.textColor = UIKitStyle.muted
             if let channel { let action = ChannelVoiceAction(model: model, channel: channel); join.setTitle(action.title); join.isEnabled = action.enabled; join.accessibilityLabel = action.description; join.accessibilityHint = action.help }
         }
+        let controlFill = UIColor(VoicePresentation.callControlFill)
+        let controlBorder = UIColor(VoicePresentation.callTrayBorder).cgColor
         mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic")?.resized(to: 18), for: .normal)
         mute.accessibilityLabel = model.voice.muted ? "Unmute microphone" : "Mute microphone"; mute.accessibilityValue = model.voice.muted ? "Muted" : "On"
         mute.isEnabled = !model.voice.speakBlocked; mute.accessibilityHint = model.voice.speakBlocked ? VoiceClient.speakBlockedHelp : nil
-        let people = VoicePresentation.people(model)
-        let faceData: [(String, String, Int?, CaperPicture?)] = own ? people.map { ($0.id, $0.name, $0.avatarID, $0.picture) } : occupants.prefix(2).map { ($0.id, $0.name, $0.avatarId, $0.avatarPicture) }
-        let slots = view.bounds.width >= 460 ? 5 : view.bounds.width >= 360 ? 3 : 2
-        let key = [String(slots)] + faceData.map { "\($0.0)|\($0.1)|\(String(describing: $0.2))|\(String(describing: $0.3))" }
+        deafen.setImage(UIKitStyle.icon(model.voice.deafened ? "headphone-off" : "headphones")?.resized(to: 18), for: .normal)
+        deafen.accessibilityLabel = model.voice.deafened ? "Undeafen audio" : "Deafen audio"; deafen.accessibilityValue = model.voice.deafened ? "Deafened" : "On"
+        for (button, off) in [(mute, model.voice.muted), (deafen, model.voice.deafened)] {
+            button.tintColor = off ? UIKitStyle.voiceOff : UIKitStyle.text
+            button.backgroundColor = off ? UIKitStyle.voiceOff.withAlphaComponent(0.16) : controlFill
+            button.layer.borderColor = off ? UIKitStyle.voiceOff.withAlphaComponent(0.28).cgColor : controlBorder
+        }
+        let faceData: [(String, String, Int?, CaperPicture?, Bool)] = own ? people.map { ($0.id, $0.name, $0.avatarID, $0.picture, $0.speaking) } : occupants.map { ($0.id, $0.name, $0.avatarId, $0.avatarPicture, false) }
+        let slots = view.bounds.width >= 460 ? 5 : 3
+        let key = [String(slots), String(own && connected)] + faceData.map { "\($0.0)|\($0.1)|\(String(describing: $0.2))|\(String(describing: $0.3))|\($0.4)" }
         if key != faceKey {
             faceKey = key; faces.arrangedSubviews.forEach { $0.removeFromSuperview() }
             let split = LiveNow.fold(faceData, slots: slots)
-            for item in split.shown { let avatar = AvatarView(side: 24); avatar.show(name: item.1, avatarID: item.2, picture: item.3); faces.addArrangedSubview(avatar) }
-            if !split.folded.isEmpty { faces.addArrangedSubview(UIKitStyle.label("+\(split.folded.count)", size: 11, weight: .bold)) }
+            for item in split.shown {
+                let avatar = AvatarView(side: 20); avatar.show(name: item.1, avatarID: item.2, picture: item.3)
+                // A ring in the strip's colour keeps overlapping faces apart; a speaker's turns green.
+                avatar.layer.borderWidth = item.4 ? 2 : 1.5
+                avatar.layer.borderColor = item.4 ? UIColor(CaperTheme.voiceSessionGreen).cgColor : view.backgroundColor?.cgColor
+                faces.addArrangedSubview(avatar)
+            }
+            if !split.folded.isEmpty { faces.addArrangedSubview(UIKitStyle.label("+\(split.folded.count)", size: 10, weight: .bold)) }
         }
         updateClock()
     }

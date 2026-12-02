@@ -1130,8 +1130,8 @@ try {
             return [strip.querySelector('strong').textContent, !!strip.querySelector('[role="timer"]'),
               strip.querySelector('.live-toggle').getAttribute('aria-label'), strip.querySelectorAll('.live-avatar').length,
               strip.querySelector('.voice-strip-detail').textContent, !!document.querySelector('.navigation-open')];`),
-          ["#alpha", true, "Unmute microphone", 3, "", false],
-          "Joining keeps the conversation, under your call's strip: everyone's faces, no speaker's name",
+          ["#alpha", true, "Unmute microphone", 3, "You, Maya and Alex", false],
+          "Joining keeps the conversation, under your call's strip: everyone's faces and names",
         );
         assert.deepEqual(
           evaluate(`return ${faceIds(".voice-strip .live-avatar")};`),

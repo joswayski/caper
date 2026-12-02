@@ -2992,6 +2992,113 @@ button.voice-strip-open {
   color: var(--error-text);
   background: rgb(var(--accent-bright-rgb) / 0.16);
 }
+/* Your call, as the call drawer draws it: the room and its time over everyone
+   in it, with Mute, Deafen and End call beside them. Amber while connecting. */
+.voice-strip.voice-strip-call {
+  min-height: 60px;
+  gap: 8px;
+  padding: 6px 10px 6px 4px;
+  border-bottom: 1px solid var(--live-call-border);
+  background:
+    radial-gradient(120% 110% at 8% 0%, var(--live-call-glow) 0%, transparent 62%),
+    linear-gradient(180deg, var(--live-call-top) 0%, var(--live-call) 72%);
+}
+.voice-strip.voice-strip-call:not([data-phase="connected"]) {
+  border-bottom-color: var(--live-call-border-amber);
+  background:
+    radial-gradient(120% 110% at 8% 0%, var(--live-call-glow-amber) 0%, transparent 62%),
+    linear-gradient(180deg, var(--live-call-top-amber) 0%, var(--live-call) 72%);
+}
+.voice-strip-call .voice-strip-open {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 6px;
+}
+.voice-strip-title,
+.voice-strip-people {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.voice-strip-title > strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.86rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.voice-strip-title > .voice-session-timer {
+  flex: none;
+  color: var(--voice-session-green);
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.voice-strip-call[data-phase="reconnecting"] .voice-strip-title > .voice-session-timer {
+  color: var(--text-muted);
+}
+/* The faces overlap here, as on live channels; a speaker's ring still shows. */
+.voice-strip-call .live-stack > .live-avatar {
+  width: 20px;
+  height: 20px;
+}
+.voice-strip-call .live-stack > .live-avatar + .live-avatar,
+.voice-strip-call .live-stack > .live-chip {
+  margin-left: -5px;
+}
+.voice-strip-call .live-stack > .live-chip {
+  height: 20px;
+  min-width: 20px;
+  font-size: 0.6rem;
+  box-shadow: 0 0 0 2px var(--live-face-gap);
+}
+.voice-strip-call .voice-strip-detail {
+  font-size: 0.74rem;
+  font-weight: 500;
+}
+.voice-strip-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.voice-strip-actions :is(.voice-icon-button, .voice-leave) {
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--live-ctrl-border);
+  border-radius: var(--radius);
+  color: var(--text);
+  background: var(--live-ctrl-bg);
+}
+.voice-strip-actions .voice-icon-button.active {
+  color: var(--voice-off);
+  border-color: rgb(235 82 101 / 26%);
+  background: var(--voice-off-wash);
+}
+/* End call is the one solid control, so it never reads as another muted toggle. */
+.voice-strip-actions .voice-leave {
+  display: inline-grid;
+  place-items: center;
+  border-color: var(--danger);
+  color: var(--on-danger);
+  background: var(--danger);
+}
+.voice-strip-actions .voice-leave.live-leave-cancel {
+  width: auto;
+  display: inline-flex;
+  gap: 5px;
+  padding: 0 11px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.voice-strip-actions :is(.voice-icon-button, .voice-leave) svg {
+  width: 18px;
+  height: 18px;
+}
 @media (max-width: 760px) {
   .live-everyone {
     left: 0;
@@ -3364,7 +3471,9 @@ button.voice-strip-open {
 .voice-panel[data-voice]:not([data-voice="connected"]) {
   border-color: color-mix(in srgb, #d8a64f 34%, var(--border));
 }
-.voice-drawer {
+/* The call drawer's colours, shared with the phone voice strip. */
+.voice-drawer,
+.voice-strip-call {
   --live-call: #121615;
   --live-call-top: rgb(76 201 112 / 14%);
   --live-call-glow: rgb(99 142 70 / 16%);
@@ -3379,6 +3488,8 @@ button.voice-strip-open {
   --live-leave-border: rgb(235 82 101 / 24%);
   --live-face-gap: var(--live-call);
   --live-ring: var(--voice-session-green);
+}
+.voice-drawer {
   display: grid;
   gap: 6px;
   padding: 9px 10px;
@@ -3388,7 +3499,7 @@ button.voice-strip-open {
     linear-gradient(180deg, var(--live-call-top) 0%, var(--live-call) 72%);
   animation: live-arrive var(--motion-base) var(--ease-out);
 }
-:root[data-appearance="light"] .voice-drawer {
+:root[data-appearance="light"] :is(.voice-drawer, .voice-strip-call) {
   --live-call: #f5fbf6;
   --live-call-top: rgb(35 135 66 / 10%);
   --live-call-glow: rgb(86 125 59 / 10%);

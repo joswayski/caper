@@ -188,10 +188,13 @@ headphones join ("Join voice in #x" / "Switch voice to #x"). Fine pointers revea
 it on hover or keyboard focus; touch clients and Rust desktop at 760px or
 narrower show it dimmed with a 44px target on quiet rows and hide it on live
 rows. The conversation header carries no voice; "N members · M in voice" stays
-beneath channel names where shown. On phones, every conversation adds a 56px
-strip under its header: your call (channel, up to five faces or four and "+N",
-connection state, timer and a 44px Mute; the rest opens Browse), or, out of a
-call, the open channel's live room with Join. Mic, deafen and device settings
+beneath channel names where shown. On phones, every conversation adds a strip
+under its header. In a call it is 60px and looks like the account card's call
+drawer (green, amber while connecting): a live dot, the channel and its timer
+over overlapping faces (the rest fold into "+N") and "You, Maya and Alex"
+(or the connection or ringing state), with Mute, Deafen and a solid red End
+call; the rest opens Browse. Out of a call it shows the open channel's live
+room with Join. Mic, deafen and device settings
 stay in the account bar, including before joining. Speaking rings appear only for
 your own call. Browsing other chats, spaces or DMs does not leave voice; voice
 ends when its own channel is left, deleted or revoked. Leave channel lives in the
