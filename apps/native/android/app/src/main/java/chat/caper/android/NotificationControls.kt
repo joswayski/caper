@@ -162,7 +162,7 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
             if (noun == "space") {
                 listOf(null to "Default (account)", true to "On", false to "Off").forEach { (value, label) ->
                     val current = override?.voiceStarted == value
-                    DropdownMenuItem(text = { Text("When voice starts: $label", fontSize = fontSize) },
+                    DropdownMenuItem(text = { Text("Voice call alerts: $label", fontSize = fontSize) },
                         onClick = { choose(OverrideChange.VoiceStarted(value)) }, enabled = enabled,
                         modifier = Modifier.semantics { selected = current },
                         leadingIcon = { MenuItemIcon(R.drawable.lucide_bell_ring) }, trailingIcon = { MenuCheck(current) })
@@ -313,9 +313,9 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     NotificationSaveError(state.notificationErrors[ACCOUNT_LEVEL_KEY]) { viewModel.dismissNotificationError(ACCOUNT_LEVEL_KEY) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(settings?.voiceStarted ?: true, viewModel::setVoiceStartedNotifications,
-            Modifier.semantics { contentDescription = "When voice starts in a space" },
+            Modifier.semantics { contentDescription = "When a voice call starts in a space" },
             enabled = settings != null)
-        Text("When voice starts in a space", fontSize = 13.sp)
+        Text("When a voice call starts in a space", fontSize = 13.sp)
     }
     NotificationSaveError(state.notificationErrors[VOICE_KEY]) { viewModel.dismissNotificationError(VOICE_KEY) }
     if (settings == null) {
@@ -381,7 +381,7 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
         Column(Modifier.weight(1f)) {
             Text("Do Not Disturb", color = if (enabled) Text else TextMuted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                if (label == null) "Pauses notifications on all your devices." else "On · $label",
+                if (label == null) "Pause notifications across all your devices." else "On · $label",
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 color = if (on && enabled) Text else TextMuted,
                 fontSize = 12.sp,

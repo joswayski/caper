@@ -76,7 +76,7 @@ impl AccountSettings {
 }
 
 /// What a failed Do Not Disturb change says.
-const PAUSE_ERROR: &str = "That change wasn’t saved. Try again.";
+const PAUSE_ERROR: &str = "Couldn’t save your changes. Try again.";
 
 /// Do Not Disturb's end label ("Until 3:45 PM"), or `None` while it is off.
 fn pause_label(notifications: &notifications::Notifications) -> Option<String> {
@@ -314,7 +314,7 @@ impl App {
 
         section(&root, "Appearance", !signed_in);
         let theme_note = label(
-            "Choose between Obsidian Dark and Paper Light.",
+            "Choose how Caper looks on this device.",
             &["muted", "small"],
         );
         theme_note.set_wrap(true);
@@ -352,7 +352,7 @@ impl App {
             if format == DateFormat::Auto {
                 let note = label(
                     &format!(
-                        "Using {}, from your system locale’s region (LC_TIME, or LANG).",
+                        "Using {} — follows your system locale.",
                         format.order().label()
                     ),
                     &["muted", "small"],
@@ -388,7 +388,7 @@ impl App {
             if format == TimeFormat::Auto {
                 let note = label(
                     &format!(
-                        "Using {}, from your system locale’s region (LC_TIME, or LANG).",
+                        "Using {} — follows your system locale.",
                         format.clock().label()
                     ),
                     &["muted", "small"],
@@ -421,7 +421,7 @@ impl App {
 
         let mut levels = Vec::new();
         let mut privacy = Vec::new();
-        let voice_started = gtk::CheckButton::with_label("When voice starts in a space");
+        let voice_started = gtk::CheckButton::with_label("When a voice call starts in a space");
         let notifications_status = label("", &["small"]);
         let privacy_status = label("", &["small"]);
         let blocked = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -535,8 +535,8 @@ impl App {
         section(&root, "Voice & audio", false);
         let voice_send = switch_row(
             &root,
-            "Send voice messages as soon as I stop recording",
-            "Off: a stopped recording waits in the composer with your text and files until you press Send.",
+            "Send voice messages immediately",
+            "Send as soon as you stop recording. When off, recordings stay in the composer so you can review them first.",
         );
         voice_send.set_active(self.voice_send_on_stop());
         let audio_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -565,7 +565,7 @@ impl App {
         let startup = switch_row(
             &root,
             "Launch at login",
-            "Open Caper when you sign in to your computer.",
+            "Automatically open Caper when you sign in to your computer.",
         );
         let startup_error = label("", &["error", "small"]);
         startup_error.set_wrap(true);
@@ -594,7 +594,7 @@ impl App {
 
         if signed_in {
             section(&root, "Privacy & blocked accounts", false);
-            root.append(&label("Who can start a DM with you", &["settings-label"]));
+            root.append(&label("Who can message you", &["settings-label"]));
             let mut group: Option<gtk::CheckButton> = None;
             for (value, title, detail) in DM_PRIVACY {
                 let check = gtk::CheckButton::with_label(title);
@@ -1006,7 +1006,7 @@ impl App {
     fn typing_section(self: &Rc<Self>, root: &gtk::Box) -> TypingSection {
         section(root, "Typing status", false);
         let hint = label(
-            "Add emoji and swap “is typing…” for a word of your own.",
+            "Add up to 3 emoji or replace “typing” with your own word.",
             &["muted", "small"],
         );
         hint.set_wrap(true);
@@ -1069,8 +1069,8 @@ impl App {
         chip_row.append(&add);
         root.append(&chip_row);
 
-        root.append(&label("Instead of “typing”", &["settings-label"]));
-        let verb: gtk::Entry = named("GtkEntry", "Instead of “typing”");
+        root.append(&label("Custom word", &["settings-label"]));
+        let verb: gtk::Entry = named("GtkEntry", "Custom word");
         verb.set_placeholder_text(Some("typing"));
         verb.set_max_length(typing_status::VERB_MAX as i32);
         let weak = Rc::downgrade(self);
@@ -1328,7 +1328,10 @@ impl App {
             dialog.dnd_switch.set_active(paused.is_some());
         }
         dialog.dnd_status.set_label(&paused.as_ref().map_or_else(
-            || "Pauses notifications on all your devices. Unread counts still update.".to_owned(),
+            || {
+                "Pause notifications across all your devices. Unread counts still update."
+                    .to_owned()
+            },
             |until| format!("On · {until}"),
         ));
         dialog.dnd_preset_box.set_visible(paused.is_none());

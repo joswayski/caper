@@ -2568,8 +2568,8 @@ final class CaperParityUITests: XCTestCase {
         let app = launch(fixture: "audio-recorded")
         app.descendants(matching: .any)["account-settings-menu"].tap()
         app.descendants(matching: .any)["Audio test"].tap()
-        assertStaticText("Only you can hear these tests.", in: app)
-        assertStaticText("Try your microphone", in: app)
+        assertStaticText("Audio tests run locally — only you can hear them.", in: app)
+        assertStaticText("Test your microphone", in: app)
         assertStaticText("TEST FIXTURE — completed local recording layout only; no microphone or playback.", in: app)
         XCTAssertTrue(app.buttons["local-mic-test"].exists)
         for title in ["Play natural", "Play enhanced", "Stop playback"] {
@@ -2677,7 +2677,7 @@ final class CaperParityUITests: XCTestCase {
         XCTAssertTrue(app.textFields["Sign-in code"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.windows.firstMatch.frame.contains(app.textFields["Sign-in code"].frame))
         XCTAssertEqual(staticTexts("WELCOME TO CAPER", in: app).count, 0)
-        assertStaticText("Enter the six-character code sent to owner@example.test. It expires in 10 minutes.", in: app)
+        assertStaticText("We sent a 6-character code to owner@example.test. It expires in 10 minutes.", in: app)
         XCTAssertTrue(app.buttons["Use a different email"].exists)
         let resend = app.buttons["login-resend-code"]
         XCTAssertTrue(resend.exists, "The code step offers Resend code")
@@ -3066,7 +3066,7 @@ final class CaperParityUITests: XCTestCase {
 
         XCTAssertTrue(app.descendants(matching: .any)["audio-preferences-sheet"].waitForExistence(timeout: 5))
         assertStaticText("Audio test", in: app, timeout: 2)
-        assertStaticText("Only you can hear these tests.", in: app, timeout: 2)
+        assertStaticText("Audio tests run locally — only you can hear them.", in: app, timeout: 2)
         XCTAssertTrue(app.buttons["speaker-test"].exists)
         let gain = app.sliders["Test speaker volume"]
         XCTAssertTrue(gain.waitForExistence(timeout: 2))

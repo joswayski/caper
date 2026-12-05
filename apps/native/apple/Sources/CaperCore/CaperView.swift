@@ -282,7 +282,7 @@ struct FirstSpaceView: View {
                 ActivityInboxEntry(model: model)
                 Text("Name your space").font(CaperTheme.font(28, weight: .bold)).padding(.top, 20)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Choose something you will recognize easily. You can always change it later!")
+                Text("Pick a name for your space. You can always change it later.")
                     .font(CaperTheme.font(14)).foregroundStyle(CaperTheme.muted).fixedSize(horizontal: false, vertical: true)
                 CaperField(title: "Space name", text: $name, placeholder: "Gaming nights").onSubmit(create)
                 Button(pending ? "Creating…" : "Create space", action: create)
@@ -8590,7 +8590,7 @@ private struct PrivacySheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Appearance").font(CaperTheme.font(13, weight: .bold))
-                    Text("Choose between Obsidian Dark and Paper Light.")
+                    Text("Choose how Caper looks on this device.")
                         .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
@@ -8610,7 +8610,7 @@ private struct PrivacySheet: View {
                     dateFormatSection
                     timeFormatSection
                     Rectangle().fill(CaperTheme.border).frame(height: 1).padding(.vertical, 6)
-                    Text("Who can start a DM with you").font(CaperTheme.font(13, weight: .bold))
+                    Text("Who can message you").font(CaperTheme.font(13, weight: .bold))
                     VStack(spacing: 0) {
                         ForEach(DirectMessagePrivacy.allCases) { option in
                             let selected = model.directMessagePrivacy == option
@@ -8635,7 +8635,7 @@ private struct PrivacySheet: View {
                         }
                     }
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Who can start a DM with you")
+                    .accessibilityLabel("Who can message you")
                     if model.directMessagePrivacy == nil && model.privacyError == nil {
                         Text("Loading…").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
                     }
@@ -8646,7 +8646,7 @@ private struct PrivacySheet: View {
                     Rectangle().fill(CaperTheme.border).frame(height: 1).padding(.vertical, 6)
                     Text("Blocked accounts").font(CaperTheme.font(13, weight: .bold))
                     if model.blockedAccounts.isEmpty {
-                        Text(model.blocksLoaded ? "You haven't blocked anyone." : model.blocksError ?? "Loading…")
+                        Text(model.blocksLoaded ? "You haven’t blocked anyone." : model.blocksError ?? "Loading…")
                             .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
                             .accessibilityIdentifier("blocked-accounts-empty")
                     }
@@ -8729,12 +8729,12 @@ private struct NotificationsSheet: View {
     let close: () -> Void
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: NotificationLabels.notifications, detail: "What Caper notifies you about.",
+            SheetHeader(title: NotificationLabels.notifications, detail: "Choose when and how Caper notifies you.",
                         closeLabel: "Close notification settings", close: close)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     levelSection
-                    Toggle("When voice starts in a space", isOn: Binding(
+                    Toggle("When a voice call starts in a space", isOn: Binding(
                         get: { model.notificationSettings?.voiceStarted ?? true },
                         set: { enabled in Task { await model.setVoiceStartedNotifications(enabled) } }))
                         .disabled(model.notificationSettings == nil)
@@ -8967,7 +8967,7 @@ private struct LoginPage: View {
                 Wordmark(clicker: model).padding(.bottom, 58)
                 Text(model.challengeID == nil ? "Welcome to Caper" : "Check your email.")
                     .font(CaperTheme.font(52, weight: .black)).tracking(-2.5).padding(.bottom, 4)
-                Text(model.challengeID == nil ? "Use your email to create an account or log back in." : "Enter the six-character code sent to \(email.trimmingCharacters(in: .whitespacesAndNewlines)). It expires in 10 minutes.")
+                Text(model.challengeID == nil ? "Enter your email to sign in or create an account." : "We sent a 6-character code to \(email.trimmingCharacters(in: .whitespacesAndNewlines)). It expires in 10 minutes.")
                     .font(CaperTheme.font(16)).foregroundStyle(CaperTheme.muted).lineSpacing(7).padding(.bottom, 20)
                 if model.challengeID == nil {
                     CaperField(title: "Email address", text: input($email, clearsError: true), placeholder: "you@example.com", focus: $emailFocused)
@@ -8991,7 +8991,7 @@ private struct LoginPage: View {
                         }
                     if let error = model.error { LoginError(message: error).padding(.top, 18) }
                     if model.loginAttemptsRemaining == 1 {
-                        Text("One attempt left. Check the code carefully.").font(CaperTheme.font(14, weight: .bold)).padding(.top, 12)
+                        Text("One try left — double-check your code before continuing.").font(CaperTheme.font(14, weight: .bold)).padding(.top, 12)
                     }
                     if let notice = model.codeNotice, model.error == nil {
                         Text(notice).font(CaperTheme.font(14)).foregroundStyle(CaperTheme.muted)
@@ -9021,7 +9021,7 @@ private struct LoginPage: View {
                     }.padding(.top, 18)
                     if model.resendsRemaining <= 0 {
                         // In place of Resend code: the server sends no more codes for now.
-                        Text("Still nothing? Check your spam folder, or try again in 15 minutes.").foregroundStyle(CaperTheme.muted)
+                        Text("Still didn’t get it? Check your spam folder, or try again in 15 minutes.").foregroundStyle(CaperTheme.muted)
                             .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
                             .accessibilityIdentifier("login-resend-limit")
                     }
@@ -10639,7 +10639,7 @@ private struct AudioPreferencesView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Only you can hear these tests.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+            Text("Audio tests run locally — only you can hear them.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
             microphoneColumn
             speakerColumn
             microphoneTestCard
@@ -10677,7 +10677,7 @@ private struct AudioPreferencesView: View {
     private var microphoneTestCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(micTest.recording ? "Recording…" : "Try your microphone").font(CaperTheme.font(14, weight: .bold))
+                Text(micTest.recording ? "Recording…" : "Test your microphone").font(CaperTheme.font(14, weight: .bold))
                 Spacer()
                 if let started = micTest.startedAt {
                     TimelineView(.periodic(from: started, by: 0.1)) { timeline in
@@ -10686,7 +10686,7 @@ private struct AudioPreferencesView: View {
                     }
                 }
             }
-            Text("Less noise. Clearer voice.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
+            Text("Record a short clip to compare natural and enhanced audio.").font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
             VStack(alignment: .leading, spacing: 6) {
                 HStack { Text("Voice enhancement"); Spacer(); Text("\(voice.voiceProcessingStrength)%") }.font(CaperTheme.font(12)).monospacedDigit()
                 CaperSlider(value: liveStrength, in: 0...100, step: 1, defaultValue: 25)
@@ -10735,7 +10735,7 @@ private struct AudioPreferencesView: View {
                 .disabled(recordedPreview)
                 .accessibilityLabel("Play \(title.lowercased())")
             if micTest.silent {
-                Text("No audible signal detected. Check your mic and try again.").font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error)
+                Text("No audio detected. Check your microphone and try again.").font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(10)

@@ -24,8 +24,8 @@ class CodeResendTest {
 
     @Test fun `two resends make three codes, the server's limit`() {
         assertEquals(2, MAX_CODE_RESENDS)
-        assertEquals("We sent a new code. Earlier codes no longer work.", RESENT_CODE_STATUS)
-        assertEquals("Still nothing? Check your spam folder, or try again in 15 minutes.", RESEND_LIMIT_HINT)
+        assertEquals("New code sent. Previous codes are no longer valid.", RESENT_CODE_STATUS)
+        assertEquals("Still didn’t get it? Check your spam folder, or try again in 15 minutes.", RESEND_LIMIT_HINT)
     }
 
     @Test fun `server cooldown and reused notices reflect remaining wait and budget`() {

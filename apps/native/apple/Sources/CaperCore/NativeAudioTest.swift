@@ -79,7 +79,7 @@ import AppKit
     override var dismissDisabled: Bool { picker?.isShown == true }
     init(voice: VoiceClient, debugEnabled: Bool, close: @escaping () -> Void) {
         state = NativeAudioTest(voice: voice)
-        super.init(title: "Audio test", detail: "Only you can hear these tests.", closeLabel: "Close audio settings", identifier: "audio-preferences-sheet", close: close)
+        super.init(title: "Audio test", detail: "Audio tests run locally — only you can hear them.", closeLabel: "Close audio settings", identifier: "audio-preferences-sheet", close: close)
         header.close.setAccessibilityIdentifier("close-audio-preferences")
         subviews.compactMap { $0 as? NSScrollView }.first?.setAccessibilityIdentifier("audio-preferences-controls")
         input.setAccessibilityIdentifier("audio-input-device"); output.setAccessibilityIdentifier("audio-output-device")
@@ -108,7 +108,7 @@ import AppKit
         let out = Self.group([output, outputLabel, outputGain, speaker], label: "Speaker", spacing: 10)
         let columns = NSStackView(views: [mic, out]); columns.orientation = .horizontal; columns.alignment = .top; columns.spacing = 18; columns.distribution = .fillEqually
         let fixture = Self.note("TEST FIXTURE — completed local recording layout only; no microphone or playback."); fixture.isHidden = !state.recordedPreview
-        var rows: [NSView] = [columns, Self.heading("Try your microphone"), Self.note("Less noise. Clearer voice."), strengthLabel, strength,
+        var rows: [NSView] = [columns, Self.heading("Test your microphone"), Self.note("Record a short clip to compare natural and enhanced audio."), strengthLabel, strength,
             Self.note("Natural                                                        Enhanced"), record, elapsed, meterView, fixture, status, samples]
         if debugEnabled {
             diagnostics.font = .monospacedSystemFont(ofSize: 11, weight: .regular); diagnostics.isSelectable = true
@@ -154,7 +154,7 @@ import AppKit
         natural.title = mic.playing == false ? "Playing…" : "Play natural"; natural.setAccessibilityLabel("Play natural")
         enhanced.title = mic.playing == true ? "Playing…" : "Play enhanced"; enhanced.setAccessibilityLabel("Play enhanced")
         stopPlayback.isEnabled = !state.recordedPreview && mic.playing != nil
-        status.stringValue = [state.routeError, mic.error, state.speaker.error, mic.silent ? "No audible signal detected. Check your mic and try again." : nil].compactMap { $0 }.joined(separator: "\n")
+        status.stringValue = [state.routeError, mic.error, state.speaker.error, mic.silent ? "No audio detected. Check your microphone and try again." : nil].compactMap { $0 }.joined(separator: "\n")
         status.isHidden = status.stringValue.isEmpty; diagnostics.isHidden = !showDiagnostics; syncTimer(); tick()
     }
     private func tick() {
@@ -226,8 +226,8 @@ import MediaPlayer
         samples.axis = .vertical; samples.spacing = 8; [natural!, enhanced!, stopPlayback!].forEach(samples.addArrangedSubview); samples.accessibilityLabel = "Recorded samples"
         meterView.layer.addSublayer(meter.shape); meterView.heightAnchor.constraint(equalToConstant: 36).isActive = true; meterView.isAccessibilityElement = true
         let fixture = Self.label("TEST FIXTURE — completed local recording layout only; no microphone or playback."); fixture.isHidden = !state.recordedPreview
-        [Self.label("Only you can hear these tests."), inputRoute, Self.label("Microphone follows the system audio route."), inputLabel, inputGain,
-         output, outputLabel, outputGain, speaker!, Self.label("Try your microphone", size: 14, bold: true), Self.label("Less noise. Clearer voice."), strengthLabel, strength,
+        [Self.label("Audio tests run locally — only you can hear them."), inputRoute, Self.label("Microphone follows the system audio route."), inputLabel, inputGain,
+         output, outputLabel, outputGain, speaker!, Self.label("Test your microphone", size: 14, bold: true), Self.label("Record a short clip to compare natural and enhanced audio."), strengthLabel, strength,
          Self.label("Natural                                  Enhanced"), record!, elapsed, meterView, fixture, status, samples].forEach(body.addArrangedSubview)
         if debugEnabled {
             body.addArrangedSubview(Self.button("Audio diagnostics") { [weak self] in self?.showDiagnostics.toggle(); self?.render() })
@@ -269,7 +269,7 @@ import MediaPlayer
         natural.configuration?.title = mic.playing == false ? "Playing…" : "Play natural"; natural.accessibilityLabel = "Play natural"
         enhanced.configuration?.title = mic.playing == true ? "Playing…" : "Play enhanced"; enhanced.accessibilityLabel = "Play enhanced"
         stopPlayback.isEnabled = !state.recordedPreview && mic.playing != nil
-        status.text = [state.routeError, mic.error, state.speaker.error, mic.silent ? "No audible signal detected. Check your mic and try again." : nil].compactMap { $0 }.joined(separator: "\n")
+        status.text = [state.routeError, mic.error, state.speaker.error, mic.silent ? "No audio detected. Check your microphone and try again." : nil].compactMap { $0 }.joined(separator: "\n")
         status.isHidden = status.text?.isEmpty != false; diagnostics.isHidden = !showDiagnostics; syncTimer(); tick(); parent?.view.setNeedsLayout()
     }
     private func tick() {

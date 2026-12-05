@@ -25,10 +25,10 @@ internal fun resendSecondsLeft(sentAt: Long, cooldownMillis: Long, now: Long): I
 internal fun resendLabel(secondsLeft: Int): String =
     if (secondsLeft <= 0) "Resend code" else "Resend code in ${secondsLeft / 60}:${(secondsLeft % 60).toString().padStart(2, '0')}"
 
-internal const val RESENT_CODE_STATUS = "We sent a new code. Earlier codes no longer work."
-internal const val REUSED_CODE_WAIT_STATUS = "We already sent a code to this email. Enter it below, or wait before requesting a new one."
+internal const val RESENT_CODE_STATUS = "New code sent. Previous codes are no longer valid."
+internal const val REUSED_CODE_WAIT_STATUS = "We already sent a code to this email. Enter it below, or wait a moment to request a new one."
 internal const val REUSED_CODE_STATUS = "We already sent a code to this email. Enter it below."
-internal const val RESEND_LIMIT_HINT = "Still nothing? Check your spam folder, or try again in 15 minutes."
+internal const val RESEND_LIMIT_HINT = "Still didn’t get it? Check your spam folder, or try again in 15 minutes."
 
 internal fun codeStatusNotice(reused: Boolean, resend: Boolean, resendsRemaining: Int, cooldownMillis: Long): String? =
     when {

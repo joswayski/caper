@@ -133,7 +133,7 @@ internal enum class MutePreset(val label: String, private val duration: Duration
 /** Do Not Disturb's setting key in [NotificationEdits]. */
 internal const val PAUSE_KEY = "pausedUntil"
 internal const val PAUSED_FOREVER = "forever"
-internal const val DND_SAVE_ERROR = "That change wasn’t saved. Try again."
+internal const val DND_SAVE_ERROR = "Couldn’t save your changes. Try again."
 
 /** On while [pausedUntil] is `forever` or a time still ahead. Expired or unreadable values are off. */
 internal fun dndActive(pausedUntil: String?, now: Instant): Boolean = muteActive(pausedUntil, now)

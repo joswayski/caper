@@ -253,20 +253,20 @@ impl SPart {
     fn switch_text(self) -> (&'static str, &'static str) {
         match self {
             Self::VoiceSend => (
-                "Send voice messages as soon as I stop recording",
-                "Off: a stopped recording waits in the composer with your text and files until you press Send.",
+                "Send voice messages immediately",
+                "Send as soon as you stop recording. When off, recordings stay in the composer so you can review them first.",
             ),
             Self::Launch => (
                 "Launch at login",
-                "Open Caper when you sign in to your computer.",
+                "Automatically open Caper when you sign in to your computer.",
             ),
             Self::KeepRunning => (
                 caper_client::background::SETTING_TITLE,
                 caper_client::background::SETTING_DETAIL,
             ),
             Self::VoiceStarted => (
-                "When voice starts in a space",
-                "Notify when someone starts a voice call in a space you belong to.",
+                "When a voice call starts in a space",
+                "Get notified when someone starts a voice call in one of your spaces.",
             ),
             _ => unreachable!("not a settings switch"),
         }
@@ -1023,10 +1023,7 @@ impl Builder<'_> {
         }
         b.text("Appearance", Style::Section)?;
         b.y += 4.0;
-        b.text(
-            "Choose between Obsidian Dark and Paper Light.",
-            Style::Detail,
-        )?;
+        b.text("Choose how Caper looks on this device.", Style::Detail)?;
         b.y += 10.0;
         let card_gap = 10.0;
         let card_w = (inner - card_gap) / 2.0;
@@ -1062,7 +1059,7 @@ impl Builder<'_> {
             if format == DateFormat::Auto {
                 b.text(
                     &format!(
-                        "Using {}, from the short date format in Windows Region settings.",
+                        "Using {} \u{2014} follows Windows Region settings.",
                         format.order().label()
                     ),
                     Style::Detail,
@@ -1083,7 +1080,7 @@ impl Builder<'_> {
             if format == TimeFormat::Auto {
                 b.text(
                     &format!(
-                        "Using {}, from the time format in Windows Region settings.",
+                        "Using {} \u{2014} follows Windows Region settings.",
                         format.clock().label()
                     ),
                     Style::Detail,
@@ -1102,13 +1099,14 @@ impl Builder<'_> {
             let dnd_note = match (&snap.pause, snap.level) {
                 (Some(until), _) => format!("On \u{b7} {until}"),
                 (None, Some(_)) => {
-                    "Pauses notifications on all your devices. Unread counts still update.".into()
+                    "Pause notifications across all your devices. Unread counts still update."
+                        .into()
                 }
                 (None, None) => "Loading\u{2026}".into(),
             };
             let title_h = b.measure("Do Not Disturb", Style::Label, card_inner - 56.0)?;
             let note_h = b.measure(
-                "Pauses notifications on all your devices. Unread counts still update.",
+                "Pause notifications across all your devices. Unread counts still update.",
                 Style::Detail,
                 card_inner - 56.0,
             )?;
@@ -1123,7 +1121,7 @@ impl Builder<'_> {
             b.y += toggle_h + 12.0;
             if snap.pause.is_some() {
                 let off_w = b.width("Turn off", Style::Label)? + 24.0;
-                let info = "Notifications are paused on all devices.";
+                let info = "Notifications are paused across your devices.";
                 let info_w = (card_inner - off_w - 10.0).max(80.0);
                 let info_h = b.measure(info, Style::Detail, info_w)?;
                 b.items.push(Item {
@@ -1229,7 +1227,7 @@ impl Builder<'_> {
             b.y += 6.0;
             b.text(e, Style::Error)?;
             b.y += 4.0;
-            b.button(SPart::DismissStartup, "Dismiss startup error")?;
+            b.button(SPart::DismissStartup, "Dismiss")?;
         }
         b.y += 12.0;
         b.switch_row(SPart::KeepRunning)?;
@@ -1237,7 +1235,7 @@ impl Builder<'_> {
             b.separator();
             b.text("Privacy & blocked accounts", Style::Section)?;
             b.y += 8.0;
-            b.text("Who can start a DM with you", Style::Label)?;
+            b.text("Who can message you", Style::Label)?;
             b.y += 4.0;
             for (k, (_, label, detail)) in DM_PRIVACY.iter().enumerate() {
                 b.row(SPart::Privacy(k), label);
@@ -1261,7 +1259,7 @@ impl Builder<'_> {
                 None => {}
                 Some(list) if list.is_empty() => {
                     if snap.blocks_error.is_none() {
-                        b.text("You haven't blocked anyone.", Style::Detail)?;
+                        b.text("You haven\u{2019}t blocked anyone.", Style::Detail)?;
                     }
                 }
                 Some(list) => {

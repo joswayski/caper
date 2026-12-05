@@ -216,7 +216,10 @@ impl Builder<'_> {
         self.separator();
         self.text("Audio tests", Style::Section)?;
         self.y += 4.0;
-        self.text("Only you can hear these tests.", Style::Detail)?;
+        self.text(
+            "Audio tests run locally \u{2014} only you can hear them.",
+            Style::Detail,
+        )?;
         self.y += 12.0;
         let test = if s.speaker_testing {
             "Stop speaker test"
@@ -226,7 +229,7 @@ impl Builder<'_> {
         self.button(SPart::SpeakerTest, test)?;
         if s.speaker_failed {
             self.text(
-                "Couldn\u{2019}t play audio. Check your output and try again.",
+                "Couldn\u{2019}t play test audio. Check your output device and try again.",
                 Style::Error,
             )?;
         }
@@ -301,7 +304,7 @@ impl Builder<'_> {
         let heading = if recording {
             "Recording\u{2026}"
         } else {
-            "Try your microphone"
+            "Test your microphone"
         };
         self.text(heading, Style::Title)?;
         if let Some(t) = &s.elapsed {
@@ -312,7 +315,10 @@ impl Builder<'_> {
             self.place(t, Style::Title, (self.inner - w, top, w, h));
         }
         self.y += 6.0;
-        self.text("Less noise. Clearer voice.", Style::Detail)?;
+        self.text(
+            "Record a short clip to compare natural and enhanced audio.",
+            Style::Detail,
+        )?;
         self.y += 16.0;
         // Voice enhancement in its box, Natural to Enhanced.
         let box_top = self.y;
@@ -436,7 +442,7 @@ impl Builder<'_> {
         );
         cy += 30.0;
         if silent {
-            let warning = "No audible signal detected. Check your mic and try again.";
+            let warning = "No audio detected. Check your microphone and try again.";
             let h = self.measure(warning, Style::Error, iw)?;
             cy += 8.0;
             self.place(warning, Style::Error, (ix, cy, iw, h));

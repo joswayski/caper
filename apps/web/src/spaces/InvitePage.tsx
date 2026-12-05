@@ -90,12 +90,12 @@ export default function InvitePage({ code, state: loadedState }: { code: string;
         {(state.status === "invalid" || state.status === "unavailable") && (
           <>
             <h1 className="mt-14 mb-4 text-[clamp(2rem,6vw,2.6rem)] leading-[1.1] font-bold tracking-[-.025em]">
-              {state.status === "invalid" ? "This invite link is invalid or has expired." : "Invites are unavailable."}
+              {state.status === "invalid" ? "Invite link invalid or expired" : "Couldn’t load this invite"}
             </h1>
             <p className="leading-[1.65] text-content-muted">
               {state.status === "invalid"
-                ? "Ask whoever shared it for a new link."
-                : "We couldn’t load this invite. Please try again in a moment."}
+                ? "Ask the person who sent it for a fresh link."
+                : "Something went wrong on our end. Try again in a moment."}
             </p>
             <a className={`${primaryButtonClass} mt-8 no-underline`} href="/">
               Go to Caper <span aria-hidden="true">→</span>

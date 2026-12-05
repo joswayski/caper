@@ -56,7 +56,7 @@ final class NavigationMenuItem: NSMenuItem, NSMenuItemValidation {
             Task { await model.setHideMutedChannels(!hiding, spaceID: id) }
         }
         hide.setAccessibilityIdentifier("space-hide-muted-channels")
-        return [level(model, scope), submenu("When voice starts", symbol: "bell.badge", voice)] + mute(model, scope) + [hide]
+        return [level(model, scope), submenu("Voice call alerts", symbol: "bell.badge", voice)] + mute(model, scope) + [hide]
     }
 
     static func channel(_ model: AppModel, channel: Channel) -> [NSMenuItem] {

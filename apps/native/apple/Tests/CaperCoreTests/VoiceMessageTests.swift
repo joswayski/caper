@@ -237,7 +237,7 @@ final class VoiceMessageTests: XCTestCase {
         XCTAssertFalse(VoiceMessage.canStage(staged: 1, voiceStaged: true), "one voice note per message")
         XCTAssertFalse(VoiceMessage.canStage(staged: 10, voiceStaged: false), "within the attachment limit")
         XCTAssertEqual(VoiceMessage.oneVoicePerMessage, "Remove the voice message to record another")
-        XCTAssertEqual(VoiceMessage.sendOnStopTitle, "Send voice messages as soon as I stop recording")
+        XCTAssertEqual(VoiceMessage.sendOnStopTitle, "Send voice messages immediately")
     }
 
     func testRecordingRules() {

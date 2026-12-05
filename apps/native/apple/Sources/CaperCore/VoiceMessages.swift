@@ -53,8 +53,8 @@ public enum VoiceMessage {
     public static let inputLost = "The microphone changed, so the recording stopped."
 
     /// The per-device setting (off by default) and where it is stored.
-    public static let sendOnStopTitle = "Send voice messages as soon as I stop recording"
-    public static let sendOnStopDetail = "Otherwise a recording waits in the composer, with your text and files, until you press Send."
+    public static let sendOnStopTitle = "Send voice messages immediately"
+    public static let sendOnStopDetail = "Send as soon as you stop recording. When off, recordings stay in the composer so you can review them first."
     public static let sendOnStopKey = "caper.voiceMessages.sendOnStop"
 
     /// The stored preference; anything but a stored `true` means off.

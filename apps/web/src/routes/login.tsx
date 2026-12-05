@@ -6,7 +6,7 @@ import Wordmark from "../components/Wordmark";
 import { signedInPath } from "../spaces/client";
 
 export const Route = createFileRoute("/login")({
-  head: () => ({ meta: [{ title: "Sign in - Caper" }] }),
+  head: () => ({ meta: [{ title: "Sign in — Caper" }] }),
   component: Login,
 });
 
@@ -22,10 +22,10 @@ function countdown(milliseconds: number) {
 function loginError(error: unknown) {
   if (error instanceof AccountApiError) {
     if (error.status === 401 && error.attemptsRemaining === 0)
-      return "That code can no longer be used. Request a new one.";
-    if (error.status === 401) return "That code is incorrect or expired. Request a new one if needed.";
+      return "Too many incorrect attempts. Request a new code to continue.";
+    if (error.status === 401) return "That code is invalid or expired. Double-check it or request a new one.";
     if (error.status === 400) return "Enter a valid email address.";
-    if (error.status === 503) return "Sign-in is temporarily unavailable. Please try again later.";
+    if (error.status === 503) return "Sign-in is temporarily unavailable. Try again in a moment.";
   }
   return "Something went wrong. Please try again.";
 }
@@ -92,11 +92,11 @@ function Login() {
       if (result.reused) {
         setNotice(
           nextRemaining > 0 && cooldownMs > 0
-            ? "We already sent a code to this email. Enter it below, or wait before requesting a new one."
+            ? "We already sent a code to this email. Enter it below, or wait a moment to request a new one."
             : "We already sent a code to this email. Enter it below.",
         );
       } else if (resend) {
-        setNotice("We sent a new code. Earlier codes no longer work.");
+        setNotice("New code sent. Previous codes are no longer valid.");
       }
     } catch (requestError) {
       setError(loginError(requestError));
@@ -139,8 +139,8 @@ function Login() {
         {challengeId ? (
           <>
             <p className="leading-[1.65] text-content-muted">
-              Enter the six-character code sent to{" "}
-              <strong className="wrap-anywhere text-content">{email.trim()}</strong>. It expires in 10 minutes.
+              We sent a 6-character code to <strong className="wrap-anywhere text-content">{email.trim()}</strong>. It
+              expires in 10 minutes.
             </p>
             <form onSubmit={(event) => void verifyCode(event)}>
               <label className="my-2 mt-5 block text-[.9rem] font-bold" htmlFor="code">
@@ -179,7 +179,7 @@ function Login() {
               )}
               {attemptsRemaining === 1 && (
                 <p className="mt-3 text-[.9rem] leading-[1.5] font-bold" role="status">
-                  One attempt left. Check the code carefully.
+                  One try left — double-check your code before continuing.
                 </p>
               )}
               {notice && !error && (
@@ -243,7 +243,7 @@ function Login() {
               </button>
               {resendsRemaining <= 0 ? (
                 <p className="text-[.85rem] leading-[1.5] text-content-muted">
-                  Still nothing? Check your spam folder, or try again in 15 minutes.
+                  Still didn’t get it? Check your spam folder, or try again in 15 minutes.
                 </p>
               ) : (
                 attemptsRemaining !== 0 && (
@@ -261,7 +261,7 @@ function Login() {
           </>
         ) : (
           <>
-            <p className="leading-[1.65] text-content-muted">Use your email to create an account or log back in.</p>
+            <p className="leading-[1.65] text-content-muted">Enter your email to sign in or create an account.</p>
             <form onSubmit={(event) => void requestCode(event)}>
               <label className="my-2 mt-5 block text-[.9rem] font-bold" htmlFor="email">
                 Email address

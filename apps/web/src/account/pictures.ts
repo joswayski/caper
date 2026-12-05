@@ -28,22 +28,22 @@ export interface SpaceIcon {
 }
 
 export const pictureMessages = {
-  gifUnreadable: "That GIF couldn’t be opened. Try another one.",
-  undecodable: "This browser can’t open that picture. Try a PNG, JPEG, WebP or GIF.",
-  tooLarge: "That picture is too large. Try a smaller one.",
-  type: "Use a PNG, JPEG, WebP or GIF picture.",
-  dimensions: "Pictures can be up to 1024 × 1024.",
-  serverTooLarge: "That picture is too large. Try another one.",
+  gifUnreadable: "Couldn’t open that GIF. Try another one.",
+  undecodable: "This browser can’t open that image. Try a PNG, JPEG, WebP, or GIF.",
+  tooLarge: "That image is too large. Try a smaller one.",
+  type: "Use a PNG, JPEG, WebP, or GIF image.",
+  dimensions: "Images can be up to 1024 × 1024.",
+  serverTooLarge: "That image is too large. Try another one.",
   rateLimited: "You’ve changed pictures too many times today. Try again tomorrow.",
-  invalid: "That picture couldn’t be used. Try another one.",
+  invalid: "Couldn’t use that image. Try another one.",
   unavailable: "Picture uploads aren’t available right now.",
   notOwner: "You don’t have permission to change this space’s icon.",
   signedOut: "You’re signed out. Sign in again to continue.",
-  failed: "Your picture couldn’t be uploaded. Try again.",
-  animationLimit: "Animated WebP and PNG pictures keep their animation up to 5 MB and 1024 × 1024.",
+  failed: "Couldn’t upload your picture. Try again.",
+  animationLimit: "Animated WebP and PNG images keep their animation up to 5 MB and 1024 × 1024.",
   emojiNotAllowed: "You can’t add emoji to that space.",
-  emojiAnimationLimit: "Animated WebP and PNG emoji can be up to 256 KB and 256 × 256. Try a GIF or a still picture.",
-  emojiGifTooLarge: "That GIF couldn’t be made small enough for an emoji. Try a shorter one.",
+  emojiAnimationLimit: "Animated WebP and PNG emoji can be up to 256 KB and 256 × 256. Try a GIF or a still image.",
+  emojiGifTooLarge: "That GIF is too large for an emoji. Try a shorter one.",
   emojiRateLimited: "You’ve added a lot of emoji today. Try again tomorrow.",
 } as const;
 

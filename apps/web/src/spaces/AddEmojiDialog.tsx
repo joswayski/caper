@@ -59,7 +59,7 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
       if (!name) setName(suggestedEmojiName(file.name));
     } catch (reason) {
       if (!mounted.current) return;
-      setError(reason instanceof PictureError ? reason.message : "That picture couldn’t be opened. Try another one.");
+      setError(reason instanceof PictureError ? reason.message : "Couldn’t open that picture. Try another one.");
     } finally {
       if (mounted.current) setStage("idle");
     }
@@ -83,7 +83,7 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
       await nameEmoji(chosen.id, asset, normalized);
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Your emoji couldn’t be added. Try again.");
+      setError(reason instanceof Error ? reason.message : "Couldn’t add your emoji. Try again.");
       setStage("idle");
     }
   };
@@ -100,7 +100,7 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
         <fieldset disabled={stage === "saving"}>
           <div className="add-emoji-step">
             <strong>1. Choose a picture</strong>
-            <p>Square pictures with transparent backgrounds work best. Big ones are shrunk to fit.</p>
+            <p>Square images with transparent backgrounds work best. Larger images are resized automatically.</p>
             <div className="add-emoji-picture">
               {(["light", "dark"] as const).map((tone) => (
                 <span key={tone} className={`add-emoji-preview add-emoji-preview-${tone}`}>

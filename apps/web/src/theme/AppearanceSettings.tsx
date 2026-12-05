@@ -52,7 +52,7 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
     <section className="appearance-settings" data-compact={compact ? "" : undefined} aria-label="Appearance">
       {!compact && <p className="appearance-eyebrow">Appearance</p>}
       <h2 className="appearance-heading">Theme</h2>
-      <p className="appearance-copy">Choose between Obsidian Dark and Paper Light.</p>
+      <p className="appearance-copy">Choose how Caper looks on this device.</p>
 
       <div className="appearance-presets" role="group" aria-label="Themes">
         {BUILTIN_THEMES.map((preset) => {
@@ -89,7 +89,7 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
       </div>
 
       <h4 className="appearance-label">Date format</h4>
-      <p className="appearance-copy">How dates read in messages, notifications and history on this device.</p>
+      <p className="appearance-copy">Choose how dates appear across Caper on this device.</p>
       <div className="appearance-presets" role="group" aria-label="Date format">
         {dateFormats.map((format) => (
           <button
@@ -110,7 +110,7 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
                 {dateFormatter({ dateStyle: "short" }, format.id).format(sample)}
               </span>
               {format.id === "auto" && (
-                <span className="appearance-date-note">From your browser’s language and region settings.</span>
+                <span className="appearance-date-note">Follows your browser’s language and region settings.</span>
               )}
             </span>
           </button>
@@ -118,7 +118,7 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
       </div>
 
       <h4 className="appearance-label">Time format</h4>
-      <p className="appearance-copy">How times read in messages, notifications and schedules on this device.</p>
+      <p className="appearance-copy">Choose how times appear across Caper on this device.</p>
       <div className="appearance-presets" role="group" aria-label="Time format">
         {timeFormats.map((format) => (
           <button
@@ -139,7 +139,7 @@ export default function AppearanceSettings({ compact = false }: { compact?: bool
                 {dateFormatter({ timeStyle: "short" }, "auto", undefined, format.id).format(timeSample)}
               </span>
               {format.id === "auto" && (
-                <span className="appearance-date-note">From your browser’s language and region settings.</span>
+                <span className="appearance-date-note">Follows your browser’s language and region settings.</span>
               )}
             </span>
           </button>

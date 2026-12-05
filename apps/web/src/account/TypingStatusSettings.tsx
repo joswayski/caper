@@ -33,7 +33,7 @@ export default function TypingStatusSettings({ name }: { name: string }) {
         setVerb(status.verb ?? "");
       })
       .catch(() => {
-        if (current === request.current) setError("Your typing status couldn’t load.");
+        if (current === request.current) setError("Couldn’t load your typing status.");
       });
   };
   useEffect(() => {
@@ -58,14 +58,14 @@ export default function TypingStatusSettings({ name }: { name: string }) {
         setVerb(status.verb ?? "");
         setNotice("Saved.");
       })
-      .catch(() => setError("That change wasn’t saved. Try again."))
+      .catch(() => setError("Couldn’t save your changes. Try again."))
       .finally(() => setSaving(false));
   };
 
   return (
     <section className="privacy-settings typing-status-settings" aria-labelledby={`${id}-title`}>
       <h3 id={`${id}-title`}>Typing status</h3>
-      <p className="typing-status-hint">Add emoji and swap “is typing…” for a word of your own.</p>
+      <p className="typing-status-hint">Add up to {EMOJI_MAX} emoji or replace “typing” with your own word.</p>
       <p className="typing-status-preview" aria-label="Preview">
         {preview.emojis.length ? (
           <span className="chat-typing-emojis" aria-hidden="true">
@@ -110,7 +110,7 @@ export default function TypingStatusSettings({ name }: { name: string }) {
         </div>
       </fieldset>
       <div className="typing-status-verb">
-        <span id={`${id}-verb-label`}>Instead of “typing”</span>
+        <span id={`${id}-verb-label`}>Custom word</span>
         <input
           aria-labelledby={`${id}-verb-label`}
           type="text"

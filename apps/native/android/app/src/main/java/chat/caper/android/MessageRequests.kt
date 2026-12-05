@@ -182,7 +182,7 @@ import kotlinx.coroutines.launch
     val context = androidx.compose.ui.platform.LocalContext.current
     val activeTheme = CaperThemeStore.active
     Text(
-        "Choose between Obsidian Dark and Paper Light.",
+        "Choose how Caper looks on this device.",
         color = activeTheme.textMuted,
         fontSize = 12.sp,
     )
@@ -225,7 +225,7 @@ import kotlinx.coroutines.launch
                     }
                     Text(numericDate(sample, option), color = activeTheme.textMuted, fontSize = 11.sp)
                     if (option == DateOrder.Auto) {
-                        Text("From your phone’s language and region settings.", color = activeTheme.textMuted, fontSize = 11.sp)
+                        Text("Follows your phone’s language and region settings.", color = activeTheme.textMuted, fontSize = 11.sp)
                     }
                 }
             }
@@ -234,7 +234,7 @@ import kotlinx.coroutines.launch
     Spacer(Modifier.height(18.dp))
     SettingLabel("Time format")
     Text(
-        "How times read in messages, notifications and schedules on this device.",
+        "Choose how times appear across Caper on this device.",
         color = activeTheme.textMuted,
         fontSize = 12.sp,
     )
@@ -260,7 +260,7 @@ import kotlinx.coroutines.launch
                     }
                     Text(clockTime(timeSample, hour24), color = activeTheme.textMuted, fontSize = 11.sp)
                     if (option == TimeFormat.Auto) {
-                        Text("From your phone’s language and region settings.", color = activeTheme.textMuted, fontSize = 11.sp)
+                        Text("Follows your phone’s language and region settings.", color = activeTheme.textMuted, fontSize = 11.sp)
                     }
                 }
             }
@@ -268,7 +268,7 @@ import kotlinx.coroutines.launch
     }
 }
 
-/** Settings → Privacy & blocked accounts: who can start a DM with you, the accounts you blocked, and how to delete your account. */
+/** Settings → Privacy & blocked accounts: who can message you, the accounts you blocked, and how to delete your account. */
 @Composable internal fun PrivacySettingsSection(state: AppUiState, viewModel: CaperViewModel) {
     val scope = rememberCoroutineScope()
     var setting by remember { mutableStateOf<String?>(null) }
@@ -283,7 +283,7 @@ import kotlinx.coroutines.launch
     }
     LaunchedEffect(Unit) { viewModel.refreshBlocks() }
 
-    SettingLabel("Who can start a DM with you")
+    SettingLabel("Who can message you")
     Column(Modifier.selectableGroup()) {
         directPrivacyOptions.forEach { (value, label, detail) ->
             Row(
@@ -296,7 +296,7 @@ import kotlinx.coroutines.launch
                         try { setting = viewModel.setDirectPrivacy(value) }
                         catch (error: CancellationException) { throw error }
                         // Revert and explain when the save fails.
-                        catch (error: Throwable) { setting = previous; settingError = friendlyError(error, "Couldn’t save this setting.") }
+                        catch (error: Throwable) { setting = previous; settingError = friendlyError(error, "Couldn’t save your changes. Try again.") }
                         finally { saving = false }
                     }
                 }.padding(horizontal = 10.dp),
@@ -323,7 +323,7 @@ import kotlinx.coroutines.launch
     // "None" only once the list has loaded, and never alongside a load error.
     if (state.blocks.isEmpty()) Text(when {
         state.blocksError != null -> "Couldn’t load blocked accounts."
-        state.blocksLoaded -> "You haven't blocked anyone."
+        state.blocksLoaded -> "You haven’t blocked anyone."
         else -> "Loading…"
     }, color = TextMuted, fontSize = 12.sp)
     state.blocks.forEach { account ->

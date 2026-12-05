@@ -80,7 +80,7 @@ import SwiftUI
             caperWrap.axis = .vertical; caperWrap.alignment = .leading
             body.addArrangedSubview(caperWrap)
             heading("Name your space")
-            body.addArrangedSubview(UIKitMessageDialog.label("Choose something you will recognize easily. You can always change it later!", size: 14))
+            body.addArrangedSubview(UIKitMessageDialog.label("Pick a name for your space. You can always change it later.", size: 14))
             field(name, label: "Space name", placeholder: "Gaming nights")
             action = UIKitMessageDialog.button("Create space", primary: true) { [weak self] in self?.submit() }
             action.accessibilityIdentifier = "first-space-create"

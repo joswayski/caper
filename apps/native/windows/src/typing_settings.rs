@@ -15,10 +15,9 @@ use caper_client::typing_status::{self, EMOJI_MAX};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::Result;
 
-pub const NOTE: &str =
-    "Add emoji and swap \u{201c}is typing\u{2026}\u{201d} for a word of your own.";
+pub const NOTE: &str = "Add up to 3 emoji or replace \u{201c}typing\u{201d} with your own word.";
 const EMOJI_LABEL: &str = "Emoji (up to 3)";
-const VERB_LABEL: &str = "Instead of \u{201c}typing\u{201d}";
+const VERB_LABEL: &str = "Custom word";
 /// An emoji chip and the Add emoji button.
 const CHIP: f32 = 40.0;
 const BUTTON_H: f32 = 36.0;

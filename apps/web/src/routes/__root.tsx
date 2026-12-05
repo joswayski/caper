@@ -18,20 +18,20 @@ export const Route = createRootRoute({
       { name: "viewport", content: "width=device-width, initial-scale=1.0" },
       {
         name: "description",
-        content: "Chat with anyone, about anything.",
+        content: "Fast chat, clear voice calls, and screen sharing for your people.",
       },
       { property: "og:site_name", content: "Caper" },
       { property: "og:type", content: "website" },
       { property: "og:url", content: "https://caper.chat" },
-      { property: "og:title", content: "Caper - A place for your people" },
+      { property: "og:title", content: "Caper — A place for your people" },
       {
         property: "og:description",
-        content: "Chat with anyone, about anything.",
+        content: "Fast chat, clear voice calls, and screen sharing for your people.",
       },
       { name: "twitter:card", content: "summary" },
       { name: "theme-color", content: "#0b0b0c" },
       { name: "color-scheme", content: "dark" },
-      { title: "Caper - A place for your people" },
+      { title: "Caper — A place for your people" },
     ],
     links: [
       {
@@ -94,9 +94,10 @@ function RootComponent() {
 
 function NotFound() {
   return (
-    <StatusPage eyebrow="404" title="Nothing here.">
+    <StatusPage eyebrow="404" title="Page not found">
+      <p>This page doesn’t exist or may have moved.</p>
       <div className="status-page-actions">
-        <a href="/">Return home</a>
+        <a href="/">Back to home</a>
       </div>
     </StatusPage>
   );

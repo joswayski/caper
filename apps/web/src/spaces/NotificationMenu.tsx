@@ -154,7 +154,7 @@ export function LevelNotificationItems({
           <button type="button" disabled={!loaded} aria-expanded={open === "voice"} onClick={() => toggle("voice")}>
             <BellRing aria-hidden="true" />
             <span className="notification-item">
-              When voice starts
+              Voice call alerts
               <small>
                 {loaded
                   ? voiceStarted === null
@@ -168,7 +168,7 @@ export function LevelNotificationItems({
             <ChevronRight className="notification-chevron" aria-hidden="true" />
           </button>
           {open === "voice" && (
-            <div className="notification-choices" role="group" aria-label="When voice starts">
+            <div className="notification-choices" role="group" aria-label="Voice call alerts">
               {([null, true, false] as const).map((value) => (
                 <button
                   key={String(value)}

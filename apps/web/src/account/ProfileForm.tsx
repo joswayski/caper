@@ -84,7 +84,7 @@ export default function ProfileForm({
         if (picture.uploadedAsset) asset = picture.uploadedAsset;
         else {
           const uploaded = await uploadPicture(picture.upload, { purpose: "avatar", draft: true }, () => {});
-          if (typeof uploaded.id !== "string") throw new PictureError("Your picture couldn’t be uploaded. Try again.");
+          if (typeof uploaded.id !== "string") throw new PictureError("Couldn’t upload your picture. Try again.");
           asset = uploaded.id;
           setPicture({ ...picture, uploadedAsset: asset });
         }
@@ -105,13 +105,13 @@ export default function ProfileForm({
       await onSaved(updated);
     } catch (saveError) {
       if (saveError instanceof AccountApiError && saveError.code === "profile_changed")
-        setError("Your picture changed elsewhere. Close and reopen your profile to refresh.");
+        setError("Your profile picture was updated on another device. Close and reopen to refresh.");
       else if (saveError instanceof AccountApiError && saveError.status === 409)
         setError("That username is already taken.");
       else if (saveError instanceof AccountApiError && saveError.status === 400)
-        setError("Check the username and display name requirements.");
+        setError("Please check your username and display name.");
       else if (saveError instanceof PictureError) setError(saveError.message);
-      else setError("Your profile could not be saved. Please try again.");
+      else setError("Couldn’t save your profile. Try again.");
     } finally {
       saving.current = false;
       setPending(false);
@@ -159,7 +159,7 @@ export default function ProfileForm({
             required
           />
           <small id="username-hint" className="mt-2.5 block text-[.8rem] leading-[1.5] text-content-muted">
-            Must be unique across Caper. 3–32 lowercase letters, numbers, or underscores.
+            3–32 lowercase letters, numbers, or underscores. Must be unique.
           </small>
           <label className="my-2 mt-6 block text-[.9rem] font-bold" htmlFor="display-name">
             Display name
@@ -179,7 +179,7 @@ export default function ProfileForm({
             required
           />
           <small id="display-name-hint" className="mt-2.5 block text-[.8rem] leading-[1.5] text-content-muted">
-            This is what people see in conversations.
+            The name people see in conversations.
           </small>
           <div className="mt-7 flex flex-wrap items-center justify-end gap-3">
             <span
@@ -231,7 +231,7 @@ export default function ProfileForm({
       </fieldset>
       {(closeAction || blocker.status === "blocked") && (
         <Dialog title="Discard changes?" onClose={keepEditing}>
-          <p>Your profile has unsaved changes.</p>
+          <p>Your profile changes haven’t been saved.</p>
           <footer className="space-dialog-actions">
             <button type="button" className="secondary" data-initial-focus onClick={keepEditing}>
               Keep editing

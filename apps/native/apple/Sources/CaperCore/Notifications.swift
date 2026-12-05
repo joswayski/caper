@@ -457,7 +457,7 @@ public enum DoNotDisturbLabels {
     public static let pause = "Pause notifications"
     public static let turnOff = "Turn off"
     public static let off = "Off"
-    public static let saveFailed = "That change wasn’t saved. Try again."
+    public static let saveFailed = "Couldn’t save your changes. Try again."
 
     /// "Until 3:45 PM" today, "Until tomorrow at 8:00 AM", "Until Thu 8:00 AM"
     /// later, or "Until you turn it off", in the reader's clock.

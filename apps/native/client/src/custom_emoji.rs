@@ -37,15 +37,15 @@ pub const CHOOSE_FIRST: &str = "Choose a picture first.";
 pub const NO_SPACE: &str = "You can’t add emoji to any of your spaces.";
 pub const NOT_ALLOWED: &str = "You can’t add emoji to that space.";
 pub const ANIMATION_LIMIT: &str =
-    "Animated WebP and PNG emoji can be up to 256 KB and 256 × 256. Try a GIF or a still picture.";
-pub const GIF_TOO_LARGE: &str =
-    "That GIF couldn’t be made small enough for an emoji. Try a shorter one.";
-pub const TOO_LARGE: &str = "That picture is too large. Try a smaller one.";
+    "Animated WebP and PNG emoji can be up to 256 KB and 256 × 256. Try a GIF or a still image.";
+pub const GIF_TOO_LARGE: &str = "That GIF is too large for an emoji. Try a shorter one.";
+pub const TOO_LARGE: &str = "That image is too large. Try a smaller one.";
 pub const RATE_LIMITED: &str = "You’ve added a lot of emoji today. Try again tomorrow.";
-pub const UNREADABLE_FILE: &str = "That picture couldn’t be opened. Try another one.";
+pub const UNREADABLE_FILE: &str = "Couldn’t open that picture. Try another one.";
 /// Manage space → Emoji.
 pub const SECTION_TITLE: &str = "Emoji";
-pub const SECTION_DESCRIPTION: &str = "Custom emoji members can react with anywhere in Caper.";
+pub const SECTION_DESCRIPTION: &str =
+    "Custom emoji that members can use in reactions across Caper.";
 pub const SECTION_EMPTY: &str = "No custom emoji yet.";
 /// Light and dark preview squares (`#F4F4F6`, `#090A0C`).
 pub const PREVIEW_LIGHT: u32 = 0xF4F4F6;
@@ -717,7 +717,7 @@ pub fn run(api: &Api, token: &str, operation: Operation) -> Outcome {
             };
             let result = api
                 .create_emoji(token, &space, &asset, &name)
-                .map_err(|error| emoji_message(&error, "Your emoji couldn’t be saved. Try again."));
+                .map_err(|error| emoji_message(&error, "Couldn’t save your emoji. Try again."));
             if let Ok(emoji) = &result {
                 add_to_catalog(&space, emoji);
             }
@@ -731,15 +731,13 @@ pub fn run(api: &Api, token: &str, operation: Operation) -> Outcome {
             result: api
                 .rename_emoji(token, &space, &id, &name)
                 .map(|emoji| remember(&emoji))
-                .map_err(|error| {
-                    emoji_message(&error, "Your emoji couldn’t be renamed. Try again.")
-                }),
+                .map_err(|error| emoji_message(&error, "Couldn’t rename your emoji. Try again.")),
             space,
         },
         Operation::Remove { space, id } => Outcome::Changed {
             result: api
                 .remove_emoji(token, &space, &id)
-                .map_err(|error| emoji_message(&error, "That didn’t work. Try again.")),
+                .map_err(|error| emoji_message(&error, "Couldn’t remove that emoji. Try again.")),
             space,
         },
     }
@@ -779,7 +777,7 @@ pub fn upload(api: &Api, token: &str, space: &str, picture: &Prepared) -> Result
     .map_err(|error| upload_message(error.status, error.code.as_deref(), &error.message))?;
     (completed["id"].as_str() == Some(id.as_str()))
         .then_some(id)
-        .ok_or_else(|| "Your picture couldn’t be uploaded. Try again.".to_owned())
+        .ok_or_else(|| "Couldn’t upload your picture. Try again.".to_owned())
 }
 
 #[cfg(test)]

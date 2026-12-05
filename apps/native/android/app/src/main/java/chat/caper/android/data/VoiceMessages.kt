@@ -37,7 +37,8 @@ object VoiceMessages {
     const val TOO_SHORT = "Voice messages need at least a second."
     const val STAGED_BLOCK = "Remove the voice message to record another"
     /** The per-device setting (off by default): send on stop instead of staging in the composer. */
-    const val SEND_ON_STOP_LABEL = "Send voice messages as soon as I stop recording"
+    const val SEND_ON_STOP_LABEL = "Send voice messages immediately"
+    const val SEND_ON_STOP_DETAIL = "Send as soon as you stop recording. When off, recordings stay in the composer so you can review them first."
     const val SEND_ON_STOP_KEY = "voiceSendOnStop"
     const val SEND_ON_STOP_DEFAULT = false
     /**

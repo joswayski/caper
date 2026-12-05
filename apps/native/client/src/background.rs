@@ -14,9 +14,9 @@ pub const NOTICE_KEY: &str = "keep-running-notice-v1";
 
 pub const SETTING_TITLE: &str = "Keep Caper running when the window closes";
 #[cfg(not(target_os = "linux"))]
-pub const SETTING_DETAIL: &str = "Closing the window hides Caper in the system tray, so calls and notifications keep going. Off: closing the window quits Caper.";
+pub const SETTING_DETAIL: &str = "Minimizes to the system tray when closed so calls and notifications keep running. Turn off to quit Caper when closing the window.";
 #[cfg(target_os = "linux")]
-pub const SETTING_DETAIL: &str = "Closing the window minimizes Caper to your taskbar or dock, so calls and notifications keep going. Off: closing the window quits Caper.";
+pub const SETTING_DETAIL: &str = "Minimizes to your taskbar or dock when closed so calls and notifications keep running. Turn off to quit Caper when closing the window.";
 
 /// Whether the saved value keeps Caper running.
 pub fn enabled(saved: Option<&str>) -> bool {

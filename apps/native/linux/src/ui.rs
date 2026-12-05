@@ -1426,7 +1426,7 @@ impl Ui {
             .input_purpose(gtk::InputPurpose::Email)
             .build();
         let intro = label(
-            "Use your email to create an account or log back in.",
+            "Enter your email to sign in or create an account.",
             &["muted"],
         );
         steps.add_named(
@@ -1451,7 +1451,7 @@ impl Ui {
         signin_status.set_xalign(0.0);
         column.append(&signin_status);
         let last_attempt = label(
-            "One attempt left. Check the code carefully.",
+            "One try left — double-check your code before continuing.",
             &["field", "signin-status"],
         );
         last_attempt.set_wrap(true);
@@ -1474,7 +1474,7 @@ impl Ui {
         links.append(&resend);
         code_actions.append(&links);
         let spam_hint = label(
-            "Still nothing? Check your spam folder, or try again in 15 minutes.",
+            "Still didn’t get it? Check your spam folder, or try again in 15 minutes.",
             &["muted", "signin-spam"],
         );
         spam_hint.set_wrap(true);
@@ -1517,7 +1517,7 @@ impl Ui {
         first_title.set_xalign(0.0);
         first.append(&first_title);
         let first_intro = label(
-            "Choose something you will recognize easily. You can always change it later!",
+            "Pick a name for your space. You can always change it later.",
             &["first-intro"],
         );
         first_intro.set_wrap(true);

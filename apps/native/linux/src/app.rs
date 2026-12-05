@@ -6937,7 +6937,7 @@ impl App {
             }
         }
         ui.code_hint.set_label(&format!(
-            "Enter the six-character code sent to {}. It expires in 10 minutes.",
+            "We sent a 6-character code to {}. It expires in 10 minutes.",
             state.email
         ));
         ui.signin_actions

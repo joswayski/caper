@@ -47,7 +47,7 @@ export default function NotificationSettings() {
     const request = ++loadRequest.current;
     setError(undefined);
     void refreshNotificationSettings().catch(() => {
-      if (request === loadRequest.current) setError("Your notification setting couldn’t load.");
+      if (request === loadRequest.current) setError("Couldn’t load notification settings.");
     });
   };
 
@@ -75,7 +75,7 @@ export default function NotificationSettings() {
     setSaving(true);
     setError(undefined);
     void setNotificationLevel(level)
-      .catch(() => setError("That change wasn’t saved. Try again."))
+      .catch(() => setError("Couldn’t save your changes. Try again."))
       .finally(() => setSaving(false));
   };
 
@@ -111,17 +111,17 @@ export default function NotificationSettings() {
               setSaving(true);
               setError(undefined);
               void setVoiceStarted(event.target.checked)
-                .catch(() => setError("That change wasn’t saved. Try again."))
+                .catch(() => setError("Couldn’t save your changes. Try again."))
                 .finally(() => setSaving(false));
             }}
           />
           <span>
-            <strong>When voice starts in a space</strong>
+            <strong>When a voice call starts in a space</strong>
           </span>
         </label>
       </fieldset>
       <fieldset>
-        <legend>On this browser</legend>
+        <legend>Browser notifications</legend>
         {permission === "granted" ? (
           <label>
             <input
@@ -137,8 +137,8 @@ export default function NotificationSettings() {
               <strong>Show desktop notifications</strong>
               <small>
                 {background
-                  ? "Including other conversations, and when Caper isn’t open."
-                  : "While Caper is open, including other conversations."}
+                  ? "Get alerts from other channels, even when Caper is closed."
+                  : "Get alerts from other channels while Caper is open."}
               </small>
             </span>
           </label>
@@ -156,7 +156,7 @@ export default function NotificationSettings() {
                     syncPush();
                   }
                 })
-                .catch(() => setError("Browser notification permission couldn’t be requested."));
+                .catch(() => setError("Couldn’t request notification permission."));
             }}
           >
             Enable browser notifications
@@ -164,7 +164,7 @@ export default function NotificationSettings() {
         ) : (
           <small>
             {permission === "denied"
-              ? "Notifications are blocked. Allow them in your browser’s site settings."
+              ? "Notifications are blocked. Allow them in your browser’s site settings to receive alerts."
               : "This browser doesn’t support desktop notifications."}
           </small>
         )}

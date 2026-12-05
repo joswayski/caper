@@ -25,8 +25,8 @@ export default function AudioDiagnostics({ client }: { client: PublicCallClient 
   return (
     <section className="audio-debug" aria-label="Audio diagnostics">
       <p>
-        Local diagnostics · refresh resets counters. No audio, device identifiers, or credentials are included. Nothing
-        is uploaded.
+        Local diagnostics only — nothing is uploaded, and no audio, device IDs, or credentials are included. Refresh
+        resets the counters.
       </p>
       {!snapshot?.captures.length && (
         <p role="status">
@@ -36,7 +36,7 @@ export default function AudioDiagnostics({ client }: { client: PublicCallClient 
               ? "Opening microphone…"
               : snapshot?.captureAttempt === "opened"
                 ? "Microphone capture has ended."
-                : "No microphone capture started. Open Mic Test or join voice first."}
+                : "No microphone capture started. Start an audio test or join a voice call first."}
         </p>
       )}
       <button

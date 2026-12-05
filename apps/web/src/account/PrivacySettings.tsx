@@ -6,14 +6,14 @@ import { getDirectPrivacy, setDirectPrivacy, type DirectPrivacy } from "../space
 import "./privacy.css";
 
 const choices: Array<{ value: DirectPrivacy; label: string; hint?: string }> = [
-  { value: "anyone", label: "Anyone", hint: "People outside your spaces send a message request first." },
+  { value: "anyone", label: "Anyone", hint: "People outside your spaces will send a message request first." },
   { value: "spaces", label: "People in my spaces" },
-  { value: "nobody", label: "No one new", hint: "Conversations you already have stay open." },
+  { value: "nobody", label: "No one new", hint: "Existing conversations stay open." },
 ];
 
 const deleteAccountUrl = "/privacy#delete-account";
 
-/** "Who can start a DM with you", the accounts you blocked, and how to delete your account. Saves as you choose. */
+/** "Who can message you", the accounts you blocked, and how to delete your account. Saves as you choose. */
 export default function PrivacySettings() {
   const [privacy, setPrivacy] = useState<DirectPrivacy>();
   const [saving, setSaving] = useState(false);
@@ -35,7 +35,7 @@ export default function PrivacySettings() {
         if (request === privacyRequest.current) setPrivacy(result.directMessages);
       })
       .catch(() => {
-        if (request === privacyRequest.current) setPrivacyError("Your DM setting couldn’t load.");
+        if (request === privacyRequest.current) setPrivacyError("Couldn’t load your DM privacy setting.");
       });
   };
   const loadBlocks = () => {
@@ -46,7 +46,7 @@ export default function PrivacySettings() {
         if (request === blocksRequest.current) setBlocksLoaded(true);
       })
       .catch(() => {
-        if (request === blocksRequest.current) setBlocksError("Blocked accounts couldn’t load.");
+        if (request === blocksRequest.current) setBlocksError("Couldn’t load blocked accounts.");
       });
   };
 
@@ -69,7 +69,7 @@ export default function PrivacySettings() {
       .then((result) => setPrivacy(result.directMessages))
       .catch(() => {
         setPrivacy(previous);
-        setPrivacyError("That change wasn’t saved. Try again.");
+        setPrivacyError("Couldn’t save your changes. Try again.");
       })
       .finally(() => setSaving(false));
   };
@@ -79,7 +79,7 @@ export default function PrivacySettings() {
       <h3 id={`${name}-title`}>Privacy &amp; blocked accounts</h3>
       {/* Only while loading: disabling during a save would drop focus from the chosen radio. */}
       <fieldset disabled={!privacy} aria-busy={saving}>
-        <legend>Who can start a DM with you</legend>
+        <legend>Who can message you</legend>
         {choices.map((choice) => (
           <label key={choice.value}>
             <input

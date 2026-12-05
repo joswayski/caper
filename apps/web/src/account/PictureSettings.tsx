@@ -360,8 +360,8 @@ function PictureEditor({
               } catch (reason) {
                 setError(
                   reason instanceof AccountApiError && reason.status === 409
-                    ? "Your picture changed elsewhere. Remove your custom picture before regenerating."
-                    : "Your avatar couldn’t be regenerated. Try again.",
+                    ? "Your picture changed on another device. Remove your custom picture before regenerating."
+                    : "Couldn’t generate a new avatar. Try again.",
                 );
               } finally {
                 setPhase({ kind: "idle" });
@@ -539,7 +539,7 @@ export function ProfilePictureSettings({
         currentUrl={draft.upload ? previewUrl : draft.avatarUrl}
         localDraft
         onBusyChange={onBusyChange}
-        removeFailed={(error) => removalError(error, "avatar", "Your picture couldn’t be removed. Try again.")}
+        removeFailed={(error) => removalError(error, "avatar", "Couldn’t remove your picture. Try again.")}
         onUpload={async (file, _progress, edit) => {
           onChange({ avatarId: draft.avatarId, upload: await preparePicture(file, edit) });
         }}
@@ -584,7 +584,7 @@ export function SpaceIconSettings({ space, onChanged }: { space: Space; onChange
       }
       removable={!!space.iconAsset}
       currentUrl={space.iconUrl}
-      removeFailed={(error) => removalError(error, "spaceIcon", "The icon couldn’t be removed. Try again.")}
+      removeFailed={(error) => removalError(error, "spaceIcon", "Couldn’t remove the space icon. Try again.")}
       onUpload={async (file, progress, edit) =>
         onChanged(await uploadSpaceIcon(space.id, file, progress, undefined, edit))
       }

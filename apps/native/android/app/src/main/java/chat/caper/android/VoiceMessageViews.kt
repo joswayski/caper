@@ -199,7 +199,10 @@ internal object VoicePreferences {
     val context = LocalContext.current
     val on = VoicePreferences.sendOnStop(context)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(VoiceMessages.SEND_ON_STOP_LABEL, Modifier.weight(1f), fontSize = 13.sp)
+        Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(VoiceMessages.SEND_ON_STOP_LABEL, fontSize = 13.sp)
+            Text(VoiceMessages.SEND_ON_STOP_DETAIL, color = TextMuted, fontSize = 11.sp)
+        }
         androidx.compose.material3.Switch(on, { VoicePreferences.setSendOnStop(context, it) },
             Modifier.semantics { contentDescription = VoiceMessages.SEND_ON_STOP_LABEL }, colors = caperSwitchColors())
     }

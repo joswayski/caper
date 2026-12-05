@@ -85,7 +85,7 @@ struct SpaceNotificationItems: View {
             voiceChoice(true, "On")
             voiceChoice(false, "Off")
         } label: {
-            Label("When voice starts", systemImage: "bell.badge")
+            Label("Voice call alerts", systemImage: "bell.badge")
         }
         .disabled(model.notificationSettings == nil || model.notificationScopesSaving.contains(.space(spaceID)))
         NotificationMuteMenu(model: model, scope: .space(spaceID))

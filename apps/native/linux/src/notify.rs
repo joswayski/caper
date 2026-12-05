@@ -272,7 +272,7 @@ impl App {
             ] {
                 voice.append_item(&item(label, "voice", value, current == choice));
             }
-            top.append_item(&submenu("When voice starts", &voice, Icon::BellRing));
+            top.append_item(&submenu("Voice call alerts", &voice, Icon::BellRing));
         }
         if let Scope::Direct(_) = scope {
             let off = level == Some(NotificationLevel::Nothing);

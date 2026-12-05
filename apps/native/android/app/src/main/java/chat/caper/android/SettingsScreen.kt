@@ -164,7 +164,7 @@ internal enum class SettingsPage(val title: String) {
         error = null
         try { show(viewModel.typingStatus()) }
         catch (failure: CancellationException) { throw failure }
-        catch (failure: Throwable) { error = friendlyError(failure, "Your typing status couldn’t load.") }
+        catch (failure: Throwable) { error = friendlyError(failure, "Couldn’t load your typing status.") }
     }
     val draft = TypingStatus(emojis, verb.trim().ifEmpty { null })
     val changed = saved != null && draft != saved
@@ -174,13 +174,13 @@ internal enum class SettingsPage(val title: String) {
         scope.launch {
             try { show(viewModel.setTypingStatus(next)); notice = "Saved." }
             catch (failure: CancellationException) { throw failure }
-            catch (failure: Throwable) { error = friendlyError(failure, "That change wasn’t saved. Try again.") }
+            catch (failure: Throwable) { error = friendlyError(failure, "Couldn’t save your changes. Try again.") }
             finally { saving = false }
         }
     }
 
     SettingLabel("Typing status")
-    Text("Add emoji and swap “is typing…” for a word of your own.", color = TextMuted, fontSize = 12.sp)
+    Text("Add up to 3 emoji or replace “typing” with your own word.", color = TextMuted, fontSize = 12.sp)
     val preview = typingIndicator(listOf(ChatAuthor("preview", name, isGuest = false, typingStatus = draft)))
     Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).clearAndSetSemantics { contentDescription = "Preview: ${preview.label}" },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -203,7 +203,7 @@ internal enum class SettingsPage(val title: String) {
         }
     }
     OutlinedTextField(verb, { verb = it.take(TYPING_STATUS_VERB_MAX) }, Modifier.fillMaxWidth(), enabled = editable, singleLine = true,
-        label = { Text("Instead of “typing”") }, placeholder = { Text("typing") },
+        label = { Text("Custom word") }, placeholder = { Text("typing") },
         supportingText = { Text("${verb.length}/$TYPING_STATUS_VERB_MAX", color = TextMuted) })
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Button({ save(draft) }, Modifier.heightIn(min = 48.dp), enabled = changed && !saving, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {

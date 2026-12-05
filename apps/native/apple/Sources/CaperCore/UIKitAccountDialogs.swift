@@ -134,8 +134,8 @@ import UIKit
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "privacy-settings"
-        body.addArrangedSubview(Self.label("Message requests and blocked accounts."))
-        body.addArrangedSubview(Self.label("Who can start a DM with you", size: 13, bold: true))
+        body.addArrangedSubview(Self.label("Control who can message you and manage blocked accounts."))
+        body.addArrangedSubview(Self.label("Who can message you", size: 13, bold: true))
         for option in DirectMessagePrivacy.allCases {
             let choice = UIKitSettingsChoice(title: option.title, detail: option.detail) { [model] in Task { await model.setDirectMessagePrivacy(option) } }
             choice.accessibilityIdentifier = "dm-privacy-\(option.rawValue)"; choices[option] = choice; body.addArrangedSubview(choice)
@@ -153,7 +153,7 @@ import UIKit
         error.text = model.privacyError; error.isHidden = model.privacyError == nil; unblockError.isHidden = unblockError.text?.isEmpty != false
         if model.blockedAccounts.isEmpty {
             accounts.arrangedSubviews.forEach { accounts.removeArrangedSubview($0); $0.removeFromSuperview() }
-            let empty = Self.label(model.blocksLoaded ? "You haven't blocked anyone." : model.blocksError ?? "Loading…")
+            let empty = Self.label(model.blocksLoaded ? "You haven’t blocked anyone." : model.blocksError ?? "Loading…")
             empty.accessibilityIdentifier = "blocked-accounts-empty"; accounts.addArrangedSubview(empty)
             shownAccounts = []; shownPending = unblocking
         } else if shownAccounts != model.blockedAccounts || shownPending != unblocking {
@@ -197,7 +197,7 @@ import UIKit
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "notification-settings"
-        body.addArrangedSubview(Self.label("What Caper notifies you about."))
+        body.addArrangedSubview(Self.label("Choose when and how Caper notifies you."))
         // Do Not Disturb: toggle switch, status, and timed presets only while off.
         body.addArrangedSubview(toggle(pauseSwitch, label: DoNotDisturbLabels.title, id: "do-not-disturb-toggle") { [model] on in
             await model.setDoNotDisturb(on ? .forever : nil)
@@ -217,7 +217,7 @@ import UIKit
             let choice = UIKitSettingsChoice(title: level.accountTitle) { [model] in Task { await model.setAccountNotificationLevel(level) } }
             choice.accessibilityIdentifier = "notify-level-\(level.rawValue)"; levels[level] = choice; body.addArrangedSubview(choice)
         }
-        body.addArrangedSubview(toggle(voice, label: "When voice starts in a space", id: "notify-voice-started") { [model] in await model.setVoiceStartedNotifications($0) })
+        body.addArrangedSubview(toggle(voice, label: "When a voice call starts in a space", id: "notify-voice-started") { [model] in await model.setVoiceStartedNotifications($0) })
         phone.axis = .vertical; phone.spacing = 6; phone.addArrangedSubview(Self.label(NotificationLabels.sendToThisPhone, size: 13, bold: true))
         for policy in MobilePushPolicy.allCases {
             let choice = UIKitSettingsChoice(title: policy.title) { [model] in Task { await model.setMobilePushPolicy(policy) } }

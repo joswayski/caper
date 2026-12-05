@@ -35,7 +35,7 @@ class SignInUiTest {
         compose.onNodeWithText("Check your email.").assert(isHeading())
         compose.onNode(hasSetTextAction() and hasContentDescription("Sign-in code")).assertExists()
         compose.onNode(announced("That code is incorrect or expired.", LiveRegionMode.Assertive)).assertExists()
-        compose.onNode(announced("One attempt left. Check the code carefully.", LiveRegionMode.Polite)).assertExists()
+        compose.onNode(announced("One try left — double-check your code before continuing.", LiveRegionMode.Polite)).assertExists()
         // Web shows the new-code notice only while no error is shown.
         compose.onNodeWithText(RESENT_CODE_STATUS).assertDoesNotExist()
     }

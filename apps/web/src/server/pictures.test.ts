@@ -85,7 +85,7 @@ test("API errors read as friendly sentences", () => {
   assert.equal(message(400, { error: "width and height must be 1-1024" }), pictureMessages.dimensions);
   assert.equal(message(413, { code: "picture_too_large" }), pictureMessages.serverTooLarge);
   assert.equal(message(429, { code: "picture_rate_limited" }), pictureMessages.rateLimited);
-  assert.equal(message(422, { code: "picture_invalid" }), "That picture couldn’t be used. Try another one.");
+  assert.equal(message(422, { code: "picture_invalid" }), "Couldn’t use that image. Try another one.");
   assert.equal(message(503), pictureMessages.unavailable);
   assert.equal(pictureErrorMessage(404, undefined, "spaceIcon"), pictureMessages.notOwner);
   assert.equal(message(500, { error: "internal" }), pictureMessages.failed);
@@ -387,7 +387,7 @@ test("rejected pictures explain why, and a failed complete cancels the reservati
   await assert.rejects(
     uploadPicture(picture, { purpose: "avatar" }, () => {}, invalid.value),
     {
-      message: "That picture couldn’t be used. Try another one.",
+      message: "Couldn’t use that image. Try another one.",
     },
   );
   assert.ok(invalid.calls.some((call) => call.path === "/api/assets/asset123/cancel"));

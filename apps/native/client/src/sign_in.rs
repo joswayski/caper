@@ -52,13 +52,13 @@ impl CodeChallenge {
         if self.reused {
             if resends_remaining > 0 && !self.resend_cooldown().is_zero() {
                 Some(
-                    "We already sent a code to this email. Enter it below, or wait before requesting a new one.",
+                    "We already sent a code to this email. Enter it below, or wait a moment to request a new one.",
                 )
             } else {
                 Some("We already sent a code to this email. Enter it below.")
             }
         } else if resend {
-            Some("We sent a new code. Earlier codes no longer work.")
+            Some("New code sent. Previous codes are no longer valid.")
         } else {
             None
         }
@@ -136,7 +136,7 @@ mod tests {
         assert_eq!(
             reused.status_notice(false, 2),
             Some(
-                "We already sent a code to this email. Enter it below, or wait before requesting a new one."
+                "We already sent a code to this email. Enter it below, or wait a moment to request a new one."
             )
         );
         let exhausted = CodeChallenge {

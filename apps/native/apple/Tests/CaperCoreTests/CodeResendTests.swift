@@ -33,7 +33,7 @@ final class CodeResendTests: XCTestCase {
         XCTAssertEqual(CodeResend.secondsRemaining(availableAt: nil, now: now), 0)
         XCTAssertEqual(
             CodeResend.notice(reused: true, wasResend: false, resendsRemaining: 2, cooldown: 45),
-            "We already sent a code to this email. Enter it below, or wait before requesting a new one."
+            "We already sent a code to this email. Enter it below, or wait a moment to request a new one."
         )
         XCTAssertEqual(
             CodeResend.notice(reused: true, wasResend: false, resendsRemaining: 0, cooldown: 0),
@@ -41,7 +41,7 @@ final class CodeResendTests: XCTestCase {
         )
         XCTAssertEqual(
             CodeResend.notice(reused: false, wasResend: true, resendsRemaining: 1, cooldown: 60),
-            "We sent a new code. Earlier codes no longer work."
+            "New code sent. Previous codes are no longer valid."
         )
         XCTAssertNil(CodeResend.notice(reused: false, wasResend: false, resendsRemaining: 2, cooldown: 60))
     }

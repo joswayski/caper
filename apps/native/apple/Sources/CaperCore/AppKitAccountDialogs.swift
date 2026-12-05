@@ -177,7 +177,7 @@ import AppKit
 
     init(model: AppModel, close: @escaping () -> Void) {
         self.model = model
-        super.init(title: "Privacy", detail: "Message requests and blocked accounts.", closeLabel: "Close privacy settings",
+        super.init(title: "Privacy", detail: "Control who can message you and manage blocked accounts.", closeLabel: "Close privacy settings",
                    identifier: "privacy-settings", close: close)
         observation.start(reading: { [model] in
             (model.directMessagePrivacy, model.privacyError, model.blockedAccounts, model.blocksLoaded, model.blocksError)
@@ -201,13 +201,13 @@ import AppKit
     }
 
     private func rows() -> [NSView] {
-        var rows: [NSView] = [Self.heading("Who can start a DM with you")]
-        rows.append(Self.group(DirectMessagePrivacy.allCases.compactMap { choices[$0] }, label: "Who can start a DM with you"))
+        var rows: [NSView] = [Self.heading("Who can message you")]
+        rows.append(Self.group(DirectMessagePrivacy.allCases.compactMap { choices[$0] }, label: "Who can message you"))
         if model.directMessagePrivacy == nil && model.privacyError == nil { rows.append(Self.note("Loading…")) }
         if let error = model.privacyError { rows.append(Self.note(error, error: true, identifier: "dm-privacy-error")) }
         rows += [AppKitKit.divider(), Self.heading("Blocked accounts")]
         if model.blockedAccounts.isEmpty {
-            rows.append(Self.note(model.blocksLoaded ? "You haven't blocked anyone." : model.blocksError ?? "Loading…",
+            rows.append(Self.note(model.blocksLoaded ? "You haven’t blocked anyone." : model.blocksError ?? "Loading…",
                                   identifier: "blocked-accounts-empty"))
         }
         rows += model.blockedAccounts.map(row)
@@ -262,7 +262,7 @@ import AppKit
         row.setAccessibilityIdentifier("notify-level-\(level.rawValue)")
         return (level, row)
     })
-    private lazy var voiceStarted = AppKitKitSwitchRow(title: "When voice starts in a space", detail: nil,
+    private lazy var voiceStarted = AppKitKitSwitchRow(title: "When a voice call starts in a space", detail: nil,
                                                        identifier: "notify-voice-started") { [weak self] enabled in
         guard let self else { return }
         Task { await self.model.setVoiceStartedNotifications(enabled) }
@@ -294,7 +294,7 @@ import AppKit
 
     init(model: AppModel, close: @escaping () -> Void) {
         self.model = model
-        super.init(title: NotificationLabels.notifications, detail: "What Caper notifies you about.",
+        super.init(title: NotificationLabels.notifications, detail: "Choose when and how Caper notifies you.",
                    closeLabel: "Close notification settings", identifier: "notification-settings", close: close)
         observation.start(reading: { [model] in
             (model.notificationSettings, model.accountNotificationsSaving, model.notificationError, model.notificationsLoadError,

@@ -157,8 +157,8 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         heading.attributedText = NSAttributedString(string: code ? "Check your email." : "Welcome to Caper",
                                                     attributes: [.kern: -2.5, .font: heading.font as Any, .paragraphStyle: Self.headingParagraph])
         let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        lede.text = code ? "Enter the six-character code sent to \(address). It expires in 10 minutes."
-            : "Use your email to create an account or log back in."
+        lede.text = code ? "We sent a 6-character code to \(address). It expires in 10 minutes."
+            : "Enter your email to sign in or create an account."
         fieldTitle.text = code ? "Sign-in code" : "Email address"
         if field.step != code {
             field.step = code
@@ -184,9 +184,9 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         } else { errorBox.isHidden = true }
 
         var notes: [String] = []
-        if code && model.loginAttemptsRemaining == 1 { notes.append("One attempt left. Check the code carefully.") }
+        if code && model.loginAttemptsRemaining == 1 { notes.append("One try left — double-check your code before continuing.") }
         if code, let notice = model.codeNotice, model.error == nil { notes.append(notice) }
-        if code && resendExhausted { notes.append("Still nothing? Check your spam folder, or try again in 15 minutes.") }
+        if code && resendExhausted { notes.append("Still didn’t get it? Check your spam folder, or try again in 15 minutes.") }
         note.text = notes.joined(separator: "\n\n")
         note.isHidden = notes.isEmpty
 

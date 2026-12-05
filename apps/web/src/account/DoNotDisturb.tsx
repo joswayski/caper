@@ -37,7 +37,7 @@ function useSave(onSaved?: () => void) {
       },
       () => {
         setSaving(false);
-        setError("That change wasn’t saved. Try again.");
+        setError("Couldn’t save your changes. Try again.");
       },
     );
   };
@@ -75,7 +75,7 @@ export function DoNotDisturbSettings() {
                   </span>
                 </>
               ) : (
-                <small>Pauses notifications on all your devices. Unread counts still update.</small>
+                <small>Pause notifications across all your devices. Unread counts still update.</small>
               )}
             </p>
           </div>
@@ -94,7 +94,7 @@ export function DoNotDisturbSettings() {
         <div className="dnd-card-body">
           {on ? (
             <div className="dnd-active-bar">
-              <small>Notifications are paused on all devices.</small>
+              <small>Notifications are paused across your devices.</small>
               <button type="button" className="dnd-turn-off" disabled={saving} onClick={() => save(null)}>
                 Turn off
               </button>

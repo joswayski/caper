@@ -8,7 +8,7 @@ import Wordmark from "../components/Wordmark";
 import { carryPending, signedInPath } from "../spaces/client";
 
 export const Route = createFileRoute("/profile")({
-  head: () => ({ meta: [{ title: "Profile - Caper" }] }),
+  head: () => ({ meta: [{ title: "Profile — Caper" }] }),
   // Render the form on the server instead of an empty page that fills in
   // after hydration. In the browser, the account the app already has wins.
   loader: async ({ location }) => {
@@ -43,8 +43,8 @@ function Profile() {
 
   if (failed)
     return (
-      <StatusPage title="Your account didn’t load.">
-        <p role="alert">Check your connection, then try again.</p>
+      <StatusPage title="Couldn’t load your account.">
+        <p role="alert">Check your connection and try again.</p>
         <div className="status-page-actions">
           <button type="button" className="primary" onClick={() => setFailed(false)}>
             Try again
@@ -70,10 +70,10 @@ function Profile() {
           )}
         </div>
         <p className="mt-14 text-[.7rem] font-bold tracking-[.14em] text-content-muted max-[480px]:mt-[42px]">
-          {account.username ? "YOUR ACCOUNT" : "ONE LAST THING"}
+          {account.username ? "PROFILE" : "ONE LAST THING"}
         </p>
         <h1 className="my-5 text-[clamp(2.2rem,7vw,3.1rem)] leading-[1.08] font-bold tracking-[-.025em]">
-          {account.username ? "Make it yours." : "Choose how you show up."}
+          {account.username ? "Edit your profile" : "Choose how you show up."}
         </h1>
         <ProfileForm
           ref={profileForm}

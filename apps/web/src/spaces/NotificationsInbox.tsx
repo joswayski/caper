@@ -215,7 +215,7 @@ export default function NotificationsInbox({
           setItems([]);
           setCursor(undefined);
         }
-        setError(reason instanceof Error ? reason.message : "Notifications couldn’t load.");
+        setError(reason instanceof Error ? reason.message : "Couldn’t load notifications.");
       } finally {
         if (mounted.current && request === revision.current) {
           fetching.current = false;
@@ -328,7 +328,7 @@ export default function NotificationsInbox({
       if (opened.status === "rejected") throw opened.reason;
       if (saved.status === "rejected") throw saved.reason;
     } catch (reason) {
-      if (mounted.current) setError(reason instanceof Error ? reason.message : "That notification couldn’t open.");
+      if (mounted.current) setError(reason instanceof Error ? reason.message : "Couldn’t open that notification.");
     } finally {
       busy.current--;
       cache.current.clear();

@@ -29,7 +29,7 @@ import UIKit
     private let typingPreview = UIStackView()
     private let typingChips = UIStackView()
     private var typingAdd: UIButton!
-    private let typingVerb = UIKitMessageDialog.workspaceField("typing", label: "Instead of “typing”")
+    private let typingVerb = UIKitMessageDialog.workspaceField("typing", label: "Custom word")
     private var typingSave: UIButton!
     private var typingReset: UIButton!
     private let typingNotice = UIKitMessageDialog.label("Saved.", size: 12)
@@ -61,7 +61,7 @@ import UIKit
 
         // Typing status: up to three emoji and the word that replaces "typing"
         // when others see you type, under a live preview of the row.
-        let typingHint = Self.label("Add emoji and swap “is typing…” for a word of your own.")
+        let typingHint = Self.label("Add up to 3 emoji or replace “typing” with your own word.")
         typingHint.textColor = UIColor(CaperTheme.muted)
         typingPreviewArt.spacing = 2; typingPreviewArt.alignment = .center
         typingPreviewLabel.textColor = UIColor(CaperTheme.muted)
@@ -74,7 +74,7 @@ import UIKit
         let emojiHeading = Self.label("Emoji (up to \(TypingStatus.emojiMax))", size: 12, bold: true)
         emojiHeading.textColor = UIColor(CaperTheme.muted)
         let chipRow = UIStackView(arrangedSubviews: [typingChips, UIView()]); chipRow.alignment = .center
-        let verbHeading = Self.label("Instead of “typing”", size: 12, bold: true)
+        let verbHeading = Self.label("Custom word", size: 12, bold: true)
         verbHeading.textColor = UIColor(CaperTheme.muted)
         typingVerb.accessibilityIdentifier = "typing-status-verb"
         typingVerb.autocorrectionType = .no; typingVerb.returnKeyType = .done
@@ -115,7 +115,7 @@ import UIKit
             return card
         }
         let themes = UIStackView(arrangedSubviews: cards); themes.distribution = .fillEqually; themes.spacing = 10
-        let note = Self.label("Choose between Obsidian Dark and Paper Light.")
+        let note = Self.label("Choose how Caper looks on this device.")
         note.textColor = UIColor(CaperTheme.muted)
         section("Appearance", [note, themes])
 

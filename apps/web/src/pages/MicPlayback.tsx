@@ -210,7 +210,7 @@ export function SpeakerTest({ output, volume }: { output: string; volume: number
       )}
       {error && (
         <p className="call-error" role="alert">
-          Couldn’t play audio. Check your output and try again.
+          Couldn’t play test audio. Check your output device and try again.
         </p>
       )}
     </div>
@@ -334,7 +334,7 @@ export default function MicPlayback({
         .catch((reason) => {
           if (generation.current !== current) return;
           setProcessing(false);
-          setError(reason instanceof Error ? reason.message : "Voice comparison could not be prepared.");
+          setError(reason instanceof Error ? reason.message : "Couldn’t prepare voice comparison.");
         });
     }, 120);
     return () => window.clearTimeout(timer);
@@ -352,7 +352,7 @@ export default function MicPlayback({
     <section className="mic-test-card" aria-labelledby="mic-test-heading">
       <div className="mic-test-heading">
         <div>
-          <h3 id="mic-test-heading">{recording ? "Recording…" : "Try your microphone"}</h3>
+          <h3 id="mic-test-heading">{recording ? "Recording…" : "Test your microphone"}</h3>
         </div>
         {recording && (
           <p className="recording-clock">
@@ -361,7 +361,7 @@ export default function MicPlayback({
           </p>
         )}
       </div>
-      <p className="mic-test-copy">Less noise. Clearer voice.</p>
+      <p className="mic-test-copy">Record a short clip to compare natural and enhanced audio.</p>
       <div className="voice-processing-control">
         <div className="voice-processing-heading">
           <span>Voice enhancement</span>
@@ -404,7 +404,7 @@ export default function MicPlayback({
       )}
       {deviceError && (
         <p className="call-error" role="alert">
-          Audio output unavailable; choose another device.
+          Audio output unavailable. Choose another device.
         </p>
       )}
       {(clips.natural || clips.processed) && (
@@ -429,7 +429,7 @@ export default function MicPlayback({
                   }}
                   onDeviceError={() => setDeviceError(true)}
                 />
-                {clips.natural.silent && <p role="alert">No audible signal detected. Check your mic and try again.</p>}
+                {clips.natural.silent && <p role="alert">No audio detected. Check your microphone and try again.</p>}
               </>
             ) : (
               <p>Record to listen back.</p>

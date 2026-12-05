@@ -127,7 +127,7 @@ class VoiceMessagesTest {
         assertFalse(VoiceMessages.SEND_ON_STOP_DEFAULT)
         assertEquals(VoiceMessages.StopAction.STAGE, VoiceMessages.stopAction(VoiceMessages.SEND_ON_STOP_DEFAULT))
         assertEquals(VoiceMessages.StopAction.SEND, VoiceMessages.stopAction(true))
-        assertEquals("Send voice messages as soon as I stop recording", VoiceMessages.SEND_ON_STOP_LABEL)
+        assertEquals("Send voice messages immediately", VoiceMessages.SEND_ON_STOP_LABEL)
     }
 
     @Test fun `one staged voice message per message blocks the mic first`() {

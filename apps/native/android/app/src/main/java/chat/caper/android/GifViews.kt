@@ -271,7 +271,7 @@ private fun adRequest(context: Context, gridWidth: Int): KlipyAdRequest {
                     Box(Modifier.fillMaxWidth().heightIn(min = 72.dp), contentAlignment = Alignment.Center) {
                         when {
                             failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("GIFs couldn’t load.", color = ErrorText, fontSize = 13.sp)
+                                Text("Couldn’t load GIFs.", color = ErrorText, fontSize = 13.sp)
                                 TextButton({ retries++ }, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Retry") }
                             }
                             loading -> CircularProgressIndicator(Modifier.size(24.dp).semantics { contentDescription = "Loading GIFs" }, color = TextMuted, strokeWidth = 2.dp)

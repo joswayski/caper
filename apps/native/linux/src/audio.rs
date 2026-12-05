@@ -94,7 +94,7 @@ impl App {
         root.add_css_class("dialog-body");
         root.append(&label("Audio test", &["dialog-title"]));
         root.append(&label(
-            "Only you can hear these tests.",
+            "Audio tests run locally — only you can hear them.",
             &["muted", "small"],
         ));
         let syncing = Rc::new(Cell::new(false));
@@ -105,7 +105,7 @@ impl App {
         let mut gains = Vec::new();
         let speaker_test = gtk::Button::with_label("Test speakers");
         let speaker_error = label(
-            "Couldn’t play audio. Check your output and try again.",
+            "Couldn’t play test audio. Check your output device and try again.",
             &["error", "small"],
         );
         speaker_error.set_wrap(true);
@@ -202,13 +202,16 @@ impl App {
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title = label("Try your microphone", &["settings-section"]);
+        let title = label("Test your microphone", &["settings-section"]);
         title.set_hexpand(true);
         heading.append(&title);
         let elapsed = label("", &["strong"]);
         heading.append(&elapsed);
         root.append(&heading);
-        root.append(&label("Less noise. Clearer voice.", &["muted"]));
+        root.append(&label(
+            "Record a short clip to compare natural and enhanced audio.",
+            &["muted"],
+        ));
         let enhancement = gtk::Box::new(gtk::Orientation::Vertical, 6);
         enhancement.add_css_class("audio-panel");
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -522,7 +525,7 @@ impl App {
         dialog.title.set_label(if recording.is_some() {
             "Recording…"
         } else {
-            "Try your microphone"
+            "Test your microphone"
         });
         dialog
             .elapsed
@@ -618,7 +621,7 @@ impl App {
             card.append(&line);
             if recorded.silent {
                 let silent = label(
-                    "No audible signal detected. Check your mic and try again.",
+                    "No audio detected. Check your microphone and try again.",
                     &["error", "small"],
                 );
                 silent.set_wrap(true);

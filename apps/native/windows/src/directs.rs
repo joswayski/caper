@@ -105,7 +105,7 @@ pub enum MenuItem {
 impl MenuItem {
     pub fn label(&self) -> String {
         match self {
-            Self::VoiceHeading => "When voice starts".into(),
+            Self::VoiceHeading => "Voice call alerts".into(),
             Self::Voice(None, _) => "Default (account)".into(),
             Self::Voice(Some(true), _) => "On".into(),
             Self::Voice(Some(false), _) => "Off".into(),

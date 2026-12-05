@@ -12,7 +12,7 @@ import SwiftUI
     public static let shared = DesktopWindowSettings()
     static let key = "keep-running-when-closed-v1"
     public static let title = "Keep Caper running when the window closes"
-    static let detail = "Closing the window hides Caper, so calls and notifications keep going; click Caper in the Dock to bring it back. Off: closing the window quits Caper."
+    static let detail = "Hides the window when closed so calls and notifications keep running — click Caper in the Dock to reopen it. Turn off to quit when closing the window."
     @ObservationIgnored private let defaults: UserDefaults
     public var keepRunning: Bool {
         didSet { defaults.set(keepRunning, forKey: Self.key) }
@@ -406,7 +406,7 @@ import SwiftUI
         return row
     }
 
-    private lazy var launch = AppKitKitSwitchRow(title: "Launch at login", detail: "Open Caper when you sign in to your computer.",
+    private lazy var launch = AppKitKitSwitchRow(title: "Launch at login", detail: "Automatically open Caper when you sign in to your computer.",
                                                  identifier: "launch-at-login") { [weak self] on in self?.loginItem.setEnabled(on) }
     private let startupNotes = AppKitKit.stack([], spacing: 8)
     private lazy var keepRunning = AppKitKitSwitchRow(title: DesktopWindowSettings.title, detail: DesktopWindowSettings.detail,
@@ -491,7 +491,7 @@ import SwiftUI
             AppKitKit.stack([AppKitKit.label(title, size: 12, weight: .bold, color: AppKitKit.muted)] + rows, spacing: 12)
         }
 
-        let appearanceNote = AppKitKit.label("Choose between Obsidian Dark and Paper Light.", size: 12, color: AppKitKit.muted)
+        let appearanceNote = AppKitKit.label("Choose how Caper looks on this device.", size: 12, color: AppKitKit.muted)
         let themeCards = NSStackView(views: [obsidianCard, paperCard])
         themeCards.orientation = .horizontal
         themeCards.distribution = .fillEqually
@@ -742,7 +742,7 @@ import SwiftUI
 @MainActor private final class AppKitTypingStatusSettings: NSObject, NSTextFieldDelegate, NSPopoverDelegate {
     private let model: AppModel
     private let observation = AppKitObservation()
-    private let hint = AppKitKit.label("Add emoji and swap “is typing…” for a word of your own.", size: 12, color: AppKitKit.muted)
+    private let hint = AppKitKit.label("Add up to 3 emoji or replace “typing” with your own word.", size: 12, color: AppKitKit.muted)
     private let previewArt = NSStackView()
     private let preview = NSStackView()
     private let previewLabel = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false)
@@ -777,7 +777,7 @@ import SwiftUI
         chips.orientation = .horizontal; chips.spacing = 6
         add.setAccessibilityLabel("Add a typing emoji"); add.setAccessibilityIdentifier("typing-status-add")
         verb.placeholderString = "typing"; verb.delegate = self
-        verb.setAccessibilityLabel("Instead of “typing”"); verb.setAccessibilityIdentifier("typing-status-verb")
+        verb.setAccessibilityLabel("Custom word"); verb.setAccessibilityIdentifier("typing-status-verb")
         verb.widthAnchor.constraint(equalToConstant: 260).isActive = true
         save.setAccessibilityIdentifier("typing-status-save"); reset.setAccessibilityIdentifier("typing-status-reset")
         failure.setAccessibilityIdentifier("typing-status-error")
@@ -790,7 +790,7 @@ import SwiftUI
         }
         return [hint, preview,
                 AppKitKit.label("Emoji (up to \(TypingStatus.emojiMax))", size: 12, weight: .bold, color: AppKitKit.muted), chips,
-                AppKitKit.label("Instead of “typing”", size: 12, weight: .bold, color: AppKitKit.muted), verb,
+                AppKitKit.label("Custom word", size: 12, weight: .bold, color: AppKitKit.muted), verb,
                 line([save, reset, notice]), line([failure, retry])]
     }
 

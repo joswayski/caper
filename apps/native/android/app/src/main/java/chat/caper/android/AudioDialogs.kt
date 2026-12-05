@@ -494,7 +494,7 @@ private const val MAX_RECORDING_SECONDS = 30
         if (dialogActive) teardownTest()
     } }
     CaperDialog("Audio test", close) {
-        Text("Only you can hear these tests.", color = TextMuted, fontSize = 12.sp)
+        Text("Audio tests run locally — only you can hear them.", color = TextMuted, fontSize = 12.sp)
         VolumeRow("Microphone volume", inputGain)
         DefaultSlider(inputGain.toFloat(), { inputGain = it.toInt(); VoiceCallService.setInputGain(context, inputGain); prejoin?.gain(inputGain) },
             modifier = Modifier.semantics { contentDescription = "Test microphone volume" }, valueRange = 0f..200f, defaultValue = 100f)
@@ -507,17 +507,17 @@ private const val MAX_RECORDING_SECONDS = 30
             modifier = Modifier.semantics { stateDescription = if (speakerPlaying) "On" else "Off" }) {
             Text(if (speakerPlaying) "Stop speaker test" else "Test speakers")
         }
-        if (speakerError) Text("Couldn’t play audio. Check your output and try again.", color = ErrorText, fontSize = 11.sp)
+        if (speakerError) Text("Couldn’t play test audio. Check your output device and try again.", color = ErrorText, fontSize = 11.sp)
         HorizontalDivider(color = Border)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (testing) "Recording…" else "Try your microphone", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(if (testing) "Recording…" else "Test your microphone", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
             if (testing) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(TerracottaBright))
                 Spacer(Modifier.width(5.dp))
                 Text("%.1fs".format(elapsed), color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
             }
         }
-        Text("Less noise. Clearer voice.", color = TextMuted, fontSize = 12.sp)
+        Text("Record a short clip to compare natural and enhanced audio.", color = TextMuted, fontSize = 12.sp)
         Column {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Voice enhancement", fontWeight = FontWeight.Bold, fontSize = 12.sp); Text("$strength%", color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
@@ -549,7 +549,7 @@ private const val MAX_RECORDING_SECONDS = 30
             }
         }
         testError?.let { Text(it, color = ErrorText, fontSize = 11.sp) }
-        if (deviceError) Text("Audio output unavailable; choose another device.", color = ErrorText, fontSize = 11.sp)
+        if (deviceError) Text("Audio output unavailable. Choose another device.", color = ErrorText, fontSize = 11.sp)
         recording?.let { clip ->
             val silent = remember(clip) { !clip.hasSignal() }
             Column(Modifier.semantics { contentDescription = "Recorded samples" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -565,7 +565,7 @@ private const val MAX_RECORDING_SECONDS = 30
                                     Icon(if (playing) painterResource(R.drawable.media_stop) else painterResource(R.drawable.media_play), null, tint = TextMuted)
                                 }
                             }
-                            if (silent) Text("No audible signal detected. Check your mic and try again.", color = ErrorText, fontSize = 11.sp)
+                            if (silent) Text("No audio detected. Check your microphone and try again.", color = ErrorText, fontSize = 11.sp)
                         }
                     }
                 }

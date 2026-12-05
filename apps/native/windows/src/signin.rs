@@ -478,11 +478,11 @@ impl SignIn {
         y = self.text(dc, &title, x0, y, &g.brushes.text) + 4.0;
         let subtitle = if code_step {
             format!(
-                "Enter the six-character code sent to {}. It expires in 10 minutes.",
+                "We sent a 6-character code to {}. It expires in 10 minutes.",
                 self.email_text()
             )
         } else {
-            "Use your email to create an account or log back in.".to_owned()
+            "Enter your email to sign in or create an account.".to_owned()
         };
         let subtitle = layout(g, &subtitle, &g.formats.body, width)?;
         y = self.text(dc, &subtitle, x0, y, &g.brushes.muted) + 20.0;
@@ -507,7 +507,7 @@ impl SignIn {
         if code_step && self.attempts_remaining == Some(1) {
             let l = layout(
                 g,
-                "One attempt left. Check the code carefully.",
+                "One try left \u{2014} double-check your code before continuing.",
                 &g.formats.label,
                 width,
             )?;
@@ -553,7 +553,7 @@ impl SignIn {
             if !self.resends_left() {
                 let l = layout(
                     g,
-                    "Still nothing? Check your spam folder, or try again in 15 minutes.",
+                    "Still didn\u{2019}t get it? Check your spam folder, or try again in 15 minutes.",
                     &g.formats.link_small,
                     width,
                 )?;

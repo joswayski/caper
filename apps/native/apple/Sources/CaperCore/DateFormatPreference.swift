@@ -43,7 +43,7 @@ public enum CaperDateFormat: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Where Automatic gets its order, shown under it in Settings.
-    public static let automaticNote = "From your device’s Language & Region settings."
+    public static let automaticNote = "Follows your device’s Language & Region settings."
 
     /// What Automatic uses, shown under it in Settings: "Using Day/Month/Year".
     public static func automaticUsing(locale: Locale = .current) -> String {
@@ -127,7 +127,7 @@ public enum CaperTimeFormat: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Settings' description of the choice.
-    public static let settingsNote = "How times read in messages, notifications and schedules on this device."
+    public static let settingsNote = "Choose how times appear across Caper on this device."
 }
 
 /// Every user-visible date and time goes through here, so the reader's date

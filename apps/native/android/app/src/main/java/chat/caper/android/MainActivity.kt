@@ -5471,7 +5471,7 @@ internal fun counterTone(count: Int): Color {
             if (busy) requested = true else if (requested) runCatching { emailFocus.requestFocus() }
         }
         Text("Welcome to Caper", Modifier.padding(bottom = 4.dp).semantics { heading() }, fontSize = 49.sp, lineHeight = 53.sp, fontWeight = FontWeight.Bold, letterSpacing = (-2.5).sp)
-        Text("Use your email to create an account or log back in.", color = TextMuted, lineHeight = 26.sp)
+        Text("Enter your email to sign in or create an account.", color = TextMuted, lineHeight = 26.sp)
         Text("Email address", Modifier.padding(top = 20.dp, bottom = 8.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
         OutlinedTextField(
             email, { email = it; if (error != null) clearError() }, placeholder = { Text("you@example.com") },
@@ -5500,7 +5500,7 @@ internal fun counterTone(count: Int): Color {
     AuthFrame {
         LaunchedEffect(busy, screen.challengeId) { if (!busy && !exhausted) runCatching { codeFocus.requestFocus() } }
         Text("Check your email.", Modifier.padding(bottom = 4.dp).semantics { heading() }, fontSize = 49.sp, lineHeight = 53.sp, fontWeight = FontWeight.Bold, letterSpacing = (-2.5).sp)
-        Text("Enter the six-character code sent to ${screen.email}. It expires in 10 minutes.", color = TextMuted, lineHeight = 26.sp)
+        Text("We sent a 6-character code to ${screen.email}. It expires in 10 minutes.", color = TextMuted, lineHeight = 26.sp)
         Text("Sign-in code", Modifier.padding(top = 20.dp, bottom = 8.dp), fontSize = 14.sp, fontWeight = FontWeight.Bold)
         // Done submits a complete code, like Continue (and the email field's Send).
         OutlinedTextField(code, { code = it.uppercase().filter { character -> character in "ABCDEFGHJKMNPQRSTWXYZ23456789" }.take(6); if (error != null) clearError() }, singleLine = true,
@@ -5509,7 +5509,7 @@ internal fun counterTone(count: Int): Color {
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (code.length == 6 && !busy) submit(screen.challengeId, code) }))
         if (error != null) Surface(Modifier.fillMaxWidth().padding(top = 20.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive }, color = Color.Transparent, border = BorderStroke(1.dp, Terracotta), shape = MaterialTheme.shapes.small) { Text(error, Modifier.padding(14.dp)) }
-        if (screen.attemptsRemaining == 1) Text("One attempt left. Check the code carefully.", Modifier.padding(top = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        if (screen.attemptsRemaining == 1) Text("One try left — double-check your code before continuing.", Modifier.padding(top = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         // Shown after a resend or reused code, announced politely; the new challenge also cleared the field and the attempts.
         val statusNotice = screen.notice ?: if (screen.resends > 0) RESENT_CODE_STATUS else null
         if (statusNotice != null && error == null) Text(statusNotice, Modifier.padding(top = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = TextMuted, fontSize = 14.sp)
@@ -5608,7 +5608,7 @@ internal fun counterTone(count: Int): Color {
         SquishyCaperMascot(size = 120.dp, onReportSquishes = viewModel::reportSquishes)
         Text("Name your space", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
-        Text("Choose something you will recognize easily. You can always change it later!", color = TextMuted, fontSize = 12.sp)
+        Text("Pick a name for your space. You can always change it later.", color = TextMuted, fontSize = 12.sp)
         Spacer(Modifier.height(20.dp))
         OutlinedTextField(name, { name = it.codePointTake(80); error = null }, label = { Text("Space name") }, placeholder = { Text("Gaming nights") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         if (!allowed) Text("You have reached your space limit.", color = TextMuted, fontSize = 12.sp)

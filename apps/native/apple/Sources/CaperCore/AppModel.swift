@@ -3982,10 +3982,10 @@ enum CodeResend {
     static func notice(reused: Bool, wasResend: Bool, resendsRemaining: Int, cooldown: TimeInterval) -> String? {
         if reused {
             return resendsRemaining > 0 && cooldown > 0
-                ? "We already sent a code to this email. Enter it below, or wait before requesting a new one."
+                ? "We already sent a code to this email. Enter it below, or wait a moment to request a new one."
                 : "We already sent a code to this email. Enter it below."
         }
-        return wasResend ? "We sent a new code. Earlier codes no longer work." : nil
+        return wasResend ? "New code sent. Previous codes are no longer valid." : nil
     }
 }
 

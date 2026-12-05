@@ -3122,7 +3122,11 @@ export default function Call({
                           onChange={(event) => setVoiceSendOnStop(event.target.checked)}
                         />
                         <span>
-                          <strong>Send voice messages as soon as I stop recording</strong>
+                          <strong>Send voice messages immediately</strong>
+                          <small>
+                            Send as soon as you stop recording. When off, recordings stay in the composer so you can
+                            review them first.
+                          </small>
                         </span>
                       </label>
                     </fieldset>
@@ -3210,11 +3214,11 @@ export default function Call({
           )}
           {audioPanel === "mic" && (
             <>
-              <p className="noise-status">Only you can hear these tests.</p>
+              <p className="noise-status">Audio tests run locally — only you can hear them.</p>
               <div className="audio-test-devices">
                 <div>
                   <AudioDevicePicker
-                    title="Test microphone device"
+                    title="Microphone"
                     input
                     devices={devices}
                     value={deviceId}
@@ -3245,13 +3249,13 @@ export default function Call({
                 </div>
                 <div>
                   <AudioDevicePicker
-                    title="Test speaker device"
+                    title="Speaker"
                     devices={devices}
                     value={output}
                     disabled={!outputSelectable}
                     onChange={setOutput}
                   />
-                  {!outputSelectable && <p className="noise-status">Choose speakers in system settings.</p>}
+                  {!outputSelectable && <p className="noise-status">Switch speakers in your system audio settings.</p>}
                   <div className="volume-control">
                     <span>
                       Speaker volume <output>{outputVolume}%</output>

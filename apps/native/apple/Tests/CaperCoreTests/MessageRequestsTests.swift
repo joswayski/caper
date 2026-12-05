@@ -100,8 +100,8 @@ final class MessageRequestsTests: XCTestCase {
         let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PrivacySettings(directMessages: .nobody))) as? [String: String]
         XCTAssertEqual(body, ["directMessages": "nobody"], "PUT sends exactly one field")
         XCTAssertEqual(DirectMessagePrivacy.allCases.map(\.title), ["Anyone", "People in my spaces", "No one new"])
-        XCTAssertEqual(DirectMessagePrivacy.anyone.detail, "People outside your spaces send a message request first.")
-        XCTAssertEqual(DirectMessagePrivacy.nobody.detail, "Conversations you already have stay open.")
+        XCTAssertEqual(DirectMessagePrivacy.anyone.detail, "People outside your spaces will send a message request first.")
+        XCTAssertEqual(DirectMessagePrivacy.nobody.detail, "Existing conversations stay open.")
         XCTAssertNil(DirectMessagePrivacy.spaces.detail)
         XCTAssertEqual(PrivacySettings.deleteAccountURL.absoluteString, "https://caper.chat/privacy#delete-account")
     }

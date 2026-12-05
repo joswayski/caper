@@ -909,7 +909,7 @@ function LeaveSpaceDialog({
   return (
     <Dialog
       title={`Leave ${space.name}?`}
-      description="You will lose access to its channels and conversations. Someone who manages the space can invite you again later."
+      description="You’ll lose access to its channels and messages. Someone with permission can invite you back later."
       dismissOnBackdrop={!pending}
       onClose={onClose}
     >
@@ -1318,7 +1318,7 @@ function ManageSpaceDialog({
       description={
         inviteOnly
           ? "Share a link or invite someone by username."
-          : "This space’s name, icon, emoji, roles, invite links, and members."
+          : "Manage this space’s name, icon, emoji, roles, invite links, and members."
       }
       onClose={onClose}
       width="wide"
@@ -2294,7 +2294,8 @@ function JoinMessageSettings({
         <h3>Join messages</h3>
       </div>
       <p className="channel-name-guidance">
-        Say hello when someone joins: a quiet line in this channel that never notifies anyone or counts as unread.
+        Post a quiet notice when someone joins this space. Join messages don’t send notifications or mark channels
+        unread.
       </p>
       <label htmlFor={id} className="join-messages-field">
         Post in
@@ -3159,7 +3160,7 @@ const DirectNavigation = memo(function DirectNavigation({
                 </div>
                 {notificationError === errorKey && (
                   <p className="space-sidebar-error notification-error" role="alert">
-                    That change wasn’t saved. Try again.
+                    Couldn’t save your changes. Try again.
                     <button type="button" onClick={onDismissNotificationError}>
                       Dismiss
                     </button>
@@ -3351,7 +3352,7 @@ export default function Spaces({
   const notificationAlert = (key: string) =>
     notificationError === key && (
       <p className="space-sidebar-error notification-error" role="alert">
-        That change wasn’t saved. Try again.
+        Couldn’t save your changes. Try again.
         <button type="button" onClick={() => setNotificationError(undefined)}>
           Dismiss
         </button>
@@ -4968,7 +4969,7 @@ export default function Spaces({
     );
   if (error && !spaces.length)
     return (
-      <StatusPage className="spaces-state" title="Spaces are unavailable.">
+      <StatusPage className="spaces-state" title="Couldn’t load your spaces">
         <p role="alert">{error}</p>
         <div className="status-page-actions">
           <button type="button" className="primary" onClick={() => window.location.reload()}>
@@ -4993,7 +4994,7 @@ export default function Spaces({
           )}
           <SquishyCaper size={124} showCaption={false} reportClient="web" className="spaces-empty-squishy" />
           <h1>Name your space</h1>
-          <p>Pick a name you’ll recognize. You can always change it later.</p>
+          <p>Pick a name for your space. You can always change it later.</p>
           <CreateSpaceForm
             disabled={!canCreateSpace}
             onCreated={(space) => {
@@ -5010,7 +5011,7 @@ export default function Spaces({
   if (!detail && !error) return <SpacesLoading />;
   if (!detail)
     return (
-      <StatusPage className="spaces-state" title="This space didn’t load.">
+      <StatusPage className="spaces-state" title="Couldn’t load this space">
         <p role="alert">{error}</p>
         <div className="status-page-actions">
           <button type="button" className="primary" onClick={() => setSelected({ ...selected })}>

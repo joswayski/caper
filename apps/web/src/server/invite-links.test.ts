@@ -53,8 +53,8 @@ test("invite HTML contains the resolved content and session action without waiti
     [{ ...ready, account }, "Join space"],
     [{ ...ready, account: { ...account, username: null } }, "Finish your profile to join"],
     [{ ...ready, account, preview: { ...ready.preview, alreadyMember: true } }, "Open space"],
-    [{ status: "invalid" }, "This invite link is invalid or has expired."],
-    [{ status: "unavailable" }, "Invites are unavailable."],
+    [{ status: "invalid" }, "Invite link invalid or expired"],
+    [{ status: "unavailable" }, "Couldn’t load this invite"],
   ];
   for (const [state, action] of states) {
     const html = renderToStaticMarkup(

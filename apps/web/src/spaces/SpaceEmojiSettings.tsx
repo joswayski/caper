@@ -33,7 +33,8 @@ export default function SpaceEmojiSettings({ spaceId, selfId }: { spaceId: strin
     let current = true;
     loadSpaceEmojis(spaceId).then(
       (loaded) => current && setList(loaded),
-      (reason: unknown) => current && setError(reason instanceof Error ? reason.message : "Emoji are unavailable."),
+      (reason: unknown) =>
+        current && setError(reason instanceof Error ? reason.message : "Couldn’t load custom emoji."),
     );
     return () => {
       current = false;
@@ -47,7 +48,7 @@ export default function SpaceEmojiSettings({ spaceId, selfId }: { spaceId: strin
       await action();
       await loadEmojiSpaces().catch(() => {});
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "That didn’t work. Try again.");
+      setError(reason instanceof Error ? reason.message : "Couldn’t save your changes. Try again.");
     } finally {
       setPending(false);
     }
@@ -64,7 +65,7 @@ export default function SpaceEmojiSettings({ spaceId, selfId }: { spaceId: strin
           </button>
         )}
       </header>
-      <p>Custom emoji members can react with anywhere in Caper.</p>
+      <p>Custom emoji that members can use in reactions across Caper.</p>
       {error && (
         <p className="space-form-error" role="alert">
           {error}

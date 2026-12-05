@@ -22,7 +22,7 @@ export const linuxDownloads = [
   },
   {
     label: "Portable archive · .tar.gz",
-    detail: "x64 · Advanced use; requires compatible system libraries",
+    detail: "x64 · Portable build (requires compatible system libraries)",
     url: `${release}/Caper-Linux-x64.tar.gz`,
   },
 ];

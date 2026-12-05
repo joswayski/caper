@@ -810,7 +810,7 @@ impl App {
                     let empty = if history.request.is_some() {
                         "Loading…"
                     } else if history.error.is_some() {
-                        "Previous pictures couldn’t load."
+                        "Couldn’t load previous pictures."
                     } else {
                         "No previous pictures yet."
                     };

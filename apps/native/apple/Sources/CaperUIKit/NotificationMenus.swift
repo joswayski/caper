@@ -6,7 +6,7 @@ import UIKit
 @MainActor enum NotificationMenus {
     static func space(_ model: AppModel, spaceID: String) -> [UIMenuElement] {
         let scope = NotificationScope.space(spaceID)
-        let voice = UIMenu(title: "When voice starts", image: UIImage(systemName: "bell.badge"), options: saving(model, scope) ? .init() : [], children: [
+        let voice = UIMenu(title: "Voice call alerts", image: UIImage(systemName: "bell.badge"), options: saving(model, scope) ? .init() : [], children: [
             (nil, "Default (account)"), (true, "On"), (false, "Off"),
         ].map { (value: Bool?, title: String) in
             let current = model.notificationSettings?.override(for: scope)?.voiceStarted == value

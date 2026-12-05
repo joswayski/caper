@@ -40,9 +40,9 @@ public enum DirectMessagePrivacy: String, Codable, CaseIterable, Identifiable, S
     }
     public var detail: String? {
         switch self {
-        case .anyone: return "People outside your spaces send a message request first."
+        case .anyone: return "People outside your spaces will send a message request first."
         case .spaces: return nil
-        case .nobody: return "Conversations you already have stay open."
+        case .nobody: return "Existing conversations stay open."
         }
     }
 }

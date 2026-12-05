@@ -83,9 +83,9 @@ internal fun directMessageError(code: String?): String? = when (code) {
 
 /** The DM privacy choices, in display order: value, label, optional explanation. */
 internal val directPrivacyOptions = listOf(
-    Triple("anyone", "Anyone", "People outside your spaces send a message request first."),
+    Triple("anyone", "Anyone", "People outside your spaces will send a message request first."),
     Triple("spaces", "People in my spaces", null),
-    Triple("nobody", "No one new", "Conversations you already have stay open."),
+    Triple("nobody", "No one new", "Existing conversations stay open."),
 )
 
 /** How to request account deletion, linked from Privacy settings (Google Play requires an in-app path). */
