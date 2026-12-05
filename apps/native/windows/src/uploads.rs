@@ -1054,9 +1054,8 @@ impl App {
     /// The open channel's composer files, their tiles in a box `bw` wide,
     /// the height above the text, and the notice line.
     pub fn box_files(&self, bw: f32) -> (Vec<&Draft>, Vec<D2D_RECT_F>, f32, Option<String>) {
-        let bar = self.composer.format_height();
         let Some(live) = &self.live else {
-            return (Vec::new(), Vec::new(), bar, None);
+            return (Vec::new(), Vec::new(), 0.0, None);
         };
         let drafts = live.visible_drafts();
         let failed = drafts.iter().filter(|d| d.upload.error.is_some()).count();
@@ -1064,12 +1063,34 @@ impl App {
             .or_else(|| self.attach_error.clone())
             .or_else(|| self.send_waiting.is_some().then(|| UPLOAD_WAIT.to_string()));
         let voice: Vec<bool> = drafts.iter().map(|d| d.upload.voice().is_some()).collect();
-        let (mut tiles, top) = strip(&voice, bw, notice.is_some());
-        for tile in &mut tiles {
-            tile.top += bar;
-            tile.bottom += bar;
+        let (tiles, top) = strip(&voice, bw, notice.is_some());
+        (drafts, tiles, top, notice)
+    }
+
+    /// Client rect of the main composer's floating formatting toolbar, when visible.
+    pub fn main_format_bar_rect(&self) -> Option<overlay::Rect> {
+        if !self.chat_shown()
+            || self.dm_bar().is_some()
+            || self.rec().is_some()
+            || self.dialog.is_some()
+            || !self.composer.shows_format()
+        {
+            return None;
         }
-        (drafts, tiles, top + bar, notice)
+        let (bx, by, _, _) = self.box_rect();
+        let origin_x = bx + PAD + self.composer.inset.0;
+        let target_x = self
+            .composer
+            .selection_mid_x()
+            .map_or(origin_x, |mx| origin_x + mx)
+            - composer::FORMAT_BAR_W / 2.0;
+        let max_x = (self.w - composer::FORMAT_BAR_W - 12.0).max(8.0);
+        let min_x = (bx + 4.0).min(max_x).max(8.0);
+        let x = target_x.clamp(min_x, max_x).floor();
+        let y = (by - composer::FORMAT_BAR_H - composer::FORMAT_BAR_GAP)
+            .max(52.0)
+            .floor();
+        Some((x, y, composer::FORMAT_BAR_W, composer::FORMAT_BAR_H))
     }
 
     /// The composer box's height for width `bw`, its text laid out after
@@ -1164,7 +1185,7 @@ impl App {
             return Vec::new();
         }
         let mut out = Vec::new();
-        if self.composer.format_height() > 0.0 {
+        if self.main_format_bar_rect().is_some() {
             out.extend(composer::Style::ALL.map(Part::Format));
         }
         if self.live.is_none() {
@@ -1206,14 +1227,12 @@ impl App {
     }
 
     pub fn box_part_rect(&self, part: Part) -> Option<overlay::Rect> {
-        let (bx, by, bw, _) = self.box_rect();
         if let Part::Format(style) = part {
-            if !self.c.has_conversation() || self.dm_bar().is_some() || self.rec().is_some() {
-                return None;
-            }
-            let (x, y, w, h) = self.composer.format_rect(style)?;
-            return Some((bx + x, by + y, w, h));
+            let (fx, fy, _, _) = self.main_format_bar_rect()?;
+            let (x, y, w, h) = composer::format_bar_button_local(style);
+            return Some((fx + x, fy + y, w, h));
         }
+        let (bx, by, bw, _) = self.box_rect();
         let (_, tiles, top, _) = self.box_files(bw);
         let r = match part {
             Part::Gif => gif_rect(top, bw),

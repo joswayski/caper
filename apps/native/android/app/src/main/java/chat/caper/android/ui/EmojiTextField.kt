@@ -43,18 +43,35 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import chat.caper.android.draftLinkPills
 import chat.caper.android.entrance
 import chat.caper.android.KeyboardAttachmentInput
+import chat.caper.android.MOTION_BASE
 import chat.caper.android.MOTION_FAST
+import chat.caper.android.reducedMotion
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private val FormatEnterEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
 
 /** Material's usual composer decoration, with non-consuming emoji inspection on its actual text. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -235,17 +252,43 @@ import kotlin.math.roundToInt
                                 }) {
                                     Column {
                                         Box(Modifier.draftLinkPills { layout }) { inner() }
-                                        if (enabled && !readOnly && focused && value.composition == null && !value.selection.collapsed) {
-                                            Surface(color = Surface, shape = PopoverShape) {
+                                        val showFormat = enabled && !readOnly && focused && value.composition == null && !value.selection.collapsed
+                                        val still = reducedMotion()
+                                        val lastStyles = remember { mutableIntStateOf(0) }
+                                        val lastAllowed = remember { mutableIntStateOf(0) }
+                                        if (showFormat) {
+                                            lastStyles.intValue = selectionStyles(value.text, value.selection.min, value.selection.max)
+                                            var allowedMask = 0
+                                            for (bit in intArrayOf(
+                                                FormatStyle.BOLD, FormatStyle.ITALIC, FormatStyle.UNDERLINE, FormatStyle.STRIKETHROUGH,
+                                                FormatStyle.CODE, FormatStyle.CODE_BLOCK, FormatStyle.QUOTE, FormatStyle.SPOILER,
+                                            )) {
+                                                if (formatted(bit) != null) allowedMask = allowedMask or bit
+                                            }
+                                            lastAllowed.intValue = allowedMask
+                                        }
+                                        AnimatedVisibility(
+                                            visible = showFormat,
+                                            enter = if (still) EnterTransition.None else
+                                                expandVertically(tween(MOTION_BASE, easing = FormatEnterEase), Alignment.Top) +
+                                                    fadeIn(tween(MOTION_BASE, easing = FormatEnterEase)) +
+                                                    scaleIn(tween(MOTION_BASE, easing = FormatEnterEase), initialScale = 0.95f, transformOrigin = TransformOrigin(0.5f, 0f)),
+                                            exit = if (still) ExitTransition.None else
+                                                shrinkVertically(tween(MOTION_FAST, easing = FormatExitEase), Alignment.Top) +
+                                                    fadeOut(tween(MOTION_FAST, easing = FormatExitEase)) +
+                                                    scaleOut(tween(MOTION_FAST, easing = FormatExitEase), targetScale = 0.96f, transformOrigin = TransformOrigin(0.5f, 0f)),
+                                        ) {
+                                            Surface(Modifier.padding(top = 6.dp), color = Surface, shape = PopoverShape) {
                                                 // Eight buttons can outgrow a narrow composer: scroll rather than squeeze them.
                                                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                                                    val styles = selectionStyles(value.text, value.selection.min, value.selection.max)
+                                                    val styles = lastStyles.intValue
+                                                    val allowedMask = lastAllowed.intValue
                                                     // Pressed when some of the selection already has the style; unavailable when formatting
                                                     // would change its text or split a link (web).
                                                     @Composable fun StyleButton(style: Int, label: String, icon: Int) {
-                                                        val allowed = formatted(style) != null
+                                                        val allowed = allowedMask and style != 0
                                                         val pressed = styles and style != 0
-                                                        TextButton({ format(style) }, enabled = allowed, modifier = Modifier.size(48.dp).focusProperties { canFocus = false }
+                                                        TextButton({ if (showFormat) format(style) }, enabled = allowed, modifier = Modifier.size(48.dp).focusProperties { canFocus = false }
                                                             .background(if (pressed) TerracottaWash else Color.Transparent).semantics {
                                                                 contentDescription = label
                                                                 selected = pressed

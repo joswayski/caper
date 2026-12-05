@@ -1140,9 +1140,9 @@ impl App {
                 Some((bx + r.left, by + r.top, r.right - r.left, r.bottom - r.top))
             }
             Part::Format(style) => {
-                let (bx, by, _, _) = self.thread_box_rect()?;
-                let (x, y, w, h) = t.composer.format_rect(style)?;
-                Some((bx + x, by + y, w, h))
+                let (fx, fy, _, _) = self.thread_format_bar_rect()?;
+                let (x, y, w, h) = composer::format_bar_button_local(style);
+                Some((fx + x, fy + y, w, h))
             }
             Part::Gif => {
                 if !t.gif {
@@ -1171,6 +1171,32 @@ impl App {
                 Some((x0 + x, y, w, h))
             }
         }
+    }
+
+    /// Client rect of the thread composer's floating formatting toolbar, when visible.
+    pub fn thread_format_bar_rect(&self) -> Option<Rect> {
+        if !self.thread_shown() || self.dialog.is_some() {
+            return None;
+        }
+        let t = self.thread.as_ref()?;
+        if !t.composer.shows_format() {
+            return None;
+        }
+        let (bx, by, _, _) = self.thread_box_rect()?;
+        let x0 = self.thread_x()?;
+        let origin_x = bx + composer::PAD + t.composer.inset.0;
+        let target_x = t
+            .composer
+            .selection_mid_x()
+            .map_or(origin_x, |mx| origin_x + mx)
+            - composer::FORMAT_BAR_W / 2.0;
+        let max_x = (self.w - composer::FORMAT_BAR_W - 12.0).max(8.0);
+        let min_x = (x0 + 8.0).min(max_x).max(8.0);
+        let x = target_x.clamp(min_x, max_x).floor();
+        let y = (by - composer::FORMAT_BAR_H - composer::FORMAT_BAR_GAP)
+            .max(52.0)
+            .floor();
+        Some((x, y, composer::FORMAT_BAR_W, composer::FORMAT_BAR_H))
     }
 
     /// The pane's parts in reading order, for hit tests and UIA.
@@ -1229,7 +1255,7 @@ impl App {
             out.extend([Part::Reply, Part::CancelReply]);
         }
         out.extend([Part::Broadcast, Part::Field]);
-        if t.composer.format_height() > 0.0 {
+        if self.thread_format_bar_rect().is_some() {
             out.extend(composer::Style::ALL.map(Part::Format));
         }
         for (i, d) in self.thread_uploads().0.iter().enumerate() {
@@ -1258,6 +1284,14 @@ impl App {
     }
 
     pub fn thread_hit(&self, x: f32, y: f32) -> Option<Part> {
+        for style in composer::Style::ALL {
+            if self
+                .thread_part_rect(Part::Format(style))
+                .is_some_and(|r| contains(r, x, y))
+            {
+                return Some(Part::Format(style));
+            }
+        }
         // The toast floats over the rows and their toolbars; only its
         // button is a control.
         if self.thread_jump_rect().is_some_and(|r| contains(r, x, y)) {
@@ -1797,6 +1831,7 @@ impl App {
             t.composer.end();
         }
         t.composer.caret_on = true;
+        self.dirty.format = true;
         unsafe {
             if focused {
                 SetTimer(
@@ -1846,17 +1881,11 @@ impl App {
                     .as_ref()
                     .map(|_| crate::uploads::UPLOAD_WAIT.into())
             });
-        let (mut tiles, mut top) = crate::uploads::strip(
+        let (tiles, mut top) = crate::uploads::strip(
             &vec![false; drafts.len()],
             box_w(t.width, t.has_content()),
             false,
         );
-        let bar = t.composer.format_height();
-        for tile in &mut tiles {
-            tile.top += bar;
-            tile.bottom += bar;
-        }
-        top += bar;
         if let Some(notice) = &notice {
             top += 6.0
                 + self
@@ -1898,8 +1927,7 @@ impl App {
 
     /// After an edit or caret move in the reply box.
     pub fn thread_composer_changed(&mut self) {
-        // A selection's toolbar may have just appeared: step its entrance.
-        self.arm_arrivals();
+        self.dirty.format = true;
         // Kept on every change, so closing the thread, quitting or updating
         // never loses it, and saved to the server (with the open
         // conversation it belongs to) once typing pauses.
@@ -1924,7 +1952,7 @@ impl App {
         self.thread_box_changed();
     }
 
-    /// Lays the reply box out again: its text, format buttons and link card.
+    /// Lays the reply box out again: its text and link card.
     pub fn thread_box_changed(&mut self) {
         let gif = self.gif_shown();
         // Files decide whether Send shows, and so the box's width that lays
@@ -1973,6 +2001,7 @@ impl App {
         // anything to send; one that just appeared steps its fade.
         self.dirty.thread = true;
         self.dirty.thread_box = true;
+        self.dirty.format = true;
         self.events |= EV_TEXT;
         self.need = true;
         self.arm_arrivals();
@@ -2099,7 +2128,7 @@ impl App {
             }
             Part::Format(style) => {
                 if let Some(t) = &mut self.thread
-                    && t.composer.format_rect(style).is_some()
+                    && t.composer.shows_format()
                     && t.composer.toggle(style)
                 {
                     self.thread_composer_changed();
@@ -2186,18 +2215,16 @@ impl App {
             let gif = [t.hover, hover].iter().any(|h| {
                 matches!(
                     h,
-                    Some(
-                        Part::Gif
-                            | Part::Emoji
-                            | Part::RemovePreview
-                            | Part::Upload(_)
-                            | Part::Format(_)
-                    )
+                    Some(Part::Gif | Part::Emoji | Part::RemovePreview | Part::Upload(_))
                 )
             });
+            let format = [t.hover, hover]
+                .iter()
+                .any(|h| matches!(h, Some(Part::Format(_))));
             t.hover = hover;
             self.dirty.thread = true;
             self.dirty.thread_box |= gif;
+            self.dirty.format |= format;
             if hover == Some(Part::Gif) {
                 self.warm_gifs();
             }
@@ -2527,8 +2554,14 @@ impl App {
                         self.send_thread_reply();
                         return done;
                     }
-                    // As on web and in egui, Escape closes the thread even
-                    // from its reply box (suggestions and IME take it first).
+                    // Escape dismisses the floating formatting toolbar first,
+                    // then closes the thread (suggestions and IME take it first).
+                    VK_ESCAPE if t.composer.shows_format() => {
+                        t.composer.dismiss_format();
+                        self.dirty.format = true;
+                        self.need = true;
+                        return done;
+                    }
                     VK_ESCAPE => {
                         self.dismiss_thread();
                         return done;
@@ -2647,12 +2680,8 @@ impl App {
                 Some(Part::Upload(p)) => Some(p),
                 _ => None,
             };
-            let format = match t.hover {
-                Some(Part::Format(style)) => Some(style),
-                _ => None,
-            };
             self.thread_box_p.draw(s, |dc| {
-                t.composer.draw(g, dc, bw, bh, placeholder, format)?;
+                t.composer.draw(g, dc, bw, bh, placeholder)?;
                 for (k, (draft, tile)) in drafts.iter().zip(&tiles).enumerate() {
                     crate::uploads::tile(g, dc, draft, *tile, k, upload_hover)?;
                 }

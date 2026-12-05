@@ -434,8 +434,7 @@ impl Dialog {
                 matches!(&f.view, View::Picker(p) if p.pending.is_none())
             }
             Part::Forward(Control::Format(_)) => {
-                matches!(&f.view, View::Picker(p) if p.pending.is_none())
-                    && f.note.format_height() > 0.0
+                matches!(&f.view, View::Picker(p) if p.pending.is_none()) && f.note.shows_format()
             }
             Part::Primary => {
                 matches!(&f.view, View::Picker(p) if p.ready(self.busy, &String::from_utf16_lossy(&f.note.text)))
@@ -576,8 +575,7 @@ impl Dialog {
         // a tall original or a large destination list. As on web and GTK, the
         // card grows to the window (16 DIP margins) so a picture leaves room
         // for the destinations.
-        let formatting = if picker { f.note.format_height() } else { 0.0 };
-        let footer = if picker { 124.0 + formatting } else { 16.0 };
+        let footer = if picker { 124.0 } else { 16.0 };
         let bh = y.max(48.0).min((h - 92.0 - footer).max(40.0));
         let ch = bh + 60.0 + footer;
         let (cx, cy) = ((w - cw) / 2.0, (h - ch) / 2.0);
@@ -597,25 +595,33 @@ impl Dialog {
         parts.extend(controls);
         parts.insert(0, (Part::Title, (cx + 16.0, cy + 16.0, inner - 40.0, 28.0)));
         if picker {
-            if formatting > 0.0 {
-                for (k, style) in Style::ALL.into_iter().enumerate() {
-                    // Keep the toolbar within even the narrowest dialog.
-                    let bw = ((inner - 12.0) / Style::ALL.len() as f32).min(36.0);
-                    parts.push((
-                        Part::Forward(Control::Format(style)),
+            let note_x = cx + 16.0;
+            let note_y = cy + ch - 116.0;
+            if matches!(&f.view, View::Picker(p) if p.pending.is_none()) && f.note.shows_format() {
+                let origin_x = note_x + 10.0;
+                let target_x = f
+                    .note
+                    .selection_mid_x()
+                    .map_or(origin_x, |mx| origin_x + mx)
+                    - crate::composer::FORMAT_BAR_W / 2.0;
+                let max_x = (w - crate::composer::FORMAT_BAR_W - 12.0).max(8.0);
+                let fx = target_x.clamp(8.0, max_x).floor();
+                let fy = (note_y - crate::composer::FORMAT_BAR_H - crate::composer::FORMAT_BAR_GAP)
+                    .max(16.0)
+                    .floor();
+                // Insert ahead of scrolled rows so hits on the floating bar always win.
+                for (i, style) in Style::ALL.into_iter().enumerate() {
+                    let (bx, by, bw, bh) = crate::composer::format_bar_button_local(style);
+                    parts.insert(
+                        i,
                         (
-                            cx + 16.0 + k as f32 * bw + if k >= 6 { 12.0 } else { 0.0 },
-                            cy + ch - 116.0 - formatting,
-                            bw,
-                            36.0,
+                            Part::Forward(Control::Format(style)),
+                            (fx + bx, fy + by, bw, bh),
                         ),
-                    ));
+                    );
                 }
             }
-            parts.push((
-                Part::Forward(Control::Note),
-                (cx + 16.0, cy + ch - 116.0, inner, 64.0),
-            ));
+            parts.push((Part::Forward(Control::Note), (note_x, note_y, inner, 64.0)));
             // The clock, then Forward.
             parts.push((
                 Part::Forward(Control::Schedule),
@@ -669,19 +675,8 @@ impl Dialog {
                     }
                     let bounds = rect(x, y, x + w, y + h);
                     let enabled = self.forward_enabled(p);
-                    if let Part::Forward(Control::Format(style)) = p {
-                        fill_round(dc, bounds, RADIUS_ITEM, &g.brushes.raised);
-                        crate::composer::format_button(
-                            g,
-                            dc,
-                            r,
-                            style,
-                            f.note.pressed(style),
-                            self.hover == Some(p),
-                        )?;
-                        if f.focus == p {
-                            stroke_round(dc, bounds, RADIUS_ITEM, &g.brushes.terracotta);
-                        }
+                    if let Part::Forward(Control::Format(_)) = p {
+                        // Drawn in `format_p` above the dialog card so it floats without shifting layout.
                         return Ok(());
                     }
                     if p == Part::Forward(Control::Schedule) {

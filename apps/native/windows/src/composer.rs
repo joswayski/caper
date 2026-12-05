@@ -16,14 +16,13 @@
 //! graphemes, Ctrl+B, Ctrl+I and Ctrl+U toggle a selection's style (the
 //! shared `composer::toggle`, as web's toolbar), and Copy and Cut take the
 //! visible text. Other fields edit their text as typed.
-use crate::gfx::{self, Gfx, fill_round, rect};
+use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use caper_client::formatting::{self, normalized_selection, projection, source_runs};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::*;
-use windows_numerics::Matrix3x2;
 
 pub const PAD: f32 = 12.0;
 pub const LINE: f32 = 15.0 * 1.35;
@@ -66,9 +65,9 @@ pub struct Composer {
     pub(crate) high: Option<u16>,
     pub(crate) undo: Vec<Snapshot>,
     pub(crate) redo: Vec<Snapshot>,
-    /// When the selection's toolbar was first drawn, for its entrance;
-    /// `None` while it is hidden.
-    pub(crate) format_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// The `(caret, anchor)` selection Escape dismissed the floating toolbar
+    /// for; any selection change clears it automatically.
+    pub(crate) format_dismissed: Option<(usize, usize)>,
 }
 
 pub(crate) struct Snapshot {
@@ -156,10 +155,11 @@ pub fn format_button(
     style: Style,
     pressed: bool,
     hovered: bool,
+    enabled: bool,
 ) -> Result<()> {
     unsafe {
-        let bounds = rect(x, y, x + w, y + h);
-        if pressed {
+        let bounds = rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0);
+        if enabled && pressed {
             let wash = dc.CreateSolidColorBrush(
                 &gfx::color(
                     crate::theme::terracotta(),
@@ -168,7 +168,7 @@ pub fn format_button(
                 None,
             )?;
             fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &wash);
-        } else if hovered {
+        } else if enabled && hovered {
             fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &g.brushes.border);
         }
         let inset = (w - 17.0) / 2.0;
@@ -181,20 +181,35 @@ pub fn format_button(
                 x + w - inset,
                 y + (h + 17.0) / 2.0,
             ),
-            if pressed || hovered {
+            if enabled && (pressed || hovered) {
                 crate::theme::text()
             } else {
                 crate::theme::text_muted()
             },
-            1.0,
+            if enabled { 1.0 } else { 0.35 },
         );
     }
     Ok(())
 }
 
-/// The toolbar's buttons, and the empty gap before Quote (as Discord's).
+/// The floating formatting toolbar's geometry (buttons + empty gap before Quote).
 const FORMAT_BUTTON: f32 = 36.0;
 const FORMAT_DIVIDER: f32 = 12.0;
+pub const FORMAT_BAR_W: f32 = Style::ALL.len() as f32 * FORMAT_BUTTON + FORMAT_DIVIDER;
+pub const FORMAT_BAR_H: f32 = FORMAT_BUTTON;
+pub const FORMAT_BAR_GAP: f32 = 8.0;
+
+/// Button rect in the floating formatting bar's local coordinates (0..FORMAT_BAR_W).
+pub fn format_bar_button_local(style: Style) -> (f32, f32, f32, f32) {
+    let k = Style::ALL.iter().position(|s| *s == style).unwrap_or(0);
+    let divider = if k >= 6 { FORMAT_DIVIDER } else { 0.0 };
+    (
+        k as f32 * FORMAT_BUTTON + divider,
+        0.0,
+        FORMAT_BUTTON,
+        FORMAT_BUTTON,
+    )
+}
 
 /// What typing left: the source, the caret the last key left, and the style
 /// web carries to a key typed there next (`composer::edit`'s `pending`).
@@ -808,58 +823,82 @@ impl Composer {
         styles & style.bit() != 0
     }
 
-    /// Room above the editor for a selection's formatting toolbar.
-    pub fn format_height(&self) -> f32 {
+    /// Whether this composer's floating formatting toolbar should show above it.
+    pub fn shows_format(&self) -> bool {
         let (caret, anchor) = self.shown_ends();
-        if self.rich.is_some()
+        self.rich.is_some()
             && self.focused
             && !self.composing
             && self.comp.is_empty()
             && caret != anchor
-        {
-            44.0
-        } else {
-            0.0
-        }
+            && self.format_dismissed != Some((self.caret, self.anchor))
     }
 
-    /// How far the toolbar's entrance has come, 0 to 1 (web's
-    /// `chat-format-arrive`, with a menu's short rise): its first draw starts
-    /// it, and hiding it resets it.
-    fn format_shown(&self) -> f32 {
-        if self.format_height() == 0.0 {
-            self.format_at.set(None);
-            return 0.0;
-        }
-        let at = self.format_at.get().unwrap_or_else(|| {
-            let now = std::time::Instant::now();
-            self.format_at.set(Some(now));
-            now
-        });
-        if !crate::files::motion() {
-            return 1.0;
-        }
-        crate::motion::ease(at.elapsed().as_secs_f64() / crate::motion::FAST) as f32
+    /// Dismisses the floating formatting toolbar for the current selection
+    /// (Escape); any selection change shows it again.
+    pub fn dismiss_format(&mut self) {
+        self.format_dismissed = Some((self.caret, self.anchor));
     }
 
-    /// Whether the toolbar is still arriving and needs another frame (asking
-    /// starts the entrance of one that just appeared).
-    pub fn format_arriving(&self) -> bool {
-        (0.0..1.0).contains(&self.format_shown())
-            && self.format_at.get().is_some()
-            && crate::files::motion()
+    /// Whether `style` can toggle the current selection without breaking a link
+    /// or exceeding the message length limit.
+    pub fn can_toggle(&self, style: Style) -> bool {
+        if self.rich.is_none() || self.caret == self.anchor {
+            return false;
+        }
+        let (a, b) = self.selection();
+        let current = self.source();
+        formatting::composer::toggle(&current, self.scalar(a), self.scalar(b), style.bit())
+            .is_some_and(|(next, _, _)| next.chars().count() <= MAX_LENGTH)
     }
 
-    /// A toolbar button, in the box's coordinates, while the toolbar shows.
-    pub fn format_rect(&self, style: Style) -> Option<(f32, f32, f32, f32)> {
-        let k = Style::ALL.iter().position(|s| *s == style)?;
-        let divider = if k >= 6 { FORMAT_DIVIDER } else { 0.0 };
-        (self.format_height() > 0.0).then_some((
-            PAD + k as f32 * FORMAT_BUTTON + divider,
-            PAD,
-            FORMAT_BUTTON,
-            FORMAT_BUTTON,
-        ))
+    /// Horizontal midpoint of the current selection in text-layout coordinates.
+    pub fn selection_mid_x(&self) -> Option<f32> {
+        let l = self.layout.as_ref()?;
+        let (caret, anchor) = self.shown_ends();
+        let (a, b) = (caret.min(anchor), caret.max(anchor));
+        if b <= a {
+            return None;
+        }
+        let rects = gfx::range_rects(l, a as u32, (b - a) as u32);
+        let left = rects.iter().map(|m| m.left).reduce(f32::min)?;
+        let right = rects.iter().map(|m| m.left + m.width).reduce(f32::max)?;
+        Some((left + right) / 2.0)
+    }
+
+    /// Draws the floating formatting toolbar pill (`FORMAT_BAR_W × FORMAT_BAR_H`)
+    /// at the surface origin.
+    pub fn draw_format_bar(
+        &self,
+        g: &Gfx,
+        dc: &ID2D1DeviceContext,
+        hover: Option<Style>,
+        focus: Option<Style>,
+    ) -> Result<()> {
+        unsafe {
+            dc.Clear(Some(&gfx::color(0, 0.0)));
+            let body = rect(0.5, 0.5, FORMAT_BAR_W - 0.5, FORMAT_BAR_H - 0.5);
+            fill_round(dc, body, crate::theme::RADIUS_POPOVER, &g.brushes.surface);
+            stroke_round(dc, body, crate::theme::RADIUS_POPOVER, &g.brushes.border);
+            for style in Style::ALL {
+                let r = format_bar_button_local(style);
+                let enabled = self.can_toggle(style);
+                format_button(
+                    g,
+                    dc,
+                    r,
+                    style,
+                    self.pressed(style),
+                    hover == Some(style),
+                    enabled,
+                )?;
+                if focus == Some(style) {
+                    let ring = rect(r.0 + 2.0, r.1 + 2.0, r.0 + r.2 - 2.0, r.1 + r.3 - 2.0);
+                    stroke_round(dc, ring, crate::theme::RADIUS_ITEM, &g.brushes.terracotta);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Lays out the visible text at `width` (inner width). Returns the box height in DIPs.
@@ -1258,8 +1297,7 @@ impl Composer {
         self.select_shown(s, e);
     }
 
-    /// Draws the whole composer box (DIPs, origin at the box's top-left);
-    /// `hover` is the formatting button under the pointer.
+    /// Draws the whole composer box (DIPs, origin at the box's top-left).
     pub fn draw(
         &self,
         g: &Gfx,
@@ -1267,7 +1305,6 @@ impl Composer {
         w: f32,
         h: f32,
         placeholder: &str,
-        hover: Option<Style>,
     ) -> Result<()> {
         unsafe {
             // The box floats on the conversation's backdrop: its fill alone,
@@ -1276,52 +1313,6 @@ impl Composer {
             dc.Clear(Some(&gfx::color(0, 0.0)));
             let inner_r = rect(4.0, 4.0, w - 4.0, h - 4.0);
             fill_round(dc, inner_r, box_radius(h), &g.brushes.composer);
-            // The selection's toolbar, as web's: one group of buttons with a
-            // gap before Quote; a pressed button (the selection has
-            // its style) is washed with the accent, and the hovered one
-            // lifts (`format_button`).
-            // It arrives rather than popping in: a fade and a 4 DIP rise.
-            if let (Some((x0, y0, _, h)), Some((x1, _, w1, _))) = (
-                self.format_rect(Style::Bold),
-                self.format_rect(Style::Spoiler),
-            ) {
-                let shown = self.format_shown();
-                let bar = rect(x0, y0, x1 + w1, y0 + h);
-                let mut before = Matrix3x2::default();
-                if shown < 1.0 {
-                    dc.GetTransform(&mut before);
-                    dc.SetTransform(&(Matrix3x2::translation(0.0, 4.0 * (1.0 - shown)) * before));
-                    dc.PushLayer(
-                        &D2D1_LAYER_PARAMETERS1 {
-                            contentBounds: bar,
-                            opacity: shown,
-                            maskTransform: Matrix3x2::identity(),
-                            ..Default::default()
-                        },
-                        None,
-                    );
-                }
-                fill_round(dc, bar, crate::theme::RADIUS, &g.brushes.hover);
-                let drawn =
-                    Style::ALL
-                        .into_iter()
-                        .try_for_each(|style| match self.format_rect(style) {
-                            Some(r) => format_button(
-                                g,
-                                dc,
-                                r,
-                                style,
-                                self.pressed(style),
-                                hover == Some(style),
-                            ),
-                            None => Ok(()),
-                        });
-                if shown < 1.0 {
-                    dc.PopLayer();
-                    dc.SetTransform(&before);
-                }
-                drawn?;
-            }
             let (left, top) = self.inset;
             dc.PushAxisAlignedClip(
                 &rect(PAD + left, PAD + top, w - PAD, h - PAD - self.inset_bottom),

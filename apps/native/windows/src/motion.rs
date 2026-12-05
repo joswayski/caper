@@ -37,8 +37,8 @@ impl Kind {
     }
 }
 
-/// `--ease-out`, cubic-bezier(0.16, 1, 0.3, 1), including its time axis.
-pub fn ease(t: f64) -> f64 {
+/// Solves cubic-bezier(x1, 0, x2, 1) for time `t` in [0, 1].
+fn cubic_bezier(t: f64, x1: f64, x2: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     if t == 0.0 || t == 1.0 {
         return t;
@@ -46,21 +46,38 @@ pub fn ease(t: f64) -> f64 {
     let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
     for _ in 0..20 {
         let u = (lo + hi) / 2.0;
-        let x = 3.0 * (1.0 - u).powi(2) * u * 0.16 + 3.0 * (1.0 - u) * u * u * 0.3 + u * u * u;
+        let x = 3.0 * (1.0 - u).powi(2) * u * x1 + 3.0 * (1.0 - u) * u * u * x2 + u * u * u;
         if x < t {
             lo = u;
         } else {
             hi = u;
         }
     }
-    1.0 - (1.0 - (lo + hi) / 2.0).powi(3)
+    let u = (lo + hi) / 2.0;
+    3.0 * (1.0 - u) * u * u + u * u * u
 }
 
-fn animation(
+/// `--ease-out`, cubic-bezier(0.16, 1, 0.3, 1), including its time axis.
+pub fn ease(t: f64) -> f64 {
+    cubic_bezier(t, 0.16, 0.3)
+}
+
+/// `--ease-spring`, cubic-bezier(0.22, 1, 0.36, 1).
+pub fn ease_spring(t: f64) -> f64 {
+    cubic_bezier(t, 0.22, 0.36)
+}
+
+/// `--ease-in-out`, cubic-bezier(0.45, 0, 0.2, 1).
+pub fn ease_in_out(t: f64) -> f64 {
+    cubic_bezier(t, 0.45, 0.2)
+}
+
+fn animation_with(
     device: &IDCompositionDesktopDevice,
     from: f32,
     to: f32,
     seconds: f64,
+    curve: fn(f64) -> f64,
 ) -> Result<IDCompositionAnimation> {
     // Sixteen linear segments approximate the shared Bézier more finely than
     // a display frame; the compositor owns the clock and final value.
@@ -68,8 +85,8 @@ fn animation(
         let a = device.CreateAnimation()?;
         for i in 0..16 {
             let (t0, t1) = (i as f64 / 16.0, (i + 1) as f64 / 16.0);
-            let v0 = from as f64 + (to - from) as f64 * ease(t0);
-            let v1 = from as f64 + (to - from) as f64 * ease(t1);
+            let v0 = from as f64 + (to - from) as f64 * curve(t0);
+            let v1 = from as f64 + (to - from) as f64 * curve(t1);
             a.AddCubic(
                 t0 * seconds,
                 v0 as f32,
@@ -80,6 +97,179 @@ fn animation(
         }
         a.End(seconds, to)?;
         Ok(a)
+    }
+}
+
+fn animation(
+    device: &IDCompositionDesktopDevice,
+    from: f32,
+    to: f32,
+    seconds: f64,
+) -> Result<IDCompositionAnimation> {
+    animation_with(device, from, to, seconds, ease)
+}
+
+/// GPU-composited bloom-in and tuck-out for the floating formatting toolbar:
+/// opacity, vertical glide and bottom-centre scale animate on DirectComposition
+/// without shifting the composer or reallocating its surface.
+pub struct FormatBarMotion {
+    device: IDCompositionDesktopDevice,
+    scale: IDCompositionScaleTransform,
+    shown: Cell<bool>,
+    pos: Cell<Option<(f32, f32)>>,
+    closing_until: Cell<Option<Instant>>,
+}
+
+impl FormatBarMotion {
+    pub fn new(device: &IDCompositionDesktopDevice, visual: &IDCompositionVisual2) -> Result<Self> {
+        let scale = unsafe {
+            let s = device.CreateScaleTransform()?;
+            s.SetScaleX2(1.0)?;
+            s.SetScaleY2(1.0)?;
+            visual.SetTransform(&s)?;
+            s
+        };
+        Ok(Self {
+            device: device.clone(),
+            scale,
+            shown: Cell::new(false),
+            pos: Cell::new(None),
+            closing_until: Cell::new(None),
+        })
+    }
+
+    pub fn present(
+        &self,
+        visual: &IDCompositionVisual2,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        dpi_scale: f32,
+    ) -> Result<()> {
+        let opening = !self.shown.get();
+        let prev = self.pos.get();
+        self.shown.set(true);
+        self.closing_until.set(None);
+        self.pos.set(Some((x, y)));
+        unsafe {
+            self.scale.SetCenterX2(w / 2.0)?;
+            self.scale.SetCenterY2(h)?;
+            visual.SetOffsetX2(x)?;
+            if opening {
+                if crate::files::motion() {
+                    visual
+                        .cast::<IDCompositionVisual3>()?
+                        .SetOpacity(&animation_with(&self.device, 0.0, 1.0, BASE, ease_spring)?)?;
+                    visual.SetOffsetY(&animation_with(
+                        &self.device,
+                        y + 6.0 * dpi_scale,
+                        y,
+                        BASE,
+                        ease_spring,
+                    )?)?;
+                    let grow = animation_with(&self.device, 0.95, 1.0, BASE, ease_spring)?;
+                    self.scale.SetScaleX(&grow)?;
+                    self.scale.SetScaleY(&grow)?;
+                } else {
+                    visual.SetOffsetY2(y)?;
+                    visual.cast::<IDCompositionVisual3>()?.SetOpacity2(1.0)?;
+                    self.scale.SetScaleX2(1.0)?;
+                    self.scale.SetScaleY2(1.0)?;
+                }
+            } else if prev.is_none_or(|(_, py)| (py - y).abs() > 0.5) {
+                // Keep horizontal drag tracking from restarting the rise animation.
+                visual.SetOffsetY2(y)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts the smooth exit animation and returns `true` when the arrival
+    /// timer should finalize hiding the visual once it finishes.
+    pub fn dismiss(
+        &self,
+        visual: &IDCompositionVisual2,
+        has_surface: bool,
+        dpi_scale: f32,
+    ) -> Result<bool> {
+        if !self.shown.get() {
+            return Ok(false);
+        }
+        self.shown.set(false);
+        let Some((_, y)) = self.pos.get() else {
+            self.closing_until.set(None);
+            self.reset(visual)?;
+            return Ok(false);
+        };
+        if !crate::files::motion() || !has_surface {
+            self.closing_until.set(None);
+            self.pos.set(None);
+            self.reset(visual)?;
+            return Ok(false);
+        }
+        unsafe {
+            visual
+                .cast::<IDCompositionVisual3>()?
+                .SetOpacity(&animation_with(&self.device, 1.0, 0.0, FAST, ease_in_out)?)?;
+            visual.SetOffsetY(&animation_with(
+                &self.device,
+                y,
+                y + 4.0 * dpi_scale,
+                FAST,
+                ease_in_out,
+            )?)?;
+            let tuck = animation_with(&self.device, 1.0, 0.96, FAST, ease_in_out)?;
+            self.scale.SetScaleX(&tuck)?;
+            self.scale.SetScaleY(&tuck)?;
+        }
+        self.closing_until
+            .set(Some(Instant::now() + std::time::Duration::from_millis(160)));
+        Ok(true)
+    }
+
+    pub fn active(&self) -> bool {
+        self.closing_until.get().is_some()
+    }
+
+    /// Returns `true` when a finished (or cancelled) exit is ready to park off-screen.
+    pub fn finish_due(&self, visual: &IDCompositionVisual2) -> Result<bool> {
+        let Some(until) = self.closing_until.get() else {
+            return Ok(false);
+        };
+        if Instant::now() < until && crate::files::motion() {
+            return Ok(false);
+        }
+        self.closing_until.set(None);
+        self.pos.set(None);
+        self.reset(visual)?;
+        Ok(true)
+    }
+
+    pub fn settle(&self, visual: &IDCompositionVisual2) -> Result<()> {
+        self.closing_until.set(None);
+        if self.shown.get() {
+            if let Some((x, y)) = self.pos.get() {
+                unsafe {
+                    visual.SetOffsetX2(x)?;
+                    visual.SetOffsetY2(y)?;
+                }
+            }
+            self.reset(visual)?;
+        } else {
+            self.pos.set(None);
+            self.reset(visual)?;
+        }
+        Ok(())
+    }
+
+    fn reset(&self, visual: &IDCompositionVisual2) -> Result<()> {
+        unsafe {
+            visual.cast::<IDCompositionVisual3>()?.SetOpacity2(1.0)?;
+            self.scale.SetScaleX2(1.0)?;
+            self.scale.SetScaleY2(1.0)?;
+        }
+        Ok(())
     }
 }
 
@@ -372,13 +562,14 @@ impl App {
             && unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() }
     }
 
-    /// Whether a row or a composer's formatting toolbar is still arriving.
+    /// Whether a row or a floating formatting toolbar exit is still stepping.
     fn arriving(&self) -> bool {
         self.rows.arrivals.active()
-            || self.composer.format_arriving()
-            || self.thread.as_ref().is_some_and(|t| {
-                t.rows.arrivals.active() || t.composer.format_arriving() || t.send.active()
-            })
+            || self.format_motion.active()
+            || self
+                .thread
+                .as_ref()
+                .is_some_and(|t| t.rows.arrivals.active() || t.send.active())
             || self.profile.as_ref().is_some_and(|c| c.send.active())
     }
 
@@ -408,14 +599,19 @@ impl App {
                 .arrivals
                 .tick(enabled && thread_shown && t.at_end)
                 .is_empty();
-            // A shown toolbar redraws, so its last frame lands at rest.
-            self.dirty.thread_box |= t.composer.format_height() > 0.0;
             self.dirty.thread |= t.send.tick(crate::files::motion());
         }
         if let Some(c) = &mut self.profile {
             self.dirty.profile |= c.send.tick(crate::files::motion());
         }
-        self.dirty.composer |= self.composer.format_height() > 0.0;
+        if self
+            .format_motion
+            .finish_due(&self.format_p.visual)
+            .unwrap_or(false)
+        {
+            let _ = self.format_p.hide();
+            self.format_drawn = None;
+        }
         if !self.arriving() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ARRIVAL);
@@ -447,6 +643,11 @@ impl App {
             if let Some(entrance) = &panel.entrance {
                 let _ = entrance.settle(&panel.visual);
             }
+        }
+        let _ = self.format_motion.settle(&self.format_p.visual);
+        if self.active_format_bar().is_none() {
+            let _ = self.format_p.hide();
+            self.format_drawn = None;
         }
         self.arrivals_tick();
     }

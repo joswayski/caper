@@ -2920,7 +2920,28 @@ button.chat-mention-card-avatar {
   overflow: hidden;
   background: var(--surface);
   box-shadow: 0 4px 16px rgb(0 0 0 / 28%);
-  animation: chat-format-arrive var(--motion-fast) var(--ease-out);
+  transform-origin: center bottom;
+}
+.chat-format-toolbar[data-placement^="bottom"] {
+  transform-origin: center top;
+}
+.chat-format-toolbar[data-state="measuring"] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.chat-format-toolbar[data-state="open"] {
+  animation: chat-format-arrive var(--motion-base) var(--ease-spring) both;
+}
+.chat-format-toolbar[data-state="open"][data-placement^="bottom"] {
+  animation-name: chat-format-arrive-below;
+}
+.chat-format-toolbar[data-state="closing"] {
+  pointer-events: none;
+  animation: chat-format-leave var(--motion-fast) var(--ease-in-out) both;
+}
+.chat-format-toolbar[data-state="closing"][data-placement^="bottom"] {
+  animation-name: chat-format-leave-below;
 }
 /* Portaled inside edit dialogs too; override their general button chrome. */
 .chat-format-toolbar[role="group"] button {
@@ -2937,6 +2958,9 @@ button.chat-mention-card-avatar {
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 .chat-format-toolbar[role="group"] button[aria-pressed="true"] {
   color: var(--text);
@@ -2953,19 +2977,62 @@ button.chat-mention-card-avatar {
   opacity: 0.35;
   cursor: default;
 }
-/* `translate`, not `transform`, which floating-ui positions it with. */
+/* Individual `translate` and `scale`, not `transform`, which floating-ui positions it with. */
 @keyframes chat-format-arrive {
   from {
     opacity: 0;
-    translate: 0 4px;
+    translate: 0 6px;
+    scale: 0.95;
   }
   to {
     opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+@keyframes chat-format-arrive-below {
+  from {
+    opacity: 0;
+    translate: 0 -6px;
+    scale: 0.95;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+@keyframes chat-format-leave {
+  from {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+  to {
+    opacity: 0;
+    translate: 0 4px;
+    scale: 0.96;
+  }
+}
+@keyframes chat-format-leave-below {
+  from {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+  to {
+    opacity: 0;
+    translate: 0 -4px;
+    scale: 0.96;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-format-toolbar {
+  .chat-format-toolbar[data-state="open"],
+  .chat-format-toolbar[data-state="closing"] {
     animation: none;
+  }
+  .chat-format-toolbar[role="group"] button {
+    transition: none;
   }
 }
 @media (pointer: coarse) {

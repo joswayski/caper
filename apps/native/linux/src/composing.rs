@@ -175,10 +175,17 @@ pub struct Rich {
     bars: RefCell<Vec<gtk::Widget>>,
     /// A bar update is waiting for the layout.
     bars_queued: Cell<bool>,
-    /// The formatting toolbar over a selection, at the top of the box
-    /// holding the field, as desktop's.
+    /// Floating popover holding `bar` above the selection without resizing the composer.
+    popover: gtk::Popover,
+    /// The formatting toolbar buttons inside `popover`.
     bar: gtk::Box,
-    /// That box.
+    /// Whether `popover` is logically open (false during exit animation).
+    open: Cell<bool>,
+    /// Escape dismissed the toolbar until the selection changes.
+    dismissed: Cell<bool>,
+    /// Counts open/close transitions so a finished close never hides a reopened bar.
+    transition: Cell<u64>,
+    /// The box parenting `popover`.
     anchor: glib::WeakRef<gtk::Box>,
     /// Its buttons, in `TOOLS` order.
     tools: RefCell<Vec<gtk::ToggleButton>>,
@@ -229,8 +236,7 @@ fn replace(buffer: &gtk::TextBuffer, from: &str, to: &str) {
 }
 
 /// Makes `view` a formatted composer. Its selection's formatting toolbar
-/// shows in `anchor`, a vertical box holding the field, just above the
-/// field's row.
+/// floats above the field in a non-focusable popover anchored to `anchor`.
 pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
     let buffer = view.buffer();
     let tags = [
@@ -258,7 +264,22 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
     let bar: gtk::Box = crate::app::named("GtkBox", "Message formatting");
     bar.add_css_class("format-bar");
     bar.set_halign(gtk::Align::Start);
-    bar.set_visible(false);
+    bar.set_overflow(gtk::Overflow::Hidden);
+    let popover = gtk::Popover::new();
+    popover.set_autohide(false);
+    popover.set_has_arrow(false);
+    popover.set_can_focus(false);
+    popover.set_position(gtk::PositionType::Top);
+    popover.add_css_class("format-popover");
+    popover.set_child(Some(&bar));
+    popover.set_parent(anchor);
+    let cleanup = popover.downgrade();
+    view.connect_destroy(move |_| {
+        if let Some(popover) = cleanup.upgrade() {
+            popover.popdown();
+            popover.unparent();
+        }
+    });
     let rich = Rc::new_cyclic(|me| Rich {
         me: me.clone(),
         view: view.downgrade(),
@@ -267,7 +288,11 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
         quoted: RefCell::default(),
         bars: RefCell::default(),
         bars_queued: Cell::new(false),
+        popover,
         bar,
+        open: Cell::new(false),
+        dismissed: Cell::new(false),
+        transition: Cell::new(0),
         anchor: anchor.downgrade(),
         tools: RefCell::default(),
         in_action: Cell::new(false),
@@ -295,7 +320,9 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
         button.set_focus_on_click(false);
         let weak: Weak<Rich> = Rc::downgrade(&rich);
         button.connect_clicked(move |_| {
-            if let Some(rich) = weak.upgrade() {
+            if let Some(rich) = weak.upgrade()
+                && rich.open.get()
+            {
                 rich.toggle(style);
             }
         });
@@ -334,6 +361,7 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
         let (insert, bound) = selection(buffer);
         this.typing.borrow_mut().ended(&text(buffer), insert, bound);
         this.restyle(buffer);
+        this.dismissed.set(false);
         this.show_bar();
     });
     let this = rich.clone();
@@ -350,6 +378,7 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
         let (insert, bound) = selection(buffer);
         let (insert, bound) = this.place(buffer, &text, insert, bound);
         this.typing.borrow_mut().ended(&text, insert, bound);
+        this.dismissed.set(false);
         this.show_bar();
     });
     let this = rich.clone();
@@ -357,7 +386,7 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
         this.preedit.set(!preedit.is_empty());
         if !preedit.is_empty() {
             this.ime.set(true);
-            this.bar.set_visible(false);
+            this.hide_bar(true);
         }
     });
     // GTK copies the selected source, hidden delimiters and all.
@@ -388,7 +417,7 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
     let this = rich.clone();
     focus.connect_leave(move |_| {
         this.end();
-        this.bar.set_visible(false);
+        this.hide_bar(true);
     });
     view.add_controller(focus);
     let keys = gtk::EventControllerKey::new();
@@ -454,6 +483,7 @@ impl Rich {
             }
         }
         self.restyle(buffer);
+        self.dismissed.set(false);
         self.show_bar();
     }
 
@@ -568,6 +598,10 @@ impl Rich {
         let buffer = view.buffer();
         let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         match key {
+            gdk::Key::Escape if !control && self.open.get() => {
+                self.dismissed.set(true);
+                self.hide_bar(true);
+            }
             gdk::Key::b | gdk::Key::B if control => self.toggle(BOLD),
             gdk::Key::i | gdk::Key::I if control => self.toggle(ITALIC),
             gdk::Key::u | gdk::Key::U if control => self.toggle(UNDERLINE),
@@ -651,7 +685,61 @@ impl Rich {
         self.show_bar();
     }
 
-    /// The formatting toolbar over the field while text in it is selected:
+    /// Anchors the floating formatting popover above the field, centred over
+    /// the selection's horizontal midpoint.
+    fn place_popover(&self, view: &gtk::TextView, anchor: &gtk::Box, start: usize, end: usize) {
+        let buffer = view.buffer();
+        let r0 = view.iter_location(&at(&buffer, start));
+        let r1 = view.iter_location(&at(&buffer, end));
+        let (x0, _) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, r0.x(), r0.y());
+        let (x1, _) =
+            view.buffer_to_window_coords(gtk::TextWindowType::Widget, r1.x() + r1.width(), r1.y());
+        let mid_x = ((x0 + x1) as f32 / 2.0).clamp(0.0, view.width().max(1) as f32);
+        let x = view
+            .compute_point(anchor, &gtk::graphene::Point::new(mid_x, 0.0))
+            .map_or(anchor.width() / 2, |point| point.x().round() as i32);
+        let row = std::iter::successors(Some(view.clone().upcast()), |w: &gtk::Widget| w.parent())
+            .find(|w| w.parent().as_ref() == Some(anchor.upcast_ref()));
+        let top_y = row
+            .as_ref()
+            .and_then(|row| row.compute_point(anchor, &gtk::graphene::Point::zero()))
+            .map_or(0, |point| point.y().round() as i32);
+        self.popover
+            .set_pointing_to(Some(&gdk::Rectangle::new(x, top_y - 4, 1, 1)));
+    }
+
+    /// Softly fades and tucks the floating formatting popover away; instant
+    /// when animations are off or `!animate`.
+    fn hide_bar(&self, animate: bool) {
+        if !self.open.get() {
+            return;
+        }
+        self.open.set(false);
+        let generation = self.transition.get().wrapping_add(1);
+        self.transition.set(generation);
+        self.bar.set_can_target(false);
+        let animations = self.popover.settings().is_gtk_enable_animations();
+        if !animate || !animations || !self.popover.is_visible() {
+            self.popover.remove_css_class("arriving");
+            self.popover.remove_css_class("leaving");
+            self.popover.popdown();
+            return;
+        }
+        self.popover.remove_css_class("arriving");
+        self.popover.add_css_class("leaving");
+        let me = self.me.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(140), move || {
+            if let Some(rich) = me.upgrade()
+                && rich.transition.get() == generation
+                && !rich.open.get()
+            {
+                rich.popover.popdown();
+                rich.popover.remove_css_class("leaving");
+            }
+        });
+    }
+
+    /// The floating formatting toolbar above the field while text is selected:
     /// a style's button is pressed when a selected character has it, and
     /// off when the selection cannot take its toggle.
     fn show_bar(&self) {
@@ -662,8 +750,13 @@ impl Rich {
         // `has-selection` follows them.
         let buffer = view.buffer();
         let (insert, bound) = selection(&buffer);
-        if !(view.has_focus() && view.is_mapped() && insert != bound && !self.preedit.get()) {
-            self.bar.set_visible(false);
+        if !(view.has_focus()
+            && view.is_mapped()
+            && insert != bound
+            && !self.preedit.get()
+            && !self.dismissed.get())
+        {
+            self.hide_bar(true);
             return;
         }
         let source = text(&buffer);
@@ -675,20 +768,17 @@ impl Rich {
             button.set_sensitive(allowed);
             button.set_tooltip_text(Some(&tool_tip(name, key, allowed)));
         }
-        // Placed once the field is in the box: just above the box's row
-        // that holds it.
-        if self.bar.parent().is_none()
-            && let Some(anchor) = self.anchor.upgrade()
-            && let Some(row) =
-                std::iter::successors(Some(view.clone().upcast()), |w: &gtk::Widget| w.parent())
-                    .find(|w| w.parent().as_ref() == Some(anchor.upcast_ref()))
-        {
-            anchor.insert_child_after(&self.bar, row.prev_sibling().as_ref());
+        if let Some(anchor) = self.anchor.upgrade() {
+            self.place_popover(&view, &anchor, start, end);
         }
-        if !self.bar.is_visible() {
+        if !self.open.get() {
+            self.open.set(true);
+            self.transition.set(self.transition.get().wrapping_add(1));
+            self.popover.remove_css_class("leaving");
+            self.bar.set_can_target(true);
             crate::ui::hands(&self.bar);
-            crate::ui::arrive(&self.bar);
-            self.bar.set_visible(true);
+            self.popover.add_css_class("arriving");
+            self.popover.popup();
         }
     }
 }

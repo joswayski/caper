@@ -404,7 +404,7 @@ import CaperCore
         }
         composer.focusChanged = { [weak self] focused in
             guard let self else { return }
-            if focused { self.refreshSuggestions() } else { self.suggestions.update(nil); self.formatToolbar.isHidden = true }
+            if focused { self.refreshSuggestions() } else { self.suggestions.update(nil); self.formatToolbar.dismiss() }
         }
         composer.setAccessibilityHelp("Return sends. Shift-Return adds a new line. Use arrows and Return or Tab to choose a suggestion; Escape dismisses.")
         suggestions.accept = { [weak self] in self?.acceptSuggestion($0) }
@@ -1563,7 +1563,7 @@ import CaperCore
     func textDidEndEditing(_ notification: Notification) {
         if notification.object as? NSTextView === composer {
             typing.end()
-            formatToolbar.isHidden = true
+            formatToolbar.dismiss()
         }
     }
 
@@ -1599,13 +1599,9 @@ import CaperCore
         let showFormat = focused && !composerField.isHidden && !composer.hasMarkedText() && range.length > 0 && !formatToolbarDismissed
         if showFormat {
             formatToolbar.update(text: composer.string, selection: range)
-            let opening = formatToolbar.isHidden
-            formatToolbar.isHidden = false
-            layoutFormatToolbar()
-            formatToolbar.syncHover()
-            if opening { formatToolbar.arrive() }
+            formatToolbar.present(frame: formatToolbarFrame())
         } else {
-            formatToolbar.isHidden = true
+            formatToolbar.dismiss()
         }
     }
     private func layoutSuggestions() {
@@ -1613,8 +1609,7 @@ import CaperCore
         suggestions.frame = NSRect(x: composerField.frame.minX, y: composerField.frame.minY - suggestions.height - 8,
             width: width, height: suggestions.height)
     }
-    private func layoutFormatToolbar() {
-        guard !formatToolbar.isHidden else { return }
+    private func formatToolbarFrame() -> NSRect {
         let barSize = formatToolbar.preferredSize
         let range = composer.selectedRange()
         var targetX = composerField.frame.minX
@@ -1636,7 +1631,11 @@ import CaperCore
         let maxX = max(minX, stage.bounds.width - barSize.width - 16)
         let x = min(max(targetX, minX), maxX)
         let y = max(52, composerField.frame.minY - 4 - barSize.height - 8)
-        formatToolbar.frame = NSRect(x: floor(x), y: floor(y), width: barSize.width, height: barSize.height)
+        return NSRect(x: floor(x), y: floor(y), width: barSize.width, height: barSize.height)
+    }
+    private func layoutFormatToolbar() {
+        guard formatToolbar.isShowing else { return }
+        formatToolbar.frame = formatToolbarFrame()
     }
     private func formatDraft(_ style: MessageStyle) {
         guard composer.isEditable, !composer.hasMarkedText(),
@@ -1658,9 +1657,9 @@ import CaperCore
         }
         if handleSuggestionKey(event) { return true }
         if editLastMessage(event) { return true }
-        if event.keyCode == 53, !formatToolbar.isHidden {
+        if event.keyCode == 53, formatToolbar.isShowing {
             formatToolbarDismissed = true
-            formatToolbar.isHidden = true
+            formatToolbar.dismiss()
             return true
         }
         if event.keyCode == 53, model.chat.threadRootID != nil { closeThread(); return true }
@@ -2029,6 +2028,8 @@ private final class AppKitTypingDots: NSView {
 @MainActor private final class AppKitFormatToolbar: NSView {
     override var isFlipped: Bool { true }
     var formatAction: ((MessageStyle) -> Void)?
+    private(set) var isShowing = false
+    private var transitionGeneration = 0
     private var buttons: [(button: AppKitFormatButton, item: MessageFormattingAction)] = []
     private let buttonSize: CGFloat = 36
     private let dividerGap: CGFloat = 12
@@ -2038,19 +2039,95 @@ private final class AppKitTypingDots: NSView {
         return NSSize(width: count * buttonSize + dividerGap, height: buttonSize)
     }
 
-    /// Arrives rather than popping in, as the suggestions do: a fade and a
-    /// short rise (shared/design.css --motion-fast and --ease-out).
-    func arrive() {
-        layer?.removeAnimation(forKey: "entrance")
-        guard !CaperAccessibility.reduceMotion, let layer else { return }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        isShowing ? super.hitTest(point) : nil
+    }
+
+    /// Scales and shifts about the toolbar's bottom centre (in flipped view
+    /// coordinates) without altering AppKit's layer anchorPoint.
+    private func pose(scale: CGFloat, dy: CGFloat) -> CATransform3D {
+        let cx = bounds.width / 2
+        let cy = bounds.height
+        return CATransform3DTranslate(
+            CATransform3DScale(CATransform3DMakeTranslation(cx, cy + dy, 0), scale, scale, 1),
+            -cx, -cy, 0
+        )
+    }
+
+    /// Shows or repositions the bar, blooming in on first appearance with a
+    /// gentle rise and scale (shared/design.css --motion-base and --ease-spring).
+    func present(frame: NSRect) {
+        let opening = !isShowing
+        isShowing = true
+        transitionGeneration += 1
+        self.frame = frame
+        isHidden = false
+        syncHover()
+        guard opening else { return }
+        guard let layer else { return }
+        let startOpacity = layer.animation(forKey: "exit") != nil ? (layer.presentation()?.opacity ?? 0) : 0
+        let startTransform = layer.animation(forKey: "exit") != nil
+            ? (layer.presentation()?.transform ?? pose(scale: 0.95, dy: 6))
+            : pose(scale: 0.95, dy: 6)
+        layer.removeAnimation(forKey: "exit")
+        layer.removeAnimation(forKey: "entrance")
+        layer.opacity = 1
+        layer.transform = CATransform3DIdentity
+        guard !CaperAccessibility.reduceMotion else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0; fade.toValue = 1
-        let rise = CABasicAnimation(keyPath: "transform.translation.y")
-        rise.fromValue = 4; rise.toValue = 0  // The stage is flipped: from just below.
+        fade.fromValue = startOpacity; fade.toValue = 1
+        let glide = CABasicAnimation(keyPath: "transform")
+        glide.fromValue = NSValue(caTransform3D: startTransform)
+        glide.toValue = NSValue(caTransform3D: CATransform3DIdentity)
         let entrance = CAAnimationGroup()
-        entrance.animations = [fade, rise]; entrance.duration = 0.14
-        entrance.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+        entrance.animations = [fade, glide]
+        entrance.duration = 0.20
+        entrance.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
         layer.add(entrance, forKey: "entrance")
+    }
+
+    /// Softly tucks and fades the bar away (shared/design.css --motion-fast
+    /// and --ease-in-out); clicks pass straight through while it leaves.
+    func dismiss(animated: Bool = true) {
+        guard isShowing || !isHidden else { return }
+        isShowing = false
+        transitionGeneration += 1
+        let generation = transitionGeneration
+        guard let layer else { isHidden = true; return }
+        let startOpacity = layer.presentation()?.opacity ?? layer.opacity
+        let startTransform = layer.presentation()?.transform ?? layer.transform
+        layer.removeAnimation(forKey: "entrance")
+        layer.removeAnimation(forKey: "exit")
+        if !animated || CaperAccessibility.reduceMotion || isHidden {
+            layer.opacity = 1
+            layer.transform = CATransform3DIdentity
+            isHidden = true
+            return
+        }
+        let endTransform = pose(scale: 0.96, dy: 4)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.transitionGeneration == generation, !self.isShowing else { return }
+                self.layer?.removeAnimation(forKey: "exit")
+                self.layer?.opacity = 1
+                self.layer?.transform = CATransform3DIdentity
+                self.isHidden = true
+            }
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = startOpacity; fade.toValue = 0
+        let tuck = CABasicAnimation(keyPath: "transform")
+        tuck.fromValue = NSValue(caTransform3D: startTransform)
+        tuck.toValue = NSValue(caTransform3D: endTransform)
+        let exit = CAAnimationGroup()
+        exit.animations = [fade, tuck]
+        exit.duration = 0.14
+        exit.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0, 0.2, 1)
+        exit.fillMode = .forwards
+        exit.isRemovedOnCompletion = false
+        layer.add(exit, forKey: "exit")
+        CATransaction.commit()
     }
 
     override init(frame: NSRect) {

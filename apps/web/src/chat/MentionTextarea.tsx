@@ -102,13 +102,31 @@ export default function MentionTextarea({
   useImperativeHandle(ref, () => input.current!, []);
   const [selection, setSelection] = useState(false);
   const [, renderSelection] = useState(0);
+  const formatOpen = selection && !disabled && !readOnly;
+  const [formatMounted, setFormatMounted] = useState(false);
+  const formatExitTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const formatSnapshot = useRef<Partial<Record<FormatStyle, { pressed: boolean; allowed: boolean }>>>({});
   const formatting = useFloating({
-    open: selection && !disabled && !readOnly,
+    open: formatOpen,
     placement: "top",
     strategy: "fixed",
     middleware: [offset(8), flip(), shift({ padding: 12 })],
     whileElementsMounted: autoUpdate,
   });
+  useEffect(() => {
+    clearTimeout(formatExitTimer.current);
+    if (formatOpen) {
+      setFormatMounted(true);
+      return;
+    }
+    if (!formatMounted) return;
+    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setFormatMounted(false);
+      return;
+    }
+    formatExitTimer.current = setTimeout(() => setFormatMounted(false), 140);
+    return () => clearTimeout(formatExitTimer.current);
+  }, [formatOpen, formatMounted]);
   const trackSelection = () => {
     const editor = view.current;
     if (!editor || editor.composing) return;
@@ -445,68 +463,82 @@ export default function MentionTextarea({
           props.onScroll?.(event);
         }}
       />
-      {selection && !disabled && !readOnly && (
+      {(formatOpen || formatMounted) && view.current && (
         <FloatingPortal root={input.current?.closest<HTMLElement>("dialog, [role='dialog'], .live-scene") ?? undefined}>
-          <div
-            ref={formatting.refs.setFloating}
-            style={formatting.floatingStyles}
-            className="chat-format-toolbar"
-            role="group"
-            aria-label="Message formatting"
-            onPointerDown={(event) => event.preventDefault()}
-            onBlur={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== input.current)
-                setSelection(false);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                input.current?.focus();
-                setSelection(false);
-              }
-            }}
-          >
-            {(
-              [
-                ["bold", "Bold", Bold, "B"],
-                ["italic", "Italic", Italic, "I"],
-                ["underline", "Underline", Underline, "U"],
-                ["strikethrough", "Strikethrough", StrikethroughIcon, undefined],
-                ["code", "Inline code", Code, "E"],
-                ["quote", "Quote", TextQuote, undefined],
-                ["codeBlock", "Code block", SquareCode, undefined],
-                ["spoiler", "Spoiler", EyeOff, undefined],
-              ] as const
-            ).map(([style, label, Icon, shortcut]) => {
-              const state = view.current!.state;
-              const allowed = formatComposer(style)(state);
-              return (
-                <Fragment key={style}>
-                  {style === "quote" && <span className="chat-format-divider" aria-hidden="true" />}
-                  <button
-                    type="button"
-                    aria-label={label}
-                    aria-pressed={state.doc.rangeHasMark(
-                      state.selection.from,
-                      state.selection.to,
-                      state.schema.marks[style],
-                    )}
-                    title={
-                      !allowed
-                        ? "This selection cannot be formatted without changing its text or link"
-                        : shortcut
-                          ? `${label} (${navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}${shortcut})`
-                          : label
-                    }
-                    disabled={!allowed}
-                    onClick={() => format(style)}
-                  >
-                    <Icon size={17} aria-hidden="true" />
-                  </button>
-                </Fragment>
-              );
-            })}
-          </div>
+          {(() => {
+            const formatState = formatOpen ? (formatting.isPositioned ? "open" : "measuring") : "closing";
+            const closing = formatState === "closing";
+            const state = view.current.state;
+            return (
+              <div
+                ref={formatting.refs.setFloating}
+                style={formatting.floatingStyles}
+                className="chat-format-toolbar"
+                data-state={formatState}
+                data-placement={formatting.placement}
+                role="group"
+                aria-label="Message formatting"
+                aria-hidden={closing || undefined}
+                onPointerDown={(event) => event.preventDefault()}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== input.current)
+                    setSelection(false);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    input.current?.focus();
+                    setSelection(false);
+                  }
+                }}
+              >
+                {(
+                  [
+                    ["bold", "Bold", Bold, "B"],
+                    ["italic", "Italic", Italic, "I"],
+                    ["underline", "Underline", Underline, "U"],
+                    ["strikethrough", "Strikethrough", StrikethroughIcon, undefined],
+                    ["code", "Inline code", Code, "E"],
+                    ["quote", "Quote", TextQuote, undefined],
+                    ["codeBlock", "Code block", SquareCode, undefined],
+                    ["spoiler", "Spoiler", EyeOff, undefined],
+                  ] as const
+                ).map(([style, label, Icon, shortcut]) => {
+                  const allowed = closing
+                    ? (formatSnapshot.current[style]?.allowed ?? true)
+                    : formatComposer(style)(state);
+                  const pressed = closing
+                    ? (formatSnapshot.current[style]?.pressed ?? false)
+                    : state.doc.rangeHasMark(state.selection.from, state.selection.to, state.schema.marks[style]);
+                  if (!closing) formatSnapshot.current[style] = { pressed, allowed };
+                  return (
+                    <Fragment key={style}>
+                      {style === "quote" && <span className="chat-format-divider" aria-hidden="true" />}
+                      <button
+                        type="button"
+                        aria-label={label}
+                        aria-pressed={pressed}
+                        tabIndex={closing ? -1 : undefined}
+                        title={
+                          !allowed
+                            ? "This selection cannot be formatted without changing its text or link"
+                            : shortcut
+                              ? `${label} (${navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}${shortcut})`
+                              : label
+                        }
+                        disabled={!allowed}
+                        onClick={() => {
+                          if (!closing) format(style);
+                        }}
+                      >
+                        <Icon size={17} aria-hidden="true" />
+                      </button>
+                    </Fragment>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </FloatingPortal>
       )}
       {name && (

@@ -205,6 +205,8 @@ struct Dirty {
     profile: bool,
     /// A composer's emoji and mention suggestions.
     suggest: bool,
+    /// The floating selection formatting toolbar.
+    format: bool,
     tip: bool,
     /// The row naming who is typing, above the composer.
     typing: bool,
@@ -239,6 +241,7 @@ impl Dirty {
             dm_menu: true,
             profile: true,
             suggest: true,
+            format: true,
             tip: true,
             typing: true,
             pins: true,
@@ -646,6 +649,10 @@ pub struct App {
     suggest: Option<suggest::Suggest>,
     suggest_dismissed: Option<(suggest::Field, Vec<u16>, usize)>,
     suggest_p: Panel,
+    /// The floating formatting toolbar above the active composer's selection.
+    format_p: Panel,
+    format_motion: motion::FormatBarMotion,
+    format_drawn: Option<(f32, f32, f32, f32)>,
     /// The tooltip under the pointer, and its surface.
     tip: tips::State,
     tip_p: Panel,
@@ -832,6 +839,8 @@ impl App {
             let card_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let profile_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let suggest_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
+            let format_p = Panel::new(&g)?;
+            let format_motion = motion::FormatBarMotion::new(&g.dcomp, &format_p.visual)?;
             let tip_p = Panel::new(&g)?.entering(&g, motion::Kind::TipAbove);
             let zoom_p = Panel::new(&g)?;
             let autoscroll_p = Panel::new(&g)?;
@@ -902,8 +911,10 @@ impl App {
             root.AddVisual(&ring_p.visual, true, &dm_menu_p.visual)?;
             root.AddVisual(&dialog_p.visual, true, &ring_p.visual)?;
             root.AddVisual(&dialog_card_p.visual, true, &dialog_p.visual)?;
+            // Over composers and the forward dialog so the formatting pill floats cleanly.
+            root.AddVisual(&format_p.visual, true, &dialog_card_p.visual)?;
             // Over dialogs: the category dialog chooses its emoji with it.
-            root.AddVisual(&picker_p.visual, true, &dialog_card_p.visual)?;
+            root.AddVisual(&picker_p.visual, true, &format_p.visual)?;
             root.AddVisual(&pins_p.visual, true, &picker_p.visual)?;
             root.AddVisual(&share_picker_p.visual, true, &pins_p.visual)?;
             root.AddVisual(&viewer_p.visual, true, &share_picker_p.visual)?;
@@ -1117,6 +1128,9 @@ impl App {
                 suggest: None,
                 suggest_dismissed: None,
                 suggest_p,
+                format_p,
+                format_motion,
+                format_drawn: None,
                 tip: tips::State::default(),
                 tip_p,
                 older_armed: false,
@@ -2072,8 +2086,7 @@ impl App {
 
     pub fn composer_changed(&mut self) {
         self.composer.caret_on = true;
-        // A selection's toolbar may have just appeared: step its entrance.
-        self.arm_arrivals();
+        self.dirty.format = true;
         // Kept on every change, so quitting or updating never loses it, and
         // saved to the server once typing pauses.
         if let Some(open) = &self.ids.open {
@@ -3083,8 +3096,15 @@ impl App {
             if box_hover == Some(uploads::Part::Gif) {
                 self.warm_gifs();
             }
+            let format = [self.box_hover, box_hover]
+                .iter()
+                .any(|h| matches!(h, Some(uploads::Part::Format(_))));
             self.box_hover = box_hover;
-            self.dirty.composer = true;
+            if format {
+                self.dirty.format = true;
+            } else {
+                self.dirty.composer = true;
+            }
             self.need = true;
         }
         let toggle = self
@@ -3658,7 +3678,9 @@ impl App {
                 if !self.jump_button_at(x, y) {
                     self.set_jump_kb(false);
                 }
-                if self.jump_button_at(x, y) {
+                if let Some(part @ uploads::Part::Format(_)) = self.box_part_at(x, y) {
+                    self.box_activate(part);
+                } else if self.jump_button_at(x, y) {
                     self.jump_activate();
                 } else if self.jump_at(x, y) {
                     // The rest of the toast keeps the click off the rows.
@@ -4558,8 +4580,14 @@ impl App {
                 }
                 return true;
             }
-            // Escape marks the conversation read, as on web, and leaves the
-            // message box.
+            // Escape dismisses the floating formatting toolbar first; otherwise
+            // it marks the conversation read and leaves the message box.
+            VK_ESCAPE if self.composer.shows_format() => {
+                self.composer.dismiss_format();
+                self.dirty.format = true;
+                self.need = true;
+                return true;
+            }
             VK_ESCAPE => {
                 self.mark_open_read();
                 self.set_composer_focus(false);
@@ -6365,11 +6393,7 @@ impl App {
                 if rec {
                     return self.draw_rec(g, dc, bw);
                 }
-                let format = match box_hover {
-                    Some(uploads::Part::Format(style)) => Some(style),
-                    _ => None,
-                };
-                comp.draw(g, dc, bw, bh, &placeholder, format)?;
+                comp.draw(g, dc, bw, bh, &placeholder)?;
                 if let Some(live) = live {
                     uploads::draw(
                         g,
@@ -6402,6 +6426,111 @@ impl App {
         }
         self.avatars_animated(animated, avatar_next);
         Ok(())
+    }
+
+    /// The currently active composer's floating formatting bar rect, hovered
+    /// button, and keyboard-focused button (forward dialog, thread, or main).
+    pub(crate) fn active_format_bar(
+        &self,
+    ) -> Option<(
+        overlay::Rect,
+        Option<composer::Style>,
+        Option<composer::Style>,
+    )> {
+        if let Some(d) = &self.dialog
+            && let Some(f) = &d.forwarding
+            && f.note.shows_format()
+            && let Some((fx, fy, _, _)) = d.part_rect(overlay::Part::Forward(
+                forward::Control::Format(composer::Style::Bold),
+            ))
+        {
+            let hover = match d.hover {
+                Some(overlay::Part::Forward(forward::Control::Format(s))) => Some(s),
+                _ => None,
+            };
+            let focus = match f.focus {
+                overlay::Part::Forward(forward::Control::Format(s)) => Some(s),
+                _ => None,
+            };
+            return Some((
+                (fx, fy, composer::FORMAT_BAR_W, composer::FORMAT_BAR_H),
+                hover,
+                focus,
+            ));
+        }
+        if let Some(rect) = self.thread_format_bar_rect() {
+            let hover = self.thread.as_ref().and_then(|t| match t.hover {
+                Some(thread::Part::Format(s)) => Some(s),
+                _ => None,
+            });
+            return Some((rect, hover, None));
+        }
+        if let Some(rect) = self.main_format_bar_rect() {
+            let hover = match self.box_hover {
+                Some(uploads::Part::Format(s)) => Some(s),
+                _ => None,
+            };
+            return Some((rect, hover, None));
+        }
+        None
+    }
+
+    fn draw_format_bar(&mut self) -> Result<()> {
+        let dirty = std::mem::take(&mut self.dirty.format);
+        let Some(((fx, fy, fw, fh), hover, focus)) = self.active_format_bar() else {
+            if self.format_motion.dismiss(
+                &self.format_p.visual,
+                self.format_p.surface.is_some(),
+                self.scale,
+            )? {
+                self.arm_arrivals();
+            } else if !self.format_motion.active() && self.format_p.surface.is_some() {
+                self.format_p.hide()?;
+                self.format_drawn = None;
+            }
+            return Ok(());
+        };
+        let s = self.scale;
+        let px = |v: f32| (v * s).ceil().max(1.0) as u32;
+        let (pw, ph) = (px(fw), px(fh));
+        let resized = self.format_p.ensure(&self.g, pw, ph)?;
+        self.format_motion.present(
+            &self.format_p.visual,
+            (fx * s).round(),
+            (fy * s).round(),
+            pw as f32,
+            ph as f32,
+            s,
+        )?;
+        let pos = (fx, fy, fw, fh);
+        let forward_active = self
+            .dialog
+            .as_ref()
+            .and_then(|d| d.forwarding.as_ref())
+            .is_some_and(|f| f.note.shows_format());
+        if !dirty && !resized && self.format_drawn == Some(pos) && !forward_active {
+            return Ok(());
+        }
+        self.format_drawn = Some(pos);
+        let g = &self.g;
+        let comp = if let Some(f) = self
+            .dialog
+            .as_ref()
+            .and_then(|d| d.forwarding.as_ref())
+            .filter(|f| f.note.shows_format())
+        {
+            &f.note
+        } else if let Some(t) = self
+            .thread
+            .as_ref()
+            .filter(|t| self.thread_shown() && t.composer.shows_format())
+        {
+            &t.composer
+        } else {
+            &self.composer
+        };
+        self.format_p
+            .draw(s, |dc| comp.draw_format_bar(g, dc, hover, focus))
     }
 
     /// After drawing panels: the ones showing an animated avatar redraw
@@ -6471,6 +6600,11 @@ impl App {
         self.draw_zoom()?;
         if self.signin.is_some() {
             self.close_drop();
+            let _ = self.format_motion.settle(&self.format_p.visual);
+            if self.format_p.surface.is_some() {
+                let _ = self.format_p.hide();
+                self.format_drawn = None;
+            }
             // The sign-in screen covers everything but the Caper Clicker
             // and tooltips; the rest waits until it closes.
             self.draw_signin()?;
@@ -6530,6 +6664,7 @@ impl App {
         avatars_drawn(&mut animated.profile);
         self.draw_suggest()?;
         avatars_drawn(&mut animated.suggest);
+        self.draw_format_bar()?;
         self.avatars_animated(animated, avatar_next);
         self.draw_tip()?;
         self.dirty.narrow |= self.dirty.sidebar;
