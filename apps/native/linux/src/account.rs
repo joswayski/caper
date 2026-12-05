@@ -543,6 +543,7 @@ impl App {
         };
         if let Some((key, image)) = result {
             self.images.loaded(
+                self.images.generation(),
                 key,
                 String::new(),
                 Some(image),
@@ -661,6 +662,7 @@ impl App {
         // The uploaded picture shows at once rather than loading again.
         if let (Some(image), Some(asset)) = (local, account.avatar_asset.clone()) {
             self.images.loaded(
+                self.images.generation(),
                 asset,
                 account.avatar_url.clone().unwrap_or_default(),
                 Some(image),

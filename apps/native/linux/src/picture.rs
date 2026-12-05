@@ -368,6 +368,7 @@ impl App {
                     // The uploaded frames show at once, before any fetch.
                     if let Some((asset, frames)) = changed.local {
                         self.images.loaded(
+                            self.images.generation(),
                             asset,
                             String::new(),
                             Some(frames),

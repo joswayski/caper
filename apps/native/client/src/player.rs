@@ -656,6 +656,7 @@ mod tests {
             chunks,
             chunk: Vec::new(),
             at: 0,
+            pending_played: 0,
             played: played.clone(),
             finished: finished.clone(),
         };
@@ -664,9 +665,9 @@ mod tests {
         sender.send(vec![0.5, -0.5]).unwrap();
         assert_eq!(source.next(), Some(0.5));
         assert_eq!(source.next(), Some(-0.5));
-        assert_eq!(played.load(Ordering::Relaxed), 2);
         drop(sender);
         assert_eq!(source.next(), None);
+        assert_eq!(played.load(Ordering::Relaxed), 2);
         assert!(finished.load(Ordering::Relaxed));
     }
 

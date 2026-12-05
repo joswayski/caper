@@ -753,12 +753,19 @@ mod tests {
                 generation,
                 key: loaded_key,
                 url: loaded_url,
+                premultiplied_bgra,
                 result,
             } = receiver.recv_blocking().unwrap()
             else {
                 panic!("expected a completed image load");
             };
-            media.loaded(generation, loaded_key, loaded_url, result);
+            media.loaded(
+                generation,
+                loaded_key,
+                loaded_url,
+                premultiplied_bgra,
+                result,
+            );
             match attempt {
                 0 | 1 => assert!(media.first_frame(&key, &url).is_err()),
                 2 => {

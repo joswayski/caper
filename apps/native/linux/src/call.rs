@@ -650,8 +650,8 @@ impl App {
                 .ui
                 .window
                 .surface()
-                .and_then(|s| s.downcast::<gdk::Toplevel>().ok())
-                .is_some_and(|top| top.state().contains(gdk::ToplevelState::MINIMIZED));
+                .and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+                .is_some_and(|top| top.state().contains(gtk::gdk::ToplevelState::MINIMIZED));
             if app.ui.window.is_visible() && !minimized {
                 app.render_voice();
                 app.render_layout();

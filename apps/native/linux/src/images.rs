@@ -497,6 +497,11 @@ impl Images {
         });
     }
 
+    /// The current image cache generation, for local inserts that bypass a fetch.
+    pub fn generation(&self) -> u64 {
+        self.pictures.borrow().generation
+    }
+
     /// A fetch finished: keep the picture, or remember the URL that failed.
     /// `edge` is the size the fetch kept it at (`DISPLAY_EDGE` for a picture
     /// this client just prepared, which is whole).
