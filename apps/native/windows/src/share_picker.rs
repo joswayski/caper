@@ -965,9 +965,7 @@ impl App {
         x: f32,
         y: f32,
     ) -> Option<Option<LRESULT>> {
-        if self.share_picker.is_none() {
-            return None;
-        }
+        self.share_picker.as_ref()?;
         if msg == WM_MOUSEMOVE {
             self.track_leave();
             self.pointer = Some((x, y));
