@@ -205,26 +205,103 @@
     background-color var(--motion-fast) var(--ease-out),
     border-color var(--motion-fast) var(--ease-out);
 }
-/* Do Not Disturb: its state, then the presets as a wrap of buttons. */
+/* Do Not Disturb: card with toggle switch and fixed-height action row. */
+.dnd-legend-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.dnd-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-conversation);
+}
+.dnd-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dnd-card-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
 .dnd-status {
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 0;
-  font-size: 0.82rem;
+  font-size: 0.78rem;
 }
 .dnd-status svg {
-  width: 14px;
-  height: 14px;
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
   fill: currentColor;
+}
+.dnd-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-raised);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
+}
+.dnd-switch[aria-checked="true"] {
+  border-color: var(--terracotta);
+  background: var(--terracotta);
+}
+.dnd-switch:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+.dnd-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+.dnd-switch[aria-checked="true"] .dnd-switch-thumb {
+  transform: translateX(18px);
+}
+.dnd-switch:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 2px;
+}
+.dnd-active-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
 }
 .dnd-presets {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 4px;
 }
-.dnd-presets button {
+.dnd-presets button,
+.dnd-turn-off {
   min-height: 36px;
   padding: 0 12px;
   border: 1px solid var(--border);
@@ -235,25 +312,43 @@
   font-size: 0.75rem;
   font-weight: 700;
   cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
 }
-.dnd-presets button:disabled {
+.dnd-presets button:disabled,
+.dnd-turn-off:disabled {
   cursor: wait;
   opacity: 0.6;
 }
 @media (hover: hover) {
-  .dnd-presets button:hover:not(:disabled) {
+  .dnd-presets button:hover:not(:disabled),
+  .dnd-turn-off:hover:not(:disabled) {
     border-color: var(--text-muted);
     background: var(--border);
   }
 }
 @media (max-width: 760px), (pointer: coarse) {
-  .dnd-presets button {
+  .dnd-presets button,
+  .dnd-turn-off {
+    min-height: 44px;
+  }
+  .dnd-active-bar {
     min-height: 44px;
   }
 }
-.dnd-presets button:focus-visible {
+.dnd-presets button:focus-visible,
+.dnd-turn-off:focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dnd-switch,
+  .dnd-switch-thumb,
+  .dnd-presets button,
+  .dnd-turn-off {
+    transition: none;
+  }
 }
 .settings-about-head {
   display: flex;

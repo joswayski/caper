@@ -1312,7 +1312,12 @@ impl App {
                         self.close_picker_refocus();
                         return done;
                     }
+                    let over_dialog_backdrop = self.dialog_emoji_open()
+                        && !self.dialog.as_ref().is_some_and(|d| d.on_card(x, y));
                     self.close_picker();
+                    if over_dialog_backdrop {
+                        return done;
+                    }
                     return None;
                 }
                 match p.hit(x, y) {

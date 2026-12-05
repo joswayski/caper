@@ -301,6 +301,16 @@ impl Panel {
         }
     }
 
+    fn offset_settled(&self, x: f32, y: f32) -> Result<()> {
+        if let Some(entrance) = &self.entrance {
+            return entrance.place_settled(&self.visual, x, y);
+        }
+        unsafe {
+            self.visual.SetOffsetX2(x)?;
+            self.visual.SetOffsetY2(y)
+        }
+    }
+
     /// Moves a closed panel off-screen and frees its surface, so an overlay
     /// (dialog, viewer, Settings, Pins, pickers, cards, the thread pane)
     /// holds no GPU memory while closed; the next `ensure` makes a new one.
@@ -449,9 +459,11 @@ pub struct App {
     pub settings: Option<settings::Settings>,
     pub account_menu: Option<settings::AccountMenu>,
     me_hover: bool,
-    /// Edit profile opened from Settings: closing it returns there, to
-    /// this part.
+    /// Sub-dialog or sub-page opened from Settings: closing it returns there,
+    /// to this part and scroll offset.
     pub settings_back: Option<settings::SPart>,
+    pub settings_scroll: f32,
+    pub settings_pointer_return: bool,
     /// A conversation's open options menu, and its surface.
     pub dm_menu: Option<directs::DmMenu>,
     /// A rail menu's item waiting for its space ("id") to open.
@@ -1004,6 +1016,8 @@ impl App {
                 account_menu: None,
                 me_hover: false,
                 settings_back: None,
+                settings_scroll: 0.0,
+                settings_pointer_return: false,
                 dm_menu: None,
                 rail_action: None,
                 dm_menu_p,
@@ -2360,8 +2374,8 @@ impl App {
 
     /// The focused text field and its text origin (client DIPs).
     pub fn focused_field(&self) -> Option<(&Composer, (f32, f32))> {
-        // The category dialog's emoji search, over its dialog.
-        if let Some(p) = self.picker.as_ref().filter(|_| self.category_emoji_open()) {
+        // A dialog's emoji search (category or typing status), over its dialog.
+        if let Some(p) = self.picker.as_ref().filter(|_| self.dialog_emoji_open()) {
             return p.search.focused.then(|| (&p.search, p.text_origin()));
         }
         if let Some(e) = &self.attachment_editor {
@@ -2417,7 +2431,7 @@ impl App {
     }
 
     fn focused_field_mut(&mut self) -> Option<&mut Composer> {
-        if self.category_emoji_open() {
+        if self.dialog_emoji_open() {
             return self
                 .picker
                 .as_mut()
@@ -2492,7 +2506,7 @@ impl App {
 
     /// Redraws the panel holding the focused field, for its caret.
     fn caret_dirty(&mut self) {
-        if self.category_emoji_open() {
+        if self.dialog_emoji_open() {
             self.dirty.picker = true;
         } else if self.dialog.is_some() || self.attachment_editor.is_some() {
             self.dirty.overlay = true;
@@ -3458,7 +3472,7 @@ impl App {
         {
             return r;
         }
-        if self.category_emoji_open()
+        if self.dialog_emoji_open()
             && let Some(r) = self.picker_input(msg, wp, x, y, ctrl, shift)
         {
             return r;
@@ -6627,7 +6641,7 @@ impl App {
             // The sign-in screen covers everything but the Caper Clicker
             // and tooltips; the rest waits until it closes.
             self.draw_signin()?;
-            self.draw_settings()?;
+            self.draw_settings(false)?;
             self.draw_tip()?;
             unsafe { self.g.dcomp.Commit()? };
             self.bench.log_frame(started.elapsed());
@@ -6664,13 +6678,21 @@ impl App {
                 avatar_next = Some(avatar_next.map_or(n, |d| d.min(n)));
             }
         };
+        // If a modal backdrop was already on screen before this frame, any
+        // modal panel taking over in the same commit settles immediately at
+        // full opacity instead of fading in from 0 while the old one hides.
+        let modal_open_before = self.settings_shown
+            || self.dialog_p.surface.is_some()
+            || self.profile_p.surface.is_some()
+            || self.pins_p.surface.is_some()
+            || self.share_picker_p.surface.is_some();
         avatars::take_due();
-        self.draw_overlays()?;
+        self.draw_overlays(modal_open_before)?;
         avatars_drawn(&mut animated.overlay);
-        self.draw_pins()?;
+        self.draw_pins(modal_open_before)?;
         avatars_drawn(&mut animated.pins);
-        self.draw_share_picker()?;
-        self.draw_settings()?;
+        self.draw_share_picker(modal_open_before)?;
+        self.draw_settings(modal_open_before)?;
         avatars_drawn(&mut animated.settings);
         self.draw_dm_menu()?;
         self.sync_thread_jump();
@@ -6679,7 +6701,7 @@ impl App {
         avatars::take_due();
         self.draw_card()?;
         avatars_drawn(&mut animated.card);
-        self.draw_profile()?;
+        self.draw_profile(modal_open_before)?;
         avatars_drawn(&mut animated.profile);
         self.draw_suggest()?;
         avatars_drawn(&mut animated.suggest);

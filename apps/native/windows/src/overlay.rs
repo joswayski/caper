@@ -2521,7 +2521,7 @@ impl App {
     }
 
     pub fn close_dialog(&mut self) {
-        if self.category_emoji_open() || self.typing_emoji_open() {
+        if self.dialog_emoji_open() {
             self.close_picker();
         }
         if let Some(d) = self.dialog.take() {
@@ -2542,8 +2542,8 @@ impl App {
 
     /// The reader dismissed the dialog (Close, Cancel, Escape, a click
     /// outside) or what it showed went away: the keyboard goes back to the
-    /// composer rather than to nothing. Edit profile opened from Settings
-    /// returns there instead.
+    /// composer rather than to nothing. Edit profile and Edit typing status
+    /// opened from Settings return there instead.
     pub fn dismiss_dialog(&mut self) {
         // The forward picker's schedule card gives the picker back.
         if self.restore_forward() {
@@ -2563,10 +2563,7 @@ impl App {
             .and(self.settings_back);
         self.close_dialog();
         if let Some(part) = back {
-            self.open_settings();
-            if let Some(s) = &mut self.settings {
-                s.focus_part(part);
-            }
+            self.return_to_settings(part);
             return;
         }
         self.set_composer_focus(true);
@@ -3569,7 +3566,7 @@ impl App {
     }
 
     /// Redraws the menu and dialog surfaces when they changed.
-    pub fn draw_overlays(&mut self) -> windows::core::Result<()> {
+    pub fn draw_overlays(&mut self, modal_open_before: bool) -> windows::core::Result<()> {
         if self.viewer.is_some() {
             self.dialog_card_p.hide()?;
             self.dirty.overlay = false;
@@ -3593,15 +3590,25 @@ impl App {
         }
         if let Some(e) = &self.attachment_editor {
             self.dialog_card_p.hide()?;
+            let settle_bg = modal_open_before && self.dialog_p.surface.is_none();
             self.dialog_p.ensure(g, px(self.w), px(self.h))?;
-            self.dialog_p.offset(0.0, 0.0)?;
+            if settle_bg {
+                self.dialog_p.offset_settled(0.0, 0.0)?;
+            } else {
+                self.dialog_p.offset(0.0, 0.0)?;
+            }
             self.dialog_p.draw(s, |dc| e.draw(g, dc, self.w))?;
             return Ok(());
         }
         match &self.dialog {
             Some(d) => {
+                let settle_bg = modal_open_before && self.dialog_p.surface.is_none();
                 self.dialog_p.ensure(g, px(self.w), px(self.h))?;
-                self.dialog_p.offset(0.0, 0.0)?;
+                if settle_bg {
+                    self.dialog_p.offset_settled(0.0, 0.0)?;
+                } else {
+                    self.dialog_p.offset(0.0, 0.0)?;
+                }
                 self.dialog_p.draw(s, |dc| {
                     unsafe {
                         let (scrim, scrim_alpha) = crate::theme::scrim();
@@ -3609,8 +3616,13 @@ impl App {
                     }
                     Ok(())
                 })?;
+                let settle_card = modal_open_before && self.dialog_card_p.surface.is_none();
                 self.dialog_card_p.ensure(g, px(self.w), px(self.h))?;
-                self.dialog_card_p.offset(0.0, 0.0)?;
+                if settle_card {
+                    self.dialog_card_p.offset_settled(0.0, 0.0)?;
+                } else {
+                    self.dialog_card_p.offset(0.0, 0.0)?;
+                }
                 let (w, h) = (self.w, self.h);
                 // The forward chooser's original draws its pictures.
                 let mut tex = crate::files::D2d(g.dc.clone());

@@ -268,14 +268,21 @@ import AppKit
         Task { await self.model.setVoiceStartedNotifications(enabled) }
     }
 
-    private lazy var pausePresets: [AppKitKitButton] = DoNotDisturbPreset.allCases.map { preset in
-        let button = AppKitKitButton(preset.title) { [weak self] in
-            guard let self else { return }
-            Task { await self.model.setDoNotDisturb(preset.until(from: Date())) }
-        }
-        button.setAccessibilityIdentifier("do-not-disturb-\(preset.key)")
-        return button
+    private lazy var dndToggle = AppKitKitSwitchRow(title: DoNotDisturbLabels.title, detail: nil,
+                                                    identifier: "do-not-disturb-toggle") { [weak self] enabled in
+        guard let self else { return }
+        Task { await self.model.setDoNotDisturb(enabled ? .forever : nil) }
     }
+    private lazy var pausePresets: [AppKitKitButton] = DoNotDisturbPreset.allCases
+        .filter { $0 != .forever }
+        .map { preset in
+            let button = AppKitKitButton(preset.title) { [weak self] in
+                guard let self else { return }
+                Task { await self.model.setDoNotDisturb(preset.until(from: Date())) }
+            }
+            button.setAccessibilityIdentifier("do-not-disturb-\(preset.key)")
+            return button
+        }
     private lazy var pauseOff: AppKitKitButton = {
         let button = AppKitKitButton(DoNotDisturbLabels.turnOff) { [weak self] in
             guard let self else { return }
@@ -307,8 +314,10 @@ import AppKit
         }
         voiceStarted.isOn = settings?.voiceStarted ?? true
         voiceStarted.isEnabled = settings != nil
-        // Do Not Disturb first: its status, the presets, and Turn off while on.
+        // Do Not Disturb first: toggle switch, status, and timed presets only while off.
         let pause = model.doNotDisturb
+        dndToggle.isOn = pause != nil
+        dndToggle.isEnabled = settings != nil
         for button in pausePresets + [pauseOff] { button.isEnabled = settings != nil }
         let pauseFailed = model.notificationError == DoNotDisturbLabels.saveFailed
         // Push delivery is per phone; the Mac has no phone section.
@@ -319,10 +328,14 @@ import AppKit
             func line(_ buttons: [NSView]) -> NSStackView {
                 let row = NSStackView(views: buttons); row.orientation = .horizontal; row.spacing = 8; return row
             }
-            var pauseRows: [NSView] = [Self.heading(DoNotDisturbLabels.title),
-                                       Self.note(DoNotDisturbLabels.status(pause), identifier: "do-not-disturb-status"),
-                                       line(pausePresets.prefix(3).map { $0 as NSView }),
-                                       line(pausePresets.dropFirst(3).map { $0 as NSView } + (pause == nil ? [] : [pauseOff as NSView]))]
+            var pauseRows: [NSView] = [dndToggle,
+                                       Self.note(DoNotDisturbLabels.status(pause), identifier: "do-not-disturb-status")]
+            if pause != nil {
+                pauseRows.append(line([pauseOff as NSView]))
+            } else {
+                pauseRows.append(line(pausePresets.prefix(3).map { $0 as NSView }))
+                pauseRows.append(line(pausePresets.dropFirst(3).map { $0 as NSView }))
+            }
             if pauseFailed { pauseRows.append(Self.note(DoNotDisturbLabels.saveFailed, error: true, identifier: "do-not-disturb-error")) }
             var rows: [NSView] = [AppKitKit.stack(pauseRows, spacing: 8), AppKitKit.divider(),
                                   Self.group([Self.heading(NotificationLabels.notifyMeAbout)] + NotificationLevel.allCases.compactMap { levels[$0] },

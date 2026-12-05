@@ -1015,7 +1015,7 @@ import CaperCore
             heading.caperSymbol = "moon.fill"
             let off = NavigationMenuItem("Turn off Do Not Disturb", symbol: "bell", enabled: ready) { Task { await model.setDoNotDisturb(nil) } }
             off.setAccessibilityIdentifier("do-not-disturb-off")
-            items = [heading, off, .separator()] + presets
+            items = [heading, off]
         } else {
             let liveStatus = model.ownPresence.flatMap { $0 == .unknown ? nil : $0.rawValue.capitalized } ?? "Online"
             let name = current.displayName ?? current.username ?? "Account"

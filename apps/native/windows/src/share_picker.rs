@@ -1133,7 +1133,7 @@ impl App {
         }
     }
 
-    pub fn draw_share_picker(&mut self) -> Result<()> {
+    pub fn draw_share_picker(&mut self, modal_open_before: bool) -> Result<()> {
         if !std::mem::take(&mut self.dirty.share_picker) {
             return Ok(());
         }
@@ -1143,8 +1143,13 @@ impl App {
         let Some(p) = &self.share_picker else {
             return self.share_picker_p.hide();
         };
+        let settle = modal_open_before && self.share_picker_p.surface.is_none();
         self.share_picker_p.ensure(g, px(self.w), px(self.h))?;
-        self.share_picker_p.offset(0.0, 0.0)?;
+        if settle {
+            self.share_picker_p.offset_settled(0.0, 0.0)?;
+        } else {
+            self.share_picker_p.offset(0.0, 0.0)?;
+        }
         self.share_picker_p.draw(s, |dc| p.draw(g, dc))
     }
 }

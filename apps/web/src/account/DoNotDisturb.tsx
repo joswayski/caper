@@ -53,35 +53,67 @@ export function DoNotDisturbBadge() {
   );
 }
 
-/** Settings → Notifications: status, the presets and Turn off. */
+const timedPausePresets = pausePresets.filter((preset) => preset.minutes !== undefined || preset.morning);
+
+/** Settings → Notifications: toggle switch, timed presets only while off, and Turn off while on. */
 export function DoNotDisturbSettings() {
   const { loaded, on, until } = useDoNotDisturb();
   const { error, saving, save } = useSave();
   return (
     <fieldset className="dnd-settings" disabled={!loaded} aria-busy={saving}>
-      <legend>Do Not Disturb</legend>
-      <p className="dnd-status" role="status">
-        {on ? (
-          <>
-            <Moon aria-hidden="true" />
-            <strong>On</strong> · {until}
-          </>
-        ) : (
-          "Off"
-        )}
-      </p>
-      <small>Pauses notifications on all your devices. Unread counts still update.</small>
-      <div className="dnd-presets" role="group" aria-label="Pause notifications for">
-        {pausePresets.map((preset) => (
-          <button key={preset.label} type="button" onClick={() => save(pauseUntil(preset))}>
-            {preset.label}
+      <legend className="dnd-legend-sr">Do Not Disturb</legend>
+      <div className="dnd-card">
+        <div className="dnd-card-head">
+          <div className="dnd-card-copy">
+            <strong>Do Not Disturb</strong>
+            <p className="dnd-status" role="status">
+              {on ? (
+                <>
+                  <Moon aria-hidden="true" />
+                  <span>
+                    <strong>On</strong> · {until}
+                  </span>
+                </>
+              ) : (
+                <small>Pauses notifications on all your devices. Unread counts still update.</small>
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={on}
+            aria-label="Do Not Disturb"
+            className="dnd-switch"
+            disabled={!loaded || saving}
+            onClick={() => save(on ? null : "forever")}
+          >
+            <span className="dnd-switch-thumb" aria-hidden="true" />
           </button>
-        ))}
-        {on && (
-          <button type="button" className="dnd-turn-off" onClick={() => save(null)}>
-            Turn off
-          </button>
-        )}
+        </div>
+        <div className="dnd-card-body">
+          {on ? (
+            <div className="dnd-active-bar">
+              <small>Notifications are paused on all devices.</small>
+              <button type="button" className="dnd-turn-off" disabled={saving} onClick={() => save(null)}>
+                Turn off
+              </button>
+            </div>
+          ) : (
+            <div className="dnd-presets" role="group" aria-label="Pause notifications for">
+              {timedPausePresets.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={!loaded || saving}
+                  onClick={() => save(pauseUntil(preset))}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
       {error && (
         <p className="privacy-error" role="alert">
@@ -99,16 +131,22 @@ export function DoNotDisturbMenu({ onDone }: { onDone: () => void }) {
   return (
     <div className="dnd-menu" role="group" aria-label="Do Not Disturb" aria-busy={saving}>
       <strong>{on ? `Do Not Disturb · ${until}` : "Do Not Disturb"}</strong>
-      {on && (
+      {on ? (
         <button type="button" disabled={saving} onClick={() => save(null)}>
           Turn off Do Not Disturb
         </button>
+      ) : (
+        pausePresets.map((preset) => (
+          <button
+            key={preset.label}
+            type="button"
+            disabled={!loaded || saving}
+            onClick={() => save(pauseUntil(preset))}
+          >
+            {preset.label}
+          </button>
+        ))
       )}
-      {pausePresets.map((preset) => (
-        <button key={preset.label} type="button" disabled={!loaded || saving} onClick={() => save(pauseUntil(preset))}>
-          {preset.label}
-        </button>
-      ))}
       {error && (
         <p className="dnd-error" role="alert">
           {error}

@@ -183,21 +183,54 @@ fn track(x: f32, w: f32) -> (f32, f32) {
 }
 
 impl Builder<'_> {
-    /// The page, as egui's `audio_test` stacks it (its two pickers side by
-    /// side become two lists here).
+    /// The Audio test page: Devices (microphone, speaker, volumes, refresh)
+    /// first, then Audio tests ("Only you can hear these tests.", speaker
+    /// test, and the microphone test with voice enhancement).
     pub(super) fn audio(&mut self, s: &AudioSnap) -> Result<()> {
-        self.text("Only you can hear these tests.", Style::Detail)?;
-        self.y += 14.0;
+        let header_y = self.y;
+        let refresh_w = self.width("Refresh devices", Style::Label)? + 24.0;
+        let heading_h = self.measure("Devices", Style::Section, self.inner - refresh_w - 8.0)?;
+        self.place(
+            "Devices",
+            Style::Section,
+            (
+                0.0,
+                header_y + (super::BUTTON_H - heading_h).max(0.0) / 2.0,
+                self.inner - refresh_w - 8.0,
+                heading_h,
+            ),
+        );
+        self.push(
+            SPart::RefreshDevices,
+            (self.inner - refresh_w, header_y, refresh_w, super::BUTTON_H),
+            "Refresh devices",
+        );
+        self.y = header_y + super::BUTTON_H + 12.0;
         self.device(s, true)?;
-        self.y += 18.0;
+        self.y += 16.0;
         self.device(s, false)?;
         if let Some(e) = &s.device_error {
             self.y += 6.0;
             self.text(e, Style::Error)?;
         }
-        self.y += 10.0;
-        self.button(SPart::RefreshDevices, "Refresh devices")?;
         self.separator();
+        self.text("Audio tests", Style::Section)?;
+        self.y += 4.0;
+        self.text("Only you can hear these tests.", Style::Detail)?;
+        self.y += 12.0;
+        let test = if s.speaker_testing {
+            "Stop speaker test"
+        } else {
+            "Test speakers"
+        };
+        self.button(SPart::SpeakerTest, test)?;
+        if s.speaker_failed {
+            self.text(
+                "Couldn\u{2019}t play audio. Check your output and try again.",
+                Style::Error,
+            )?;
+        }
+        self.y += 18.0;
         self.microphone(s)
     }
 
@@ -207,11 +240,8 @@ impl Builder<'_> {
         } else {
             ("Speaker", &s.outputs, s.output)
         };
-        self.text(kind, Style::Section)?;
+        self.text(kind, Style::Label)?;
         self.y += 4.0;
-        if s.mic != Mic::Idle {
-            self.text("End the microphone test to change devices.", Style::Detail)?;
-        }
         for (k, name) in choices.iter().enumerate() {
             let part = if input {
                 SPart::Input(k)
@@ -233,24 +263,11 @@ impl Builder<'_> {
             };
             self.text(hint, Style::Detail)?;
         }
-        self.y += 10.0;
+        self.y += 8.0;
         if input {
             self.slider(SPart::MicVolume, "Microphone volume");
-            return Ok(());
-        }
-        self.slider(SPart::SpeakerVolume, "Speaker volume");
-        self.y += 6.0;
-        let test = if s.speaker_testing {
-            "Stop speaker test"
         } else {
-            "Test speakers"
-        };
-        self.button(SPart::SpeakerTest, test)?;
-        if s.speaker_failed {
-            self.text(
-                "Couldn\u{2019}t play audio. Check your output and try again.",
-                Style::Error,
-            )?;
+            self.slider(SPart::SpeakerVolume, "Speaker volume");
         }
         Ok(())
     }
@@ -634,7 +651,7 @@ impl App {
         if !self
             .settings
             .as_ref()
-            .is_some_and(|s| s.page == Page::Settings)
+            .is_some_and(|s| matches!(s.page, Page::Settings | Page::AudioTest))
         {
             return;
         }

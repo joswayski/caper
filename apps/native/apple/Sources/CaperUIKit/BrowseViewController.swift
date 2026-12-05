@@ -148,7 +148,6 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             }
             off.accessibilityIdentifier = "do-not-disturb-off"
             items.append(UIMenu(title: DoNotDisturbLabels.menuTitle(pause), options: .displayInline, children: [off]))
-            items.append(UIMenu(options: .displayInline, children: presets))
         } else {
             let liveStatus = model.ownPresence.flatMap { $0 == .unknown ? nil : $0.rawValue.capitalized } ?? "Online"
             let displayName = account.displayName ?? account.username ?? "Account"

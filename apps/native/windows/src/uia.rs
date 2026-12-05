@@ -280,7 +280,7 @@ pub fn focused(a: &App) -> Option<Id> {
     if let Some(e) = &a.attachment_editor {
         return Some(Id::AttachmentEditor(e.focus));
     }
-    if let Some(p) = a.picker.as_ref().filter(|_| a.category_emoji_open()) {
+    if let Some(p) = a.picker.as_ref().filter(|_| a.dialog_emoji_open()) {
         return p.search.focused.then_some(Id::Pick(PPart::Search));
     }
     if let Some(d) = &a.dialog {
@@ -439,8 +439,8 @@ fn children(a: &App, id: Id) -> Vec<Id> {
         if d.kind == Kind::Profile {
             return d.parts().map(Id::ProfileEdit).collect();
         }
-        // The category dialog's emoji picker reads before it.
-        let picker = a.category_emoji_open().then_some(Id::Picker);
+        // A dialog's emoji picker (category or typing status) reads before it.
+        let picker = a.dialog_emoji_open().then_some(Id::Picker);
         return picker
             .into_iter()
             .chain(d.parts().map(Id::Dialog))
@@ -837,13 +837,13 @@ fn exists(a: &App, id: Id) -> bool {
                 && a.visible_rows().contains(&i)
                 && a.tools(i).iter().any(|s| s.tool == t)
         }
-        Id::Picker => a.picker.is_some() && (a.dialog.is_none() || a.category_emoji_open()),
+        Id::Picker => a.picker.is_some() && (a.dialog.is_none() || a.dialog_emoji_open()),
         Id::Gifs => a.gifs.is_some() && a.dialog.is_none(),
         Id::Gif(part) => {
             a.dialog.is_none() && a.gifs.as_ref().is_some_and(|p| p.parts().contains(&part))
         }
         Id::Pick(part) => {
-            (a.dialog.is_none() || a.category_emoji_open())
+            (a.dialog.is_none() || a.dialog_emoji_open())
                 && a.picker.as_ref().is_some_and(|p| p.parts().contains(&part))
         }
         Id::Reply | Id::ReplyCancel => a.reply.is_some() && a.dialog.is_none(),

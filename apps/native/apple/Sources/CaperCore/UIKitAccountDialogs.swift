@@ -184,7 +184,7 @@ import UIKit
     private let model: AppModel
     private var levels: [NotificationLevel: UIKitSettingsChoice] = [:]
     private var policies: [MobilePushPolicy: UIKitSettingsChoice] = [:]
-    private let voice = UISwitch(), push = UISwitch()
+    private let voice = UISwitch(), push = UISwitch(), pauseSwitch = UISwitch()
     private let phone = UIStackView()
     private let status = UIKitMessageDialog.label("")
     private let pauseStatus = UIKitMessageDialog.label("")
@@ -198,11 +198,13 @@ import UIKit
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "notification-settings"
         body.addArrangedSubview(Self.label("What Caper notifies you about."))
-        // Do Not Disturb: its status, the presets, and Turn off while on.
-        body.addArrangedSubview(Self.label(DoNotDisturbLabels.title, size: 13, bold: true))
+        // Do Not Disturb: toggle switch, status, and timed presets only while off.
+        body.addArrangedSubview(toggle(pauseSwitch, label: DoNotDisturbLabels.title, id: "do-not-disturb-toggle") { [model] on in
+            await model.setDoNotDisturb(on ? .forever : nil)
+        })
         pauseStatus.accessibilityIdentifier = "do-not-disturb-status"; body.addArrangedSubview(pauseStatus)
         let pause = UIStackView(); pause.axis = .vertical; pause.spacing = 8
-        for preset in DoNotDisturbPreset.allCases {
+        for preset in DoNotDisturbPreset.allCases where preset != .forever {
             let button = Self.button(preset.title) { [model] in Task { await model.setDoNotDisturb(preset.until(from: Date())) } }
             button.accessibilityIdentifier = "do-not-disturb-\(preset.key)"; presets.append(button); pause.addArrangedSubview(button)
         }
@@ -234,8 +236,9 @@ import UIKit
         voice.isOn = settings?.voiceStarted ?? true; voice.isEnabled = settings != nil
         phone.isHidden = !model.pushAvailable; push.isOn = model.pushEnabled
         let pause = model.doNotDisturb, pausing = settings == nil
+        pauseSwitch.isOn = pause != nil; pauseSwitch.isEnabled = !pausing
         pauseStatus.text = DoNotDisturbLabels.status(pause)
-        presets.forEach { $0.isEnabled = !pausing }
+        presets.forEach { $0.isEnabled = !pausing; $0.isHidden = pause != nil }
         pauseOff.isHidden = pause == nil; pauseOff.isEnabled = !pausing
         // A failed Do Not Disturb change shows under its group.
         let pauseFailed = model.notificationError == DoNotDisturbLabels.saveFailed

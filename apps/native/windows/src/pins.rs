@@ -765,7 +765,7 @@ impl App {
     }
 
     /// Redraws Pins when it changed, with its messages' media.
-    pub fn draw_pins(&mut self) -> Result<()> {
+    pub fn draw_pins(&mut self, modal_open_before: bool) -> Result<()> {
         if !std::mem::take(&mut self.dirty.pins) {
             return Ok(());
         }
@@ -775,8 +775,13 @@ impl App {
         let Some(p) = &mut self.pins else {
             return self.pins_p.hide();
         };
+        let settle = modal_open_before && self.pins_p.surface.is_none();
         self.pins_p.ensure(g, px(self.w), px(self.h))?;
-        self.pins_p.offset(0.0, 0.0)?;
+        if settle {
+            self.pins_p.offset_settled(0.0, 0.0)?;
+        } else {
+            self.pins_p.offset(0.0, 0.0)?;
+        }
         let mut tex = crate::files::D2d(g.dc.clone());
         let mut media = self.live.as_mut().map(|l| crate::files::Ctx {
             voice: self.playback.view(),

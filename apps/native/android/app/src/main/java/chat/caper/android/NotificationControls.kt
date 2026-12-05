@@ -363,36 +363,58 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
     return dndEndLabel(pausedUntil, now, hour24 = hour24)
 }
 
-/** Settings → Notifications' first group: Do Not Disturb's status, the five presets, and Turn off while on. */
+/** Settings → Notifications' first group: Do Not Disturb toggle switch, timed presets only while off, and Turn off while on. */
 @Composable private fun DoNotDisturbGroup(state: AppUiState, viewModel: CaperViewModel) {
     val settings = state.notificationSettings
     val label = rememberDndLabel(settings?.pausedUntil)
+    val on = label != null
     // Not while saving: a change then waits its turn, and dimming the group flashes it.
     val enabled = settings != null
-    SettingLabel("Do Not Disturb")
-    Text(if (label == null) "Off" else "On · $label", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(MaterialTheme.shapes.small)
+            .toggleable(value = on, enabled = enabled, role = Role.Switch) { next ->
+                viewModel.setDoNotDisturb(if (next) DndPreset.Forever.pausedUntil(Instant.now()) else null)
+            }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Do Not Disturb", color = if (enabled) Text else TextMuted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (label == null) "Pauses notifications on all your devices." else "On · $label",
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = if (on && enabled) Text else TextMuted,
+                fontSize = 12.sp,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = on, onCheckedChange = null, enabled = enabled)
+    }
     Column {
-        DndPreset.entries.forEach { preset ->
+        if (on) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
-                    .clickable(enabled = enabled, role = Role.Button) { viewModel.setDoNotDisturb(preset.pausedUntil(Instant.now())) }
+                    .clickable(enabled = enabled, role = Role.Button) { viewModel.setDoNotDisturb(null) }
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MenuIcon(R.drawable.lucide_moon, Modifier.graphicsLayer { alpha = if (enabled) 1f else .5f })
+                MenuIcon(R.drawable.lucide_bell, Modifier.graphicsLayer { alpha = if (enabled) 1f else .5f })
                 Spacer(Modifier.width(10.dp))
-                Text(preset.label, color = if (enabled) Text else TextMuted, fontSize = 13.sp)
+                Text("Turn off", color = if (enabled) Text else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
-        }
-        if (label != null) Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
-                .clickable(enabled = enabled, role = Role.Button) { viewModel.setDoNotDisturb(null) }
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MenuIcon(R.drawable.lucide_bell, Modifier.graphicsLayer { alpha = if (enabled) 1f else .5f })
-            Spacer(Modifier.width(10.dp))
-            Text("Turn off", color = if (enabled) Text else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        } else {
+            DndPreset.entries.filter { it != DndPreset.Forever }.forEach { preset ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                        .clickable(enabled = enabled, role = Role.Button) { viewModel.setDoNotDisturb(preset.pausedUntil(Instant.now())) }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MenuIcon(R.drawable.lucide_moon, Modifier.graphicsLayer { alpha = if (enabled) 1f else .5f })
+                    Spacer(Modifier.width(10.dp))
+                    Text(preset.label, color = if (enabled) Text else TextMuted, fontSize = 13.sp)
+                }
+            }
         }
     }
     NotificationSaveError(state.notificationErrors[PAUSE_KEY]) { viewModel.dismissNotificationError(PAUSE_KEY) }
@@ -404,8 +426,8 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
 
 /**
  * Unified account profile & Do Not Disturb dropdown opened by clicking the profile button in
- * [AccountBar]: identity + status header ("Online" / "Do Not Disturb · <end>"), "Turn off" when on,
- * every [DndPreset], a divider, and "Edit profile…".
+ * [AccountBar]: identity + status header ("Online" / "Do Not Disturb · <end>"), "Turn off" when on
+ * or every [DndPreset] when off, a divider, and "Edit profile…".
  */
 @Composable internal fun ProfileStatusMenu(
     expanded: Boolean,
@@ -447,19 +469,22 @@ internal fun profileMenuStatusText(dndLabel: String?): String =
             }
         }
         HorizontalDivider(color = Border)
-        if (dndLabel != null) DropdownMenuItem(
-            text = { Text("Turn off", fontSize = 13.sp) },
-            onClick = { choose(null) },
-            enabled = enabled,
-            leadingIcon = { MenuItemIcon(R.drawable.lucide_bell) },
-        )
-        DndPreset.entries.forEach { preset ->
+        if (dndLabel != null) {
             DropdownMenuItem(
-                text = { Text(preset.label, fontSize = 13.sp) },
-                onClick = { choose(preset.pausedUntil(Instant.now())) },
+                text = { Text("Turn off Do Not Disturb", fontSize = 13.sp) },
+                onClick = { choose(null) },
                 enabled = enabled,
-                leadingIcon = { MenuItemIcon(R.drawable.lucide_moon) },
+                leadingIcon = { MenuItemIcon(R.drawable.lucide_bell) },
             )
+        } else {
+            DndPreset.entries.forEach { preset ->
+                DropdownMenuItem(
+                    text = { Text(preset.label, fontSize = 13.sp) },
+                    onClick = { choose(preset.pausedUntil(Instant.now())) },
+                    enabled = enabled,
+                    leadingIcon = { MenuItemIcon(R.drawable.lucide_moon) },
+                )
+            }
         }
         HorizontalDivider(color = Border)
         DropdownMenuItem(

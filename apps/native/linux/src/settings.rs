@@ -104,7 +104,9 @@ pub(super) struct SettingsDialog {
     voice_send: gtk::Switch,
     connection: gtk::Button,
     diagnostics: gtk::Button,
+    dnd_switch: gtk::Switch,
     dnd_status: gtk::Label,
+    dnd_preset_box: gtk::Box,
     dnd_presets: Vec<gtk::Button>,
     dnd_off: gtk::Button,
     dnd_error: gtk::Label,
@@ -423,27 +425,36 @@ impl App {
         let notifications_status = label("", &["small"]);
         let privacy_status = label("", &["small"]);
         let blocked = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let dnd_switch: gtk::Switch = named("GtkSwitch", "Do Not Disturb");
+        dnd_switch.set_valign(gtk::Align::Center);
         let dnd_status = label("", &["muted", "small"]);
+        let dnd_preset_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let mut dnd_presets = Vec::new();
         let dnd_off: gtk::Button = named("GtkButton", "Turn off Do Not Disturb");
         crate::app::show_text(&dnd_off, "Turn off");
         let dnd_error = label("", &["error", "small"]);
         if signed_in {
             section(&root, "Notifications", false);
-            // Do Not Disturb: its state, the presets, and Turn off.
-            root.append(&label("Do Not Disturb", &["settings-label"]));
-            let state_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            dnd_status.set_hexpand(true);
+            // Do Not Disturb: toggle switch (ON = forever, OFF = off), status
+            // + Turn off while on, and timed presets only while off.
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let copy = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            copy.set_hexpand(true);
+            let title = label("Do Not Disturb", &["settings-label"]);
+            title.set_xalign(0.0);
+            copy.append(&title);
             dnd_status.set_xalign(0.0);
-            state_line.append(&dnd_status);
-            dnd_off.set_valign(gtk::Align::Center);
-            state_line.append(&dnd_off);
-            root.append(&state_line);
-            let rows = [
-                gtk::Box::new(gtk::Orientation::Horizontal, 8),
-                gtk::Box::new(gtk::Orientation::Horizontal, 8),
-            ];
-            for (index, (title, preset)) in PAUSE_PRESETS.into_iter().enumerate() {
+            dnd_status.set_wrap(true);
+            copy.append(&dnd_status);
+            header.append(&copy);
+            header.append(&dnd_switch);
+            root.append(&header);
+            dnd_off.set_halign(gtk::Align::Start);
+            root.append(&dnd_off);
+            for (title, preset) in PAUSE_PRESETS {
+                if matches!(preset, notifications::PausePreset::Forever) {
+                    continue;
+                }
                 let button = gtk::Button::with_label(title);
                 let weak = Rc::downgrade(self);
                 button.connect_clicked(move |_| {
@@ -451,12 +462,25 @@ impl App {
                         app.change_notifications(Scope::Account, pause_change(preset));
                     }
                 });
-                rows[usize::from(index >= 3)].append(&button);
+                dnd_preset_box.append(&button);
                 dnd_presets.push(button);
             }
-            for row in rows {
-                root.append(&row);
-            }
+            root.append(&dnd_preset_box);
+            let weak = Rc::downgrade(self);
+            dnd_switch.connect_active_notify(move |switch| {
+                if let Some(app) = weak.upgrade() {
+                    let wanted = switch.is_active();
+                    let current = pause_label(&app.state.borrow().settings.notifications).is_some();
+                    if wanted != current {
+                        let change = if wanted {
+                            pause_change(notifications::PausePreset::Forever)
+                        } else {
+                            Change::Pause(None)
+                        };
+                        app.change_notifications(Scope::Account, change);
+                    }
+                }
+            });
             let weak = Rc::downgrade(self);
             dnd_off.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
@@ -710,7 +734,9 @@ impl App {
             voice_send,
             connection,
             diagnostics,
+            dnd_switch,
             dnd_status,
+            dnd_preset_box,
             dnd_presets,
             dnd_off,
             dnd_error,
@@ -910,13 +936,6 @@ impl App {
             items.append(&header);
             items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
-        let heading = label("Pause notifications", &["title"]);
-        heading.set_xalign(0.0);
-        heading.set_margin_start(12);
-        heading.set_margin_end(12);
-        heading.set_margin_top(6);
-        heading.set_margin_bottom(4);
-        items.append(&heading);
         let add = |text: &str, preset: Option<notifications::PausePreset>| {
             let button = gtk::Button::with_label(text);
             button.add_css_class("flat");
@@ -938,10 +957,17 @@ impl App {
         };
         if paused.is_some() {
             add("Turn off Do Not Disturb", None);
-            items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        }
-        for (text, preset) in PAUSE_PRESETS {
-            add(text, Some(preset));
+        } else {
+            let heading = label("Pause notifications", &["title"]);
+            heading.set_xalign(0.0);
+            heading.set_margin_start(12);
+            heading.set_margin_end(12);
+            heading.set_margin_top(6);
+            heading.set_margin_bottom(4);
+            items.append(&heading);
+            for (text, preset) in PAUSE_PRESETS {
+                add(text, Some(preset));
+            }
         }
         if error {
             let line = label(PAUSE_ERROR, &["error", "small"]);
@@ -1297,11 +1323,15 @@ impl App {
         let account_error = settings.notifications.error(&Scope::Account);
         // Do Not Disturb.
         let paused = pause_label(&settings.notifications);
-        dialog.dnd_status.set_label(
-            &paused
-                .as_ref()
-                .map_or_else(|| "Off".to_owned(), |until| format!("On · {until}")),
-        );
+        dialog.dnd_switch.set_sensitive(level.is_some());
+        if dialog.dnd_switch.is_active() != paused.is_some() {
+            dialog.dnd_switch.set_active(paused.is_some());
+        }
+        dialog.dnd_status.set_label(&paused.as_ref().map_or_else(
+            || "Pauses notifications on all your devices. Unread counts still update.".to_owned(),
+            |until| format!("On · {until}"),
+        ));
+        dialog.dnd_preset_box.set_visible(paused.is_none());
         for button in &dialog.dnd_presets {
             button.set_sensitive(level.is_some());
         }

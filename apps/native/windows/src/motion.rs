@@ -294,6 +294,12 @@ impl Placement {
         self.at = Some(at);
         !enabled || !shown || !same
     }
+
+    /// Places the panel directly at `at` with no entrance animation pending.
+    fn place_settled(&mut self, at: (f32, f32)) {
+        self.at = Some(at);
+        self.pending = false;
+    }
 }
 
 pub struct Entrance {
@@ -324,6 +330,15 @@ impl Entrance {
             self.pose(visual, x, y)?;
         }
         Ok(())
+    }
+
+    /// Places the visual at `(x, y)` at full opacity without arming an entrance
+    /// animation (used when one modal surface directly replaces another).
+    pub fn place_settled(&self, visual: &IDCompositionVisual2, x: f32, y: f32) -> Result<()> {
+        let mut p = self.placement.get();
+        p.place_settled((x, y));
+        self.placement.set(p);
+        self.pose(visual, x, y)
     }
 
     fn pose(&self, visual: &IDCompositionVisual2, x: f32, y: f32) -> Result<()> {
@@ -677,6 +692,11 @@ mod tests {
         p.place((31.0, 40.0), true);
         assert!(p.pending);
         assert!(p.place((31.0, 40.0), false));
+        assert!(!p.pending);
+        p.place((-10000.0, 0.0), true);
+        p.place_settled((0.0, 0.0));
+        assert!(!p.pending);
+        assert!(!p.place((0.0, 0.0), true));
         assert!(!p.pending);
         assert_eq!((ease(0.0), ease(1.0)), (0.0, 1.0));
         assert!((ease(0.2975) - 0.875).abs() < 0.00001);

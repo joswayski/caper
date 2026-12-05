@@ -367,6 +367,12 @@ impl App {
             .is_some_and(|(t, ..)| *t == crate::actions::InsertTarget::TypingStatus)
     }
 
+    /// True when the emoji picker is floating over a modal dialog (category
+    /// editor or typing status editor), so input/focus/UIA route to the picker first.
+    pub fn dialog_emoji_open(&self) -> bool {
+        self.category_emoji_open() || self.typing_emoji_open()
+    }
+
     /// Add emoji: the reaction picker under it; a second press closes it.
     fn toggle_typing_emoji(&mut self) {
         if self.typing_emoji_open() {

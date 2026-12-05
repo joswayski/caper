@@ -1214,7 +1214,7 @@ impl App {
     }
 
     /// Redraws the card's surface when it changed.
-    pub fn draw_profile(&mut self) -> Result<()> {
+    pub fn draw_profile(&mut self, modal_open_before: bool) -> Result<()> {
         if !std::mem::take(&mut self.dirty.profile) {
             return Ok(());
         }
@@ -1240,8 +1240,13 @@ impl App {
             .collect();
         let (w, h) = (self.w, self.h);
         let g = &self.g;
+        let settle = modal_open_before && self.profile_p.surface.is_none();
         self.profile_p.ensure(g, px(w), px(h))?;
-        self.profile_p.offset(0.0, 0.0)?;
+        if settle {
+            self.profile_p.offset_settled(0.0, 0.0)?;
+        } else {
+            self.profile_p.offset(0.0, 0.0)?;
+        }
         self.profile_p.draw(s, |dc| unsafe {
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             let (cx, cy, cw, ch) = geo.card;

@@ -112,11 +112,13 @@ counts, badges and the inbox keep updating, and nothing is delivered later.
 - **Presets** (identical on every client): 30 minutes, 1 hour, 8 hours, Until
   tomorrow morning (08:00 local time the next day, or 08:00 today between 00:00
   and 04:59), and Until I turn it off (`forever`). Turn off sends `null`.
-- **Display:** Settings → Notifications starts with a Do Not Disturb group
-  (status, the presets, Turn off). Every client's account bar opens the same
-  choices alongside Edit profile from clicking your name and avatar, while
-  Notifications lives in the Space Rail footer (switching to a bell-slash icon
-  with a muted badge while Do Not Disturb is active).
+- **Display:** Settings → Notifications starts with a Do Not Disturb card
+  (a toggle switch for turning it on indefinitely or off, timed presets only
+  while off, and active status with Turn off while on). Every client's account
+  bar opens the quick menu alongside Edit profile from clicking your name and
+  avatar (showing the pause presets while off and only Turn off Do Not Disturb
+  while on), while Notifications lives in the Space Rail footer (switching to a
+  bell-slash icon with a muted badge while Do Not Disturb is active).
   While on, a moon replaces the presence dot on your own
   avatar and "Do Not Disturb" shows under your name, with the end as `Until 3:45
   PM`, `Until tomorrow at 8:00 AM`, `Until Thu 8:00 AM`, `Until Dec 3, 8:00 AM` or

@@ -25,7 +25,7 @@ use audio::Mic;
 use caper_client::activity::Filter;
 use caper_client::dates::{DateFormat, TimeFormat};
 use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel};
-use caper_client::notifications::{Change, PAUSE_PRESETS, Scope, account_level_label};
+use caper_client::notifications::{Change, PAUSE_PRESETS, PausePreset, Scope, account_level_label};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -163,6 +163,8 @@ fn contains((x, y, w, h): Rect, px: f32, py: f32) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SPart {
     Close,
+    /// Returns to Settings from a sub-page (Audio test, Connection details, What's new, Clicker).
+    Back,
     /// A line of text, by its place in the body.
     Text(usize),
     Launch,
@@ -170,6 +172,8 @@ pub enum SPart {
     /// Keep Caper running when the window closes (`caper_client::background`).
     KeepRunning,
     VoiceSend,
+    /// Opens the Audio test sub-page (`Page::AudioTest`).
+    AudioTest,
     CheckUpdates,
     WhatsNew,
     RetryHighlights,
@@ -187,12 +191,13 @@ pub enum SPart {
     Unblock(usize),
     RetryBlocks,
     Delete,
-    /// Profile's Edit profile, Do Not Disturb's presets
+    /// Profile's Edit profile, Do Not Disturb's switch, timed presets
     /// (`PAUSE_PRESETS`) and Turn off, and Log out.
     EditProfile,
     /// Typing status's "Edit typing status", which opens its dialog
     /// (`typing_settings`).
     TypingStatus,
+    DndToggle,
     Pause(usize),
     PauseOff,
     Logout,
@@ -259,6 +264,10 @@ impl SPart {
                 caper_client::background::SETTING_TITLE,
                 caper_client::background::SETTING_DETAIL,
             ),
+            Self::VoiceStarted => (
+                "When voice starts in a space",
+                "Notify when someone starts a voice call in a space you belong to.",
+            ),
             _ => unreachable!("not a settings switch"),
         }
     }
@@ -305,6 +314,9 @@ impl SPart {
             Self::KeepRunning => 59,
             Self::EditProfile => 60,
             Self::TypingStatus => 90,
+            Self::Back => 91,
+            Self::DndToggle => 92,
+            Self::AudioTest => 93,
             Self::PauseOff => 61,
             Self::Logout => 62,
             Self::Pause(k) => 63 + k,
@@ -358,6 +370,7 @@ impl SPart {
                 | Self::KeepRunning
                 | Self::VoiceSend
                 | Self::VoiceStarted
+                | Self::DndToggle
                 | Self::UnreadOnly
         )
     }
@@ -366,6 +379,7 @@ impl SPart {
         matches!(
             self,
             Self::DismissStartup
+                | Self::AudioTest
                 | Self::CheckUpdates
                 | Self::WhatsNew
                 | Self::RetryHighlights
@@ -536,6 +550,7 @@ pub struct InboxRow {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Settings,
+    AudioTest,
     Inbox,
     WhatsNew,
     Feedback,
@@ -545,6 +560,8 @@ pub enum Page {
 
 pub struct Settings {
     pub page: Page,
+    /// True when this sub-page was opened from Settings and shows a Back button.
+    pub has_back: bool,
     items: Vec<Item>,
     separators: Vec<f32>,
     /// Boxes behind parts of the body (body-local) and their borders.
@@ -580,6 +597,7 @@ impl Settings {
     pub fn new(launch: bool, startup_error: Option<String>) -> Self {
         Self {
             page: Page::Settings,
+            has_back: false,
             items: Vec::new(),
             separators: Vec::new(),
             frames: Vec::new(),
@@ -632,9 +650,11 @@ impl Settings {
             SPart::RetryHighlights => s.highlights.as_ref().is_some_and(|h| !h.loading),
             // Not while saving: a change made then waits its turn
             // (`Notifications::begin`), and greying the group out flashes it.
-            SPart::Level(_) | SPart::VoiceStarted | SPart::Pause(_) | SPart::PauseOff => {
-                s.level.is_some()
-            }
+            SPart::Level(_)
+            | SPart::VoiceStarted
+            | SPart::DndToggle
+            | SPart::Pause(_)
+            | SPart::PauseOff => s.level.is_some(),
             SPart::Privacy(_) => s.privacy.is_some(),
             SPart::Unblock(_) => !s.block_busy,
             SPart::Open(_) | SPart::MarkRead(_) => inbox.is_some_and(|i| !i.stale),
@@ -673,6 +693,7 @@ impl Settings {
             SPart::KeepRunning => s.keep_running.unwrap_or(false),
             SPart::VoiceSend => s.voice_send,
             SPart::VoiceStarted => s.voice_started,
+            SPart::DndToggle => s.pause.is_some(),
             SPart::Level(k) => s.level == Some(LEVELS[k]),
             SPart::Privacy(k) => s.privacy.as_deref() == Some(DM_PRIVACY[k].0),
             SPart::DateFormat(k) => s.date_format == DateFormat::ALL[k],
@@ -689,9 +710,12 @@ impl Settings {
         }
     }
 
-    /// The parts shown, in reading order, Close first.
+    /// The parts shown, in reading order, Back (when shown) and Close first.
     pub fn parts(&self) -> Vec<SPart> {
-        std::iter::once(SPart::Close)
+        self.has_back
+            .then_some(SPart::Back)
+            .into_iter()
+            .chain(std::iter::once(SPart::Close))
             .chain(self.items.iter().map(|i| i.part))
             .collect()
     }
@@ -699,6 +723,9 @@ impl Settings {
     /// A part's accessible name: its text or label.
     pub fn name(&self, part: SPart) -> String {
         match part {
+            SPart::Back => "Back to settings".into(),
+            SPart::DndToggle => "Do Not Disturb".into(),
+            SPart::Close if self.page == Page::AudioTest => "Close audio test".into(),
             SPart::Close if self.page == Page::Inbox => "Close notifications".into(),
             SPart::Close if self.page == Page::WhatsNew => "Close What’s new".into(),
             SPart::Close if self.page == Page::Feedback => "Close feedback".into(),
@@ -726,6 +753,13 @@ impl Settings {
 
     /// A part's rectangle in client DIPs, as scrolled.
     pub fn part_rect(&self, part: SPart) -> Option<Rect> {
+        if part == SPart::Back {
+            if !self.has_back {
+                return None;
+            }
+            let (cx, cy, _, _) = self.card;
+            return Some((cx + PAD - 6.0, cy + 18.0, 28.0, 28.0));
+        }
         if part == SPart::Close {
             let (cx, cy, cw, _) = self.card;
             return Some((cx + cw - PAD - 28.0 + 6.0, cy + 18.0, 28.0, 28.0));
@@ -741,6 +775,12 @@ impl Settings {
 
     /// The enabled control under (x, y).
     pub fn hit(&self, x: f32, y: f32) -> Option<SPart> {
+        if self
+            .part_rect(SPart::Back)
+            .is_some_and(|r| contains(r, x, y))
+        {
+            return Some(SPart::Back);
+        }
         if self
             .part_rect(SPart::Close)
             .is_some_and(|r| contains(r, x, y))
@@ -824,12 +864,26 @@ impl Settings {
         if let (Page::Inbox, Some(inbox)) = (self.page, &snap.inbox) {
             b.inbox(inbox)?;
         } else if self.page == Page::Settings {
-            b.settings(
-                &snap,
-                &self.notice,
-                self.clicker_taps,
-                self.clicker_unlocked,
-            )?;
+            b.settings(&snap, self.clicker_taps, self.clicker_unlocked)?;
+        } else if self.page == Page::AudioTest {
+            if let Some(a) = &snap.audio {
+                b.audio(a)?;
+            }
+            if let Some(json) = &snap.diagnostics {
+                b.separator();
+                b.text("Audio diagnostics", Style::Section)?;
+                b.y += 4.0;
+                b.text(
+                    "Local diagnostics only. No audio, device identifiers, or credentials. Nothing is uploaded.",
+                    Style::Detail,
+                )?;
+                b.y += 8.0;
+                b.button(SPart::CopyReport, "Copy diagnostics")?;
+                if !self.notice.is_empty() {
+                    b.text(&self.notice, Style::Detail)?;
+                }
+                b.text(json, Style::Code)?;
+            }
         } else if let (Page::Clicker, Some(clicker)) = (self.page, &self.clicker) {
             b.clicker(clicker)?;
         } else if let (Page::WhatsNew, Some(history)) = (self.page, &snap.highlights) {
@@ -845,8 +899,7 @@ impl Settings {
         let cx = ((w - card_w) / 2.0).round();
         // Centred when it opens or the window or page changes; after that
         // the top stays put while the content fits below it and only the
-        // bottom edge follows, so a line coming or going (Turn off, an
-        // error) never moves the card.
+        // bottom edge follows, so a line coming or going never moves the card.
         let cy = match self.top {
             Some((page, tw, th, top))
                 if page == self.page && tw == w && th == h && card_h <= h - top - 24.0 =>
@@ -873,42 +926,99 @@ impl Builder<'_> {
     fn settings(
         &mut self,
         snap: &Snapshot,
-        notice: &str,
         clicker_taps: u8,
         clicker_unlocked: bool,
     ) -> Result<()> {
+        const CARD_PAD: f32 = 14.0;
         let b = self;
         let inner = b.inner;
+        let card_inner = (inner - 2.0 * CARD_PAD).max(160.0);
         if snap.account {
             b.text("Profile", Style::Section)?;
-            b.y += 6.0;
+            b.y += 8.0;
             if let Some((name, username, color, initials, avatar)) = &snap.me {
                 b.profile(name, username, *color, initials, avatar)?;
             }
-            b.separator();
+            b.y += 16.0;
             b.text("Typing status", Style::Section)?;
-            b.y += 4.0;
-            b.text(
-                "Add emoji and swap \u{201c}is typing\u{2026}\u{201d} for a word of your own.",
-                Style::Detail,
-            )?;
-            b.y += 6.0;
-            match &snap.typing {
+            b.y += 8.0;
+            let typing_top = b.y;
+            b.y += CARD_PAD;
+            let edit_w = b.width("Edit typing status", Style::Label)? + 24.0;
+            let text_w = (card_inner - edit_w - 12.0).max(120.0);
+            let preview_line = match &snap.typing {
                 Some(shown) => {
                     let mut line = shown.emojis.concat();
                     if !line.is_empty() {
                         line.push(' ');
                     }
                     line.push_str(&shown.label);
-                    b.text(&line, Style::Label)?;
+                    (line, Style::Label)
                 }
-                None if snap.typing_error.is_none() => b.text("Loading\u{2026}", Style::Detail)?,
-                None => {}
+                None if snap.typing_error.is_none() => ("Loading\u{2026}".into(), Style::Detail),
+                None => (String::new(), Style::Detail),
+            };
+            let note =
+                "Add emoji and swap \u{201c}is typing\u{2026}\u{201d} for a word of your own.";
+            let ph = if preview_line.0.is_empty() {
+                0.0
+            } else {
+                b.measure(&preview_line.0, preview_line.1, text_w)?
+            };
+            let nh = b.measure(note, Style::Detail, text_w)?;
+            let left_h = (ph + if ph > 0.0 { 4.0 } else { 0.0 } + nh).max(BUTTON_H);
+            if ph > 0.0 {
+                b.items.push(Item {
+                    part: SPart::Text(b.texts),
+                    rect: (CARD_PAD, b.y, text_w, ph),
+                    text: preview_line.0,
+                    style: preview_line.1,
+                    face: None,
+                });
+                b.texts += 1;
             }
+            b.items.push(Item {
+                part: SPart::Text(b.texts),
+                rect: (
+                    CARD_PAD,
+                    b.y + ph + if ph > 0.0 { 4.0 } else { 0.0 },
+                    text_w,
+                    nh,
+                ),
+                text: note.into(),
+                style: Style::Detail,
+                face: None,
+            });
+            b.texts += 1;
+            b.push(
+                SPart::TypingStatus,
+                (
+                    inner - CARD_PAD - edit_w,
+                    b.y + (left_h - BUTTON_H) / 2.0,
+                    edit_w,
+                    BUTTON_H,
+                ),
+                "Edit typing status",
+            );
+            b.y += left_h;
             if let Some(e) = &snap.typing_error {
-                b.text(e, Style::Error)?;
+                b.y += 8.0;
+                let eh = b.measure(e, Style::Error, card_inner)?;
+                b.items.push(Item {
+                    part: SPart::Text(b.texts),
+                    rect: (CARD_PAD, b.y, card_inner, eh),
+                    text: e.clone(),
+                    style: Style::Error,
+                    face: None,
+                });
+                b.texts += 1;
+                b.y += eh;
             }
-            b.button(SPart::TypingStatus, "Edit typing status")?;
+            b.y += CARD_PAD;
+            b.frames.push((
+                (0.0, typing_top, inner, b.y - typing_top),
+                crate::theme::border(),
+            ));
             b.separator();
         }
         b.text("Appearance", Style::Section)?;
@@ -937,9 +1047,9 @@ impl Builder<'_> {
                 face: None,
             });
         }
-        b.y += card_h;
-        b.y += 22.0;
+        b.y += card_h + 18.0;
         b.text("Date format", Style::Label)?;
+        b.y += 4.0;
         let today = chrono::Local::now().date_naive();
         for (k, format) in DateFormat::ALL.into_iter().enumerate() {
             if !format.listed(snap.date_format) {
@@ -959,8 +1069,9 @@ impl Builder<'_> {
                 )?;
             }
         }
-        b.y += 22.0;
+        b.y += 18.0;
         b.text("Time format", Style::Label)?;
+        b.y += 4.0;
         for (k, format) in TimeFormat::ALL.into_iter().enumerate() {
             if !format.listed(snap.time_format) {
                 continue;
@@ -982,85 +1093,137 @@ impl Builder<'_> {
         if snap.account {
             b.separator();
             b.text("Notifications", Style::Section)?;
-            b.y += 6.0;
-            b.text("Do Not Disturb", Style::Label)?;
-            match (&snap.pause, snap.level) {
-                (Some(until), _) => b.text(&format!("On \u{b7} {until}"), Style::Detail)?,
-                (None, Some(_)) => b.text("Off", Style::Detail)?,
-                (None, None) => {}
-            }
-            b.y += 6.0;
-            // The presets wrap like the inbox's filters; Turn off while on.
-            let mut x = 0.0;
-            let mut buttons: Vec<(SPart, &str)> = PAUSE_PRESETS
-                .iter()
-                .enumerate()
-                .map(|(k, (label, _))| (SPart::Pause(k), *label))
-                .collect();
-            if snap.pause.is_some() {
-                buttons.push((SPart::PauseOff, "Turn off"));
-            }
-            for (part, label) in buttons {
-                let w = b.width(label, Style::Label)? + 24.0;
-                if x > 0.0 && x + w > inner {
-                    x = 0.0;
-                    b.y += BUTTON_H + 8.0;
+            b.y += 8.0;
+            // Do Not Disturb card: toggle switch on top (ON = "Until I turn it off",
+            // OFF = off) and a fixed-height bottom row that shows only timed pause
+            // presets while off, or the active status + Turn off while on.
+            let dnd_top = b.y;
+            b.y += CARD_PAD;
+            let dnd_note = match (&snap.pause, snap.level) {
+                (Some(until), _) => format!("On \u{b7} {until}"),
+                (None, Some(_)) => {
+                    "Pauses notifications on all your devices. Unread counts still update.".into()
                 }
-                b.push(part, (x, b.y, w, BUTTON_H), label);
-                x += w + 8.0;
+                (None, None) => "Loading\u{2026}".into(),
+            };
+            let title_h = b.measure("Do Not Disturb", Style::Label, card_inner - 56.0)?;
+            let note_h = b.measure(
+                "Pauses notifications on all your devices. Unread counts still update.",
+                Style::Detail,
+                card_inner - 56.0,
+            )?;
+            let toggle_h = (title_h + 2.0 + note_h).max(ROW_H);
+            b.items.push(Item {
+                part: SPart::DndToggle,
+                rect: (CARD_PAD, b.y, card_inner, toggle_h),
+                text: dnd_note,
+                style: Style::Label,
+                face: None,
+            });
+            b.y += toggle_h + 12.0;
+            if snap.pause.is_some() {
+                let off_w = b.width("Turn off", Style::Label)? + 24.0;
+                let info = "Notifications are paused on all devices.";
+                let info_w = (card_inner - off_w - 10.0).max(80.0);
+                let info_h = b.measure(info, Style::Detail, info_w)?;
+                b.items.push(Item {
+                    part: SPart::Text(b.texts),
+                    rect: (
+                        CARD_PAD,
+                        b.y + (BUTTON_H - info_h).max(0.0) / 2.0,
+                        info_w,
+                        info_h,
+                    ),
+                    text: info.into(),
+                    style: Style::Detail,
+                    face: None,
+                });
+                b.texts += 1;
+                b.push(
+                    SPart::PauseOff,
+                    (inner - CARD_PAD - off_w, b.y, off_w, BUTTON_H),
+                    "Turn off",
+                );
+                b.y += BUTTON_H;
+            } else {
+                let mut x = CARD_PAD;
+                let right = inner - CARD_PAD;
+                for (k, (label, preset)) in PAUSE_PRESETS.iter().enumerate() {
+                    if matches!(preset, PausePreset::Forever) {
+                        continue;
+                    }
+                    let w = b.width(label, Style::Label)? + 20.0;
+                    if x > CARD_PAD && x + w > right {
+                        x = CARD_PAD;
+                        b.y += BUTTON_H + 8.0;
+                    }
+                    b.push(SPart::Pause(k), (x, b.y, w, BUTTON_H), label);
+                    x += w + 6.0;
+                }
+                b.y += BUTTON_H;
             }
-            b.y += BUTTON_H + 6.0;
             if let Some(e) = &snap.pause_error {
-                b.text(e, Style::Error)?;
+                b.y += 8.0;
+                let eh = b.measure(e, Style::Error, card_inner)?;
+                b.items.push(Item {
+                    part: SPart::Text(b.texts),
+                    rect: (CARD_PAD, b.y, card_inner, eh),
+                    text: e.clone(),
+                    style: Style::Error,
+                    face: None,
+                });
+                b.texts += 1;
+                b.y += eh;
             }
+            b.y += CARD_PAD;
+            b.frames
+                .push(((0.0, dnd_top, inner, b.y - dnd_top), crate::theme::border()));
             b.y += 18.0;
             b.text("Notify me about", Style::Label)?;
+            b.y += 4.0;
             for (k, level) in LEVELS.iter().enumerate() {
                 b.row(SPart::Level(k), account_level_label(*level));
             }
-            b.row(SPart::VoiceStarted, "When voice starts in a space");
-            if snap.level.is_none() {
-                match &snap.notify_load_error {
-                    None => b.text("Loading\u{2026}", Style::Detail)?,
-                    Some(e) => {
-                        b.text(e, Style::Error)?;
-                        b.button(SPart::RetryNotifications, "Try again")?;
-                    }
-                }
+            b.y += 12.0;
+            b.switch_row(SPart::VoiceStarted)?;
+            if snap.level.is_none()
+                && let Some(e) = &snap.notify_load_error
+            {
+                b.y += 6.0;
+                b.text(e, Style::Error)?;
+                b.button(SPart::RetryNotifications, "Try again")?;
             }
             if let Some(e) = &snap.notify_error {
+                b.y += 6.0;
                 b.text(e, Style::Error)?;
             }
         }
         b.separator();
         b.text("Voice & audio", Style::Section)?;
-        b.y += 6.0;
+        b.y += 8.0;
         b.switch_row(SPart::VoiceSend)?;
-        if let Some(a) = &snap.audio {
-            b.y += 14.0;
-            b.text("Audio test", Style::Label)?;
-            b.audio(a)?;
-        }
-        if let Some(json) = &snap.diagnostics {
-            b.y += 14.0;
-            b.text("Audio diagnostics", Style::Label)?;
-            b.text(
-                "Local diagnostics only. No audio, device identifiers, or credentials. Nothing is uploaded.",
-                Style::Detail,
-            )?;
-            b.button(SPart::CopyReport, "Copy diagnostics")?;
-            if !notice.is_empty() {
-                b.text(notice, Style::Detail)?;
-            }
-            b.text(json, Style::Code)?;
-        }
+        b.y += 12.0;
+        b.text(
+            "Choose your microphone and speaker, adjust volumes, and run local audio tests.",
+            Style::Detail,
+        )?;
+        b.y += 10.0;
+        let mut ax = 0.0;
+        let audio_w = b.width("Audio test", Style::Label)? + 24.0;
+        b.push(SPart::AudioTest, (ax, b.y, audio_w, BUTTON_H), "Audio test");
+        ax += audio_w + 8.0;
         if snap.connection {
-            b.y += 10.0;
-            b.button(SPart::Connection, "Connection details")?;
+            let conn_w = b.width("Connection details", Style::Label)? + 24.0;
+            b.push(
+                SPart::Connection,
+                (ax, b.y, conn_w, BUTTON_H),
+                "Connection details",
+            );
         }
+        b.y += BUTTON_H;
         b.separator();
         b.text("Startup", Style::Section)?;
-        b.y += 6.0;
+        b.y += 8.0;
         b.switch_row(SPart::Launch)?;
         if let Some(e) = &snap.startup_error {
             b.y += 6.0;
@@ -1073,18 +1236,17 @@ impl Builder<'_> {
         if snap.account {
             b.separator();
             b.text("Privacy & blocked accounts", Style::Section)?;
-            b.y += 6.0;
+            b.y += 8.0;
             b.text("Who can start a DM with you", Style::Label)?;
+            b.y += 4.0;
             for (k, (_, label, detail)) in DM_PRIVACY.iter().enumerate() {
                 b.row(SPart::Privacy(k), label);
                 if let Some(detail) = detail {
                     b.text(detail, Style::Detail)?;
                 }
             }
-            if snap.privacy.is_none() && snap.privacy_error.is_none() {
-                b.text("Loading\u{2026}", Style::Detail)?;
-            }
             if let Some(e) = &snap.privacy_error {
+                b.y += 6.0;
                 b.text(e, Style::Error)?;
                 if snap.privacy.is_none() {
                     b.button(SPart::RetryPrivacy, "Try again")?;
@@ -1209,7 +1371,7 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Profile: your picture, name and @username, then Edit profile.
+    /// Profile: bordered card with your picture, name and @username, then Edit profile.
     fn profile(
         &mut self,
         name: &str,
@@ -1218,6 +1380,9 @@ impl Builder<'_> {
         initials: &str,
         avatar: &crate::avatars::Avatar,
     ) -> Result<()> {
+        const CARD_PAD: f32 = 14.0;
+        let top = self.y;
+        self.y += CARD_PAD;
         let edit = self.width("Edit profile", Style::Label)? + 24.0;
         let label = if username.is_empty() {
             name.to_owned()
@@ -1226,7 +1391,12 @@ impl Builder<'_> {
         };
         self.items.push(Item {
             part: SPart::Text(self.texts),
-            rect: (0.0, self.y, self.inner - edit - 8.0, 32.0),
+            rect: (
+                CARD_PAD,
+                self.y,
+                (self.inner - 2.0 * CARD_PAD - edit - 10.0).max(80.0),
+                32.0,
+            ),
             text: label,
             style: Style::Person(color),
             face: Some((initials.into(), avatar.clone())),
@@ -1234,10 +1404,12 @@ impl Builder<'_> {
         self.texts += 1;
         self.push(
             SPart::EditProfile,
-            (self.inner - edit, self.y + 1.0, edit, BUTTON_H),
+            (self.inner - CARD_PAD - edit, self.y + 1.0, edit, BUTTON_H),
             "Edit profile",
         );
-        self.y += 36.0;
+        self.y += 32.0 + CARD_PAD;
+        self.frames
+            .push(((0.0, top, self.inner, self.y - top), crate::theme::border()));
         Ok(())
     }
 
@@ -1394,6 +1566,7 @@ impl Settings {
             stroke_round(dc, card, RADIUS_DIALOG, &g.brushes.border);
             let heading = match self.page {
                 Page::Settings => "Settings",
+                Page::AudioTest => "Audio test",
                 Page::Inbox => "Notifications",
                 Page::WhatsNew => "What’s new",
                 Page::Feedback
@@ -1408,8 +1581,29 @@ impl Settings {
                 Page::Connection => "Connection details",
                 Page::Clicker => "Caper Clicker",
             };
+            let title_x = if let Some((x, y, w, h)) = self.part_rect(SPart::Back) {
+                let on = self.hover == Some(SPart::Back)
+                    || (self.focus == Some(SPart::Back) && !self.pointer_focus);
+                if on {
+                    fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &g.brushes.hover);
+                }
+                icons::draw(
+                    dc,
+                    Icon::ChevronLeft,
+                    rect(x + 5.0, y + 5.0, x + w - 5.0, y + h - 5.0),
+                    if on {
+                        crate::theme::text()
+                    } else {
+                        crate::theme::text_muted()
+                    },
+                    1.0,
+                );
+                cx + PAD + 30.0
+            } else {
+                cx + PAD
+            };
             let title = g.layout(&gfx::wide(heading), &g.formats.dialog_title, 1e6)?;
-            text::draw(dc, &title, cx + PAD, cy + 22.0, &g.brushes.text);
+            text::draw(dc, &title, title_x, cy + 22.0, &g.brushes.text);
             if let Some((x, y, w, h)) = self.part_rect(SPart::Close) {
                 let on = self.hover == Some(SPart::Close)
                     || (self.focus == Some(SPart::Close) && !self.pointer_focus);
@@ -1531,7 +1725,7 @@ impl Settings {
                 };
                 text::draw(dc, &l, tx, ty, brush);
             }
-            SPart::Launch | SPart::KeepRunning | SPart::VoiceSend => {
+            SPart::Launch | SPart::KeepRunning | SPart::VoiceSend | SPart::VoiceStarted => {
                 let (title, note) = item.part.switch_text();
                 let tw = w - 56.0;
                 let t = g.layout(&gfx::wide(title), &g.formats.dialog_note, tw)?;
@@ -1539,6 +1733,28 @@ impl Settings {
                 let th = gfx::metrics(&t).height;
                 let n = g.layout(&gfx::wide(note), &g.formats.direct_note, tw)?;
                 text::draw(dc, &n, x, y + th + 2.0, &g.brushes.muted);
+                switch(
+                    g,
+                    dc,
+                    x + w - 40.0,
+                    y + (h - 22.0) / 2.0,
+                    enabled,
+                    self.slides.at(item.part, on),
+                    hover,
+                )?;
+            }
+            SPart::DndToggle => {
+                let tw = w - 56.0;
+                let t = g.layout(&gfx::wide("Do Not Disturb"), &g.formats.dialog_note, tw)?;
+                text::draw(dc, &t, x, y, label_brush);
+                let th = gfx::metrics(&t).height;
+                let n = g.layout(&gfx::wide(&item.text), &g.formats.direct_note, tw)?;
+                let note_brush = if on && enabled {
+                    &g.brushes.text
+                } else {
+                    &g.brushes.muted
+                };
+                text::draw(dc, &n, x, y + th + 2.0, note_brush);
                 switch(
                     g,
                     dc,
@@ -1626,7 +1842,6 @@ impl Settings {
             | SPart::Privacy(_)
             | SPart::DateFormat(_)
             | SPart::TimeFormat(_)
-            | SPart::VoiceStarted
             | SPart::Input(_)
             | SPart::Output(_) => {
                 let (mx, my) = (x + 8.0, y + h / 2.0);
@@ -2207,9 +2422,34 @@ fn launch_allowed() -> bool {
 }
 
 impl App {
-    /// Opens Settings (egui's `open_settings`): reads launch at login,
-    /// loads the account's choices and finds the audio devices again.
+    /// Opens Settings (egui's `open_settings`): reads launch at login and
+    /// loads the account's choices.
     pub fn open_settings(&mut self) {
+        self.settings_scroll = 0.0;
+        self.settings_pointer_return = true;
+        self.open_settings_inner(true);
+    }
+
+    /// Returns to Settings from a sub-dialog or sub-page, restoring scroll
+    /// and focus without re-triggering device refreshes or entrance flashes.
+    pub fn return_to_settings(&mut self, part: SPart) {
+        let scroll = self.settings_scroll;
+        let pointer = self.settings_pointer_return;
+        self.open_settings_inner(false);
+        if let Some(s) = &mut self.settings {
+            s.scroll = scroll.clamp(0.0, s.max_scroll());
+            if pointer {
+                s.focus = Some(part);
+                s.pointer_focus = true;
+            } else {
+                s.focus_part(part);
+            }
+        }
+        self.dirty.settings = true;
+        self.need = true;
+    }
+
+    fn open_settings_inner(&mut self, refresh_all: bool) {
         self.close_settings();
         self.account_menu = None;
         self.close_dm_menu();
@@ -2227,8 +2467,35 @@ impl App {
             (false, None)
         };
         self.settings = Some(Settings::new(launch, error));
-        if let Some(live) = &mut self.live {
+        if refresh_all && let Some(live) = &mut self.live {
             live.load_settings();
+        }
+        self.settings_changed();
+        self.events |= EV_SCREEN | EV_FOCUS;
+    }
+
+    fn save_settings_return(&mut self, part: SPart) {
+        self.settings_back = Some(part);
+        if let Some(s) = &self.settings {
+            self.settings_scroll = s.scroll;
+            self.settings_pointer_return = s.pointer_focus;
+        }
+    }
+
+    /// Opens the Audio test sub-page inside Settings, refreshing devices.
+    fn open_audio_test(&mut self) {
+        self.save_settings_return(SPart::AudioTest);
+        if let Some(s) = &mut self.settings {
+            s.page = Page::AudioTest;
+            s.has_back = true;
+            s.scroll = 0.0;
+            s.top = None;
+            s.hover = None;
+            s.pressed = None;
+            s.notice.clear();
+            s.focus = Some(SPart::Back);
+        }
+        if let Some(live) = &mut self.live {
             live.voice.refresh_devices();
         }
         self.settings_changed();
@@ -2291,14 +2558,18 @@ impl App {
         self.need = true;
     }
 
-    /// Close, Escape and a click outside give the keyboard back to
-    /// the composer, or, as web's dialog does, to the sidebar row that
-    /// opened the page.
+    /// Close, Back, Escape and a click outside give the keyboard back to
+    /// the composer, or return to Settings from a sub-page opened from it.
     fn close_settings_refocus(&mut self) {
         let back = self
             .settings
             .as_ref()
-            .filter(|s| matches!(s.page, Page::Connection | Page::Clicker))
+            .filter(|s| {
+                matches!(
+                    s.page,
+                    Page::AudioTest | Page::Connection | Page::Clicker | Page::WhatsNew
+                )
+            })
             .and(self.settings_back);
         self.close_settings();
         // The Caper Clicker over the sign-in form gives it the keys back.
@@ -2307,10 +2578,7 @@ impl App {
             return;
         }
         if let Some(part) = back {
-            self.open_settings();
-            if let Some(s) = &mut self.settings {
-                s.focus_part(part);
-            }
+            self.return_to_settings(part);
             return;
         }
         if self.side_focus.is_none() {
@@ -2320,7 +2588,10 @@ impl App {
 
     pub fn close_settings(&mut self) {
         if let Some(mut s) = self.settings.take() {
-            if matches!(s.page, Page::Connection | Page::Clicker) {
+            if matches!(
+                s.page,
+                Page::AudioTest | Page::Connection | Page::Clicker | Page::WhatsNew
+            ) {
                 self.settings_back = None;
             }
             if s.page == Page::Clicker {
@@ -2352,7 +2623,7 @@ impl App {
                 live.whats_new.dismiss();
                 live.save_highlights_read();
             }
-            if s.page == Page::Settings {
+            if matches!(s.page, Page::Settings | Page::AudioTest) {
                 self.audio_closed();
             }
             if s.page == Page::Inbox {
@@ -2410,8 +2681,10 @@ impl App {
                 snap.inbox = Some(live.inbox_snapshot());
             }
             if s.is_some_and(|s| s.page == Page::Settings) {
-                snap.audio = Some(audio::snapshot(&live.voice));
                 snap.connection = live.voice.diagnostics.is_some();
+            }
+            if s.is_some_and(|s| s.page == Page::AudioTest) {
+                snap.audio = Some(audio::snapshot(&live.voice));
                 snap.diagnostics = support::audio_diagnostics(live);
             }
         }
@@ -2433,7 +2706,7 @@ impl App {
                 self.events |= EV_FOCUS;
             }
         }
-        if let Some(s) = self.settings.as_ref().filter(|s| s.page == Page::Settings) {
+        if let Some(s) = self.settings.as_ref().filter(|s| s.page == Page::AudioTest) {
             self.arm_audio_timer(
                 s.snap
                     .audio
@@ -2453,10 +2726,17 @@ impl App {
             return;
         }
         match part {
+            SPart::Back => return self.close_settings_refocus(),
+            SPart::AudioTest => return self.open_audio_test(),
             SPart::Connection => {
                 // Closing the details comes back here.
+                self.save_settings_return(part);
                 self.open_support(Page::Connection);
                 self.settings_back = Some(part);
+                if let Some(s) = &mut self.settings {
+                    s.has_back = true;
+                }
+                self.settings_changed();
                 return;
             }
             SPart::CopyReport
@@ -2466,7 +2746,16 @@ impl App {
             | SPart::FeedbackOpen(_)
             | SPart::FeedbackArchive(_) => return self.support_activate(part),
             SPart::Close => return self.close_settings_refocus(),
-            SPart::WhatsNew => return self.open_highlights(),
+            SPart::WhatsNew => {
+                self.save_settings_return(part);
+                self.open_highlights();
+                self.settings_back = Some(part);
+                if let Some(s) = &mut self.settings {
+                    s.has_back = true;
+                }
+                self.settings_changed();
+                return;
+            }
             SPart::RetryHighlights => {
                 if let Some(live) = &mut self.live {
                     live.load_highlights(true);
@@ -2583,7 +2872,7 @@ impl App {
             SPart::Logout => return self.logout(),
             // Closing the dialog comes back here (`dismiss_dialog`).
             SPart::TypingStatus => {
-                self.settings_back = Some(part);
+                self.save_settings_return(part);
                 self.open_typing_status();
                 if self.settings.is_some() {
                     self.settings_back = None;
@@ -2592,7 +2881,7 @@ impl App {
             }
             // Closing the editor comes back here (`dismiss_dialog`).
             SPart::EditProfile => {
-                self.settings_back = Some(part);
+                self.save_settings_return(part);
                 self.open_profile_editor();
                 if self.settings.is_some() {
                     self.settings_back = None;
@@ -2682,6 +2971,7 @@ impl App {
             SPart::Text(_) => {}
             _ => {
                 let voice = !s.snap.voice_started;
+                let paused = s.snap.pause.is_some();
                 let Some(live) = &mut self.live else { return };
                 match part {
                     SPart::Level(k) => {
@@ -2689,6 +2979,16 @@ impl App {
                     }
                     SPart::VoiceStarted => {
                         live.change_notifications(Scope::Account, Change::VoiceStarted(Some(voice)))
+                    }
+                    SPart::DndToggle => {
+                        if paused {
+                            live.pause(None);
+                        } else {
+                            let forever = PAUSE_PRESETS
+                                .iter()
+                                .position(|(_, p)| matches!(p, PausePreset::Forever));
+                            live.pause(forever);
+                        }
                     }
                     SPart::Pause(k) => live.pause(Some(k)),
                     SPart::PauseOff => live.pause(None),
@@ -2718,9 +3018,10 @@ impl App {
     }
 
     fn open_clicker(&mut self) {
-        self.settings_back = Some(SPart::ClickerSecret);
+        self.save_settings_return(SPart::ClickerSecret);
         if let Some(s) = &mut self.settings {
             s.page = Page::Clicker;
+            s.has_back = self.signin.is_none();
             s.scroll = 0.0;
             s.top = None;
             s.hover = None;
@@ -3092,8 +3393,9 @@ impl App {
                 let mut lines = vec![Line::Heading(self.pause_heading())];
                 if self.live.as_ref().is_some_and(|l| l.paused().is_some()) {
                     lines.push(Line::Item(MENU_TURN_OFF));
+                } else {
+                    lines.extend((0..MENU_TURN_OFF).map(Line::Item));
                 }
-                lines.extend((0..MENU_TURN_OFF).map(Line::Item));
                 lines.push(Line::Separator);
                 lines.push(Line::Item(MENU_EDIT_PROFILE));
                 lines
@@ -3766,7 +4068,7 @@ impl App {
     }
 
     /// Redraws Settings or the account bar's popover menu when they changed.
-    pub fn draw_settings(&mut self) -> Result<()> {
+    pub fn draw_settings(&mut self, modal_open_before: bool) -> Result<()> {
         if !std::mem::take(&mut self.dirty.settings) {
             return Ok(());
         }
@@ -3774,13 +4076,19 @@ impl App {
         let px = |v: f32| (v * s).ceil().max(1.0) as u32;
         let g = &self.g;
         if let Some(st) = &self.settings {
-            // Settings takes over the gear menu's panel: hiding it first makes
-            // the move to the full window an entrance instead of cancelling it.
-            if !std::mem::replace(&mut self.settings_shown, true) {
-                self.settings_p.offset(-100_000.0, 0.0)?;
+            let was_shown = std::mem::replace(&mut self.settings_shown, true);
+            if !was_shown && modal_open_before {
+                self.settings_p.ensure(g, px(self.w), px(self.h))?;
+                self.settings_p.offset_settled(0.0, 0.0)?;
+            } else {
+                // Settings takes over the gear menu's panel: hiding it first makes
+                // the move to the full window an entrance instead of cancelling it.
+                if !was_shown {
+                    self.settings_p.offset(-100_000.0, 0.0)?;
+                }
+                self.settings_p.ensure(g, px(self.w), px(self.h))?;
+                self.settings_p.offset(0.0, 0.0)?;
             }
-            self.settings_p.ensure(g, px(self.w), px(self.h))?;
-            self.settings_p.offset(0.0, 0.0)?;
             self.settings_p.draw(s, |dc| st.draw(g, dc))?;
             unsafe {
                 if st.slides.moving() {
