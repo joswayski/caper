@@ -1,20 +1,31 @@
 //! The signed update manifest (`latest.json`) published with every release.
 //!
 //! The release workflow writes `latest.json` next to the downloads and signs its
-//! exact bytes with the updater's Ed25519 key into `latest.json.sig` (base64).
-//! Clients trust nothing in the manifest until that signature verifies against
-//! the public key compiled into the updater, so a tampered release, redirect or
-//! mirror cannot deliver a different archive: each archive's SHA-256 and size
-//! come from the signed manifest.
+//! exact bytes with the updater's Ed25519 key into `latest.json.sig` (base64),
+//! and with its post-quantum ML-DSA-65 (FIPS 204) key into
+//! `latest.json.mldsa65.sig` (base64) once configured. Clients trust nothing in
+//! the manifest until every configured signature verifies against the public
+//! keys compiled into the updater, so a tampered release, redirect or mirror
+//! cannot deliver a different archive: each archive's SHA-256 and size come
+//! from the signed manifest.
 
 use std::collections::BTreeMap;
 
+use aws_lc_rs::signature::{
+    KeyPair, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 /// Largest manifest or signature the updater will read.
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+/// Raw ML-DSA-65 (FIPS 204) seed length in bytes.
+pub const MLDSA65_SEED_BYTES: usize = 32;
+/// Raw ML-DSA-65 (FIPS 204) public key length in bytes.
+pub const MLDSA65_PUBLIC_KEY_BYTES: usize = 1952;
+/// Raw ML-DSA-65 (FIPS 204) signature length in bytes.
+pub const MLDSA65_SIGNATURE_BYTES: usize = 3309;
 const SCHEMA: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +86,7 @@ pub enum ManifestError {
     TooLarge,
     BadPublicKey,
     BadSignature,
+    MissingMldsaSignature,
     SignatureMismatch,
     Malformed(String),
 }
@@ -84,7 +96,10 @@ impl std::fmt::Display for ManifestError {
         match self {
             Self::TooLarge => write!(f, "update manifest is too large"),
             Self::BadPublicKey => write!(f, "update public key is invalid"),
-            Self::BadSignature => write!(f, "update signature is not valid base64 Ed25519"),
+            Self::BadSignature => write!(f, "update signature is not valid base64"),
+            Self::MissingMldsaSignature => {
+                write!(f, "update manifest is missing its ML-DSA-65 signature")
+            }
             Self::SignatureMismatch => write!(f, "update manifest signature does not verify"),
             Self::Malformed(error) => write!(f, "update manifest is malformed: {error}"),
         }
@@ -92,6 +107,15 @@ impl std::fmt::Display for ManifestError {
 }
 
 impl std::error::Error for ManifestError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MldsaPublicKey(Vec<u8>);
+
+impl MldsaPublicKey {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 pub fn decode_public_key(encoded: &str) -> Result<VerifyingKey, ManifestError> {
     let bytes: [u8; 32] = STANDARD
@@ -106,16 +130,101 @@ pub fn encode_public_key(key: &VerifyingKey) -> String {
     STANDARD.encode(key.as_bytes())
 }
 
+pub fn decode_mldsa_public_key(encoded: &str) -> Result<MldsaPublicKey, ManifestError> {
+    let bytes = STANDARD
+        .decode(encoded.trim())
+        .map_err(|_| ManifestError::BadPublicKey)?;
+    if bytes.len() != MLDSA65_PUBLIC_KEY_BYTES {
+        return Err(ManifestError::BadPublicKey);
+    }
+    Ok(MldsaPublicKey(bytes))
+}
+
+pub fn encode_mldsa_public_key(key: &MldsaPublicKey) -> String {
+    STANDARD.encode(key.as_bytes())
+}
+
+pub fn decode_mldsa_seed(encoded: &str) -> Result<[u8; MLDSA65_SEED_BYTES], ManifestError> {
+    STANDARD
+        .decode(encoded.trim())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(ManifestError::BadPublicKey)
+}
+
+pub fn mldsa_public_key_from_seed(
+    seed: &[u8; MLDSA65_SEED_BYTES],
+) -> Result<MldsaPublicKey, ManifestError> {
+    let key_pair = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, seed)
+        .map_err(|_| ManifestError::BadPublicKey)?;
+    let bytes = key_pair.public_key().as_ref().to_vec();
+    if bytes.len() != MLDSA65_PUBLIC_KEY_BYTES {
+        return Err(ManifestError::BadPublicKey);
+    }
+    Ok(MldsaPublicKey(bytes))
+}
+
 /// Signs manifest bytes, returning the base64 signature stored in `latest.json.sig`.
 pub fn sign(manifest: &[u8], key: &SigningKey) -> String {
     STANDARD.encode(key.sign(manifest).to_bytes())
 }
 
-/// Verifies the signature over the exact bytes, then parses and validates them.
+/// Signs manifest bytes with ML-DSA-65, returning the base64 signature stored
+/// in `latest.json.mldsa65.sig`.
+pub fn sign_mldsa(
+    manifest: &[u8],
+    seed: &[u8; MLDSA65_SEED_BYTES],
+) -> Result<String, ManifestError> {
+    let key_pair = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, seed)
+        .map_err(|_| ManifestError::BadPublicKey)?;
+    let mut signature = vec![0u8; MLDSA65_SIGNATURE_BYTES];
+    let written = key_pair
+        .sign(manifest, &mut signature)
+        .map_err(|_| ManifestError::BadSignature)?;
+    if written != MLDSA65_SIGNATURE_BYTES {
+        return Err(ManifestError::BadSignature);
+    }
+    Ok(STANDARD.encode(&signature))
+}
+
+/// Verifies a detached ML-DSA-65 signature over the exact manifest bytes.
+pub fn verify_mldsa(
+    manifest: &[u8],
+    signature: &str,
+    key: &MldsaPublicKey,
+) -> Result<(), ManifestError> {
+    if manifest.len() > MAX_MANIFEST_BYTES || signature.len() > MAX_MANIFEST_BYTES {
+        return Err(ManifestError::TooLarge);
+    }
+    let signature = STANDARD
+        .decode(signature.trim())
+        .map_err(|_| ManifestError::BadSignature)?;
+    if signature.len() != MLDSA65_SIGNATURE_BYTES {
+        return Err(ManifestError::BadSignature);
+    }
+    UnparsedPublicKey::new(&ML_DSA_65, key.as_bytes())
+        .verify(manifest, &signature)
+        .map_err(|_| ManifestError::SignatureMismatch)
+}
+
+/// Verifies the Ed25519 signature over the exact bytes, then parses and validates them.
+#[cfg(test)]
 pub fn verify(
     manifest: &[u8],
     signature: &str,
     key: &VerifyingKey,
+) -> Result<Manifest, ManifestError> {
+    verify_hybrid(manifest, signature, key, None, None)
+}
+
+/// Verifies Ed25519 (always) and ML-DSA-65 (whenever `mldsa_key` is present)
+/// over the exact manifest bytes, then parses and validates the manifest.
+pub fn verify_hybrid(
+    manifest: &[u8],
+    signature: &str,
+    key: &VerifyingKey,
+    mldsa_signature: Option<&str>,
+    mldsa_key: Option<&MldsaPublicKey>,
 ) -> Result<Manifest, ManifestError> {
     if manifest.len() > MAX_MANIFEST_BYTES || signature.len() > MAX_MANIFEST_BYTES {
         return Err(ManifestError::TooLarge);
@@ -127,6 +236,10 @@ pub fn verify(
         .ok_or(ManifestError::BadSignature)?;
     key.verify(manifest, &Signature::from_bytes(&signature))
         .map_err(|_| ManifestError::SignatureMismatch)?;
+    if let Some(mldsa_key) = mldsa_key {
+        let mldsa_signature = mldsa_signature.ok_or(ManifestError::MissingMldsaSignature)?;
+        verify_mldsa(manifest, mldsa_signature, mldsa_key)?;
+    }
     let mut manifest: Manifest = serde_json::from_slice(manifest)
         .map_err(|error| ManifestError::Malformed(error.to_string()))?;
     manifest.validate()?;
@@ -442,5 +555,113 @@ mod tests {
                 Err(ManifestError::Malformed(_))
             ));
         }
+    }
+
+    #[test]
+    fn hybrid_verification_requires_both_ed25519_and_mldsa65_when_configured() {
+        let bytes = manifest_json(42);
+        let ed_key = key();
+        let ed_pub = ed_key.verifying_key();
+        let ed_sig = sign(&bytes, &ed_key);
+
+        let seed = decode_mldsa_seed(&STANDARD.encode([0x42u8; MLDSA65_SEED_BYTES])).unwrap();
+        let mldsa_pub = mldsa_public_key_from_seed(&seed).unwrap();
+        let mldsa_pub_decoded =
+            decode_mldsa_public_key(&encode_mldsa_public_key(&mldsa_pub)).unwrap();
+        assert_eq!(mldsa_pub_decoded, mldsa_pub);
+        assert_eq!(mldsa_pub.as_bytes().len(), MLDSA65_PUBLIC_KEY_BYTES);
+
+        let mldsa_sig = sign_mldsa(&bytes, &seed).unwrap();
+        assert_eq!(
+            STANDARD.decode(&mldsa_sig).unwrap().len(),
+            MLDSA65_SIGNATURE_BYTES
+        );
+
+        // Both valid -> succeeds.
+        let manifest = verify_hybrid(
+            &bytes,
+            &ed_sig,
+            &ed_pub,
+            Some(&mldsa_sig),
+            Some(&mldsa_pub_decoded),
+        )
+        .unwrap();
+        assert_eq!(manifest.build, 42);
+
+        // Without ML-DSA key configured -> Ed25519-only still passes (rollout compatibility).
+        assert!(verify_hybrid(&bytes, &ed_sig, &ed_pub, None, None).is_ok());
+        assert!(verify_hybrid(&bytes, &ed_sig, &ed_pub, Some(&mldsa_sig), None).is_ok());
+
+        // Missing ML-DSA signature when key is configured -> rejected.
+        assert_eq!(
+            verify_hybrid(&bytes, &ed_sig, &ed_pub, None, Some(&mldsa_pub_decoded)),
+            Err(ManifestError::MissingMldsaSignature)
+        );
+
+        // Wrong ML-DSA key -> rejected even though Ed25519 is valid.
+        let other_mldsa_pub = mldsa_public_key_from_seed(&[0x99u8; MLDSA65_SEED_BYTES]).unwrap();
+        assert_eq!(
+            verify_hybrid(
+                &bytes,
+                &ed_sig,
+                &ed_pub,
+                Some(&mldsa_sig),
+                Some(&other_mldsa_pub)
+            ),
+            Err(ManifestError::SignatureMismatch)
+        );
+
+        // ML-DSA signature over different bytes -> rejected even though Ed25519 is valid.
+        let wrong_mldsa_sig = sign_mldsa(&manifest_json(43), &seed).unwrap();
+        assert_eq!(
+            verify_hybrid(
+                &bytes,
+                &ed_sig,
+                &ed_pub,
+                Some(&wrong_mldsa_sig),
+                Some(&mldsa_pub_decoded)
+            ),
+            Err(ManifestError::SignatureMismatch)
+        );
+
+        // Malformed ML-DSA signature / key / seed -> rejected.
+        assert_eq!(
+            verify_hybrid(
+                &bytes,
+                &ed_sig,
+                &ed_pub,
+                Some("not-valid-base64!"),
+                Some(&mldsa_pub_decoded)
+            ),
+            Err(ManifestError::BadSignature)
+        );
+        assert_eq!(
+            verify_hybrid(
+                &bytes,
+                &ed_sig,
+                &ed_pub,
+                Some(&STANDARD.encode([0u8; 64])),
+                Some(&mldsa_pub_decoded)
+            ),
+            Err(ManifestError::BadSignature)
+        );
+        assert_eq!(
+            decode_mldsa_public_key("AAAA"),
+            Err(ManifestError::BadPublicKey)
+        );
+        assert_eq!(decode_mldsa_seed("AAAA"), Err(ManifestError::BadPublicKey));
+
+        // Bad Ed25519 signature -> rejected even though ML-DSA-65 is valid.
+        let wrong_ed_sig = sign(&manifest_json(43), &ed_key);
+        assert_eq!(
+            verify_hybrid(
+                &bytes,
+                &wrong_ed_sig,
+                &ed_pub,
+                Some(&mldsa_sig),
+                Some(&mldsa_pub_decoded)
+            ),
+            Err(ManifestError::SignatureMismatch)
+        );
     }
 }

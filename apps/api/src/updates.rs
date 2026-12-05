@@ -22,6 +22,8 @@ const MANIFEST_URL: &str =
 const CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_SIGNATURE_BYTES: usize = 1024;
+const MAX_MLDSA_SIGNATURE_BYTES: usize = 8 * 1024;
+const MLDSA65_SIGNATURE_BYTES: usize = 3309;
 const MAX_PHONE_BYTES: usize = 1024;
 
 pub(super) struct Updates {
@@ -61,6 +63,8 @@ struct Envelope {
     /// Base64 avoids changing the exact bytes covered by the signature.
     manifest: String,
     signature: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mldsa65_signature: Option<String>,
 }
 
 impl Updates {
@@ -114,6 +118,25 @@ impl Updates {
         let signature = self
             .fetch_limited(&format!("{}.sig", self.upstream), MAX_SIGNATURE_BYTES)
             .await?;
+        let mldsa65_signature = match self
+            .fetch_optional_limited(
+                &format!("{}.mldsa65.sig", self.upstream),
+                MAX_MLDSA_SIGNATURE_BYTES,
+            )
+            .await?
+        {
+            Some(bytes) => {
+                let encoded = String::from_utf8(bytes).map_err(|_| unavailable())?;
+                if !STANDARD
+                    .decode(encoded.trim())
+                    .is_ok_and(|decoded| decoded.len() == MLDSA65_SIGNATURE_BYTES)
+                {
+                    return Err(unavailable());
+                }
+                Some(encoded)
+            }
+            None => None,
+        };
         let parsed: Value = serde_json::from_slice(&manifest).map_err(|_| unavailable())?;
         let signature = String::from_utf8(signature).map_err(|_| unavailable())?;
         if parsed["schema"] != 1
@@ -133,26 +156,49 @@ impl Updates {
         Ok(Envelope {
             manifest: STANDARD.encode(manifest),
             signature,
+            mldsa65_signature,
         })
     }
 
     async fn fetch_limited(&self, url: &str, limit: usize) -> Result<Vec<u8>, ApiError> {
-        let mut response = self
+        let response = self
             .client
             .get(url)
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(|_| unavailable())?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-            if bytes.len() + chunk.len() > limit {
-                return Err(unavailable());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        read_limited(response, limit).await
     }
+
+    async fn fetch_optional_limited(
+        &self,
+        url: &str,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let response = response.error_for_status().map_err(|_| unavailable())?;
+        read_limited(response, limit).await.map(Some)
+    }
+}
+
+async fn read_limited(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, ApiError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(unavailable());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// Hold the lock across the bounded refresh: concurrent misses share one
@@ -222,8 +268,10 @@ mod tests {
         build: AtomicU64,
         calls: AtomicUsize,
         signature_status: AtomicUsize,
+        mldsa_status: AtomicUsize,
         manifest_override: Mutex<Option<String>>,
         signature_override: Mutex<Option<String>>,
+        mldsa_override: Mutex<Option<String>>,
         ios: Mutex<String>,
     }
 
@@ -238,8 +286,10 @@ mod tests {
             build: AtomicU64::new(7),
             calls: AtomicUsize::new(0),
             signature_status: AtomicUsize::new(200),
+            mldsa_status: AtomicUsize::new(404),
             manifest_override: Mutex::new(None),
             signature_override: Mutex::new(None),
+            mldsa_override: Mutex::new(None),
             ios: Mutex::new(r#"{"build":2026111903,"version":"2026.11.19.3"}"#.into()),
         });
         let router =
@@ -274,6 +324,26 @@ mod tests {
                                     STANDARD.encode([state.build.load(Ordering::SeqCst) as u8; 64])
                                 }),
                         )
+                    }),
+                )
+                .route(
+                    "/latest.json.mldsa65.sig",
+                    get(|State(state): State<Arc<Upstream>>| async move {
+                        let status =
+                            StatusCode::from_u16(state.mldsa_status.load(Ordering::SeqCst) as u16)
+                                .unwrap();
+                        let body = state
+                            .mldsa_override
+                            .lock()
+                            .await
+                            .clone()
+                            .unwrap_or_else(|| {
+                                STANDARD.encode(vec![
+                                    state.build.load(Ordering::SeqCst) as u8;
+                                    MLDSA65_SIGNATURE_BYTES
+                                ])
+                            });
+                        (status, body)
                     }),
                 )
                 .route(
@@ -501,5 +571,47 @@ mod tests {
                 StatusCode::BAD_GATEWAY
             );
         }
+    }
+
+    #[tokio::test]
+    async fn optional_mldsa65_signature_is_served_when_valid_and_fails_closed_otherwise() {
+        let (updates, upstream) = fixture().await;
+
+        // 404 upstream -> omitted from JSON envelope for backward compatibility.
+        let value = body(updates.response().await.unwrap()).await;
+        assert!(value.get("mldsa65_signature").is_none());
+
+        // 200 valid 3,309-byte ML-DSA-65 signature -> included in JSON envelope.
+        upstream.mldsa_status.store(200, Ordering::SeqCst);
+        updates.cache.lock().await.refresh_after = Instant::now();
+        let value = body(updates.response().await.unwrap()).await;
+        assert_eq!(
+            value["mldsa65_signature"],
+            STANDARD.encode(vec![7u8; MLDSA65_SIGNATURE_BYTES])
+        );
+
+        // 200 malformed or oversized ML-DSA-65 signature -> fails closed with 502.
+        for invalid in [
+            "not base64!".to_string(),
+            STANDARD.encode([7u8; 64]),
+            "a".repeat(MAX_MLDSA_SIGNATURE_BYTES + 1),
+        ] {
+            *upstream.mldsa_override.lock().await = Some(invalid);
+            updates.cache.lock().await.refresh_after = Instant::now();
+            assert_eq!(
+                updates.response().await.unwrap_err().status,
+                StatusCode::BAD_GATEWAY
+            );
+            assert!(updates.cache.lock().await.value.is_none());
+        }
+        *upstream.mldsa_override.lock().await = None;
+
+        // Non-404 upstream failure (e.g. 503) -> fails closed with 502 instead of silently stripping.
+        upstream.mldsa_status.store(503, Ordering::SeqCst);
+        updates.cache.lock().await.refresh_after = Instant::now();
+        assert_eq!(
+            updates.response().await.unwrap_err().status,
+            StatusCode::BAD_GATEWAY
+        );
     }
 }

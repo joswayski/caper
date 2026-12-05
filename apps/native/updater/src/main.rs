@@ -8,9 +8,12 @@
 //! downloads and verifies the archive, waits for the app to exit, swaps the new
 //! copy in, and reopens Caper.
 //!
-//! Release tooling uses `sign`, `public-key` and `verify` with the Ed25519 key
-//! kept in AWS Secrets Manager. The public key is compiled in from
+//! Release tooling uses `sign`, `public-key`, `verify`, `sign-mldsa`,
+//! `mldsa-public-key`, and `verify-mldsa` with the Ed25519 and ML-DSA-65 keys
+//! kept in AWS Secrets Manager. The Ed25519 public key is compiled in from
 //! `CAPER_UPDATE_PUBLIC_KEY`; builds without it report updates as unavailable.
+//! When `CAPER_UPDATE_MLDSA_PUBLIC_KEY` is also compiled in, every update
+//! manifest must carry valid Ed25519 and ML-DSA-65 signatures.
 
 mod delta;
 mod install;
@@ -38,6 +41,7 @@ const CACHED_MANIFEST_URL: &str = "https://caper.chat/api/updates/native";
 const MANIFEST_URL: &str =
     "https://github.com/joswayski/caper/releases/download/native-latest/latest.json";
 const PUBLIC_KEY: Option<&str> = option_env!("CAPER_UPDATE_PUBLIC_KEY");
+const MLDSA_PUBLIC_KEY: Option<&str> = option_env!("CAPER_UPDATE_MLDSA_PUBLIC_KEY");
 const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 const EXIT_WAIT: Duration = Duration::from_secs(60);
 /// Set on the relocated copy so it does not relocate again.
@@ -49,6 +53,12 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn ensure_tls_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+fn compiled_mldsa_public_key() -> Option<&'static str> {
+    MLDSA_PUBLIC_KEY
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 fn main() -> ExitCode {
@@ -80,6 +90,9 @@ fn run(args: &[OsString]) -> Result<()> {
         "sign" => sign(&options),
         "public-key" => public_key(&options),
         "verify" => verify_file(&options),
+        "sign-mldsa" => sign_mldsa_file(&options),
+        "mldsa-public-key" => mldsa_public_key(&options),
+        "verify-mldsa" => verify_mldsa_file(&options),
         "delta" => make_delta(&options),
         "rebuild" => rebuild(&options),
         _ => Err(usage()),
@@ -87,7 +100,7 @@ fn run(args: &[OsString]) -> Result<()> {
 }
 
 fn usage() -> Box<dyn std::error::Error> {
-    "usage: caper-updater check --current-build N | apply --current-build N --install PATH --wait-pid PID | sign --key PEM --manifest FILE | public-key --key PEM | verify --public-key B64 --manifest FILE | delta --platform P --base ARCHIVE --from-build N --target ARCHIVE --to-build N --output FILE | rebuild --platform P --patch FILE --from-build N --to-build N --install PATH --output DIR".into()
+    "usage: caper-updater check --current-build N | apply --current-build N --install PATH --wait-pid PID | sign --key PEM --manifest FILE | public-key --key PEM | verify --public-key B64 [--mldsa-public-key B64] --manifest FILE | sign-mldsa --seed-file PATH --manifest FILE | mldsa-public-key --seed-file PATH | verify-mldsa --mldsa-public-key B64 --manifest FILE | delta --platform P --base ARCHIVE --from-build N --target ARCHIVE --to-build N --output FILE | rebuild --platform P --patch FILE --from-build N --to-build N --install PATH --output DIR".into()
 }
 
 #[derive(Default)]
@@ -97,8 +110,10 @@ struct Options {
     install: Option<PathBuf>,
     wait_pid: Option<u32>,
     key: Option<PathBuf>,
+    seed_file: Option<PathBuf>,
     manifest: Option<PathBuf>,
     public_key: Option<String>,
+    mldsa_public_key: Option<String>,
     relocated: bool,
     platform: Option<String>,
     base: Option<PathBuf>,
@@ -134,9 +149,14 @@ impl Options {
                 "--install" => options.install = Some(PathBuf::from(value)),
                 "--wait-pid" => options.wait_pid = Some(value.to_str().ok_or("bad pid")?.parse()?),
                 "--key" => options.key = Some(PathBuf::from(value)),
+                "--seed-file" => options.seed_file = Some(PathBuf::from(value)),
                 "--manifest" => options.manifest = Some(PathBuf::from(value)),
                 "--public-key" => {
                     options.public_key = Some(value.to_str().ok_or("bad key")?.to_owned());
+                }
+                "--mldsa-public-key" => {
+                    options.mldsa_public_key =
+                        Some(value.to_str().ok_or("bad ML-DSA key")?.to_owned());
                 }
                 "--platform" => {
                     options.platform = Some(value.to_str().ok_or("bad platform")?.to_owned());
@@ -222,7 +242,7 @@ fn check(options: &Options) -> Result<()> {
             patch: None,
         });
     };
-    let manifest = fetch_manifest(key)?;
+    let manifest = fetch_manifest(key, compiled_mldsa_public_key())?;
     let can_apply = options.install.as_deref().map(|install| {
         Layout::for_platform(platform).is_some_and(|layout| install::can_replace(layout, install))
     });
@@ -386,7 +406,7 @@ fn apply(options: &Options, args: &[OsString]) -> Result<()> {
     // still reopen the working install instead of leaving Caper closed.
     let result = (|| -> Result<()> {
         let key = PUBLIC_KEY.ok_or("this build has no update key")?;
-        let manifest = fetch_manifest(key)?;
+        let manifest = fetch_manifest(key, compiled_mldsa_public_key())?;
         let artifact = manifest
             .update_for(platform, current)
             .ok_or("no newer build for this platform")?;
@@ -650,16 +670,27 @@ fn http() -> Result<reqwest::blocking::Client> {
         .build()?)
 }
 
-fn fetch_manifest(public_key: &str) -> Result<Manifest> {
+fn fetch_manifest(public_key: &str, mldsa_public_key: Option<&str>) -> Result<Manifest> {
     let client = http()?;
     let key = manifest::decode_public_key(public_key)?;
-    fetch_manifest_from(&client, &key, CACHED_MANIFEST_URL, MANIFEST_URL)
+    let mldsa_key = mldsa_public_key
+        .map(manifest::decode_mldsa_public_key)
+        .transpose()?;
+    fetch_manifest_from(
+        &client,
+        &key,
+        mldsa_key.as_ref(),
+        CACHED_MANIFEST_URL,
+        MANIFEST_URL,
+    )
 }
 
 #[derive(Deserialize)]
 struct CachedManifest {
     manifest: String,
     signature: String,
+    #[serde(default)]
+    mldsa65_signature: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -883,17 +914,24 @@ fn release_highlights_from(
 fn fetch_manifest_from(
     client: &reqwest::blocking::Client,
     key: &ed25519_dalek::VerifyingKey,
+    mldsa_key: Option<&manifest::MldsaPublicKey>,
     cached_url: &str,
     github_url: &str,
 ) -> Result<Manifest> {
-    // The site returns the signed bytes and signature together, so caches and
+    // The site returns the signed bytes and signatures together, so caches and
     // replicas cannot mix separate responses. Never trust metadata before
     // verifying it; an unavailable or invalid mirror falls back to GitHub.
     let cached = (|| -> Result<Manifest> {
         let envelope = fetch_limited(client, cached_url, 2 * manifest::MAX_MANIFEST_BYTES as u64)?;
         let envelope: CachedManifest = serde_json::from_slice(&envelope)?;
         let bytes = STANDARD.decode(&envelope.manifest)?;
-        Ok(manifest::verify(&bytes, &envelope.signature, key)?)
+        Ok(manifest::verify_hybrid(
+            &bytes,
+            &envelope.signature,
+            key,
+            envelope.mldsa65_signature.as_deref(),
+            mldsa_key,
+        )?)
     })();
     if let Ok(manifest) = cached {
         return Ok(manifest);
@@ -904,10 +942,22 @@ fn fetch_manifest_from(
         &format!("{github_url}.sig"),
         manifest::MAX_MANIFEST_BYTES as u64,
     )?;
-    Ok(manifest::verify(
+    let mldsa_signature = if mldsa_key.is_some() {
+        let raw = fetch_limited(
+            client,
+            &format!("{github_url}.mldsa65.sig"),
+            manifest::MAX_MANIFEST_BYTES as u64,
+        )?;
+        Some(String::from_utf8(raw)?)
+    } else {
+        None
+    };
+    Ok(manifest::verify_hybrid(
         &bytes,
         &String::from_utf8(signature)?,
         key,
+        mldsa_signature.as_deref(),
+        mldsa_key,
     )?)
 }
 
@@ -1044,20 +1094,83 @@ fn verify_file(options: &Options) -> Result<()> {
         .manifest
         .as_deref()
         .ok_or("verify needs --manifest")?;
+    let bytes = fs::read(path)?;
     let mut signature_path = path.as_os_str().to_owned();
     signature_path.push(".sig");
-    let manifest = manifest::verify(
-        &fs::read(path)?,
+    let mldsa_key = options
+        .mldsa_public_key
+        .as_deref()
+        .map(manifest::decode_mldsa_public_key)
+        .transpose()?;
+    let mldsa_signature = if mldsa_key.is_some() {
+        let mut mldsa_sig_path = path.as_os_str().to_owned();
+        mldsa_sig_path.push(".mldsa65.sig");
+        Some(fs::read_to_string(PathBuf::from(mldsa_sig_path))?)
+    } else {
+        None
+    };
+    let manifest = manifest::verify_hybrid(
+        &bytes,
         &fs::read_to_string(PathBuf::from(signature_path))?,
         &manifest::decode_public_key(key)?,
+        mldsa_signature.as_deref(),
+        mldsa_key.as_ref(),
     )?;
     println!("verified build {} ({})", manifest.build, manifest.version);
+    Ok(())
+}
+
+fn sign_mldsa_file(options: &Options) -> Result<()> {
+    let seed = read_mldsa_seed(options)?;
+    let path = options
+        .manifest
+        .as_deref()
+        .ok_or("sign-mldsa needs --manifest")?;
+    let bytes = fs::read(path)?;
+    let mut signature_path = path.as_os_str().to_owned();
+    signature_path.push(".mldsa65.sig");
+    fs::write(signature_path, manifest::sign_mldsa(&bytes, &seed)?)?;
+    Ok(())
+}
+
+fn mldsa_public_key(options: &Options) -> Result<()> {
+    let seed = read_mldsa_seed(options)?;
+    let public = manifest::mldsa_public_key_from_seed(&seed)?;
+    println!("{}", manifest::encode_mldsa_public_key(&public));
+    Ok(())
+}
+
+fn verify_mldsa_file(options: &Options) -> Result<()> {
+    let key = options
+        .mldsa_public_key
+        .as_deref()
+        .ok_or("verify-mldsa needs --mldsa-public-key")?;
+    let path = options
+        .manifest
+        .as_deref()
+        .ok_or("verify-mldsa needs --manifest")?;
+    let mut signature_path = path.as_os_str().to_owned();
+    signature_path.push(".mldsa65.sig");
+    manifest::verify_mldsa(
+        &fs::read(path)?,
+        &fs::read_to_string(PathBuf::from(signature_path))?,
+        &manifest::decode_mldsa_public_key(key)?,
+    )?;
+    println!("verified ML-DSA-65 signature");
     Ok(())
 }
 
 fn read_signing_key(options: &Options) -> Result<SigningKey> {
     let path = options.key.as_deref().ok_or("needs --key PEM")?;
     Ok(SigningKey::from_pkcs8_pem(&fs::read_to_string(path)?)?)
+}
+
+fn read_mldsa_seed(options: &Options) -> Result<[u8; manifest::MLDSA65_SEED_BYTES]> {
+    let path = options
+        .seed_file
+        .as_deref()
+        .ok_or("needs --seed-file PATH")?;
+    Ok(manifest::decode_mldsa_seed(&fs::read_to_string(path)?)?)
 }
 
 fn wait_for_exit(pid: u32, limit: Duration) -> Result<()> {
@@ -1568,6 +1681,7 @@ mod tests {
             let manifest = fetch_manifest_from(
                 &client,
                 &key.verifying_key(),
+                None,
                 &format!("{url}/cached"),
                 &format!("{url}/latest.json"),
             )
@@ -1590,8 +1704,91 @@ mod tests {
             fetch_manifest_from(
                 &client,
                 &key.verifying_key(),
+                None,
                 &format!("{url}/cached"),
                 &format!("{url}/latest.json")
+            )
+            .is_err()
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn hybrid_cached_metadata_and_github_fallback_require_mldsa65() {
+        let key = SigningKey::from_bytes(&[11; 32]);
+        let seed = [0x24u8; manifest::MLDSA65_SEED_BYTES];
+        let mldsa_pub = manifest::mldsa_public_key_from_seed(&seed).unwrap();
+        let bytes = b"{\n  \"schema\":1,\"build\":18,\"version\":\"0.1.18\",\"commit\":\"abc\",\"platforms\":{}\n}\n";
+        let ed_sig = manifest::sign(bytes, &key);
+        let mldsa_sig = manifest::sign_mldsa(bytes, &seed).unwrap();
+        let client = test_client();
+
+        // Cached envelope carrying both valid signatures succeeds without touching GitHub.
+        let valid_hybrid = serde_json::to_vec(&serde_json::json!({
+            "manifest": STANDARD.encode(bytes),
+            "signature": ed_sig,
+            "mldsa65_signature": mldsa_sig,
+        }))
+        .unwrap();
+        let (url, server) = serve_metadata(vec![("/cached", 200, valid_hybrid)]);
+        let manifest = fetch_manifest_from(
+            &client,
+            &key.verifying_key(),
+            Some(&mldsa_pub),
+            &format!("{url}/cached"),
+            &format!("{url}/latest.json"),
+        )
+        .unwrap();
+        assert_eq!(manifest.build, 18);
+        server.join().unwrap();
+
+        // Cached envelope missing mldsa65_signature falls back to GitHub and fetches .mldsa65.sig.
+        let cached_without_mldsa = serde_json::to_vec(&serde_json::json!({
+            "manifest": STANDARD.encode(bytes),
+            "signature": ed_sig,
+        }))
+        .unwrap();
+        let (url, server) = serve_metadata(vec![
+            ("/cached", 200, cached_without_mldsa),
+            ("/latest.json", 200, bytes.to_vec()),
+            ("/latest.json.sig", 200, ed_sig.as_bytes().to_vec()),
+            (
+                "/latest.json.mldsa65.sig",
+                200,
+                mldsa_sig.as_bytes().to_vec(),
+            ),
+        ]);
+        let manifest = fetch_manifest_from(
+            &client,
+            &key.verifying_key(),
+            Some(&mldsa_pub),
+            &format!("{url}/cached"),
+            &format!("{url}/latest.json"),
+        )
+        .unwrap();
+        assert_eq!(manifest.build, 18);
+        server.join().unwrap();
+
+        // Forged Ed25519-only fallback (missing or invalid .mldsa65.sig) is rejected.
+        let (url, server) = serve_metadata(vec![
+            ("/cached", 502, vec![]),
+            ("/latest.json", 200, bytes.to_vec()),
+            ("/latest.json.sig", 200, ed_sig.as_bytes().to_vec()),
+            (
+                "/latest.json.mldsa65.sig",
+                200,
+                manifest::sign_mldsa(b"tampered", &seed)
+                    .unwrap()
+                    .into_bytes(),
+            ),
+        ]);
+        assert!(
+            fetch_manifest_from(
+                &client,
+                &key.verifying_key(),
+                Some(&mldsa_pub),
+                &format!("{url}/cached"),
+                &format!("{url}/latest.json"),
             )
             .is_err()
         );
@@ -1949,6 +2146,89 @@ mv launch-report launch-report.ready
             ..Options::default()
         };
         verify_file(&verify_options).unwrap();
+    }
+
+    #[test]
+    fn mldsa_sign_public_key_and_verify_round_trip_through_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let pem = folder.path().join("key.pem");
+        let seed_path = folder.path().join("mldsa.seed");
+        let ed_key = SigningKey::from_bytes(&[3; 32]);
+        let seed = [0x5au8; manifest::MLDSA65_SEED_BYTES];
+        use ed25519_dalek::pkcs8::{EncodePrivateKey, spki::der::pem::LineEnding};
+        fs::write(
+            &pem,
+            ed_key.to_pkcs8_pem(LineEnding::LF).unwrap().as_bytes(),
+        )
+        .unwrap();
+        fs::write(&seed_path, STANDARD.encode(seed)).unwrap();
+        let manifest_path = folder.path().join("latest.json");
+        fs::write(
+            &manifest_path,
+            r#"{"schema":1,"build":6,"version":"0.1.6","commit":"c","platforms":{}}"#,
+        )
+        .unwrap();
+
+        sign(&Options {
+            key: Some(pem),
+            manifest: Some(manifest_path.clone()),
+            ..Options::default()
+        })
+        .unwrap();
+        sign_mldsa_file(&Options {
+            seed_file: Some(seed_path.clone()),
+            manifest: Some(manifest_path.clone()),
+            ..Options::default()
+        })
+        .unwrap();
+        mldsa_public_key(&Options {
+            seed_file: Some(seed_path),
+            ..Options::default()
+        })
+        .unwrap();
+
+        let mldsa_pub = manifest::encode_mldsa_public_key(
+            &manifest::mldsa_public_key_from_seed(&seed).unwrap(),
+        );
+        verify_mldsa_file(&Options {
+            manifest: Some(manifest_path.clone()),
+            mldsa_public_key: Some(mldsa_pub.clone()),
+            ..Options::default()
+        })
+        .unwrap();
+        verify_file(&Options {
+            manifest: Some(manifest_path.clone()),
+            public_key: Some(manifest::encode_public_key(&ed_key.verifying_key())),
+            mldsa_public_key: Some(mldsa_pub.clone()),
+            ..Options::default()
+        })
+        .unwrap();
+
+        // Tampering with the ML-DSA signature fails both verify-mldsa and hybrid verify.
+        let mut sig_path = manifest_path.as_os_str().to_owned();
+        sig_path.push(".mldsa65.sig");
+        fs::write(
+            PathBuf::from(sig_path),
+            manifest::sign_mldsa(b"other", &seed).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            verify_mldsa_file(&Options {
+                manifest: Some(manifest_path.clone()),
+                mldsa_public_key: Some(mldsa_pub.clone()),
+                ..Options::default()
+            })
+            .is_err()
+        );
+        assert!(
+            verify_file(&Options {
+                manifest: Some(manifest_path),
+                public_key: Some(manifest::encode_public_key(&ed_key.verifying_key())),
+                mldsa_public_key: Some(mldsa_pub),
+                ..Options::default()
+            })
+            .is_err()
+        );
     }
 
     #[test]

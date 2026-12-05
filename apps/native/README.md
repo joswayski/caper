@@ -255,8 +255,9 @@ About 20 seconds after launch and every minute they check
 `native-latest/latest.json` and its signature for 60 seconds per process, and
 the updater falls back to GitHub if the site fails or its response does not
 verify. Downloads come from GitHub. The manifest is signed with the Ed25519 key
-in the `caper_update` section of `production/signing/release`; each app trusts
-only the public key compiled into it.
+in the `caper_update` section of `production/signing/release` (and with its
+FIPS 204 ML-DSA-65 key into `latest.json.mldsa65.sig` once configured); each app
+trusts only the public keys compiled into it.
 
 - Mac shows an alert and **Caper › Check for Updates…**; Windows/Linux show a
   banner and **User Settings › Settings… › Updates › Check for updates**.

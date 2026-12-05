@@ -95,6 +95,7 @@ jobs:
       app_version: ${{ steps.version.outputs.app_version }}
       build: ${{ steps.version.outputs.build }}
       update_public_key: ${{ steps.update_key.outputs.public_key }}
+      update_mldsa65_public_key: ${{ steps.update_key.outputs.mldsa65_public_key }}
       ios: ${{ steps.stores.outputs.ios }}
       android: ${{ steps.stores.outputs.android }}
     steps:
@@ -146,13 +147,17 @@ jobs:
         id: update_key
         # Public, so it may pass between jobs. Until the key is stored
         # (store-release-signing-secrets.sh updates --generate --app caper), desktop builds
-        # ship without self-updates rather than failing the release.
+        # ship without self-updates rather than failing the release. Once an
+        # ML-DSA-65 key is also stored (updates-mldsa --generate --app caper),
+        # newly built updaters require both Ed25519 and ML-DSA-65 signatures.
         run: |
           set -euo pipefail
           public_key=""
+          mldsa65_public_key=""
           if secret="$(aws secretsmanager get-secret-value --secret-id production/signing/release \
             --query SecretString --output text 2>/dev/null)"; then
             public_key="$(jq -r '.caper_update.public_key // ""' <<<"$secret")"
+            mldsa65_public_key="$(jq -r '.caper_update.mldsa65_public_key // ""' <<<"$secret")"
           fi
           unset secret
           if [[ -z "$public_key" ]]; then
@@ -160,7 +165,12 @@ jobs:
           else
             [[ "$public_key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Stored update public key is malformed." >&2; exit 1; }
           fi
+          if [[ -n "$mldsa65_public_key" ]]; then
+            mldsa_len="$(printf '%s' "$mldsa65_public_key" | base64 -d 2>/dev/null | wc -c)"
+            [[ "$mldsa_len" -eq 1952 ]] || { echo "Stored ML-DSA-65 update public key is malformed." >&2; exit 1; }
+          fi
           echo "public_key=$public_key" >>"$GITHUB_OUTPUT"
+          echo "mldsa65_public_key=$mldsa65_public_key" >>"$GITHUB_OUTPUT"
 
   macos:
     name: macOS / ${{ matrix.label }}
@@ -209,9 +219,11 @@ jobs:
       - name: Build the self-updater
         env:
           CAPER_UPDATE_PUBLIC_KEY: ${{ needs.resolve.outputs.update_public_key }}
+          CAPER_UPDATE_MLDSA_PUBLIC_KEY: ${{ needs.resolve.outputs.update_mldsa65_public_key }}
         run: |
           set -euo pipefail
           [[ -n "$CAPER_UPDATE_PUBLIC_KEY" ]] || unset CAPER_UPDATE_PUBLIC_KEY
+          [[ -n "$CAPER_UPDATE_MLDSA_PUBLIC_KEY" ]] || unset CAPER_UPDATE_MLDSA_PUBLIC_KEY
           cargo build --manifest-path apps/native/updater/Cargo.toml --locked --release --target "${{ matrix.rust_target }}"
           updater="$GITHUB_WORKSPACE/apps/native/updater/target/${{ matrix.rust_target }}/release/caper-updater"
           lipo -verify_arch "$CAPER_MACOS_ARCH" "$updater"
@@ -691,9 +703,11 @@ jobs:
         if: runner.os == 'Linux'
         env:
           CAPER_UPDATE_PUBLIC_KEY: ${{ needs.resolve.outputs.update_public_key }}
+          CAPER_UPDATE_MLDSA_PUBLIC_KEY: ${{ needs.resolve.outputs.update_mldsa65_public_key }}
         run: |
           set -euo pipefail
           [[ -n "$CAPER_UPDATE_PUBLIC_KEY" ]] || unset CAPER_UPDATE_PUBLIC_KEY
+          [[ -n "$CAPER_UPDATE_MLDSA_PUBLIC_KEY" ]] || unset CAPER_UPDATE_MLDSA_PUBLIC_KEY
           bash apps/native/desktop/build.sh
           [[ "$CAPER_DESKTOP_STAGE" == package ]] || exit 0
           mkdir -p release
@@ -704,8 +718,10 @@ jobs:
         shell: pwsh
         env:
           CAPER_UPDATE_PUBLIC_KEY: ${{ needs.resolve.outputs.update_public_key }}
+          CAPER_UPDATE_MLDSA_PUBLIC_KEY: ${{ needs.resolve.outputs.update_mldsa65_public_key }}
         run: |
           if (-not $env:CAPER_UPDATE_PUBLIC_KEY) { Remove-Item Env:CAPER_UPDATE_PUBLIC_KEY }
+          if (-not $env:CAPER_UPDATE_MLDSA_PUBLIC_KEY) { Remove-Item Env:CAPER_UPDATE_MLDSA_PUBLIC_KEY }
           if ($env:CAPER_DESKTOP_STAGE -eq 'checks') {
             ./apps/native/desktop/build.ps1
             exit $LASTEXITCODE
@@ -739,6 +755,13 @@ jobs:
         with:
           name: release-desktop-${{ matrix.target }}
           path: release/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: matrix.stage == 'package' && matrix.target == 'linux-x64'
+        with:
+          name: caper-updater-linux-x64
+          path: apps/native/desktop/target/release/caper-updater
           if-no-files-found: error
           retention-days: 7
 
@@ -847,6 +870,10 @@ jobs:
           pattern: release-*
           path: release
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: caper-updater-linux-x64
+          path: ${{ runner.temp }}/updater
       - name: Stage the release files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -905,6 +932,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
           UPDATE_PUBLIC_KEY: ${{ needs.resolve.outputs.update_public_key }}
+          UPDATE_MLDSA_PUBLIC_KEY: ${{ needs.resolve.outputs.update_mldsa65_public_key }}
         run: |
           set -euo pipefail
           cd release
@@ -940,10 +968,17 @@ jobs:
           mapfile -t patch_files < <(jq -r '.platforms[].patches[]?.url | sub(".*/"; "")' latest.json)
           for patch in "${patch_files[@]}"; do test -s "$patch"; done
           python3 "$GITHUB_WORKSPACE/scripts/native_changelog.py" latest.json "${previous_args[@]}"
+          secret="$RUNNER_TEMP/update-secret.json"
           key="$RUNNER_TEMP/update-key.pem"
+          mldsa_seed="$RUNNER_TEMP/update-mldsa65.seed"
           umask 077
           aws secretsmanager get-secret-value --secret-id production/signing/release \
-            --query SecretString --output text | jq -r .caper_update.private_key_pem >"$key"
+            --query SecretString --output text >"$secret"
+          jq -er .caper_update.private_key_pem "$secret" >"$key"
+          if [[ -n "$UPDATE_MLDSA_PUBLIC_KEY" ]]; then
+            jq -er .caper_update.mldsa65_seed "$secret" >"$mldsa_seed"
+          fi
+          rm -f "$secret"
           # Ed25519 over the exact bytes; caper-updater verifies the same way.
           openssl pkeyutl -sign -rawin -inkey "$key" -in latest.json | base64 -w0 >latest.json.sig
           rm -f "$key"
@@ -951,8 +986,18 @@ jobs:
           base64 -d latest.json.sig >"$RUNNER_TEMP/latest.sig.bin"
           openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$RUNNER_TEMP/update-public.der" \
             -in latest.json -sigfile "$RUNNER_TEMP/latest.sig.bin"
+          manifest_assets=(latest.json latest.json.sig)
+          if [[ -n "$UPDATE_MLDSA_PUBLIC_KEY" ]]; then
+            updater="$RUNNER_TEMP/updater/caper-updater"
+            chmod +x "$updater"
+            "$updater" sign-mldsa --seed-file "$mldsa_seed" --manifest latest.json
+            rm -f "$mldsa_seed"
+            "$updater" verify-mldsa --mldsa-public-key "$UPDATE_MLDSA_PUBLIC_KEY" --manifest latest.json
+            manifest_assets+=(latest.json.mldsa65.sig)
+          fi
           cat latest.json
-          echo "RELEASE_ASSETS=$RELEASE_ASSETS ${patch_files[*]} latest.json latest.json.sig" >>"$GITHUB_ENV"
+          echo "RELEASE_ASSETS=$RELEASE_ASSETS ${patch_files[*]}" >>"$GITHUB_ENV"
+          echo "MANIFEST_ASSETS=${manifest_assets[*]}" >>"$GITHUB_ENV"
       - name: Replace the native-latest release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -962,13 +1007,19 @@ jobs:
           set -euo pipefail
           cd release
           read -r -a files <<<"$RELEASE_ASSETS"
+          manifest_files=()
+          if [[ -n "${MANIFEST_ASSETS:-}" ]]; then
+            read -r -a manifest_files <<<"$MANIFEST_ASSETS"
+          fi
           # Keep the release and its history available if publishing fails.
           # The tag moves through Git: the Releases API cannot create an older
           # tag with GITHUB_TOKEN when main's workflows changed during a build.
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             # Downloads first, then the manifest that points at them.
-            gh release upload "$RELEASE_TAG" --clobber "${files[@]:0:${#files[@]}-2}"
-            gh release upload "$RELEASE_TAG" --clobber latest.json latest.json.sig
+            gh release upload "$RELEASE_TAG" --clobber "${files[@]}"
+            if ((${#manifest_files[@]})); then
+              gh release upload "$RELEASE_TAG" --clobber "${manifest_files[@]}"
+            fi
             # GITHUB_TOKEN may not move a tag across workflow changes; the
             # manifest, not the tag, tells clients which build is current.
             git push origin "+$RELEASE_SHA:refs/tags/$RELEASE_TAG" \
@@ -977,7 +1028,7 @@ jobs:
           else
             git push origin "$RELEASE_SHA:refs/tags/$RELEASE_TAG"
             gh release create "$RELEASE_TAG" --verify-tag --prerelease --target "$RELEASE_SHA" \
-              --title "Caper apps (latest)" --notes-file notes.md "${files[@]}"
+              --title "Caper apps (latest)" --notes-file notes.md "${files[@]}" "${manifest_files[@]}"
           fi
       - name: Keep this build for future patches
         if: needs.resolve.outputs.update_public_key != ''
@@ -992,7 +1043,7 @@ jobs:
             Caper-macOS-Apple-Silicon.zip Caper-Windows-x64.zip Caper-Linux-x64.tar.gz
       - name: Remove signing material
         if: always()
-        run: rm -f "$RUNNER_TEMP/update-key.pem"
+        run: rm -f "$RUNNER_TEMP/update-key.pem" "$RUNNER_TEMP/update-mldsa65.seed" "$RUNNER_TEMP/update-secret.json"
 
   publish-intel:
     name: Add Intel Mac to native-latest
@@ -1010,6 +1061,10 @@ jobs:
         with:
           name: release-macos-Intel
           path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: caper-updater-linux-x64
+          path: ${{ runner.temp }}/updater
       - uses: ./.github/actions/update-patches
         if: needs.resolve.outputs.update_public_key != ''
         # Only means full downloads for Intel Macs.
@@ -1031,6 +1086,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
           UPDATE_PUBLIC_KEY: ${{ needs.resolve.outputs.update_public_key }}
+          UPDATE_MLDSA_PUBLIC_KEY: ${{ needs.resolve.outputs.update_mldsa65_public_key }}
         run: |
           set -euo pipefail
           cd release
@@ -1058,17 +1114,33 @@ jobs:
             --patches patches-macos-x64.json
           mapfile -t intel_patches < <(jq -r '.platforms["macos-x64"].patches[]?.url | sub(".*/"; "")' latest.json)
           if ((${#intel_patches[@]})); then gh release upload "$RELEASE_TAG" --clobber "${intel_patches[@]}"; fi
+          secret="$RUNNER_TEMP/update-secret.json"
           key="$RUNNER_TEMP/update-key.pem"
+          mldsa_seed="$RUNNER_TEMP/update-mldsa65.seed"
           umask 077
           aws secretsmanager get-secret-value --secret-id production/signing/release \
-            --query SecretString --output text | jq -r .caper_update.private_key_pem >"$key"
+            --query SecretString --output text >"$secret"
+          jq -er .caper_update.private_key_pem "$secret" >"$key"
+          if [[ -n "$UPDATE_MLDSA_PUBLIC_KEY" ]]; then
+            jq -er .caper_update.mldsa65_seed "$secret" >"$mldsa_seed"
+          fi
+          rm -f "$secret"
           openssl pkeyutl -sign -rawin -inkey "$key" -in latest.json | base64 -w0 >latest.json.sig
           rm -f "$key"
           base64 -d latest.json.sig >"$RUNNER_TEMP/latest.sig.bin"
           openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$RUNNER_TEMP/update-public.der" \
             -in latest.json -sigfile "$RUNNER_TEMP/latest.sig.bin"
+          manifest_assets=(latest.json latest.json.sig)
+          if [[ -n "$UPDATE_MLDSA_PUBLIC_KEY" ]]; then
+            updater="$RUNNER_TEMP/updater/caper-updater"
+            chmod +x "$updater"
+            "$updater" sign-mldsa --seed-file "$mldsa_seed" --manifest latest.json
+            rm -f "$mldsa_seed"
+            "$updater" verify-mldsa --mldsa-public-key "$UPDATE_MLDSA_PUBLIC_KEY" --manifest latest.json
+            manifest_assets+=(latest.json.mldsa65.sig)
+          fi
           cat latest.json
-          gh release upload "$RELEASE_TAG" --clobber latest.json latest.json.sig
+          gh release upload "$RELEASE_TAG" --clobber "${manifest_assets[@]}"
       - name: Keep this build for future patches
         if: needs.resolve.outputs.update_public_key != ''
         continue-on-error: true
@@ -1080,4 +1152,4 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/native-update-retain.sh" latest.json "$CAPER_BUILD_NUMBER" Caper-macOS-Intel.zip
       - name: Remove signing material
         if: always()
-        run: rm -f "$RUNNER_TEMP/update-key.pem"
+        run: rm -f "$RUNNER_TEMP/update-key.pem" "$RUNNER_TEMP/update-mldsa65.seed" "$RUNNER_TEMP/update-secret.json"

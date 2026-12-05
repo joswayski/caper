@@ -4591,19 +4591,22 @@ update on the next history load or reconnect.
 ### Desktop update metadata cache
 
 `GET https://caper.chat/api/updates/native` returns an envelope with `manifest`
-(base64 of the exact `latest.json` bytes) and `signature` (detached base64 Ed25519
-signature). It only fetches the fixed GitHub `native-latest` release; request
-parameters cannot select an upstream URL. The API keeps one in-memory entry for 60
-seconds **per process**, coalesces concurrent misses, bounds each upstream request
-to five seconds, and limits the manifest to 64 KiB and signature to 1 KiB.
-Successful responses send `Cache-Control: public, max-age=60` and `Age`. After a
-failed refresh the API returns `502` with `no-store` and waits 60 seconds before
-retrying; it never serves expired metadata.
+(base64 of the exact `latest.json` bytes), `signature` (detached base64 Ed25519
+signature), and, once configured, `mldsa65_signature` (detached base64 FIPS 204
+ML-DSA-65 signature from `latest.json.mldsa65.sig`). It only fetches the fixed
+GitHub `native-latest` release; request parameters cannot select an upstream
+URL. The API keeps one in-memory entry for 60 seconds **per process**, coalesces
+concurrent misses, bounds each upstream request to five seconds, and limits the
+manifest to 64 KiB, Ed25519 signature to 1 KiB, and ML-DSA-65 signature to
+8 KiB. Successful responses send `Cache-Control: public, max-age=60` and `Age`.
+After a failed refresh the API returns `502` with `no-store` and waits 60
+seconds before retrying; it never serves expired metadata.
 
 Desktop release builds check about 20 seconds after launch and every minute,
-verify the envelope's signature against their compiled-in public key, and fall
-back to GitHub's manifest/signature on errors, malformed data or signature
-mismatch. Manual checks are **Caper › Check for Updates…** on Mac and **User
+verify the envelope's signature(s) against their compiled-in public keys
+(requiring both Ed25519 and ML-DSA-65 when `CAPER_UPDATE_MLDSA_PUBLIC_KEY` was
+compiled in), and fall back to GitHub's manifest/signatures on errors, malformed
+data or signature mismatch. Manual checks are **Caper › Check for Updates…** on Mac and **User
 Settings › Settings… › Updates › Check for updates** on Windows/Linux; they share the
 automatic worker, restore a dismissed offer and report up-to-date/failure.
 Windows/Linux Settings and the Mac's up-to-date result show the installed version,
