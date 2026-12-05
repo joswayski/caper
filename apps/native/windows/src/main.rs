@@ -2927,20 +2927,42 @@ impl App {
     /// hovered or clicked there, as web's :hover and AppKit's rows
     /// (`MessageRow.isFrontmost`).
     pub(crate) fn covered(&self, x: f32, y: f32) -> bool {
-        [
-            self.gifs.as_ref().map(gifs::Picker::rect),
-            self.picker.as_ref().map(actions::Picker::rect),
-            self.menu.as_ref().map(overlay::Menu::rect),
-            self.dm_menu.is_some().then(|| self.dm_menu_rect()),
-            self.account_menu
-                .is_some()
-                .then(|| self.account_menu_rect()),
-            self.suggest_rects().map(|(popup, _)| popup),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|(l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
+        self.share_picker.is_some()
+            || [
+                self.gifs.as_ref().map(gifs::Picker::rect),
+                self.picker.as_ref().map(actions::Picker::rect),
+                self.menu.as_ref().map(overlay::Menu::rect),
+                self.dm_menu.is_some().then(|| self.dm_menu_rect()),
+                self.account_menu
+                    .is_some()
+                    .then(|| self.account_menu_rect()),
+                self.suggest_rects().map(|(popup, _)| popup),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|(l, t, w, h)| x >= l && x < l + w && y >= t && y < t + h)
             || self.on_profile_card(x, y)
+    }
+
+    /// Clears every underlying hover highlight when a full-window modal opens.
+    pub(crate) fn clear_hover_under_modal(&mut self) {
+        let pointer = self.pointer.take();
+        self.update_hover();
+        if self.history_hover() != self.hover_row {
+            self.need = true;
+        }
+        self.track_tool_hover();
+        self.track_reply_hover();
+        self.track_scheduled_hover();
+        self.track_quote_hover();
+        self.track_add_hover();
+        self.track_head_hover();
+        self.track_foot_hover();
+        self.track_jump_hover();
+        self.track_ring_hover();
+        self.track_card();
+        self.clear_thread_hover();
+        self.pointer = pointer;
     }
 
     /// The pointer moved to (x, y): every hover follows it. Panels that
@@ -3149,6 +3171,7 @@ impl App {
             || self.dialog.is_some()
             || self.viewer.is_some()
             || self.attachment_editor.is_some()
+            || self.share_picker.is_some()
             || self.jump_at(x, y)
         {
             return None;
@@ -3335,7 +3358,7 @@ impl App {
             return r;
         }
         if self.share_picker.is_some()
-            && let Some(r) = self.share_picker_input(msg, wp, x, y)
+            && let Some(r) = self.share_picker_input(msg, wp, lp, x, y)
         {
             return r;
         }
@@ -4002,7 +4025,7 @@ impl App {
         Some(LRESULT(0))
     }
 
-    fn track_leave(&mut self) {
+    pub(crate) fn track_leave(&mut self) {
         if self.tracking {
             return;
         }

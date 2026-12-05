@@ -2205,6 +2205,16 @@ impl App {
         }
     }
 
+    pub(crate) fn clear_thread_hover(&mut self) {
+        if let Some(t) = &mut self.thread
+            && t.hover_row.take().is_some()
+        {
+            self.dirty.thread = true;
+            self.need = true;
+        }
+        self.set_thread_hover(None);
+    }
+
     /// Input for the open thread. None leaves it to the normal handler.
     pub fn thread_input(
         &mut self,

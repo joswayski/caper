@@ -75,6 +75,7 @@ impl App {
             || self.viewer.is_some()
             || self.attachment_editor.is_some()
             || self.pins.is_some()
+            || self.share_picker.is_some()
             || self.profile.is_some()
             || self.menu.is_some()
             || self.picker.is_some()

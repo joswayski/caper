@@ -2656,6 +2656,11 @@ button.space-header .space-name {
   font-weight: 650;
 }
 
+.share-picker-tab:hover:not(:checked) {
+  background: @caper_surface_hover;
+  color: @caper_text;
+}
+
 .share-picker-tab:checked {
   background: @caper_surface_composer;
   color: @caper_text;
@@ -2669,7 +2674,13 @@ button.space-header .space-name {
   border: 1px solid @caper_border;
 }
 
-flowboxchild:selected .share-picker-card {
+flowboxchild:hover .share-picker-card {
+  background: @caper_surface_composer;
+  border-color: @caper_text_muted;
+}
+
+flowboxchild:selected .share-picker-card,
+flowboxchild:selected:hover .share-picker-card {
   border: 2px solid @caper_terracotta_bright;
   background: @caper_surface_composer;
 }
@@ -2682,6 +2693,30 @@ flowboxchild:selected .share-picker-card {
 .share-picker-footer {
   padding-top: 10px;
   border-top: 1px solid @caper_border;
+}
+
+.share-picker-audio {
+  padding: 4px 8px;
+  border-radius: 10px;
+}
+
+.share-picker-audio.interactive:hover {
+  background: @caper_surface_hover;
+}
+
+.share-picker-footer button.secondary {
+  background: @caper_surface;
+  color: @caper_text;
+  border: 1px solid @caper_border;
+  border-radius: 10px;
+  min-height: 36px;
+  padding: 0 14px;
+  font-weight: 650;
+}
+
+.share-picker-footer button.secondary:hover {
+  background: @caper_surface_hover;
+  border-color: @caper_text_muted;
 }
 
 .live-dot {

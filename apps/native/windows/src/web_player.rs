@@ -306,6 +306,7 @@ impl crate::App {
             || self.picker.is_some()
             || self.gifs.is_some()
             || self.settings.is_some()
+            || self.share_picker.is_some()
             || self.account_menu.is_some()
             || self.dm_menu.is_some()
             || self.card.is_some()

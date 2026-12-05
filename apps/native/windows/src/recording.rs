@@ -750,7 +750,9 @@ impl App {
         let mut before = windows_numerics::Matrix3x2::default();
         unsafe {
             dc.GetTransform(&mut before);
-            dc.SetTransform(&(windows_numerics::Matrix3x2::translation(0.0, 4.0 * (1.0 - shown)) * before));
+            dc.SetTransform(
+                &(windows_numerics::Matrix3x2::translation(0.0, 4.0 * (1.0 - shown)) * before),
+            );
             dc.PushLayer(
                 &D2D1_LAYER_PARAMETERS1 {
                     contentBounds: rect(0.0, 0.0, bw, 10_000.0),

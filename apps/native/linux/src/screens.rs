@@ -9,12 +9,13 @@ use super::{App, clear};
 use crate::images::Icon;
 use crate::ui::label;
 use caper_client::state::Phase;
-use caper_client::voice_media::screen_share::{self, ShareChoice, ShareSource, ShareThumbnail};
+use caper_client::voice_media::screen_share::{
+    LiveThumbnails, PickerKind, ShareChoice, ShareSource, ShareThumbnail,
+};
 use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How often a watched or local screen's picture is checked for a new frame.
@@ -215,6 +216,7 @@ impl App {
 
         let grid = gtk::FlowBox::new();
         grid.set_selection_mode(gtk::SelectionMode::Single);
+        grid.set_activate_on_single_click(false);
         grid.set_homogeneous(true);
         grid.set_row_spacing(10);
         grid.set_column_spacing(10);
@@ -228,7 +230,7 @@ impl App {
         scroller.set_child(Some(&grid));
         root.append(&scroller);
 
-        // Store per-choice thumbnail picture + detail label so async captures populate live.
+        // Store per-choice thumbnail picture + detail label so live captures update in place.
         type PickerCard = (usize, gtk::Picture, gtk::Label, gtk::Label);
         type CachedThumb = Option<(Option<ShareThumbnail>, String)>;
         let cards: Rc<RefCell<Vec<PickerCard>>> = Rc::new(RefCell::new(Vec::new()));
@@ -321,6 +323,8 @@ impl App {
                                 t.pixels.clone(),
                             )));
                             placeholder.set_visible(false);
+                        } else if cached_detail.contains("Minimized") {
+                            placeholder.set_label("Minimized");
                         } else {
                             placeholder.set_label("Preview unavailable");
                         }
@@ -332,6 +336,7 @@ impl App {
                     let child = gtk::FlowBoxChild::new();
                     child.set_child(Some(&tile));
                     child.set_widget_name(&idx.to_string());
+                    child.set_cursor_from_name(Some("pointer"));
                     grid.insert(&child, -1);
                     cards.borrow_mut().push((idx, picture, placeholder, detail));
                 }
@@ -347,10 +352,27 @@ impl App {
 
         populate(show_screens.get());
 
+        // Continuous live thumbnail capture while the picker stays open.
+        let (tx, rx) = async_channel::unbounded::<(usize, Option<ShareThumbnail>, String)>();
+        let sources: Vec<ShareSource> = choices.iter().map(|c| c.source.clone()).collect();
+        let initial_tab = if show_screens.get() {
+            PickerKind::Screens
+        } else {
+            PickerKind::Windows
+        };
+        let live: Rc<RefCell<Option<LiveThumbnails>>> =
+            Rc::new(RefCell::new(Some(LiveThumbnails::start(
+                sources,
+                initial_tab,
+                *selected.borrow(),
+                move |idx, thumb, detail| tx.send_blocking((idx, thumb, detail)).is_ok(),
+            ))));
+
         // Selection change & double-click activation.
         {
             let selected = selected.clone();
             let share_btn = share_btn.clone();
+            let live = live.clone();
             grid.connect_selected_children_changed(move |flow| {
                 let picked = flow
                     .selected_children()
@@ -358,6 +380,9 @@ impl App {
                     .and_then(|c| c.widget_name().parse::<usize>().ok());
                 *selected.borrow_mut() = picked;
                 share_btn.set_sensitive(picked.is_some());
+                if let Some(worker) = live.borrow().as_ref() {
+                    worker.set_selected(picked);
+                }
             });
         }
         {
@@ -385,20 +410,32 @@ impl App {
         {
             let populate = populate.clone();
             let show_screens = show_screens.clone();
+            let selected = selected.clone();
+            let live = live.clone();
             screens_tab.connect_toggled(move |btn| {
                 if btn.is_active() {
                     show_screens.set(true);
                     populate(true);
+                    if let Some(worker) = live.borrow().as_ref() {
+                        worker.set_tab(PickerKind::Screens);
+                        worker.set_selected(*selected.borrow());
+                    }
                 }
             });
         }
         {
             let populate = populate.clone();
             let show_screens = show_screens.clone();
+            let selected = selected.clone();
+            let live = live.clone();
             windows_tab.connect_toggled(move |btn| {
                 if btn.is_active() {
                     show_screens.set(false);
                     populate(false);
+                    if let Some(worker) = live.borrow().as_ref() {
+                        worker.set_tab(PickerKind::Windows);
+                        worker.set_selected(*selected.borrow());
+                    }
                 }
             });
         }
@@ -407,6 +444,7 @@ impl App {
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         footer.add_css_class("share-picker-footer");
         let audio_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        audio_box.add_css_class("share-picker-audio");
         audio_box.set_hexpand(true);
         audio_box.set_valign(gtk::Align::Center);
         audio_box.append(&audio_switch);
@@ -425,6 +463,16 @@ impl App {
         audio_text.append(&audio_title);
         audio_text.append(&audio_hint);
         audio_box.append(&audio_text);
+        if audio_supported {
+            audio_box.add_css_class("interactive");
+            audio_box.set_cursor_from_name(Some("pointer"));
+            let click = gtk::GestureClick::new();
+            let audio_switch = audio_switch.clone();
+            click.connect_released(move |_, _, _, _| {
+                audio_switch.set_active(!audio_switch.is_active());
+            });
+            audio_text.add_controller(click);
+        }
         footer.append(&audio_box);
 
         let cancel_btn = gtk::Button::with_label("Cancel");
@@ -483,39 +531,32 @@ impl App {
         });
         dialog.add_controller(keys);
 
-        // Capture thumbnails asynchronously on a background thread.
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = async_channel::unbounded::<(usize, Option<ShareThumbnail>, String)>();
-        let sources: Vec<(usize, ShareSource)> = choices
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (i, c.source.clone()))
-            .collect();
-        let stop = cancel.clone();
-        let _ = std::thread::Builder::new()
-            .name("caper-share-thumbs".into())
-            .spawn(move || {
-                for (index, source) in sources {
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let (thumb, detail) = screen_share::capture_thumbnail(&source, 320, 180);
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if tx.send_blocking((index, thumb, detail)).is_err() {
-                        break;
-                    }
-                }
-            });
         {
             let cards = cards.clone();
             let thumb_cache = thumb_cache.clone();
             glib::MainContext::default().spawn_local(async move {
                 while let Ok((idx, thumb, detail)) = rx.recv().await {
-                    if let Some(slot) = thumb_cache.borrow_mut().get_mut(idx) {
-                        *slot = Some((thumb.clone(), detail.clone()));
-                    }
+                    let minimized = detail.contains("Minimized");
+                    let had_thumb = if let Some(slot) = thumb_cache.borrow_mut().get_mut(idx) {
+                        let prev = slot.as_ref().and_then(|(t, _)| t.clone());
+                        let prev_detail = slot.as_ref().map(|(_, d)| d.clone()).unwrap_or_default();
+                        let next_thumb = if thumb.is_some() {
+                            thumb.clone()
+                        } else if minimized {
+                            None
+                        } else {
+                            prev.clone()
+                        };
+                        let next_detail = if detail.is_empty() {
+                            prev_detail
+                        } else {
+                            detail.clone()
+                        };
+                        *slot = Some((next_thumb, next_detail));
+                        prev.is_some()
+                    } else {
+                        false
+                    };
                     for (card_idx, picture, placeholder, detail_lbl) in cards.borrow().iter() {
                         if *card_idx != idx {
                             continue;
@@ -527,7 +568,11 @@ impl App {
                                 t.pixels.clone(),
                             )));
                             placeholder.set_visible(false);
-                        } else {
+                        } else if minimized {
+                            picture.set_paintable(gdk::Paintable::NONE);
+                            placeholder.set_label("Minimized");
+                            placeholder.set_visible(true);
+                        } else if !had_thumb {
                             placeholder.set_label("Preview unavailable");
                         }
                         if !detail.is_empty() {
@@ -537,9 +582,15 @@ impl App {
                 }
             });
         }
-        dialog.connect_close_request(move |_| {
-            cancel.store(true, Ordering::Release);
-            glib::Propagation::Proceed
+        {
+            let live = live.clone();
+            dialog.connect_close_request(move |_| {
+                live.borrow_mut().take();
+                glib::Propagation::Proceed
+            });
+        }
+        dialog.connect_destroy(move |_| {
+            live.borrow_mut().take();
         });
 
         dialog.set_child(Some(&root));

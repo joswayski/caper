@@ -722,6 +722,7 @@ impl App {
             || self.signin.is_some()
             || self.viewer.is_some()
             || self.settings.is_some()
+            || self.share_picker.is_some()
         {
             return;
         }

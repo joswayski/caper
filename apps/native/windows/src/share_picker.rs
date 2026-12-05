@@ -6,12 +6,12 @@ use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::overlay::Rect;
 use crate::theme::*;
-use crate::{App, WHEEL_STEP, text};
-use caper_client::voice_media::screen_share::{self, ShareChoice, ShareSource, ShareThumbnail};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::{App, WHEEL_STEP, WM_MOUSELEAVE, text};
+use caper_client::voice_media::screen_share::{
+    LiveThumbnails, PickerKind, ShareChoice, ShareSource, ShareThumbnail,
+};
 use std::sync::mpsc::{self, Receiver};
-use windows::Win32::Foundation::{LRESULT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
-/// Polls async thumbnail captures while the picker is open.
+/// Polls live thumbnail captures while the picker is open.
 pub const TIMER_SHARE_PICKER: usize = 28;
 
 const CARD_MAX_W: f32 = 720.0;
@@ -36,6 +36,15 @@ const CAPTION_H: f32 = 44.0;
 pub enum Tab {
     Screens,
     Windows,
+}
+
+impl Tab {
+    fn kind(self) -> PickerKind {
+        match self {
+            Self::Screens => PickerKind::Screens,
+            Self::Windows => PickerKind::Windows,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -71,7 +80,7 @@ pub struct Picker {
     pub audio_enabled: bool,
     card: Rect,
     body: Rect,
-    cancel: Arc<AtomicBool>,
+    live: LiveThumbnails,
     incoming: Option<Receiver<ThumbMsg>>,
 }
 
@@ -109,40 +118,21 @@ pub(crate) fn bgra_bitmap(
 }
 
 impl Picker {
-    fn new(choices: Vec<ShareChoice>, audio_supported: bool) -> Self {
+    fn new(choices: Vec<ShareChoice>, audio_supported: bool, preferred_tab: Option<Tab>) -> Self {
         let has_screens = choices
             .iter()
             .any(|c| matches!(c.source, ShareSource::Screen(_)));
-        let tab = if has_screens {
-            Tab::Screens
-        } else {
-            Tab::Windows
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel();
-        let sources: Vec<(usize, ShareSource)> = choices
+        let has_windows = choices
             .iter()
-            .enumerate()
-            .map(|(i, c)| (i, c.source.clone()))
-            .collect();
-        let stop = cancel.clone();
-        let _ = std::thread::Builder::new()
-            .name("caper-share-thumbs".into())
-            .spawn(move || {
-                for (index, source) in sources {
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let (thumb, detail) = screen_share::capture_thumbnail(&source, 320, 180);
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if tx.send((index, thumb, detail)).is_err() {
-                        break;
-                    }
-                }
-            });
-
+            .any(|c| matches!(c.source, ShareSource::Window(_)));
+        let tab = match preferred_tab {
+            Some(Tab::Screens) if has_screens => Tab::Screens,
+            Some(Tab::Windows) if has_windows => Tab::Windows,
+            _ if has_screens => Tab::Screens,
+            _ => Tab::Windows,
+        };
+        let (tx, rx) = mpsc::channel();
+        let sources: Vec<ShareSource> = choices.iter().map(|c| c.source.clone()).collect();
         let entries: Vec<Entry> = choices
             .into_iter()
             .map(|choice| Entry {
@@ -155,6 +145,10 @@ impl Picker {
             Tab::Screens => matches!(e.choice.source, ShareSource::Screen(_)),
             Tab::Windows => matches!(e.choice.source, ShareSource::Window(_)),
         });
+        let live =
+            LiveThumbnails::start(sources, tab.kind(), selected, move |idx, thumb, detail| {
+                tx.send((idx, thumb, detail)).is_ok()
+            });
 
         Self {
             entries,
@@ -168,8 +162,30 @@ impl Picker {
             audio_enabled: audio_supported,
             card: (0.0, 0.0, 0.0, 0.0),
             body: (0.0, 0.0, 0.0, 0.0),
-            cancel,
+            live,
             incoming: Some(rx),
+        }
+    }
+
+    fn set_tab(&mut self, tab: Tab, w: f32, h: f32) {
+        self.tab = tab;
+        self.scroll = 0.0;
+        self.selected = self.active_indices().first().copied();
+        self.relayout(w, h);
+        self.live.set_tab(tab.kind());
+        self.live.set_selected(self.selected);
+    }
+
+    fn select(&mut self, idx: Option<usize>) {
+        self.selected = idx;
+        self.live.set_selected(idx);
+    }
+
+    fn clickable(&self, part: Part) -> bool {
+        match part {
+            Part::AudioToggle => self.audio_supported,
+            Part::Share => self.selected.is_some(),
+            Part::Close | Part::Refresh | Part::Tab(_) | Part::Item(_) | Part::Cancel => true,
         }
     }
 
@@ -267,12 +283,15 @@ impl Picker {
                 Ok((idx, thumb, detail)) => {
                     if let Some(entry) = self.entries.get_mut(idx) {
                         entry.loaded = true;
+                        let minimized = detail.contains("Minimized");
                         if !detail.is_empty() {
                             entry.choice.detail = detail;
                         }
                         if let Some(t) = thumb {
                             entry.thumb = bgra_bitmap(dc, t.width, t.height, &t.pixels)
                                 .map(|bmp| (t.width, t.height, bmp));
+                        } else if minimized {
+                            entry.thumb = None;
                         }
                         changed = true;
                     }
@@ -323,9 +342,10 @@ impl Picker {
                 Some((x, y, tw, th))
             }
             Part::AudioToggle => {
+                let left = cx + PAD - 6.0;
                 let right = cx + cw - PAD - 92.0 - 8.0 - 84.0 - 12.0;
-                let w = (right - (cx + PAD)).max(120.0);
-                Some((cx + PAD, foot_y + 11.0, w, FOOT_H - 22.0))
+                let w = (right - left).max(120.0);
+                Some((left, foot_y + 11.0, w, FOOT_H - 22.0))
             }
             Part::Cancel => Some((
                 cx + cw - PAD - 92.0 - 8.0 - 84.0,
@@ -382,10 +402,8 @@ impl Picker {
 
     fn draw(&self, g: &Gfx, dc: &ID2D1DeviceContext) -> Result<()> {
         let (scrim_hex, scrim_alpha) = scrim();
-        let scrim_brush =
-            unsafe { dc.CreateSolidColorBrush(&gfx::color(scrim_hex, scrim_alpha), None)? };
         unsafe {
-            dc.FillRectangle(&rect(0.0, 0.0, 1e5, 1e5), &scrim_brush);
+            dc.Clear(Some(&gfx::color(scrim_hex, scrim_alpha)));
         }
 
         let (cx, cy, cw, ch) = self.card;
@@ -421,15 +439,19 @@ impl Picker {
 
         for (part, icon) in [(Part::Refresh, Icon::Retry), (Part::Close, Icon::Close)] {
             if let Some((bx, by, bw, bh)) = self.part_rect(part) {
-                let on = self.hover == Some(part);
-                if on {
-                    fill_round(dc, rect(bx, by, bx + bw, by + bh), RADIUS, &g.brushes.hover);
+                let hovered = self.hover == Some(part);
+                let pressed = hovered && self.pressed == Some(part);
+                let r = rect(bx, by, bx + bw, by + bh);
+                if pressed {
+                    fill_round(dc, r, RADIUS, &g.brushes.pressed);
+                } else if hovered {
+                    fill_round(dc, r, RADIUS, &g.brushes.hover);
                 }
                 icons::draw(
                     dc,
                     icon,
                     rect(bx + 6.0, by + 6.0, bx + bw - 6.0, by + bh - 6.0),
-                    if on {
+                    if hovered {
                         crate::theme::text()
                     } else {
                         crate::theme::text_muted()
@@ -455,10 +477,13 @@ impl Picker {
             if let Some((tx, ty, tw, th)) = self.part_rect(Part::Tab(tab)) {
                 let active = self.tab == tab;
                 let hovered = self.hover == Some(Part::Tab(tab));
+                let pressed = hovered && self.pressed == Some(Part::Tab(tab));
                 let r = rect(tx, ty, tx + tw, ty + th);
                 if active {
                     fill_round(dc, r, RADIUS_ITEM, &g.brushes.composer);
                     stroke_round(dc, r, RADIUS_ITEM, &g.brushes.border);
+                } else if pressed {
+                    fill_round(dc, r, RADIUS_ITEM, &g.brushes.pressed);
                 } else if hovered {
                     fill_round(dc, r, RADIUS_ITEM, &g.brushes.hover);
                 }
@@ -525,12 +550,15 @@ impl Picker {
                 let entry = &self.entries[entry_idx];
                 let selected = self.selected == Some(entry_idx);
                 let hovered = self.hover == Some(Part::Item(slot));
+                let pressed = hovered && self.pressed == Some(Part::Item(slot));
                 let tile_r = rect(tx, ty, tx + tw, ty + th);
                 fill_round(
                     dc,
                     tile_r,
                     RADIUS_CARD - 4.0,
-                    if hovered || selected {
+                    if pressed && !selected {
+                        &g.brushes.pressed
+                    } else if hovered || selected {
                         &g.brushes.composer
                     } else {
                         &g.brushes.surface
@@ -709,15 +737,18 @@ impl Picker {
         if let Some((ax, ay, aw, ah)) = self.part_rect(Part::AudioToggle) {
             let on = self.audio_supported && self.audio_enabled;
             let hovered = self.hover == Some(Part::AudioToggle) && self.audio_supported;
-            if hovered {
+            let pressed = hovered && self.pressed == Some(Part::AudioToggle);
+            if pressed {
                 fill_round(
                     dc,
-                    rect(ax - 6.0, ay, ax + aw, ay + ah),
+                    rect(ax, ay, ax + aw, ay + ah),
                     RADIUS,
-                    &g.brushes.hover,
+                    &g.brushes.pressed,
                 );
+            } else if hovered {
+                fill_round(dc, rect(ax, ay, ax + aw, ay + ah), RADIUS, &g.brushes.hover);
             }
-            let sw_x = ax;
+            let sw_x = ax + 6.0;
             let sw_y = ay + (ah - 20.0) / 2.0;
             let sw_r = rect(sw_x, sw_y, sw_x + 36.0, sw_y + 20.0);
             let track_brush = g.solid(if on { terracotta() } else { border() })?;
@@ -742,7 +773,7 @@ impl Picker {
             );
 
             let lx = icon_x + 22.0;
-            let lw = (aw - (lx - ax)).max(40.0);
+            let lw = (ax + aw - 6.0 - lx).max(40.0);
             let title = g.layout(&gfx::wide("Share audio"), &g.formats.direct_name, lw)?;
             text::draw(
                 dc,
@@ -784,13 +815,26 @@ impl Picker {
 
         // Footer right: Cancel + Share buttons.
         if let Some((bx, by, bw, bh)) = self.part_rect(Part::Cancel) {
+            let hovered = self.hover == Some(Part::Cancel);
+            let pressed = hovered && self.pressed == Some(Part::Cancel);
             let r = rect(bx, by, bx + bw, by + bh);
-            if self.hover == Some(Part::Cancel) {
+            if pressed {
+                fill_round(dc, r, RADIUS, &g.brushes.pressed);
+            } else if hovered {
                 fill_round(dc, r, RADIUS, &g.brushes.hover);
             } else {
                 fill_round(dc, r, RADIUS, &g.brushes.surface);
             }
-            stroke_round(dc, r, RADIUS, &g.brushes.border);
+            stroke_round(
+                dc,
+                r,
+                RADIUS,
+                if hovered {
+                    &g.brushes.muted
+                } else {
+                    &g.brushes.border
+                },
+            );
             let l = g.layout(&gfx::wide("Cancel"), &g.formats.button, bw)?;
             let m = gfx::metrics(&l);
             text::draw(
@@ -834,31 +878,33 @@ impl Picker {
     }
 }
 
-impl Drop for Picker {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release);
-    }
-}
-
 impl App {
     /// Opens the visual screen/window picker modal.
     pub fn open_share_picker(&mut self) {
+        let preferred_tab = self.share_picker.as_ref().map(|p| p.tab);
         let choices = self.share_choices();
         if choices.is_empty() {
             self.share_screen(None, true);
             return;
         }
+        self.close_menu();
+        self.close_dialog();
+        self.close_picker();
+        self.close_gifs(false);
+        self.set_composer_focus(false);
         let audio_supported = self
             .live
             .as_ref()
             .is_some_and(|l| l.voice.supports_screen_audio());
-        let mut picker = Picker::new(choices, audio_supported);
+        let mut picker = Picker::new(choices, audio_supported, preferred_tab);
         picker.relayout(self.w, self.h);
+        picker.hover = self.pointer.and_then(|(px, py)| picker.hit(px, py));
         self.share_picker = Some(picker);
+        self.clear_hover_under_modal();
         self.dirty.share_picker = true;
         self.need = true;
         unsafe {
-            SetTimer(Some(self.hwnd), TIMER_SHARE_PICKER, 40, None);
+            SetTimer(Some(self.hwnd), TIMER_SHARE_PICKER, 50, None);
         }
     }
 
@@ -866,6 +912,9 @@ impl App {
         if self.share_picker.take().is_some() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_SHARE_PICKER);
+            }
+            if let Some((x, y)) = self.pointer {
+                self.track_pointer(x, y);
             }
             self.dirty.share_picker = true;
             self.need = true;
@@ -875,6 +924,7 @@ impl App {
     pub fn share_picker_changed(&mut self) {
         if let Some(p) = &mut self.share_picker {
             p.relayout(self.w, self.h);
+            p.hover = self.pointer.and_then(|(px, py)| p.hit(px, py));
             self.dirty.share_picker = true;
             self.need = true;
         }
@@ -911,9 +961,17 @@ impl App {
         &mut self,
         msg: u32,
         wp: WPARAM,
+        lp: LPARAM,
         x: f32,
         y: f32,
     ) -> Option<Option<LRESULT>> {
+        if self.share_picker.is_none() {
+            return None;
+        }
+        if msg == WM_MOUSEMOVE {
+            self.track_leave();
+            self.pointer = Some((x, y));
+        }
         let p = self.share_picker.as_mut()?;
         match msg {
             WM_MOUSEMOVE => {
@@ -924,6 +982,35 @@ impl App {
                     self.need = true;
                 }
                 Some(Some(LRESULT(0)))
+            }
+            WM_MOUSELEAVE => {
+                self.tracking = false;
+                self.pointer = None;
+                if p.hover.take().is_some() {
+                    self.dirty.share_picker = true;
+                    self.need = true;
+                }
+                Some(Some(LRESULT(0)))
+            }
+            WM_SETCURSOR => {
+                if (lp.0 & 0xffff) as u32 != HTCLIENT {
+                    if p.hover.take().is_some() {
+                        self.dirty.share_picker = true;
+                        self.need = true;
+                    }
+                    return Some(None);
+                }
+                let hit = p.hit(x, y);
+                if hit != p.hover {
+                    p.hover = hit;
+                    self.dirty.share_picker = true;
+                    self.need = true;
+                }
+                let hand = hit.is_some_and(|part| p.clickable(part));
+                unsafe {
+                    SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).ok());
+                }
+                Some(Some(LRESULT(1)))
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16;
@@ -943,7 +1030,7 @@ impl App {
                 if let Some(Part::Item(slot)) = hit {
                     let indices = p.active_indices();
                     if let Some(&idx) = indices.get(slot) {
-                        p.selected = Some(idx);
+                        p.select(Some(idx));
                     }
                 }
                 self.dirty.share_picker = true;
@@ -951,12 +1038,16 @@ impl App {
                 Some(Some(LRESULT(0)))
             }
             WM_LBUTTONDBLCLK => {
-                if let Some(Part::Item(slot)) = p.hit(x, y) {
-                    let indices = p.active_indices();
-                    if let Some(&idx) = indices.get(slot) {
-                        p.selected = Some(idx);
-                        self.confirm_share_picker();
+                match p.hit(x, y) {
+                    Some(Part::Item(slot)) => {
+                        let indices = p.active_indices();
+                        if let Some(&idx) = indices.get(slot) {
+                            p.select(Some(idx));
+                            self.confirm_share_picker();
+                        }
                     }
+                    Some(_) => return self.share_picker_input(WM_LBUTTONDOWN, wp, lp, x, y),
+                    None => {}
                 }
                 Some(Some(LRESULT(0)))
             }
@@ -974,10 +1065,8 @@ impl App {
                             return Some(Some(LRESULT(0)));
                         }
                         Some(Part::Tab(tab)) if p.tab != tab => {
-                            p.tab = tab;
-                            p.scroll = 0.0;
-                            p.selected = p.active_indices().first().copied();
-                            p.relayout(self.w, self.h);
+                            p.set_tab(tab, self.w, self.h);
+                            p.hover = p.hit(x, y);
                         }
                         Some(Part::AudioToggle) if p.audio_supported => {
                             p.audio_enabled = !p.audio_enabled;
@@ -993,6 +1082,13 @@ impl App {
                 self.need = true;
                 Some(Some(LRESULT(0)))
             }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                if p.pressed.take().is_some() {
+                    self.dirty.share_picker = true;
+                    self.need = true;
+                }
+                Some(Some(LRESULT(0)))
+            }
             WM_KEYDOWN => {
                 let key = VIRTUAL_KEY(wp.0 as u16);
                 match key {
@@ -1004,10 +1100,8 @@ impl App {
                         } else {
                             Tab::Screens
                         };
-                        p.tab = next;
-                        p.scroll = 0.0;
-                        p.selected = p.active_indices().first().copied();
-                        p.relayout(self.w, self.h);
+                        p.set_tab(next, self.w, self.h);
+                        p.hover = self.pointer.and_then(|(px, py)| p.hit(px, py));
                         self.dirty.share_picker = true;
                         self.need = true;
                     }
@@ -1025,7 +1119,7 @@ impl App {
                                 VK_UP => cur.saturating_sub(cols),
                                 _ => (cur + cols).min(indices.len() - 1),
                             };
-                            p.selected = Some(indices[next]);
+                            p.select(Some(indices[next]));
                             p.ensure_visible(next);
                             self.dirty.share_picker = true;
                             self.need = true;
@@ -1035,7 +1129,8 @@ impl App {
                 }
                 Some(Some(LRESULT(0)))
             }
-            WM_RBUTTONDOWN | WM_RBUTTONUP | WM_CONTEXTMENU | WM_CHAR => Some(Some(LRESULT(0))),
+            WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MOUSEHWHEEL
+            | WM_CONTEXTMENU | WM_CHAR => Some(Some(LRESULT(0))),
             _ => None,
         }
     }
