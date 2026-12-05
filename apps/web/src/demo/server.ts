@@ -19,20 +19,7 @@ import type {
   SpaceLimits,
   UnreadSpace,
 } from "../spaces/client";
-import {
-  channels,
-  directs,
-  initialOnline,
-  initialVoice,
-  loopSeconds,
-  ME,
-  meme,
-  people,
-  seed,
-  spaces,
-  steps,
-  type Step,
-} from "./scenario";
+import { pickShow, shows, type DemoPerson, type ShowScenario, type Step } from "./scenario";
 
 type Json = Record<string, unknown> | unknown[];
 type Listener = (event: object) => void;
@@ -46,20 +33,32 @@ interface ChannelLog {
   events: { seq: bigint; event: object }[];
 }
 
+interface ShowRuntime {
+  readonly show: ShowScenario;
+  readonly mainChannelId: string;
+  readonly refs: Map<string, string>;
+  voice: number[];
+  online: Set<number>;
+  voiceRevision: number;
+  voiceStartedAt: number;
+  loop: number;
+  phase: number;
+  nextStep: number;
+  readonly typing: Map<number, ReturnType<typeof setTimeout>>;
+}
+
 const limits: SpaceLimits = { ownedSpaces: 20, totalSpaces: 100, channelsPerSpace: 100 };
 
-function author(index: number): ChatAuthor {
-  const person = people[index];
+function authorOf(person: DemoPerson): ChatAuthor {
   return { id: person.id, name: person.displayName, avatarId: person.avatarId, isGuest: false };
 }
 
-function member(index: number): Member {
-  const person = people[index];
-  return { ...person, owner: index === ME };
+function memberOf(person: DemoPerson, owner: boolean): Member {
+  return { ...person, owner };
 }
 
-function person(index: number): Person {
-  return { ...people[index] };
+function personOf(person: DemoPerson): Person {
+  return { ...person };
 }
 
 function json(body: Json | object, status = 200) {
@@ -69,52 +68,66 @@ function json(body: Json | object, status = 200) {
 const demoOnly = () => json({ error: "This is a demo. Sign in to use Caper for real." }, 403);
 
 export class DemoServer {
+  readonly activeShow: ShowScenario;
+  private readonly runtimes: ShowRuntime[];
+  private readonly activeRuntime: ShowRuntime;
+  private readonly spaceToRuntime = new Map<string, ShowRuntime>();
+  private readonly channelToRuntime = new Map<string, ShowRuntime>();
   private readonly logs = new Map<string, ChannelLog>();
   private readonly listeners = new Map<string, Set<Listener>>();
-  private readonly refs = new Map<string, string>();
   private readonly origin: string;
   private ids = 0;
   private typingRevision = 0;
-  private voice: number[] = [...initialVoice];
-  private online = new Set<number>(initialOnline);
-  private voiceRevision = 0;
-  private voiceStartedAt = Date.now() - 23 * MINUTE;
-  private loop = 0;
-  private phase = 0;
-  private nextStep = 0;
   private timer?: ReturnType<typeof setInterval>;
   private lastTick = 0;
   private paused = false;
-  private readonly typing = new Map<number, ReturnType<typeof setTimeout>>();
 
-  constructor(origin: string) {
+  constructor(origin: string, showSlug?: string) {
     this.origin = origin;
-    for (const channel of Object.values(channels))
-      this.logs.set(channel.id, { seq: 0n, messages: new Map(), events: [] });
+    this.activeShow = pickShow(showSlug);
+    const ordered = [this.activeShow, ...shows.filter((show) => show !== this.activeShow)];
     const now = Date.now();
-    for (const post of seed) {
-      const message = this.append(channels[post.channel].id, {
-        author: author(post.person),
-        text: post.text,
-        createdAt: new Date(now - post.minutesAgo * MINUTE).toISOString(),
-        image: post.meme,
-      });
-      if (post.ref) this.refs.set(post.ref, message.id);
-      for (const [emoji, by] of post.reactions ?? []) for (const index of by) this.react(message.id, index, emoji);
-      if (post.pinnedBy !== undefined) this.pin(message.id, post.pinnedBy);
-      for (const reply of post.replies ?? []) this.reply(message.id, reply.person, reply.text);
+
+    this.runtimes = ordered.map((show) => {
+      const runtime: ShowRuntime = {
+        show,
+        mainChannelId: show.channels[0]!.id,
+        refs: new Map(),
+        voice: [...show.initialVoice],
+        online: new Set(show.initialOnline),
+        voiceRevision: 0,
+        voiceStartedAt: now - 23 * MINUTE,
+        loop: 0,
+        phase: 0,
+        nextStep: 0,
+        typing: new Map(),
+      };
+      this.spaceToRuntime.set(show.space.id, runtime);
+      for (const channel of show.channels) {
+        this.channelToRuntime.set(channel.id, runtime);
+        this.logs.set(channel.id, { seq: 0n, messages: new Map(), events: [] });
+      }
+      return runtime;
+    });
+    this.activeRuntime = this.runtimes[0]!;
+
+    for (const runtime of this.runtimes) {
+      const { show } = runtime;
+      for (const post of show.seed) {
+        const channel = show.channels[post.channel]!;
+        const message = this.append(channel.id, {
+          author: authorOf(show.people[post.person]!),
+          text: post.text,
+          createdAt: new Date(now - post.minutesAgo * MINUTE).toISOString(),
+        });
+        if (post.ref) runtime.refs.set(post.ref, message.id);
+        for (const [emoji, by] of post.reactions ?? []) {
+          for (const index of by) this.react(runtime, message.id, index, emoji);
+        }
+        if (post.pinnedBy !== undefined) this.pin(runtime, message.id, post.pinnedBy);
+        for (const reply of post.replies ?? []) this.reply(runtime, message.id, reply.person, reply.text);
+      }
     }
-    // Other spaces have a little history so their unread counts are real.
-    this.append(channels.iced.id, {
-      author: author(4),
-      text: "@maya you have to see this",
-      createdAt: new Date(now - 9 * MINUTE).toISOString(),
-    });
-    this.append(channels.smackdown.id, {
-      author: author(5),
-      text: "rematch tonight?",
-      createdAt: new Date(now - 4 * MINUTE).toISOString(),
-    });
   }
 
   // ---- Scenario clock ---------------------------------------------------
@@ -136,96 +149,106 @@ export class DemoServer {
     const elapsed = (now - this.lastTick) / 1000;
     this.lastTick = now;
     if (this.paused || document.hidden) return;
-    this.phase += Math.min(elapsed, 0.5);
-    while (true) {
-      const step = steps[this.nextStep];
-      const typingAt = step && "post" in step ? step.at - this.typingLead(step) : undefined;
-      if (step && typingAt !== undefined && typingAt <= this.phase) this.startTyping(step);
-      if (!step || step.at > this.phase) break;
-      this.run(step);
-      this.nextStep++;
+    const dt = Math.min(elapsed, 0.5);
+    for (const runtime of this.runtimes) {
+      const subscribed = (this.listeners.get(`chat:${runtime.mainChannelId}`)?.size ?? 0) > 0;
+      if (!subscribed) continue;
+      this.advance(runtime, dt);
     }
-    if (this.phase >= loopSeconds) {
-      this.phase -= loopSeconds;
-      this.nextStep = 0;
-      this.loop++;
+  }
+
+  private advance(runtime: ShowRuntime, dt: number) {
+    const { show } = runtime;
+    runtime.phase += dt;
+    while (true) {
+      const step = show.steps[runtime.nextStep];
+      const typingAt = step && "post" in step ? step.at - this.typingLead(step) : undefined;
+      if (step && typingAt !== undefined && typingAt <= runtime.phase) this.startTyping(runtime, step);
+      if (!step || step.at > runtime.phase) break;
+      this.run(runtime, step);
+      runtime.nextStep++;
+    }
+    if (runtime.phase >= show.loopSeconds) {
+      runtime.phase -= show.loopSeconds;
+      runtime.nextStep = 0;
+      runtime.loop++;
     }
   }
 
   private typingLead(step: Step) {
     if (!("post" in step)) return 0;
-    return Math.min(2.4, 0.9 + step.post.text.length / 40);
+    return Math.min(2.2, 0.8 + step.post.text.length / 45);
   }
 
-  private startTyping(step: Step) {
+  private startTyping(runtime: ShowRuntime, step: Step) {
     if (!("post" in step)) return;
     const who = step.post.person;
-    if (this.typing.has(who) || this.voice.includes(who)) return;
-    this.sendTyping(who, true);
-    this.typing.set(
+    if (runtime.typing.has(who) || runtime.voice.includes(who)) return;
+    this.sendTyping(runtime, who, true);
+    runtime.typing.set(
       who,
-      setTimeout(() => this.typing.delete(who), 6_000),
+      setTimeout(() => runtime.typing.delete(who), 6_000),
     );
   }
 
-  private sendTyping(index: number, typing: boolean) {
-    this.emit(`chat:${channels.general.id}`, {
+  private sendTyping(runtime: ShowRuntime, index: number, typing: boolean) {
+    this.emit(`chat:${runtime.mainChannelId}`, {
       type: "typing.updated",
-      channelId: channels.general.id,
-      author: author(index),
+      channelId: runtime.mainChannelId,
+      author: authorOf(runtime.show.people[index]!),
       typing,
       revision: String(++this.typingRevision),
     });
   }
 
-  private run(step: Step) {
+  private run(runtime: ShowRuntime, step: Step) {
+    const { show, mainChannelId } = runtime;
     if ("post" in step) {
       const { person: who, text, ref, forward } = step.post;
-      if (this.typing.has(who)) {
-        clearTimeout(this.typing.get(who));
-        this.typing.delete(who);
-        this.sendTyping(who, false);
+      if (runtime.typing.has(who)) {
+        clearTimeout(runtime.typing.get(who));
+        runtime.typing.delete(who);
+        this.sendTyping(runtime, who, false);
       }
-      const original = forward ? this.messageByRef(forward) : undefined;
-      const message = this.append(channels.general.id, {
-        author: author(who),
+      const original = forward ? this.messageByRef(runtime, forward) : undefined;
+      const message = this.append(mainChannelId, {
+        author: authorOf(show.people[who]!),
         text,
-        image: step.post.meme,
         forward: original,
       });
-      if (ref) this.refs.set(ref, message.id);
+      if (ref) runtime.refs.set(ref, message.id);
     } else if ("react" in step) {
-      const id = this.refs.get(step.react.ref);
-      if (id) this.react(id, step.react.person, step.react.emoji);
+      const id = runtime.refs.get(step.react.ref);
+      if (id) this.react(runtime, id, step.react.person, step.react.emoji);
     } else if ("reply" in step) {
-      const id = this.refs.get(step.reply.ref);
-      if (id) this.reply(id, step.reply.person, step.reply.text);
+      const id = runtime.refs.get(step.reply.ref);
+      if (id) this.reply(runtime, id, step.reply.person, step.reply.text);
     } else if ("edit" in step) {
-      const id = this.refs.get(step.edit.ref);
-      if (id && this.loop === 0) this.edit(id, step.edit.text);
+      const id = runtime.refs.get(step.edit.ref);
+      if (id && runtime.loop === 0) this.edit(id, step.edit.text);
     } else if ("voice" in step) {
       const { person: who, joined } = step.voice;
-      this.voice = joined
-        ? [...this.voice.filter((index) => index !== who), who]
-        : this.voice.filter((index) => index !== who);
-      if (joined) this.online.add(who);
-      this.voiceRevision++;
-      this.emit(`media:${channels.general.id}`, this.mediaSnapshot());
-      this.emit(`presence:${spaces.caper.id}`, this.presenceSnapshot());
+      runtime.voice = joined
+        ? [...runtime.voice.filter((index) => index !== who), who]
+        : runtime.voice.filter((index) => index !== who);
+      if (joined) runtime.online.add(who);
+      runtime.voiceRevision++;
+      this.emit(`media:${mainChannelId}`, this.mediaSnapshot(runtime));
+      this.emit(`presence:${show.space.id}`, this.presenceSnapshot(runtime));
     } else if ("presence" in step) {
-      if (step.presence.online) this.online.add(step.presence.person);
-      else this.online.delete(step.presence.person);
-      this.emit(`presence:${spaces.caper.id}`, this.presenceSnapshot());
+      if (step.presence.online) runtime.online.add(step.presence.person);
+      else runtime.online.delete(step.presence.person);
+      this.emit(`presence:${show.space.id}`, this.presenceSnapshot(runtime));
     }
   }
 
   // ---- Chat store -------------------------------------------------------
 
-  private messageByRef(ref: string) {
-    const id = this.refs.get(ref);
+  private messageByRef(runtime: ShowRuntime, ref: string) {
+    const id = runtime.refs.get(ref);
     if (!id) return undefined;
-    for (const log of this.logs.values()) {
-      const message = log.messages.get(id);
+    for (const channel of runtime.show.channels) {
+      const message = this.logs.get(channel.id)?.messages.get(id);
       if (message) return message;
     }
   }
@@ -254,7 +277,6 @@ export class DemoServer {
       author: ChatAuthor;
       text: string;
       createdAt?: string;
-      image?: boolean;
       forward?: ChatMessage;
       threadRootId?: string;
     },
@@ -271,24 +293,6 @@ export class DemoServer {
         version: 1,
         type: "text",
         text: input.text,
-        ...(input.image
-          ? {
-              attachments: [
-                {
-                  id: `${id}a`,
-                  kind: "image",
-                  contentType: "image/webp",
-                  name: meme.name,
-                  size: 24_000,
-                  width: meme.width,
-                  height: meme.height,
-                  status: "ready",
-                  url: `${this.origin}${meme.path}`,
-                  previewUrl: `${this.origin}${meme.path}`,
-                },
-              ],
-            }
-          : {}),
       },
       createdAt: input.createdAt ?? new Date().toISOString(),
       clientMessageId: crypto.randomUUID(),
@@ -307,10 +311,10 @@ export class DemoServer {
     }
   }
 
-  private react(id: string, index: number, emoji: string, active = true) {
+  private react(runtime: ShowRuntime, id: string, index: number, emoji: string, active = true) {
     const found = this.find(id);
     if (!found) return;
-    const who = people[index].id;
+    const who = runtime.show.people[index]!.id;
     const reactions: ChatReaction[] = (found.message.reactions ?? [])
       .map((item) => ({ ...item, authorIds: item.authorIds.filter((author) => author !== who) }))
       .filter((item) => item.authorIds.length || item.emoji === emoji);
@@ -338,13 +342,13 @@ export class DemoServer {
     return event;
   }
 
-  private pin(id: string, index: number) {
+  private pin(runtime: ShowRuntime, id: string, index: number) {
     const found = this.find(id);
     if (!found) return;
     this.sequenced(found.channelId, (seq) => {
       const message = {
         ...found.message,
-        pin: { author: author(index), createdAt: new Date().toISOString() },
+        pin: { author: authorOf(runtime.show.people[index]!), createdAt: new Date().toISOString() },
         pinSeq: seq,
       };
       found.log.messages.set(id, message);
@@ -368,14 +372,15 @@ export class DemoServer {
     });
   }
 
-  private reply(rootId: string, index: number, text: string) {
+  private reply(runtime: ShowRuntime, rootId: string, index: number, text: string) {
     const found = this.find(rootId);
     if (!found) return;
     const replies = [...found.log.messages.values()].filter((message) => message.threadRootId === rootId);
+    const person = authorOf(runtime.show.people[index]!);
     const participants = [
-      ...new Map([...replies.map((reply) => reply.author), author(index)].map((who) => [who.id, who])).values(),
+      ...new Map([...replies.map((reply) => reply.author), person].map((who) => [who.id, who])).values(),
     ];
-    const reply = this.append(found.channelId, { author: author(index), text, threadRootId: rootId });
+    const reply = this.append(found.channelId, { author: person, text, threadRootId: rootId });
     const thread = { replyCount: replies.length + 1, participants, seq: reply.seq };
     // The root carries the summary in history; the reply carries it live.
     found.log.messages.set(rootId, { ...this.find(rootId)!.message, thread });
@@ -386,8 +391,9 @@ export class DemoServer {
 
   private history(channelId: string, after?: string): GeneralChatHistory {
     const log = this.log(channelId);
-    const channel = Object.values(channels).find((item) => item.id === channelId)!;
-    const space = Object.values(spaces).find((item) => item.id === channel.spaceId)!;
+    const runtime = this.channelToRuntime.get(channelId)!;
+    const channel = runtime.show.channels.find((item) => item.id === channelId)!;
+    const space = runtime.show.space;
     const main = [...log.messages.values()].filter(
       (message) => !message.threadRootId && (after === undefined || BigInt(message.seq) > BigInt(after)),
     );
@@ -412,29 +418,32 @@ export class DemoServer {
 
   // ---- Voice and presence ------------------------------------------------
 
-  private mediaSnapshot() {
-    if (!this.voice.length) this.voiceStartedAt = Date.now();
-    const participants: Omit<Participant, "tracks">[] = this.voice.map((index) => ({
-      id: people[index].id,
-      name: people[index].displayName,
-      avatarId: people[index].avatarId,
-      muted: false,
-      deafened: false,
-    }));
+  private mediaSnapshot(runtime: ShowRuntime) {
+    if (!runtime.voice.length) runtime.voiceStartedAt = Date.now();
+    const participants: Omit<Participant, "tracks">[] = runtime.voice.map((index) => {
+      const person = runtime.show.people[index]!;
+      return {
+        id: person.id,
+        name: person.displayName,
+        avatarId: person.avatarId,
+        muted: false,
+        deafened: false,
+      };
+    });
     return {
       type: "snapshot",
-      revision: this.voiceRevision,
+      revision: runtime.voiceRevision,
       participants,
-      sessionStartedAt: participants.length ? this.voiceStartedAt : null,
+      sessionStartedAt: participants.length ? runtime.voiceStartedAt : null,
     };
   }
 
-  private presenceSnapshot() {
+  private presenceSnapshot(runtime: ShowRuntime) {
     return {
       type: "snapshot",
-      members: people.map((item, index) => ({
+      members: runtime.show.people.map((item, index) => ({
         userId: item.id,
-        status: this.online.has(index) ? "online" : "offline",
+        status: runtime.online.has(index) ? "online" : "offline",
       })),
     };
   }
@@ -453,13 +462,15 @@ export class DemoServer {
       else initial.push(...log.events.filter((item) => item.seq > after).map((item) => item.event));
       initial.push({ type: "ready", cursor: log.seq.toString() });
     } else if (request.kind === "media") {
+      const runtime = request.channelId ? this.channelToRuntime.get(request.channelId) : undefined;
       initial.push(
-        request.channelId === channels.general.id
-          ? this.mediaSnapshot()
+        runtime && request.channelId === runtime.mainChannelId
+          ? this.mediaSnapshot(runtime)
           : { type: "snapshot", revision: 0, participants: [] },
       );
     } else if (request.kind === "presence") {
-      initial.push(this.presenceSnapshot());
+      const runtime = (request.spaceId ? this.spaceToRuntime.get(request.spaceId) : undefined) ?? this.activeRuntime;
+      initial.push(this.presenceSnapshot(runtime));
     } else if (request.kind === "notifications") {
       initial.push({ type: "ready", cursor: "0" });
     }
@@ -480,95 +491,104 @@ export class DemoServer {
 
   // ---- HTTP -------------------------------------------------------------
 
-  private account(): Account {
-    return { ...people[ME], quickReactions: ["😂", "❤️", "🔥"] };
+  private viewer(): DemoPerson {
+    return this.activeRuntime.show.people[this.activeRuntime.show.viewerIndex]!;
   }
 
-  private space(key: keyof typeof spaces): Space {
-    const item = spaces[key];
+  private account(): Account {
+    return { ...this.viewer(), quickReactions: ["😂", "❤️", "🔥"] };
+  }
+
+  private space(runtime: ShowRuntime): Space {
+    const { show } = runtime;
     return {
-      id: item.id,
-      name: item.name,
-      ownerId: people[key === "caper" ? ME : 3].id,
-      iconAsset: `demo-${key}`,
-      iconUrl: `${this.origin}${item.icon}`,
+      id: show.space.id,
+      name: show.space.name,
+      ownerId: show.people[show.viewerIndex]!.id,
+      iconAsset: `demo-${show.slug}`,
+      iconUrl: `${this.origin}${show.space.icon}`,
     };
   }
 
   private detail(spaceId: string): SpaceDetail | undefined {
-    const key = (Object.keys(spaces) as (keyof typeof spaces)[]).find((item) => spaces[item].id === spaceId);
-    if (!key) return;
-    const list: Channel[] = Object.values(channels)
-      .filter((channel) => channel.spaceId === spaceId)
-      .map((channel) => ({ ...channel, private: false, joined: true }));
-    return { space: this.space(key), channels: list, members: people.map((_, index) => member(index)) };
+    const runtime = this.spaceToRuntime.get(spaceId);
+    if (!runtime) return;
+    const { show } = runtime;
+    const list: Channel[] = show.channels.map((channel) => ({
+      ...channel,
+      spaceId: show.space.id,
+      private: false,
+      joined: true,
+    }));
+    return {
+      space: this.space(runtime),
+      channels: list,
+      members: show.people.map((person, index) => memberOf(person, index === show.viewerIndex)),
+    };
   }
 
   private directList(): DirectConversation[] {
-    return Object.values(directs).map((item) => ({
+    const { show } = this.activeRuntime;
+    return show.directs.map((item) => ({
       id: item.id,
-      lastSeq: String(10 + ("unread" in item ? item.unread : 0)),
+      lastSeq: String(10 + (item.unread ?? 0)),
       readSeq: "10",
-      unreadCount: "unread" in item ? item.unread : 0,
+      unreadCount: item.unread ?? 0,
       status: "accepted",
-      peer: { ...people[item.peer] },
+      peer: { ...show.people[item.peer]! },
     }));
   }
 
   private unread(): { spaces: UnreadSpace[]; badgeCount: number } {
     const state = (id: string, unread: number, mentions = 0) => {
       const seq = this.log(id).seq;
+      const count = BigInt(unread) > seq ? Number(seq) : unread;
       return {
         id,
         lastSeq: seq.toString(),
-        readSeq: (seq - BigInt(unread)).toString(),
-        unreadCount: unread,
+        readSeq: (seq - BigInt(count)).toString(),
+        unreadCount: count,
         mentionCount: mentions,
       };
     };
     return {
-      spaces: [
-        { id: spaces.caper.id, channels: [state(channels.general.id, 0), state(channels.feedback.id, 1)] },
-        { id: spaces.iced.id, channels: [state(channels.iced.id, 1, 2)] },
-        { id: spaces.smackdown.id, channels: [state(channels.smackdown.id, 1)] },
-      ],
+      spaces: this.runtimes.map((runtime, index) => ({
+        id: runtime.show.space.id,
+        channels: runtime.show.channels.map((channel, channelIndex) => {
+          if (index === 0) return state(channel.id, channelIndex === 0 ? 0 : 1);
+          return state(channel.id, channelIndex === 0 ? 1 : 0, index === 1 && channelIndex === 0 ? 2 : 0);
+        }),
+      })),
       badgeCount: 3,
     };
   }
 
   private inbox(): { items: InboxItem[]; unreadCount: number; nextCursor: null } {
-    const item = (
-      id: string,
-      index: number,
-      kind: InboxItem["kind"],
-      body: string,
-      minutesAgo: number,
-      emoji: string | null = null,
-    ): InboxItem => ({
-      id,
-      kind,
-      actorId: people[index].id,
-      actorName: people[index].displayName,
-      avatarId: people[index].avatarId,
-      body,
-      createdAt: new Date(Date.now() - minutesAgo * MINUTE).toISOString(),
-      unread: true,
-      spaceId: spaces.caper.id,
-      spaceName: spaces.caper.name,
-      channelId: channels.general.id,
-      channelName: channels.general.name,
-      conversationId: null,
-      messageId: null,
-      threadRootId: null,
-      emoji,
-    });
+    const { show } = this.activeRuntime;
+    const main = show.channels[0]!;
     return {
-      items: [
-        item("demoinbox001", 3, "reply", "the HAT. i can’t", 5),
-        item("demoinbox002", 1, "reaction", "okay, this made my entire morning", 4, "😂"),
-        item("demoinbox003", 2, "reaction", "okay, this made my entire morning", 4, "😂"),
-      ],
-      unreadCount: 3,
+      items: show.inbox.map((entry) => {
+        const actor = show.people[entry.person]!;
+        return {
+          id: entry.id,
+          kind: entry.kind,
+          actorId: actor.id,
+          actorName: actor.displayName,
+          avatarId: actor.avatarId,
+          body: entry.body,
+          createdAt: new Date(Date.now() - entry.minutesAgo * MINUTE).toISOString(),
+          unread: true,
+          spaceId: show.space.id,
+          spaceName: show.space.name,
+          channelId: main.id,
+          channelName: main.name,
+          conversationId: null,
+          messageId: null,
+          threadRootId: null,
+          emoji: entry.emoji ?? null,
+        };
+      }),
+      unreadCount: show.inbox.length,
       nextCursor: null,
     };
   }
@@ -587,14 +607,17 @@ export class DemoServer {
       if (path === "/api/account/me") return json(this.account());
       if (path === "/api/spaces")
         return json({
-          spaces: [this.space("caper"), this.space("iced"), this.space("smackdown")],
+          spaces: this.runtimes.map((runtime) => this.space(runtime)),
           invitations: [],
           limits,
         });
       if (path === "/api/spaces/unread") return json(this.unread());
-      if (path === "/api/spaces/voice-activity") return json({ spaceIds: this.voice.length ? [spaces.caper.id] : [] });
+      if (path === "/api/spaces/voice-activity")
+        return json({
+          spaceIds: this.runtimes.filter((runtime) => runtime.voice.length > 0).map((runtime) => runtime.show.space.id),
+        });
       if (path === "/api/dms") return json({ conversations: this.directList() });
-      if (path === "/api/people") return json({ people: people.map((_, index) => person(index)) });
+      if (path === "/api/people") return json({ people: this.activeRuntime.show.people.map(personOf) });
       if (path === "/api/notifications/inbox") return json(this.inbox());
       if (path === "/api/notifications/settings") return json(this.notificationSettings());
       if (path === "/api/drafts") return json({ drafts: [] });
@@ -602,20 +625,20 @@ export class DemoServer {
       if (path === "/api/assets/usage") return json({});
       if (/^\/api\/(channels\/[A-Za-z0-9]{12}\/)?media\/status$/.test(path)) return json({ enabled: true });
       if ((match = /^\/api\/spaces\/([A-Za-z0-9]{12})$/.exec(path))) {
-        const detail = this.detail(match[1]);
+        const detail = this.detail(match[1]!);
         return detail ? json(detail) : json({ error: "Space not found." }, 404);
       }
       if ((match = /^\/api\/chat\/channels\/([A-Za-z0-9]{12})\/messages$/.exec(path))) {
-        if (!this.logs.has(match[1])) return json({ error: "Channel not found." }, 404);
-        return json(this.history(match[1], url.searchParams.get("after") ?? undefined));
+        if (!this.logs.has(match[1]!)) return json({ error: "Channel not found." }, 404);
+        return json(this.history(match[1]!, url.searchParams.get("after") ?? undefined));
       }
       if ((match = /^\/api\/chat\/channels\/([A-Za-z0-9]{12})\/messages\/([A-Za-z0-9]+)\/thread$/.exec(path)))
-        return this.threadHistory(match[1], match[2]);
+        return this.threadHistory(match[1]!, match[2]!);
       if ((match = /^\/api\/chat\/channels\/([A-Za-z0-9]{12})\/threads\/unread$/.exec(path)))
         return json({ threads: [] });
     }
     if (method === "POST" && path === "/api/chat/session") {
-      const session: ChatSession = { token: "demo-session", author: author(ME) };
+      const session: ChatSession = { token: "demo-session", author: authorOf(this.viewer()) };
       return json(session);
     }
     // Read receipts and other bookkeeping succeed without changing anything.

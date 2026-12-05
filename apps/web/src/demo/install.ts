@@ -40,9 +40,10 @@ function memoryStorage(): Storage {
   }) as Storage;
 }
 
-export function installDemo() {
+export function installDemo(showSlug?: string) {
   if (installed) return installed;
-  const server = new DemoServer(window.location.origin);
+  const requested = showSlug ?? new URLSearchParams(window.location.search).get("show") ?? undefined;
+  const server = new DemoServer(window.location.origin, requested);
   installed = server;
 
   Object.defineProperty(window, "localStorage", { configurable: true, value: memoryStorage() });
