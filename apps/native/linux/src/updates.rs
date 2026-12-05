@@ -138,7 +138,7 @@ fn version_control() -> gtk::Widget {
 /// "Version 2026.11.19.3" (or the short commit) linking the release's commit.
 fn release_label(release: &Release) -> String {
     release.version.as_ref().map_or_else(
-        || release.revision[..7].to_owned(),
+        || release.revision.chars().take(7).collect(),
         |version| format!("Version {version}"),
     )
 }
@@ -231,7 +231,11 @@ impl App {
                 return glib::ControlFlow::Break;
             };
             app.poll_whats_new();
-            glib::ControlFlow::Continue
+            if app.whats_new.borrow().settled() {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
         });
     }
 

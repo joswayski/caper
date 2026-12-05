@@ -83,20 +83,17 @@ import Avatar from "../components/Avatar";
 import GroupAvatar from "../components/GroupAvatar";
 import SpaceIcon from "../components/SpaceIcon";
 import { pictureSource, pictureUrl, withSpaceIcon } from "../account/pictures";
+import { useAddEmojiRequest } from "../chat/custom-emoji";
 import { usePeopleSuggestions } from "../components/PeopleSuggestions";
 import { Dialog } from "./Dialog";
-import AddEmojiDialogHost from "./AddEmojiDialog";
-import SpaceEmojiSettings from "./SpaceEmojiSettings";
 import Call, { type VoiceSlot } from "../pages/Call";
 import ChannelSidebar from "../pages/ChannelSidebar";
 import SidebarSections from "./SidebarSections";
 import MemberPresence from "./MemberPresence";
 import SpacesLoading from "./SpacesLoading";
 import SpaceGlow from "./SpaceGlow";
-import FeedbackInbox from "./FeedbackInbox";
-import NotificationsInbox, { type PreloadedInbox } from "./NotificationsInbox";
+import type { PreloadedInbox } from "./NotificationsInbox";
 import { listInbox, type InboxItem } from "./client";
-import { InviteLinkManager, JoinInviteLinkForm, VanityLinkSettings } from "./InviteLinks";
 import { OfficialBadge, OfficialSpaceOffer } from "./OfficialSpace";
 import { block, refreshBlocks, unblock, useBlockedIds } from "./blocks";
 import { DirectNotificationItems, LevelNotificationItems } from "./NotificationMenu";
@@ -198,6 +195,7 @@ import {
 } from "./client";
 import { friendlyError } from "./errors";
 import {
+  assignableRoles,
   canOpenChannelSettings,
   canOpenSpaceSettings,
   channelAccess,
@@ -207,10 +205,8 @@ import {
   memberColor,
   spaceBits,
   viewerRank,
+  type RoleAuthority,
 } from "./permissions";
-import { assignableRoles, MemberRoles, RolesSection, type RoleAuthority } from "./Roles";
-import { ChannelPermissions } from "./ChannelPermissions";
-import { AuditLog } from "./AuditLog";
 import IncomingCall, { ringingFrom, type Ringing } from "./IncomingCall";
 import { appGateway } from "../gateway/client";
 import "./spaces.css";
@@ -219,22 +215,71 @@ import "./spaces.css";
 const SpaceIconSettings = lazy(() =>
   import("../account/PictureSettings").then((module) => ({ default: module.SpaceIconSettings })),
 );
+// Rarely opened dialogs and settings panels stay out of the initial conversation bundle.
+const LazyAddEmojiDialogHost = lazy(() => import("./AddEmojiDialog"));
+const SpaceEmojiSettings = lazy(() => import("./SpaceEmojiSettings"));
+const FeedbackInbox = lazy(() => import("./FeedbackInbox"));
+const NotificationsInbox = lazy(() => import("./NotificationsInbox"));
+const InviteLinkManager = lazy(() => import("./InviteLinks").then((module) => ({ default: module.InviteLinkManager })));
+const JoinInviteLinkForm = lazy(() =>
+  import("./InviteLinks").then((module) => ({ default: module.JoinInviteLinkForm })),
+);
+const VanityLinkSettings = lazy(() =>
+  import("./InviteLinks").then((module) => ({ default: module.VanityLinkSettings })),
+);
+const RolesSection = lazy(() => import("./Roles").then((module) => ({ default: module.RolesSection })));
+const MemberRoles = lazy(() => import("./Roles").then((module) => ({ default: module.MemberRoles })));
+const ChannelPermissions = lazy(() =>
+  import("./ChannelPermissions").then((module) => ({ default: module.ChannelPermissions })),
+);
+const AuditLog = lazy(() => import("./AuditLog").then((module) => ({ default: module.AuditLog })));
+
+function AddEmojiDialogGate() {
+  const request = useAddEmojiRequest();
+  if (!request) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyAddEmojiDialogHost />
+    </Suspense>
+  );
+}
 
 /** Readable text for server and network failures; native clients share the same sentences. */
 const errorMessage = friendlyError;
 
-/** JSON with object keys sorted, so snapshots that differ only in key order compare equal. */
-function canonicalJson(value: unknown) {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    item && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : item,
-  );
+/** Structural equality for JSON-shaped snapshots without allocating or sorting keys. */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  let countA = 0;
+  for (const key in objA) {
+    if (!Object.prototype.hasOwnProperty.call(objA, key)) continue;
+    const valA = objA[key];
+    if (valA === undefined) continue;
+    countA += 1;
+    if (!Object.prototype.hasOwnProperty.call(objB, key) || !deepEqual(valA, objB[key])) return false;
+  }
+  let countB = 0;
+  for (const key in objB) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) continue;
+    if (objB[key] !== undefined) countB += 1;
+  }
+  return countA === countB;
 }
 
 /** A state setter's update that keeps the held value when a poll brings the same data, so nothing re-renders. */
 function unlessSame<T>(next: T) {
-  return (current: T) => (canonicalJson(current) === canonicalJson(next) ? current : next);
+  return (current: T) => (deepEqual(current, next) ? current : next);
 }
 
 /** Keeps a cached space view's identity when background revalidation returns the exact same metadata and history. */
@@ -244,7 +289,7 @@ function samePreparedSpace(current: PreparedSpace | undefined, next: PreparedSpa
     current.channelId === next.channelId &&
     current.history === next.history &&
     current.historyError === next.historyError &&
-    canonicalJson(current.detail) === canonicalJson(next.detail)
+    deepEqual(current.detail, next.detail)
   );
 }
 
@@ -611,7 +656,11 @@ function CreateSpaceForm({
   return onCancel ? (
     <Dialog title="Create a space" dismissOnBackdrop={!pending} onClose={onCancel}>
       {form}
-      {onJoined && <JoinInviteLinkForm disabled={pending} onJoined={onJoined} />}
+      {onJoined && (
+        <Suspense fallback={null}>
+          <JoinInviteLinkForm disabled={pending} onJoined={onJoined} />
+        </Suspense>
+      )}
     </Dialog>
   ) : (
     form
@@ -1373,29 +1422,41 @@ function ManageSpaceDialog({
           </Suspense>
         </div>
       )}
-      {!inviteOnly && <SpaceEmojiSettings spaceId={detail.space.id} selfId={getRememberedAccount()?.id} />}
-      {(inviteOnly ? createInvites : seesInvites) && (
-        <InviteLinkManager
-          key={`${detail.space.id}-${inviteChannelId ?? "default"}`}
-          spaceId={detail.space.id}
-          channels={detail.channels}
-          prepareDefault={inviteOnly}
-          channelId={inviteChannelId}
-        />
+      {!inviteOnly && (
+        <Suspense fallback={null}>
+          <SpaceEmojiSettings spaceId={detail.space.id} selfId={getRememberedAccount()?.id} />
+        </Suspense>
       )}
-      {!inviteOnly && (manageInvites || viewSettings) && <VanityLinkSettings spaceId={detail.space.id} />}
+      {(inviteOnly ? createInvites : seesInvites) && (
+        <Suspense fallback={null}>
+          <InviteLinkManager
+            key={`${detail.space.id}-${inviteChannelId ?? "default"}`}
+            spaceId={detail.space.id}
+            channels={detail.channels}
+            prepareDefault={inviteOnly}
+            channelId={inviteChannelId}
+          />
+        </Suspense>
+      )}
+      {!inviteOnly && (manageInvites || viewSettings) && (
+        <Suspense fallback={null}>
+          <VanityLinkSettings spaceId={detail.space.id} />
+        </Suspense>
+      )}
       {!inviteOnly && manageSpace && (
         <JoinMessageSettings detail={detail} onChanged={(joinChannelId) => onChanged({ ...detail, joinChannelId })} />
       )}
       {!inviteOnly && !!roles.length && (
-        <RolesSection
-          spaceId={detail.space.id}
-          roles={roles}
-          members={members}
-          complete={members.length >= (detail.memberCount ?? members.length)}
-          authority={authority}
-          onChanged={(next) => onChanged({ ...detail, roles: next, members })}
-        />
+        <Suspense fallback={null}>
+          <RolesSection
+            spaceId={detail.space.id}
+            roles={roles}
+            members={members}
+            complete={members.length >= (detail.memberCount ?? members.length)}
+            authority={authority}
+            onChanged={(next) => onChanged({ ...detail, roles: next, members })}
+          />
+        </Suspense>
       )}
       <MemberManager
         inviteOnly={inviteOnly}
@@ -1411,17 +1472,19 @@ function ManageSpaceDialog({
         renderRoles={
           assignable.length
             ? (member) => (
-                <MemberRoles
-                  spaceId={detail.space.id}
-                  member={member}
-                  roles={roles}
-                  authority={authority}
-                  onChanged={(roleIds) => {
-                    const next = members.map((item) => (item.id === member.id ? { ...item, roleIds } : item));
-                    setMembers(next);
-                    onChanged({ ...detail, members: next });
-                  }}
-                />
+                <Suspense fallback={null}>
+                  <MemberRoles
+                    spaceId={detail.space.id}
+                    member={member}
+                    roles={roles}
+                    authority={authority}
+                    onChanged={(roleIds) => {
+                      const next = members.map((item) => (item.id === member.id ? { ...item, roleIds } : item));
+                      setMembers(next);
+                      onChanged({ ...detail, members: next });
+                    }}
+                  />
+                </Suspense>
               )
             : undefined
         }
@@ -1454,7 +1517,11 @@ function ManageSpaceDialog({
           })
         }
       />
-      {!inviteOnly && has(bits, "VIEW_AUDIT_LOG") && <AuditLog spaceId={detail.space.id} />}
+      {!inviteOnly && has(bits, "VIEW_AUDIT_LOG") && (
+        <Suspense fallback={null}>
+          <AuditLog spaceId={detail.space.id} />
+        </Suspense>
+      )}
       {!inviteOnly && owner && (
         <section className="danger-zone">
           <h3>Delete space</h3>
@@ -1629,14 +1696,16 @@ function ManageChannelDialog({
         />
       )}
       {viewPermissions && !!detail.roles?.length && (
-        <ChannelPermissions
-          spaceId={detail.space.id}
-          channelId={channel.id}
-          roles={detail.roles}
-          members={detail.members}
-          canEdit={manageRoles}
-          bits={bits}
-        />
+        <Suspense fallback={null}>
+          <ChannelPermissions
+            spaceId={detail.space.id}
+            channelId={channel.id}
+            roles={detail.roles}
+            members={detail.members}
+            canEdit={manageRoles}
+            bits={bits}
+          />
+        </Suspense>
       )}
       {manageChannels && (
         <section className="danger-zone">
@@ -4386,7 +4455,7 @@ export default function Spaces({
             current &&
             revision === membershipRevision.current &&
             activeSpace.current === next.space.id &&
-            canonicalJson(next) !== canonicalJson(shownDetail.current)
+            !deepEqual(next, shownDetail.current)
           ) {
             const shown = shownChannel.current;
             replaceDetail(next);
@@ -4517,18 +4586,19 @@ export default function Spaces({
     });
     setSpaces((current) => current.map((space) => (space.id === next.space.id ? next.space : space)));
   };
-  const viewerMemberRoles = detail?.members.find((member) => member.id === account?.id)?.roleIds;
+  const selfMemberRank = useMemo(
+    () =>
+      detail ? viewerRank(owner, detail.members.find((member) => member.id === account?.id)?.roleIds, detail.roles) : 0,
+    [owner, detail, account?.id],
+  );
   const memberRoleAuthority = useMemo(
-    () => ({
-      bits: permissions,
-      rank: viewerRank(owner, viewerMemberRoles, detail?.roles),
-    }),
-    [permissions, owner, viewerMemberRoles, detail?.roles],
+    () => ({ bits: permissions, rank: selfMemberRank }),
+    [permissions, selfMemberRank],
   );
   const channelMemberIds = channel?.private ? detail?.channelMembers?.[channel.id] : undefined;
   const memberPresenceChannel = useMemo(
-    () => (channel && channelMemberIds ? { name: channel.name, memberIds: channelMemberIds } : undefined),
-    [channel?.name, channelMemberIds],
+    () => (channel?.private && channelMemberIds ? { name: channel.name, memberIds: channelMemberIds } : undefined),
+    [channel?.private, channel?.name, channelMemberIds],
   );
   const detailRef = useRef(detail);
   detailRef.current = detail;
@@ -4542,12 +4612,46 @@ export default function Spaces({
       members: current.members.map((member) => (member.id === memberId ? { ...member, roleIds } : member)),
     });
   }, []);
-  const messagePersonRef = useRef<(username: string) => Promise<void>>(async () => {});
-  const messagePersonStable = useCallback((username: string) => messagePersonRef.current(username), []);
-  const blockAuthorRef = useRef<(author: ChatAuthor) => void>(() => {});
-  const blockAuthorStable = useCallback((author: ChatAuthor) => blockAuthorRef.current(author), []);
-  const profileSpacesRef = useRef<(personId: string) => Space[]>(() => []);
-  const profileSpacesStable = useCallback((personId: string) => profileSpacesRef.current(personId), []);
+  const openDirectAction = useRef(openDirect);
+  openDirectAction.current = openDirect;
+  const messagePerson = useCallback(async (username: string) => {
+    // Creating an existing incoming DM accepts it. Opening a profile's
+    // conversation should show the request, leaving acceptance explicit.
+    const existing = (await listDirectConversations()).conversations.find(
+      (item) => item.peer?.username.toLowerCase() === username.toLowerCase(),
+    );
+    const conversation = existing ?? (await createDirectConversation(username));
+    setDirects((current) => [conversation, ...current.filter((item) => item.id !== conversation.id)]);
+    openDirectAction.current(conversation);
+  }, []);
+  const blockAuthor = useCallback(
+    (author: ChatAuthor) =>
+      !author.admin &&
+      setBlockTarget({
+        id: author.id,
+        username: "",
+        displayName: author.name,
+        avatarId: author.avatarId ?? undefined,
+        avatarAsset: author.avatarAsset,
+        avatarUrl: author.avatarUrl,
+      }),
+    [],
+  );
+  // Spaces a profile card can invite to: where the viewer may create invites.
+  const inviteSpaces = useMemo(
+    () => (account ? spaces.filter((space) => !space.demo && has(spaceBits(space, account.id), "CREATE_INVITES")) : []),
+    [account, spaces],
+  );
+  // Don't offer the open space to someone who is already in it.
+  const detailSpaceId = detail?.space.id;
+  const detailMembers = detail?.members;
+  const profileSpaces = useCallback(
+    (personId: string) =>
+      directView || !detailSpaceId || !detailMembers?.some((member) => member.id === personId)
+        ? inviteSpaces
+        : inviteSpaces.filter((space) => space.id !== detailSpaceId),
+    [directView, detailSpaceId, detailMembers, inviteSpaces],
+  );
   const changeChannelMembership = async (action: () => Promise<unknown>, openChannel?: string, left?: Channel) => {
     if (!detail || membershipSubmitting.current) return;
     const spaceId = detail.space.id;
@@ -4639,25 +4743,27 @@ export default function Spaces({
       dismissOnBackdrop
       onClose={() => setFeedbackOpen(false)}
     >
-      <FeedbackInbox
-        alwaysOpen
-        waiting={feedbackWaiting}
-        reports={(feedback?.reports ?? []).map((report) => ({
-          ...report,
-          reporter: withLatestProfile(report.reporter, account, profiles),
-        }))}
-        more={!!feedback?.cursor}
-        loading={feedbackLoading}
-        error={feedbackError}
-        current={visitView && `${visitView.target.channelId}:${visitView.target.threadRootId}`}
-        archived={feedback?.archived ?? feedbackArchived}
-        switching={!!feedback && feedback.archived !== feedbackArchived}
-        onShowArchived={setFeedbackArchived}
-        onArchive={archiveFeedbackThread}
-        onOpen={openVisit}
-        onMore={() => feedback?.archived === feedbackArchived && void refreshFeedback(feedback.cursor ?? undefined)}
-        onRetry={() => void refreshFeedback()}
-      />
+      <Suspense fallback={null}>
+        <FeedbackInbox
+          alwaysOpen
+          waiting={feedbackWaiting}
+          reports={(feedback?.reports ?? []).map((report) => ({
+            ...report,
+            reporter: withLatestProfile(report.reporter, account, profiles),
+          }))}
+          more={!!feedback?.cursor}
+          loading={feedbackLoading}
+          error={feedbackError}
+          current={visitView && `${visitView.target.channelId}:${visitView.target.threadRootId}`}
+          archived={feedback?.archived ?? feedbackArchived}
+          switching={!!feedback && feedback.archived !== feedbackArchived}
+          onShowArchived={setFeedbackArchived}
+          onArchive={archiveFeedbackThread}
+          onOpen={openVisit}
+          onMore={() => feedback?.archived === feedbackArchived && void refreshFeedback(feedback.cursor ?? undefined)}
+          onRetry={() => void refreshFeedback()}
+        />
+      </Suspense>
     </Dialog>
   );
   const sidebarActions = useRef({
@@ -4946,14 +5052,16 @@ export default function Spaces({
     </button>
   );
   const inboxPanel = inboxOpen && account && (
-    <NotificationsInbox
-      key={account.id}
-      accountId={account.id}
-      preloaded={inboxAhead?.accountId === account.id ? inboxAhead : undefined}
-      onClose={() => setInboxOpen(false)}
-      onOpen={openInboxItem}
-      onCount={setBadgeCount}
-    />
+    <Suspense fallback={null}>
+      <NotificationsInbox
+        key={account.id}
+        accountId={account.id}
+        preloaded={inboxAhead?.accountId === account.id ? inboxAhead : undefined}
+        onClose={() => setInboxOpen(false)}
+        onOpen={openInboxItem}
+        onCount={setBadgeCount}
+      />
+    </Suspense>
   );
 
   shortcutKeys.current = () => undefined;
@@ -5906,38 +6014,6 @@ export default function Spaces({
     </div>
   );
 
-  const messagePerson = async (username: string) => {
-    // Creating an existing incoming DM accepts it. Opening a profile's
-    // conversation should show the request, leaving acceptance explicit.
-    const existing = (await listDirectConversations()).conversations.find(
-      (item) => item.peer?.username.toLowerCase() === username.toLowerCase(),
-    );
-    const conversation = existing ?? (await createDirectConversation(username));
-    setDirects((current) => [conversation, ...current.filter((item) => item.id !== conversation.id)]);
-    openDirect(conversation);
-  };
-  const blockAuthor = (author: ChatAuthor) =>
-    !author.admin &&
-    setBlockTarget({
-      id: author.id,
-      username: "",
-      displayName: author.name,
-      avatarId: author.avatarId ?? undefined,
-      avatarAsset: author.avatarAsset,
-      avatarUrl: author.avatarUrl,
-    });
-  // Spaces a profile card can invite to: where the viewer may create invites.
-  const inviteSpaces = account
-    ? spaces.filter((space) => !space.demo && has(spaceBits(space, account.id), "CREATE_INVITES"))
-    : [];
-  // Don't offer the open space to someone who is already in it.
-  const profileSpaces = (personId: string) =>
-    directView || !detail.members.some((member) => member.id === personId)
-      ? inviteSpaces
-      : inviteSpaces.filter((space) => space.id !== detail.space.id);
-  messagePersonRef.current = messagePerson;
-  blockAuthorRef.current = blockAuthor;
-  profileSpacesRef.current = profileSpaces;
   // The open channel's permissions drive its composer, message actions and voice.
   const spaceChannelBits = (item: Channel) => channelBits(item, detail.space, account?.id);
 
@@ -6129,9 +6205,9 @@ export default function Spaces({
                   channel={memberPresenceChannel}
                   demo={detail.space.demo}
                   accountId={account?.id}
-                  onMessagePerson={messagePersonStable}
-                  onBlockAuthor={blockAuthorStable}
-                  profileSpaces={profileSpacesStable}
+                  onMessagePerson={messagePerson}
+                  onBlockAuthor={blockAuthor}
+                  profileSpaces={profileSpaces}
                   onClose={onClose}
                 />
               )
@@ -6191,7 +6267,7 @@ export default function Spaces({
         />
       )}
       {officialDialog}
-      <AddEmojiDialogHost />
+      <AddEmojiDialogGate />
       {dialog === "leave-space" && account && (
         <LeaveSpaceDialog
           space={detail.space}

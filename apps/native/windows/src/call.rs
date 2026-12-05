@@ -1883,11 +1883,11 @@ impl App {
     }
 
     /// The call's levels and clock tick only while a call is under way and
-    /// the window is not minimized; restoring the window re-arms it.
+    /// the window is visible and not minimized; restoring the window re-arms it.
     pub fn arm_call_timer(&self) {
         let calling = self.live.as_ref().is_some_and(|l| l.in_voice());
         unsafe {
-            if calling && !IsIconic(self.hwnd).as_bool() {
+            if calling && !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool() {
                 SetTimer(Some(self.hwnd), TIMER_CALL, 80, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CALL);

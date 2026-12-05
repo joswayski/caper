@@ -273,14 +273,10 @@ const MAX_SPEECH_FLAC_BYTES: u64 = 32 * 1024 * 1024;
 /// every transcription provider.
 pub(crate) async fn speech_audio(audio: &[u8]) -> Result<Vec<u8>, ()> {
     let _permit = SPEECH_JOBS.acquire().await.map_err(|_| ())?;
-    let directory = tokio::task::spawn_blocking(tempfile::tempdir)
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
-    let dir_path = directory.keep();
+    let directory = super::AsyncTempDir::new().await.map_err(|_| ())?;
     let result = async {
-        let input = dir_path.join("voice.m4a");
-        let output = dir_path.join("speech.flac");
+        let input = directory.path().join("voice.m4a");
+        let output = directory.path().join("speech.flac");
         let mut file = fs::File::create(&input).await.map_err(|_| ())?;
         file.write_all(audio).await.map_err(|_| ())?;
         file.flush().await.map_err(|_| ())?;
@@ -320,7 +316,7 @@ pub(crate) async fn speech_audio(audio: &[u8]) -> Result<Vec<u8>, ()> {
         fs::read(&output).await.map_err(|_| ())
     }
     .await;
-    let _ = fs::remove_dir_all(&dir_path).await;
+    directory.remove().await;
     result
 }
 

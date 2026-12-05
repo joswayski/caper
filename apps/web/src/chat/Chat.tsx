@@ -20,7 +20,7 @@ import {
   useRole,
 } from "@floating-ui/react";
 import { Virtuoso, type VirtuosoHandle, type ListProps, type ContextProp } from "react-virtuoso";
-import { ChatClient, initialChatView, rememberedAccountSession } from "./client.ts";
+import { ChatClient, initialChatView, rememberedAccountSession, type PendingChatMessage } from "./client.ts";
 import { subscribeProfiles } from "../account/profiles.ts";
 import { setConversationTitle } from "../account/app-badge.ts";
 import { shellPoll } from "../account/shell-poll.ts";
@@ -233,10 +233,53 @@ function HistoryFooter({ context }: { context?: HistoryContext }) {
 }
 
 const listComponents = { Header: HistoryHeader, List: MessageList, Footer: HistoryFooter };
+const INCREASE_VIEWPORT_BY = { top: 250, bottom: 150 };
+const computeMessageItemKey = (_index: number, message: ChatMessage | PendingChatMessage) =>
+  `${message.author?.id ?? "pending"}:${message.clientMessageId}`;
 // Computed border-box sizes retain subpixels without the homepage window's
 // transform scale. Rounded offsets accumulate error between the preview and list.
 const measureItem = (element: HTMLElement, field: "offsetHeight" | "offsetWidth") =>
   parseFloat(getComputedStyle(element)[field === "offsetHeight" ? "height" : "width"]);
+
+/** Returns a stable per-row slice of `source` containing only entries for `attachments`, or undefined if none match. */
+function pickForAttachments<V>(
+  attachments: ChatAttachment[] | undefined,
+  source: Record<string, V>,
+  cache: Map<string, Record<string, V>>,
+  cacheKey: string,
+): Record<string, V> | undefined {
+  if (!attachments?.length) {
+    cache.delete(cacheKey);
+    return undefined;
+  }
+  let matched = 0;
+  for (const attachment of attachments) {
+    if (source[attachment.id] !== undefined) matched++;
+  }
+  if (matched === 0) {
+    cache.delete(cacheKey);
+    return undefined;
+  }
+  const previous = cache.get(cacheKey);
+  if (previous && Object.keys(previous).length === matched) {
+    let same = true;
+    for (const attachment of attachments) {
+      const value = source[attachment.id];
+      if (value !== undefined && previous[attachment.id] !== value) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return previous;
+  }
+  const next: Record<string, V> = {};
+  for (const attachment of attachments) {
+    const value = source[attachment.id];
+    if (value !== undefined) next[attachment.id] = value;
+  }
+  cache.set(cacheKey, next);
+  return next;
+}
 /** A message row's top below the scroller's top edge, in layout pixels (the homepage window is scaled). */
 function messageOffset(scroller: HTMLElement, key: string, row?: Element | null) {
   row ??= scroller.querySelector(`.chat-message[data-message-key="${CSS.escape(key)}"]`);
@@ -864,6 +907,12 @@ export default function Chat({
   const [freshUrls, setFreshUrls] = useState<FreshUrls>({});
   // Keep sender previews through processing and confirmation without reloading images.
   const [localPreviews, setLocalPreviews] = useState<Record<string, LocalPreview>>({});
+  const freshUrlsCache = useRef(new Map<string, FreshUrls>());
+  const localPreviewsCache = useRef(new Map<string, Record<string, LocalPreview>>());
+  useEffect(() => {
+    freshUrlsCache.current.clear();
+    localPreviewsCache.current.clear();
+  }, [channelId]);
   // The thread composer suggests the same people as the channel composer.
   const mentionPeople = useMemo(
     () => mentionMembers?.filter((member) => member.id !== state.author?.id),
@@ -1570,9 +1619,12 @@ export default function Chat({
     return () => cancelAnimationFrame(frame);
   }, [state.channelMessages]);
 
-  const loadOlder = () => {
+  const loadOlder = useCallback(() => {
     void clientRef.current?.loadOlder();
-  };
+  }, []);
+  const loadNewer = useCallback(() => {
+    void clientRef.current?.loadNewer();
+  }, []);
   // After a prepend, keep the remembered message where the reader left it while
   // Virtuoso measures the new rows. Stops once it holds still, or as soon as the
   // reader scrolls themselves.
@@ -2013,9 +2065,10 @@ export default function Chat({
   );
   // Mention labels name people from the directory; callers rebuild it on every
   // render, so rows get a lookup that only changes when the names do.
-  const directoryNames = mentionDirectory
-    .map((candidate) => `${candidate.id}\u0000${candidate.displayName}`)
-    .join("\u0001");
+  const directoryNames = useMemo(
+    () => mentionDirectory.map((candidate) => `${candidate.id}\u0000${candidate.displayName}`).join("\u0001"),
+    [mentionDirectory],
+  );
   const mentionNames = useMemo(() => {
     const names = new Map<string, string>();
     for (const candidate of mentionDirectory)
@@ -2023,20 +2076,23 @@ export default function Chat({
     return names;
   }, [directoryNames]);
   // Same person, within five minutes, same day, and no blocked-run bar in between.
-  const joinsPrevious = (
-    previous: (typeof messages)[number] | undefined,
-    message: (typeof messages)[number] | undefined,
-    inThread: boolean,
-  ) => {
-    if (!hydrated || !previous || !message) return false;
-    if ("id" in message && message.id === (inThread ? threadNewMessagesId : newMessagesId)) return false;
-    const runs = inThread ? threadRuns : channelRuns;
-    const run = "content" in message ? runs.get(message.clientMessageId) : undefined;
-    if (run && (run.first === message.clientMessageId || !revealedRuns.has(run.first))) return false;
-    const previousRun = "content" in previous ? runs.get(previous.clientMessageId) : undefined;
-    if (previousRun && !revealedRuns.has(previousRun.first)) return false;
-    return groupsWithPrevious(previous, message, { inThread });
-  };
+  const joinsPrevious = useCallback(
+    (
+      previous: (typeof messages)[number] | undefined,
+      message: (typeof messages)[number] | undefined,
+      inThread: boolean,
+    ) => {
+      if (!hydrated || !previous || !message) return false;
+      if ("id" in message && message.id === (inThread ? threadNewMessagesId : newMessagesId)) return false;
+      const runs = inThread ? threadRuns : channelRuns;
+      const run = "content" in message ? runs.get(message.clientMessageId) : undefined;
+      if (run && (run.first === message.clientMessageId || !revealedRuns.has(run.first))) return false;
+      const previousRun = "content" in previous ? runs.get(previous.clientMessageId) : undefined;
+      if (previousRun && !revealedRuns.has(previousRun.first)) return false;
+      return groupsWithPrevious(previous, message, { inThread });
+    },
+    [hydrated, threadNewMessagesId, newMessagesId, threadRuns, channelRuns, revealedRuns],
+  );
   const replyToMessage = (message: ChatMessage, inThread: boolean) => {
     const root = inThread
       ? state.thread?.rootId
@@ -2085,72 +2141,6 @@ export default function Chat({
     };
   };
   const shownThreadRoot = threadRoot?.deletedAt ? undefined : threadRoot;
-  const renderMessage = (
-    index: number,
-    message: (typeof messages)[number],
-    inThread = false,
-    previousInThread?: (typeof messages)[number],
-    nextInThread?: (typeof messages)[number],
-  ) => {
-    const pending = !("content" in message);
-    const run = pending ? undefined : (inThread ? threadRuns : channelRuns).get(message.clientMessageId);
-    const attachments = "content" in message ? attachmentsOf(message) : message.attachments;
-    const files = attachments?.length ?? 0;
-    // The percentages change on every tick; only a row still processing a file shows them.
-    const processing = !!attachments?.some((attachment) => attachment.status === "processing");
-    // A pending thread reply shows its status beside the thread composer.
-    const channelPending = pending && !inThread;
-    // A thread dates its own rows: the root, then each reply against the row above it.
-    const above = !inThread
-      ? messages[index - 1]
-      : (previousInThread ?? ("id" in message && message.id === state.thread?.rootId ? undefined : shownThreadRoot));
-    // Every row is built here, so this reaches the channel, its preview and the thread.
-    return (
-      <SendPendingContext key={message.clientMessageId} value={!!state.pendingSend}>
-        <MessageRow
-          message={message}
-          inThread={inThread}
-          divider={hydrated ? dateDivider(message.createdAt, above?.createdAt, dividerFormatter) : undefined}
-          runFirst={run?.first}
-          runCount={run?.count}
-          runShown={!!run && revealedRuns.has(run.first)}
-          joinRun={inThread || pending ? undefined : channelJoins.get(message.clientMessageId)}
-          grouped={joinsPrevious(inThread ? previousInThread : messages[index - 1], message, inThread)}
-          // The row above a follow-up gives up its bottom padding so the run reads as one block.
-          continued={joinsPrevious(message, inThread ? nextInThread : messages[index + 1], inThread)}
-          newMessages={!pending && message.id === (inThread ? threadNewMessagesId : newMessagesId)}
-          arriving={!!arrivals.current?.has(message.clientMessageId)}
-          jumpAt={!pending && jumpMessage?.id === message.id ? jumpMessage.at : undefined}
-          threadActive={!inThread && !pending && state.thread?.rootId === message.id}
-          threadUnread={!pending && !!state.unreadThreads?.[message.id]}
-          actionMode={!pending && actionTarget?.messageId === message.id ? actionTarget.mode : undefined}
-          reactionSave={pending ? undefined : reactionSaves[message.id]}
-          replyHidden={
-            !!message.replyTo && blockedIds.has(message.replyTo.author.id) && message.replyTo.author.id !== viewerId
-          }
-          hydrated={hydrated}
-          name={name}
-          viewerId={viewerId}
-          ownId={state.author?.id}
-          readOnly={!canSend}
-          canReact={canReact}
-          channelId={state.channelId}
-          timeFormatter={timeFormatter}
-          dateTimeFormatter={dateTimeFormatter}
-          dayFormatter={dividerFormatter}
-          mentionNames={mentionNames}
-          attachmentProgress={processing ? state.attachmentProgress : undefined}
-          freshUrls={files ? freshUrls : undefined}
-          localPreviews={files ? localPreviews : undefined}
-          sendError={channelPending ? state.sendError : undefined}
-          sendUploadFailed={channelPending ? state.sendUploadFailed : undefined}
-          sendRejected={channelPending ? state.sendRejected : undefined}
-          editBlocked={channelPending && state.sendRejected ? hasDraft : undefined}
-          actions={rowActions}
-        />
-      </SendPendingContext>
-    );
-  };
 
   const canAttach =
     signedIn && uploadsEnabled && canSend && access.attach && state.phase === "ready" && !!state.channelId;
@@ -2300,6 +2290,167 @@ export default function Chat({
     },
     retrySend: () => composerRef.current?.submit(),
   });
+  const rejectedEditBlocked = state.sendRejected ? hasDraft : undefined;
+  const activeThreadRootId = state.thread?.rootId;
+  const renderMessage = useCallback(
+    (
+      index: number,
+      message: (typeof messages)[number],
+      inThread = false,
+      previousInThread?: (typeof messages)[number],
+      nextInThread?: (typeof messages)[number],
+    ) => {
+      const pending = !("content" in message);
+      const run = pending ? undefined : (inThread ? threadRuns : channelRuns).get(message.clientMessageId);
+      const attachments = "content" in message ? attachmentsOf(message) : message.attachments;
+      // The percentages change on every tick; only a row still processing a file shows them.
+      const processing = !!attachments?.some((attachment) => attachment.status === "processing");
+      // A pending thread reply shows its status beside the thread composer.
+      const channelPending = pending && !inThread;
+      // A thread dates its own rows: the root, then each reply against the row above it.
+      const above = !inThread
+        ? messages[index - 1]
+        : (previousInThread ?? ("id" in message && message.id === activeThreadRootId ? undefined : shownThreadRoot));
+      const rowKey = `${inThread ? "t" : "c"}:${message.clientMessageId}`;
+      const rowFreshUrls = pickForAttachments(attachments, freshUrls, freshUrlsCache.current, rowKey);
+      const rowLocalPreviews = pickForAttachments(attachments, localPreviews, localPreviewsCache.current, rowKey);
+      // Every row is built here, so this reaches the channel, its preview and the thread.
+      return (
+        <MessageRow
+          key={message.clientMessageId}
+          message={message}
+          inThread={inThread}
+          divider={hydrated ? dateDivider(message.createdAt, above?.createdAt, dividerFormatter) : undefined}
+          runFirst={run?.first}
+          runCount={run?.count}
+          runShown={!!run && revealedRuns.has(run.first)}
+          joinRun={inThread || pending ? undefined : channelJoins.get(message.clientMessageId)}
+          grouped={joinsPrevious(inThread ? previousInThread : messages[index - 1], message, inThread)}
+          // The row above a follow-up gives up its bottom padding so the run reads as one block.
+          continued={joinsPrevious(message, inThread ? nextInThread : messages[index + 1], inThread)}
+          newMessages={!pending && message.id === (inThread ? threadNewMessagesId : newMessagesId)}
+          arriving={!!arrivals.current?.has(message.clientMessageId)}
+          jumpAt={!pending && jumpMessage?.id === message.id ? jumpMessage.at : undefined}
+          threadActive={!inThread && !pending && activeThreadRootId === message.id}
+          threadUnread={!pending && !!state.unreadThreads?.[message.id]}
+          actionMode={!pending && actionTarget?.messageId === message.id ? actionTarget.mode : undefined}
+          reactionSave={pending ? undefined : reactionSaves[message.id]}
+          replyHidden={
+            !!message.replyTo && blockedIds.has(message.replyTo.author.id) && message.replyTo.author.id !== viewerId
+          }
+          hydrated={hydrated}
+          name={name}
+          viewerId={viewerId}
+          ownId={ownId}
+          readOnly={!canSend}
+          canReact={canReact}
+          channelId={state.channelId}
+          timeFormatter={timeFormatter}
+          dateTimeFormatter={dateTimeFormatter}
+          dayFormatter={dividerFormatter}
+          mentionNames={mentionNames}
+          attachmentProgress={processing ? state.attachmentProgress : undefined}
+          freshUrls={rowFreshUrls}
+          localPreviews={rowLocalPreviews}
+          sendError={channelPending ? state.sendError : undefined}
+          sendUploadFailed={channelPending ? state.sendUploadFailed : undefined}
+          sendRejected={channelPending ? state.sendRejected : undefined}
+          editBlocked={channelPending ? rejectedEditBlocked : undefined}
+          actions={rowActions}
+        />
+      );
+    },
+    [
+      threadRuns,
+      channelRuns,
+      messages,
+      activeThreadRootId,
+      shownThreadRoot,
+      freshUrls,
+      localPreviews,
+      hydrated,
+      dividerFormatter,
+      revealedRuns,
+      channelJoins,
+      joinsPrevious,
+      threadNewMessagesId,
+      newMessagesId,
+      jumpMessage,
+      state.unreadThreads,
+      actionTarget,
+      reactionSaves,
+      blockedIds,
+      viewerId,
+      name,
+      ownId,
+      canSend,
+      canReact,
+      state.channelId,
+      timeFormatter,
+      dateTimeFormatter,
+      mentionNames,
+      state.attachmentProgress,
+      state.sendError,
+      state.sendUploadFailed,
+      state.sendRejected,
+      rejectedEditBlocked,
+      rowActions,
+    ],
+  );
+  const markListReady = useCallback(() => setListReady(true), []);
+  const virtuosoContext = useMemo<HistoryContext>(
+    () => ({
+      hasMore: state.hasMore,
+      loadingOlder: state.loadingOlder,
+      olderError: state.olderError,
+      loadOlder,
+      onListReady: listReady ? undefined : markListReady,
+      newer: state.hasNewer
+        ? {
+            loading: state.loadingNewer,
+            error: state.newerError,
+            load: loadNewer,
+          }
+        : undefined,
+    }),
+    [
+      state.hasMore,
+      state.loadingOlder,
+      state.olderError,
+      loadOlder,
+      listReady,
+      markListReady,
+      state.hasNewer,
+      state.loadingNewer,
+      state.newerError,
+      loadNewer,
+    ],
+  );
+  const initialTopMostItemIndex = useMemo(
+    () => ({
+      index: scrollIndex === -1 ? ("LAST" as const) : scrollIndex,
+      align: (scrollTarget && scrollTarget !== "latest" ? "center" : "end") as "center" | "end",
+    }),
+    [scrollIndex, scrollTarget],
+  );
+  const virtuosoTotalListHeightChanged = useCallback(() => {
+    if (followUpdatedRows.current && allowFollow.current)
+      listRef.current?.scrollToIndex({ index: "LAST", align: "end" });
+    followUpdatedRows.current = false;
+  }, []);
+  const virtuosoStartReached = useCallback(() => {
+    if (!state.olderError) loadOlder();
+  }, [state.olderError, loadOlder]);
+  const virtuosoRangeChanged = useCallback(
+    ({ startIndex }: { startIndex: number }) => {
+      if (readerScrolled.current && startIndex - firstItemIndex < OLDER_PREFETCH_ROWS && !state.olderError) loadOlder();
+    },
+    [firstItemIndex, state.olderError, loadOlder],
+  );
+  const virtuosoItemContent = useCallback(
+    (index: number, message: (typeof messages)[number]) => renderMessage(index - firstItemIndex, message),
+    [renderMessage, firstItemIndex],
+  );
 
   const pinsOpen = showPins && state.phase === "ready";
   // Opened from pins, the viewer renders inside that dialog, which then treats it as its own layer.
@@ -2326,782 +2477,769 @@ export default function Chat({
     </span>
   );
   return (
-    <div className="chat-layout" data-thread-open={!!state.thread}>
-      <section
-        className="chat-panel"
-        aria-labelledby="chat-heading"
-        onDragEnter={(event) => {
-          if (!canAttach || !carriesFiles(event.dataTransfer)) return;
-          dragDepth.current += 1;
-          setDropping(true);
-        }}
-        onDragLeave={() => {
-          if (!dragDepth.current) return;
-          dragDepth.current -= 1;
-          if (!dragDepth.current) setDropping(false);
-        }}
-        onDragOver={(event) => {
-          if (!canAttach || !carriesFiles(event.dataTransfer)) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "copy";
-        }}
-        onDrop={(event) => {
-          endDrop();
-          if (!canAttach || !event.dataTransfer.files.length) return;
-          event.preventDefault();
-          addFiles([...event.dataTransfer.files]);
-        }}
-      >
-        {dropping && canAttach && (
-          <DropOverlay channelName={channelName} direct={direct} attached={channelDrafts.length} />
-        )}
-        <header className="chat-heading">
-          {headerLeading}
-          <h2 id="chat-heading" className={showTitle ? "chat-channel-title" : "sr-only"}>
-            {direct && directGroup ? (
-              <span className="chat-peer-avatar">
-                <GroupAvatar members={directGroup.members} accountId={viewerId} />
-              </span>
-            ) : (
-              direct &&
-              directPeer && (
+    <SendPendingContext value={!!state.pendingSend}>
+      <div className="chat-layout" data-thread-open={!!state.thread}>
+        <section
+          className="chat-panel"
+          aria-labelledby="chat-heading"
+          onDragEnter={(event) => {
+            if (!canAttach || !carriesFiles(event.dataTransfer)) return;
+            dragDepth.current += 1;
+            setDropping(true);
+          }}
+          onDragLeave={() => {
+            if (!dragDepth.current) return;
+            dragDepth.current -= 1;
+            if (!dragDepth.current) setDropping(false);
+          }}
+          onDragOver={(event) => {
+            if (!canAttach || !carriesFiles(event.dataTransfer)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+          }}
+          onDrop={(event) => {
+            endDrop();
+            if (!canAttach || !event.dataTransfer.files.length) return;
+            event.preventDefault();
+            addFiles([...event.dataTransfer.files]);
+          }}
+        >
+          {dropping && canAttach && (
+            <DropOverlay channelName={channelName} direct={direct} attached={channelDrafts.length} />
+          )}
+          <header className="chat-heading">
+            {headerLeading}
+            <h2 id="chat-heading" className={showTitle ? "chat-channel-title" : "sr-only"}>
+              {direct && directGroup ? (
                 <span className="chat-peer-avatar">
-                  <Avatar person={directPeer} name={channelName} />
+                  <GroupAvatar members={directGroup.members} accountId={viewerId} />
                 </span>
-              )
-            )}
-            <span className="chat-title-text">
-              {direct ? "" : "# "}
-              {channelName}
-              {visitor && !direct && <span className="chat-channel-space"> · {state.spaceName}</span>}
-            </span>
-          </h2>
-          {/* Phones: the name opens the channel's menu, as in Slack; Pins and Members move there. */}
-          {showTitle && state.phase === "ready" && (
-            <details
-              className="chat-title-menu"
-              onClick={(event) => {
-                // Choosing an item closes the menu. Focus its visible summary first, so a
-                // dialog opened from the item (Pins) returns focus there, not to the hidden item.
-                if ((event.target as HTMLElement).closest(".chat-header-menu button")) {
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector("summary")?.focus();
-                }
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && event.currentTarget.open) {
-                  event.preventDefault();
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector("summary")?.focus();
-                }
-              }}
-              onBlur={(event) => {
-                // Safari can blur the summary without focusing a tapped menu button.
-                // Keep the item mounted until its click; outside taps close the menu
-                // through Spaces' pointer handler. A known focus destination still
-                // closes it when keyboard navigation leaves the menu.
-                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
-                  event.currentTarget.open = false;
-              }}
-            >
-              <summary aria-label={`${direct ? "" : "#"}${channelName} options`}>
-                <span className="chat-title-name">
-                  {direct && directGroup ? (
-                    <span className="chat-peer-avatar">
-                      <GroupAvatar members={directGroup.members} accountId={viewerId} />
-                    </span>
-                  ) : (
-                    direct &&
-                    directPeer && (
-                      <span className="chat-peer-avatar">
-                        <Avatar person={directPeer} name={channelName} />
-                      </span>
-                    )
-                  )}
-                  <span className="chat-title-text">
-                    {direct ? "" : "# "}
-                    {channelName}
+              ) : (
+                direct &&
+                directPeer && (
+                  <span className="chat-peer-avatar">
+                    <Avatar person={directPeer} name={channelName} />
                   </span>
-                  <ChevronDown size={16} aria-hidden="true" />
-                </span>
-                {headerSubtitle && <small className="chat-title-subtitle">{headerSubtitle}</small>}
-              </summary>
-              <div className="chat-header-menu">
-                <button type="button" aria-haspopup="dialog" onClick={() => setShowPins(true)}>
-                  <Pin size={16} aria-hidden="true" />
-                  Pins
-                </button>
-                {headerMenu}
-              </div>
-            </details>
-          )}
-          {pinsToggle}
-          {headerActions}
-
-          {!state.online && showConnectionStatus && !headingAlerts && offlineStatus}
-          {headingAlerts && (
-            <div className="chat-heading-alerts">
-              {/* Stacked with the alerts rather than drawn underneath them. */}
-              {!state.online && showConnectionStatus && offlineStatus}
-              {state.phase === "ready" && state.error && (
-                <div className="chat-refresh-error" role="alert">
-                  {state.error}{" "}
-                  <button type="button" onClick={() => clientRef.current?.retryLoad()}>
-                    Retry
-                  </button>
-                </div>
-              )}
-              {pinError && (
-                <div className="chat-refresh-error" role="alert">
-                  {pinError.text}{" "}
-                  <button
-                    type="button"
-                    disabled={pinning.has(pinError.messageId)}
-                    onClick={() => void pin(pinError.messageId, pinError.active)}
-                  >
-                    Retry
-                  </button>{" "}
-                  <button type="button" onClick={() => setPinError(undefined)}>
-                    Dismiss
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </header>
-        {headerBelow}
-
-        <div className="chat-messages" aria-busy={state.phase === "loading"}>
-          {pinsOpen && (
-            <PinsDialog
-              onClose={closePins}
-              actionsOpen={
-                !!(
-                  actionTarget ||
-                  reactorsTarget ||
-                  forwardTarget ||
-                  conversationTarget ||
-                  editTarget ||
-                  historyTarget ||
-                  deleteTarget ||
-                  mentionCard
                 )
-              }
-            >
-              <div className="chat-pins">
-                {jumpError && (
-                  <p className="chat-inline-error" role="alert">
-                    {jumpError}
-                  </p>
-                )}
-                {!state.pinnedMessages.length ? (
-                  <div className="chat-state chat-pins-empty">
-                    <SquishyCaper size={116} showCaption={false} reportClient="web" />
-                    <p>No pinned messages.</p>
-                  </div>
-                ) : (
-                  state.pinnedMessages.map((message) => (
-                    <article
-                      className={`chat-message chat-pinned-message chat-message-pinned${message.pin?.author.id === viewerId ? " chat-message-pinned-own" : ""}`}
-                      key={message.id}
-                      aria-busy={jumping === message.id}
-                      onClick={(event) => {
-                        // The Go button is the keyboard action. Plain card clicks do
-                        // the same; links, media, profiles and text selection keep theirs.
-                        if (
-                          event.defaultPrevented ||
-                          (event.target as Element).closest(
-                            "button, a, input, textarea, audio, video, [role=button]",
-                          ) ||
-                          window.getSelection()?.isCollapsed === false
-                        )
-                          return;
-                        void goToMessage(message);
-                      }}
-                    >
-                      {message.replyTo && (
-                        <ReplyContext
-                          motionKey={message.clientMessageId}
-                          reference={message.replyTo}
-                          hidden={blockedIds.has(message.replyTo.author.id) && message.replyTo.author.id !== viewerId}
-                          onOpen={() => void goToMessage({ ...message.replyTo!, channelId: state.channelId! })}
-                        />
-                      )}
-                      {message.pin && (
-                        <PinMarker author={message.pin.author} viewerId={viewerId} actions={rowActions} />
-                      )}
-                      <AuthorAvatar author={message.author} name={name} actions={rowActions} />
-                      <header>
-                        <AuthorName author={message.author} name={name} actions={rowActions} />
-                        <time dateTime={message.createdAt}>
-                          {hydrated ? timeLabel(message.createdAt, pinTimeFormatter) : ""}
-                        </time>
-                      </header>
-                      {message.content.text && (
-                        <p>
-                          <MessageText message={message} mentionNames={mentionNames} actions={rowActions} />
-                        </p>
-                      )}
-                      <MessageGif content={message.content} />
-                      <MessageAttachments
-                        attachments={withFreshUrls(attachmentsOf(message), freshUrls)}
-                        progress={state.attachmentProgress}
-                        localPreviews={localPreviews}
-                        onExpired={refreshUrls}
-                        onView={viewFile(message.id)}
-                      />
-                      <MessageEmbeds embeds={embedsOf(message)} />
-                      <ForwardCard
-                        message={message}
-                        onOpen={(anchor) => void openConversation(message, anchor)}
-                        onView={viewFile(message.id, true)}
-                      />
-                      <div className="chat-pinned-navigation">
-                        <button type="button" disabled={!!jumping} onClick={() => void goToMessage(message)}>
-                          {jumping === message.id ? "Loading message…" : "Go to message"}
-                          <ArrowRight size={14} aria-hidden="true" />
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        className="chat-message-actions-trigger"
-                        aria-label={`Message actions for ${message.author.name}`}
-                        title="More actions"
-                        aria-haspopup="dialog"
-                        aria-expanded={actionTarget?.messageId === message.id && actionTarget.mode === "actions"}
-                        onClick={(event) =>
-                          actionTarget?.messageId === message.id && actionTarget.mode === "actions"
-                            ? setActionTarget(undefined)
-                            : openActions(message.id, event.currentTarget, false)
-                        }
-                      >
-                        <MoreHorizontal size={14} aria-hidden="true" />
-                      </button>
-                    </article>
-                  ))
-                )}
-              </div>
-              {viewer}
-            </PinsDialog>
-          )}
-          <div className="chat-timeline" inert={pinsOpen} aria-hidden={pinsOpen} {...keyboardDismiss}>
-            {state.phase === "loading" && (
-              <div className="chat-loading">
-                <div className="chat-loading-skeleton">
-                  <MessageSkeleton />
-                </div>
-                <div className="chat-loading-mascot">
-                  <SquishyCaper size={140} reportClient="web" />
-                </div>
-              </div>
-            )}
-            {state.phase === "error" && (
-              <div className="chat-state chat-error" role="alert">
-                <SquishyCaper size={132} error showCaption={false} reportClient="web" />
-                <p>{state.error}</p>
-                <button type="button" onClick={() => clientRef.current?.retryLoad()}>
-                  Try again
-                </button>
-              </div>
-            )}
-            {state.phase === "ready" && !messages.length && state.hasMore && (
-              <HistoryHeader
-                context={{ hasMore: true, loadingOlder: state.loadingOlder, olderError: state.olderError, loadOlder }}
-              />
-            )}
-            {state.phase === "ready" && !messages.length && !state.hasMore && !state.hasNewer && (
-              <div className="chat-state chat-empty">
-                <SquishyCaper
-                  key={state.channelId || channelId || "empty"}
-                  size={148}
-                  showCaption={false}
-                  reportClient="web"
-                  className="chat-empty-squishy"
-                />
-                {direct && viewerId && directPeerId === viewerId ? (
-                  <p>You can message yourself here to keep notes, reminders, and ideas.</p>
-                ) : (
-                  <>
-                    <p>No messages yet.</p>
-                    <small>
-                      {team
-                        ? "Messages here go to the Caper team."
-                        : direct && directGroup
-                          ? "Only the people in this group can read it."
-                          : direct
-                            ? `Only you and ${channelName} can read this conversation.`
-                            : `Start the conversation in #${channelName}.`}
-                    </small>
-                  </>
-                )}
-              </div>
-            )}
-            {state.phase === "ready" && messages.length > 0 && hydrated && (
-              <Virtuoso
-                key={listWindow}
-                ref={listRef}
-                scrollerRef={attachScroller}
-                data={messages}
-                firstItemIndex={firstItemIndex}
-                alignToBottom
-                initialTopMostItemIndex={{
-                  index: scrollIndex === -1 ? "LAST" : scrollIndex,
-                  align: scrollTarget && scrollTarget !== "latest" ? "center" : "end",
-                }}
-                computeItemKey={(_, message) => `${message.author?.id ?? "pending"}:${message.clientMessageId}`}
-                defaultItemHeight={70}
-                itemSize={measureItem}
-                // Measure before paint so the preview handoff and live follow
-                // do not use the previous frame's estimated row heights.
-                skipAnimationFrameInResizeObserver
-                increaseViewportBy={{ top: 250, bottom: 150 }}
-                followOutput={allowFollow.current ? "auto" : false}
-                atBottomThreshold={80}
-                totalListHeightChanged={() => {
-                  if (followUpdatedRows.current && allowFollow.current)
-                    listRef.current?.scrollToIndex({ index: "LAST", align: "end" });
-                  followUpdatedRows.current = false;
-                }}
-                startReached={() => {
-                  if (!state.olderError) loadOlder();
-                }}
-                // Fetch the next page while the reader still has rows above them,
-                // so scrolling back through history doesn't stall at the top. Only
-                // once they scroll: the list's first ranges, before it settles at
-                // its opening position, start at the top, and opening a channel
-                // must not fetch a page nobody asked for.
-                rangeChanged={({ startIndex }) => {
-                  if (readerScrolled.current && startIndex - firstItemIndex < OLDER_PREFETCH_ROWS && !state.olderError)
-                    loadOlder();
-                }}
-                components={listComponents}
-                context={{
-                  hasMore: state.hasMore,
-                  loadingOlder: state.loadingOlder,
-                  olderError: state.olderError,
-                  loadOlder,
-                  onListReady: listReady ? undefined : () => setListReady(true),
-                  newer: state.hasNewer
-                    ? {
-                        loading: state.loadingNewer,
-                        error: state.newerError,
-                        load: () => void clientRef.current?.loadNewer(),
-                      }
-                    : undefined,
-                }}
-                className="chat-scroller"
-                aria-hidden={!listReady}
-                tabIndex={listReady ? 0 : -1}
-                role="region"
-                aria-label={`Messages in ${channelName}`}
-                onWheel={() => {
-                  followUpdatedRows.current = false;
-                  readerScrolled.current = true;
-                }}
-                onTouchMove={() => {
-                  followUpdatedRows.current = false;
-                  readerScrolled.current = true;
-                }}
-                // Covers scrollbar drags, which send no wheel or touch events.
-                onPointerDown={() => {
-                  followUpdatedRows.current = false;
-                  readerScrolled.current = true;
+              )}
+              <span className="chat-title-text">
+                {direct ? "" : "# "}
+                {channelName}
+                {visitor && !direct && <span className="chat-channel-space"> · {state.spaceName}</span>}
+              </span>
+            </h2>
+            {/* Phones: the name opens the channel's menu, as in Slack; Pins and Members move there. */}
+            {showTitle && state.phase === "ready" && (
+              <details
+                className="chat-title-menu"
+                onClick={(event) => {
+                  // Choosing an item closes the menu. Focus its visible summary first, so a
+                  // dialog opened from the item (Pins) returns focus there, not to the hidden item.
+                  if ((event.target as HTMLElement).closest(".chat-header-menu button")) {
+                    event.currentTarget.open = false;
+                    event.currentTarget.querySelector("summary")?.focus();
+                  }
                 }}
                 onKeyDown={(event) => {
-                  followUpdatedRows.current = false;
-                  readerScrolled.current = true;
-                  if (event.target === event.currentTarget && event.key === "End") {
+                  if (event.key === "Escape" && event.currentTarget.open) {
                     event.preventDefault();
+                    event.currentTarget.open = false;
+                    event.currentTarget.querySelector("summary")?.focus();
+                  }
+                }}
+                onBlur={(event) => {
+                  // Safari can blur the summary without focusing a tapped menu button.
+                  // Keep the item mounted until its click; outside taps close the menu
+                  // through Spaces' pointer handler. A known focus destination still
+                  // closes it when keyboard navigation leaves the menu.
+                  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
+                    event.currentTarget.open = false;
+                }}
+              >
+                <summary aria-label={`${direct ? "" : "#"}${channelName} options`}>
+                  <span className="chat-title-name">
+                    {direct && directGroup ? (
+                      <span className="chat-peer-avatar">
+                        <GroupAvatar members={directGroup.members} accountId={viewerId} />
+                      </span>
+                    ) : (
+                      direct &&
+                      directPeer && (
+                        <span className="chat-peer-avatar">
+                          <Avatar person={directPeer} name={channelName} />
+                        </span>
+                      )
+                    )}
+                    <span className="chat-title-text">
+                      {direct ? "" : "# "}
+                      {channelName}
+                    </span>
+                    <ChevronDown size={16} aria-hidden="true" />
+                  </span>
+                  {headerSubtitle && <small className="chat-title-subtitle">{headerSubtitle}</small>}
+                </summary>
+                <div className="chat-header-menu">
+                  <button type="button" aria-haspopup="dialog" onClick={() => setShowPins(true)}>
+                    <Pin size={16} aria-hidden="true" />
+                    Pins
+                  </button>
+                  {headerMenu}
+                </div>
+              </details>
+            )}
+            {pinsToggle}
+            {headerActions}
+
+            {!state.online && showConnectionStatus && !headingAlerts && offlineStatus}
+            {headingAlerts && (
+              <div className="chat-heading-alerts">
+                {/* Stacked with the alerts rather than drawn underneath them. */}
+                {!state.online && showConnectionStatus && offlineStatus}
+                {state.phase === "ready" && state.error && (
+                  <div className="chat-refresh-error" role="alert">
+                    {state.error}{" "}
+                    <button type="button" onClick={() => clientRef.current?.retryLoad()}>
+                      Retry
+                    </button>
+                  </div>
+                )}
+                {pinError && (
+                  <div className="chat-refresh-error" role="alert">
+                    {pinError.text}{" "}
+                    <button
+                      type="button"
+                      disabled={pinning.has(pinError.messageId)}
+                      onClick={() => void pin(pinError.messageId, pinError.active)}
+                    >
+                      Retry
+                    </button>{" "}
+                    <button type="button" onClick={() => setPinError(undefined)}>
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </header>
+          {headerBelow}
+
+          <div className="chat-messages" aria-busy={state.phase === "loading"}>
+            {pinsOpen && (
+              <PinsDialog
+                onClose={closePins}
+                actionsOpen={
+                  !!(
+                    actionTarget ||
+                    reactorsTarget ||
+                    forwardTarget ||
+                    conversationTarget ||
+                    editTarget ||
+                    historyTarget ||
+                    deleteTarget ||
+                    mentionCard
+                  )
+                }
+              >
+                <div className="chat-pins">
+                  {jumpError && (
+                    <p className="chat-inline-error" role="alert">
+                      {jumpError}
+                    </p>
+                  )}
+                  {!state.pinnedMessages.length ? (
+                    <div className="chat-state chat-pins-empty">
+                      <SquishyCaper size={116} showCaption={false} reportClient="web" />
+                      <p>No pinned messages.</p>
+                    </div>
+                  ) : (
+                    state.pinnedMessages.map((message) => (
+                      <article
+                        className={`chat-message chat-pinned-message chat-message-pinned${message.pin?.author.id === viewerId ? " chat-message-pinned-own" : ""}`}
+                        key={message.id}
+                        aria-busy={jumping === message.id}
+                        onClick={(event) => {
+                          // The Go button is the keyboard action. Plain card clicks do
+                          // the same; links, media, profiles and text selection keep theirs.
+                          if (
+                            event.defaultPrevented ||
+                            (event.target as Element).closest(
+                              "button, a, input, textarea, audio, video, [role=button]",
+                            ) ||
+                            window.getSelection()?.isCollapsed === false
+                          )
+                            return;
+                          void goToMessage(message);
+                        }}
+                      >
+                        {message.replyTo && (
+                          <ReplyContext
+                            motionKey={message.clientMessageId}
+                            reference={message.replyTo}
+                            hidden={blockedIds.has(message.replyTo.author.id) && message.replyTo.author.id !== viewerId}
+                            onOpen={() => void goToMessage({ ...message.replyTo!, channelId: state.channelId! })}
+                          />
+                        )}
+                        {message.pin && (
+                          <PinMarker author={message.pin.author} viewerId={viewerId} actions={rowActions} />
+                        )}
+                        <AuthorAvatar author={message.author} name={name} actions={rowActions} />
+                        <header>
+                          <AuthorName author={message.author} name={name} actions={rowActions} />
+                          <time dateTime={message.createdAt}>
+                            {hydrated ? timeLabel(message.createdAt, pinTimeFormatter) : ""}
+                          </time>
+                        </header>
+                        {message.content.text && (
+                          <p>
+                            <MessageText message={message} mentionNames={mentionNames} actions={rowActions} />
+                          </p>
+                        )}
+                        <MessageGif content={message.content} />
+                        <MessageAttachments
+                          attachments={withFreshUrls(attachmentsOf(message), freshUrls)}
+                          progress={state.attachmentProgress}
+                          localPreviews={localPreviews}
+                          onExpired={refreshUrls}
+                          onView={viewFile(message.id)}
+                        />
+                        <MessageEmbeds embeds={embedsOf(message)} />
+                        <ForwardCard
+                          message={message}
+                          onOpen={(anchor) => void openConversation(message, anchor)}
+                          onView={viewFile(message.id, true)}
+                        />
+                        <div className="chat-pinned-navigation">
+                          <button type="button" disabled={!!jumping} onClick={() => void goToMessage(message)}>
+                            {jumping === message.id ? "Loading message…" : "Go to message"}
+                            <ArrowRight size={14} aria-hidden="true" />
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className="chat-message-actions-trigger"
+                          aria-label={`Message actions for ${message.author.name}`}
+                          title="More actions"
+                          aria-haspopup="dialog"
+                          aria-expanded={actionTarget?.messageId === message.id && actionTarget.mode === "actions"}
+                          onClick={(event) =>
+                            actionTarget?.messageId === message.id && actionTarget.mode === "actions"
+                              ? setActionTarget(undefined)
+                              : openActions(message.id, event.currentTarget, false)
+                          }
+                        >
+                          <MoreHorizontal size={14} aria-hidden="true" />
+                        </button>
+                      </article>
+                    ))
+                  )}
+                </div>
+                {viewer}
+              </PinsDialog>
+            )}
+            <div className="chat-timeline" inert={pinsOpen} aria-hidden={pinsOpen} {...keyboardDismiss}>
+              {state.phase === "loading" && (
+                <div className="chat-loading">
+                  <div className="chat-loading-skeleton">
+                    <MessageSkeleton />
+                  </div>
+                  <div className="chat-loading-mascot">
+                    <SquishyCaper size={140} reportClient="web" />
+                  </div>
+                </div>
+              )}
+              {state.phase === "error" && (
+                <div className="chat-state chat-error" role="alert">
+                  <SquishyCaper size={132} error showCaption={false} reportClient="web" />
+                  <p>{state.error}</p>
+                  <button type="button" onClick={() => clientRef.current?.retryLoad()}>
+                    Try again
+                  </button>
+                </div>
+              )}
+              {state.phase === "ready" && !messages.length && state.hasMore && (
+                <HistoryHeader
+                  context={{ hasMore: true, loadingOlder: state.loadingOlder, olderError: state.olderError, loadOlder }}
+                />
+              )}
+              {state.phase === "ready" && !messages.length && !state.hasMore && !state.hasNewer && (
+                <div className="chat-state chat-empty">
+                  <SquishyCaper
+                    key={state.channelId || channelId || "empty"}
+                    size={148}
+                    showCaption={false}
+                    reportClient="web"
+                    className="chat-empty-squishy"
+                  />
+                  {direct && viewerId && directPeerId === viewerId ? (
+                    <p>You can message yourself here to keep notes, reminders, and ideas.</p>
+                  ) : (
+                    <>
+                      <p>No messages yet.</p>
+                      <small>
+                        {team
+                          ? "Messages here go to the Caper team."
+                          : direct && directGroup
+                            ? "Only the people in this group can read it."
+                            : direct
+                              ? `Only you and ${channelName} can read this conversation.`
+                              : `Start the conversation in #${channelName}.`}
+                      </small>
+                    </>
+                  )}
+                </div>
+              )}
+              {state.phase === "ready" && messages.length > 0 && hydrated && (
+                <Virtuoso
+                  key={listWindow}
+                  ref={listRef}
+                  scrollerRef={attachScroller}
+                  data={messages}
+                  firstItemIndex={firstItemIndex}
+                  alignToBottom
+                  initialTopMostItemIndex={initialTopMostItemIndex}
+                  computeItemKey={computeMessageItemKey}
+                  defaultItemHeight={70}
+                  itemSize={measureItem}
+                  // Measure before paint so the preview handoff and live follow
+                  // do not use the previous frame's estimated row heights.
+                  skipAnimationFrameInResizeObserver
+                  increaseViewportBy={INCREASE_VIEWPORT_BY}
+                  followOutput={allowFollow.current ? "auto" : false}
+                  atBottomThreshold={80}
+                  totalListHeightChanged={virtuosoTotalListHeightChanged}
+                  startReached={virtuosoStartReached}
+                  // Fetch the next page while the reader still has rows above them,
+                  // so scrolling back through history doesn't stall at the top. Only
+                  // once they scroll: the list's first ranges, before it settles at
+                  // its opening position, start at the top, and opening a channel
+                  // must not fetch a page nobody asked for.
+                  rangeChanged={virtuosoRangeChanged}
+                  components={listComponents}
+                  context={virtuosoContext}
+                  className="chat-scroller"
+                  aria-hidden={!listReady}
+                  tabIndex={listReady ? 0 : -1}
+                  role="region"
+                  aria-label={`Messages in ${channelName}`}
+                  onWheel={() => {
+                    followUpdatedRows.current = false;
+                    readerScrolled.current = true;
+                  }}
+                  onTouchMove={() => {
+                    followUpdatedRows.current = false;
+                    readerScrolled.current = true;
+                  }}
+                  // Covers scrollbar drags, which send no wheel or touch events.
+                  onPointerDown={() => {
+                    followUpdatedRows.current = false;
+                    readerScrolled.current = true;
+                  }}
+                  onKeyDown={(event) => {
+                    followUpdatedRows.current = false;
+                    readerScrolled.current = true;
+                    if (event.target === event.currentTarget && event.key === "End") {
+                      event.preventDefault();
+                      listRef.current?.scrollToIndex({
+                        index: "LAST",
+                        align: "end",
+                      });
+                    }
+                  }}
+                  itemContent={virtuosoItemContent}
+                />
+              )}
+              {state.phase === "ready" && messages.length > 0 && !listReady && (
+                <div
+                  ref={initialListRef}
+                  className="chat-initial-messages"
+                  role="region"
+                  aria-label={`Messages in ${channelName}`}
+                >
+                  <HistoryHeader
+                    context={{
+                      hasMore: state.hasMore,
+                      loadingOlder: false,
+                      loadOlder,
+                    }}
+                  />
+                  <div className="chat-initial-rows">
+                    <MediaPreviewContext value={true}>
+                      {messages
+                        .slice(previewStart)
+                        .map((message, index) => renderMessage(previewStart + index, message))}
+                    </MediaPreviewContext>
+                  </div>
+                </div>
+              )}
+              <p className="sr-only" aria-live="polite" aria-atomic="true">
+                {state.phase === "ready" && announcement}
+              </p>
+              <p className="sr-only" role="status">
+                {actionStatus?.text}
+              </p>
+              <p className="chat-action-status" aria-hidden="true" key={actionStatus?.key}>
+                {actionStatus?.text}
+              </p>
+              {state.phase === "ready" && listReady && (
+                <JumpToLatest
+                  scroller={scroller}
+                  messages={messages}
+                  viewerId={viewerId}
+                  blockedIds={blockedIds}
+                  detached={state.hasNewer}
+                  onJump={(smooth) => {
+                    if (state.hasNewer) {
+                      setJumpMessage(undefined);
+                      setScrollTarget("latest");
+                      clientRef.current?.retryLoad();
+                      return;
+                    }
+                    followUpdatedRows.current = false;
                     listRef.current?.scrollToIndex({
                       index: "LAST",
                       align: "end",
+                      behavior: smooth ? "smooth" : "auto",
                     });
-                  }
-                }}
-                itemContent={(index, message) => renderMessage(index - firstItemIndex, message)}
-              />
-            )}
-            {state.phase === "ready" && messages.length > 0 && !listReady && (
-              <div
-                ref={initialListRef}
-                className="chat-initial-messages"
-                role="region"
-                aria-label={`Messages in ${channelName}`}
-              >
-                <HistoryHeader
-                  context={{
-                    hasMore: state.hasMore,
-                    loadingOlder: false,
-                    loadOlder,
                   }}
                 />
-                <div className="chat-initial-rows">
-                  <MediaPreviewContext value={true}>
-                    {messages.slice(previewStart).map((message, index) => renderMessage(previewStart + index, message))}
-                  </MediaPreviewContext>
-                </div>
-              </div>
-            )}
-            <p className="sr-only" aria-live="polite" aria-atomic="true">
-              {state.phase === "ready" && announcement}
-            </p>
-            <p className="sr-only" role="status">
-              {actionStatus?.text}
-            </p>
-            <p className="chat-action-status" aria-hidden="true" key={actionStatus?.key}>
-              {actionStatus?.text}
-            </p>
-            {state.phase === "ready" && listReady && (
-              <JumpToLatest
-                scroller={scroller}
-                messages={messages}
-                viewerId={viewerId}
-                blockedIds={blockedIds}
-                detached={state.hasNewer}
-                onJump={(smooth) => {
-                  if (state.hasNewer) {
-                    setJumpMessage(undefined);
-                    setScrollTarget("latest");
-                    clientRef.current?.retryLoad();
-                    return;
-                  }
-                  followUpdatedRows.current = false;
-                  listRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: smooth ? "smooth" : "auto" });
-                }}
-              />
-            )}
-          </div>
-        </div>
-
-        {mentionCard && (
-          <MentionCard
-            key={mentionCard.person.id}
-            target={mentionCard}
-            onClose={() => setMentionCard(undefined)}
-            onMessage={onMessagePerson}
-            spaces={profileSpaces?.(mentionCard.person.id)}
-            onBlock={
-              onBlockAuthor &&
-              ((author) => {
-                setMentionCard(undefined);
-                setShowPins(false);
-                onBlockAuthor(author);
-              })
-            }
-          />
-        )}
-
-        {actionTarget && actionMessage && !actionMessage.deletedAt && (
-          <MessageActions
-            key={actionMessage.id}
-            message={actionMessage}
-            target={actionTarget}
-            authorId={viewerId}
-            canReact={canReact && !!state.author}
-            canPin={!readOnly && access.pin && !!state.author}
-            pinning={pinning.has(actionMessage.id)}
-            onReact={react}
-            onPin={pin}
-            canForward={signedIn && !!state.author && !state.author.isGuest && actionMessage.forward?.message !== null}
-            onForward={() => {
-              setForwardTarget({
-                messageId: actionMessage.id,
-                anchor: actionTarget.anchor,
-              });
-              setActionTarget(undefined);
-            }}
-            canEdit={
-              !actionMessage.forward &&
-              !readOnly &&
-              !state.author?.isGuest &&
-              state.author?.id === actionMessage.author.id
-            }
-            canDelete={
-              !actionMessage.deletedAt &&
-              !readOnly &&
-              !state.author?.isGuest &&
-              (state.author?.id === actionMessage.author.id || (access.manageMessages && !!state.author))
-            }
-            onDelete={() => {
-              actionTarget.anchor.focus({ preventScroll: true });
-              setActionTarget(undefined);
-              setEditTarget(undefined);
-              setHistoryTarget(undefined);
-              setDeleteTarget(actionMessage.id);
-            }}
-            onClose={() => setActionTarget(undefined)}
-            onCopied={setActionStatus}
-            onReply={
-              actionTarget.inThread ? undefined : () => openThread(actionMessage.threadRootId ?? actionMessage.id, true)
-            }
-            onReplyMessage={
-              canSend && state.author && !state.pendingSend
-                ? () => replyToMessage(actionMessage, actionTarget.inThread)
-                : undefined
-            }
-            // The menu item is removed as the dialog opens; let the dialog return focus to the menu's trigger.
-            onEdit={() => {
-              actionTarget.anchor.focus({ preventScroll: true });
-              openEdit(actionMessage.id);
-            }}
-            onHistory={() => {
-              actionTarget.anchor.focus({ preventScroll: true });
-              openHistory(actionMessage.id);
-            }}
-            onViewReactions={(emoji) => showReactors(actionMessage.id, emoji, actionTarget.anchor)}
-            onMarkUnread={markUnreadAction(actionMessage, actionTarget.inThread)}
-            block={
-              onBlockAuthor &&
-              !actionMessage.author.isGuest &&
-              actionMessage.author.id !== state.author?.id &&
-              (!actionMessage.author.admin || blockedIds.has(actionMessage.author.id))
-                ? {
-                    blocked: blockedIds.has(actionMessage.author.id),
-                    name: actionMessage.author.name,
-                    onBlock: () => onBlockAuthor(actionMessage.author),
-                    onUnblock: () => unblock(actionMessage.author.id),
-                  }
-                : undefined
-            }
-          />
-        )}
-        {reactorsTarget && reactorsMessage && state.channelId && (
-          <ReactorsPanel
-            key={reactorsMessage.id}
-            channelId={state.channelId}
-            message={reactorsMessage}
-            target={reactorsTarget}
-            onClose={closeReactors}
-          />
-        )}
-        {forwardTarget && forwardMessage && !forwardMessage.deletedAt && (
-          <ForwardPicker
-            key={forwardMessage.id}
-            message={forwardMessage}
-            target={forwardTarget}
-            onClose={closeForward}
-            onForward={(destination, messageId, key, text) => {
-              if (!clientRef.current) return Promise.reject(new Error("Chat session is unavailable."));
-              return clientRef.current.forward(destination, messageId, key, text);
-            }}
-            onSent={(count) => {
-              setActionStatus(`Forwarded to ${count} ${count === 1 ? "destination" : "destinations"}.`);
-              setForwardTarget(undefined);
-            }}
-            onSchedule={
-              signedIn
-                ? async (destination, messageId, key, text, at, timeZone) => {
-                    if (!clientRef.current) throw new Error("Chat session is unavailable.");
-                    receiveScheduled(
-                      await clientRef.current.schedule({
-                        clientMessageId: key,
-                        channelId: destination,
-                        text,
-                        attachments: [],
-                        forward: { sourceChannelId: forwardMessage.channelId, sourceMessageId: messageId },
-                        sendAt: at,
-                        timeZone,
-                      }),
-                    );
-                  }
-                : undefined
-            }
-            onScheduled={(at, timeZone) => {
-              setActionStatus(`Scheduled for ${scheduleWhenInSentence(at, deviceTimeZone() ?? timeZone)}.`);
-              haptics.tap();
-              setForwardTarget(undefined);
-            }}
-          />
-        )}
-        {conversationTarget && conversationMessage && (
-          <ForwardConversation
-            key={conversationMessage.id}
-            message={conversationMessage}
-            target={conversationTarget}
-            onClose={closeConversation}
-          />
-        )}
-        <p className="chat-typing" role="status" aria-atomic="true" data-visible={!!typingLabel}>
-          {typingLabel && (
-            <span className="chat-typing-content">
-              {typing.emojis.length ? (
-                // A personal typing status: their emoji stand in for the dots.
-                <span className="chat-typing-emojis" aria-hidden="true">
-                  {typing.emojis.map((emoji, index) => (
-                    <ReactionEmoji key={index} emoji={emoji} size={14} />
-                  ))}
-                </span>
-              ) : (
-                <span className="chat-typing-dots" aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </span>
               )}
-              <span>{typingLabel}</span>
-            </span>
+            </div>
+          </div>
+
+          {mentionCard && (
+            <MentionCard
+              key={mentionCard.person.id}
+              target={mentionCard}
+              onClose={() => setMentionCard(undefined)}
+              onMessage={onMessagePerson}
+              spaces={profileSpaces?.(mentionCard.person.id)}
+              onBlock={
+                onBlockAuthor &&
+                ((author) => {
+                  setMentionCard(undefined);
+                  setShowPins(false);
+                  onBlockAuthor(author);
+                })
+              }
+            />
           )}
-        </p>
-        {readOnly ? (
-          <div className="chat-composer channel-preview" ref={setComposerFrame}>
-            {composerNotice}
-          </div>
-        ) : !canSend ? (
-          <div className="chat-composer chat-composer-denied" ref={setComposerFrame}>
-            <p role="status">{SEND_DENIED}</p>
-          </div>
-        ) : (
-          <div className="chat-composer" ref={setComposerFrame}>
-            {composerBanner}
-            {replyTargets.channel && (
-              <ReplyDraft
-                reference={replyTargets.channel}
-                hidden={blockedIds.has(replyTargets.channel.author.id) && replyTargets.channel.author.id !== viewerId}
-                onCancel={() => setReplyTarget("channel", undefined)}
-              />
-            )}
-            {state.pendingSend?.threadRootId &&
-              state.sendError &&
-              state.thread?.rootId !== state.pendingSend.threadRootId && (
-                <p className="chat-inline-error" role="alert">
-                  {state.sendRejected ? "A thread reply wasn’t sent." : "A thread reply couldn’t be confirmed."}{" "}
-                  <button type="button" onClick={() => openThread(state.pendingSend!.threadRootId!)}>
-                    Review reply
-                  </button>
-                </p>
-              )}
-            {signedIn && <ScheduledBar channelId={channelId} />}
-            {state.sessionError && (
-              <p className="chat-inline-error" role="alert">
-                {state.sessionError}{" "}
-                <button type="button" onClick={() => clientRef.current?.retrySession()}>
-                  Retry session
-                </button>
-              </p>
-            )}
-            <Composer
-              ref={composerRef}
-              channelName={channelName}
-              draftKey={draftKey}
-              direct={direct}
-              disabled={state.phase !== "ready"}
-              identityReady={identityReady}
-              sending={sending}
-              sendRejected={!!state.sendRejected}
-              pendingSend={state.pendingSend}
-              authorId={state.author?.id}
-              mentionMembers={mentionMembers}
-              onSend={(text, preview) => sendDraft(text, undefined, false, preview)}
-              linkPreviews={signedIn}
-              onSendGif={signedIn && canSend && access.attach ? (gif, query) => sendGif(gif, query) : undefined}
-              onSchedule={signedIn && canSend ? scheduleDraft : undefined}
-              channelId={channelId}
-              onTyping={setTyping}
-              onResize={keepLatestInView}
-              onPreviewChange={() => allowFollow.current && carryTimeline()}
-              onDraftPresence={setHasDraft}
-              onEditLast={() => editLast()}
-              attachments={
-                (signedIn && access.attach) || channelDrafts.length
+
+          {actionTarget && actionMessage && !actionMessage.deletedAt && (
+            <MessageActions
+              key={actionMessage.id}
+              message={actionMessage}
+              target={actionTarget}
+              authorId={viewerId}
+              canReact={canReact && !!state.author}
+              canPin={!readOnly && access.pin && !!state.author}
+              pinning={pinning.has(actionMessage.id)}
+              onReact={react}
+              onPin={pin}
+              canForward={
+                signedIn && !!state.author && !state.author.isGuest && actionMessage.forward?.message !== null
+              }
+              onForward={() => {
+                setForwardTarget({
+                  messageId: actionMessage.id,
+                  anchor: actionTarget.anchor,
+                });
+                setActionTarget(undefined);
+              }}
+              canEdit={
+                !actionMessage.forward &&
+                !readOnly &&
+                !state.author?.isGuest &&
+                state.author?.id === actionMessage.author.id
+              }
+              canDelete={
+                !actionMessage.deletedAt &&
+                !readOnly &&
+                !state.author?.isGuest &&
+                (state.author?.id === actionMessage.author.id || (access.manageMessages && !!state.author))
+              }
+              onDelete={() => {
+                actionTarget.anchor.focus({ preventScroll: true });
+                setActionTarget(undefined);
+                setEditTarget(undefined);
+                setHistoryTarget(undefined);
+                setDeleteTarget(actionMessage.id);
+              }}
+              onClose={() => setActionTarget(undefined)}
+              onCopied={setActionStatus}
+              onReply={
+                actionTarget.inThread
+                  ? undefined
+                  : () => openThread(actionMessage.threadRootId ?? actionMessage.id, true)
+              }
+              onReplyMessage={
+                canSend && state.author && !state.pendingSend
+                  ? () => replyToMessage(actionMessage, actionTarget.inThread)
+                  : undefined
+              }
+              // The menu item is removed as the dialog opens; let the dialog return focus to the menu's trigger.
+              onEdit={() => {
+                actionTarget.anchor.focus({ preventScroll: true });
+                openEdit(actionMessage.id);
+              }}
+              onHistory={() => {
+                actionTarget.anchor.focus({ preventScroll: true });
+                openHistory(actionMessage.id);
+              }}
+              onViewReactions={(emoji) => showReactors(actionMessage.id, emoji, actionTarget.anchor)}
+              onMarkUnread={markUnreadAction(actionMessage, actionTarget.inThread)}
+              block={
+                onBlockAuthor &&
+                !actionMessage.author.isGuest &&
+                actionMessage.author.id !== state.author?.id &&
+                (!actionMessage.author.admin || blockedIds.has(actionMessage.author.id))
                   ? {
-                      enabled: canAttach,
-                      // Like every client: checking while settings or the conversation load, else unavailable.
-                      disabledReason:
-                        compression === null || state.phase === "error" || readOnly || !signedIn
-                          ? "File uploads are unavailable"
-                          : "Checking file uploads…",
-                      drafts: channelDrafts,
-                      error: attachErrors.channel,
-                      sendWaiting: !!uploadWaiting.channel,
-                      onAdd: addFiles,
-                      onRemove: removeDraft,
-                      onRetry: retryUpload,
-                      onToggleSpoiler: toggleSpoiler,
-                      // A pending send carries these files; editing would cancel them under it.
-                      editing: state.pendingSend ? undefined : draftEditing,
-                      voice: voiceFor(),
+                      blocked: blockedIds.has(actionMessage.author.id),
+                      name: actionMessage.author.name,
+                      onBlock: () => onBlockAuthor(actionMessage.author),
+                      onUnblock: () => unblock(actionMessage.author.id),
                     }
                   : undefined
               }
             />
-          </div>
-        )}
-      </section>
-      {state.thread && (
-        <ThreadPanel
-          accountId={accountId}
-          state={state}
-          onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
-          client={clientRef.current}
-          channelName={channelName}
-          direct={direct}
-          readOnly={!canSend}
-          readOnlyNotice={readOnly ? undefined : SEND_DENIED}
-          readActive={readActive}
-          mentionPeople={mentionPeople}
-          specialMentions={!direct}
-          replyTo={replyTargets[state.thread.rootId]}
-          onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
-          linkPreviews={signedIn}
-          onSendGif={
-            signedIn && canSend && access.attach
-              ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
-              : undefined
-          }
-          attachments={
-            (signedIn && access.attach) || threadDrafts.length
-              ? {
-                  enabled: canAttach && !state.thread.loading,
-                  disabledReason:
-                    compression === null || state.phase === "error" || readOnly || !signedIn
-                      ? "File uploads are unavailable"
-                      : "Checking file uploads…",
-                  drafts: threadDrafts,
-                  error: attachErrors[state.thread.rootId],
-                  sendWaiting: !!uploadWaiting[state.thread.rootId],
-                  onAdd: (files) => addFiles(files, state.thread?.rootId),
-                  onRemove: removeDraft,
-                  onRetry: retryUpload,
-                  onToggleSpoiler: toggleSpoiler,
-                  editing: state.pendingSend ? undefined : draftEditing,
-                  voice: voiceFor(state.thread.rootId),
+          )}
+          {reactorsTarget && reactorsMessage && state.channelId && (
+            <ReactorsPanel
+              key={reactorsMessage.id}
+              channelId={state.channelId}
+              message={reactorsMessage}
+              target={reactorsTarget}
+              onClose={closeReactors}
+            />
+          )}
+          {forwardTarget && forwardMessage && !forwardMessage.deletedAt && (
+            <ForwardPicker
+              key={forwardMessage.id}
+              message={forwardMessage}
+              target={forwardTarget}
+              onClose={closeForward}
+              onForward={(destination, messageId, key, text) => {
+                if (!clientRef.current) return Promise.reject(new Error("Chat session is unavailable."));
+                return clientRef.current.forward(destination, messageId, key, text);
+              }}
+              onSent={(count) => {
+                setActionStatus(`Forwarded to ${count} ${count === 1 ? "destination" : "destinations"}.`);
+                setForwardTarget(undefined);
+              }}
+              onSchedule={
+                signedIn
+                  ? async (destination, messageId, key, text, at, timeZone) => {
+                      if (!clientRef.current) throw new Error("Chat session is unavailable.");
+                      receiveScheduled(
+                        await clientRef.current.schedule({
+                          clientMessageId: key,
+                          channelId: destination,
+                          text,
+                          attachments: [],
+                          forward: { sourceChannelId: forwardMessage.channelId, sourceMessageId: messageId },
+                          sendAt: at,
+                          timeZone,
+                        }),
+                      );
+                    }
+                  : undefined
+              }
+              onScheduled={(at, timeZone) => {
+                setActionStatus(`Scheduled for ${scheduleWhenInSentence(at, deviceTimeZone() ?? timeZone)}.`);
+                haptics.tap();
+                setForwardTarget(undefined);
+              }}
+            />
+          )}
+          {conversationTarget && conversationMessage && (
+            <ForwardConversation
+              key={conversationMessage.id}
+              message={conversationMessage}
+              target={conversationTarget}
+              onClose={closeConversation}
+            />
+          )}
+          <p className="chat-typing" role="status" aria-atomic="true" data-visible={!!typingLabel}>
+            {typingLabel && (
+              <span className="chat-typing-content">
+                {typing.emojis.length ? (
+                  // A personal typing status: their emoji stand in for the dots.
+                  <span className="chat-typing-emojis" aria-hidden="true">
+                    {typing.emojis.map((emoji, index) => (
+                      <ReactionEmoji key={index} emoji={emoji} size={14} />
+                    ))}
+                  </span>
+                ) : (
+                  <span className="chat-typing-dots" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                )}
+                <span>{typingLabel}</span>
+              </span>
+            )}
+          </p>
+          {readOnly ? (
+            <div className="chat-composer channel-preview" ref={setComposerFrame}>
+              {composerNotice}
+            </div>
+          ) : !canSend ? (
+            <div className="chat-composer chat-composer-denied" ref={setComposerFrame}>
+              <p role="status">{SEND_DENIED}</p>
+            </div>
+          ) : (
+            <div className="chat-composer" ref={setComposerFrame}>
+              {composerBanner}
+              {replyTargets.channel && (
+                <ReplyDraft
+                  reference={replyTargets.channel}
+                  hidden={blockedIds.has(replyTargets.channel.author.id) && replyTargets.channel.author.id !== viewerId}
+                  onCancel={() => setReplyTarget("channel", undefined)}
+                />
+              )}
+              {state.pendingSend?.threadRootId &&
+                state.sendError &&
+                state.thread?.rootId !== state.pendingSend.threadRootId && (
+                  <p className="chat-inline-error" role="alert">
+                    {state.sendRejected ? "A thread reply wasn’t sent." : "A thread reply couldn’t be confirmed."}{" "}
+                    <button type="button" onClick={() => openThread(state.pendingSend!.threadRootId!)}>
+                      Review reply
+                    </button>
+                  </p>
+                )}
+              {signedIn && <ScheduledBar channelId={channelId} />}
+              {state.sessionError && (
+                <p className="chat-inline-error" role="alert">
+                  {state.sessionError}{" "}
+                  <button type="button" onClick={() => clientRef.current?.retrySession()}>
+                    Retry session
+                  </button>
+                </p>
+              )}
+              <Composer
+                ref={composerRef}
+                channelName={channelName}
+                draftKey={draftKey}
+                direct={direct}
+                disabled={state.phase !== "ready"}
+                identityReady={identityReady}
+                sending={sending}
+                sendRejected={!!state.sendRejected}
+                pendingSend={state.pendingSend}
+                authorId={state.author?.id}
+                mentionMembers={mentionMembers}
+                onSend={(text, preview) => sendDraft(text, undefined, false, preview)}
+                linkPreviews={signedIn}
+                onSendGif={signedIn && canSend && access.attach ? (gif, query) => sendGif(gif, query) : undefined}
+                onSchedule={signedIn && canSend ? scheduleDraft : undefined}
+                channelId={channelId}
+                onTyping={setTyping}
+                onResize={keepLatestInView}
+                onPreviewChange={() => allowFollow.current && carryTimeline()}
+                onDraftPresence={setHasDraft}
+                onEditLast={() => editLast()}
+                attachments={
+                  (signedIn && access.attach) || channelDrafts.length
+                    ? {
+                        enabled: canAttach,
+                        // Like every client: checking while settings or the conversation load, else unavailable.
+                        disabledReason:
+                          compression === null || state.phase === "error" || readOnly || !signedIn
+                            ? "File uploads are unavailable"
+                            : "Checking file uploads…",
+                        drafts: channelDrafts,
+                        error: attachErrors.channel,
+                        sendWaiting: !!uploadWaiting.channel,
+                        onAdd: addFiles,
+                        onRemove: removeDraft,
+                        onRetry: retryUpload,
+                        onToggleSpoiler: toggleSpoiler,
+                        // A pending send carries these files; editing would cancel them under it.
+                        editing: state.pendingSend ? undefined : draftEditing,
+                        voice: voiceFor(),
+                      }
+                    : undefined
                 }
-              : undefined
-          }
-          onReplyChange={(reference) => {
-            if (state.thread) setReplyTarget(state.thread.rootId, reference);
-          }}
-          blockedIds={blockedIds}
-          renderMessage={renderMessage}
-          arrivals={arrivals.current}
-          onClose={closeThread}
-        />
-      )}
-      {state.phase === "ready" && !readOnly && editMessage && !editMessage.deletedAt && clientRef.current && (
-        <MessageEditor
-          key={editMessage.id}
-          message={editMessage}
-          onSave={(text, revision) => clientRef.current!.editMessage(editMessage.id, text, revision)}
-          onReload={() => clientRef.current!.reloadMessage(editMessage.id)}
-          onClose={() => setEditTarget(undefined)}
-        />
-      )}
-      {state.phase === "ready" && !readOnly && deleteMessage && !deleteMessage.deletedAt && clientRef.current && (
-        <DeleteMessage
-          key={deleteMessage.id}
-          message={deleteMessage}
-          onDelete={() => clientRef.current!.deleteMessage(deleteMessage.id)}
-          onClose={() => setDeleteTarget(undefined)}
-        />
-      )}
-      {state.phase === "ready" && historyMessage && !historyMessage.deletedAt && (
-        <MessageHistory
-          key={`${historyMessage.id}:${historyMessage.revision ?? 1}`}
-          message={historyMessage}
-          onClose={() => setHistoryTarget(undefined)}
-        />
-      )}
-      {!pinsOpen && viewer}
-    </div>
+              />
+            </div>
+          )}
+        </section>
+        {state.thread && (
+          <ThreadPanel
+            accountId={accountId}
+            state={state}
+            onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
+            client={clientRef.current}
+            channelName={channelName}
+            direct={direct}
+            readOnly={!canSend}
+            readOnlyNotice={readOnly ? undefined : SEND_DENIED}
+            readActive={readActive}
+            mentionPeople={mentionPeople}
+            specialMentions={!direct}
+            replyTo={replyTargets[state.thread.rootId]}
+            onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
+            linkPreviews={signedIn}
+            onSendGif={
+              signedIn && canSend && access.attach
+                ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
+                : undefined
+            }
+            attachments={
+              (signedIn && access.attach) || threadDrafts.length
+                ? {
+                    enabled: canAttach && !state.thread.loading,
+                    disabledReason:
+                      compression === null || state.phase === "error" || readOnly || !signedIn
+                        ? "File uploads are unavailable"
+                        : "Checking file uploads…",
+                    drafts: threadDrafts,
+                    error: attachErrors[state.thread.rootId],
+                    sendWaiting: !!uploadWaiting[state.thread.rootId],
+                    onAdd: (files) => addFiles(files, state.thread?.rootId),
+                    onRemove: removeDraft,
+                    onRetry: retryUpload,
+                    onToggleSpoiler: toggleSpoiler,
+                    editing: state.pendingSend ? undefined : draftEditing,
+                    voice: voiceFor(state.thread.rootId),
+                  }
+                : undefined
+            }
+            onReplyChange={(reference) => {
+              if (state.thread) setReplyTarget(state.thread.rootId, reference);
+            }}
+            blockedIds={blockedIds}
+            renderMessage={renderMessage}
+            arrivals={arrivals.current}
+            onClose={closeThread}
+          />
+        )}
+        {state.phase === "ready" && !readOnly && editMessage && !editMessage.deletedAt && clientRef.current && (
+          <MessageEditor
+            key={editMessage.id}
+            message={editMessage}
+            onSave={(text, revision) => clientRef.current!.editMessage(editMessage.id, text, revision)}
+            onReload={() => clientRef.current!.reloadMessage(editMessage.id)}
+            onClose={() => setEditTarget(undefined)}
+          />
+        )}
+        {state.phase === "ready" && !readOnly && deleteMessage && !deleteMessage.deletedAt && clientRef.current && (
+          <DeleteMessage
+            key={deleteMessage.id}
+            message={deleteMessage}
+            onDelete={() => clientRef.current!.deleteMessage(deleteMessage.id)}
+            onClose={() => setDeleteTarget(undefined)}
+          />
+        )}
+        {state.phase === "ready" && historyMessage && !historyMessage.deletedAt && (
+          <MessageHistory
+            key={`${historyMessage.id}:${historyMessage.revision ?? 1}`}
+            message={historyMessage}
+            onClose={() => setHistoryTarget(undefined)}
+          />
+        )}
+        {!pinsOpen && viewer}
+      </div>
+    </SendPendingContext>
   );
 }

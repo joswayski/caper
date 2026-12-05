@@ -372,6 +372,7 @@ impl App {
                             asset,
                             String::new(),
                             Some(frames),
+                            None,
                             caper_client::pictures::DISPLAY_EDGE,
                         );
                     }

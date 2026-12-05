@@ -97,6 +97,45 @@ const initialState: CallViewState = {
 };
 type PublicPresence = { participants: Array<Omit<Participant, "tracks">>; sessionStartedAt?: number | null };
 const MAX_WATCHED_CHANNELS = 24;
+const EMPTY_PUBLIC_PRESENCE: PublicPresence = { participants: [] };
+
+function samePublicPresence(previous: PublicPresence | undefined, next: PublicPresence): boolean {
+  if (previous === next) return true;
+  if ((previous?.sessionStartedAt ?? null) !== (next.sessionStartedAt ?? null)) return false;
+  const prevList = previous?.participants ?? EMPTY_PUBLIC_PRESENCE.participants;
+  const nextList = next.participants;
+  if (prevList.length !== nextList.length) return false;
+  for (let i = 0; i < prevList.length; i += 1) {
+    const a = prevList[i]!;
+    const b = nextList[i]!;
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.muted !== b.muted ||
+      a.deafened !== b.deafened ||
+      Boolean(a.listening) !== Boolean(b.listening) ||
+      Boolean(a.sharing) !== Boolean(b.sharing) ||
+      (a.avatarId ?? null) !== (b.avatarId ?? null) ||
+      a.avatarAsset !== b.avatarAsset ||
+      a.avatarUrl !== b.avatarUrl
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function withPublicPresence(
+  previous: Record<string, PublicPresence>,
+  key: string,
+  next: PublicPresence,
+): Record<string, PublicPresence> {
+  if (samePublicPresence(previous[key], next)) return previous;
+  return {
+    ...previous,
+    [key]: next.participants.length === 0 && !next.sessionStartedAt ? EMPTY_PUBLIC_PRESENCE : next,
+  };
+}
 
 function VoiceSessionTimer({ startedAt }: { startedAt: number }) {
   const [now, setNow] = useState(Date.now);
@@ -1349,41 +1388,16 @@ export default function Call({
         .map((item) => item.id)
         .join(",");
   const watchedActiveChannel = !!mediaChannelId && !demo && watchedChannels.split(",").includes(mediaChannelId);
-  const samePresence = (a: PublicPresence | undefined, b: PublicPresence) => {
-    if (!a || a.sessionStartedAt !== b.sessionStartedAt || a.participants.length !== b.participants.length)
-      return false;
-    for (let i = 0; i < a.participants.length; i++) {
-      const prev = a.participants[i];
-      const next = b.participants[i];
-      if (
-        prev.id !== next.id ||
-        prev.name !== next.name ||
-        prev.muted !== next.muted ||
-        prev.deafened !== next.deafened ||
-        prev.listening !== next.listening ||
-        prev.sharing !== next.sharing ||
-        prev.avatarId !== next.avatarId ||
-        prev.avatarAsset !== next.avatarAsset ||
-        prev.avatarUrl !== next.avatarUrl
-      )
-        return false;
-    }
-    return true;
-  };
   useEffect(() => {
     if (!idle || available !== true || watchedActiveChannel) return;
     return watchPresence(
       (snapshot) =>
-        setPublicParticipants((previous) => {
-          const next = filterRecentlyLeft(channel?.id, mediaRoot, snapshot);
-          return samePresence(previous[mediaRoot], next) ? previous : { ...previous, [mediaRoot]: next };
-        }),
+        setPublicParticipants((previous) =>
+          withPublicPresence(previous, mediaRoot, filterRecentlyLeft(channel?.id, mediaRoot, snapshot)),
+        ),
       (online) => {
         if (!online)
-          setPublicParticipants((previous) => {
-            const empty: PublicPresence = { participants: [] };
-            return samePresence(previous[mediaRoot], empty) ? previous : { ...previous, [mediaRoot]: empty };
-          });
+          setPublicParticipants((previous) => withPublicPresence(previous, mediaRoot, EMPTY_PUBLIC_PRESENCE));
       },
       mediaRoot,
     );
@@ -1411,16 +1425,15 @@ export default function Call({
     const stops = watchedList.map((id) =>
       watchPresence(
         (snapshot) =>
-          setChannelRosters((previous) => {
-            const next = filterRecentlyLeft(id, `/api/channels/${encodeURIComponent(id)}/media`, snapshot);
-            return samePresence(previous[id], next) ? previous : { ...previous, [id]: next };
-          }),
+          setChannelRosters((previous) =>
+            withPublicPresence(
+              previous,
+              id,
+              filterRecentlyLeft(id, `/api/channels/${encodeURIComponent(id)}/media`, snapshot),
+            ),
+          ),
         (online) => {
-          if (!online)
-            setChannelRosters((previous) => {
-              const empty: PublicPresence = { participants: [] };
-              return samePresence(previous[id], empty) ? previous : { ...previous, [id]: empty };
-            });
+          if (!online) setChannelRosters((previous) => withPublicPresence(previous, id, EMPTY_PUBLIC_PRESENCE));
         },
         `/api/channels/${encodeURIComponent(id)}/media`,
       ),
@@ -1520,18 +1533,20 @@ export default function Call({
         const current = previous[leavingChannelId];
         if (!current) return previous;
         const participants = current.participants.filter((p) => !selfIds.has(p.id));
+        if (participants.length === current.participants.length) return previous;
         return {
           ...previous,
-          [leavingChannelId]: participants.length === 0 ? { participants: [] } : { ...current, participants },
+          [leavingChannelId]: participants.length === 0 ? EMPTY_PUBLIC_PRESENCE : { ...current, participants },
         };
       });
       setPublicParticipants((previous) => {
         const current = previous[leavingRoot];
         if (!current) return previous;
         const participants = current.participants.filter((p) => !selfIds.has(p.id));
+        if (participants.length === current.participants.length) return previous;
         return {
           ...previous,
-          [leavingRoot]: participants.length === 0 ? { participants: [] } : { ...current, participants },
+          [leavingRoot]: participants.length === 0 ? EMPTY_PUBLIC_PRESENCE : { ...current, participants },
         };
       });
     }

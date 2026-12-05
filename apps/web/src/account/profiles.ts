@@ -189,6 +189,8 @@ export function profileRevision() {
 export function receiveProfile(update: ProfileUpdate) {
   revision++;
   revisions.set(update.id, revision);
+  const existing = profiles.get(update.id);
+  if (existing && same(existing, update) && existing.admin === update.admin) return;
   changed(new Map(profiles).set(update.id, update));
 }
 

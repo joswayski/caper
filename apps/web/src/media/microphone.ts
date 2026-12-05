@@ -526,15 +526,16 @@ export async function captureMicrophone(
         engine === "dpdfnet8" ? 60_000 : 15_000,
       );
       const abort = () => finish(new Error("Microphone setup cancelled"));
+      // A device lost during startup closed the worklet's port: do not wait for it.
+      const ended = () => finish(new Error("Microphone disconnected"));
       const finish = (error?: Error) => {
         clearTimeout(timer);
         signal.removeEventListener("abort", abort);
+        raw.removeEventListener("ended", ended);
         error ? reject(error) : resolve();
       };
       if (prepared) void prepared.ready.then(() => finish(), finish);
       signal.addEventListener("abort", abort, { once: true });
-      // A device lost during startup closed the worklet's port: do not wait for it.
-      const ended = () => finish(new Error("Microphone disconnected"));
       raw.addEventListener("ended", ended, { once: true });
       if (stopped) ended();
       node!.onprocessorerror = () => finish(new Error("Noise suppression failed"));

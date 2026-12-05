@@ -121,6 +121,23 @@ pub(crate) async fn session_user(pool: &PgPool, token_hash: &[u8]) -> Result<i64
     .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized"))
 }
 
+pub(crate) async fn session_user_identity(
+    pool: &PgPool,
+    token_hash: &[u8],
+) -> Result<(i64, String), ApiError> {
+    sqlx::query_as(
+        "SELECT u.id, u.external_id FROM public.account_sessions a
+         JOIN public.users u ON u.id = a.user_id
+         WHERE a.token_hash = $1 AND a.revoked_at IS NULL AND a.expires_at > now()
+           AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL",
+    )
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized"))
+}
+
 pub(crate) async fn channel_access<'e>(
     pool: impl sqlx::Executor<'e, Database = Postgres>,
     channel: &str,
@@ -182,22 +199,23 @@ async fn check_channel_access<'e>(
 }
 
 /// For live subscribers: whether the account session (if any) still belongs to
-/// `user`, and whether `user` can read `channel`, in one round trip. Equivalent
-/// to `session_user` followed by `channel_access`, for every delivered event.
-pub(crate) async fn session_channel_access(
+/// `user`, and the `ChannelAccess` if `user` can read `channel`, in one round trip.
+pub(crate) async fn session_channel_access_info(
     pool: &PgPool,
     session: Option<&[u8]>,
     user: Option<i64>,
     channel: &str,
-) -> Result<(bool, bool), ApiError> {
-    sqlx::query_as(concat!(
+) -> Result<(bool, Option<ChannelAccess>), ApiError> {
+    let row: (bool, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(concat!(
         "SELECT $4::bytea IS NULL OR EXISTS (
              SELECT 1 FROM public.account_sessions a JOIN public.users u ON u.id = a.user_id
              WHERE a.token_hash = $4 AND a.user_id = $2 AND a.revoked_at IS NULL AND a.expires_at > now()
                AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL),
-         EXISTS (",
+         access.id, access.last_seq, access.space_id
+         FROM (SELECT 1) AS _
+         LEFT JOIN LATERAL (",
         channel_access_sql!(),
-        ")"
+        ") AS access(id, last_seq, space_id) ON true"
     ))
     .bind(channel)
     .bind(user)
@@ -205,7 +223,24 @@ pub(crate) async fn session_channel_access(
     .bind(session)
     .fetch_one(pool)
     .await
-    .map_err(database_error)
+    .map_err(database_error)?;
+    let access = row.1.zip(row.2).map(|(id, last_seq)| ChannelAccess {
+        id,
+        last_seq,
+        space_id: row.3,
+    });
+    Ok((row.0, access))
+}
+
+#[cfg(test)]
+pub(crate) async fn session_channel_access(
+    pool: &PgPool,
+    session: Option<&[u8]>,
+    user: Option<i64>,
+    channel: &str,
+) -> Result<(bool, bool), ApiError> {
+    let (session_ok, access) = session_channel_access_info(pool, session, user, channel).await?;
+    Ok((session_ok, access.is_some()))
 }
 
 /// For a voice room: which account sessions still belong to someone taking
@@ -1352,6 +1387,16 @@ struct MembersQuery {
     limit: Option<i64>,
 }
 
+fn next_member_cursor(page: &[Member], has_more: bool) -> Option<String> {
+    if !has_more {
+        return None;
+    }
+    if page.len() == 1 && page[0].owner {
+        return Some(String::new());
+    }
+    page.last().map(|member| member.username.clone())
+}
+
 /// A page of members: `next` is the cursor for the following page, null at the end.
 async fn list_members(
     State(state): State<AppState>,
@@ -1366,10 +1411,10 @@ async fn list_members(
     if search.is_some_and(|q| q.chars().count() > 64) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "search too long"));
     }
-    let page = members(pool, id, query.after.as_deref(), search, limit).await?;
-    let next = (page.len() as i64 == limit)
-        .then(|| page.last().map(|member| member.username.clone()))
-        .flatten();
+    let mut page = members(pool, id, query.after.as_deref(), search, limit + 1).await?;
+    let has_more = page.len() as i64 > limit;
+    page.truncate(limit as usize);
+    let next = next_member_cursor(&page, has_more);
     Ok(Json(
         json!({"members":page,"next":next,"memberCount":member_count(pool, id).await?}),
     ))
@@ -2013,6 +2058,40 @@ mod tests {
     }
 
     #[test]
+    fn member_cursor_handles_exact_end_and_limit_one_owner_page() {
+        let member = |username: &str, owner: bool| Member {
+            id: username.into(),
+            avatar_id: 0,
+            avatar_asset: None,
+            username: username.into(),
+            display_name: username.into(),
+            owner,
+            admin: false,
+            role_ids: Vec::new(),
+        };
+        // No trailing empty page when exact limit fits all members.
+        assert_eq!(next_member_cursor(&[member("zara", true)], false), None);
+        assert_eq!(
+            next_member_cursor(&[member("zara", true), member("alice", false)], false),
+            None
+        );
+        // limit=1 page containing only the owner emits empty cursor so non-owners sorting before the owner are not skipped.
+        assert_eq!(
+            next_member_cursor(&[member("zara", true)], true).as_deref(),
+            Some("")
+        );
+        // Multi-member page or non-owner limit=1 page uses the last member's username.
+        assert_eq!(
+            next_member_cursor(&[member("zara", true), member("alice", false)], true).as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            next_member_cursor(&[member("alice", false)], true).as_deref(),
+            Some("alice")
+        );
+    }
+
+    #[test]
     fn validates_names_at_exact_boundaries() {
         assert_eq!(space_name("  Café  ").unwrap(), "Café");
         assert!(space_name("\0bad").is_err());
@@ -2278,6 +2357,7 @@ mod tests {
                 email: None,
                 username: Some(username.to_owned()),
                 display_name: Some(username.to_owned()),
+                country: None,
             },
             token_hash: Vec::new(),
         }
@@ -2419,6 +2499,7 @@ mod tests {
                     email: None,
                     username: None,
                     display_name: None,
+                    country: None,
                 },
                 token_hash: Vec::new(),
             }),

@@ -86,7 +86,14 @@ pub fn play(
 
 /// Stops whatever `widget` played.
 pub fn stop(widget: &impl IsA<gtk::Widget>) {
-    PLAYER.with_borrow_mut(|player| player.remove(widget.as_ref()));
+    PLAYER.with_borrow_mut(|player| {
+        player.remove(widget.as_ref());
+        if player.animations.is_empty()
+            && let Some(timer) = player.timer.take()
+        {
+            timer.remove();
+        }
+    });
 }
 
 impl Player {

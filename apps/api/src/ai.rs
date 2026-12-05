@@ -36,6 +36,35 @@ pub(crate) struct Call {
     pub cost_usd: Option<f64>,
 }
 
+/// Maximum AI provider response body buffered into memory (1 MiB).
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+#[derive(serde::Serialize)]
+struct TranscribeBody<'a> {
+    model: &'a str,
+    input_audio: TranscribeAudio<'a>,
+}
+
+#[derive(serde::Serialize)]
+struct TranscribeAudio<'a> {
+    data: &'a str,
+    format: &'a str,
+}
+
+async fn read_body_limited(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "response body failed")? {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err("response body too large");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 impl Ai {
     /// Enabled by `OPENROUTER_API_KEY`. `AI_BASE_URL` points at another
     /// OpenAI-compatible gateway; `AI_TRANSCRIBE_MODELS` is a comma-separated
@@ -90,7 +119,13 @@ impl Ai {
         let data = base64::engine::general_purpose::STANDARD.encode(audio);
         let mut calls = Vec::new();
         for model in &self.transcribe_models {
-            let body = json!({"model": model, "input_audio": {"data": data, "format": format}});
+            let body = TranscribeBody {
+                model,
+                input_audio: TranscribeAudio {
+                    data: &data,
+                    format,
+                },
+            };
             let logged = json!({
                 "model": model,
                 "input_audio": {"format": format, "bytes": audio.len(), "source": source},
@@ -123,7 +158,13 @@ impl Ai {
         (None, calls)
     }
 
-    async fn post(&self, path: &str, model: &str, body: &Value, input: Value) -> Call {
+    async fn post<B: serde::Serialize + ?Sized>(
+        &self,
+        path: &str,
+        model: &str,
+        body: &B,
+        input: Value,
+    ) -> Call {
         let started = Instant::now();
         let response = self
             .http
@@ -154,8 +195,8 @@ impl Ai {
             Ok(response) => {
                 let status = response.status();
                 call.http_status = Some(status.as_u16());
-                match response.bytes().await {
-                    Err(_) => call.error = Some("response body failed".into()),
+                match read_body_limited(response, MAX_RESPONSE_BYTES).await {
+                    Err(error) => call.error = Some(error.into()),
                     Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                         Ok(value) => {
                             call.cost_usd = value
@@ -284,5 +325,19 @@ mod tests {
         assert!(text.is_none());
         assert!(!calls[0].succeeded);
         assert_eq!(calls[0].error.as_deref(), Some("response had no text"));
+    }
+
+    #[tokio::test]
+    async fn oversized_provider_response_is_rejected() {
+        let base = serve(Router::new().route(
+            "/audio/transcriptions",
+            post(|| async { "a".repeat(MAX_RESPONSE_BYTES + 1) }),
+        ))
+        .await;
+        let ai = Ai::new(base, "key".into(), vec!["only/model".into()]);
+        let (text, calls) = ai.transcribe(&[0], "flac", Value::Null).await;
+        assert!(text.is_none());
+        assert!(!calls[0].succeeded);
+        assert_eq!(calls[0].error.as_deref(), Some("response body too large"));
     }
 }

@@ -1,13 +1,16 @@
 import {
   Fragment,
   memo,
+  useCallback,
   useContext,
+  useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
-  type ReactElement,
+  type Ref,
 } from "react";
 import { Ban, MoreHorizontal, Phone, Pin, SmilePlus, UserPlus } from "lucide-react";
 import { Reply, Thread } from "../../../../shared/message-icons.ts";
@@ -16,7 +19,6 @@ import { preloadReactionPicker, useQuickReactions } from "./MessageActions.tsx";
 import { emojiAsset, emojiCode } from "./emoji.ts";
 import { ForwardCard } from "./Forwarding.tsx";
 import { fullTimestamp, messageFullTime, messageTime, type Formatter } from "./dates.ts";
-import Tooltip from "../components/Tooltip.tsx";
 import { ReplyContext } from "./Replies.tsx";
 import LinkedText from "./LinkedText.tsx";
 import FormattedText, { CodeBlockView, QuoteBlock, quoteBlocks } from "./FormattedText.tsx";
@@ -425,10 +427,7 @@ function MessageRowView({
   const deleted = !pending && !!message.deletedAt;
   const author = message.author;
   const canAct = !!ownId;
-  // The action buttons are always in the row, for Tab and screen readers, but
-  // hidden until the pointer or focus is in it. Their icons were a third of each
-  // row's elements, so only a row that shows its buttons draws them.
-  const [engaged, setEngaged] = useState(false);
+  const toolsRef = useRef<MessageToolsHandle>(null);
   const row = useRef<HTMLElement>(null);
   // The jump highlight fades on the jump's clock: a new jump to this row
   // restarts it, and a row the list remounts mid-fade picks it up there.
@@ -443,19 +442,47 @@ function MessageRowView({
       element.style.removeProperty("animation-delay");
     };
   }, [jumpAt]);
-  const tools = useSyncExternalStore(subscribeToolsShown, toolsAlwaysShown, () => false) || engaged || !!actionMode;
-  // A new quick-reaction list waits until the pointer and focus leave, so a
-  // button never moves under them.
   const latestQuick = useQuickReactions();
-  const [quickReactions, setQuickReactions] = useState(latestQuick);
-  if (!engaged && !actionMode && quickReactions.join() !== latestQuick.join()) setQuickReactions(latestQuick);
-  // The full date and time on hover, as Discord: "Monday, November 30, 2026 at 12:04 AM".
-  // Only the row under the pointer mounts the tooltip, so idle rows stay light.
-  const fullTime = engaged && hydrated ? messageFullTime(message.createdAt, dayFormatter, timeFormatter) : "";
-  const withFullTime = (time: ReactElement<object>) => (fullTime ? <Tooltip content={fullTime}>{time}</Tooltip> : time);
+  const messageId = "content" in message ? message.id : undefined;
+  const onViewAttachment = useCallback<ViewAttachment>(
+    (attachmentId, anchor, onHideSpoiler) => {
+      if (messageId) actions.viewFile(messageId)(attachmentId, anchor, onHideSpoiler);
+    },
+    [actions, messageId],
+  );
+  const onViewForwardAttachment = useCallback<ViewAttachment>(
+    (attachmentId, anchor, onHideSpoiler) => {
+      if (messageId) actions.viewFile(messageId, true)(attachmentId, anchor, onHideSpoiler);
+    },
+    [actions, messageId],
+  );
+  const onShowReactors = useCallback(
+    (emoji: string, anchor: HTMLElement) => {
+      if (messageId) actions.showReactors(messageId, emoji, anchor);
+    },
+    [actions, messageId],
+  );
+  const onAddReaction = useCallback(
+    (anchor: HTMLElement) => {
+      if (!messageId) return;
+      preloadReactionPicker();
+      actions.toggleReactionPicker(messageId, anchor, inThread);
+    },
+    [actions, messageId, inThread],
+  );
+  const onDismissReactionError = useCallback(() => {
+    if (messageId) actions.dismissReactionError(messageId);
+  }, [actions, messageId]);
+  const resolvedAttachments = useMemo(
+    () => ("content" in message ? withFreshUrls(attachmentsOf(message), freshUrls) : (message.attachments ?? [])),
+    [message, freshUrls],
+  );
+  // The full date and time on hover, delegated to HoverTips via data-tip so
+  // hovering never swaps DOM nodes or re-renders the message row.
+  const fullTime = hydrated ? messageFullTime(message.createdAt, dayFormatter, timeFormatter) : "";
   // A grouped row's header is for screen readers; its gutter clock takes the hover.
   const headerTime = (
-    <time dateTime={message.createdAt}>
+    <time dateTime={message.createdAt} data-tip={!grouped && fullTime ? fullTime : undefined}>
       {hydrated ? messageTime(message.createdAt, timeFormatter, dateTimeFormatter) : ""}
     </time>
   );
@@ -634,18 +661,18 @@ function MessageRowView({
           }
           // Not onPointerEnter: React skips it when the row turns up under a
           // still pointer, as it does when a menu covering it closes.
-          onPointerOver={() => setEngaged(true)}
-          onFocus={() => setEngaged(true)}
+          onPointerOver={() => toolsRef.current?.setEngaged(true)}
+          onFocus={() => toolsRef.current?.setEngaged(true)}
           // :hover follows the mouse events, which outlast a finger's pointer
           // events: a tap on a touchscreen laptop leaves the row hovered.
           onMouseLeave={(event) => {
-            if (!event.currentTarget.contains(document.activeElement)) setEngaged(false);
+            if (!event.currentTarget.contains(document.activeElement)) toolsRef.current?.setEngaged(false);
           }}
           onBlur={(event) => {
             const row = event.currentTarget;
             // A blurred window keeps its focus here, and shows it again on return.
             if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
-            if (!row.matches(":hover")) setEngaged(false);
+            if (!row.matches(":hover")) toolsRef.current?.setEngaged(false);
           }}
           onPointerDown={(event) => {
             actions.cancelPress();
@@ -700,7 +727,7 @@ function MessageRowView({
           {grouped ? (
             // The run's avatar is above; show the time here on hover instead.
             <div className="chat-grouped-time" aria-hidden="true">
-              {withFullTime(<span>{compactTime(message.createdAt, timeFormatter)}</span>)}
+              <span data-tip={fullTime || undefined}>{compactTime(message.createdAt, timeFormatter)}</span>
             </div>
           ) : (
             <AuthorAvatar author={author} name={name} actions={actions} />
@@ -714,7 +741,7 @@ function MessageRowView({
               )}
               {author?.admin && <AdminBadge />}
               {author?.isGuest && <span>Guest</span>}
-              {grouped ? headerTime : withFullTime(headerTime)}
+              {headerTime}
               {!grouped && edited}
             </header>
             {!inThread && message.threadRootId && (
@@ -744,13 +771,11 @@ function MessageRowView({
             )}
             {!deleted && <MessageGif content={"content" in message ? message.content : message} />}
             <MessageAttachments
-              attachments={
-                "content" in message ? withFreshUrls(attachmentsOf(message), freshUrls) : (message.attachments ?? [])
-              }
+              attachments={resolvedAttachments}
               progress={attachmentProgress}
               localPreviews={localPreviews}
               onExpired={pending ? undefined : actions.refreshUrls}
-              onView={"content" in message ? actions.viewFile(message.id) : undefined}
+              onView={messageId ? onViewAttachment : undefined}
             />
             <MessageEmbeds embeds={"content" in message ? embedsOf(message) : (message.embeds ?? [])} />
             {"content" in message && !deleted && !pending && <MessageLinkCards text={message.content.text} />}
@@ -763,86 +788,22 @@ function MessageRowView({
                   <ForwardCard
                     message={message}
                     onOpen={(anchor) => actions.openConversation(message, anchor)}
-                    onView={actions.viewFile(message.id, true)}
+                    onView={onViewForwardAttachment}
                   />
                 )}
-                <div
-                  className="chat-message-tools"
-                  role="group"
-                  aria-label={`Actions for ${message.author.name}'s message`}
-                >
-                  {canReact &&
-                    canAct &&
-                    viewerId &&
-                    !deleted &&
-                    quickReactions.map((emoji) => {
-                      const mine = !!message.reactions?.some(
-                        (reaction) => reaction.emoji === emoji && reaction.authorIds.includes(viewerId),
-                      );
-                      return (
-                        <button
-                          type="button"
-                          key={emoji}
-                          className="chat-quick-reaction"
-                          aria-label={`React with ${emoji}`}
-                          title={`React with ${emoji}`}
-                          aria-pressed={mine}
-                          onClick={() => void actions.react(message.id, emoji, !mine)}
-                        >
-                          {tools && <img src={emojiAsset(emojiCode(emoji))} width={18} height={18} alt="" />}
-                        </button>
-                      );
-                    })}
-                  {!inThread && (
-                    <button
-                      type="button"
-                      className="chat-reply-thread"
-                      aria-label={`Reply in thread to ${message.author.name}`}
-                      title="Reply in thread"
-                      onMouseEnter={() => actions.prefetchThread(message.threadRootId ?? message.id)}
-                      onFocus={() => actions.prefetchThread(message.threadRootId ?? message.id)}
-                      onClick={() => actions.openThread(message.threadRootId ?? message.id, true)}
-                    >
-                      {tools && <Thread size={14} aria-hidden="true" />}
-                    </button>
-                  )}
-                  {!readOnly && canAct && !deleted && (
-                    <ReplyButton message={message} inThread={inThread} actions={actions} icon={tools} />
-                  )}
-                  {!deleted && (
-                    <>
-                      {canReact && (
-                        <button
-                          type="button"
-                          className="chat-add-reaction"
-                          onClick={(event) => actions.toggleReactionPicker(message.id, event.currentTarget, inThread)}
-                          onMouseEnter={() => {
-                            if (viewerId && canAct) preloadReactionPicker();
-                          }}
-                          onFocus={preloadReactionPicker}
-                          disabled={!viewerId || !canAct}
-                          aria-label="Add reaction"
-                          title="Add reaction"
-                          aria-haspopup="dialog"
-                          aria-expanded={emojiOpen}
-                        >
-                          {tools && <SmilePlus size={14} aria-hidden="true" />}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="chat-message-actions-trigger"
-                        aria-label={`Message actions for ${message.author.name}`}
-                        title="More actions"
-                        aria-haspopup="dialog"
-                        aria-expanded={actionMode === "actions"}
-                        onClick={(event) => actions.toggleActions(message.id, event.currentTarget, inThread)}
-                      >
-                        <MoreHorizontal size={14} aria-hidden="true" />
-                      </button>
-                    </>
-                  )}
-                </div>
+                <MessageTools
+                  ref={toolsRef}
+                  message={message}
+                  inThread={inThread}
+                  viewerId={viewerId}
+                  canReact={canReact}
+                  canAct={canAct}
+                  readOnly={readOnly}
+                  deleted={deleted}
+                  actionMode={actionMode}
+                  latestQuick={latestQuick}
+                  actions={actions}
+                />
                 {!deleted && (
                   <MessageReactions
                     message={message}
@@ -851,13 +812,10 @@ function MessageRowView({
                     readOnly={!canReact || !canAct}
                     save={reactionSave}
                     onReact={actions.react}
-                    onShowReactors={(emoji, anchor) => actions.showReactors(message.id, emoji, anchor)}
+                    onShowReactors={onShowReactors}
                     pickerOpen={emojiOpen}
-                    onAddReaction={(anchor) => {
-                      preloadReactionPicker();
-                      actions.toggleReactionPicker(message.id, anchor, inThread);
-                    }}
-                    onDismissError={() => actions.dismissReactionError(message.id)}
+                    onAddReaction={onAddReaction}
+                    onDismissError={onDismissReactionError}
                   />
                 )}
                 {!inThread && !message.threadRootId && !!message.thread?.replyCount && (
@@ -929,6 +887,128 @@ function MessageRowView({
     </div>
   );
 }
+
+interface MessageToolsHandle {
+  setEngaged(engaged: boolean): void;
+}
+
+/**
+ * Isolated hover/focus toolbar: toggling `engaged` when the pointer enters or
+ * leaves a row re-renders only these buttons, never the message body,
+ * attachments, embeds, or reactions.
+ */
+const MessageTools = memo(function MessageTools({
+  ref,
+  message,
+  inThread,
+  viewerId,
+  canReact,
+  canAct,
+  readOnly,
+  deleted,
+  actionMode,
+  latestQuick,
+  actions,
+}: {
+  ref?: Ref<MessageToolsHandle>;
+  message: ChatMessage;
+  inThread: boolean;
+  viewerId?: string;
+  canReact: boolean;
+  canAct: boolean;
+  readOnly: boolean;
+  deleted: boolean;
+  actionMode?: "actions" | "emoji";
+  latestQuick: readonly string[];
+  actions: RowActions;
+}) {
+  // The action buttons are always in the row, for Tab and screen readers, but
+  // hidden until the pointer or focus is in it. Their icons were a third of each
+  // row's elements, so only a row that shows its buttons draws them.
+  const [engaged, setEngaged] = useState(false);
+  useImperativeHandle(ref, () => ({ setEngaged }), []);
+  const tools = useSyncExternalStore(subscribeToolsShown, toolsAlwaysShown, () => false) || engaged || !!actionMode;
+  // A new quick-reaction list waits until the pointer and focus leave, so a
+  // button never moves under them.
+  const [quickReactions, setQuickReactions] = useState(latestQuick);
+  if (!engaged && !actionMode && quickReactions.join() !== latestQuick.join()) setQuickReactions(latestQuick);
+  const emojiOpen = actionMode === "emoji";
+  return (
+    <div className="chat-message-tools" role="group" aria-label={`Actions for ${message.author.name}'s message`}>
+      {canReact &&
+        canAct &&
+        viewerId &&
+        !deleted &&
+        quickReactions.map((emoji) => {
+          const mine = !!message.reactions?.some(
+            (reaction) => reaction.emoji === emoji && reaction.authorIds.includes(viewerId),
+          );
+          return (
+            <button
+              type="button"
+              key={emoji}
+              className="chat-quick-reaction"
+              aria-label={`React with ${emoji}`}
+              title={`React with ${emoji}`}
+              aria-pressed={mine}
+              onClick={() => void actions.react(message.id, emoji, !mine)}
+            >
+              {tools && <img src={emojiAsset(emojiCode(emoji))} width={18} height={18} alt="" />}
+            </button>
+          );
+        })}
+      {!inThread && (
+        <button
+          type="button"
+          className="chat-reply-thread"
+          aria-label={`Reply in thread to ${message.author.name}`}
+          title="Reply in thread"
+          onMouseEnter={() => actions.prefetchThread(message.threadRootId ?? message.id)}
+          onFocus={() => actions.prefetchThread(message.threadRootId ?? message.id)}
+          onClick={() => actions.openThread(message.threadRootId ?? message.id, true)}
+        >
+          {tools && <Thread size={14} aria-hidden="true" />}
+        </button>
+      )}
+      {!readOnly && canAct && !deleted && (
+        <ReplyButton message={message} inThread={inThread} actions={actions} icon={tools} />
+      )}
+      {!deleted && (
+        <>
+          {canReact && (
+            <button
+              type="button"
+              className="chat-add-reaction"
+              onClick={(event) => actions.toggleReactionPicker(message.id, event.currentTarget, inThread)}
+              onMouseEnter={() => {
+                if (viewerId && canAct) preloadReactionPicker();
+              }}
+              onFocus={preloadReactionPicker}
+              disabled={!viewerId || !canAct}
+              aria-label="Add reaction"
+              title="Add reaction"
+              aria-haspopup="dialog"
+              aria-expanded={emojiOpen}
+            >
+              {tools && <SmilePlus size={14} aria-hidden="true" />}
+            </button>
+          )}
+          <button
+            type="button"
+            className="chat-message-actions-trigger"
+            aria-label={`Message actions for ${message.author.name}`}
+            title="More actions"
+            aria-haspopup="dialog"
+            aria-expanded={actionMode === "actions"}
+            onClick={(event) => actions.toggleActions(message.id, event.currentTarget, inThread)}
+          >
+            <MoreHorizontal size={14} aria-hidden="true" />
+          </button>
+        </>
+      )}
+    </div>
+  );
+});
 
 function ReplyButton({
   message,

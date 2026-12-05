@@ -3,11 +3,11 @@
 
 use crate::images::{AvatarView, Icon, Images};
 use caper_client::attachments::FreshUrl;
+use caper_client::dates;
 use caper_client::model::ReactorGroup;
 use caper_client::model::{Author, Mention, Message};
 use caper_client::permissions;
 use caper_client::rope::{Anchors, Dangle, Point};
-use caper_client::{dates, grouping};
 use chrono::{DateTime, Local};
 use gtk::{glib, pango, prelude::*};
 use std::borrow::Cow;
@@ -757,15 +757,17 @@ pub struct Cache {
 /// You (account and chat author), whether you can write, and whom you blocked.
 type Viewed = (Option<String>, Option<String>, bool, u64, BTreeSet<String>);
 /// A message's inputs, its row, and its local day.
-type Kept = (Key<'static>, Row, Option<String>);
+type Kept = (
+    Key<'static>,
+    Row,
+    Option<String>,
+    Option<(i64, chrono::NaiveDate)>,
+);
 
 impl Cache {
     /// The rows the last build kept, emptied to collect this build's; all of
     /// them are dropped when the viewer or the date or time format changed.
-    fn take(
-        &mut self,
-        viewer: &Viewer<'_>,
-    ) -> HashMap<String, (Key<'static>, Row, Option<String>)> {
+    fn take(&mut self, viewer: &Viewer<'_>) -> HashMap<String, Kept> {
         let same = self
             .viewer
             .as_ref()
@@ -914,15 +916,18 @@ fn linked(message: &Message) -> Vec<(String, String)> {
     caper_client::link_cards::links_in(&message.content.text)
 }
 
-/// A time's row label ("3:04 PM", "Yesterday at 3:04 PM") and its local day
-/// ("Monday, May 4, 2026"), in the chosen date format.
-fn when(created_at: &str) -> (String, Option<String>) {
+/// A time's row label ("3:04 PM", "Yesterday at 3:04 PM"), its local day
+/// ("Monday, May 4, 2026"), and its cached `(timestamp_millis, NaiveDate)`
+/// for grouping without re-parsing RFC 3339 on every rebuild.
+fn when(created_at: &str) -> (String, Option<String>, Option<(i64, chrono::NaiveDate)>) {
     let local = DateTime::parse_from_rfc3339(created_at)
         .ok()
         .map(|date| date.with_timezone(&Local));
+    let parsed = local.map(|date| (date.timestamp_millis(), date.date_naive()));
     (
         caper_client::grouping::header_time(created_at),
         local.map(|date| dates::long(date.date_naive(), dates::current())),
+        parsed,
     )
 }
 
@@ -992,13 +997,14 @@ pub fn build<'a>(
     cache: &mut Cache,
     viewer: &Viewer<'_>,
 ) -> Vec<Row> {
+    const GROUP_WINDOW_MS: i64 = 5 * 60 * 1_000;
     let mut rows = Vec::new();
-    let mut previous: Option<grouping::Row> = None;
+    let mut previous: Option<(&'a str, Option<(i64, chrono::NaiveDate)>)> = None;
     let mut day: Option<String> = None;
     let mut push = |rows: &mut Vec<Row>,
                     id: &str,
-                    author: &Author,
-                    created_at: &str,
+                    author: &'a Author,
+                    parsed: Option<(i64, chrono::NaiveDate)>,
                     row: Row,
                     this_day: Option<String>,
                     separate: bool| {
@@ -1014,9 +1020,15 @@ pub fn build<'a>(
         }
         // A reply quote, pin or thread link keeps its header, like desktop.
         let header = row.reply.is_some() || row.pinned_by.is_some() || row.broadcast;
-        let current = grouping::Row::new(&author.id, created_at, header);
-        let grouped = grouping::grouped(previous.as_ref(), &current);
-        previous = (!call).then_some(current);
+        let grouped = match (previous, parsed) {
+            (Some((prev_author, Some((prev_ms, prev_day)))), Some((ms, local_day)))
+                if !header && prev_author == author.id =>
+            {
+                (ms - prev_ms).abs() <= GROUP_WINDOW_MS && prev_day == local_day
+            }
+            _ => false,
+        };
+        previous = (!call).then_some((author.id.as_str(), parsed));
         rows.push(Row {
             id: id.to_owned(),
             day: this_day.filter(|_| first_of_day),
@@ -1086,13 +1098,13 @@ pub fn build<'a>(
                     })
                     .map(|message| message.author.clone())
                     .collect();
-                let (time, this_day) = when(&message.created_at);
+                let (time, this_day, parsed) = when(&message.created_at);
                 let row = Row::join(message, people, time, viewer.images);
                 push(
                     &mut rows,
                     &message.id,
                     &message.author,
-                    &message.created_at,
+                    parsed,
                     row,
                     this_day,
                     true,
@@ -1104,31 +1116,33 @@ pub fn build<'a>(
         }
         let separate = std::mem::take(&mut separate_next);
         let key = Key::new(message, blocked, viewer, &fresh);
-        let (key, row, this_day) = match old.remove(&message.id) {
+        let (key, row, this_day, parsed) = match old.remove(&message.id) {
             Some(entry) if entry.0 == key => entry,
             _ => {
-                let (time, this_day) = when(&message.created_at);
+                let (time, this_day, parsed) = when(&message.created_at);
                 let row = Row {
                     time,
                     ..message_row(message, blocked, markup, viewer)
                 };
-                (key.into_owned(), row, this_day)
+                (key.into_owned(), row, this_day, parsed)
             }
         };
         push(
             &mut rows,
             &message.id,
             &message.author,
-            &message.created_at,
+            parsed,
             row.clone(),
             this_day.clone(),
             separate,
         );
-        cache.rows.insert(message.id.clone(), (key, row, this_day));
+        cache
+            .rows
+            .insert(message.id.clone(), (key, row, this_day, parsed));
     }
     if let Some(draft) = draft {
         let avatar = author_avatar(draft.author);
-        let (time, this_day) = when(draft.created_at);
+        let (time, this_day, parsed) = when(draft.created_at);
         let row = Row {
             id: String::new(),
             day: None,
@@ -1174,7 +1188,7 @@ pub fn build<'a>(
             &mut rows,
             draft.id,
             draft.author,
-            draft.created_at,
+            parsed,
             row,
             this_day,
             separate,
@@ -2573,13 +2587,13 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row) {
         let Some(more) = more.upgrade() else {
             return glib::ControlFlow::Break;
         };
+        // An unmapped or recycled row must not spin at 60 Hz waiting for width.
+        if !label.is_mapped() || label.label() != start {
+            return glib::ControlFlow::Break;
+        }
         let width = label.width();
         if width <= 0 {
             return glib::ControlFlow::Continue;
-        }
-        // A recycled row shows another quote now.
-        if label.label() != start {
-            return glib::ControlFlow::Break;
         }
         let layout = label.create_pango_layout(Some(&full));
         layout.set_width(width * pango::SCALE);

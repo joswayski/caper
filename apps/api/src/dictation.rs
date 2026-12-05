@@ -44,6 +44,16 @@ pub(crate) fn routes(state: AppState) -> Router<AppState> {
         .route_layer(RequestBodyLimitLayer::new(BODY_LIMIT))
 }
 
+/// Pod-wide concurrent dictation requests / live sessions; saturated pods return 503.
+static CONCURRENCY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+
+fn busy() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "dictation busy; try again shortly",
+    )
+}
+
 async fn dictate(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -58,6 +68,7 @@ async fn dictate(
     if audio.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "empty recording"));
     }
+    let _permit = CONCURRENCY.try_acquire().map_err(|_| busy())?;
     rate_limit(pool, principal.user.id).await?;
     Ok(Json(json!({ "text": transcribe(pool, ai, &audio).await? })))
 }
@@ -81,11 +92,15 @@ async fn live_dictation(
             "dictation unavailable",
         ));
     };
+    let permit = CONCURRENCY.try_acquire().map_err(|_| busy())?;
     rate_limit(&pool, principal.user.id).await?;
     Ok(socket
         .max_message_size(live::MAX_FRAME_BYTES)
         .max_frame_size(live::MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| live::serve(socket, ai, pool)))
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            live::serve(socket, ai, pool).await;
+        }))
 }
 
 /// Records each provider attempt with the words replaced by their length.

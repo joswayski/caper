@@ -181,6 +181,19 @@ impl WhatsNew {
         }
     }
 
+    /// Whether this revision's immutable highlights have loaded and nothing
+    /// unread remains to open automatically.
+    pub fn settled(&self) -> bool {
+        let Some(snapshot) = &self.snapshot else {
+            return false;
+        };
+        let ack = self.acknowledged.unwrap_or(0);
+        !snapshot
+            .releases
+            .iter()
+            .any(|release| release.sequence > ack && !release.highlights.is_empty())
+    }
+
     pub fn open_unread(&mut self) -> bool {
         if self.viewing.is_some() {
             return false;

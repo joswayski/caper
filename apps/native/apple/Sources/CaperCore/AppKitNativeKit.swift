@@ -99,7 +99,8 @@ public extension NSView {
     /// Whether the pointer is over the visible part of this shown view.
     @MainActor var pointerIsOver: Bool {
         guard let window, !isHiddenOrHasHiddenAncestor else { return false }
-        return visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        let location = HoverSync.cachedMouseLocation(for: window) ?? window.mouseLocationOutsideOfEventStream
+        return visibleRect.contains(convert(location, from: nil))
     }
 }
 
@@ -107,6 +108,12 @@ public extension NSView {
 /// out from under (or into) a still pointer follow it, as web's :hover does.
 @MainActor public enum HoverSync {
     private static let tracked = NSHashTable<NSView>.weakObjects()
+    private static var activeWindow: NSWindow?
+    private static var activeMouseLocation: NSPoint?
+
+    fileprivate static func cachedMouseLocation(for window: NSWindow) -> NSPoint? {
+        activeWindow === window ? activeMouseLocation : nil
+    }
 
     public static func start() {
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { note in
@@ -122,14 +129,24 @@ public extension NSView {
 
     public static func sync(_ view: NSView) {
         guard !view.isHidden else { return }
+        let previousWindow = activeWindow
+        let previousLocation = activeMouseLocation
+        let location = view.window?.mouseLocationOutsideOfEventStream
+        if let window = view.window, let location {
+            activeWindow = window
+            activeMouseLocation = location
+        }
+        defer {
+            activeWindow = previousWindow
+            activeMouseLocation = previousLocation
+        }
         var visited = Set<ObjectIdentifier>()
         for candidate in tracked.allObjects where candidate === view || candidate.isDescendant(of: view) {
             visited.insert(ObjectIdentifier(candidate))
             (candidate as? HoverSyncing)?.syncHover()
         }
-        guard let window = view.window else { return }
-        let point = view.superview?.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            ?? window.mouseLocationOutsideOfEventStream
+        guard let location else { return }
+        let point = view.superview?.convert(location, from: nil) ?? location
         var current = view.hitTest(point)
         while let node = current {
             if visited.insert(ObjectIdentifier(node)).inserted {

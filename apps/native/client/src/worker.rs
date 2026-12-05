@@ -2025,7 +2025,10 @@ fn manage<H: Host>(
                 );
                 let heavy = matches!(
                     command,
-                    Command::Upload { .. } | Command::DownloadDraftFile { .. }
+                    Command::Upload { .. }
+                        | Command::DownloadDraftFile { .. }
+                        | Command::DraftThumbnail { .. }
+                        | Command::Picture { .. }
                 );
                 command_pool(heavy).submit(Box::new(move || {
                     execute(&api, command, &events, &host);

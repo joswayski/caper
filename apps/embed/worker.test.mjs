@@ -540,3 +540,97 @@ test("player blocks link to a page that holds only the provider's player", async
     assert.equal((await worker.fetch(new Request(bad), env)).status, 404, bad);
   }
 });
+
+test("chunked images without content-length are cached and HMAC key cache recovers after rejection", async () => {
+  const target = "https://pbs.example/chunked.png";
+  const path = `/i?u=${encodeURIComponent(target)}`;
+  const good = `https://embed.test/m/${await signPath(env.EMBED_MEDIA_SECRET, path)}${path}`;
+  serve({ [target]: new Response("PNGDATA", { headers: { "content-type": "image/png" } }) });
+
+  const puts = [];
+  const waiting = [];
+  vi.stubGlobal("caches", {
+    default: {
+      async match() {
+        return null;
+      },
+      async put(key, value) {
+        puts.push({ key: key.url, body: await value.text(), cacheControl: value.headers.get("cache-control") });
+      },
+    },
+  });
+  const ctx = { waitUntil: (promise) => waiting.push(promise) };
+  const response = await worker.fetch(new Request(good), env, ctx);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-length"), null);
+  assert.equal(await response.text(), "PNGDATA");
+  await Promise.all(waiting);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].body, "PNGDATA");
+  assert.equal(puts[0].cacheControl, "public, max-age=604800");
+
+  const originalImportKey = crypto.subtle.importKey.bind(crypto.subtle);
+  let calls = 0;
+  const spy = vi.spyOn(crypto.subtle, "importKey").mockImplementation((...args) => {
+    calls += 1;
+    if (calls === 1) return Promise.reject(new Error("transient hmac failure"));
+    return originalImportKey(...args);
+  });
+  try {
+    await assert.rejects(signPath("transient-embed-secret", "/i?u=x"), /transient hmac failure/);
+    const sig = await signPath("transient-embed-secret", "/i?u=x");
+    assert.equal(sig.length, 43);
+    assert.equal(calls, 2);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("readText flushes trailing UTF-8 at EOF and TikTok stops reading after rehydration script", async () => {
+  const { readText } = await import("./safe-fetch.mjs");
+  // Truncated multi-byte UTF-8 sequence (first 2 bytes of 4-byte emoji) at EOF flushes replacement char.
+  const truncated = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0x68, 0x69, 0xf0, 0x9f]));
+        controller.close();
+      },
+    }),
+  );
+  assert.equal(await readText(truncated, 1024), "hi\uFFFD");
+
+  // TikTok stops pulling chunks once </script> closes the rehydration tag.
+  const page = fixture("tiktok-video.html");
+  let pulledTrailing = false;
+  let canceled = false;
+  let step = 0;
+  vi.stubGlobal("fetch", async () => {
+    return new Response(
+      new ReadableStream(
+        {
+          pull(controller) {
+            step += 1;
+            if (step === 1) {
+              controller.enqueue(new TextEncoder().encode(page.slice(0, 80)));
+            } else if (step === 2) {
+              controller.enqueue(new TextEncoder().encode(page.slice(80)));
+            } else {
+              pulledTrailing = true;
+              controller.enqueue(new TextEncoder().encode("x".repeat(1024 * 1024)));
+              controller.close();
+            }
+          },
+          cancel() {
+            canceled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      { headers: { "content-type": "text/html; charset=utf-8" } },
+    );
+  });
+  const embed = await unfurl(new URL("https://www.tiktok.com/@scout2015/video/6718335390845095173"));
+  assert.equal(embed.blocks[0].handle, "@scout2015");
+  assert.equal(pulledTrailing, false);
+  assert.equal(canceled, true);
+});

@@ -160,6 +160,7 @@ struct VerifiedUser {
     email: Option<String>,
     username: Option<String>,
     display_name: Option<String>,
+    country: Option<String>,
     created: bool,
 }
 
@@ -506,7 +507,7 @@ impl AuthVerifier {
             "UPDATE public.users SET
                 email_verified_at = COALESCE(email_verified_at, now()), updated_at = now()
              WHERE email = $1 AND deleted_at IS NULL
-             RETURNING id, external_id, avatar_id, avatar_asset, email, username, display_name, false AS created",
+             RETURNING id, external_id, avatar_id, avatar_asset, email, username, display_name, country, false AS created",
         )
         .bind(&challenge.email)
         .fetch_optional(&mut *transaction)
@@ -528,7 +529,7 @@ impl AuthVerifier {
                     sqlx::query_as(
                         "INSERT INTO public.users (external_id, email, email_verified_at)
                          VALUES ($1, $2, now())
-                         RETURNING id, external_id, avatar_id, avatar_asset, email, username, display_name, true AS created",
+                         RETURNING id, external_id, avatar_id, avatar_asset, email, username, display_name, country, true AS created",
                     )
                     .bind(random_external_id())
                     .bind(&challenge.email)
@@ -577,6 +578,7 @@ impl AuthVerifier {
                 email: user.email,
                 username: user.username,
                 display_name: user.display_name,
+                country: user.country,
             },
             token,
             user_created: user.created,
@@ -599,6 +601,7 @@ impl AuthVerifier {
                     email: None,
                     username: Some("test".into()),
                     display_name: Some("Test User".into()),
+                    country: None,
                 },
                 token_hash: vec![],
             });
@@ -609,7 +612,7 @@ impl AuthVerifier {
         let pool = pool.ok_or_else(unavailable)?;
         let token_hash = Sha256::digest(token.as_bytes()).to_vec();
         let session: AuthenticatedSession = sqlx::query_as(
-            "SELECT u.id, u.external_id, u.avatar_id, u.avatar_asset, u.email, u.username, u.display_name,
+            "SELECT u.id, u.external_id, u.avatar_id, u.avatar_asset, u.email, u.username, u.display_name, u.country,
                     s.expires_at < now() + make_interval(secs => $2) AS renew
              FROM public.account_sessions s
              JOIN public.users u ON u.id = s.user_id

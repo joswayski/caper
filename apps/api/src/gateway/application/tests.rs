@@ -62,6 +62,37 @@ fn protocol_limits_and_path_validation_are_explicit() {
     assert!(serde_json::from_value::<Frame>(json!({"type":"subscribe","id":"a","kind":"chat","channelId":"Ab0123456789","after":"9007199254740993"})).is_ok());
 }
 
+#[test]
+fn activity_age_accumulates_without_subtracting_from_instant() {
+    let now = tokio::time::Instant::now();
+    // Large reported ages (e.g. 24h on a freshly booted Linux kernel) never underflow.
+    let age = current_activity_age_ms(now, 86_400_000);
+    assert!(age >= 86_400_000);
+    // Overflow saturates at u64::MAX instead of wrapping.
+    assert_eq!(current_activity_age_ms(now, u64::MAX), u64::MAX);
+}
+
+#[test]
+fn subscription_limit_allows_replacing_existing_id_at_cap() {
+    assert!(can_accept_subscription(
+        MAX_SUBSCRIPTIONS - 1,
+        false,
+        "sub-1"
+    ));
+    assert!(!can_accept_subscription(
+        MAX_SUBSCRIPTIONS,
+        false,
+        "new-sub"
+    ));
+    assert!(can_accept_subscription(
+        MAX_SUBSCRIPTIONS,
+        true,
+        "existing-sub"
+    ));
+    assert!(!can_accept_subscription(0, false, ""));
+    assert!(!can_accept_subscription(0, true, &"a".repeat(65)));
+}
+
 #[tokio::test]
 async fn local_fanout_does_not_wake_unrelated_channels() {
     let app = Application::default();
@@ -1142,7 +1173,8 @@ async fn chat_replay_conceals_files_an_edit_replaced(pool: sqlx::PgPool) {
             .unwrap();
     let (out, mut frames) = mpsc::channel(8);
     let mut after = 0;
-    replay(&gateway, &identity, &sub, &out, &mut after)
+    let access = identity.check_channel(&gateway, &channel).await.unwrap();
+    replay(&gateway, &identity, &sub, access, &out, &mut after)
         .await
         .unwrap();
     assert_eq!(after, 2);

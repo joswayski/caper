@@ -7,6 +7,7 @@ import Observation
 @MainActor final class NativeObservation {
     private var track: (() -> Void)?
     private var scheduled = false
+    private var generation: UInt64 = 0
 
     func start(_ update: @escaping () -> Void) {
         start(reading: update, update: { _ in })
@@ -15,21 +16,33 @@ import Observation
     /// Read before rendering child controllers so their model reads do not
     /// accidentally subscribe the root controller to every child region.
     func start<Value>(reading: @escaping () -> Value, update: @escaping (Value) -> Void) {
+        generation &+= 1
+        scheduled = false
+        let token = generation
         track = { [weak self] in
+            guard let self, self.generation == token else { return }
             let value = withObservationTracking(reading) { [weak self] in
-                Task { @MainActor [weak self] in self?.schedule() }
+                Task { @MainActor [weak self] in self?.schedule(token: token) }
             }
+            guard self.generation == token else { return }
             update(value)
         }
         track?()
     }
 
-    private func schedule() {
-        guard !scheduled else { return }
+    func stop() {
+        generation &+= 1
+        scheduled = false
+        track = nil
+    }
+
+    private func schedule(token: UInt64) {
+        guard generation == token, !scheduled else { return }
         scheduled = true
         DispatchQueue.main.async { [weak self] in
-            self?.scheduled = false
-            self?.track?()
+            guard let self, self.generation == token else { return }
+            self.scheduled = false
+            self.track?()
         }
     }
 }
@@ -326,7 +339,10 @@ final class NativeButton: NSButton, HoverSyncing {
         didSet { if showsHandCursor != oldValue { window?.invalidateCursorRects(for: self) } }
     }
     override var isEnabled: Bool {
-        didSet { alphaValue = isEnabled ? 1 : 0.45; needsLayout = true; window?.invalidateCursorRects(for: self) }
+        didSet {
+            guard isEnabled != oldValue else { return }
+            alphaValue = isEnabled ? 1 : 0.45; needsLayout = true; window?.invalidateCursorRects(for: self)
+        }
     }
     /// The fill is the bounds. NSButton otherwise reports its bezel's alignment
     /// rect, which makes a 24-point icon 31 points tall and over its neighbours.

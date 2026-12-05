@@ -198,20 +198,9 @@ public enum ScheduleTime {
     /// "Later today" needs at least this long before its time.
     static let laterTodayLead: TimeInterval = 3600
 
-    private static let fractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    private static let whole: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-
-    public static func parse(_ text: String) -> Date? { fractional.date(from: text) ?? whole.date(from: text) }
+    public static func parse(_ text: String) -> Date? { CaperDates.parseISO8601(text) }
     /// RFC 3339 in UTC with milliseconds, as `sendAt` is sent.
-    public static func format(_ date: Date) -> String { fractional.string(from: date) }
+    public static func format(_ date: Date) -> String { CaperDates.formatISO8601Fractional(date) }
 
     static func calendar(_ zone: TimeZone) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)

@@ -109,6 +109,8 @@ pub struct User {
     pub email: Option<String>,
     pub username: Option<String>,
     pub display_name: Option<String>,
+    #[sqlx(default)]
+    pub country: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -162,7 +164,7 @@ pub async fn set_profile(
     sqlx::query_as(
         "UPDATE public.users SET username = $2, display_name = $3, updated_at = now()
          WHERE id = $1 AND deleted_at IS NULL
-         RETURNING id, external_id, avatar_id, avatar_asset, email, username, display_name",
+         RETURNING id, external_id, avatar_id, avatar_asset, email, username, display_name, country",
     )
     .bind(user_id)
     .bind(username.trim().to_ascii_lowercase())
@@ -173,7 +175,7 @@ pub async fn set_profile(
 
 pub async fn load(pool: &PgPool, user_id: i64) -> Result<Option<User>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, external_id, avatar_id, avatar_asset, email, username, display_name
+        "SELECT id, external_id, avatar_id, avatar_asset, email, username, display_name, country
          FROM public.users WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(user_id)
@@ -294,6 +296,7 @@ mod tests {
             email: None,
             username: Some("alice".into()),
             display_name: Some("Alice".into()),
+            country: None,
         };
         let absent = DebugUsers::from_env(&RuntimeEnvironment::default());
         let member = DebugUsers::from_env(&environment("ALICE"));

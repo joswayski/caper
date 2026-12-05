@@ -89,7 +89,6 @@ import coil3.compose.AsyncImage
 import coil3.asDrawable
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
-import coil3.size.Size
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -424,7 +423,7 @@ private class ViewerDismiss(private val scope: CoroutineScope) {
     val animate = !respectReducedMotion || !reducedMotion()
     val request = remember(url, attachment.id, animate) {
         AttachmentImages.request(context, url, "${attachment.id}:original").newBuilder()
-            .size(Size.ORIGINAL)
+            .size(4096)
             .apply { if (respectReducedMotion) memoryCacheKey("${attachment.id}:original:$animate") }
             .apply { if (animate) decoderFactory(animatedDecoderFactory()) }
             .build()
@@ -542,7 +541,6 @@ internal class AttachmentPlayback(val player: ExoPlayer) {
             setAudioAttributes(AudioAttributes.DEFAULT, !silent)
             configure()
             setMediaItem(MediaItem.fromUri(url))
-            prepare()
         })
     }
     val player = playback.player
@@ -565,6 +563,7 @@ internal class AttachmentPlayback(val player: ExoPlayer) {
             }
         }
         player.addListener(listener)
+        player.prepare()
         onDispose {
             player.removeListener(listener)
             player.release()

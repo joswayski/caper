@@ -431,6 +431,11 @@ pub fn rgb(c: u32) -> Rgb {
     ]
 }
 
+thread_local! {
+    static BITMAPS: std::cell::RefCell<[Option<ID2D1Bitmap1>; 2]> =
+        const { std::cell::RefCell::new([None, None]) };
+}
+
 fn nav_frame<'a>(p: &'a Paint, tile_half: f32, tile_radius: f32) -> NavFrame<'a> {
     NavFrame {
         rail_width: p.rail_w,
@@ -474,7 +479,7 @@ pub fn draw_rail(
     tile_radius: f32,
     scale: f32,
 ) -> Result<()> {
-    blit_slice(dc, p, tile_half, tile_radius, scale, 0.0, p.rail_w)
+    blit_slice(dc, p, tile_half, tile_radius, scale, 0.0, p.rail_w, 0)
 }
 
 /// Draws the sidebar slice (`rail_w..rail_w + sidebar_w`) of `p` onto the sidebar
@@ -494,9 +499,11 @@ pub fn draw_sidebar(
         scale,
         p.rail_w,
         p.rail_w + p.sidebar_w,
+        1,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn blit_slice(
     dc: &ID2D1DeviceContext,
     p: &Paint,
@@ -505,6 +512,7 @@ fn blit_slice(
     scale: f32,
     x_start: f32,
     x_end: f32,
+    slot: usize,
 ) -> Result<()> {
     let frame = nav_frame(p, tile_half, tile_radius);
     let Some((band_top, band_bottom)) = space_glow::nav_band(&frame, x_start, x_end) else {
@@ -526,7 +534,21 @@ fn blit_slice(
     for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
-    let bitmap = crate::gfx::bitmap_on(dc, width_px as u32, rows as u32, &pixels)?;
+    let (w, h) = (width_px as u32, rows as u32);
+    let bitmap = BITMAPS.with_borrow_mut(|cache| -> Result<ID2D1Bitmap1> {
+        if let Some(bmp) = cache[slot].as_ref() {
+            let size = unsafe { bmp.GetPixelSize() };
+            if size.width == w
+                && size.height == h
+                && unsafe { bmp.CopyFromMemory(None, pixels.as_ptr().cast(), w * 4) }.is_ok()
+            {
+                return Ok(bmp.clone());
+            }
+        }
+        let bmp = crate::gfx::bitmap_on(dc, w, h, &pixels)?;
+        cache[slot] = Some(bmp.clone());
+        Ok(bmp)
+    })?;
     let y0 = top_px as f32 / scale;
     unsafe {
         dc.DrawBitmap(

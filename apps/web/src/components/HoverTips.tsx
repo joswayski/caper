@@ -9,7 +9,7 @@ import "./tooltip.css";
 // whose `title` is their only accessible name keep it. Timing matches Tooltip.
 const SHOW_DELAY_MS = 300;
 const WARM_MS = 300;
-const CONTROL = "button, summary, a, [role='button']";
+const CONTROL = "button, summary, a, [role='button'], [data-tip]";
 
 function tipFor(element: Element | null): HTMLElement | undefined {
   const control = element?.closest<HTMLElement>(CONTROL);

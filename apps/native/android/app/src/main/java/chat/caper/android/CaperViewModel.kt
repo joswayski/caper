@@ -337,10 +337,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val klipy = KlipyClient(api.client)
     /** The system WebView's user agent: KLIPY serves ads only to mobile user agents. */
     private val klipyUserAgent: String? by lazy { runCatching { android.webkit.WebSettings.getDefaultUserAgent(getApplication()) }.getOrNull() }
-    private val unloadedReactions = mutableMapOf<String, ReactionUpdate>()
+    private fun <K, V> boundedMap(limit: Int = 256): MutableMap<K, V> =
+        object : LinkedHashMap<K, V>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > limit
+        }
+    private val unloadedReactions = boundedMap<String, ReactionUpdate>(256)
     /** Parents whose last reply was deleted, by that deletion's sequence. */
-    private val emptiedThreads = mutableMapOf<String, java.math.BigInteger>()
-    private val unloadedAttachments = mutableMapOf<String, AttachmentsUpdate>()
+    private val emptiedThreads = boundedMap<String, java.math.BigInteger>(256)
+    private val unloadedAttachments = boundedMap<String, AttachmentsUpdate>(256)
     /** Link cards for messages not loaded yet, applied when they arrive (`data/Embeds.kt`). */
     private val unloadedEmbeds = linkedMapOf<String, EmbedsUpdate>()
     private data class ReactionIntent(val emoji: String, val active: Boolean, val version: Long, val custom: CustomEmoji? = null)
@@ -348,9 +352,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val reactionWorkers = mutableMapOf<String, Job>()
     private val authoritativeReactionMessages = mutableMapOf<String, ChatMessage>()
     private val reactorCache = ReactorCache()
-    private val pinSnapshots = mutableMapOf<String, ChatMessage>()
+    private val pinSnapshots = boundedMap<String, ChatMessage>(256)
     private val forwardSnapshots = linkedMapOf<String, ChatMessage>()
-    private val editSnapshots = mutableMapOf<String, ChatMessage>()
+    private val editSnapshots = boundedMap<String, ChatMessage>(256)
     private var pinSnapshotCursor: String? = null
     private val pinWorkers = mutableMapOf<String, Job>()
     private var reactionIntentVersion = 0L
@@ -523,7 +527,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 val account = if (stored == null) null else try {
                     api.me(stored).also { accountToken = stored }
                 } catch (error: CancellationException) { throw error } catch (error: Throwable) {
-                    if (error is ApiException && error.status == 401) { tokens.clear(); accountToken = null; null }
+                    if (error is ApiException && error.status == 401) { tokens.clear(); accountToken = null; clearAccountCaches(); null }
                     else {
                         // A failed load keeps the session, as on web: its status page offers Try again.
                         if (requestAccountGeneration == accountGeneration) mutable.value = AppUiState(screen = SessionScreen.Unavailable(null, message(error)))
@@ -661,6 +665,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             throw error
         }
         if (request != accountGeneration) return@launchAccountAction
+        clearAccountCaches()
+        presenceSnapshots.clear()
+        channelReads.clear()
+        activityTargets.clear()
+        profileRecipients.clear()
         tokens.write(result.token)
         accountToken = result.token
         chatToken = null
@@ -718,6 +727,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun clearAccountCaches() {
+        conversationHistories.clear()
+        profileEvents.clear()
+        profileEventCount = 0L
+        lastChannelBySpace.clear()
+        threadReadPending.clear()
+        notificationSaveOrder.clear()
+        availabilityRequests.values.forEach { it.cancel() }
+        availabilityRequests.clear()
+        preparedVoice.clear()
+    }
+
     private fun signOutLocally() {
         val token = accountToken
         VoiceCallService.stop(getApplication())
@@ -727,6 +748,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         activityShown = false
         ++spaceAccessGeneration
         invalidate()
+        clearAccountCaches()
         presenceSnapshots.clear()
         // Signing out gives up every conversation's staged files.
         (mutable.value.attachmentDrafts.values.flatten() + parkedDrafts.releaseAll()).forEach { abandonDraft(it) }
@@ -2292,6 +2314,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     fun setForeground(active: Boolean) {
         foreground = active
         IncomingCalls.foreground = active
+        VoiceCallService.setForeground(active)
         publishForegroundConversation()
         syncProfileFeed()
         if (!active) {

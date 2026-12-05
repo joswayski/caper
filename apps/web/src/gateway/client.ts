@@ -52,6 +52,7 @@ export interface CommandRequest {
 }
 
 interface SocketLike {
+  readonly readyState?: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   addEventListener(type: "open" | "message" | "close" | "error", listener: (event: Event | MessageEvent) => void): void;
@@ -622,7 +623,14 @@ export class AppGateway {
   }
 
   private send(stream: Stream, value: unknown) {
-    if (!stream.closed) stream.socket.send(JSON.stringify(value));
+    if (stream.closed) return;
+    const open = typeof WebSocket !== "undefined" ? WebSocket.OPEN : 1;
+    if (stream.socket.readyState !== undefined && stream.socket.readyState !== open) return;
+    try {
+      stream.socket.send(JSON.stringify(value));
+    } catch {
+      this.failed(stream);
+    }
   }
 
   private armWatchdog(stream: Stream) {

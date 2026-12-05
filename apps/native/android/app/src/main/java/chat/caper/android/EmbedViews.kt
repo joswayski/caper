@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
@@ -273,7 +274,15 @@ private val EmbedMediaShape = ItemShape
     val frame = embedFrame(block.width, block.height)
     val still = reducedMotion()
     var started by remember(block.url) { mutableStateOf(false) }
-    val playing = started || (block.gif && !still)
+    val autoGif = block.gif && !still && !started
+    val slotKey = "embed:${block.url}"
+    if (autoGif) {
+        DisposableEffect(slotKey) {
+            InlineLoopingVideoSlots.acquire(slotKey)
+            onDispose { InlineLoopingVideoSlots.release(slotKey) }
+        }
+    }
+    val playing = started || (autoGif && InlineLoopingVideoSlots.allowed(slotKey))
     Box(
         Modifier.widthIn(max = frame.width.dp).fillMaxWidth().aspectRatio(frame.aspectRatio).clip(EmbedMediaShape).background(SurfaceRaised)
             .then(if (playing) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "Play $title") { started = true })
@@ -364,9 +373,9 @@ private val EmbedMediaShape = ItemShape
 @Composable private fun EmbedPlayerPage(url: String, uriHandler: UriHandler, modifier: Modifier) {
     val latestHandler by rememberUpdatedState(uriHandler)
     var webView by remember { mutableStateOf<WebView?>(null) }
-    LifecycleStartEffect(webView) {
+    LifecycleResumeEffect(webView) {
         webView?.onResume()
-        onStopOrDispose { webView?.onPause() }
+        onPauseOrDispose { webView?.onPause() }
     }
     AndroidView(
         factory = { context ->
@@ -374,6 +383,7 @@ private val EmbedMediaShape = ItemShape
             val web = runCatching { WebView(context) }.getOrNull()
             if (web == null) View(context).also { openExternalLink(latestHandler, url) }
             else web.apply {
+                webView = this
                 setBackgroundColor(Blackout.toArgb())
                 settings.apply {
                     javaScriptEnabled = true
@@ -399,7 +409,6 @@ private val EmbedMediaShape = ItemShape
                     }
                 }
                 loadUrl(url)
-                webView = this
             }
         },
         onRelease = { view ->

@@ -68,15 +68,15 @@ pub struct D2d(pub ID2D1DeviceContext);
 /// Unmultiplied RGBA to premultiplied BGRA, Direct2D's bitmap format.
 fn bgra(image: &caper_client::Rgba) -> Vec<u8> {
     let mut out = Vec::new();
-    bgra_into(image, &mut out);
+    bgra_into(&image.pixels, &mut out);
     out
 }
 
-/// `bgra` into a reused buffer.
-fn bgra_into(image: &caper_client::Rgba, out: &mut Vec<u8>) {
+/// Unmultiplied RGBA to premultiplied BGRA into a reused buffer.
+fn bgra_into(rgba: &[u8], out: &mut Vec<u8>) {
     out.clear();
-    out.reserve(image.pixels.len());
-    for p in image.pixels.as_chunks::<4>().0 {
+    out.reserve(rgba.len());
+    for p in rgba.as_chunks::<4>().0 {
         let a = p[3];
         if a == 255 {
             out.extend_from_slice(&[p[2], p[1], p[0], 255]);
@@ -88,6 +88,38 @@ fn bgra_into(image: &caper_client::Rgba, out: &mut Vec<u8>) {
             out.extend_from_slice(&[m(p[2]), m(p[1]), m(p[0]), a]);
         }
     }
+}
+
+/// Uploads unmultiplied RGBA pixels into `frame` (reusing the bitmap when
+/// dimensions match) using a thread-local scratch buffer instead of copying `rgba`.
+pub fn update_rgba(
+    dc: &ID2D1DeviceContext,
+    frame: &mut Option<ID2D1Bitmap1>,
+    size: [usize; 2],
+    rgba: &[u8],
+) {
+    if size[0] == 0 || size[1] == 0 || rgba.len() < size[0] * size[1] * 4 {
+        return;
+    }
+    thread_local! {
+        static FRAME: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let (w, h) = (size[0] as u32, size[1] as u32);
+    let same = frame.as_ref().is_some_and(|b| unsafe {
+        let s = b.GetPixelSize();
+        s.width == w && s.height == h
+    });
+    FRAME.with_borrow_mut(|pixels| {
+        bgra_into(rgba, pixels);
+        match frame {
+            Some(b) if same => unsafe {
+                let _ = b.CopyFromMemory(None, pixels.as_ptr().cast(), w * 4);
+            },
+            _ => {
+                *frame = crate::gfx::bitmap_on(dc, w, h, pixels).ok();
+            }
+        }
+    });
 }
 
 impl Textures for D2d {
@@ -138,7 +170,7 @@ impl Textures for D2d {
             static FRAME: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
         FRAME.with_borrow_mut(|pixels| {
-            bgra_into(image, pixels);
+            bgra_into(&image.pixels, pixels);
             unsafe {
                 let _ =
                     texture.CopyFromMemory(None, pixels.as_ptr().cast(), image.size[0] as u32 * 4);
@@ -430,8 +462,21 @@ impl<'a> Ctx<'a> {
     }
 }
 
+static MOTION_CACHE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Clears the cached animation setting after `WM_SETTINGCHANGE`.
+pub fn invalidate_motion() {
+    MOTION_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether Windows animates (its reduced-motion setting is off), so GIFs play.
 pub fn motion() -> bool {
+    use std::sync::atomic::Ordering;
+    match MOTION_CACHE.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     use windows::Win32::UI::WindowsAndMessaging::*;
     let mut on = windows::core::BOOL(1);
     unsafe {
@@ -442,7 +487,9 @@ pub fn motion() -> bool {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
     }
-    on.as_bool()
+    let enabled = on.as_bool();
+    MOTION_CACHE.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+    enabled
 }
 
 pub(crate) fn alpha(dc: &ID2D1DeviceContext, c: u32, a: f32) -> Result<ID2D1SolidColorBrush> {

@@ -188,6 +188,41 @@ private const val PREVIEW_EDGE = 1280
  */
 internal fun brushRingDiameter(strokePoints: Float, density: Float): Float = max(6f, strokePoints) * density
 
+/** Coordinates bitmap recycling on disposal with any in-flight off-thread preview render. */
+private class OwnedBitmap(val bitmap: Bitmap) {
+    private val lock = Any()
+    private var inUse = 0
+    private var disposed = false
+
+    fun <T> use(block: (Bitmap) -> T): T? {
+        synchronized(lock) {
+            if (disposed || bitmap.isRecycled) return null
+            inUse++
+        }
+        return try {
+            block(bitmap)
+        } finally {
+            var shouldRecycle = false
+            synchronized(lock) {
+                inUse--
+                if (disposed && inUse == 0 && !bitmap.isRecycled) shouldRecycle = true
+            }
+            if (shouldRecycle) bitmap.recycle()
+        }
+    }
+
+    fun dispose() {
+        var shouldRecycle = false
+        synchronized(lock) {
+            if (!disposed) {
+                disposed = true
+                if (inUse == 0 && !bitmap.isRecycled) shouldRecycle = true
+            }
+        }
+        if (shouldRecycle) bitmap.recycle()
+    }
+}
+
 /**
  * Full-screen preview and editor for a file waiting to be sent, one screen in every state: crop and
  * turn it, draw on it and add text. It edits a description of the changes, never the file; the
@@ -227,16 +262,17 @@ internal fun brushRingDiameter(strokePoints: Float, density: Float): Float = max
     val scope = rememberCoroutineScope()
     val preparer = remember { AttachmentPreparer(context.applicationContext) }
     val typeface = remember { EditPainter.typeface(context) }
-    var picture by remember { mutableStateOf<Bitmap?>(null) }
+    var ownedPicture by remember { mutableStateOf<OwnedBitmap?>(null) }
+    val picture = ownedPicture?.bitmap
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(source, kind) {
         val loaded = if (pictureMode) chat.caper.android.data.PicturePreparer.editorPicture(java.io.File(requireNotNull(Uri.parse(source).path)))
             else preparer.editorPicture(Uri.parse(source), kind)
-        if (loaded == null) failed = true else picture = loaded
+        if (loaded == null) failed = true else ownedPicture = OwnedBitmap(loaded)
     }
-    DisposableEffect(picture) {
-        val owned = picture
-        onDispose { owned?.recycle() }
+    DisposableEffect(ownedPicture) {
+        val current = ownedPicture
+        onDispose { current?.dispose() }
     }
     var history by remember { mutableStateOf(EditHistory(initial ?: AttachmentEdit.NONE)) }
     var tool by remember { mutableStateOf<EditTool?>(initialTool) }
@@ -304,10 +340,10 @@ internal fun brushRingDiameter(strokePoints: Float, density: Float): Float = max
         if (!pictureMode && AttachmentEdits.same(final, initial)) return cancel()
         val result = final.takeIf { AttachmentEdits.isEdited(it) }
         saving = true
-        val shown = picture
+        val shown = ownedPicture
         scope.launch {
             val preview = if (result == null || shown == null) null else withContext(Dispatchers.Default) {
-                runCatching { EditPainter.preview(shown, result, PREVIEW_EDGE, typeface) }.getOrNull()
+                shown.use { bitmap -> runCatching { EditPainter.preview(bitmap, result, PREVIEW_EDGE, typeface) }.getOrNull() }
             }
             save(result, preview)
         }

@@ -4,8 +4,13 @@ const STORAGE_KEY = "caper:room-size";
 
 /** Outer sizing is independent of the sidebar and conversation dividers. */
 export default function RoomResize({ room }: { room: RefObject<HTMLElement | null> }) {
-  const drag = useRef<{ x: number; y: number; width: number; height: number } | undefined>(undefined);
+  const drag = useRef<
+    | { x: number; y: number; width: number; height: number; axis?: "width" | "height"; last?: number; frame?: number }
+    | undefined
+  >(undefined);
   const [size, setSize] = useState<{ width?: number; height?: number }>({});
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
   const [bounds, setBounds] = useState({ width: 1400, height: 800 });
 
   useEffect(() => {
@@ -35,6 +40,7 @@ export default function RoomResize({ room }: { room: RefObject<HTMLElement | nul
       window.removeEventListener("storage", storageChanged);
       window.removeEventListener("resize", measure);
       observer.disconnect();
+      if (drag.current?.frame) cancelAnimationFrame(drag.current.frame);
     };
   }, []);
 
@@ -46,13 +52,26 @@ export default function RoomResize({ room }: { room: RefObject<HTMLElement | nul
     }
   }, [room, size]);
 
-  const save = () => {
+  const persist = (next: { width?: number; height?: number }) => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(size));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
       /* Optional preference. */
     }
+  };
+  const endDrag = () => {
+    const current = drag.current;
     drag.current = undefined;
+    if (current?.frame) cancelAnimationFrame(current.frame);
+    if (current?.axis && current.last !== undefined) {
+      const next = { ...sizeRef.current, [current.axis]: current.last };
+      room.current?.style.setProperty(`--room-${current.axis}`, `${current.last}px`);
+      sizeRef.current = next;
+      setSize(next);
+      persist(next);
+      return;
+    }
+    persist(sizeRef.current);
   };
 
   return ["left", "right", "bottom"].map((edge) => {
@@ -62,11 +81,13 @@ export default function RoomResize({ room }: { room: RefObject<HTMLElement | nul
       minimum,
       Math.min(bounds[axis], size[axis] ?? (axis === "width" ? Math.min(1400, bounds.width - 32) : bounds.height)),
     );
+    const clamp = (next: number) => Math.round(Math.max(minimum, Math.min(bounds[axis], next)));
     const resize = (next: number) =>
-      setSize((current) => ({
-        ...current,
-        [axis]: Math.round(Math.max(minimum, Math.min(bounds[axis], next))),
-      }));
+      setSize((current) => {
+        const updated = { ...current, [axis]: clamp(next) };
+        sizeRef.current = updated;
+        return updated;
+      });
     return (
       <div
         key={edge}
@@ -90,21 +111,33 @@ export default function RoomResize({ room }: { room: RefObject<HTMLElement | nul
           const start = drag.current;
           if (!start) return;
           // Auto margins move both sides: double the pointer delta so the grabbed edge follows it.
-          resize(
+          start.axis = axis;
+          start.last = clamp(
             start[axis] +
               (axis === "height"
                 ? event.clientY - start.y
                 : 2 * (event.clientX - start.x) * (edge === "left" ? -1 : 1)),
           );
+          if (!start.frame) {
+            start.frame = requestAnimationFrame(() => {
+              if (!drag.current) return;
+              drag.current.frame = 0;
+              if (room.current && drag.current.axis && drag.current.last !== undefined)
+                room.current.style.setProperty(`--room-${drag.current.axis}`, `${drag.current.last}px`);
+            });
+          }
         }}
         onPointerUp={(event) => {
-          save();
-          event.currentTarget.releasePointerCapture(event.pointerId);
+          endDrag();
+          if (event.currentTarget.hasPointerCapture(event.pointerId))
+            event.currentTarget.releasePointerCapture(event.pointerId);
         }}
-        onLostPointerCapture={save}
-        onBlur={save}
+        onPointerCancel={endDrag}
+        onLostPointerCapture={endDrag}
+        onBlur={endDrag}
         onDoubleClick={() => {
           setSize({});
+          sizeRef.current = {};
           try {
             localStorage.removeItem(STORAGE_KEY);
           } catch {
@@ -124,7 +157,7 @@ export default function RoomResize({ room }: { room: RefObject<HTMLElement | nul
                 : value + (event.key === positive ? 10 : -10) * (edge === "left" ? -1 : 1),
           );
         }}
-        onKeyUp={save}
+        onKeyUp={endDrag}
       />
     );
   });

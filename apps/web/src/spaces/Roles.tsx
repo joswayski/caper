@@ -4,6 +4,9 @@ import { Dialog } from "./Dialog";
 import { createRole, deleteRole, orderRoles, setMemberRoles, updateRole, type Member, type Role } from "./client";
 import { friendlyError } from "./errors";
 import {
+  assignableRoles,
+  canEditRole,
+  canManageRoles,
   CHANNEL_PERMISSIONS,
   has,
   parseBits,
@@ -12,33 +15,14 @@ import {
   SPACE_PERMISSIONS,
   withPermission,
   type PermissionInfo,
+  type RoleAuthority,
 } from "./permissions";
 import "./roles.css";
 
+export { assignableRoles, canEditRole, canManageRoles, type RoleAuthority };
+
 /** Restrained swatches that read on both themes; any color can still be picked. */
 const SWATCHES = [0x77a659, 0x4cc970, 0x4fa3d9, 0x8b7cf6, 0xd96fb0, 0xe0645c, 0xe39b45, 0xd8c25a, 0x9aa0ac];
-
-/**
- * Who may change what, from the viewer's space bits and rank: `@everyone` and
- * roles below the viewer's highest role, granting only bits the viewer holds.
- */
-export interface RoleAuthority {
-  bits: bigint;
-  rank: number;
-}
-
-export function canManageRoles(authority: RoleAuthority) {
-  return has(authority.bits, "MANAGE_ROLES");
-}
-
-export function canEditRole(authority: RoleAuthority, role: Role) {
-  return canManageRoles(authority) && (role.everyone || role.position < authority.rank);
-}
-
-/** Roles this viewer may add to or take from a member. */
-export function assignableRoles(authority: RoleAuthority, roles: readonly Role[]) {
-  return canManageRoles(authority) ? roles.filter((role) => !role.everyone && role.position < authority.rank) : [];
-}
 
 function RoleDot({ color }: { color: number | null }) {
   const css = roleColor(color);

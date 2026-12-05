@@ -47,6 +47,7 @@ import Observation
         super.viewWillAppear(animated); generation += 1; observe(generation)
         if kind == .feedback {
             refreshFeedback()
+            clock?.invalidate()
             clock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.render() }
             }

@@ -675,7 +675,8 @@ impl<T: Textures> Media<T> {
             let drop_ids: Vec<String> = self
                 .images
                 .iter()
-                .filter_map(|(id, entry)| matches!(entry, Entry::Failed { .. }).then(|| id.clone()))
+                .filter(|(_, entry)| matches!(entry, Entry::Failed { .. }))
+                .map(|(id, _)| id.clone())
                 .take(excess)
                 .collect();
             for id in drop_ids {

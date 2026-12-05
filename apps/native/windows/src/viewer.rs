@@ -18,7 +18,7 @@ use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::theme::*;
 use crate::{App, EV_FOCUS, EV_SCREEN};
-use caper_client::media::{ImageState, Textures, full_key};
+use caper_client::media::{ImageState, full_key};
 use caper_client::model::{Attachment, AttachmentKind};
 use caper_client::player::{self, Player, State};
 use std::sync::mpsc::{Receiver, channel};
@@ -1035,19 +1035,7 @@ fn show_frame(
     size: [usize; 2],
     rgba: &[u8],
 ) {
-    let image = caper_client::Rgba {
-        size,
-        pixels: rgba.to_vec(),
-    };
-    let same = frame.as_ref().is_some_and(|b| unsafe {
-        let s = b.GetPixelSize();
-        s.width as usize == size[0] && s.height as usize == size[1]
-    });
-    let mut tex = D2d(dc.clone());
-    match frame {
-        Some(b) if same => tex.update(b, &image),
-        _ => *frame = tex.create("viewer-video", &image),
-    }
+    crate::files::update_rgba(dc, frame, size, rgba);
 }
 
 impl App {

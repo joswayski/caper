@@ -3,7 +3,7 @@
 use crate::{
     ApiError, RuntimeEnvironment,
     chat::{self, Chat},
-    spaces::{channel_access, session_user},
+    spaces::session_user,
 };
 use axum::{
     Router,
@@ -133,7 +133,8 @@ impl Gateway {
                                 let next = state.application.topics();
                                 let added: Vec<_> = next.difference(&topics).cloned().collect();
                                 let removed: Vec<_> = topics.difference(&next).cloned().collect();
-                                if !from_tick && added.is_empty() && removed.is_empty() {
+                                let changed = !added.is_empty() || !removed.is_empty();
+                                if !from_tick && !changed {
                                     continue;
                                 }
                                 let result = tokio::time::timeout(Duration::from_secs(3), async {
@@ -143,8 +144,10 @@ impl Gateway {
                                     Ok::<_, redis::RedisError>(())
                                 }).await;
                                 if !matches!(result, Ok(Ok(()))) { break; }
-                                topics = next;
-                                state.application.registered(&topics);
+                                if changed {
+                                    topics = next;
+                                    state.application.registered(&topics);
+                                }
                             }
                         }
                     }

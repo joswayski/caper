@@ -19,6 +19,17 @@ import {
   type MentionSuggestion,
 } from "./mentions.ts";
 
+function countLessThan(sorted: readonly number[], target: number) {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
  * `:` emoji and `@` mention suggestions for one composer textarea. The channel
  * and thread composers share this so both offer the same choices and keys.
@@ -50,12 +61,13 @@ export function useComposerSuggestions({
   const [selected, setSelected] = useState(0);
   const selectionKey = `${draft}:${selection.start}:${selection.end}`;
   const suggesting = focused && !composing && dismissed !== selectionKey;
-  const projection = useMemo(() => formattedMessage(draft), [draft]);
-  const visible = projection.runs.map((run) => run.text).join("");
-  const start = projection.sourceIndices.filter((index) => index < selection.start).length;
-  const end = projection.sourceIndices.filter((index) => index < selection.end).length;
+  const projection = useMemo(() => (suggesting ? formattedMessage(draft) : undefined), [suggesting, draft]);
+  const visible = useMemo(() => (projection ? projection.runs.map((run) => run.text).join("") : ""), [projection]);
+  const start = projection ? countLessThan(projection.sourceIndices, selection.start) : 0;
+  const end = projection ? countLessThan(projection.sourceIndices, selection.end) : 0;
   const sourceToken = (token: EmojiToken | undefined) =>
-    token && {
+    token &&
+    projection && {
       ...token,
       start: projection.sourceIndices[token.start],
       end: projection.sourceIndices[token.end - 1] + 1,
@@ -100,7 +112,7 @@ export function useComposerSuggestions({
   const track = (element: ComposerInput) => {
     const start = element.selectionStart;
     const end = element.selectionEnd;
-    setSelection({ start, end });
+    setSelection((cur) => (cur.start === start && cur.end === end ? cur : { start, end }));
     const nextKey = `${element.value}:${start}:${end}`;
     setDismissed((current) => (current === nextKey ? current : undefined));
   };

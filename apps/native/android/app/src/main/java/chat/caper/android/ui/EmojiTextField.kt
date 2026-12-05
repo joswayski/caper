@@ -72,6 +72,10 @@ import kotlin.math.roundToInt
 
 private val FormatEnterEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
+private val FORMAT_STYLE_BITS = intArrayOf(
+    FormatStyle.BOLD, FormatStyle.ITALIC, FormatStyle.UNDERLINE, FormatStyle.STRIKETHROUGH,
+    FormatStyle.CODE, FormatStyle.CODE_BLOCK, FormatStyle.QUOTE, FormatStyle.SPOILER,
+)
 
 /** Material's usual composer decoration, with non-consuming emoji inspection on its actual text. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,7 +124,15 @@ private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
     val textHeight = with(density) { style.lineHeight.toDp() * maxLines }
     val ranges = remember(value.text) {
         val text = value.text
-        if (text.isEmpty()) emptyList() else {
+        var needsScan = false
+        for (i in 0 until text.length) {
+            val c = text[i].code
+            if (c >= 0x80 || c == '#'.code || c == '*'.code || c in '0'.code..'9'.code) {
+                needsScan = true
+                break
+            }
+        }
+        if (!needsScan) emptyList() else {
             val iterator = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(text) }
             buildList {
                 var start = iterator.first()
@@ -256,26 +268,25 @@ private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
                                         Box(Modifier.draftLinkPills { layout }) { inner() }
                                         val showFormat = enabled && !readOnly && focused && value.composition == null && !value.selection.collapsed
                                         val still = reducedMotion()
-                                        val lastStyles = remember { mutableIntStateOf(0) }
-                                        val lastAllowed = remember { mutableIntStateOf(0) }
-                                        val computedFormat = remember(showFormat, value.text, value.selection.min, value.selection.max) {
-                                            if (!showFormat) null else {
-                                                val styles = selectionStyles(value.text, value.selection.min, value.selection.max)
+                                        val lastMasks = remember { IntArray(2) }
+                                        val currentMasks = remember(showFormat, value.text, value.selection.min, value.selection.max) {
+                                            if (!showFormat) null
+                                            else {
+                                                val styleMask = selectionStyles(value.text, value.selection.min, value.selection.max)
                                                 var allowedMask = 0
-                                                for (bit in intArrayOf(
-                                                    FormatStyle.BOLD, FormatStyle.ITALIC, FormatStyle.UNDERLINE, FormatStyle.STRIKETHROUGH,
-                                                    FormatStyle.CODE, FormatStyle.CODE_BLOCK, FormatStyle.QUOTE, FormatStyle.SPOILER,
-                                                )) {
+                                                for (bit in FORMAT_STYLE_BITS) {
                                                     if (toggleFormat(value.text, value.selection.min, value.selection.max, bit) != null) {
                                                         allowedMask = allowedMask or bit
                                                     }
                                                 }
-                                                styles to allowedMask
+                                                styleMask to allowedMask
                                             }
                                         }
-                                        if (computedFormat != null) {
-                                            lastStyles.intValue = computedFormat.first
-                                            lastAllowed.intValue = computedFormat.second
+                                        SideEffect {
+                                            if (currentMasks != null) {
+                                                lastMasks[0] = currentMasks.first
+                                                lastMasks[1] = currentMasks.second
+                                            }
                                         }
                                         AnimatedVisibility(
                                             visible = showFormat,
@@ -291,8 +302,8 @@ private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
                                             Surface(Modifier.padding(top = 6.dp), color = Surface, shape = PopoverShape) {
                                                 // Eight buttons can outgrow a narrow composer: scroll rather than squeeze them.
                                                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                                                    val styles = lastStyles.intValue
-                                                    val allowedMask = lastAllowed.intValue
+                                                    val styles = currentMasks?.first ?: lastMasks[0]
+                                                    val allowedMask = currentMasks?.second ?: lastMasks[1]
                                                     // Pressed when some of the selection already has the style; unavailable when formatting
                                                     // would change its text or split a link (web).
                                                     @Composable fun StyleButton(style: Int, label: String, icon: Int) {

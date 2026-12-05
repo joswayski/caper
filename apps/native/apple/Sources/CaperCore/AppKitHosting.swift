@@ -533,6 +533,13 @@ private enum AppKitWorkspaceDialogItem {
     public var requestBlock: ((BlockTarget) -> Void)?
 
     public init(model: AppModel) { self.model = model }
+    isolated deinit {
+        hoverOpenTask?.cancel()
+        hoverCloseTask?.cancel()
+        if let hoverMonitor { NSEvent.removeMonitor(hoverMonitor) }
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        popover?.delegate = nil
+    }
 
     public func show(author: ChatAuthor, relativeTo rect: NSRect, of view: NSView) {
         show(author: author, relativeTo: rect, of: view, fromHover: false)

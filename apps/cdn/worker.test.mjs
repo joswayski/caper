@@ -248,3 +248,51 @@ test("GIFs are served looping forever, whatever loop count they were uploaded wi
   const png = await worker.fetch(new Request(await signed("original/abc")), env);
   assert.equal(await png.text(), "0123456789");
 });
+
+test("legacy cached GIF bypass cancels the unread body", async () => {
+  let canceled = false;
+  const legacy = new Response(
+    new ReadableStream({
+      cancel() {
+        canceled = true;
+      },
+    }),
+    { headers: { "content-type": "image/gif" } },
+  );
+  const prevCaches = globalThis.caches;
+  globalThis.caches = {
+    default: {
+      async match() {
+        return legacy;
+      },
+      async put() {},
+    },
+  };
+  try {
+    const response = await worker.fetch(new Request(await signed("original/once")), env);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-caper-gif-loop"), "1");
+    assert.equal(canceled, true);
+    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [...gif(netscape(0))]);
+  } finally {
+    globalThis.caches = prevCaches;
+  }
+});
+
+test("signingKey evicts rejected importKey promises from its cache", async () => {
+  const originalImportKey = crypto.subtle.importKey.bind(crypto.subtle);
+  let calls = 0;
+  crypto.subtle.importKey = (...args) => {
+    calls += 1;
+    if (calls === 1) return Promise.reject(new Error("transient key failure"));
+    return originalImportKey(...args);
+  };
+  try {
+    await assert.rejects(sign("ephemeral-secret-1", "original/abc", 172800), /transient key failure/);
+    const sig = await sign("ephemeral-secret-1", "original/abc", 172800);
+    assert.equal(sig.length, 43);
+    assert.equal(calls, 2);
+  } finally {
+    crypto.subtle.importKey = originalImportKey;
+  }
+});

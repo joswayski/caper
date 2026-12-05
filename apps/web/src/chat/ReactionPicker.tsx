@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Search, X } from "lucide-react";
-import { VirtuosoGrid } from "react-virtuoso";
+import { VirtuosoGrid, type VirtuosoGridHandle } from "react-virtuoso";
 import english from "emoji-picker-react/dist/data/emojis-en";
 import { emojiAsset, emojiNames, preloadEmojiImages } from "./emoji.ts";
 import emojiLabels from "./emoji-labels.json";
@@ -50,31 +50,72 @@ export default function ReactionPicker({
 }) {
   const [category, setCategory] = useState(categories[0].category);
   const [query, setQuery] = useState("");
+  const gridRef = useRef<VirtuosoGridHandle>(null);
   const spaces = useEmojiSpaces();
   // Show the last list at once and refresh it each time a picker opens.
   useEffect(() => {
     if (custom) void loadEmojiSpaces().catch(() => {});
   }, [custom]);
-  const withEmoji = custom ? (spaces ?? []).filter((space) => space.emojis.length) : [];
+  const withEmoji = useMemo(
+    () => (custom ? (spaces ?? []).filter((space) => space.emojis.length) : []),
+    [custom, spaces],
+  );
   const canAdd = custom && !!spaces?.some((space) => space.canCreate);
-  const customChoices: Choice[] = withEmoji.flatMap((space) =>
-    space.emojis.map((emoji) => ({
-      category: `space:${space.id}`,
-      emoji: customKey(emoji.id),
-      name: emoji.name,
-      keywords: emoji.name.replaceAll("_", " ") + " " + emoji.name,
-      custom: emoji,
-    })),
+  const customChoices = useMemo<Choice[]>(
+    () =>
+      withEmoji.flatMap((space) =>
+        space.emojis.map((emoji) => ({
+          category: `space:${space.id}`,
+          emoji: customKey(emoji.id),
+          name: emoji.name,
+          keywords: emoji.name.replaceAll("_", " ") + " " + emoji.name,
+          custom: emoji,
+        })),
+      ),
+    [withEmoji],
   );
   const term = query.trim().toLowerCase();
   const space = withEmoji.find((item) => `space:${item.id}` === category);
   // A space whose emoji were all removed falls back to the first category.
   const current = space || categories.some((item) => item.category === category) ? category : categories[0].category;
-  const shown = (term ? [...customChoices, ...choices] : current.startsWith("space:") ? customChoices : choices).filter(
-    (entry: Choice) =>
-      term
-        ? entry.keywords.includes(term) || (!("custom" in entry) && entry.category.replaceAll("_", " ").includes(term))
-        : entry.category === current,
+  const shown = useMemo(
+    () =>
+      (term ? [...customChoices, ...choices] : current.startsWith("space:") ? customChoices : choices).filter(
+        (entry: Choice) =>
+          term
+            ? entry.keywords.includes(term) ||
+              (!("custom" in entry) && entry.category.replaceAll("_", " ").includes(term))
+            : entry.category === current,
+      ),
+    [term, current, customChoices],
+  );
+  useEffect(() => {
+    gridRef.current?.scrollToIndex(0);
+  }, [current, term]);
+  const renderChoice = useCallback(
+    (_index: number, entry: Choice) =>
+      "custom" in entry ? (
+        <button
+          type="button"
+          data-custom={entry.custom.id}
+          aria-label={`:${entry.name}:`}
+          title={`:${entry.name}:`}
+          onClick={() => onSelect(entry.emoji)}
+        >
+          <ReactionEmoji emoji={entry.emoji} custom={entry.custom} size={26} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          data-unified={entry.code}
+          aria-label={entry.name}
+          title={entry.name}
+          onClick={() => onSelect(entry.emoji)}
+        >
+          <img src={emojiAsset(entry.code)} alt={entry.name} width={26} height={26} loading="eager" />
+        </button>
+      ),
+    [onSelect],
   );
   const label = term ? "Search results" : (space?.name ?? categories.find((item) => item.category === current)!.name);
   // A single grid owns visibility. Category jumps must not depend on a second
@@ -141,35 +182,13 @@ export default function ReactionPicker({
       </span>
       {!!shown.length && (
         <VirtuosoGrid
-          key={`${current}:${term}`}
+          ref={gridRef}
           className="chat-emoji-grid"
           data={shown}
           increaseViewportBy={80}
           listClassName="chat-emoji-grid-list"
           itemClassName="chat-emoji-grid-item"
-          itemContent={(_, entry: Choice) =>
-            "custom" in entry ? (
-              <button
-                type="button"
-                data-custom={entry.custom.id}
-                aria-label={`:${entry.name}:`}
-                title={`:${entry.name}:`}
-                onClick={() => onSelect(entry.emoji)}
-              >
-                <ReactionEmoji emoji={entry.emoji} custom={entry.custom} size={26} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                data-unified={entry.code}
-                aria-label={entry.name}
-                title={entry.name}
-                onClick={() => onSelect(entry.emoji)}
-              >
-                <img src={emojiAsset(entry.code)} alt={entry.name} width={26} height={26} loading="eager" />
-              </button>
-            )
-          }
+          itemContent={renderChoice}
         />
       )}
       {canAdd && (

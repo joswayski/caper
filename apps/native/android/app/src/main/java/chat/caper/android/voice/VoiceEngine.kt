@@ -78,6 +78,8 @@ class VoiceEngine(
     private val remoteParticipantForAudio = mutableMapOf<AudioTrack, String>()
     /** Each listed track's kind: microphone, screen or screenAudio. */
     private val kindForTrack = mutableMapOf<String, String>()
+    /** Cached microphone subscription MID -> participant ID map, rebuilt under [remoteLock]. */
+    @Volatile private var cachedParticipantByMid: Map<String, String> = emptyMap()
     /** Watched shares' video, by subscription MID. */
     private val remoteVideoByMid = mutableMapOf<String, VideoTrack>()
     /** What this call may share ([JoinResponse.screenShare]); null from APIs without sharing. */
@@ -310,6 +312,7 @@ class VoiceEngine(
                 kindForTrack[it.id] = it.kind
             } }
             subscriptions.forEach { (trackId, mid) -> associateRemoteLocked(trackId, mid) }
+            rebuildParticipantByMidLocked()
         }
         if (roster) reconcileScreenShare(snapshot, token)
         // A share that ended is not watched again when its sharer shares later.
@@ -369,6 +372,7 @@ class VoiceEngine(
             check(resources.isOpen) { "Voice call ended during subscription." }
             subscriptions[trackId] = mid
             associateRemoteLocked(trackId, mid)
+            rebuildParticipantByMidLocked()
         }
         response.sessionDescription?.let { offer ->
             val current = resources.use { peer ?: error("Voice transport is unavailable.") }
@@ -630,12 +634,8 @@ class VoiceEngine(
 
     /** Audio levels by participant: inbound-rtp through the subscription MID, media-source for this microphone. */
     suspend fun audioLevels(): Map<String, Double> {
-        // Mapped before asking: the stats arrive on WebRTC's signaling thread, which must not wait for remoteLock ([onRemoteTrack]).
-        val participantByMid = synchronized(remoteLock) {
-            // A share's sound is not its sharer speaking.
-            subscriptions.entries.filter { kindForTrack[it.key] == "microphone" }
-                .mapNotNull { (track, mid) -> participantForTrack[track]?.let { mid to it } }.toMap()
-        }
+        // Snapshot reference read without waiting for remoteLock ([onRemoteTrack]).
+        val participantByMid = cachedParticipantByMid
         return kotlinx.coroutines.suspendCancellableCoroutine { continuation -> resources.use {
             val current = peer ?: error("Voice transport is unavailable.")
             current.getStats { report -> guardCallback(continuation) {
@@ -797,7 +797,8 @@ class VoiceEngine(
                     runCatching { track.setVolume(0.0) }
                     runCatching { track.setEnabled(false) }
                 }
-                subscriptions.clear(); participantForTrack.clear(); kindForTrack.clear(); remoteVideoByMid.clear(); remoteAudio.clear(); remoteAudioByMid.clear()
+                subscriptions.clear(); participantForTrack.clear(); kindForTrack.clear(); cachedParticipantByMid = emptyMap()
+                remoteVideoByMid.clear(); remoteAudio.clear(); remoteAudioByMid.clear()
                 remoteAudioByParticipant.clear(); remoteParticipantForAudio.clear(); participantVolumes.clear(); locallyMutedParticipants.clear()
             }
             runCatching { peer?.close() }
@@ -915,11 +916,23 @@ class VoiceEngine(
     private fun removeSubscriptionLocked(trackId: String, mid: String) {
         subscriptions.remove(trackId)
         participantForTrack.remove(trackId)
+        rebuildParticipantByMidLocked()
         remoteAudioByMid.remove(mid)?.forEach { track ->
             remoteParticipantForAudio.remove(track)?.let { participant -> remoteAudioByParticipant[participant]?.remove(track) }
             remoteAudio.remove(track)
         }
         if (remoteVideoByMid.remove(mid) != null) onScreenChange(null)
+    }
+
+    private fun rebuildParticipantByMidLocked() {
+        // A share's sound is not its sharer speaking.
+        val next = HashMap<String, String>(subscriptions.size)
+        for ((track, mid) in subscriptions) {
+            if (kindForTrack[track] == "microphone") {
+                participantForTrack[track]?.let { next[mid] = it }
+            }
+        }
+        cachedParticipantByMid = next
     }
 
     private fun silenceSubscriptionLocked(mid: String) {

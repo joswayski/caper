@@ -443,6 +443,7 @@ pub(super) async fn order_roles(
     }
     let count = current.len() as i32;
     let mut moved = Vec::new();
+    let (mut update_ids, mut update_positions) = (Vec::new(), Vec::new());
     for (index, id) in input.roles.iter().enumerate() {
         let position = count - index as i32;
         let (internal, _, name, old) = current.iter().find(|role| &role.1 == id).unwrap();
@@ -454,13 +455,21 @@ pub(super) async fn order_roles(
         if *old >= rank || position >= rank {
             return Err(hierarchy());
         }
-        sqlx::query("UPDATE public.space_roles SET position=$2 WHERE id=$1")
-            .bind(internal)
-            .bind(position)
-            .execute(&mut *tx)
-            .await
-            .map_err(database_error)?;
+        update_ids.push(*internal);
+        update_positions.push(position);
         moved.push(change(name, old, position));
+    }
+    if !update_ids.is_empty() {
+        sqlx::query(
+            "UPDATE public.space_roles r SET position = u.position
+             FROM unnest($1::bigint[], $2::int[]) AS u(id, position)
+             WHERE r.id = u.id",
+        )
+        .bind(&update_ids)
+        .bind(&update_positions)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
     }
     if !moved.is_empty() {
         audit(
@@ -527,6 +536,7 @@ pub(super) async fn set_member_roles(
         return Err(bad_request("unknown role"));
     }
     let (mut old, mut new, mut role_ids) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut to_add, mut to_remove) = (Vec::new(), Vec::new());
     for (id, external, role_name, position, held) in &roles {
         // Roles at or above your rank stay as they were.
         let wanted = if *position >= rank {
@@ -542,22 +552,34 @@ pub(super) async fn set_member_roles(
             role_ids.push(external);
         }
         if wanted && !held {
-            sqlx::query("INSERT INTO public.space_member_roles(space_id,user_id,role_id,granted_by) VALUES($1,$2,$3,$4)")
-                .bind(space_id)
-                .bind(target)
-                .bind(id)
-                .bind(principal.user.id)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
+            to_add.push(*id);
         } else if *held && !wanted {
-            sqlx::query("UPDATE public.space_member_roles SET deleted_at=now() WHERE role_id=$1 AND user_id=$2 AND deleted_at IS NULL")
-                .bind(id)
-                .bind(target)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
+            to_remove.push(*id);
         }
+    }
+    if !to_add.is_empty() {
+        sqlx::query(
+            "INSERT INTO public.space_member_roles(space_id,user_id,role_id,granted_by)
+             SELECT $1,$2,role_id,$4 FROM unnest($3::bigint[]) AS r(role_id)",
+        )
+        .bind(space_id)
+        .bind(target)
+        .bind(&to_add)
+        .bind(principal.user.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    }
+    if !to_remove.is_empty() {
+        sqlx::query(
+            "UPDATE public.space_member_roles SET deleted_at=now()
+             WHERE role_id=ANY($1) AND user_id=$2 AND deleted_at IS NULL",
+        )
+        .bind(&to_remove)
+        .bind(target)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
     }
     if old != new {
         audit(

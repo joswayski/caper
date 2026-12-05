@@ -20,6 +20,7 @@ use crate::model::Attachment;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long after the last edit a dirty draft is saved to the server.
@@ -221,6 +222,126 @@ enum OnDisk {
     Texts(BTreeMap<String, String>),
 }
 
+#[derive(Serialize)]
+struct DiskSync {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    applied: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    dirty: bool,
+}
+
+#[derive(Serialize)]
+struct DiskStored {
+    texts: BTreeMap<String, String>,
+    sync: BTreeMap<String, DiskSync>,
+}
+
+enum DiskOp {
+    Write(DiskStored),
+    Remove { erase: bool },
+}
+
+fn execute_disk_op(path: &Path, op: DiskOp) {
+    match op {
+        DiskOp::Remove { erase } => {
+            if let Err(error) = std::fs::remove_file(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                if erase {
+                    eprintln!("Could not remove saved drafts: {}", error.kind());
+                } else {
+                    eprintln!("Could not save drafts: {}", error.kind());
+                }
+            }
+        }
+        DiskOp::Write(stored) => {
+            // Write beside it, then rename: a crash never leaves half a file.
+            let temporary = path.with_extension("json.tmp");
+            let result = serde_json::to_vec(&stored)
+                .map_err(std::io::Error::other)
+                .and_then(|json| {
+                    path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+                    std::fs::write(&temporary, json)?;
+                    std::fs::rename(&temporary, path)
+                });
+            // The kind only: the path names the account and the file holds drafts.
+            if let Err(error) = result {
+                eprintln!("Could not save drafts: {}", error.kind());
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct WriterState {
+    pending: BTreeMap<PathBuf, DiskOp>,
+    in_flight: BTreeSet<PathBuf>,
+}
+
+struct DiskWriter {
+    state: Mutex<WriterState>,
+    notify: Condvar,
+}
+
+static DISK_WRITER: OnceLock<Option<&'static DiskWriter>> = OnceLock::new();
+
+fn disk_writer() -> Option<&'static DiskWriter> {
+    *DISK_WRITER.get_or_init(|| {
+        let writer: &'static DiskWriter = Box::leak(Box::new(DiskWriter {
+            state: Mutex::new(WriterState::default()),
+            notify: Condvar::new(),
+        }));
+        let spawned = std::thread::Builder::new()
+            .name("caper-drafts-io".into())
+            .spawn(move || {
+                loop {
+                    let (path, op) = {
+                        let mut state = writer.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        while state.pending.is_empty() {
+                            state = writer
+                                .notify
+                                .wait(state)
+                                .unwrap_or_else(PoisonError::into_inner);
+                        }
+                        let (path, op) = state.pending.pop_first().expect("non-empty pending");
+                        state.in_flight.insert(path.clone());
+                        (path, op)
+                    };
+                    execute_disk_op(&path, op);
+                    let mut state = writer.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.in_flight.remove(&path);
+                    writer.notify.notify_all();
+                }
+            });
+        spawned.ok().map(|_| writer)
+    })
+}
+
+fn enqueue_disk_op(path: PathBuf, op: DiskOp) {
+    let Some(writer) = disk_writer() else {
+        execute_disk_op(&path, op);
+        return;
+    };
+    let mut state = writer.state.lock().unwrap_or_else(PoisonError::into_inner);
+    state.pending.insert(path, op);
+    writer.notify.notify_all();
+}
+
+fn flush_disk_path(path: &Path) {
+    let Some(Some(writer)) = DISK_WRITER.get() else {
+        return;
+    };
+    let mut state = writer.state.lock().unwrap_or_else(PoisonError::into_inner);
+    while state.pending.contains_key(path) || state.in_flight.contains(path) {
+        state = writer
+            .notify
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
 /// A thread reply's key: root message IDs never collide with channel IDs.
 pub fn thread_key(root: &str) -> String {
     format!("thread:{root}")
@@ -228,6 +349,12 @@ pub fn thread_key(root: &str) -> String {
 
 fn draft_key(channel: &str, root: Option<&str>) -> String {
     root.map_or_else(|| channel.to_owned(), thread_key)
+}
+
+impl Drop for SavedDrafts {
+    fn drop(&mut self) {
+        self.flush_disk();
+    }
 }
 
 impl SavedDrafts {
@@ -240,6 +367,9 @@ impl SavedDrafts {
         let path = dir
             .filter(|_| file_safe)
             .map(|dir| dir.join(format!("{account}.json")));
+        if let Some(path) = &path {
+            flush_disk_path(path);
+        }
         let (texts, mut sync) = match path
             .as_ref()
             .and_then(|path| std::fs::read(path).ok())
@@ -284,14 +414,21 @@ impl SavedDrafts {
     /// [`set`](Self::set) for a thread reply, which syncs with its conversation.
     pub fn set_thread(&mut self, channel: &str, root: &str, text: &str) {
         let key = thread_key(root);
+        let mut save = false;
         let state = self.sync.entry(key.clone()).or_default();
         if state.channel.as_deref() != Some(channel) {
             state.channel = Some(channel.to_owned());
             if !self.get(&key).is_empty() {
-                self.save();
+                save = true;
             }
         }
-        self.set(&key, text);
+        if self.store(&key, text) {
+            self.sync.entry(key).or_default().edit();
+            save = true;
+        }
+        if save {
+            self.save();
+        }
     }
 
     /// Notes every composer's finished files from `tiles` (all of them, in
@@ -322,26 +459,30 @@ impl SavedDrafts {
         for target in emptied {
             composers.insert(target, Vec::new());
         }
+        let mut changed = false;
         for ((channel, root), files) in composers {
-            self.set_files(&channel, root.as_deref(), files);
+            changed |= self.set_files(&channel, root.as_deref(), files);
+        }
+        if changed {
+            self.save();
         }
     }
 
-    fn set_files(&mut self, channel: &str, root: Option<&str>, files: Vec<File>) {
+    fn set_files(&mut self, channel: &str, root: Option<&str>, files: Vec<File>) -> bool {
         let state = self.sync.entry(draft_key(channel, root)).or_default();
         if root.is_some() && state.channel.as_deref() != Some(channel) {
             state.channel = Some(channel.to_owned());
         }
         if state.files.as_ref() == Some(&files) {
-            return;
+            return false;
         }
         // No finished file yet, and the server's unseen: nothing to say.
         if state.files.is_none() && files.is_empty() {
-            return;
+            return false;
         }
         state.files = Some(files);
         state.edit();
-        self.save();
+        true
     }
 
     /// Writes the device copy; returns whether it changed.
@@ -367,12 +508,21 @@ impl SavedDrafts {
         }
     }
 
+    /// Waits until any queued disk writes for this account have been committed.
+    pub fn flush_disk(&self) {
+        if let Some(path) = &self.path {
+            flush_disk_path(path);
+        }
+    }
+
     /// Leaving a conversation or thread, closing or quitting, and sending:
-    /// every dirty draft saves now rather than after the pause.
+    /// every dirty draft saves now rather than after the pause, and any
+    /// pending local disk write commits before returning.
     pub fn flush(&mut self) {
         for state in self.sync.values_mut().filter(|state| state.dirty) {
             state.now = true;
         }
+        self.flush_disk();
     }
 
     /// The profiles subscription is (again) ready: failed saves, and edits
@@ -498,11 +648,21 @@ impl SavedDrafts {
     /// Returns what changed on this device, for an on-screen composer to
     /// show (without a typing indicator).
     pub fn apply(&mut self, draft: ServerDraft) -> Option<Applied> {
+        let mut mutated = false;
+        let applied = self.apply_inner(draft, &mut mutated);
+        if mutated {
+            self.save();
+        }
+        applied
+    }
+
+    fn apply_inner(&mut self, draft: ServerDraft, mutated: &mut bool) -> Option<Applied> {
         let key = draft.key();
         let state = self.sync.entry(key.clone()).or_default();
         if state.dirty || draft.updated_at <= state.applied {
             return None;
         }
+        *mutated = true;
         state.applied.clone_from(&draft.updated_at);
         if draft.thread_root_id.is_some() {
             state.channel = Some(draft.channel_id.clone());
@@ -514,7 +674,6 @@ impl SavedDrafts {
         };
         state.files = Some(files);
         let text_changed = self.store(&key, &draft.text);
-        self.save();
         (text_changed || files_changed).then(|| Applied {
             key,
             text: text_changed.then_some(draft.text),
@@ -530,9 +689,10 @@ impl SavedDrafts {
     /// other devices.
     pub fn loaded(&mut self, drafts: Vec<ServerDraft>) -> Vec<Applied> {
         let known = drafts.iter().map(ServerDraft::key).collect::<BTreeSet<_>>();
+        let mut mutated = false;
         let changed = drafts
             .into_iter()
-            .filter_map(|draft| self.apply(draft))
+            .filter_map(|draft| self.apply_inner(draft, &mut mutated))
             .collect();
         let with_files = self
             .sync
@@ -551,6 +711,10 @@ impl SavedDrafts {
             state.dirty = true;
             state.now = true;
             state.waiting = false;
+            mutated = true;
+        }
+        if mutated {
+            self.save();
         }
         changed
     }
@@ -560,11 +724,9 @@ impl SavedDrafts {
     /// them for the next sign-in.
     pub fn erase(&mut self) {
         self.account.clear();
-        if let Some(path) = self.path.take()
-            && let Err(error) = std::fs::remove_file(&path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("Could not remove saved drafts: {}", error.kind());
+        if let Some(path) = self.path.take() {
+            enqueue_disk_op(path.clone(), DiskOp::Remove { erase: true });
+            flush_disk_path(&path);
         }
         self.texts.clear();
         self.sync.clear();
@@ -572,29 +734,28 @@ impl SavedDrafts {
 
     fn save(&self) {
         let Some(path) = &self.path else { return };
-        let result = if self.texts.is_empty() && self.sync.is_empty() {
-            std::fs::remove_file(path).or_else(|error| match error.kind() {
-                std::io::ErrorKind::NotFound => Ok(()),
-                _ => Err(error),
-            })
+        let op = if self.texts.is_empty() && self.sync.is_empty() {
+            DiskOp::Remove { erase: false }
         } else {
-            // Write beside it, then rename: a crash never leaves half a file.
-            let temporary = path.with_extension("json.tmp");
-            serde_json::to_vec(&serde_json::json!({
-                "texts": self.texts,
-                "sync": self.sync,
-            }))
-            .map_err(std::io::Error::other)
-            .and_then(|json| {
-                path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
-                std::fs::write(&temporary, json)?;
-                std::fs::rename(&temporary, path)
+            DiskOp::Write(DiskStored {
+                texts: self.texts.clone(),
+                sync: self
+                    .sync
+                    .iter()
+                    .map(|(key, state)| {
+                        (
+                            key.clone(),
+                            DiskSync {
+                                channel: state.channel.clone(),
+                                applied: state.applied.clone(),
+                                dirty: state.dirty,
+                            },
+                        )
+                    })
+                    .collect(),
             })
         };
-        // The kind only: the path names the account and the file holds drafts.
-        if let Err(error) = result {
-            eprintln!("Could not save drafts: {}", error.kind());
-        }
+        enqueue_disk_op(path.clone(), op);
     }
 }
 

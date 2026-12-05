@@ -77,7 +77,10 @@ export async function readText(response, limit, until) {
   try {
     while (bytes < limit) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        text += decoder.decode();
+        break;
+      }
       bytes += value.byteLength;
       text += decoder.decode(value, { stream: true });
       if (until?.(text)) break;

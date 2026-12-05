@@ -99,9 +99,10 @@ impl History {
                     .map(|r| Release {
                         revision: r.revision.clone(),
                         label: (r.revision != caper_client::whats_new::REVISION).then(|| {
-                            r.version
-                                .as_ref()
-                                .map_or_else(|| r.revision[..7].into(), |v| format!("Version {v}"))
+                            r.version.as_ref().map_or_else(
+                                || r.revision.chars().take(7).collect::<String>(),
+                                |v| format!("Version {v}"),
+                            )
                         }),
                         highlights: r
                             .highlights

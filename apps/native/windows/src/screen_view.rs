@@ -414,7 +414,7 @@ unsafe fn paint(hwnd: HWND) {
                     );
                 }
             }
-            if !full {
+            if !full && ps.rcPaint.bottom > client.bottom - BAR {
                 // The caption bar: a live dot, the sharer, then the buttons.
                 let bar = RECT {
                     top: client.bottom - BAR,

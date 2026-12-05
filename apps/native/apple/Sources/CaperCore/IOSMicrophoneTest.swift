@@ -29,6 +29,16 @@ final class IOSMicrophoneTest {
     private let naturalURL = FileManager.default.temporaryDirectory.appendingPathComponent("caper-ios-mic-\(UUID().uuidString).caf")
     private var enhancedURL: URL { naturalURL.deletingPathExtension().appendingPathExtension("enhanced.caf") }
 
+    isolated deinit {
+        let center = NotificationCenter.default
+        audioObservers.forEach(center.removeObserver)
+        timer?.cancel()
+        player?.stop(); engine?.stop()
+        if let voice, let attempt { voice.endMicrophoneComparison(generation: attempt) }
+        voice?.releaseIdleAudioPreparation()
+        clearFiles()
+    }
+
     func start(voice: VoiceClient) async {
         guard !recording else { return }
         close()

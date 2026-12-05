@@ -38,9 +38,6 @@ public struct WhatsNewSnapshot: Codable, Equatable, Sendable {
         try require(schema == 1 && platform == expectedPlatform && ["android", "ios", "macos"].contains(platform))
         try require(Self.validRevision(revision) && revision == expectedRevision && (1...Self.maximumSequence).contains(sequence))
         try require((1...30).contains(releases.count))
-        let dates = ISO8601DateFormatter()
-        let fractionalDates = ISO8601DateFormatter()
-        fractionalDates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var previousSequence: Int64 = 0
         var previousDate: Date?
         var revisions = Set<String>()
@@ -49,7 +46,7 @@ public struct WhatsNewSnapshot: Codable, Equatable, Sendable {
             try require(Self.validRevision(release.revision) && revisions.insert(release.revision).inserted)
             try require(release.version.map { Self.validText($0, limit: 64) } ?? true)
             try require(release.publishedAt.utf8.count <= 40 && release.publishedAt.hasSuffix("Z"))
-            guard let date = dates.date(from: release.publishedAt) ?? fractionalDates.date(from: release.publishedAt) else {
+            guard let date = CaperDates.parseISO8601(release.publishedAt) else {
                 throw APIError(status: 502, message: "Caper returned invalid release dates.")
             }
             try require(previousDate.map { date >= $0 } ?? true)

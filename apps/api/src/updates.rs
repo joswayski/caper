@@ -112,19 +112,14 @@ impl Updates {
     }
 
     async fn fetch(&self) -> Result<Envelope, ApiError> {
-        let manifest = self
-            .fetch_limited(&self.upstream, MAX_MANIFEST_BYTES)
-            .await?;
-        let signature = self
-            .fetch_limited(&format!("{}.sig", self.upstream), MAX_SIGNATURE_BYTES)
-            .await?;
-        let mldsa65_signature = match self
-            .fetch_optional_limited(
-                &format!("{}.mldsa65.sig", self.upstream),
-                MAX_MLDSA_SIGNATURE_BYTES,
-            )
-            .await?
-        {
+        let sig_url = format!("{}.sig", self.upstream);
+        let mldsa_url = format!("{}.mldsa65.sig", self.upstream);
+        let (manifest, signature, mldsa_bytes) = tokio::try_join!(
+            self.fetch_limited(&self.upstream, MAX_MANIFEST_BYTES),
+            self.fetch_limited(&sig_url, MAX_SIGNATURE_BYTES),
+            self.fetch_optional_limited(&mldsa_url, MAX_MLDSA_SIGNATURE_BYTES),
+        )?;
+        let mldsa65_signature = match mldsa_bytes {
             Some(bytes) => {
                 let encoded = String::from_utf8(bytes).map_err(|_| unavailable())?;
                 if !STANDARD

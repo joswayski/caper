@@ -12,18 +12,27 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use std::sync::LazyLock;
+
 const SOURCES: &str = include_str!("inbox.sql");
 
-/// Activity sources. `unread_only` reads only messages that can be unread:
-/// those after the conversation's read position, and thread replies (read per
-/// thread), as two index ranges instead of the conversation's whole history.
-/// The branches never overlap. It also skips reactions the read position passed.
-fn sources(unread_only: bool) -> String {
-    let (messages, reaction) = if unread_only {
-        (
+enum Scope {
+    All,
+    Unread,
+    ByIds,
+}
+
+/// Activity sources. `Unread` reads only messages that can be unread:
+/// those after the conversation's read position (skipped when `last_seq <= read_seq`),
+/// and replies in threads the account joined and participated in, as two index ranges
+/// instead of the conversation's whole history. `ByIds` targets explicit `m:`/`r:` IDs
+/// via primary-key lookups so marking items read never scans full history.
+fn sources(scope: Scope) -> String {
+    let (messages, reaction) = match scope {
+        Scope::Unread => (
             "CROSS JOIN LATERAL (
         SELECT * FROM public.messages m
-        WHERE m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
+        WHERE v.last_seq>v.read_seq AND m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
         UNION ALL
         SELECT m.* FROM public.messages m
         WHERE v.joined AND m.channel_id=v.id AND m.thread_root_id IS NOT NULL
@@ -37,28 +46,81 @@ fn sources(unread_only: bool) -> String {
                 (SELECT tr.seq FROM public.thread_reads tr
                  WHERE tr.thread_root_id=m.thread_root_id AND tr.user_id=$1), 0)) m",
             "r.seq IS NULL OR r.seq>v.read_seq",
-        )
-    } else {
-        (
+        ),
+        Scope::All => (
             "JOIN public.messages m ON m.channel_id=v.id AND m.deleted_at IS NULL",
             "true",
-        )
+        ),
+        Scope::ByIds => (
+            "JOIN public.messages m ON m.id=ANY($3::bigint[]) AND m.channel_id=v.id AND m.deleted_at IS NULL",
+            "r.id=ANY($4::bigint[])",
+        ),
     };
     SOURCES
         .replace("{messages}", messages)
         .replace("{reaction_scope}", reaction)
 }
 
-/// Activity sources narrowed to specific message/reaction primary keys so
-/// `POST /api/notifications/inbox/read` does not scan a user's entire history.
-fn sources_for_ids() -> String {
-    SOURCES
-        .replace(
-            "{messages}",
-            "JOIN public.messages m ON m.channel_id=v.id AND m.deleted_at IS NULL AND m.id=ANY($3)",
-        )
-        .replace("{reaction_scope}", "r.id=ANY($4)")
-}
+static COUNT_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{} SELECT count(*) FROM activity WHERE is_unread",
+        sources(Scope::Unread)
+    )
+});
+
+static READ_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{}
+        INSERT INTO public.notification_inbox_reads(user_id,item_id)
+        SELECT $1,id FROM activity WHERE id=ANY($2)
+        ON CONFLICT(user_id,item_id) DO UPDATE SET read_at=now(),revoked_at=NULL
+        WHERE notification_inbox_reads.revoked_at IS NOT NULL",
+        sources(Scope::ByIds)
+    )
+});
+
+const FILTERS: [Filter; 6] = [
+    Filter::All,
+    Filter::Dms,
+    Filter::Mentions,
+    Filter::Threads,
+    Filter::Reactions,
+    Filter::Invitations,
+];
+
+static LIST_SQL: LazyLock<[[String; 6]; 2]> = LazyLock::new(|| {
+    let build = |unread: bool| {
+        let base = sources(if unread { Scope::Unread } else { Scope::All });
+        FILTERS.map(|filter| {
+            format!(
+                "{base}
+        SELECT jsonb_build_object('unreadCount',(SELECT count(*) FROM activity WHERE is_unread),
+          'items',COALESCE((SELECT jsonb_agg(item ORDER BY created_at DESC,id DESC) FROM (
+            SELECT a.created_at,a.id,jsonb_build_object(
+              'id',a.id,'kind',a.kind,'createdAt',a.created_at,'unread',a.is_unread,
+              'actorId',actor.external_id,'actorName',COALESCE(actor.display_name,actor.username,'Caper member'),'avatarId',actor.avatar_id,
+              'body',left(COALESCE(m.payload->'content'->>'text',''),280),'emoji',a.emoji,
+              'customEmoji',CASE WHEN e.id IS NOT NULL THEN jsonb_build_object('id',e.external_id,'name',e.name,'emojiAsset',e.asset_id) END,
+              'spaceId',s.external_id,'spaceName',s.name,
+              'channelId',CASE WHEN a.space_id IS NOT NULL THEN c.external_id END,'channelName',c.name,
+              'conversationId',CASE WHEN a.space_id IS NULL THEN c.external_id END,
+              'messageId',m.external_id,'threadRootId',root.external_id) AS item
+            FROM activity a JOIN public.users actor ON actor.id=a.actor_id
+            LEFT JOIN public.messages m ON m.id=a.message_id
+            LEFT JOIN public.messages root ON root.id=m.thread_root_id
+            LEFT JOIN public.channels c ON c.id=a.channel_id
+            LEFT JOIN public.spaces s ON s.id=a.space_id
+            LEFT JOIN public.space_emojis e ON a.emoji LIKE 'custom:%' AND e.external_id=substr(a.emoji,8)
+            WHERE ({}) AND (NOT $2 OR a.is_unread)
+              AND ($3::timestamptz IS NULL OR (a.created_at,a.id)<($3,$4::text))
+            ORDER BY a.created_at DESC,a.id DESC LIMIT 41
+          ) page),'[]'::jsonb))",
+                filter.condition()
+            )
+        })
+    };
+    [build(false), build(true)]
+});
 
 const PAGE_SIZE: usize = 40;
 
@@ -69,16 +131,13 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 pub(crate) async fn count(pool: &PgPool, user: i64) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(&format!(
-        "{} SELECT count(*) FROM activity WHERE is_unread",
-        sources(true)
-    ))
-    .bind(user)
-    .fetch_one(pool)
-    .await
+    sqlx::query_scalar(&COUNT_SQL)
+        .bind(user)
+        .fetch_one(pool)
+        .await
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Filter {
     #[default]
@@ -91,7 +150,18 @@ enum Filter {
 }
 
 impl Filter {
-    fn condition(&self) -> &'static str {
+    fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Dms => 1,
+            Self::Mentions => 2,
+            Self::Threads => 3,
+            Self::Reactions => 4,
+            Self::Invitations => 5,
+        }
+    }
+
+    fn condition(self) -> &'static str {
         match self {
             Self::All => "true",
             Self::Dms => "a.space_id IS NULL",
@@ -132,31 +202,15 @@ async fn list(
         .transpose()?;
     let pool = pool(&state)?;
     // Count and page share one statement/snapshot, including concurrent reads.
-    let result: Value = sqlx::query_scalar(&format!("{}
-        SELECT jsonb_build_object('unreadCount',(SELECT count(*) FROM activity WHERE is_unread),
-          'items',COALESCE((SELECT jsonb_agg(item ORDER BY created_at DESC,id DESC) FROM (
-            SELECT a.created_at,a.id,jsonb_build_object(
-              'id',a.id,'kind',a.kind,'createdAt',a.created_at,'unread',a.is_unread,
-              'actorId',actor.external_id,'actorName',COALESCE(actor.display_name,actor.username,'Caper member'),'avatarId',actor.avatar_id,
-              'body',left(COALESCE(m.payload->'content'->>'text',''),280),'emoji',a.emoji,
-              'customEmoji',CASE WHEN e.id IS NOT NULL THEN jsonb_build_object('id',e.external_id,'name',e.name,'emojiAsset',e.asset_id) END,
-              'spaceId',s.external_id,'spaceName',s.name,
-              'channelId',CASE WHEN a.space_id IS NOT NULL THEN c.external_id END,'channelName',c.name,
-              'conversationId',CASE WHEN a.space_id IS NULL THEN c.external_id END,
-              'messageId',m.external_id,'threadRootId',root.external_id) AS item
-            FROM activity a JOIN public.users actor ON actor.id=a.actor_id
-            LEFT JOIN public.messages m ON m.id=a.message_id
-            LEFT JOIN public.messages root ON root.id=m.thread_root_id
-            LEFT JOIN public.channels c ON c.id=a.channel_id
-            LEFT JOIN public.spaces s ON s.id=a.space_id
-            LEFT JOIN public.space_emojis e ON a.emoji LIKE 'custom:%' AND e.external_id=substr(a.emoji,8)
-            WHERE ({}) AND (NOT $2 OR a.is_unread)
-              AND ($3::timestamptz IS NULL OR (a.created_at,a.id)<($3,$4::text))
-            ORDER BY a.created_at DESC,a.id DESC LIMIT 41
-          ) page),'[]'::jsonb))",sources(query.unread),query.filter.condition()))
-        .bind(principal.user.id).bind(query.unread)
-        .bind(cursor.as_ref().map(|c| c.0)).bind(cursor.as_ref().map(|c| &c.1))
-        .fetch_one(pool).await.map_err(database_error)?;
+    let sql = &LIST_SQL[usize::from(query.unread)][query.filter.index()];
+    let result: Value = sqlx::query_scalar(sql)
+        .bind(principal.user.id)
+        .bind(query.unread)
+        .bind(cursor.as_ref().map(|c| c.0))
+        .bind(cursor.as_ref().map(|c| &c.1))
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)?;
     let mut result = result;
     let items = result["items"]
         .as_array_mut()
@@ -181,6 +235,23 @@ struct ReadInput {
     ids: Vec<String>,
 }
 
+fn extract_read_ids(ids: &[String]) -> (Vec<i64>, Vec<i64>) {
+    let mut message_ids = Vec::new();
+    let mut reaction_ids = Vec::new();
+    for id in ids {
+        if let Some(rest) = id.strip_prefix("m:")
+            && let Ok(parsed) = rest.parse::<i64>()
+        {
+            message_ids.push(parsed);
+        } else if let Some(rest) = id.strip_prefix("r:")
+            && let Ok(parsed) = rest.parse::<i64>()
+        {
+            reaction_ids.push(parsed);
+        }
+    }
+    (message_ids, reaction_ids)
+}
+
 async fn read(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -190,36 +261,17 @@ async fn read(
         return Err(bad_request("provide between 1 and 100 inbox IDs"));
     }
     let pool = pool(&state)?;
-    let mut message_ids = Vec::new();
-    let mut reaction_ids = Vec::new();
-    for id in &input.ids {
-        if let Some(raw) = id.strip_prefix("m:")
-            && let Ok(parsed) = raw.parse::<i64>()
-        {
-            message_ids.push(parsed);
-        } else if let Some(raw) = id.strip_prefix("r:")
-            && let Ok(parsed) = raw.parse::<i64>()
-        {
-            reaction_ids.push(parsed);
-        }
-    }
+    let (message_ids, reaction_ids) = extract_read_ids(&input.ids);
     // Recheck visibility; opaque IDs from another account cannot acknowledge its
     // activity. Do not advance a channel past other messages the reader never saw.
-    sqlx::query(&format!(
-        "{}
-        INSERT INTO public.notification_inbox_reads(user_id,item_id)
-        SELECT $1,id FROM activity WHERE id=ANY($2)
-        ON CONFLICT(user_id,item_id) DO UPDATE SET read_at=now(),revoked_at=NULL
-        WHERE notification_inbox_reads.revoked_at IS NOT NULL",
-        sources_for_ids()
-    ))
-    .bind(principal.user.id)
-    .bind(input.ids)
-    .bind(&message_ids)
-    .bind(&reaction_ids)
-    .execute(pool)
-    .await
-    .map_err(database_error)?;
+    sqlx::query(&READ_SQL)
+        .bind(principal.user.id)
+        .bind(&input.ids)
+        .bind(&message_ids)
+        .bind(&reaction_ids)
+        .execute(pool)
+        .await
+        .map_err(database_error)?;
     super::badge::request(pool, principal.user.id).await;
     Ok(Json(
         json!({"unreadCount":count(pool,principal.user.id).await.map_err(database_error)?}),
@@ -269,4 +321,32 @@ pub(crate) async fn marked_unread(
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_read_ids_parses_only_numeric_message_and_reaction_ids() {
+        let ids: Vec<String> = [
+            "m:42",
+            "r:99",
+            "d:7:1700000000",
+            "s:5:1700000000",
+            "c:9:1700000000",
+            "m:notanumber",
+            "r:",
+            "m:100",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(extract_read_ids(&ids), (vec![42, 100], vec![99]));
+        assert!(COUNT_SQL.contains("v.last_seq>v.read_seq"));
+        assert!(READ_SQL.contains("m.id=ANY($3::bigint[])"));
+        assert!(READ_SQL.contains("r.id=ANY($4::bigint[])"));
+        assert_eq!(LIST_SQL[0].len(), 6);
+        assert_eq!(LIST_SQL[1].len(), 6);
+    }
 }

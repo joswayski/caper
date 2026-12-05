@@ -17,12 +17,16 @@ struct SavedDrafts: Codable, Equatable {
     /// keeps them over an older server copy and saves them on the next load.
     var dirty: [String]?
 
+    private static let codecLock = NSLock()
+    nonisolated(unsafe) private static let decoder = JSONDecoder()
+    nonisolated(unsafe) private static let encoder = JSONEncoder()
+
     static func key(accountID: String) -> String { "caper.drafts.\(accountID)" }
 
     /// Missing or corrupt storage means no drafts.
     static func load(accountID: String, defaults: UserDefaults) -> SavedDrafts {
         guard !accountID.isEmpty, let data = defaults.data(forKey: key(accountID: accountID)),
-              let saved = try? JSONDecoder().decode(SavedDrafts.self, from: data) else { return SavedDrafts() }
+              let saved = codecLock.withLock({ try? decoder.decode(SavedDrafts.self, from: data) }) else { return SavedDrafts() }
         return saved
     }
 
@@ -39,7 +43,7 @@ struct SavedDrafts: Codable, Equatable {
                                dirty: dirty.isEmpty ? nil : dirty.sorted())
         if kept.conversations.isEmpty && kept.threads.isEmpty && kept.dirty == nil {
             defaults.removeObject(forKey: key(accountID: accountID))
-        } else if let data = try? JSONEncoder().encode(kept) {
+        } else if let data = codecLock.withLock({ try? encoder.encode(kept) }) {
             defaults.set(data, forKey: key(accountID: accountID))
         }
     }

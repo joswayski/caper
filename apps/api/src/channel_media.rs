@@ -129,11 +129,12 @@ impl AppState {
         permissions::require(held, bits)
     }
 
-    pub(super) async fn media_rooms(&self) -> Result<Vec<Self>, ApiError> {
-        let channels = if let Some(store) = &self.store {
-            store.active_channels().await?
+    pub(super) async fn active_media_channels(&self) -> Result<Vec<String>, ApiError> {
+        if let Some(store) = &self.store {
+            store.active_channels().await
         } else {
-            self.channel_registries
+            Ok(self
+                .channel_registries
                 .lock()
                 .await
                 .iter()
@@ -143,8 +144,12 @@ impl AppState {
                         || !r.cleanup.is_empty()
                 })
                 .map(|(channel, _)| channel.clone())
-                .collect()
-        };
+                .collect())
+        }
+    }
+
+    pub(super) async fn media_rooms(&self) -> Result<Vec<Self>, ApiError> {
+        let channels = self.active_media_channels().await?;
         let mut rooms = Vec::with_capacity(channels.len() + 1);
         rooms.push(self.clone());
         for channel in channels {

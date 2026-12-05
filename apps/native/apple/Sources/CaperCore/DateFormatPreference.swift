@@ -355,6 +355,13 @@ public enum CaperDates {
             isoWhole.string(from: date)
         }
     }
+
+    /// Formats a UTC RFC 3339 timestamp with fractional seconds without allocating a new formatter.
+    public static func formatISO8601Fractional(_ date: Date) -> String {
+        isoLock.withLock {
+            isoFractional.string(from: date)
+        }
+    }
 }
 
 /// A saved choice behind a lock, so formatting on any thread reads it.

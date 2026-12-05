@@ -902,10 +902,13 @@ internal fun SquishyCaperLoader(
     val engine = remember { SquishyCaperEngine(reducedMotion = reduce) }
     var captionTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(engine) {
-        while (true) {
-            delay(120L)
-            captionTick++
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(engine, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(120L)
+                captionTick++
+            }
         }
     }
 

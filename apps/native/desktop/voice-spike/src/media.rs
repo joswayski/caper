@@ -887,6 +887,7 @@ struct LocalAudio {
     source: NativeAudioSource,
     silence: MediaStreamTrack,
     on_microphone: bool,
+    sending_silence: watch::Sender<bool>,
 }
 
 impl LocalAudio {
@@ -894,6 +895,7 @@ impl LocalAudio {
         self.microphone.set_enabled(false);
         self.source.clear_buffer();
         self.capture.cancel();
+        self.sending_silence.send_replace(false);
         self.factory.set_adm_recording_enabled(false);
         self.factory.set_adm_playout_enabled(false);
         self.peer.close();
@@ -919,35 +921,102 @@ async fn publish_processed_input(
         .map_err(|error| error.to_string())
 }
 
+type DenoiseReply = Result<(Vec<i16>, Vec<i16>, AudioProcessingDiagnostics), String>;
+
+struct DenoiseRequest {
+    pcm: Vec<i16>,
+    out: Vec<i16>,
+    settings: InputProcessing,
+    reply: tokio::sync::oneshot::Sender<DenoiseReply>,
+}
+
+/// Persistent OS worker thread owning one epoch's `ProcessedVoice` so live
+/// capture avoids 100×/s `spawn_blocking` dispatches and measures wall time
+/// without thread-pool scheduling jitter.
+struct DenoiseWorker {
+    tx: std::sync::mpsc::SyncSender<DenoiseRequest>,
+    pcm_buf: Vec<i16>,
+    out_buf: Vec<i16>,
+    diagnostics: AudioProcessingDiagnostics,
+}
+
+impl DenoiseWorker {
+    async fn start() -> Result<Self, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<DenoiseRequest>(4);
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("caper-voice-dsp".into())
+            .spawn(move || {
+                let mut processor = ProcessedVoice::new();
+                if ready_tx.send(processor.diagnostics()).is_err() {
+                    return;
+                }
+                while let Ok(req) = rx.recv() {
+                    let started = Instant::now();
+                    let mut out = req.out;
+                    out.resize(req.pcm.len(), 0);
+                    let result = processor.process_enhanced(&req.pcm, req.settings, &mut out);
+                    processor.observe_wall_time(started.elapsed());
+                    let diag = processor.diagnostics();
+                    let _ = req.reply.send(result.map(|()| (req.pcm, out, diag)));
+                }
+            })
+            .map_err(|error| format!("microphone processing worker failed to start: {error}"))?;
+        let diagnostics = ready_rx
+            .await
+            .map_err(|_| "microphone processing worker stopped".to_owned())?;
+        Ok(Self {
+            tx,
+            pcm_buf: Vec::with_capacity(480),
+            out_buf: vec![0; 480],
+            diagnostics,
+        })
+    }
+
+    fn diagnostics(&self) -> AudioProcessingDiagnostics {
+        self.diagnostics
+    }
+
+    async fn process(
+        &mut self,
+        input: &[i16],
+        settings: InputProcessing,
+    ) -> Result<&[i16], String> {
+        self.pcm_buf.clear();
+        self.pcm_buf.extend_from_slice(input);
+        let pcm = std::mem::take(&mut self.pcm_buf);
+        let out = std::mem::take(&mut self.out_buf);
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(DenoiseRequest {
+                pcm,
+                out,
+                settings,
+                reply: reply_tx,
+            })
+            .map_err(|_| "microphone processing worker stopped".to_owned())?;
+        let (pcm, out, diagnostics) = reply_rx
+            .await
+            .map_err(|_| "microphone processing worker stopped".to_owned())??;
+        self.pcm_buf = pcm;
+        self.out_buf = out;
+        self.diagnostics = diagnostics;
+        Ok(&self.out_buf)
+    }
+}
+
 async fn publish_denoised_input(
     source: &NativeAudioSource,
-    processor: ProcessedVoice,
+    worker: &mut DenoiseWorker,
     frame: &AudioFrame<'_>,
     settings: InputProcessing,
     capture: &MicTestControl,
     epoch: u64,
     published: impl FnOnce(&[i16]),
-) -> Result<ProcessedVoice, String> {
-    let mut input = [0i16; self::dpdfnet_dsp::HOP];
-    if frame.data.len() != input.len() {
-        return Err("invalid 48 kHz mono microphone frame".into());
-    }
-    input.copy_from_slice(frame.data.as_ref());
-    let (processor, processed) = tokio::task::spawn_blocking(move || {
-        let mut processor = processor;
-        let mut enhanced = [0i16; self::dpdfnet_dsp::HOP];
-        let started = Instant::now();
-        let processed = processor
-            .process_enhanced_into(&input, settings, &mut enhanced)
-            .map(|()| enhanced);
-        processor.observe_wall_time(started.elapsed());
-        (processor, processed)
-    })
-    .await
-    .map_err(|_| "microphone processing worker stopped".to_owned())?;
-    let data = processed?;
+) -> Result<(), String> {
+    let data = worker.process(frame.data.as_ref(), settings).await?;
     let frame = AudioFrame {
-        data: std::borrow::Cow::Borrowed(&data[..]),
+        data: std::borrow::Cow::Borrowed(data),
         sample_rate: 48_000,
         num_channels: 1,
         samples_per_channel: frame.samples_per_channel,
@@ -955,7 +1024,7 @@ async fn publish_denoised_input(
     if capture.publish_if_current(source, &frame, epoch)? {
         published(frame.data.as_ref());
     }
-    Ok(processor)
+    Ok(())
 }
 
 impl JoinControl {
@@ -1113,7 +1182,11 @@ impl JoinControl {
             let now = Instant::now();
             match track {
                 Some(track) => {
-                    log.tracks.insert(track.to_owned(), now);
+                    if let Some(entry) = log.tracks.get_mut(track) {
+                        *entry = now;
+                    } else {
+                        log.tracks.insert(track.to_owned(), now);
+                    }
                 }
                 None => log.local = Some(now),
             }
@@ -1398,6 +1471,7 @@ impl JoinControl {
                         .set_track(Some(local.microphone.clone()))
                         .map_err(|error| error.to_string())?;
                     local.on_microphone = true;
+                    local.sending_silence.send_replace(false);
                 }
                 local.capture.set_live_recording(true)?;
                 local.microphone.set_enabled(true);
@@ -1413,6 +1487,7 @@ impl JoinControl {
                         .set_track(Some(local.silence.clone()))
                         .map_err(|error| error.to_string())?;
                     local.on_microphone = false;
+                    local.sending_silence.send_replace(true);
                 }
             }
             local.factory.set_adm_playout_enabled(active && !deafened);
@@ -1532,6 +1607,9 @@ impl JoinControl {
         }
         if let Ok(mut screens) = self.screens.lock() {
             screens.remove(id);
+        }
+        if let Ok(mut activity) = self.activity.lock() {
+            activity.tracks.remove(id);
         }
     }
 
@@ -1806,16 +1884,41 @@ impl NativeSession {
         transceiver
             .set_codec_preferences(opus)
             .map_err(|error| error.to_string())?;
+        let (sending_silence, mut silence_active) = watch::channel(true);
         let mut stopped = control.stop.subscribe();
         guard.silence_task = Some(tokio::spawn(async move {
             let zero = AudioFrame::new(48_000, 1, 480);
-            let mut tick = tokio::time::interval(Duration::from_millis(10));
             loop {
-                tokio::select! {
-                    biased;
-                    _ = stopped.changed() => { if *stopped.borrow() { break; } },
-                    _ = tick.tick() => {
-                        if silence_source.capture_frame(&zero).await.is_err() { break; }
+                if *stopped.borrow() {
+                    break;
+                }
+                if !*silence_active.borrow() {
+                    tokio::select! {
+                        biased;
+                        _ = stopped.changed() => { if *stopped.borrow() { break; } },
+                        res = silence_active.changed() => { if res.is_err() { break; } },
+                    }
+                    continue;
+                }
+                let mut tick = tokio::time::interval(Duration::from_millis(10));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = stopped.changed() => { if *stopped.borrow() { return; } },
+                        res = silence_active.changed() => {
+                            if res.is_err() {
+                                return;
+                            }
+                            if !*silence_active.borrow() {
+                                break;
+                            }
+                        }
+                        _ = tick.tick() => {
+                            if silence_source.capture_frame(&zero).await.is_err() {
+                                return;
+                            }
+                        }
                     }
                 }
             }
@@ -1829,10 +1932,13 @@ impl NativeSession {
         let diagnostics = control.processing_diagnostics.clone();
         let initial_input_route = input_guid.map(str::to_owned);
         guard.live_task = Some(tokio::spawn(async move {
-            let mut processor = None;
+            let mut worker: Option<DenoiseWorker> = None;
             let mut active_epoch = None;
             let mut loudness = LoudnessWindow::default();
             loop {
+                let gate = capture_gate.gate_notify().notified();
+                tokio::pin!(gate);
+                gate.as_mut().enable();
                 // A request to resume an already used ADM is not a readable
                 // generation. Retire its sender, receiver, decoder and input
                 // factory before accepting another frame; no decoded packet
@@ -1875,7 +1981,7 @@ impl NativeSession {
                 let epoch = capture_gate.live_epoch();
                 if active_epoch != epoch {
                     live_microphone.reset_live_stream();
-                    processor = None; // old recurrent state/OLA must not reach a reopened mic
+                    worker = None; // old recurrent state/OLA must not reach a reopened mic
                     active_epoch = epoch;
                 }
                 if epoch.is_none() {
@@ -1885,16 +1991,16 @@ impl NativeSession {
                     tokio::select! {
                         biased;
                         _ = capture_stopped.changed() => break,
-                        _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
+                        () = &mut gate => continue,
                     }
                 }
-                if epoch.is_some() && processor.is_none() {
-                    processor = tokio::task::spawn_blocking(ProcessedVoice::new).await.ok();
-                    if processor.is_none() {
+                if epoch.is_some() && worker.is_none() {
+                    worker = DenoiseWorker::start().await.ok();
+                    if worker.is_none() {
                         break;
                     }
                     if let Ok(mut snapshot) = diagnostics.lock() {
-                        *snapshot = processor.as_ref().map(ProcessedVoice::diagnostics);
+                        *snapshot = worker.as_ref().map(DenoiseWorker::diagnostics);
                     }
                     if capture_gate.live_epoch() != epoch {
                         continue;
@@ -1903,7 +2009,7 @@ impl NativeSession {
                 let frame = tokio::select! {
                     biased;
                     _ = capture_stopped.changed() => break,
-                    _ = tokio::time::sleep(Duration::from_millis(20)) => continue,
+                    () = &mut gate => continue,
                     frame = live_microphone.next_live_frame() => frame,
                 };
                 let Some(frame) = frame else {
@@ -1919,9 +2025,12 @@ impl NativeSession {
                 if capture_gate.live_epoch() != epoch {
                     continue;
                 }
-                let result = publish_denoised_input(
+                let Some(active_worker) = worker.as_mut() else {
+                    break;
+                };
+                if publish_denoised_input(
                     &processed,
-                    processor.take().unwrap(),
+                    active_worker,
                     &frame,
                     settings,
                     &capture_gate,
@@ -1932,13 +2041,13 @@ impl NativeSession {
                         }
                     },
                 )
-                .await;
-                processor = match result {
-                    Ok(next) => Some(next),
-                    Err(_) => break,
-                };
+                .await
+                .is_err()
+                {
+                    break;
+                }
                 if let Ok(mut snapshot) = diagnostics.lock() {
-                    *snapshot = processor.as_ref().map(ProcessedVoice::diagnostics);
+                    *snapshot = worker.as_ref().map(DenoiseWorker::diagnostics);
                 }
             }
             capture_gate.cancel();
@@ -1985,6 +2094,7 @@ impl NativeSession {
                     source: processed_source,
                     silence: silence.into(),
                     on_microphone: false,
+                    sending_silence,
                 });
                 if *control.stop.borrow() {
                     local.as_ref().unwrap().silence();
@@ -3289,7 +3399,7 @@ mod tests {
         };
         let mut received =
             libwebrtc::audio_stream::native::NativeAudioStream::new(track, 48_000, 1);
-        let mut processor = ProcessedVoice::new();
+        let mut processor = DenoiseWorker::start().await.unwrap();
         let speech = captured
             .as_chunks::<480>()
             .0
@@ -3336,9 +3446,9 @@ mod tests {
                 samples_per_channel: 480,
             };
             let settings = *route.input_processing.lock().unwrap();
-            processor = publish_denoised_input(
+            publish_denoised_input(
                 &source,
-                processor,
+                &mut processor,
                 &input,
                 settings,
                 &capture_control,
@@ -3372,6 +3482,7 @@ mod tests {
         let silence_source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 0);
         let silence =
             publisher_factory.create_audio_track("private-muted-silence", silence_source.clone());
+        let (sending_silence, _) = watch::channel(false);
         *route.local.lock().unwrap() = Some(LocalAudio {
             factory: publisher_factory.clone(),
             peer: publisher.clone(),
@@ -3381,6 +3492,7 @@ mod tests {
             source: source.clone(),
             silence: silence.into(),
             on_microphone: true,
+            sending_silence,
         });
         route.set_local_audio(true, false).unwrap();
         assert!(!capture_control.live_recording_enabled());
@@ -3579,6 +3691,7 @@ mod tests {
         let control = JoinControl::new();
         let capture = MicTestControl::new();
         let _live = MicTest::start(capture.clone(), None, None).await.unwrap();
+        let (sending_silence, _) = watch::channel(true);
         *control.local.lock().unwrap() = Some(LocalAudio {
             factory: factory.clone(),
             peer: sender.clone(),
@@ -3588,6 +3701,7 @@ mod tests {
             source: silence_source,
             silence: silent.into(),
             on_microphone: false,
+            sending_silence,
         });
         control.set_local_audio(false, false).unwrap();
         assert!(

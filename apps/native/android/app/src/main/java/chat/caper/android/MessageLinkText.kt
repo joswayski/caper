@@ -98,14 +98,31 @@ import chat.caper.android.ui.RadiusSmall
             .filter { it.item is LinkAnnotation.Url }
             .map { it.start until it.end }
     }
+    val cachedUrlRects = remember(layout, urlRanges) {
+        val result = layout ?: return@remember emptyList()
+        computePillRects(result, urlRanges)
+    }
+    val cachedSpoilerRects = remember(layout, spoilers) {
+        val result = layout ?: return@remember emptyList()
+        spoilers.map { spoiler ->
+            val range = spoiler.start until spoiler.end
+            Triple(range, spoiler.item == SPOILER_SHOWN, computePillRects(result, listOf(range)))
+        }
+    }
     Text(
         text,
         modifier.then(described).drawBehind {
             val result = layout ?: return@drawBehind
             // Until the fade starts, a just-revealed spoiler keeps its hidden colour rather than flashing.
-            drawFormatting(result) { range -> if (range !in arriving) null else if (previous != shown) Border else lerp(Border, SpoilerShown, revealing.value) }
+            for ((range, isShown, rects) in cachedSpoilerRects) {
+                val spoilerTint = if (range !in arriving) {
+                    if (isShown) SpoilerShown else Border
+                } else if (previous != shown) Border else lerp(Border, SpoilerShown, revealing.value)
+                drawCachedPills(rects, spoilerTint, 0f, 0f)
+            }
+            drawQuoteBars(result)
             // Clickable mentions/history deliberately do not receive the URL treatment.
-            drawLinkPills(result, urlRanges)
+            drawCachedPills(cachedUrlRects, LinkBlue.copy(alpha = 0.10f), 2.dp.toPx(), 1.dp.toPx())
         },
         color = color, fontSize = fontSize, lineHeight = lineHeight,
         overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis, maxLines = maxLines,
@@ -279,8 +296,13 @@ internal fun DrawScope.drawFormatting(result: TextLayoutResult, spoilerColor: (I
     text.getStringAnnotations(SpoilerText, 0, text.length).forEach { spoiler ->
         val range = spoiler.start until spoiler.end
         val color = spoilerColor(range) ?: if (spoiler.item == SPOILER_SHOWN) SpoilerShown else Border
-        drawPills(result, listOf(range), color, 0f, 0f)
+        drawCachedPills(computePillRects(result, listOf(range)), color, 0f, 0f)
     }
+    drawQuoteBars(result)
+}
+
+private fun DrawScope.drawQuoteBars(result: TextLayoutResult) {
+    val text = result.layoutInput.text
     text.getStringAnnotations(QuoteBlock, 0, text.length).forEach { block ->
         if (block.start >= block.end) return@forEach
         val first = result.getLineForOffset(block.start)
@@ -294,17 +316,38 @@ internal fun DrawScope.drawFormatting(result: TextLayoutResult, spoilerColor: (I
     }
 }
 
+private class DraftPillCache {
+    var lastResult: TextLayoutResult? = null
+    var spoilerRects: List<Pair<Boolean, List<androidx.compose.ui.geometry.Rect>>> = emptyList()
+    var linkRects: List<androidx.compose.ui.geometry.Rect> = emptyList()
+    var linkIcons: List<androidx.compose.ui.geometry.Rect> = emptyList()
+
+    fun update(result: TextLayoutResult) {
+        if (lastResult === result) return
+        lastResult = result
+        val text = result.layoutInput.text
+        spoilerRects = text.getStringAnnotations(SpoilerText, 0, text.length).map { spoiler ->
+            (spoiler.item == SPOILER_SHOWN) to computePillRects(result, listOf(spoiler.start until spoiler.end))
+        }
+        val links = text.getStringAnnotations(DraftLinkPill, 0, text.length)
+        linkRects = computePillRects(result, links.map { it.start until it.end })
+        linkIcons = links.map { result.getBoundingBox(it.start) }
+    }
+}
+
 /** Attached to the inner editor, so decorations scroll with text, not the field chrome. */
 @Composable internal fun Modifier.draftLinkPills(layout: () -> TextLayoutResult?): Modifier {
     val icon = painterResource(R.drawable.lucide_link)
+    val cache = remember { DraftPillCache() }
     return drawBehind {
         val result = layout() ?: return@drawBehind
-        val text = result.layoutInput.text
-        drawFormatting(result)
-        val links = text.getStringAnnotations(DraftLinkPill, 0, text.length)
-        drawLinkPills(result, links.map { it.start until it.end })
-        links.forEach { link ->
-            val bounds = result.getBoundingBox(link.start)
+        cache.update(result)
+        for ((isShown, rects) in cache.spoilerRects) {
+            drawCachedPills(rects, if (isShown) SpoilerShown else Border, 0f, 0f)
+        }
+        drawQuoteBars(result)
+        drawCachedPills(cache.linkRects, LinkBlue.copy(alpha = 0.10f), 2.dp.toPx(), 1.dp.toPx())
+        for (bounds in cache.linkIcons) {
             // Scale with the reserved em (and therefore with the user's text size).
             val side = minOf(bounds.width * 0.78f, bounds.height)
             translate(bounds.left, bounds.center.y - side / 2) {
@@ -314,27 +357,33 @@ internal fun DrawScope.drawFormatting(result: TextLayoutResult, spoilerColor: (I
     }
 }
 
-/** One subtly rounded pill per wrapped line, shared by drafts and posted URLs. */
-private fun DrawScope.drawLinkPills(result: TextLayoutResult, ranges: List<IntRange>) =
-    drawPills(result, ranges, LinkBlue.copy(alpha = 0.10f), 2.dp.toPx(), 1.dp.toPx())
-
-private fun DrawScope.drawPills(result: TextLayoutResult, ranges: List<IntRange>, color: Color, padX: Float, padY: Float) {
-    ranges.forEach { range ->
-        if (range.isEmpty()) return@forEach
-        val first = result.getLineForOffset(range.first)
-        val last = result.getLineForOffset(range.last)
-        for (line in first..last) {
-            val start = maxOf(range.first, result.getLineStart(line))
-            val end = minOf(range.last + 1, result.getLineEnd(line, visibleEnd = true))
-            if (start >= end) continue
-            val bounds = result.getPathForRange(start, end).getBounds()
-            if (bounds.isEmpty) continue
-            drawRoundRect(
-                color,
-                Offset(bounds.left - padX, bounds.top - padY),
-                Size(bounds.width + padX * 2, bounds.height + padY * 2),
-                CornerRadius(RadiusSmall.toPx()),
-            )
+private fun computePillRects(result: TextLayoutResult, ranges: List<IntRange>): List<androidx.compose.ui.geometry.Rect> {
+    if (ranges.isEmpty()) return emptyList()
+    return buildList(ranges.size) {
+        ranges.forEach { range ->
+            if (range.isEmpty()) return@forEach
+            val first = result.getLineForOffset(range.first)
+            val last = result.getLineForOffset(range.last)
+            for (line in first..last) {
+                val start = maxOf(range.first, result.getLineStart(line))
+                val end = minOf(range.last + 1, result.getLineEnd(line, visibleEnd = true))
+                if (start >= end) continue
+                val bounds = result.getPathForRange(start, end).getBounds()
+                if (!bounds.isEmpty) add(bounds)
+            }
         }
+    }
+}
+
+private fun DrawScope.drawCachedPills(rects: List<androidx.compose.ui.geometry.Rect>, color: Color, padX: Float, padY: Float) {
+    if (rects.isEmpty()) return
+    val radius = CornerRadius(RadiusSmall.toPx())
+    for (bounds in rects) {
+        drawRoundRect(
+            color,
+            Offset(bounds.left - padX, bounds.top - padY),
+            Size(bounds.width + padX * 2, bounds.height + padY * 2),
+            radius,
+        )
     }
 }

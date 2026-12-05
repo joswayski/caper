@@ -200,7 +200,7 @@ async fn save(
     .map_err(database_error)?;
     let (channel, root) = target.ok_or_else(not_found)?;
     // Only files still staged here are kept, in the order asked.
-    let kept = match &input.attachment_ids {
+    let staged_input: Option<Vec<(String, Value)>> = match &input.attachment_ids {
         Some(ids) => {
             let mut unique = Vec::new();
             for id in ids {
@@ -211,14 +211,14 @@ async fn save(
             Some(
                 crate::assets::staged(pool, user, Some(channel), &unique)
                     .await
-                    .map_err(database_error)?
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .collect::<Vec<_>>(),
+                    .map_err(database_error)?,
             )
         }
         None => None,
     };
+    let kept: Option<Vec<String>> = staged_input
+        .as_ref()
+        .map(|items| items.iter().map(|(id, _)| id.clone()).collect());
     let spoilers: Option<Vec<String>> = kept.as_ref().map(|kept| {
         kept.iter()
             .filter(|id| input.spoiler_attachment_ids.contains(id))
@@ -245,11 +245,14 @@ async fn save(
     .map_err(database_error)?;
     // Files kept from before (an older client saved text only) are
     // described as they are now.
-    let staged: HashMap<String, Value> = crate::assets::staged(pool, user, Some(channel), &ids)
-        .await
-        .map_err(database_error)?
-        .into_iter()
-        .collect();
+    let staged: HashMap<String, Value> = match staged_input {
+        Some(items) => items.into_iter().collect(),
+        None => crate::assets::staged(pool, user, Some(channel), &ids)
+            .await
+            .map_err(database_error)?
+            .into_iter()
+            .collect(),
+    };
     let signer = state.chat.as_ref().and_then(|chat| chat.cdn.as_deref());
     let draft = draft(
         &input.channel_id,

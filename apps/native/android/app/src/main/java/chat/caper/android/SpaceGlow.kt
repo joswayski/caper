@@ -47,7 +47,9 @@ import coil3.asDrawable
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
@@ -1176,73 +1178,87 @@ private class SpaceGlowMotion {
      * while the spring moves or the rim glints, then at about 20 fps for the [drift] alone. [still]
      * (animations off) jumps the plate and freezes the clocks.
      */
-    suspend fun run(target: State<Float?>, selected: State<String?>, still: Boolean, drift: Boolean) {
-        var last = withFrameNanos { it }
-        var wokeFromIdle = false
-        while (true) {
-            val goal = target.value
-            val id = selected.value
-            if (goal == null) {
-                placed = false
-                selection = null
-                snapshotFlow { target.value }.first { it != null }
-                last = withFrameNanos { it }
-                continue
-            }
-            if (id != selection) {
-                // Switching spaces glints the rim; the first selection only places the plate.
-                if (placed && !still) {
-                    sinceSelect = 0f
-                    seed = Random.nextFloat()
+    suspend fun run(target: State<Float?>, selected: State<String?>, still: Boolean, drift: Boolean) = coroutineScope {
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        val watcher = launch {
+            snapshotFlow { target.value to selected.value }.collect { changes.trySend(Unit) }
+        }
+        try {
+            var last = withFrameNanos { it }
+            var wokeFromIdle = false
+            while (true) {
+                val goal = target.value
+                val id = selected.value
+                if (goal == null) {
+                    placed = false
+                    selection = null
+                    while (target.value == null) changes.receive()
+                    last = withFrameNanos { it }
+                    continue
                 }
-                selection = id
-            }
-            if (!placed || still) {
-                y = goal
-                velocity = 0f
-                upper = goal
-                lower = goal
-                round = 0f
-                lean = 0f
-                glide = SpaceGlow.Spring.at(goal)
-                placed = true
-            }
-            val moving = y != goal || velocity != 0f || upper != goal || lower != goal
-            val glinting = sinceSelect < GLINT_DONE
-            if (!moving && !glinting && (still || !drift)) {
-                // Nothing changes until the selection or its tile does.
-                snapshotFlow { target.value to selected.value }.first { it != (goal to id) }
-                wokeFromIdle = true
-                continue
-            }
-            if (!moving && !glinting) {
-                val woke = withTimeoutOrNull(50) {
-                    snapshotFlow { target.value to selected.value }.first { it != (goal to id) }
+                if (id != selection) {
+                    // Switching spaces glints the rim; the first selection only places the plate.
+                    if (placed && !still) {
+                        sinceSelect = 0f
+                        seed = Random.nextFloat()
+                    }
+                    selection = id
                 }
-                if (woke != null) {
+                if (!placed || still) {
+                    y = goal
+                    velocity = 0f
+                    upper = goal
+                    lower = goal
+                    round = 0f
+                    lean = 0f
+                    glide = SpaceGlow.Spring.at(goal)
+                    placed = true
+                }
+                val moving = y != goal || velocity != 0f || upper != goal || lower != goal
+                val glinting = sinceSelect < GLINT_DONE
+                if (!moving && !glinting && (still || !drift)) {
+                    // Nothing changes until the selection or its tile does.
+                    while (target.value == goal && selected.value == id) changes.receive()
                     wokeFromIdle = true
                     continue
                 }
+                if (!moving && !glinting) {
+                    changes.tryReceive()
+                    if (target.value != goal || selected.value != id) {
+                        wokeFromIdle = true
+                        continue
+                    }
+                    val woke = withTimeoutOrNull(50) {
+                        while (target.value == goal && selected.value == id) changes.receive()
+                        Unit
+                    }
+                    if (woke != null) {
+                        wokeFromIdle = true
+                        continue
+                    }
+                }
+                val now = withFrameNanos { it }
+                val dt = if (wokeFromIdle) {
+                    wokeFromIdle = false
+                    1f / 120f
+                } else {
+                    (now - last) / 1_000_000_000f
+                }
+                last = now
+                if (moving) {
+                    glide.step(goal, dt)
+                    y = glide.y
+                    velocity = glide.velocity
+                    upper = glide.upper
+                    lower = glide.lower
+                    round = glide.round
+                    lean = glide.lean
+                }
+                sinceSelect = min(sinceSelect + dt, GLINT_DONE)
+                time += dt
             }
-            val now = withFrameNanos { it }
-            val dt = if (wokeFromIdle) {
-                wokeFromIdle = false
-                1f / 120f
-            } else {
-                (now - last) / 1_000_000_000f
-            }
-            last = now
-            if (moving) {
-                glide.step(goal, dt)
-                y = glide.y
-                velocity = glide.velocity
-                upper = glide.upper
-                lower = glide.lower
-                round = glide.round
-                lean = glide.lean
-            }
-            sinceSelect = min(sinceSelect + dt, GLINT_DONE)
-            time += dt
+        } finally {
+            watcher.cancel()
         }
     }
 }
@@ -1265,19 +1281,26 @@ private class SpaceGlowMotion {
     val latestSpaces = rememberUpdatedState(spaces)
     val selection = rememberUpdatedState(selectedId)
     val target = remember(centres, pixelsPerPoint) { derivedStateOf { selection.value?.let { centres[it] }?.div(pixelsPerPoint) } }
+    val tileLayout = remember(centres, pixelsPerPoint) {
+        derivedStateOf {
+            val placed = latestSpaces.value.filter { it.id in centres }
+            val tiles = FloatArray(placed.size) { centres.getValue(placed[it].id) / pixelsPerPoint }
+            val colors = placed.map { SpaceGlowColors[it.iconAsset] }
+            tiles to colors
+        }
+    }
     LaunchedEffect(lifecycle, still, shader, target) {
         // Paused while the app is not in front.
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { motion.run(target, selection, still, drift = shader != null) }
     }
     return drawBehind {
         if (!motion.placed || selection.value == null) return@drawBehind
-        val placed = latestSpaces.value.filter { it.id in centres }
-        val tiles = FloatArray(placed.size) { centres.getValue(placed[it].id) / density }
+        val (tiles, colors) = tileLayout.value
         val y = motion.y
         val frame = SpaceGlow.Frame(
             railWidth = size.width / density, tileHalf = tileHalf, tileRadius = tileRadius, tiles = tiles,
             y = y, velocity = motion.velocity, sinceSelect = motion.sinceSelect, time = motion.time,
-            colors = SpaceGlow.colorsAt(tiles, placed.map { SpaceGlowColors[it.iconAsset] }, y),
+            colors = SpaceGlow.colorsAt(tiles, colors, y),
             sidebar = SpaceGlow.Rgb(SurfaceSidebar.red, SurfaceSidebar.green, SurfaceSidebar.blue),
             upper = motion.upper,
             lower = motion.lower,

@@ -100,12 +100,12 @@ impl Plan {
                     let idx0 = (k * m + j) * 2;
                     vals[0] = (src[idx0], src[idx0 + 1]);
                     let tw_base = j * r;
-                    for a in 1..r {
+                    for (a, val) in vals.iter_mut().enumerate().take(r).skip(1) {
                         let s_idx = ((a * q + k) * m + j) * 2;
                         let (sr, si) = (src[s_idx], src[s_idx + 1]);
                         let tw_idx = (tw_base + a) * 2;
                         let (wr, wi) = (stage.twiddles[tw_idx], stage.twiddles[tw_idx + 1]);
-                        vals[a] = (sr * wr - si * wi, sr * wi + si * wr);
+                        *val = (sr * wr - si * wi, sr * wi + si * wr);
                     }
                     let dst_base = k * r * m + j;
                     if r == 2 {

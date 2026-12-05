@@ -329,6 +329,8 @@ struct State {
     typing_edited: Option<Instant>,
     /// Advanced when the rail, sidebar or member list changes.
     layout: u64,
+    /// Advanced when presence or paged member state changes.
+    members_revision: u64,
     /// Upload settings once `GET /api/assets/usage` answered (`None`:
     /// unavailable or not yet known).
     uploads: Option<caper_client::compress::Compression>,
@@ -749,12 +751,16 @@ pub struct App {
     zoom_shown: Cell<u64>,
     /// `pin_tail` is moving the list: its scrolling is not the reader's.
     settling: Cell<bool>,
+    /// `pin_thread_tail` is moving the thread list: avoids stacking tick callbacks.
+    thread_settling: Cell<bool>,
     /// The same for the thread while Jump to latest glides it (`jump`).
     gliding: Cell<bool>,
     /// A render is due once arriving rows land (`rows::mark_arrivals`).
     landing: Cell<bool>,
     rendered_layout: Cell<u64>,
     rendered_files: Cell<u64>,
+    /// Last inputs rendered by `render_members` so unchanged renders short-circuit.
+    rendered_members: RefCell<Option<members::RenderKey>>,
     /// The rail's last rendered structure and buttons; selection updates in place.
     rail_key: RefCell<Option<RailKey>>,
     rail_buttons: RefCell<Vec<(String, gtk::Button)>>,
@@ -1070,10 +1076,12 @@ pub fn start(
         zoom: Cell::new(zoom),
         zoom_shown: Cell::new(0),
         settling: Cell::new(false),
+        thread_settling: Cell::new(false),
         gliding: Cell::new(false),
         landing: Cell::new(false),
         rendered_layout: Cell::new(u64::MAX),
         rendered_files: Cell::new(u64::MAX),
+        rendered_members: RefCell::default(),
         rail_key: RefCell::default(),
         rail_buttons: RefCell::default(),
         rail_action: RefCell::default(),
@@ -1222,9 +1230,12 @@ pub fn start(
                     asset,
                     url,
                     image,
+                    glow,
                     edge,
                 } => {
-                    app.images.loaded(generation, asset, url, image, edge);
+                    app.images
+                        .loaded(generation, asset, url, image, Some(glow), edge);
+                    app.rendered_members.borrow_mut().take();
                     // Pictures arrive in bursts (a space's avatars): one
                     // sidebar rebuild after the burst, not one per picture.
                     if !pictures_pending.replace(true) {
@@ -4766,17 +4777,7 @@ impl App {
                 id,
                 revealed,
             } => {
-                {
-                    let mut scopes = self.images.media.revealed.borrow_mut();
-                    if revealed {
-                        scopes.entry(scope).or_default().insert(id);
-                    } else if let Some(ids) = scopes.get_mut(&scope) {
-                        ids.remove(&id);
-                        if ids.is_empty() {
-                            scopes.remove(&scope);
-                        }
-                    }
-                }
+                self.images.media.set_revealed(scope, id, revealed);
                 self.render();
                 self.refresh_forward_spoilers();
             }
@@ -6902,6 +6903,7 @@ impl App {
                     .into_iter()
                     .map(|presence| (presence.user_id, presence.status))
                     .collect();
+                state.members_revision = state.members_revision.wrapping_add(1);
                 Ok(Apply::Duplicate)
             }
             GatewayEvent::ExtraPresence {
@@ -6911,6 +6913,7 @@ impl App {
             } if generation == state.generation => {
                 if let Some(pages) = state.member_pages.as_mut().filter(|p| p.space == space) {
                     pages.presence(members);
+                    state.members_revision = state.members_revision.wrapping_add(1);
                 }
                 Ok(Apply::Duplicate)
             }
@@ -7377,6 +7380,9 @@ impl App {
     /// The thread's `pin_tail`: to its newest reply, again on each frame
     /// until it stays at the end.
     fn pin_thread_tail(self: &Rc<Self>) {
+        if self.thread_settling.replace(true) {
+            return;
+        }
         let (app, frames) = (self.clone(), Cell::new(0));
         self.ui.thread_list.view.add_tick_callback(move |view, _| {
             let frames = frames.replace(frames.get() + 1) + 1;
@@ -7385,6 +7391,7 @@ impl App {
             let settled = frames > 2
                 && adjustment.value() >= adjustment.upper() - adjustment.page_size() - 1.0;
             if count == 0 || settled || frames > 60 {
+                app.thread_settling.set(false);
                 return glib::ControlFlow::Break;
             }
             let _ = view.activate_action("list.scroll-to-item", Some(&(count - 1).to_variant()));

@@ -88,38 +88,11 @@ impl ProcessedVoice {
         }
     }
 
-    /// Returns (natural, enhanced). Natural is gain + denoise, just as the
-    /// shipped web comparison; enhanced additionally applies the contour.
-    pub fn process(
+    fn denoise_hop(
         &mut self,
         input: &[i16],
         settings: InputProcessing,
-    ) -> Result<(Vec<i16>, Vec<i16>), String> {
-        let mut natural = [0i16; HOP];
-        let mut enhanced = [0i16; HOP];
-        self.process_into_arrays(input, settings, &mut natural, &mut enhanced)?;
-        Ok((natural.to_vec(), enhanced.to_vec()))
-    }
-
-    /// Live-call fast path: writes enhanced PCM into `enhanced` with zero heap
-    /// allocations (skipping the unused `natural` Vec allocation).
-    pub fn process_enhanced_into(
-        &mut self,
-        input: &[i16],
-        settings: InputProcessing,
-        enhanced: &mut [i16; HOP],
-    ) -> Result<(), String> {
-        let mut natural = [0i16; HOP];
-        self.process_into_arrays(input, settings, &mut natural, enhanced)
-    }
-
-    fn process_into_arrays(
-        &mut self,
-        input: &[i16],
-        settings: InputProcessing,
-        natural: &mut [i16; HOP],
-        enhanced: &mut [i16; HOP],
-    ) -> Result<(), String> {
+    ) -> Result<[f32; HOP], String> {
         if input.len() != HOP || settings.gain_percent > 200 || settings.strength > 100 {
             return Err("invalid 48 kHz mono microphone frame or input settings".into());
         }
@@ -160,23 +133,80 @@ impl ProcessedVoice {
         self.diagnostics.total_processing_us =
             self.diagnostics.total_processing_us.saturating_add(elapsed);
         self.diagnostics.max_processing_us = self.diagnostics.max_processing_us.max(elapsed);
-        if settings.gain_percent == 0 {
-            natural.fill(0);
-            self.contour = VoiceProcessor::default();
-            enhanced.fill(0);
+        Ok(denoised)
+    }
+
+    /// Returns (natural, enhanced). Natural is gain + denoise, just as the
+    /// shipped web comparison; enhanced additionally applies the contour.
+    pub fn process(
+        &mut self,
+        input: &[i16],
+        settings: InputProcessing,
+    ) -> Result<(Vec<i16>, Vec<i16>), String> {
+        let denoised = self.denoise_hop(input, settings)?;
+        let natural: Vec<i16> = if settings.gain_percent == 0 {
+            vec![0; HOP]
         } else {
-            for (dst, &sample) in natural.iter_mut().zip(&denoised) {
-                *dst = sample.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
-            }
-            self.contour.process_into(
-                natural,
+            denoised
+                .iter()
+                .map(|sample| sample.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16)
+                .collect()
+        };
+        let enhanced = if settings.gain_percent == 0 {
+            self.contour = VoiceProcessor::default();
+            vec![0; HOP]
+        } else {
+            self.contour.process(
+                &natural,
                 InputProcessing {
                     gain_percent: 100,
                     strength: settings.strength,
                 },
-                enhanced,
-            );
+            )
+        };
+        Ok((natural, enhanced))
+    }
+
+    /// Live-call fast path: writes enhanced PCM into `enhanced` with zero heap
+    /// allocations (skipping the unused `natural` Vec allocation).
+    #[allow(dead_code)]
+    pub fn process_enhanced_into(
+        &mut self,
+        input: &[i16],
+        settings: InputProcessing,
+        enhanced: &mut [i16; HOP],
+    ) -> Result<(), String> {
+        self.process_enhanced(input, settings, enhanced)
+    }
+
+    /// Writes the enhanced (gain + denoise + contour) hop directly into `out`
+    /// without allocating an unused `natural` vector.
+    pub fn process_enhanced(
+        &mut self,
+        input: &[i16],
+        settings: InputProcessing,
+        out: &mut [i16],
+    ) -> Result<(), String> {
+        if out.len() != HOP {
+            return Err("invalid 48 kHz mono microphone frame or input settings".into());
         }
+        let denoised = self.denoise_hop(input, settings)?;
+        if settings.gain_percent == 0 {
+            self.contour = VoiceProcessor::default();
+            out.fill(0);
+            return Ok(());
+        }
+        let natural: [i16; HOP] = std::array::from_fn(|i| {
+            denoised[i].clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+        });
+        self.contour.process_into(
+            &natural,
+            InputProcessing {
+                gain_percent: 100,
+                strength: settings.strength,
+            },
+            out,
+        );
         Ok(())
     }
 }
@@ -213,6 +243,7 @@ impl VoiceProcessor {
     }
 
     pub fn process_into(&mut self, input: &[i16], settings: InputProcessing, out: &mut [i16]) {
+        debug_assert_eq!(input.len(), out.len());
         if settings.gain_percent == 0 {
             out.fill(0);
             return;
@@ -364,5 +395,34 @@ mod tests {
                 .iter()
                 .all(|sample| sample.unsigned_abs() <= 29_220)
         );
+    }
+
+    #[test]
+    fn process_enhanced_matches_process_bit_for_bit() {
+        let mut ref_engine = ProcessedVoice::rnnoise();
+        let mut fast_engine = ProcessedVoice::rnnoise();
+        let mut out = [0i16; HOP];
+        for hop in 0..20 {
+            let frame: [i16; HOP] = std::array::from_fn(|i| {
+                let t = (hop * HOP + i) as f32 / 48_000.0;
+                ((t * std::f32::consts::TAU * 220.0).sin() * 8500.0) as i16
+            });
+            let settings = if hop == 19 {
+                InputProcessing {
+                    gain_percent: 0,
+                    strength: 75,
+                }
+            } else {
+                InputProcessing {
+                    gain_percent: 145,
+                    strength: 65,
+                }
+            };
+            let (_, expected) = ref_engine.process(&frame, settings).unwrap();
+            fast_engine
+                .process_enhanced(&frame, settings, &mut out)
+                .unwrap();
+            assert_eq!(out.as_slice(), expected.as_slice());
+        }
     }
 }

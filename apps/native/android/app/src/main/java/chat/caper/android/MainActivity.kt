@@ -290,6 +290,15 @@ class MainActivity : ComponentActivity() {
     // Any touch or key counts as using Caper here, so this phone (not another device) alerts.
     override fun onUserInteraction() { super.onUserInteraction(); viewModel.reportActivity() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); openFromIntent(intent) }
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            EmojiArtwork.trimMemory()
+            AttachDrawerCache.trimMemory()
+        }
+    }
     // Type to compose, as on Win32: a hardware key no field took (nothing has focus, as after a
     // click on the history) types into the composer. Activity only calls onKeyDown for keys no
     // view consumed (overriding dispatchKeyEvent trips lint's RestrictedApi check).
@@ -3429,23 +3438,40 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         remember(state.messages, state.threadOnlyRows, state.contextStart, state.contextEnd, state.channelVisitUnread, state.hasMoreMessages, blocked, selfId) {
             chat.caper.android.data.channelNewMessagesId(state.channelMessages, state.channelVisitUnread, state.hasMoreMessages, blocked, selfId)
         } else null
-    // Recheck while stationary too: foreground return and failed acknowledgements need no scroll.
-    // The bottom of a real reply must be visible (also works for replies taller than the viewport).
+    // Acknowledge visible unread thread replies on scroll/layout changes and foreground return,
+    // without polling at 1 Hz when there are no unread replies in this thread.
     val threadLifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(inThread, state.selectedChannel?.id, state.thread, rows, threadLifecycle) {
-        if (!inThread) return@LaunchedEffect
+    val threadUnreadSeq = if (inThread) state.thread?.rootId?.let { state.unreadThreads[it] } else null
+    LaunchedEffect(inThread, state.selectedChannel?.id, state.thread?.rootId, threadUnreadSeq, rows, threadLifecycle) {
+        if (!inThread || threadUnreadSeq == null) return@LaunchedEffect
         val channel = state.selectedChannel?.id ?: return@LaunchedEffect
         val root = state.thread?.rootId ?: return@LaunchedEffect
+        val repliesById = rows.asSequence()
+            .filterIsInstance<TimelineRow.Message>()
+            .map { it.message }
+            .filter { it.threadRootId == root }
+            .associateBy { it.id }
+        if (repliesById.isEmpty()) return@LaunchedEffect
         threadLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
+            snapshotFlow {
                 val layout = listState.layoutInfo
-                val visible = layout.visibleItemsInfo.filter {
-                    it.offset + it.size > layout.viewportStartOffset && it.offset + it.size <= layout.viewportEndOffset - layout.afterContentPadding
-                }.map { it.key }.toSet()
-                rows.filterIsInstance<TimelineRow.Message>().map { it.message }
-                    .filter { it.id in visible && it.threadRootId == root }
-                    .maxByOrNull { it.seq.toBigInteger() }?.let { viewModel.threadReplyVisible(channel, root, it.seq) }
-                delay(1_000)
+                val bottomLimit = layout.viewportEndOffset - layout.afterContentPadding
+                var maxSeq: String? = null
+                var maxVal: java.math.BigInteger? = null
+                for (item in layout.visibleItemsInfo) {
+                    val bottom = item.offset + item.size
+                    if (bottom > layout.viewportStartOffset && bottom <= bottomLimit) {
+                        val reply = repliesById[item.key] ?: continue
+                        val seqVal = reply.seq.toBigInteger()
+                        if (maxVal == null || seqVal > maxVal) {
+                            maxVal = seqVal
+                            maxSeq = reply.seq
+                        }
+                    }
+                }
+                maxSeq
+            }.collect { seq ->
+                if (seq != null) viewModel.threadReplyVisible(channel, root, seq)
             }
         }
     }
@@ -4653,7 +4679,7 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     // The reply's hanging thread (Rope.kt), fed the row's height on screen each frame.
     // A plain holder: the draw phase creates it, which must not invalidate that draw.
     val dangle = remember(motionKey) { arrayOfNulls<Rope.Dangle>(1) }
-    var screenY by remember(motionKey) { mutableFloatStateOf(0f) }
+    val screenY = remember(motionKey) { FloatArray(1) }
     var frame by remember(motionKey) { mutableIntStateOf(0) }
     var motion by remember(motionKey) { mutableStateOf<Job?>(null) }
     // The heading row grows with the text size; the upper cup follows its avatar's centre.
@@ -4664,16 +4690,16 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     }
     val action = if (onOpen == null || reference.deleted) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "View original message", onClick = onOpen)
     Column(Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
-        screenY = coordinates.positionInWindow().y / density
+        screenY[0] = coordinates.positionInWindow().y / density
         val current = dangle[0]
-        if (!hidden && !still && current != null && motion?.isActive != true && current.tick(screenY.toDouble(), 1.0 / 60.0, true)) {
+        if (!hidden && !still && current != null && motion?.isActive != true && current.tick(screenY[0].toDouble(), 1.0 / 60.0, true)) {
             motion = scope.launch {
                 var previousTime = withFrameNanos { it }
                 while (isActive) {
                     val time = withFrameNanos { it }
                     val dt = (time - previousTime) / 1_000_000_000.0
                     previousTime = time
-                    val more = current.tick(screenY.toDouble(), dt, !still)
+                    val more = current.tick(screenY[0].toDouble(), dt, !still)
                     frame++
                     if (!more) break
                 }
@@ -4967,15 +4993,22 @@ internal const val DELETED_REPLY = "Original message was deleted."
                                 revealed) { revealed = revealed + it }
                         }
                         // Nothing inside a hidden spoiler can be opened, from the text or from TalkBack.
-                        val people = linked?.let { mentions.filterNot { inHiddenSpoiler(text, revealed, it.start, it.end) }.mapNotNull { span -> mentionedUser(span, it) }.distinct() }.orEmpty()
-                        val shownLinks = links.filterNot { inHiddenSpoiler(text, revealed, it.start, it.end) }
+                        val people = remember(text, mentions, linked, revealed) {
+                            linked?.let { mentions.filterNot { inHiddenSpoiler(text, revealed, it.start, it.end) }.mapNotNull { span -> mentionedUser(span, it) }.distinct() }.orEmpty()
+                        }
+                        val shownLinks = remember(text, links, revealed) {
+                            links.filterNot { inHiddenSpoiler(text, revealed, it.start, it.end) }
+                        }
+                        val actions = remember(people, shownLinks, inlineEdited, text, uriHandler, mentionLabel) {
+                            people.map { user -> CustomAccessibilityAction("Open profile for ${mentionLabel(user)}") { open?.invoke(user); true } } +
+                                shownLinks.map { link -> CustomAccessibilityAction("Open link ${text.substring(link.start, link.end)}") { openExternalLink(uriHandler, link.href); true } } +
+                                listOfNotNull(if (inlineEdited) CustomAccessibilityAction("Open message history") { history(); true } else null)
+                        }
                         // TalkBack also reaches each pill, link and the inline "(edited)" through labelled custom actions.
                         MessageLinkText(
                             annotated,
                             color = if (pending) TextMuted else MessageText, fontSize = 14.sp, lineHeight = 21.sp,
-                            actions = people.map { user -> CustomAccessibilityAction("Open profile for ${mentionLabel(user)}") { open?.invoke(user); true } } +
-                                shownLinks.map { link -> CustomAccessibilityAction("Open link ${text.substring(link.start, link.end)}") { openExternalLink(uriHandler, link.href); true } } +
-                                listOfNotNull(if (inlineEdited) CustomAccessibilityAction("Open message history") { history(); true } else null),
+                            actions = actions,
                         )
                     }
                 }
@@ -5268,11 +5301,12 @@ internal fun quotedText(text: String, mentions: List<MessageMention>) = buildAnn
     highlightedMentions(text, mentions).forEach { addStyle(QuietMentionPill, it.start, it.end) }
 }
 internal const val ChainLinkInline = "chain-link"
-@Composable internal fun messageInlineContent() = mapOf(ChainLinkInline to InlineTextContent(
+private val MessageInlineContent: Map<String, InlineTextContent> = mapOf(ChainLinkInline to InlineTextContent(
     Placeholder(16.sp, 12.sp, PlaceholderVerticalAlign.TextCenter),
 ) {
     Icon(painterResource(R.drawable.lucide_link), null, Modifier.fillMaxSize().padding(end = 4.dp), tint = LinkBlue)
 })
+internal fun messageInlineContent(): Map<String, InlineTextContent> = MessageInlineContent
 private val MessageLinkActive = SpanStyle(color = LinkBlueActive, textDecoration = TextDecoration.Underline)
 internal val MessageLink = TextLinkStyles(
     SpanStyle(color = LinkBlue),
@@ -5335,14 +5369,14 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
     // The label says who is typing; the emoji are decoration.
     Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
         emojis.forEachIndexed { index, emoji ->
-            val bounce = if (still) 0f else typingBounce(transition, index)
-            EmojiImage(emoji, null, Modifier.size(12.dp).graphicsLayer { translationY = -2.dp.toPx() * bounce })
+            val bounce = if (still) null else typingBounce(transition, index)
+            EmojiImage(emoji, null, Modifier.size(12.dp).graphicsLayer { translationY = -2.dp.toPx() * (bounce?.value ?: 0f) })
         }
     }
 }
 
 /** The bounce of the [index]th dot or emoji: 1.2 s, staggered by .15 s; 0 at rest, 1 at the top. */
-@Composable private fun typingBounce(transition: androidx.compose.animation.core.InfiniteTransition, index: Int): Float =
+@Composable private fun typingBounce(transition: androidx.compose.animation.core.InfiniteTransition, index: Int): State<Float> =
     transition.animateFloat(0f, 0f, androidx.compose.animation.core.infiniteRepeatable(
         androidx.compose.animation.core.keyframes {
             durationMillis = 1_200
@@ -5351,7 +5385,7 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
             0f at 720
         },
         initialStartOffset = androidx.compose.animation.core.StartOffset(150 * index),
-    ), label = "bounce$index").value
+    ), label = "bounce$index")
 
 /** Web's three 4px dots: 1.2 s bounce staggered by .15 s, still when animations are off. */
 @Composable private fun TypingDots() {
@@ -5359,8 +5393,12 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "typing-dots")
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(3) { index ->
-            val bounce = if (still) 0f else typingBounce(transition, index)
-            Box(Modifier.size(4.dp).graphicsLayer { translationY = -3.dp.toPx() * bounce; alpha = .45f + .55f * bounce }.clip(CircleShape).background(TextMuted))
+            val bounce = if (still) null else typingBounce(transition, index)
+            Box(Modifier.size(4.dp).graphicsLayer {
+                val b = bounce?.value ?: 0f
+                translationY = -3.dp.toPx() * b
+                alpha = .45f + .55f * b
+            }.clip(CircleShape).background(TextMuted))
         }
     }
 }

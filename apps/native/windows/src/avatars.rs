@@ -51,7 +51,21 @@ impl Avatar {
     }
 }
 
-type Loaded = (u64, String, String, Option<caper_client::pictures::Frames>);
+/// Ready-to-upload premultiplied BGRA frame computed off the UI thread.
+#[derive(Clone)]
+struct BgraFrame {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    delay: Duration,
+}
+
+type Loaded = (
+    u64,
+    String,
+    String,
+    Option<(Vec<BgraFrame>, Option<[caper_client::space_glow::Rgb; 2]>)>,
+);
 
 /// An uploaded picture on the GPU: its frames and how long each shows.
 struct Picture {
@@ -89,15 +103,13 @@ struct Cache {
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     mascots: HashMap<u16, Option<ID2D1Bitmap1>>,
-    /// Decoded pictures awaiting their bitmaps, then the bitmaps.
-    decoded: HashMap<String, caper_client::pictures::Frames>,
+    /// Decoded premultiplied BGRA pictures awaiting their bitmaps, then the bitmaps.
+    decoded: HashMap<String, Vec<BgraFrame>>,
     pictures: HashMap<String, std::rc::Rc<Picture>>,
     used: HashMap<String, u64>,
     clock: u64,
     /// Bumped on sign-out so in-flight loads from the previous account drop.
     generation: u64,
-    /// Windows' animation setting, read once a second at most.
-    motion: (bool, Option<Instant>),
     loading: HashSet<String>,
     failed: HashMap<String, String>,
     /// Each loaded picture's two glow colours (`caper_client::space_glow`),
@@ -123,7 +135,6 @@ impl Default for Cache {
             used: HashMap::new(),
             clock: 0,
             generation: 0,
-            motion: (true, None),
             loading: HashSet::new(),
             failed: HashMap::new(),
             glows: HashMap::new(),
@@ -237,8 +248,14 @@ pub fn clear() {
 
 /// A private profile preview, removed when its editor closes or replaces it.
 pub fn local(key: String, image: caper_client::Rgba) {
+    let frame = BgraFrame {
+        width: image.size[0] as u32,
+        height: image.size[1] as u32,
+        pixels: premultiplied(&image.pixels),
+        delay: Duration::ZERO,
+    };
     CACHE.with_borrow_mut(|c| {
-        c.decoded.insert(key, vec![(image, Duration::ZERO)]);
+        c.decoded.insert(key, vec![frame]);
     });
 }
 
@@ -266,20 +283,19 @@ pub fn save_local(key: &str, asset: &str) {
 pub fn poll() -> bool {
     CACHE.with_borrow_mut(|c| {
         let mut ready = false;
-        while let Ok((generation, asset, url, image)) = c.rx.try_recv() {
+        while let Ok((generation, asset, url, loaded)) = c.rx.try_recv() {
             if generation != c.generation {
                 continue;
             }
             c.loading.remove(&asset);
-            match image {
-                Some(image) => {
+            match loaded {
+                Some((frames, glow_colors)) => {
                     c.emoji_loaded |= c.whole.contains(&asset);
                     c.failed.remove(&asset);
                     c.pictures.remove(&asset);
-                    c.glows
-                        .insert(asset.clone(), image.first().and_then(|(i, _)| glow(i)));
+                    c.glows.insert(asset.clone(), glow_colors);
                     c.touch(&asset);
-                    c.decoded.insert(asset, image);
+                    c.decoded.insert(asset, frames);
                     c.trim_decoded();
                     ready = true;
                 }
@@ -321,9 +337,16 @@ pub fn glow_colors(avatar: &Avatar) -> [caper_client::space_glow::Rgb; 2] {
 fn premultiplied(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len());
     for p in rgba.as_chunks::<4>().0 {
-        let a = p[3] as u32;
-        let m = |c: u8| ((c as u32 * a + 127) / 255) as u8;
-        out.extend_from_slice(&[m(p[2]), m(p[1]), m(p[0]), p[3]]);
+        let a = p[3];
+        if a == 255 {
+            out.extend_from_slice(&[p[2], p[1], p[0], 255]);
+        } else if a == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let a32 = u32::from(a);
+            let m = |c: u8| ((u32::from(c) * a32 + 127) / 255) as u8;
+            out.extend_from_slice(&[m(p[2]), m(p[1]), m(p[0]), a]);
+        }
     }
     out
 }
@@ -382,13 +405,7 @@ fn picture_frame(
 ) -> Option<(ID2D1Bitmap1, bool, Option<Duration>)> {
     CACHE.with_borrow_mut(|c| {
         if let Some((asset, url)) = &avatar.picture {
-            if c.motion
-                .1
-                .is_none_or(|at| at.elapsed() > Duration::from_secs(1))
-            {
-                c.motion = (crate::files::motion(), Some(Instant::now()));
-            }
-            let motion = c.motion.0;
+            let motion = crate::files::motion();
             if let Some(p) = c.pictures.get(asset).cloned() {
                 c.touch(asset);
                 let (b, next) = p.now(motion);
@@ -397,11 +414,10 @@ fn picture_frame(
             if let Some(frames) = c.decoded.remove(asset) {
                 let bitmaps: Option<Vec<_>> = frames
                     .iter()
-                    .map(|(image, delay)| {
-                        let (w, h) = (image.size[0] as u32, image.size[1] as u32);
-                        crate::gfx::bitmap_on(dc, w, h, &premultiplied(&image.pixels))
+                    .map(|frame| {
+                        crate::gfx::bitmap_on(dc, frame.width, frame.height, &frame.pixels)
                             .ok()
-                            .map(|b| (b, *delay))
+                            .map(|b| (b, frame.delay))
                     })
                     .collect();
                 if let Some(frames) = bitmaps.filter(|f| !f.is_empty()) {
@@ -442,7 +458,7 @@ fn fetch(c: &mut Cache, asset: &str, url: &str) {
     let whole = c.whole.contains(asset);
     let (asset, url) = (asset.to_owned(), url.to_owned());
     std::thread::spawn(move || {
-        let frames = api
+        let loaded = api
             .fetch_media(&url)
             .ok()
             .and_then(|bytes| {
@@ -454,8 +470,25 @@ fn fetch(c: &mut Cache, asset: &str, url: &str) {
                 }
             })
             .filter(|f| f.iter().all(|(i, _)| i.size[0] > 0 && i.size[1] > 0))
-            .filter(|f| !f.is_empty());
-        let _ = tx.send((generation, asset, url, frames));
+            .filter(|f| !f.is_empty())
+            .map(|frames| {
+                let glow_colors = if whole {
+                    None
+                } else {
+                    frames.first().and_then(|(i, _)| glow(i))
+                };
+                let bgra = frames
+                    .into_iter()
+                    .map(|(image, delay)| BgraFrame {
+                        width: image.size[0] as u32,
+                        height: image.size[1] as u32,
+                        pixels: premultiplied(&image.pixels),
+                        delay,
+                    })
+                    .collect();
+                (bgra, glow_colors)
+            });
+        let _ = tx.send((generation, asset, url, loaded));
         unsafe {
             let _ = PostMessageW(
                 Some(HWND(hwnd as _)),
@@ -474,7 +507,9 @@ pub fn emoji_ready(emoji: &caper_client::custom_emoji::CustomEmoji) -> bool {
         return false;
     };
     CACHE.with_borrow_mut(|c| {
-        c.whole.insert(source.asset.to_owned());
+        if !c.whole.contains(source.asset) {
+            c.whole.insert(source.asset.to_owned());
+        }
         if c.pictures.contains_key(source.asset) || c.decoded.contains_key(source.asset) {
             return true;
         }

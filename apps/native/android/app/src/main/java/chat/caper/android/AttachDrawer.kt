@@ -186,13 +186,17 @@ internal object AttachDrawerCache {
     }
     @Volatile private var warmed = Long.MIN_VALUE / 2
 
+    fun trimMemory() {
+        thumbnails.evictAll()
+    }
+
     /** Called while a composer is on screen. Never asks for access. */
     suspend fun warm(context: Context) {
         val access = LibraryPermissions.access(Build.VERSION.SDK_INT) { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
         val now = SystemClock.elapsedRealtime()
         if (access == LibraryAccess.NONE || now - warmed < 30_000) return
         warmed = now
-        val items = withContext(Dispatchers.IO) { runCatching { queryLibrary(context) }.getOrNull() } ?: return
+        val items = withContext(Dispatchers.IO) { runCatching { queryLibrary(context, limit = WARM_COUNT) }.getOrNull() } ?: return
         library = access to items
         val px = (TILE_DP * context.resources.displayMetrics.density).roundToInt()
         coroutineScope {
@@ -210,33 +214,43 @@ internal object AttachDrawerCache {
     }
 }
 
-/** Every photo and video the app may read, newest first. Rows are small, so even large libraries list quickly. */
-private fun queryLibrary(context: Context): List<LibraryItem> {
+/** Every photo and video the app may read, newest first, optionally capped at [limit] rows. */
+private fun queryLibrary(context: Context, limit: Int? = null): List<LibraryItem> {
     val image = MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE
     val video = MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
     val projection = arrayOf(
         MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE, "duration",
         MediaStore.Files.FileColumns.MIME_TYPE, MediaStore.Files.FileColumns.DATE_MODIFIED,
     )
-    val items = mutableListOf<LibraryItem>()
-    context.contentResolver.query(
-        MediaStore.Files.getContentUri("external"), projection,
-        "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)", arrayOf(image.toString(), video.toString()),
-        // Ties (a burst, or several saved at once) fall back to the newest row, so reloads keep the order.
-        "${MediaStore.Files.FileColumns.DATE_ADDED} DESC, ${MediaStore.Files.FileColumns._ID} DESC",
-    )?.use { cursor ->
-        val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
-        val typeColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
-        val durationColumn = cursor.getColumnIndex("duration")
-        val mimeColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
-        val modifiedColumn = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
-        while (cursor.moveToNext()) {
-            val id = cursor.getLong(idColumn)
-            val isVideo = cursor.getInt(typeColumn) == video
+    val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)"
+    val selectionArgs = arrayOf(image.toString(), video.toString())
+    // Ties (a burst, or several saved at once) fall back to the newest row, so reloads keep the order.
+    val sortOrder = "${MediaStore.Files.FileColumns.DATE_ADDED} DESC, ${MediaStore.Files.FileColumns._ID} DESC"
+    val items = ArrayList<LibraryItem>(limit ?: 64)
+    val cursor = if (limit != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val args = android.os.Bundle().apply {
+            putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+            putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+            putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sortOrder)
+            putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit)
+        }
+        context.contentResolver.query(MediaStore.Files.getContentUri("external"), projection, args, null)
+    } else {
+        context.contentResolver.query(MediaStore.Files.getContentUri("external"), projection, selection, selectionArgs, sortOrder)
+    }
+    cursor?.use { c ->
+        val idColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+        val typeColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+        val durationColumn = c.getColumnIndex("duration")
+        val mimeColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
+        val modifiedColumn = c.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
+        while ((limit == null || items.size < limit) && c.moveToNext()) {
+            val id = c.getLong(idColumn)
+            val isVideo = c.getInt(typeColumn) == video
             val base = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            val duration = if (isVideo && durationColumn >= 0) cursor.getLong(durationColumn) else 0L
-            val modified = if (modifiedColumn >= 0) cursor.getLong(modifiedColumn) else 0L
-            items += LibraryItem(id, ContentUris.withAppendedId(base, id), isVideo, duration, cursor.getString(mimeColumn), modified)
+            val duration = if (isVideo && durationColumn >= 0) c.getLong(durationColumn) else 0L
+            val modified = if (modifiedColumn >= 0) c.getLong(modifiedColumn) else 0L
+            items += LibraryItem(id, ContentUris.withAppendedId(base, id), isVideo, duration, c.getString(mimeColumn), modified)
         }
     }
     return items

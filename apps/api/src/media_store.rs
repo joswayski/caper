@@ -192,14 +192,14 @@ impl ValkeyStore {
         &self,
         connection: &mut MultiplexedConnection,
         key: &str,
-    ) -> Result<Registry, ReadError> {
+    ) -> Result<(Registry, HashMap<String, String>), ReadError> {
         let fields: HashMap<String, String> = redis::cmd("HGETALL")
             .arg(key)
             .query_async(connection)
             .await
             .map_err(|_| ReadError::Io)?;
         if fields.is_empty() {
-            return Ok(Registry::default());
+            return Ok((Registry::default(), fields));
         }
         let meta = fields.get("meta").ok_or(ReadError::Schema)?;
         let mut state: Registry = serde_json::from_str(meta).map_err(|_| ReadError::Schema)?;
@@ -214,7 +214,7 @@ impl ValkeyStore {
                 .insert(participant.token.clone(), participant.id);
             state.participants.insert(participant.id, participant);
         }
-        Ok(state)
+        Ok((state, fields))
     }
 
     async fn read(&self, channel: Option<&str>) -> Result<Registry, ApiError> {
@@ -226,14 +226,16 @@ impl ValkeyStore {
         // replica/cache as authoritative state.
         let (generation, mut connection) = self.reads.lock().await.clone();
         match self.read_connection(&mut connection, &key).await {
-            Ok(state) => Ok(state),
+            Ok((state, _)) => Ok(state),
             Err(ReadError::Schema) => Err(unavailable()),
             Err(ReadError::Io) => {
                 // Serialize reconnects so a blip doesn't trigger a connection storm.
                 let mut connection = self.repair_reads(generation).await?;
-                self.read_connection(&mut connection, &key)
+                let (state, _) = self
+                    .read_connection(&mut connection, &key)
                     .await
-                    .map_err(|_| unavailable())
+                    .map_err(|_| unavailable())?;
+                Ok(state)
             }
         }
     }
@@ -273,6 +275,7 @@ impl ValkeyStore {
         // AppState::update bounds this entire operation with IO_TIMEOUT. A burst
         // can legitimately lose more than 16 races before its deadline; only a
         // confirmed EXEC conflict is safe to retry, never an ambiguous I/O error.
+        let mut backoff_ms = 5u64;
         loop {
             if redis::cmd("WATCH")
                 .arg(&key)
@@ -289,11 +292,15 @@ impl ValkeyStore {
                     .await
                     .map_err(|_| unavailable())?;
             }
-            let mut state = self
+            let (mut state, raw_before) = self
                 .read_connection(&mut connection, &key)
                 .await
                 .map_err(|_| unavailable())?;
-            let before = fields(&mut state)?;
+            let before = if raw_before.is_empty() {
+                fields(&mut state)?
+            } else {
+                raw_before
+            };
             let visible = public_snapshot(&state);
             let connections = connection_ids(&state);
             let cleanup = state.cleanup.clone();
@@ -364,7 +371,8 @@ impl ValkeyStore {
                 self.transactions.lock().await.push(connection);
                 return Ok((result, notify, cleanup_changed));
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            backoff_ms = (backoff_ms * 2).min(50);
         }
     }
 

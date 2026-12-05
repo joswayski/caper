@@ -185,11 +185,17 @@ struct Transcribed {
     text: Option<String>,
 }
 
+/// Maximum queued/in-flight transcription tasks per live dictation session.
+const MAX_QUEUED_TASKS: usize = 32;
+
 pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
     let mut tasks = JoinSet::<Transcribed>::new();
     let limit = Arc::new(Semaphore::new(4));
     let transcribe =
-        |tasks: &mut JoinSet<Transcribed>, phrase: usize, interim: bool, samples: &[i16]| {
+        |tasks: &mut JoinSet<Transcribed>, phrase: usize, interim: bool, samples: &[i16]| -> bool {
+            if tasks.len() >= MAX_QUEUED_TASKS {
+                return false;
+            }
             let (ai, pool, limit) = (ai.clone(), pool.clone(), limit.clone());
             let audio = wav(samples);
             tasks.spawn(async move {
@@ -203,6 +209,7 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                     text,
                 }
             });
+            true
         };
     let mut endpointer = Endpointer::default();
     let mut phrases: Vec<Phrase> = Vec::new();
@@ -228,9 +235,14 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
             .map_or(Instant::now() + IDLE, |at| at + FINISH)
             .min(session_deadline);
         tokio::select! {
-            message = socket.recv(), if finishing.is_none() => {
+            // Keep polling even while finishing so a client disconnect aborts
+            // in-flight transcription tasks immediately instead of waiting 60s.
+            message = socket.recv() => {
                 let Some(Ok(message)) = message else { return };
                 match message {
+                    Message::Close(_) => return,
+                    Message::Ping(_) | Message::Pong(_) => {}
+                    _ if finishing.is_some() => {}
                     Message::Binary(bytes) => {
                         if bytes.len() % 2 != 0 {
                             return;
@@ -247,7 +259,12 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                             .collect();
                         received += samples.len();
                         for phrase in endpointer.push(&samples) {
-                            transcribe(&mut tasks, phrases.len(), false, &phrase);
+                            if !transcribe(&mut tasks, phrases.len(), false, &phrase) {
+                                let _ = socket
+                                    .send(Message::text(json!({"type": "failed"}).to_string()))
+                                    .await;
+                                return;
+                            }
                             phrases.push(Phrase {
                                 interim: open_interim.take(),
                                 ..Phrase::default()
@@ -257,10 +274,10 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                         if let Some((open, frames)) = endpointer.speaking()
                             && !interim_busy
                             && frames >= interim_frames + INTERIM_EVERY
+                            && transcribe(&mut tasks, phrases.len(), true, open)
                         {
                             interim_busy = true;
                             interim_frames = frames;
-                            transcribe(&mut tasks, phrases.len(), true, open);
                         }
                     }
                     Message::Text(text) => {
@@ -270,7 +287,12 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                             return;
                         }
                         if let Some(phrase) = endpointer.finish() {
-                            transcribe(&mut tasks, phrases.len(), false, &phrase);
+                            if !transcribe(&mut tasks, phrases.len(), false, &phrase) {
+                                let _ = socket
+                                    .send(Message::text(json!({"type": "failed"}).to_string()))
+                                    .await;
+                                return;
+                            }
                             phrases.push(Phrase {
                                 interim: open_interim.take(),
                                 ..Phrase::default()
@@ -279,8 +301,6 @@ pub(super) async fn serve(mut socket: WebSocket, ai: Ai, pool: PgPool) {
                         open_interim = None;
                         finishing = Some(Instant::now());
                     }
-                    Message::Close(_) => return,
-                    Message::Ping(_) | Message::Pong(_) => {}
                 }
             }
             Some(Ok(result)) = tasks.join_next(), if !tasks.is_empty() => {

@@ -27,6 +27,7 @@ import chat.caper.android.model.ScreenShareSettings
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import java.io.IOException
 
@@ -309,16 +310,16 @@ class VoiceCallService : Service() {
                 speaking = launch {
                     val lastLoud = mutableMapOf<String, Long>()
                     while (isActive) {
-                        val uiObserving = mutableState.subscriptionCount.value > 0
-                        delay(if (uiObserving) 100 else 500)
+                        val uiObserving = foregroundFlow.value && mutableState.subscriptionCount.value > 0
+                        if (uiObserving) delay(100)
+                        else if (!foregroundFlow.value) withTimeoutOrNull(1_000) { foregroundFlow.first { it } }
+                        else delay(500)
                         val call = state.value
                         // Not while another app holds the audio: the input comes back with the focus.
                         if (call.phase == VoiceState.Phase.CONNECTED && !call.microphoneLost && !reopeningMicrophone && !mutedForFocus && current.captureStalled()) scope.launch { microphoneStalled(current, attempt) }
-                        if (!uiObserving) {
-                            if (state.value.speakingParticipants.isNotEmpty()) {
-                                lastLoud.clear()
-                                applyCurrentCallResult(current, engine, attempt, attempts) { update { it.copy(speakingParticipants = emptySet()) } }
-                            }
+                        if (!foregroundFlow.value || mutableState.subscriptionCount.value == 0) {
+                            if (lastLoud.isNotEmpty()) lastLoud.clear()
+                            if (call.speakingParticipants.isNotEmpty()) applyCurrentCallResult(current, engine, attempt, attempts) { update { it.copy(speakingParticipants = emptySet()) } }
                             continue
                         }
                         val levels = if (call.phase == VoiceState.Phase.CONNECTED) runCatching { withTimeout(1_000) { current.audioLevels() } }.getOrNull() ?: continue else emptyMap()
@@ -823,10 +824,20 @@ class VoiceCallService : Service() {
 
     private fun commitCallResult(current: VoiceEngine, attempt: Long, block: (VoiceState) -> VoiceState) {
         applyCurrentCallResult(current, engine, attempt, attempts) {
+            val before = state.value
             update(block)
-            notifyState()
+            val after = state.value
+            if (notificationChanged(before, after)) notifyState()
         }
     }
+
+    private fun notificationChanged(before: VoiceState, after: VoiceState): Boolean =
+        before.channelName != after.channelName ||
+            before.direct != after.direct ||
+            before.microphoneLost != after.microphoneLost ||
+            before.muted != after.muted ||
+            before.deafened != after.deafened ||
+            before.screenShare?.published != after.screenShare?.published
 
     companion object {
         const val ACTION_START = "chat.caper.android.voice.START"
@@ -858,11 +869,13 @@ class VoiceCallService : Service() {
         private const val CHANNEL = "caper_voice"
         private const val NOTIFICATION_ID = 7401
         private val mutableState = MutableStateFlow(VoiceState())
+        private val foregroundFlow = MutableStateFlow(true)
         private val controlEpoch = CallAttemptGate()
         @Volatile private var active: VoiceCallService? = null
         /** Mute and deafen while no call exists; web joins unmuted by default. */
         @Volatile private var prejoin = VoiceMuteIntent(initiallyMuted = false)
         val state: StateFlow<VoiceState> = mutableState
+        fun setForeground(visible: Boolean) { foregroundFlow.value = visible }
         /** Outlives the service, so Leave still chimes as the call's service stops. */
         @Volatile private var sounds: VoiceSounds? = null
         internal fun existingSounds(): VoiceSounds? = sounds

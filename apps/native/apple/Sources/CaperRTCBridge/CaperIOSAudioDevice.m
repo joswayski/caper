@@ -123,6 +123,27 @@ static const unsigned kCaperIOSComparisonActive = 1u << 31;
         return YES;
     }
 }
+- (void)releaseIdleDenoise {
+    if (_synthetic) return;
+    id<RTCAudioDeviceDelegate> delegate;
+    uint64_t lifecycle;
+    @synchronized (self) {
+        if (_terminating) return;
+        delegate = _delegate;
+        lifecycle = _lifecycle;
+    }
+    void (^releaseBlock)(void) = ^{
+        @synchronized (self) {
+            if (self->_delegate != delegate || self->_lifecycle != lifecycle || self->_terminating) return;
+            if (self->_unit || atomic_load(&self->_recording) || atomic_load(&self->_playing) ||
+                (atomic_load(&self->_comparisonState) & kCaperIOSComparisonActive)) return;
+            CaperDenoisePipelineDestroy(self->_denoiser);
+            self->_denoiser = NULL;
+            self->_denoiserRate = 0;
+        }
+    };
+    if (delegate) [delegate dispatchSync:releaseBlock]; else releaseBlock();
+}
 - (BOOL)isInitialized { return _delegate != nil; }
 - (BOOL)initializeWithDelegate:(id<RTCAudioDeviceDelegate>)delegate {
     @synchronized (self) { _lifecycle++; _terminating = NO; _delegate = delegate; }
@@ -143,7 +164,7 @@ static const unsigned kCaperIOSComparisonActive = 1u << 31;
     free(_natural); free(_enhanced); _natural = NULL; _enhanced = NULL;
     atomic_store(&_recording, false); atomic_store(&_playing, false);
     _initializedInput = NO; _initializedOutput = NO;
-    @synchronized (self) { CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; _delegate = nil; }
+    @synchronized (self) { CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; _denoiserRate = 0; _delegate = nil; }
     return YES;
 }
 - (void)dealloc { [self terminateDevice]; }

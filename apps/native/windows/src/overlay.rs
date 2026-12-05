@@ -2534,6 +2534,7 @@ impl App {
             }
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), crate::TIMER_CARET);
+                let _ = KillTimer(Some(self.hwnd), crate::updates::TIMER_RELEASE);
             }
             self.overlay_changed();
             self.events |= EV_SCREEN | EV_FOCUS;
@@ -3649,6 +3650,9 @@ impl App {
                 }
             }
             None => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), crate::updates::TIMER_RELEASE);
+                }
                 self.dialog_p.hide()?;
                 self.dialog_card_p.hide()?;
             }

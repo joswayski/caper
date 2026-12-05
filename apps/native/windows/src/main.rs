@@ -3621,6 +3621,7 @@ impl App {
             WM_ENTERSIZEMOVE => self.sizing = true,
             WM_EXITSIZEMOVE => self.sizing = false,
             WM_SETTINGCHANGE => {
+                files::invalidate_motion();
                 self.motion_changed();
                 // The glow jumps or resumes with Windows' animation setting.
                 self.dirty.rail = true;
@@ -3675,26 +3676,45 @@ impl App {
                 }
                 updates::TIMER_SHINE => self.shine_tick(),
                 updates::TIMER_RELEASE => {
-                    self.dirty.overlay = true;
-                    self.need = true;
+                    if self.dialog.is_some() {
+                        self.dirty.overlay = true;
+                        self.need = true;
+                    } else {
+                        unsafe {
+                            let _ = KillTimer(Some(self.hwnd), updates::TIMER_RELEASE);
+                        }
+                    }
                 }
                 tips::TIMER_TIP => self.tip_tick(),
-                web_player::TIMER_WEB_PLAYER => self.need = true,
+                web_player::TIMER_WEB_PLAYER => {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), web_player::TIMER_WEB_PLAYER);
+                    }
+                    self.need = true;
+                }
                 // Speaking rings, their release and the call's running time;
-                // a minimized window stops the step until it is restored.
+                // a minimized or hidden-to-tray window stops the step until restored.
                 call::TIMER_CALL => {
-                    if unsafe { IsIconic(self.hwnd).as_bool() } {
-                        self.arm_call_timer();
-                    } else {
+                    if unsafe {
+                        !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool()
+                    } {
                         self.call_tick();
+                    } else {
+                        self.arm_call_timer();
                     }
                 }
                 settings::TIMER_INBOX => self.inbox_tick(),
                 settings::TIMER_VERSION_COPIED => self.version_copied_tick(),
                 settings::clicker::TIMER_CLICKER => self.clicker_tick(),
                 settings::TIMER_SWITCH => {
-                    self.dirty.settings = true;
-                    self.need = true;
+                    if self.settings.is_some() {
+                        self.dirty.settings = true;
+                        self.need = true;
+                    } else {
+                        unsafe {
+                            let _ = KillTimer(Some(self.hwnd), settings::TIMER_SWITCH);
+                        }
+                    }
                 }
                 TIMER_TYPING => self.typing_tick(),
                 member_search::TIMER_MEMBER_SEARCH => self.member_search_tick(),
@@ -5597,20 +5617,11 @@ impl App {
                             &dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.26), None)?,
                         );
                     }
-                    // egui's initial: a whole grapheme, an emoji as Twemoji.
-                    let initial = if icon {
-                        String::new()
-                    } else {
-                        caper_client::space_initial(&space.name)
-                    };
-                    let l = g.layout(&gfx::wide(&initial), &g.formats.rail, w)?;
-                    emoji::apply(&l, &initial, 13.0, 1.0)?;
-                    l.SetMaxHeight(h)?;
                     // egui dims a muted space's tile and badges its corner
                     // with the bell-slash.
                     let muted = space_muted.get(i).copied().unwrap_or(false);
-                    if muted {
-                        if icon {
+                    if icon {
+                        if muted {
                             fill_round(
                                 dc,
                                 r,
@@ -5621,13 +5632,25 @@ impl App {
                                 )?,
                             );
                         }
-                        text::draw(
-                            dc,
-                            &l,
-                            r.left,
-                            r.top,
-                            &dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.5), None)?,
-                        );
+                    } else {
+                        // egui's initial: a whole grapheme, an emoji as Twemoji.
+                        let initial = caper_client::space_initial(&space.name);
+                        let l = g.layout(&gfx::wide(&initial), &g.formats.rail, w)?;
+                        emoji::apply(&l, &initial, 13.0, 1.0)?;
+                        l.SetMaxHeight(h)?;
+                        if muted {
+                            text::draw(
+                                dc,
+                                &l,
+                                r.left,
+                                r.top,
+                                &dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.5), None)?,
+                            );
+                        } else {
+                            text::draw(dc, &l, r.left, r.top, &g.brushes.text);
+                        }
+                    }
+                    if muted {
                         let b = rect(r.left - 6.0, r.top - 6.0, r.left + 12.0, r.top + 12.0);
                         fill_round(dc, b, RADIUS_PILL, &g.solid(theme::blackout())?);
                         icons::draw(
@@ -5637,8 +5660,6 @@ impl App {
                             theme::text_muted(),
                             1.0,
                         );
-                    } else {
-                        text::draw(dc, &l, r.left, r.top, &g.brushes.text);
                     }
                     // The official Caper space's check on the free
                     // bottom-left corner, as web.

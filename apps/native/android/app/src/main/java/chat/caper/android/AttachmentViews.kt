@@ -96,6 +96,8 @@ import coil3.network.HttpException
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
 import coil3.serviceLoaderEnabled
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import okio.Path.Companion.toOkioPath
 
 /**
@@ -333,9 +335,35 @@ internal fun durationLabel(durationMs: Long?): String? {
     ) else CircularProgressIndicator(modifier = modifier, color = Terracotta, trackColor = Border, strokeWidth = 3.dp)
 }
 
+/** Caps simultaneous inline looping ExoPlayer instances so scrolling GIFs cannot exhaust hardware decoders. */
+internal object InlineLoopingVideoSlots {
+    private const val MAX_SLOTS = 3
+    private val active = mutableStateListOf<String>()
+
+    fun acquire(key: String) {
+        if (key !in active) active.add(key)
+    }
+
+    fun release(key: String) {
+        active.remove(key)
+    }
+
+    /** True when [key] holds one of the [MAX_SLOTS] most recently acquired slots. */
+    fun allowed(key: String): Boolean {
+        val index = active.indexOf(key)
+        return index >= 0 && index >= active.size - MAX_SLOTS
+    }
+}
+
 /** A stored GIF: plays muted and looping like the original, with no controls. */
 @OptIn(UnstableApi::class)
 @Composable private fun BoxScope.AnimatedVideo(attachment: ChatAttachment, url: String, onLoadFailed: (ChatAttachment, Int?) -> Unit) {
+    val slotKey = "att:${attachment.id}"
+    DisposableEffect(slotKey) {
+        InlineLoopingVideoSlots.acquire(slotKey)
+        onDispose { InlineLoopingVideoSlots.release(slotKey) }
+    }
+    if (!InlineLoopingVideoSlots.allowed(slotKey)) return
     val context = LocalContext.current
     val latest by rememberUpdatedState(attachment)
     val reportFailure by rememberUpdatedState(onLoadFailed)
@@ -419,6 +447,7 @@ internal fun replyAttachmentPreviewUrl(attachment: ChatAttachment): String? = wh
     animate: Boolean = false,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val loader = AttachmentImages.loader(context)
     val previewKey = remember(attachment.id) { MemoryCache.Key("preview:${attachment.id}") }
     val request = remember(data, attachment.id, variant, animate) {
@@ -437,8 +466,27 @@ internal fun replyAttachmentPreviewUrl(attachment: ChatAttachment): String? = wh
         modifier = modifier, contentScale = scale,
         onSuccess = { state ->
             val image = state.result.image
-            // Retain only shareable stills; rasterizing animated drawables via toBitmap() blocks the main thread.
-            if (image.shareable) loader.memoryCache?.set(previewKey, MemoryCache.Value(image))
+            // Retain only a still from an animated drawable, never blocking Main with software toBitmap().
+            if (image.shareable) {
+                loader.memoryCache?.set(previewKey, MemoryCache.Value(image))
+            } else if (loader.memoryCache?.get(previewKey) == null) {
+                val drawable = image.asDrawable(context.resources)
+                val firstFrame = (drawable as? android.graphics.drawable.AnimationDrawable)
+                    ?.takeIf { it.numberOfFrames > 0 }
+                    ?.let { (it.getFrame(0) as? android.graphics.drawable.BitmapDrawable)?.bitmap }
+                if (firstFrame != null) {
+                    loader.memoryCache?.set(previewKey, MemoryCache.Value(firstFrame.asImage()))
+                } else {
+                    val copy = drawable.constantState?.newDrawable(context.resources)?.mutate()
+                    if (copy != null) {
+                        scope.launch(Dispatchers.Default) {
+                            runCatching { copy.toBitmap().asImage() }.getOrNull()?.let { still ->
+                                loader.memoryCache?.set(previewKey, MemoryCache.Value(still))
+                            }
+                        }
+                    }
+                }
+            }
         },
         onError = { error -> if (data != null) onLoadFailed(attachment, error.result.throwable.httpStatus()) },
     )

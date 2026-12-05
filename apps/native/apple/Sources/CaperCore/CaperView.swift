@@ -5394,12 +5394,6 @@ struct ChatDateDivider: View {
 /// ISO8601DateFormatter/DateFormatter per call is expensive; `CaperDates`
 /// keeps the divider's formatter per date format, locale and time zone.
 enum ChatTimestamp {
-    private static let fractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    private static let whole = ISO8601DateFormatter()
     private static let lock = NSLock()
 
     /// Parsed timestamps: grouping, day dividers and row times each ask for
@@ -5412,7 +5406,7 @@ enum ChatTimestamp {
         lock.lock()
         if let cached = parsed[value] { lock.unlock(); return cached }
         lock.unlock()
-        let date = fractional.date(from: value) ?? whole.date(from: value)
+        let date = CaperDates.parseISO8601(value)
         lock.lock(); defer { lock.unlock() }
         if parsed.count >= 4096 { parsed.removeAll(keepingCapacity: true) }
         parsed[value] = date

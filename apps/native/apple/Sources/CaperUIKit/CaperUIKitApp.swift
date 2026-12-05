@@ -98,6 +98,7 @@ final class CaperUIKitSceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.makeKeyAndVisible()
         // Views take their colors as they are built, so another theme rebuilds
         // them; the model keeps the open conversation, drafts and any call.
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
         themeObserver = NotificationCenter.default.addObserver(forName: CaperThemeStore.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyTheme() }
         }
@@ -131,6 +132,11 @@ final class CaperUIKitSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     private let accountObserver = ModelObserver()
     private var themeObserver: NSObjectProtocol?
+
+    isolated deinit {
+        accountObserver.stop()
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
 
     private func applyTheme() {
         guard let window, let model = root?.model else { return }
@@ -179,6 +185,14 @@ final class CaperUIKitSceneDelegate: UIResponder, UIWindowSceneDelegate {
             // Parity launches expose it to the UI tests that record it.
             if CaperUIKitLaunch.parityFixture { self?.window?.accessibilityIdentifier = "first-frame-\(milliseconds)ms-cached-\(cached)" }
         }, selector: #selector(FirstFrame.tick)).add(to: .main, forMode: .common)
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        accountObserver.stop()
+        if let themeObserver {
+            NotificationCenter.default.removeObserver(themeObserver)
+            self.themeObserver = nil
+        }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) { root?.model.applicationActivityChanged(active: true) }

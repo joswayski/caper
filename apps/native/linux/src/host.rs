@@ -14,12 +14,13 @@ pub enum Signal {
     Title(String),
     Front,
     /// An uploaded picture finished loading: its frames, one for a still
-    /// (`None` on failure).
+    /// (`None` on failure), and precomputed glow colours when not whole.
     Picture {
         generation: u64,
         asset: String,
         url: String,
         image: Option<caper_client::pictures::Frames>,
+        glow: Option<[caper_client::space_glow::Rgb; 2]>,
         /// What an animation's frames were kept at (`Images::loaded`).
         edge: u32,
     },

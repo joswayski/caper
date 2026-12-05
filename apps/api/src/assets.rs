@@ -1365,27 +1365,26 @@ async fn complete_inner(
         .await
         .map_err(|_| ApiError::new(StatusCode::CONFLICT, "upload processing; try again shortly"))?
         .map_err(|_| unavailable())?;
-    let mut tx = assets.pool.begin().await.map_err(database_error)?;
-    let mut row: Row = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM public.assets WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL FOR UPDATE"
+    let initial: Row = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM public.assets WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL"
     ))
     .bind(&asset)
     .bind(principal.user.id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&assets.pool)
     .await
     .map_err(database_error)?
     .ok_or_else(not_found)?;
-    let purpose = Purpose::from_column(&row.purpose);
-    if row.uploaded_at.is_some() {
-        tx.commit().await.map_err(database_error)?;
-        return completed(&state, assets, &row, principal.user.id).await;
+    let purpose = Purpose::from_column(&initial.purpose);
+    if initial.uploaded_at.is_some() {
+        return completed(&state, assets, &initial, principal.user.id).await;
     }
-    if let (Some(upload_id), Some(part_bytes)) = (&row.multipart_upload_id, row.part_bytes) {
+    if let (Some(upload_id), Some(part_bytes)) = (&initial.multipart_upload_id, initial.part_bytes)
+    {
         let staged = privacy::staged(&original_key(&asset));
         // A retry after assembly finds the object already there.
         if assets.r2.size(&staged).await?.is_none() {
             let listed = assets.r2.list_parts(&staged, upload_id).await?;
-            match multipart::assemble(listed, row.byte_size, part_bytes) {
+            match multipart::assemble(listed, initial.byte_size, part_bytes) {
                 Ok(parts) => {
                     assets
                         .r2
@@ -1397,7 +1396,6 @@ async fn complete_inner(
                         .with_code("upload_incomplete"));
                 }
                 Err(multipart::Incomplete::Mismatched) => {
-                    tx.rollback().await.map_err(database_error)?;
                     return reject(assets, &asset, purpose).await;
                 }
             }
@@ -1405,10 +1403,10 @@ async fn complete_inner(
     }
     let mut checks = vec![(
         original_key(&asset),
-        row.byte_size,
-        row.content_type.clone(),
+        initial.byte_size,
+        initial.content_type.clone(),
     )];
-    if let (Some(t), Some(size)) = (&row.preview_content_type, row.preview_byte_size) {
+    if let (Some(t), Some(size)) = (&initial.preview_content_type, initial.preview_byte_size) {
         checks.push((preview_key(&asset), size, t.clone()));
     }
     for (key, expected, content_type) in &checks {
@@ -1418,7 +1416,6 @@ async fn complete_inner(
                 return Err(ApiError::new(StatusCode::CONFLICT, "upload not finished"));
             }
             Some(size) if size != *expected => {
-                tx.rollback().await.map_err(database_error)?;
                 return reject(assets, &asset, purpose).await;
             }
             Some(_) => {}
@@ -1429,42 +1426,43 @@ async fn complete_inner(
             if !sniff(content_type, &head)
                 || !pictures::accepts(purpose, content_type, &head, *expected)
             {
-                tx.rollback().await.map_err(database_error)?;
                 return reject(assets, &asset, purpose).await;
             }
         } else if opens_in_browser(content_type)
             && !sniff(content_type, &assets.r2.head_bytes(&staged, 64).await?)
         {
-            tx.rollback().await.map_err(database_error)?;
             return reject(assets, &asset, purpose).await;
         }
     }
-    let reserved = row.byte_size + row.preview_byte_size.unwrap_or(0);
+    let reserved = initial.byte_size + initial.preview_byte_size.unwrap_or(0);
+    let mut published_byte_size = initial.byte_size;
+    let mut published_preview_byte_size = initial.preview_byte_size;
     for (index, (key, expected, content_type)) in checks.iter().enumerate() {
         let size = match privacy::publish(
             &assets.r2,
             key,
             *expected,
             content_type,
-            (index == 0).then_some(if row.voice {
+            (index == 0).then_some(if initial.voice {
                 voice::NAME
             } else {
-                row.filename.as_str()
+                initial.filename.as_str()
             }),
             // Only the assembled original is beyond the client's reach.
-            index == 0 && row.multipart_upload_id.is_some(),
-            row.voice,
+            index == 0 && initial.multipart_upload_id.is_some(),
+            initial.voice,
         )
         .await
         {
             Ok(size) => size,
             Err(error) if error.status == StatusCode::UNPROCESSABLE_ENTITY => {
-                sqlx::query("UPDATE public.assets SET deleted_at=now() WHERE external_id=$1")
-                    .bind(&asset)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                tx.commit().await.map_err(database_error)?;
+                sqlx::query(
+                    "UPDATE public.assets SET deleted_at=now() WHERE external_id=$1 AND deleted_at IS NULL AND uploaded_at IS NULL",
+                )
+                .bind(&asset)
+                .execute(&assets.pool)
+                .await
+                .map_err(database_error)?;
                 return Err(if purpose.is_picture() {
                     pictures::rejected()
                 } else {
@@ -1474,7 +1472,6 @@ async fn complete_inner(
             Err(error) => return Err(error),
         };
         if index > 0 && size > PREVIEW_MAX_BYTES {
-            tx.rollback().await.map_err(database_error)?;
             return reject(assets, &asset, purpose).await;
         }
         if purpose.is_picture() {
@@ -1482,16 +1479,32 @@ async fn complete_inner(
             // object inspected before the full download.
             let head = assets.r2.head_bytes(key, pictures::HEAD_BYTES).await?;
             if !pictures::accepts(purpose, content_type, &head, size) {
-                tx.rollback().await.map_err(database_error)?;
                 return reject(assets, &asset, purpose).await;
             }
         }
         if index == 0 {
-            row.byte_size = size;
+            published_byte_size = size;
         } else {
-            row.preview_byte_size = Some(size);
+            published_preview_byte_size = Some(size);
         }
     }
+    // Acquire the DB transaction only after R2 I/O and media cleaning finish.
+    let mut tx = assets.pool.begin().await.map_err(database_error)?;
+    let mut row: Row = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM public.assets WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL FOR UPDATE"
+    ))
+    .bind(&asset)
+    .bind(principal.user.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(not_found)?;
+    if row.uploaded_at.is_some() {
+        tx.commit().await.map_err(database_error)?;
+        return completed(&state, assets, &row, principal.user.id).await;
+    }
+    row.byte_size = published_byte_size;
+    row.preview_byte_size = published_preview_byte_size;
     // Remuxing may grow a container slightly. Account for the actual stored
     // size under the same user lock as reservations, without a quota race.
     if !purpose.is_picture() {
@@ -1670,7 +1683,7 @@ async fn cancel(
 /// removes its objects and releases the quota.
 async fn reject(assets: &Assets, asset: &str, purpose: Purpose) -> Result<Json<Value>, ApiError> {
     sqlx::query(
-        "UPDATE public.assets SET deleted_at=now() WHERE external_id=$1 AND deleted_at IS NULL",
+        "UPDATE public.assets SET deleted_at=now() WHERE external_id=$1 AND deleted_at IS NULL AND uploaded_at IS NULL",
     )
     .bind(asset)
     .execute(&assets.pool)
@@ -2231,58 +2244,121 @@ pub(crate) async fn mark_deleted(pool: &PgPool, messages: &mut [Value]) -> Resul
     Ok(())
 }
 
+/// A temporary directory created off the async runtime and removed asynchronously
+/// on completion or via `spawn_blocking` if dropped early (e.g. on cancellation).
+pub(super) struct AsyncTempDir(Option<std::path::PathBuf>);
+
+impl AsyncTempDir {
+    pub(super) async fn new() -> std::io::Result<Self> {
+        let dir = tokio::task::spawn_blocking(tempfile::tempdir)
+            .await
+            .map_err(std::io::Error::other)??;
+        Ok(Self(Some(dir.keep())))
+    }
+
+    pub(super) fn path(&self) -> &std::path::Path {
+        self.0.as_deref().expect("tempdir already removed")
+    }
+
+    pub(super) async fn remove(mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = tokio::fs::remove_dir_all(path).await;
+        }
+    }
+}
+
+impl Drop for AsyncTempDir {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(path);
+                });
+            } else {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
+    }
+}
+
 /// Hydrate existing video posters only in notification copies, including old
 /// snapshots whose `preview` marker carries no type or byte size. Never upload.
 pub(crate) async fn notification_content(
     pool: &PgPool,
     messages: &mut [Value],
 ) -> Result<(), ApiError> {
-    mark_deleted(pool, messages).await?;
-    // A message itself never shows a replaced file, but a forward's stored
-    // snapshot can until the publisher projects its source's edit.
-    conceal_retired(pool, messages)
-        .await
-        .map_err(database_error)?;
-    let ids: Vec<String> = messages
-        .iter()
-        .flat_map(|message| {
-            attachment_pointers(message)
-                .iter()
-                .filter_map(|p| message.pointer(p))
-        })
-        .filter_map(Value::as_array)
-        .flatten()
-        .filter(|file| file["kind"] == "video")
-        .filter_map(|file| file["id"].as_str().map(str::to_owned))
-        .collect();
+    let ids = attachment_ids(messages);
     if ids.is_empty() {
         return Ok(());
     }
-    let posters: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT external_id,preview_content_type,preview_byte_size FROM public.assets
-         WHERE external_id=ANY($1) AND kind='video' AND uploaded_at IS NOT NULL
-           AND deleted_at IS NULL AND preview_content_type IS NOT NULL
-           AND preview_byte_size BETWEEN 1 AND $2",
+    #[derive(sqlx::FromRow)]
+    struct NotificationAsset {
+        external_id: String,
+        deleted: bool,
+        retired: bool,
+        preview_content_type: Option<String>,
+        preview_byte_size: Option<i64>,
+    }
+    let rows: Vec<NotificationAsset> = sqlx::query_as(
+        "SELECT external_id,
+                deleted_at IS NOT NULL AS deleted,
+                retired_at IS NOT NULL AS retired,
+                CASE WHEN kind='video' AND uploaded_at IS NOT NULL AND deleted_at IS NULL
+                          AND retired_at IS NULL AND preview_content_type IS NOT NULL
+                          AND preview_byte_size BETWEEN 1 AND $2
+                     THEN preview_content_type END AS preview_content_type,
+                CASE WHEN kind='video' AND uploaded_at IS NOT NULL AND deleted_at IS NULL
+                          AND retired_at IS NULL AND preview_content_type IS NOT NULL
+                          AND preview_byte_size BETWEEN 1 AND $2
+                     THEN preview_byte_size END AS preview_byte_size
+         FROM public.assets
+         WHERE external_id = ANY($1)",
     )
     .bind(&ids)
     .bind(PREVIEW_MAX_BYTES)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
+    let by_id: std::collections::HashMap<&str, &NotificationAsset> = rows
+        .iter()
+        .map(|row| (row.external_id.as_str(), row))
+        .collect();
     for message in messages {
         for pointer in attachment_pointers(message) {
             let Some(files) = message.pointer_mut(pointer).and_then(Value::as_array_mut) else {
                 continue;
             };
-            for file in files.iter_mut().filter(|file| file["kind"] == "video") {
-                // Only database-verified poster metadata is eligible; no original-video fallback.
-                file.as_object_mut()
-                    .expect("attachment object")
-                    .remove("preview");
-                if let Some((_, content_type, size)) =
-                    posters.iter().find(|(id, _, _)| file["id"] == *id)
-                {
-                    file["preview"] = json!({"contentType":content_type,"size":size});
+            for file in files.iter_mut() {
+                let Some(object) = file.as_object_mut() else {
+                    continue;
+                };
+                let id = object.get("id").and_then(Value::as_str);
+                let info = id.and_then(|id| by_id.get(id).copied());
+                if let Some(info) = info {
+                    if info.retired {
+                        *file = replaced(object);
+                        continue;
+                    }
+                    if info.deleted {
+                        object.insert("unavailable".into(), Value::Bool(true));
+                    }
+                    if object.get("kind").and_then(Value::as_str) == Some("video") {
+                        // Only database-verified poster metadata is eligible; no original-video fallback.
+                        object.remove("preview");
+                        if let Some((content_type, size)) = info
+                            .preview_content_type
+                            .as_deref()
+                            .zip(info.preview_byte_size)
+                        {
+                            object.insert(
+                                "preview".into(),
+                                json!({"contentType": content_type, "size": size}),
+                            );
+                        }
+                    }
+                } else if object.get("kind").and_then(Value::as_str) == Some("video") {
+                    // Only database-verified poster metadata is eligible; no original-video fallback.
+                    object.remove("preview");
                 }
             }
         }

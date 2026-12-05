@@ -571,6 +571,7 @@ fn principal(id: i64, external_id: &str) -> Principal {
             email: None,
             username: Some(external_id.to_lowercase()),
             display_name: Some(external_id.to_owned()),
+            country: None,
         },
         token_hash: Vec::new(),
     }

@@ -40,8 +40,22 @@ fn write(contents: &str) {
     let _ = std::fs::write(path, contents);
 }
 
+thread_local! {
+    static LAST_SAVED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 pub fn save(game: &CaperClicker) {
     write(&game.serialize(now_ms()));
+    LAST_SAVED.with_borrow_mut(|last| *last = Some(game.serialize(0)));
+}
+
+fn save_if_changed(game: &CaperClicker) {
+    let sig = game.serialize(0);
+    if LAST_SAVED.with_borrow(|last| last.as_deref() == Some(sig.as_str())) {
+        return;
+    }
+    write(&game.serialize(now_ms()));
+    LAST_SAVED.with_borrow_mut(|last| *last = Some(sig));
 }
 
 pub fn is_unlocked() -> bool {
@@ -603,7 +617,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
             let count = ticks.get().wrapping_add(1);
             ticks.set(count);
             if count.is_multiple_of(20) {
-                save(&game_tick.borrow());
+                save_if_changed(&game_tick.borrow());
             }
             refresh_tick();
             glib::ControlFlow::Continue
@@ -613,7 +627,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     {
         let game_close = game;
         window.connect_close_request(move |_| {
-            save(&game_close.borrow());
+            save_if_changed(&game_close.borrow());
             glib::Propagation::Proceed
         });
     }

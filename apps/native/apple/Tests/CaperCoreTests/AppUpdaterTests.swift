@@ -4,9 +4,9 @@ import XCTest
 
 final class AppUpdaterTests: XCTestCase {
     @MainActor
-    func testChecksEveryMinuteWithTheExistingStartupDelay() {
+    func testChecksEveryFifteenMinutesWithTheExistingStartupDelay() {
         XCTAssertEqual(AppUpdater.firstCheckDelay, 20)
-        XCTAssertEqual(AppUpdater.checkInterval, 60)
+        XCTAssertEqual(AppUpdater.checkInterval, 15 * 60)
     }
 
     @MainActor

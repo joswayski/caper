@@ -44,9 +44,6 @@ import CaperCore
         error.setAccessibilityIdentifier("sign-in-error")
         [heading, error, submit, resend, changeEmail].forEach { view.addSubview($0) }
         observation.start { [weak self] in self?.update() }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateResend() }
-        }
     }
     override func viewDidLayout() {
         super.viewDidLayout()
@@ -109,9 +106,23 @@ import CaperCore
     }
     private func updateResend() {
         let state = NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
-        resend.title = state.label
-        resend.setAccessibilityLabel(state.label)
+        if resend.title != state.label {
+            resend.title = state.label
+            resend.setAccessibilityLabel(state.label)
+        }
         resend.isEnabled = state.enabled && !model.busy
+        let needsTicker = model.phase != .onboarding && model.challengeID != nil
+            && model.loginAttemptsRemaining != 0 && state.allowed && !state.enabled
+        if needsTicker {
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateResend() }
+                }
+            }
+        } else {
+            timer?.invalidate()
+            timer = nil
+        }
     }
     func controlTextDidChange(_ notification: Notification) {
         guard !model.busy else { return }

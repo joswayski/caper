@@ -67,7 +67,7 @@ import CaperCore
             self.render()
         }
     }
-    override func viewDidDisappear() { super.viewDidDisappear(); active = false; emptyCaper.isActive = false }
+    override func viewDidDisappear() { super.viewDidDisappear(); active = false; observation.stop(); emptyCaper.isActive = false }
     @objc private func scrolled() { ordered.forEach { $0.row.refreshHover() } }
     override func cancelOperation(_ sender: Any?) { close() }
 

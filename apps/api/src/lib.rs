@@ -1537,7 +1537,9 @@ async fn auth_email_verify(
         .auth
         .verify_code(state.database.as_ref(), input.challenge_id, &input.code)
         .await?;
-    if let (Some(pool), Some(country)) = (&state.database, request_country(&headers)) {
+    if let (Some(pool), Some(country)) = (&state.database, request_country(&headers))
+        && session.user.country.as_deref() != Some(country.as_str())
+    {
         let _ = record_account_country(pool, session.user.id, &country).await;
     }
     if session.user_created {
@@ -1599,7 +1601,9 @@ async fn account_me(
     // first time an account gets a country, its earlier squishes (from before
     // squishes were counted by country) join that country's total. A database
     // hiccup never fails the account itself.
-    if let (Some(pool), Some(country)) = (&state.database, request_country(&headers)) {
+    if let (Some(pool), Some(country)) = (&state.database, request_country(&headers))
+        && principal.user.country.as_deref() != Some(country.as_str())
+    {
         let _ = record_account_country(pool, principal.user.id, &country).await;
     }
     Json(own_account(&state, &principal.user).await)
@@ -1612,6 +1616,14 @@ pub(crate) async fn record_account_country(
     user_id: i64,
     country: &str,
 ) -> Result<(), sqlx::Error> {
+    let current: Option<Option<String>> =
+        sqlx::query_scalar("SELECT country FROM public.users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    if current.is_none() || current.as_ref().and_then(|c| c.as_deref()) == Some(country) {
+        return Ok(());
+    }
     let mut tx = pool.begin().await?;
     let Some(previous): Option<Option<String>> = sqlx::query_scalar(
         "SELECT country FROM public.users

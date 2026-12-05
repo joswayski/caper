@@ -5,7 +5,7 @@ import Observation
 
 /// Self-updates through `caper-updater` (apps/native/updater), which release
 /// builds carry in Contents/MacOS. It checks the signed release manifest shortly
-/// after launch and every minute; when the user accepts, the updater waits
+/// after launch and every 15 minutes; when the user accepts, the updater waits
 /// for Caper to quit, swaps in the new notarized app and reopens it.
 ///
 /// Update reviews live in the main window; operational failures remain alerts.
@@ -18,6 +18,7 @@ import Observation
     private let version: String?
     private let sourceRevision: String?
     private var timer: Timer?
+    private var firstCheckTask: Task<Void, Never>?
     public private(set) var checking = false
     private var availableUpdate: Update?
     public private(set) var offeredUpdate: Update?
@@ -26,7 +27,7 @@ import Observation
     private var manualCheck = false
 
     static let firstCheckDelay: TimeInterval = 20
-    static let checkInterval: TimeInterval = 60
+    static let checkInterval: TimeInterval = 15 * 60
 
     // Match the running app's architecture, including Intel builds under Rosetta.
     #if arch(arm64)
@@ -54,6 +55,11 @@ import Observation
                                      changelog: [], historyComplete: true, canApply: true, lastError: nil,
                                      downloadSize: 1_259_034)
         }
+    }
+
+    isolated deinit {
+        firstCheckTask?.cancel()
+        timer?.invalidate()
     }
 
     public var isAvailable: Bool { updater != nil }
@@ -155,8 +161,10 @@ import Observation
 
     public func start() {
         guard isAvailable, timer == nil else { return }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(Self.firstCheckDelay))
+        firstCheckTask?.cancel()
+        firstCheckTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.firstCheckDelay)) } catch { return }
+            self?.firstCheckTask = nil
             self?.check(manual: false)
         }
         timer = Timer.scheduledTimer(withTimeInterval: Self.checkInterval, repeats: true) { [weak self] _ in

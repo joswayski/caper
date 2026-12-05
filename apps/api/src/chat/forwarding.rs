@@ -428,7 +428,7 @@ async fn thread(
 pub(super) async fn project_events(
     tx: &mut Transaction<'_, Postgres>,
     events: &[super::PendingEvent],
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let mut targets = Vec::new();
     for (_, _, event, _, _) in events {
         match event["type"].as_str() {
@@ -449,7 +449,7 @@ pub(super) async fn project_events(
         }
     }
     if targets.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     // Reactions/edits on an original reply also invalidate its parent's view.
     let parents: Vec<String> = sqlx::query_scalar("SELECT root.external_id FROM public.messages m JOIN public.messages root ON root.id=m.thread_root_id WHERE m.external_id=ANY($1)")
@@ -459,7 +459,7 @@ pub(super) async fn project_events(
         .bind(&targets).fetch_all(&mut **tx).await.map_err(database_error)?;
     // Most messages were never forwarded: skip the locks and snapshot read.
     if destinations.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     lock_spaces(tx, &destinations).await?;
     sqlx::query("SELECT id FROM public.channels WHERE id=ANY($1) ORDER BY id FOR UPDATE")
@@ -505,7 +505,7 @@ pub(super) async fn project_events(
         }
     }
     if changed.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     let mut runs = std::collections::BTreeMap::<i64, i64>::new();
     for (_, channel, _, _) in &changed {
@@ -543,5 +543,5 @@ pub(super) async fn project_events(
         .bind(&ids).bind(&payloads).execute(&mut **tx).await.map_err(database_error)?;
     sqlx::query("INSERT INTO public.channel_events(channel_id,seq,payload) SELECT * FROM unnest($1::bigint[],$2::bigint[],$3::jsonb[])")
         .bind(&event_channels).bind(&seqs).bind(&events).execute(&mut **tx).await.map_err(database_error)?;
-    Ok(())
+    Ok(true)
 }

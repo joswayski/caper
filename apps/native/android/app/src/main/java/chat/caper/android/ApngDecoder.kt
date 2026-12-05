@@ -118,15 +118,17 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
 
     class Factory : Decoder.Factory {
         override fun create(result: SourceFetchResult, options: Options, imageLoader: ImageLoader): Decoder? {
+            val mime = result.mimeType
+            if (mime != null && mime != "image/png" && mime != "image/apng") return null
             val peek = result.source.source().peek()
             val sig = ByteArray(8)
             var sigRead = 0
             while (sigRead < sig.size) {
                 val count = peek.read(sig, sigRead, sig.size - sigRead)
-                if (count < 0) break
+                if (count < 0) return null
                 sigRead += count
             }
-            if (sigRead < 8 || !sig.contentEquals(Apng.SIGNATURE)) return null
+            if (!Apng.hasSignature(sig)) return null
             val header = ByteArray(HEADER_BYTES)
             sig.copyInto(header)
             var read = 8
@@ -135,8 +137,8 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
                 if (count < 0) break
                 read += count
             }
-            val slice = if (read == header.size) header else header.copyOf(read)
-            return if (isAnimatedImage("image/png", slice)) ApngDecoder(result, options) else null
+            val bytes = if (read == header.size) header else header.copyOf(read)
+            return if (isAnimatedImage("image/png", bytes)) ApngDecoder(result, options) else null
         }
     }
 
@@ -161,9 +163,15 @@ internal class Apng(val width: Int, val height: Int, val frames: List<Frame>) {
     companion object {
         internal val SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
 
+        internal fun hasSignature(bytes: ByteArray): Boolean {
+            if (bytes.size < SIGNATURE.size) return false
+            for (i in SIGNATURE.indices) if (bytes[i] != SIGNATURE[i]) return false
+            return true
+        }
+
         /** Null for anything but a well-formed APNG with at least one frame. */
         fun parse(bytes: ByteArray): Apng? {
-            if (bytes.size < 8 || !bytes.copyOfRange(0, 8).contentEquals(SIGNATURE)) return null
+            if (!hasSignature(bytes)) return null
             var ihdr: ByteArray? = null
             var animated = false
             val shared = ByteArrayOutputStream()

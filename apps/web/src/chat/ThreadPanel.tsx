@@ -113,7 +113,41 @@ export default function ThreadPanel({
 }) {
   // Kept in the account's saved drafts, so switching conversations or reloading never drops a reply.
   const [drafts, setDrafts] = useState<Record<string, ThreadDraft>>(() => readThreadDrafts(accountId));
-  useEffect(() => saveThreadDrafts(accountId, drafts), [accountId, drafts]);
+  const draftSaveRef = useRef<{ accountId?: string; drafts: Record<string, ThreadDraft>; dirty: boolean }>({
+    accountId,
+    drafts,
+    dirty: false,
+  });
+  const flushThreadDrafts = useCallback(() => {
+    if (!draftSaveRef.current.dirty) return;
+    draftSaveRef.current.dirty = false;
+    saveThreadDrafts(draftSaveRef.current.accountId, draftSaveRef.current.drafts);
+  }, []);
+  const draftSaveInitialized = useRef(false);
+  useEffect(() => {
+    if (draftSaveRef.current.dirty && draftSaveRef.current.accountId !== accountId) flushThreadDrafts();
+    draftSaveRef.current.accountId = accountId;
+    draftSaveRef.current.drafts = drafts;
+    if (!draftSaveInitialized.current) {
+      draftSaveInitialized.current = true;
+      return;
+    }
+    draftSaveRef.current.dirty = true;
+    const timer = setTimeout(flushThreadDrafts, 300);
+    return () => clearTimeout(timer);
+  }, [accountId, drafts, flushThreadDrafts]);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushThreadDrafts();
+    };
+    window.addEventListener("pagehide", flushThreadDrafts);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flushThreadDrafts);
+      document.removeEventListener("visibilitychange", onVisibility);
+      flushThreadDrafts();
+    };
+  }, [flushThreadDrafts]);
   const [validation, setValidation] = useState<string>();
   const composer = useRef<ComposerInput>(null);
   const keyboardDismiss = useTimelineKeyboardDismiss("chat-thread-reply");
@@ -144,7 +178,9 @@ export default function ThreadPanel({
   const [maximumWidth, setMaximumWidth] = useState(MAX_WIDTH);
   const minimumWidth = Math.min(MIN_WIDTH, maximumWidth);
   const width = Math.max(minimumWidth, Math.min(maximumWidth, preferredWidth));
-  const drag = useRef<{ x: number; width: number; scale: number; last?: number } | undefined>(undefined);
+  const drag = useRef<{ x: number; width: number; scale: number; last?: number; frame?: number } | undefined>(
+    undefined,
+  );
   const [dragging, setDragging] = useState(false);
   const rootId = state.thread?.rootId;
   const open = !!rootId;
@@ -154,6 +190,7 @@ export default function ThreadPanel({
       backSwipe.current = undefined;
       backSettle.current?.cancel();
       backSettle.current = undefined;
+      if (drag.current?.frame) cancelAnimationFrame(drag.current.frame);
       if (element) element.style.translate = "";
     };
   }, [rootId, mobile]);
@@ -207,14 +244,24 @@ export default function ThreadPanel({
       /* Optional preference. */
     }
   };
+  const clampWidth = (value: number) => Math.round(Math.max(minimumWidth, Math.min(maximumWidth, value)));
   const resize = (value: number, persist = true) => {
-    const next = Math.round(Math.max(minimumWidth, Math.min(maximumWidth, value)));
+    const next = clampWidth(value);
     setPreferredWidth(Math.max(MIN_WIDTH, next));
     if (persist) saveWidth(next);
     return next;
   };
   const endDrag = () => {
-    if (drag.current?.last !== undefined) saveWidth(drag.current.last);
+    const current = drag.current;
+    if (current?.frame) cancelAnimationFrame(current.frame);
+    if (current?.last !== undefined) {
+      if (panel.current) {
+        panel.current.style.flexBasis = `${current.last}px`;
+        panel.current.toggleAttribute("data-narrow", current.last < NARROW_WIDTH);
+      }
+      setPreferredWidth(Math.max(MIN_WIDTH, current.last));
+      saveWidth(current.last);
+    }
     drag.current = undefined;
     setDragging(false);
   };
@@ -247,40 +294,40 @@ export default function ThreadPanel({
       scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [hasPreview]);
   // Start at one line like the channel composer, growing for typed or wrapped text.
-  const sizedFor = useRef<string>(undefined);
   const baseHeightRef = useRef(0);
+  const sizedFor = useRef<string>(undefined);
   const resizeComposer = useRef<() => void>(undefined);
   useLayoutEffect(() => {
     const input = composer.current;
     if (!input) return;
+    baseHeightRef.current = 0;
     const key = `${rootId}:${readOnly}:${state.thread?.hasNewer}`;
     const resizeInput = () => {
-      const form = input.closest("form");
-      const before = sizedFor.current === key ? input.style.height : undefined;
+      const sameContext = sizedFor.current === key;
       const height = input.offsetHeight;
       const clientHeight = input.clientHeight;
       const scrollHeight = input.scrollHeight;
       const border = height - clientHeight;
-      if (sizedFor.current !== key) baseHeightRef.current = 0;
-      sizedFor.current = key;
+      if (!sameContext) baseHeightRef.current = 0;
       if (input.value === "" && height > 0) baseHeightRef.current = height;
       // Single-line typing that does not overflow needs no style writes or reflow.
-      if (
-        before !== undefined &&
-        scrollHeight <= clientHeight &&
-        baseHeightRef.current > 0 &&
-        height <= baseHeightRef.current
-      )
+      if (sameContext && scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current)
         return;
-      if (scrollHeight > clientHeight) {
+      const before = sameContext ? input.style.height : undefined;
+      sizedFor.current = key;
+      // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
+      if (sameContext && scrollHeight > clientHeight) {
         input.style.height = `${scrollHeight + border}px`;
-      } else {
-        if (form) form.style.minHeight = `${form.offsetHeight}px`;
-        input.style.height = "0px";
-        input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`;
-        if (form) form.style.minHeight = "";
-        if (input.value === "" && input.offsetHeight > 0) baseHeightRef.current = input.offsetHeight;
+        if (input.offsetHeight !== height && follow.current && scroll.current && !state.thread?.hasNewer)
+          scroll.current.scrollTop = scroll.current.scrollHeight;
+        return;
       }
+      const form = input.closest("form");
+      if (form) form.style.minHeight = `${form.offsetHeight}px`;
+      input.style.height = "0px";
+      input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`;
+      if (form) form.style.minHeight = "";
+      if (input.value === "" && input.offsetHeight > 0) baseHeightRef.current = input.offsetHeight;
       // Most keystrokes keep the height; only a new line moves the replies above.
       if (input.style.height !== before && follow.current && scroll.current && !state.thread?.hasNewer)
         scroll.current.scrollTop = scroll.current.scrollHeight;
@@ -715,11 +762,19 @@ export default function ThreadPanel({
           setDragging(true);
         }}
         onPointerMove={(event) => {
-          if (drag.current)
-            drag.current.last = resize(
-              drag.current.width + (drag.current.x - event.clientX) / drag.current.scale,
-              false,
-            );
+          const current = drag.current;
+          if (!current) return;
+          current.last = clampWidth(current.width + (current.x - event.clientX) / current.scale);
+          if (!current.frame) {
+            current.frame = requestAnimationFrame(() => {
+              if (!drag.current) return;
+              drag.current.frame = 0;
+              if (panel.current && drag.current.last !== undefined) {
+                panel.current.style.flexBasis = `${drag.current.last}px`;
+                panel.current.toggleAttribute("data-narrow", drag.current.last < NARROW_WIDTH);
+              }
+            });
+          }
         }}
         onPointerUp={(event) => {
           endDrag();

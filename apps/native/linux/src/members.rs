@@ -52,11 +52,37 @@ fn section(status: Option<&String>) -> usize {
     }
 }
 
+/// Inputs that affect `render_members`; unchanged renders skip cloning and sorting.
+#[derive(PartialEq, Eq)]
+pub(super) struct RenderKey {
+    layout: u64,
+    members_revision: u64,
+    query: String,
+    active: bool,
+    feedback_open: bool,
+}
+
 impl App {
     pub(super) fn render_members(self: &Rc<Self>) {
+        let ui = &self.ui;
+        let query = ui.member_search.text().to_string();
+        let active = ui.members_toggle.is_active();
+        {
+            let state = self.state.borrow();
+            let key = RenderKey {
+                layout: state.layout,
+                members_revision: state.members_revision,
+                query,
+                active,
+                feedback_open: state.feedback_open,
+            };
+            if self.rendered_members.borrow().as_ref() == Some(&key) {
+                return;
+            }
+            *self.rendered_members.borrow_mut() = Some(key);
+        }
         self.sync_member_pages();
         let state = self.state.borrow();
-        let ui = &self.ui;
         let detail = state
             .detail
             .as_ref()
@@ -73,7 +99,7 @@ impl App {
             .set_label(&member_pages::count(detail).to_string());
         // A closed list is built when it opens (the toggle renders), not on
         // every presence change while nobody can see it.
-        if !ui.members_toggle.is_active() || state.feedback_open {
+        if !active || state.feedback_open {
             return;
         }
         let query = ui.member_search.text().trim().to_lowercase();
@@ -369,6 +395,7 @@ impl App {
             let Some(after) = pages.load_more() else {
                 return;
             };
+            state.members_revision = state.members_revision.wrapping_add(1);
             self.account_op(
                 &state,
                 AccountOperation::LoadMemberPage {
@@ -414,6 +441,7 @@ impl App {
             };
             let space = pages.space.clone();
             if let Some(key) = pages.search(&query) {
+                state.members_revision = state.members_revision.wrapping_add(1);
                 self.account_op(
                     &state,
                     AccountOperation::LoadMemberPage {
@@ -451,9 +479,11 @@ impl App {
         match (query, after) {
             (Some(query), _) => {
                 pages.search_answered(&query, result);
+                state.members_revision = state.members_revision.wrapping_add(1);
             }
             (None, Some(after)) => {
                 pages.page_loaded(first, &after, result);
+                state.members_revision = state.members_revision.wrapping_add(1);
             }
             (None, None) => {}
         }

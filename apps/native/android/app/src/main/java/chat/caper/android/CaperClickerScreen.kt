@@ -566,7 +566,6 @@ internal fun CaperClickerDialog(
                 }
             } finally {
                 engine.save(context)
-                sinceSave = 0.0
             }
         }
     }

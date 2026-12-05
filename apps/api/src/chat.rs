@@ -980,6 +980,7 @@ async fn publish_typing(
     token: &str,
     typing: bool,
 ) -> Result<(), ApiError> {
+    let mut connection = chat.pool.acquire().await.map_err(database_error)?;
     let (author_id, name, user_id, avatar_id, avatar_asset, status) = {
         #[derive(sqlx::FromRow)]
         struct TypingSenderRow {
@@ -991,7 +992,6 @@ async fn publish_typing(
             typing_emojis: Option<Vec<String>>,
             typing_verb: Option<String>,
         }
-        let mut connection = chat.pool.acquire().await.map_err(database_error)?;
         let row: TypingSenderRow = sqlx::query_as(
             "SELECT COALESCE(u.external_id, s.external_id) AS author_id, COALESCE(u.display_name, s.name) AS name, s.user_id, u.avatar_id, u.avatar_asset, u.typing_emojis, u.typing_verb
              FROM public.chat_sessions s
@@ -1018,11 +1018,11 @@ async fn publish_typing(
             .and_then(|emojis| crate::typing_status::from_row(emojis, typing_verb.as_deref()));
         (author_id, name, user_id, avatar_id, avatar_asset, status)
     };
-    let access = channel_participation(&chat.pool, channel, user_id).await?;
+    let access = channel_participation(&mut *connection, channel, user_id).await?;
     if let (None, Some(user_id)) = (access.space_id, user_id) {
-        let mut connection = chat.pool.acquire().await.map_err(database_error)?;
         crate::direct::authorize_interaction(&mut connection, access.id, user_id).await?;
     }
+    drop(connection);
     let mut event = json!({"type":"typing.updated","channelId":channel,"author":{"id":author_id,"name":name,"isGuest":user_id.is_none(),"avatarId":avatar_id},"typing":typing});
     if let Some(asset) = avatar_asset {
         event["author"]["avatarAsset"] = json!(asset);
@@ -2009,44 +2009,42 @@ pub(crate) fn spawn_publisher(chat: Chat) {
     });
 }
 async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
-    // Claim a batch and project it into forward destinations, then commit
-    // before the broker round trip so destination channel locks are never held
-    // across the network. Projection is idempotent (unchanged snapshots are
-    // skipped): a crash or broker failure after this commit leaves the events
-    // unpublished, and the next claim re-projects them as a no-op.
+    // Claim a batch and project it into forward destinations. When forwarding
+    // acquired destination locks or wrote projections, commit before the broker
+    // round trip so destination channel locks are never held across the network;
+    // otherwise reuse the single transaction directly.
     let mut tx = chat.pool.begin().await.map_err(|_| ())?;
-    let rows: Vec<PendingEvent> = sqlx::query_as("SELECT e.channel_id,e.seq,e.payload,u.avatar_id,u.display_name FROM public.channel_events e LEFT JOIN public.messages m ON m.channel_id=e.channel_id AND m.external_id=e.payload->'message'->>'id' LEFT JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE e.published_at IS NULL ORDER BY e.channel_id,e.seq LIMIT 64 FOR UPDATE OF e SKIP LOCKED")
+    let mut rows: Vec<PendingEvent> = sqlx::query_as("SELECT e.channel_id,e.seq,e.payload,u.avatar_id,u.display_name FROM public.channel_events e LEFT JOIN public.messages m ON m.channel_id=e.channel_id AND m.external_id=e.payload->'message'->>'id' LEFT JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE e.published_at IS NULL ORDER BY e.channel_id,e.seq LIMIT 64 FOR UPDATE OF e SKIP LOCKED")
         .fetch_all(&mut *tx).await.map_err(|_| ())?;
     if rows.is_empty() {
         return Ok(false);
     }
-    forwarding::project_events(&mut tx, &rows)
+    let projected = forwarding::project_events(&mut tx, &rows)
         .await
         .map_err(|_| ())?;
-    tx.commit().await.map_err(|_| ())?;
-    // Reclaim exactly the projected rows that are still unpublished, so no
-    // event is published before its projection. Rows another replica claimed
-    // meanwhile are skipped; it projected them too.
-    let mut tx = chat.pool.begin().await.map_err(|_| ())?;
-    let (channels, seqs): (Vec<i64>, Vec<i64>) = rows.iter().map(|row| (row.0, row.1)).unzip();
-    let reclaimed: HashSet<(i64, i64)> = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT e.channel_id,e.seq FROM public.channel_events e
-         JOIN unnest($1::bigint[], $2::bigint[]) AS p(channel_id, seq) ON e.channel_id=p.channel_id AND e.seq=p.seq
-         WHERE e.published_at IS NULL FOR UPDATE OF e SKIP LOCKED",
-    )
-    .bind(&channels)
-    .bind(&seqs)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|_| ())?
-    .into_iter()
-    .collect();
-    let rows: Vec<PendingEvent> = rows
+    if projected {
+        tx.commit().await.map_err(|_| ())?;
+        // Reclaim exactly the projected rows that are still unpublished, so no
+        // event is published before its projection. Rows another replica claimed
+        // meanwhile are skipped; it projected them too.
+        tx = chat.pool.begin().await.map_err(|_| ())?;
+        let (channels, seqs): (Vec<i64>, Vec<i64>) = rows.iter().map(|row| (row.0, row.1)).unzip();
+        let reclaimed: HashSet<(i64, i64)> = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT e.channel_id,e.seq FROM public.channel_events e
+             JOIN unnest($1::bigint[], $2::bigint[]) AS p(channel_id, seq) ON e.channel_id=p.channel_id AND e.seq=p.seq
+             WHERE e.published_at IS NULL FOR UPDATE OF e SKIP LOCKED",
+        )
+        .bind(&channels)
+        .bind(&seqs)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|_| ())?
         .into_iter()
-        .filter(|row| reclaimed.contains(&(row.0, row.1)))
         .collect();
-    if rows.is_empty() {
-        return Ok(true);
+        rows.retain(|row| reclaimed.contains(&(row.0, row.1)));
+        if rows.is_empty() {
+            return Ok(true);
+        }
     }
     let count = rows.len();
     let mut publishes = redis::pipe();

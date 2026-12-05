@@ -37,6 +37,10 @@ public typealias ScreenVideoBase = UIView
         setAccessibilityHiddenRecursively()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit {
+        observation.stop()
+        track?.remove(renderer)
+    }
 
     private func setAccessibilityHiddenRecursively() {
         #if os(macOS)
@@ -65,11 +69,6 @@ public typealias ScreenVideoBase = UIView
         }
     }
 
-    isolated deinit {
-        observation.stop()
-        track?.remove(renderer)
-    }
-
     private func attach(_ next: RTCVideoTrack?) {
         guard next !== track else { return }
         track?.remove(renderer)
@@ -95,23 +94,30 @@ public typealias ScreenVideoBase = UIView
 
 /// Re-reads an observable value until stopped.
 @MainActor private final class ScreenVideoObservation {
-    private var generation = 0
+    private var generation: UInt64 = 0
+    private var track: (() -> Void)?
+
     func start<Value>(reading: @escaping () -> Value, update: @escaping (Value) -> Void) {
-        generation += 1
+        generation &+= 1
         let current = generation
-        func track(_ observation: ScreenVideoObservation) {
-            guard current == observation.generation else { return }
-            let value = withObservationTracking(reading) { [weak observation] in
-                Task { @MainActor [weak observation] in
-                    guard let observation else { return }
-                    track(observation)
+        track = { [weak self] in
+            guard let self, current == self.generation else { return }
+            let value = withObservationTracking(reading) { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, current == self.generation else { return }
+                    self.track?()
                 }
             }
+            guard current == self.generation else { return }
             update(value)
         }
-        track(self)
+        track?()
     }
-    func stop() { generation += 1 }
+
+    func stop() {
+        generation &+= 1
+        track = nil
+    }
 }
 
 /// One live share in your call, as the shares panel lists it.

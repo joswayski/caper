@@ -146,15 +146,24 @@ export function useTimelineMotion(
     };
     const changed = (records?: MutationRecord[]) => {
       if (far) return;
-      // Hovering a row mounts quick-reaction buttons inside .chat-message-tools;
-      // those never shift row vertical positions, so skip re-observing and measuring.
+      // Hovering a row mounts quick-reaction buttons inside .chat-message-tools
+      // or top-layer tooltips; those never shift row vertical positions, so skip
+      // re-observing and measuring.
       if (
         records &&
-        records.every(
-          (record) =>
+        records.every((record) => {
+          if (
             record.target instanceof Element &&
-            record.target.closest(".chat-message-tools, .chat-reactions-menu") !== null,
-        )
+            record.target.closest(".chat-message-tools, .chat-reactions-menu") !== null
+          )
+            return true;
+          const isTooltipNode = (node: Node) => node instanceof Element && node.classList.contains("top-layer-tooltip");
+          return (
+            (record.addedNodes.length > 0 || record.removedNodes.length > 0) &&
+            Array.from(record.addedNodes).every(isTooltipNode) &&
+            Array.from(record.removedNodes).every(isTooltipNode)
+          );
+        })
       )
         return;
       syncObserved();

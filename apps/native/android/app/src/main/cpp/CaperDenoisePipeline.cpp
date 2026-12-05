@@ -77,7 +77,9 @@ struct CaperDenoisePipeline {
 
     void waitForSamples() {
         if (stopping.load(std::memory_order_acquire) || failed.load(std::memory_order_acquire)) return;
-        if (wakePending.exchange(false, std::memory_order_acq_rel) && incoming.count() > 0) return;
+        if (incoming.count() > 0) return;
+        wakePending.exchange(false, std::memory_order_acq_rel);
+        if (incoming.count() > 0) return;
         struct timespec ts{};
         clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_nsec += 50 * 1000 * 1000;

@@ -2597,6 +2597,9 @@ impl App {
 
     pub fn close_settings(&mut self) {
         if let Some(mut s) = self.settings.take() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SWITCH);
+            }
             if matches!(
                 s.page,
                 Page::AudioTest | Page::Connection | Page::Clicker | Page::WhatsNew
@@ -4114,6 +4117,9 @@ impl App {
                 live.whats_new.displayed();
             }
             return Ok(());
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_SWITCH);
         }
         self.settings_shown = false;
         let Some(m) = &self.account_menu else {

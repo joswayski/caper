@@ -38,12 +38,13 @@ let creating = false;
 let failures = 0;
 let unsupported = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let createController: AbortController | undefined;
 let detach: (() => void) | undefined;
 let visibilityListening = false;
 
-type WarmRequest = (channelId: string | undefined, body: object) => Promise<WarmResponse>;
-const gatewayRequest: WarmRequest = (channelId, body) =>
-  appGateway().command({ method: "media.warm", channelId, body, timeoutMs: 10_000 }) as Promise<WarmResponse>;
+type WarmRequest = (channelId: string | undefined, body: object, signal?: AbortSignal) => Promise<WarmResponse>;
+const gatewayRequest: WarmRequest = (channelId, body, signal) =>
+  appGateway().command({ method: "media.warm", channelId, body, timeoutMs: 10_000, signal }) as Promise<WarmResponse>;
 let request = gatewayRequest;
 
 /** Replaces the API call and resets this module's state. */
@@ -81,7 +82,10 @@ function discard() {
 
 function schedule(delay: number) {
   clearTimeout(timer);
-  timer = setTimeout(() => void refresh(), delay);
+  timer = setTimeout(() => {
+    timer = undefined;
+    void refresh();
+  }, delay);
 }
 
 /**
@@ -104,7 +108,10 @@ export function keepVoiceWarm(apiRoot: string) {
 /** Closes the warm pair and stops replacing it (sign-out, leaving the page, or a call). */
 export function stopVoiceWarm() {
   root = undefined;
+  createController?.abort();
+  createController = undefined;
   clearTimeout(timer);
+  timer = undefined;
   discard();
 }
 
@@ -130,10 +137,12 @@ async function refresh() {
     return;
   }
   const apiRoot = root;
+  const controller = new AbortController();
+  createController = controller;
   creating = true;
   try {
-    const warm = await create(apiRoot);
-    if (root !== apiRoot) {
+    const warm = await create(apiRoot, controller.signal);
+    if (controller.signal.aborted || root !== apiRoot) {
       closeWarmVoice(warm);
       // keepVoiceWarm for the new channel was skipped while this was creating.
       if (root) schedule(0);
@@ -145,6 +154,7 @@ async function refresh() {
     failures = 0;
     schedule(REPLACE_AFTER_MS);
   } catch (error) {
+    if (!root || controller.signal.aborted) return;
     const status = (error as { status?: number })?.status;
     // An API without warm sessions answers 404 (or rejects the operation): stop asking.
     if (status === 404 || status === 400) {
@@ -153,7 +163,9 @@ async function refresh() {
     }
     schedule(RETRY_DELAYS_MS[Math.min(failures++, RETRY_DELAYS_MS.length - 1)]);
   } finally {
+    if (createController === controller) createController = undefined;
     creating = false;
+    if (root && !current && !timer && !unsupported) schedule(0);
   }
 }
 
@@ -188,7 +200,7 @@ function watch(warm: WarmVoice) {
   };
 }
 
-async function create(apiRoot: string): Promise<WarmVoice> {
+async function create(apiRoot: string, signal: AbortSignal): Promise<WarmVoice> {
   const main = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
   const receive = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
   try {
@@ -196,10 +208,16 @@ async function create(apiRoot: string): Promise<WarmVoice> {
     // track and without in-band channel messages. Join adds the audio.
     for (const pc of [main, receive]) pc.createDataChannel("warm", { negotiated: true, id: 0 });
     const [mainOffer, receiveOffer] = await Promise.all([main.createOffer(), receive.createOffer()]);
-    const response = await request(channelFromRoot(apiRoot), {
-      main: { type: "offer", sdp: mainOffer.sdp },
-      receive: { type: "offer", sdp: receiveOffer.sdp },
-    });
+    signal.throwIfAborted();
+    const response = await request(
+      channelFromRoot(apiRoot),
+      {
+        main: { type: "offer", sdp: mainOffer.sdp },
+        receive: { type: "offer", sdp: receiveOffer.sdp },
+      },
+      signal,
+    );
+    signal.throwIfAborted();
     // TURN before gathering starts, as Join does.
     const connect = async (
       pc: RTCPeerConnection,
@@ -209,7 +227,7 @@ async function create(apiRoot: string): Promise<WarmVoice> {
       pc.setConfiguration({ ...pc.getConfiguration(), iceServers: response.iceServers });
       await pc.setLocalDescription(offer);
       await pc.setRemoteDescription(answer);
-      await connected(pc);
+      await connected(pc, signal);
     };
     await Promise.all([connect(main, mainOffer, response.main), connect(receive, receiveOffer, response.receive)]);
     return { ticket: response.ticket, main, receive, iceServers: response.iceServers, connectedAt: performance.now() };
@@ -220,15 +238,18 @@ async function create(apiRoot: string): Promise<WarmVoice> {
   }
 }
 
-function connected(pc: RTCPeerConnection) {
+function connected(pc: RTCPeerConnection, signal: AbortSignal) {
+  if (signal.aborted) return Promise.reject(new DOMException("Warm connection aborted.", "AbortError"));
   if (pc.connectionState === "connected") return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     const done = (error?: Error) => {
       clearTimeout(deadline);
       pc.removeEventListener("connectionstatechange", changed);
+      signal.removeEventListener("abort", aborted);
       if (error) reject(error);
       else resolve();
     };
+    const aborted = () => done(new DOMException("Warm connection aborted.", "AbortError"));
     const changed = () => {
       if (pc.connectionState === "connected") done();
       else if (pc.connectionState === "failed" || pc.connectionState === "closed")
@@ -236,5 +257,6 @@ function connected(pc: RTCPeerConnection) {
     };
     const deadline = setTimeout(() => done(new Error("Warm connection timed out.")), CONNECT_TIMEOUT_MS);
     pc.addEventListener("connectionstatechange", changed);
+    signal.addEventListener("abort", aborted, { once: true });
   });
 }

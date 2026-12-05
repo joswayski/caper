@@ -24,6 +24,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const MAX_FETCHES: usize = 4;
+const MAX_FRESH: usize = 512;
+const MAX_REVEALED: usize = 512;
 /// Decoded pixels kept for pictures nothing shows, the least recently used
 /// released first (the shared core's media keeps 200 textures and 128 MiB
 /// of GIF frames). A shown picture holds its own textures, so this never
@@ -63,6 +65,7 @@ pub struct Media {
     /// Pictures waiting for their key.
     waiters: RefCell<HashMap<String, Vec<glib::WeakRef<gtk::Picture>>>>,
     fresh: RefCell<BTreeMap<String, FreshUrl>>,
+    fresh_order: RefCell<VecDeque<String>>,
     refresher: RefCell<Refresher>,
     retried: RefCell<BTreeSet<String>>,
     waiting: RefCell<VecDeque<(String, String)>>,
@@ -73,6 +76,7 @@ pub struct Media {
     open_after_refresh: RefCell<Option<(String, String)>>,
     /// Revealing a forwarded copy must not expose another message's copy.
     pub revealed: RefCell<Revealed>,
+    revealed_order: RefCell<VecDeque<String>>,
 }
 
 fn unsigned(key: &str) -> bool {
@@ -99,6 +103,7 @@ impl Media {
             uses: Cell::new(0),
             waiters: RefCell::default(),
             fresh: RefCell::default(),
+            fresh_order: RefCell::default(),
             refresher: RefCell::default(),
             retried: RefCell::default(),
             waiting: RefCell::default(),
@@ -106,6 +111,7 @@ impl Media {
             generation: Cell::new(0),
             open_after_refresh: RefCell::default(),
             revealed: RefCell::default(),
+            revealed_order: RefCell::default(),
         }
     }
 
@@ -114,12 +120,38 @@ impl Media {
         self.entries.borrow_mut().clear();
         self.waiters.borrow_mut().clear();
         self.fresh.borrow_mut().clear();
+        self.fresh_order.borrow_mut().clear();
         *self.refresher.borrow_mut() = Refresher::default();
         self.retried.borrow_mut().clear();
         self.waiting.borrow_mut().clear();
         self.in_flight.set(0);
         self.open_after_refresh.replace(None);
         self.revealed.borrow_mut().clear();
+        self.revealed_order.borrow_mut().clear();
+    }
+
+    /// Updates spoiler reveal state for `(scope, id)`, bounding stored scopes.
+    pub fn set_revealed(&self, scope: String, id: String, revealed: bool) {
+        let mut scopes = self.revealed.borrow_mut();
+        let mut order = self.revealed_order.borrow_mut();
+        if revealed {
+            if !scopes.contains_key(&scope) {
+                order.push_back(scope.clone());
+            }
+            scopes.entry(scope).or_default().insert(id);
+            while scopes.len() > MAX_REVEALED {
+                let Some(oldest) = order.pop_front() else {
+                    break;
+                };
+                scopes.remove(&oldest);
+            }
+        } else if let Some(ids) = scopes.get_mut(&scope) {
+            ids.remove(&id);
+            if ids.is_empty() {
+                scopes.remove(&scope);
+                order.retain(|existing| existing != &scope);
+            }
+        }
     }
 
     /// The attachment with the longest-lived URLs known.
@@ -452,13 +484,21 @@ impl Media {
     ) -> Option<String> {
         {
             let mut fresh = self.fresh.borrow_mut();
-            if fresh.len() >= 512 {
-                fresh.clear();
-            }
+            let mut order = self.fresh_order.borrow_mut();
             for (id, url) in &urls {
                 if requested.contains(id) {
+                    if !fresh.contains_key(id) {
+                        order.push_back(id.clone());
+                    }
                     fresh.insert(id.clone(), url.clone());
                 }
+            }
+            while fresh.len() > MAX_FRESH {
+                let Some(oldest) = order.pop_front() else {
+                    fresh.pop_first();
+                    continue;
+                };
+                fresh.remove(&oldest);
             }
         }
         {
@@ -561,7 +601,8 @@ pub fn texture(image: &Rgba) -> Option<gdk::Texture> {
     ))
 }
 
-fn texture_owned(image: Rgba, premultiplied_bgra: bool) -> Option<gdk::Texture> {
+/// Builds a `gdk::Texture` by moving `image.pixels` without cloning.
+pub fn texture_owned(image: Rgba, premultiplied_bgra: bool) -> Option<gdk::Texture> {
     let [width, height] = image.size;
     if width == 0 || height == 0 || image.pixels.len() != width * height * 4 {
         return None;

@@ -5,13 +5,19 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -32,31 +38,35 @@ internal object EmojiArtwork {
     ) {
         override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
     }
-    private var catalog: List<EmojiEntry>? = null
-    private var names: Map<String, String>? = null
+    private val sheetLocks = ConcurrentHashMap<Int, Any>()
+    @Volatile private var catalog: List<EmojiEntry>? = null
+    @Volatile private var names: Map<String, String>? = null
     /** The catalog by ID, built once; the first entry wins, as a scan would find it. */
-    private var entries: Map<String, EmojiEntry>? = null
+    @Volatile private var entries: Map<String, EmojiEntry>? = null
 
     /**
      * The catalog, read once (MainActivity starts it off the main thread at launch). The shared
      * autocomplete searches the same bytes, and the name and ID lookups are built with it.
      */
-    fun catalog(context: Context): List<EmojiEntry> = synchronized(this) {
-        catalog ?: load(context.assets.open("catalog.json").use { it.readBytes() })
+    fun catalog(context: Context): List<EmojiEntry> {
+        catalog?.let { return it }
+        return synchronized(this) {
+            catalog ?: load(context.assets.open("catalog.json").use { it.readBytes() })
+        }
     }
 
     private fun load(bytes: ByteArray): List<EmojiEntry> = synchronized(this) {
         chat.caper.android.data.CaperMobile.emojiCatalog(bytes)
         Json { ignoreUnknownKeys = true }.decodeFromString<List<EmojiEntry>>(bytes.decodeToString()).also {
-            catalog = it
             names = emojiNameIndex(it)
             entries = HashMap<String, EmojiEntry>().apply { it.forEach { entry -> putIfAbsent(entry.id, entry) } }
+            catalog = it
         }
     }
 
     /** The catalog's dash-separated name ("thumbs-up"), or null when it has none. */
     fun name(context: Context, emoji: String): String? {
-        val index = synchronized(this) { catalog(context); names!! }
+        val index = names ?: synchronized(this) { catalog(context); names!! }
         return emojiName(emoji, index)
     }
 
@@ -69,23 +79,26 @@ internal object EmojiArtwork {
         return points.filter { zwj || it != 0xfe0f }.joinToString("-") { it.toString(16) }
     }
 
-    /** Fast memory-only lookup; never decodes a 16 MB PNG sprite sheet on the Main thread. */
-    fun cachedBitmap(emoji: String): Bitmap? = crops.get(id(emoji))
+    /** Fast non-blocking lookup of an already-cropped emoji bitmap in memory. */
+    fun cached(emoji: String): Bitmap? = crops.get(id(emoji))
 
-    private val sheetLock = Any()
+    /** Releases full decoded 2048² PNG sheets under memory pressure while keeping a small crop cache. */
+    fun trimMemory() {
+        pages.evictAll()
+        crops.trimToSize(64)
+    }
 
     fun bitmap(context: Context, emoji: String): Bitmap? {
         val id = id(emoji)
         crops.get(id)?.let { return it }
-        val index = synchronized(this) {
-            catalog(context); entries!!
-        }
+        val index = entries ?: synchronized(this) { catalog(context); entries!! }
         val entry = index[id] ?: return null
+        val sheetLock = sheetLocks.computeIfAbsent(entry.sheet) { Any() }
         val sheet = pages.get(entry.sheet) ?: synchronized(sheetLock) {
             pages.get(entry.sheet) ?: context.assets.open("sheet-${entry.sheet}.png").use {
                 BitmapFactory.decodeStream(it)
-            }.also { pages.put(entry.sheet, it) }
-        }
+            }?.also { pages.put(entry.sheet, it) }
+        } ?: return null
         return Bitmap.createBitmap(sheet, entry.x, entry.y, CELL_EDGE, CELL_EDGE).also {
             crops.put(id, it)
         }
@@ -111,14 +124,18 @@ internal fun emojiName(emoji: String, index: Map<String, String>): String? = ind
 private fun withoutVariationSelectors(emoji: String) = emoji.replace("\uFE0F", "")
 
 @Composable internal fun EmojiImage(emoji: String, description: String?, modifier: Modifier = Modifier) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val cached = remember(emoji) { EmojiArtwork.cachedBitmap(emoji)?.asImageBitmap() }
-    val bitmap by androidx.compose.runtime.produceState(initialValue = cached, key1 = emoji) {
-        if (value == null) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                EmojiArtwork.bitmap(context.applicationContext, emoji)?.asImageBitmap()
-            }
+    val cached = remember(emoji) { EmojiArtwork.cached(emoji)?.asImageBitmap() }
+    if (cached != null) {
+        Image(cached, description, modifier, filterQuality = FilterQuality.High)
+        return
+    }
+    val context = LocalContext.current
+    val loaded by produceState<Pair<String, ImageBitmap?>>(initialValue = emoji to null, key1 = emoji) {
+        value = emoji to withContext(Dispatchers.IO) {
+            EmojiArtwork.bitmap(context.applicationContext, emoji)?.asImageBitmap()
         }
     }
-    if (bitmap != null) Image(bitmap!!, description, modifier, filterQuality = FilterQuality.High)
+    val bitmap = loaded.second.takeIf { loaded.first == emoji }
+    if (bitmap != null) Image(bitmap, description, modifier, filterQuality = FilterQuality.High)
+    else Spacer(modifier)
 }

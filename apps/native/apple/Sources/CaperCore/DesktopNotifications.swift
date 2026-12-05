@@ -43,6 +43,7 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// Deleted messages (`notification.retracted`, from the `profiles` feed),
     /// so an original still downloading or arriving late is never shown.
     private var retracted: [String] = []
+    private var avatarPNGCache: [Int: Data] = [:]
     nonisolated static let retractedLimit = 200
 
     init(model: AppModel) { self.model = model }
@@ -190,9 +191,7 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
         if event["kind"] as? String == NotificationRoute.feedbackKind { model.feedbackNotificationArrived() }
         // Do Not Disturb: unread state and the inbox update, but no banner.
         guard model.doNotDisturb == nil else { return }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = formatter.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp)
+        let date = CaperDates.parseISO8601(timestamp)
         // `quiet`: another device of this account was used more recently and alerts instead.
         guard let date, (-30...120).contains(Date().timeIntervalSince(date)), !isRetracted(event),
               event["quiet"] as? Bool != true else { return }
@@ -201,31 +200,61 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
         content.title = title; content.body = body; content.sound = .default; content.userInfo = event
         if NotificationActions.actionable(event) { content.categoryIdentifier = NotificationActions.category }
         content.threadIdentifier = (event["notificationId"] as? String).map({ "\(prefix):\($0)" }) ?? event["conversationId"] as? String ?? event["channelId"] as? String ?? ""
-        var temporary: URL?
-        if let image = CaperAvatar.image(for: event["senderAvatarId"] as? Int),
-           let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
-           let png = bitmap.representation(using: .png, properties: [:]) {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("caper-notification-\(UUID().uuidString).png")
-            if (try? png.write(to: url, options: .atomic)) != nil {
-                temporary = url
-                if let attachment = try? UNNotificationAttachment(identifier: "sender", url: url, options: nil) { content.attachments = [attachment] }
-            }
-        }
         let account = accountID
         let generation = epoch
-        let senderTemporary = temporary
+        let senderAvatarID = event["senderAvatarId"] as? Int
         Task { [weak self] in
             let media = await NotificationAttachment.load(event)
             guard let self, self.accountID == account, self.epoch == generation, !self.isRetracted(event), model.doNotDisturb == nil,
                   !(model.foreground && !model.navigationOpen && model.isShowing(route)) else {
                 if let media { try? FileManager.default.removeItem(at: media.url) }
-                if let senderTemporary { try? FileManager.default.removeItem(at: senderTemporary) }
                 return
             }
-            if let media { content.attachments = [media] }
+            var senderTemporary: URL?
+            if let media {
+                content.attachments = [media]
+            } else if let senderAvatarID {
+                let cachedPNG = self.avatarPNGCache[senderAvatarID]
+                let image = cachedPNG == nil ? CaperAvatar.image(for: senderAvatarID) : nil
+                let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                let tiff = (cachedPNG == nil && cgImage == nil) ? image?.tiffRepresentation : nil
+                if cachedPNG != nil || cgImage != nil || tiff != nil {
+                    let prepared = await Task.detached(priority: .utility) { () -> (Data?, URL?) in
+                        let png: Data?
+                        if let cachedPNG {
+                            png = cachedPNG
+                        } else if let cgImage {
+                            png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
+                        } else if let tiff, let bitmap = NSBitmapImageRep(data: tiff) {
+                            png = bitmap.representation(using: .png, properties: [:])
+                        } else {
+                            png = nil
+                        }
+                        guard let png else { return (nil, nil) }
+                        let url = FileManager.default.temporaryDirectory.appendingPathComponent("caper-notification-\(UUID().uuidString).png")
+                        return (try? png.write(to: url, options: .atomic)) != nil ? (png, url) : (png, nil)
+                    }.value
+                    if cachedPNG == nil, let png = prepared.0 {
+                        if self.avatarPNGCache.count >= 64 { self.avatarPNGCache.removeAll(keepingCapacity: true) }
+                        self.avatarPNGCache[senderAvatarID] = png
+                    }
+                    if let url = prepared.1 {
+                        guard self.accountID == account, self.epoch == generation, !self.isRetracted(event), model.doNotDisturb == nil,
+                              !(model.foreground && !model.navigationOpen && model.isShowing(route)) else {
+                            try? FileManager.default.removeItem(at: url)
+                            return
+                        }
+                        senderTemporary = url
+                        if let attachment = try? UNNotificationAttachment(identifier: "sender", url: url, options: nil) {
+                            content.attachments = [attachment]
+                        }
+                    }
+                }
+            }
+            let temporaryURL = senderTemporary
             let request = UNNotificationRequest(identifier: "\(account ?? ""):\(generation):\(messageID)", content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request) { error in
-                if let senderTemporary { try? FileManager.default.removeItem(at: senderTemporary) }
+                if let temporaryURL { try? FileManager.default.removeItem(at: temporaryURL) }
                 // Successful attachments belong to the system until notification removal.
                 if error != nil, let media { try? FileManager.default.removeItem(at: media.url) }
             }

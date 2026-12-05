@@ -151,10 +151,12 @@ async function readX(url, match) {
 
 const TIKTOK_POST = /^\/(?:@[^/]+\/(?:video|photo)|embed(?:\/v2)?|video|v)\/(\d{8,25})(?:\.html)?(?:\/|$)/;
 
+const TIKTOK_REHYDRATION_TAG = '<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">';
+
 export function tiktokItemFromPage(html) {
-  const start = html.indexOf('<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">');
+  const start = html.indexOf(TIKTOK_REHYDRATION_TAG);
   if (start < 0) return null;
-  const from = html.indexOf(">", start) + 1;
+  const from = start + TIKTOK_REHYDRATION_TAG.length;
   const end = html.indexOf("</script>", from);
   if (end < 0) return null;
   try {
@@ -166,6 +168,27 @@ export function tiktokItemFromPage(html) {
   }
 }
 
+function makeTikTokDone() {
+  let scriptFrom = -1;
+  let scanFrom = 0;
+  return (html) => {
+    if (scriptFrom < 0) {
+      const searchStart = Math.max(0, scanFrom - TIKTOK_REHYDRATION_TAG.length);
+      const found = html.indexOf(TIKTOK_REHYDRATION_TAG, searchStart);
+      if (found < 0) {
+        scanFrom = html.length;
+        return false;
+      }
+      scriptFrom = found + TIKTOK_REHYDRATION_TAG.length;
+      scanFrom = scriptFrom;
+    }
+    const searchStart = Math.max(scriptFrom, scanFrom - "</script>".length);
+    if (html.indexOf("</script>", searchStart) >= 0) return true;
+    scanFrom = html.length;
+    return false;
+  };
+}
+
 export async function tiktokItem(id) {
   const { response } = await safeFetch(`https://www.tiktok.com/@i/video/${id}`, {
     headers: { "user-agent": BROWSER_UA, accept: "text/html", "accept-language": "en-US,en;q=0.9" },
@@ -174,7 +197,7 @@ export async function tiktokItem(id) {
     discard(response);
     return null;
   }
-  return tiktokItemFromPage(await readText(response, PAGE_DATA_LIMIT));
+  return tiktokItemFromPage(await readText(response, PAGE_DATA_LIMIT, makeTikTokDone()));
 }
 
 export function tiktokPlayUrl(item) {

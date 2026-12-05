@@ -44,6 +44,8 @@ pub struct MicTestControl {
     /// Where a voice message's processed frames also go as they are
     /// recorded (live dictation).
     voice_frames: Arc<Mutex<Option<std::sync::mpsc::Sender<Vec<i16>>>>>,
+    /// Wakes `live_task` when the live capture gate changes or cancels.
+    gate_notify: Arc<tokio::sync::Notify>,
 }
 
 struct TestDevices {
@@ -95,7 +97,12 @@ impl MicTestControl {
             input_level: Arc::new(AtomicU32::new(0)),
             input_lost: Arc::new(AtomicBool::new(false)),
             voice_frames: Arc::new(Mutex::new(None)),
+            gate_notify: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    pub(crate) fn gate_notify(&self) -> &tokio::sync::Notify {
+        &self.gate_notify
     }
 
     /// Also sends each processed 48 kHz frame of the voice message to
@@ -159,6 +166,7 @@ impl MicTestControl {
         self.stopped.store(true, Ordering::Release);
         self.live_enabled.store(false, Ordering::Release);
         self.finish_recording.store(true, Ordering::Release);
+        self.gate_notify.notify_waiters();
         if let Ok(mut devices) = self.devices.lock() {
             devices.capture_epoch = devices.capture_epoch.wrapping_add(1);
             devices.bound_epoch = None;
@@ -210,6 +218,7 @@ impl MicTestControl {
             if !enabled || devices.previously_live {
                 devices.bound_epoch = None;
             }
+            self.gate_notify.notify_waiters();
         }
     }
 
@@ -2077,6 +2086,7 @@ mod tests {
                 )
                 .unwrap();
             let silence = factory.create_audio_track("route-rollback-silence", source.clone());
+            let (sending_silence, _) = tokio::sync::watch::channel(!live);
             let route = JoinControl::new();
             *route.capture.lock().unwrap() = Some(capture.clone());
             *route.local.lock().unwrap() = Some(LocalAudio {
@@ -2088,6 +2098,7 @@ mod tests {
                 source,
                 silence: silence.into(),
                 on_microphone: live,
+                sending_silence,
             });
 
             assert!(route.select_input("missing-route-fixture").is_err());

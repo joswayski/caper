@@ -1,27 +1,19 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-
-const DEFAULT_WIDTH = 280;
-const MIN_WIDTH = 220;
-const MAX_WIDTH = 440;
-const STORAGE_KEY = "caper:channel-sidebar-width";
-
-// Runs in the document head so server-rendered loading and hydrated content
-// use the same saved width, without waiting for React to mount.
-export const sidebarWidthScript = `try{const w=Number(localStorage.getItem('${STORAGE_KEY}'));if(w>=${MIN_WIDTH}&&w<=${MAX_WIDTH})document.documentElement.style.setProperty('--channel-sidebar-width',w+'px')}catch{}`;
+import { SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_STORAGE_KEY } from "../layout-scripts";
 
 export default function ChannelSidebar({ children }: { children: ReactNode }) {
   const panel = useRef<HTMLElement>(null);
-  const drag = useRef<{ x: number; width: number; last?: number; cursor: string; userSelect: string } | undefined>(
-    undefined,
-  );
+  const drag = useRef<
+    { x: number; width: number; last?: number; frame?: number; cursor: string; userSelect: string } | undefined
+  >(undefined);
   const [preference, setPreference] = useState<number>();
-  const [maximum, setMaximum] = useState(MAX_WIDTH);
+  const [maximum, setMaximum] = useState(SIDEBAR_MAX_WIDTH);
   const width = preference === undefined ? undefined : Math.min(preference, maximum);
 
   useLayoutEffect(() => {
     try {
-      const saved = Number(localStorage.getItem(STORAGE_KEY));
-      if (saved >= MIN_WIDTH && saved <= MAX_WIDTH) setPreference(saved);
+      const saved = Number(localStorage.getItem(SIDEBAR_STORAGE_KEY));
+      if (saved >= SIDEBAR_MIN_WIDTH && saved <= SIDEBAR_MAX_WIDTH) setPreference(saved);
     } catch {
       /* Storage may be unavailable in private browsing. */
     }
@@ -29,7 +21,7 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
     const measure = () => {
       if (window.innerWidth <= 760 || !room.clientWidth) return;
       const rail = room.querySelector(".space-rail")?.getBoundingClientRect().width ?? 0;
-      const max = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, room.clientWidth - rail - 320));
+      const max = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, room.clientWidth - rail - 320));
       setMaximum(max);
     };
     measure();
@@ -38,6 +30,7 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
     return () => {
       observer.disconnect();
       if (drag.current) {
+        if (drag.current.frame) cancelAnimationFrame(drag.current.frame);
         document.documentElement.style.cursor = drag.current.cursor;
         document.documentElement.style.userSelect = drag.current.userSelect;
         drag.current = undefined;
@@ -47,7 +40,7 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
 
   const save = (value: number) => {
     try {
-      localStorage.setItem(STORAGE_KEY, String(value));
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, String(value));
     } catch {
       /* Optional preference. */
     }
@@ -60,17 +53,24 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
     document.documentElement.style.setProperty("--channel-sidebar-width", `${value}px`);
     save(value);
   };
+  const clamp = (value: number) => Math.round(Math.max(SIDEBAR_MIN_WIDTH, Math.min(maximum, value)));
   const resize = (value: number, persist = true) => {
-    const next = Math.round(Math.max(MIN_WIDTH, Math.min(maximum, value)));
+    const next = clamp(value);
     setPreference(next);
     if (persist) publish(next);
     return next;
   };
   const endDrag = () => {
-    if (!drag.current) return;
-    if (drag.current.last !== undefined) publish(drag.current.last);
-    document.documentElement.style.cursor = drag.current.cursor;
-    document.documentElement.style.userSelect = drag.current.userSelect;
+    const current = drag.current;
+    if (!current) return;
+    if (current.frame) cancelAnimationFrame(current.frame);
+    if (current.last !== undefined) {
+      if (panel.current) panel.current.style.width = `${current.last}px`;
+      setPreference(current.last);
+      publish(current.last);
+    }
+    document.documentElement.style.cursor = current.cursor;
+    document.documentElement.style.userSelect = current.userSelect;
     drag.current = undefined;
   };
 
@@ -78,7 +78,7 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
     <aside
       ref={panel}
       className="people-panel"
-      style={{ width: width ?? `var(--channel-sidebar-width, ${DEFAULT_WIDTH}px)` }}
+      style={{ width: width ?? `var(--channel-sidebar-width, ${SIDEBAR_DEFAULT_WIDTH}px)` }}
     >
       <canvas className="nav-glow-sidebar" aria-hidden="true" />
       {children}
@@ -87,10 +87,10 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
         role="separator"
         aria-label="Channel sidebar width"
         aria-orientation="vertical"
-        aria-valuemin={MIN_WIDTH}
+        aria-valuemin={SIDEBAR_MIN_WIDTH}
         aria-valuemax={maximum}
-        aria-valuenow={width ?? DEFAULT_WIDTH}
-        aria-valuetext={`${width ?? DEFAULT_WIDTH} pixels`}
+        aria-valuenow={width ?? SIDEBAR_DEFAULT_WIDTH}
+        aria-valuetext={`${width ?? SIDEBAR_DEFAULT_WIDTH} pixels`}
         tabIndex={0}
         title="Drag to resize. Arrow keys to adjust. Double-click to reset."
         onPointerDown={(event) => {
@@ -107,7 +107,17 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
-          if (drag.current) drag.current.last = resize(drag.current.width + event.clientX - drag.current.x, false);
+          const current = drag.current;
+          if (!current) return;
+          current.last = clamp(current.width + event.clientX - current.x);
+          if (!current.frame) {
+            current.frame = requestAnimationFrame(() => {
+              if (!drag.current) return;
+              drag.current.frame = 0;
+              if (panel.current && drag.current.last !== undefined)
+                panel.current.style.width = `${drag.current.last}px`;
+            });
+          }
         }}
         onPointerUp={(event) => {
           endDrag();
@@ -116,12 +126,12 @@ export default function ChannelSidebar({ children }: { children: ReactNode }) {
         }}
         onPointerCancel={endDrag}
         onLostPointerCapture={endDrag}
-        onDoubleClick={() => resize(DEFAULT_WIDTH)}
+        onDoubleClick={() => resize(SIDEBAR_DEFAULT_WIDTH)}
         onKeyDown={(event) => {
           const sizes: Record<string, number> = {
-            ArrowLeft: (width ?? DEFAULT_WIDTH) - 10,
-            ArrowRight: (width ?? DEFAULT_WIDTH) + 10,
-            Home: MIN_WIDTH,
+            ArrowLeft: (width ?? SIDEBAR_DEFAULT_WIDTH) - 10,
+            ArrowRight: (width ?? SIDEBAR_DEFAULT_WIDTH) + 10,
+            Home: SIDEBAR_MIN_WIDTH,
             End: maximum,
           };
           const next = sizes[event.key];

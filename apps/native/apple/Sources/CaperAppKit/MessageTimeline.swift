@@ -309,7 +309,7 @@ enum PendingAction { case retry, edit, dismiss }
             focusedID = nil
             pendingFocus = nil
             selection.removeAll()
-            rows.values.forEach { $0.cancelArrivalMotion(); $0.removeFromSuperview() }
+            for row in rows.values { recycle(row) }
             rows.removeAll()
         }
         let ids = rowIDs
@@ -508,13 +508,8 @@ enum PendingAction { case retry, edit, dismiss }
             let retained = Set(needed.map { ids[$0] })
             for id in Array(rows.keys) where !retained.contains(id) {
                 guard let row = rows.removeValue(forKey: id) else { continue }
-                row.cancelArrivalMotion()
                 if row.body.selectedRange().length > 0 { selection[id] = (row.body.string, row.body.selectedRange()) }
-                row.removeFromSuperview()
-                if reusePool.count < Self.maxReusePool {
-                    row.prepareForReuse()
-                    reusePool.append(row)
-                }
+                recycle(row)
             }
             document.setFrameSize(NSSize(width: width, height: max(viewport, contentEnd)))
             // A conversation shorter than the pane rests on the composer, as
@@ -584,6 +579,14 @@ enum PendingAction { case retry, edit, dismiss }
             row.recede(still ? 1 : MessageRecede.progress(rowTop: row.frame.minY, restBottom: restBottom))
         }
         CATransaction.commit()
+    }
+
+    private func recycle(_ row: MessageCell) {
+        row.prepareForReuse()
+        row.removeFromSuperview()
+        if reusePool.count < Self.maxReusePool {
+            reusePool.append(row)
+        }
     }
 
     private func cell(at index: Int) -> MessageCell {
@@ -748,46 +751,19 @@ enum PendingAction { case retry, edit, dismiss }
     private weak var activeMenu: CaperMenu?
     private var canInteract = false
     private var canReact = true, canReply = true
-    private lazy var edited = NativeButton("(edited)") { [weak self] in
-        guard let self, let message = self.message else { return }
-        self.messageAction?(message, .history, self)
-    }
+    private var editedButton: NativeButton?
     private let reactionFailure = NativeStyle.label("", size: 11)
-    private lazy var retryReaction = NativeButton("Retry") { [weak self] in
-        guard let self, let message = self.message else { return }
-        self.messageAction?(message, .retryReaction, self)
-    }
-    private lazy var dismissReaction = NativeButton("Dismiss") { [weak self] in
-        guard let self, let message = self.message else { return }
-        self.messageAction?(message, .dismissReaction, self)
-    }
-    private lazy var pinnedBy: NativeButton = NativeButton("") { [weak self] in
-        guard let self, let message = self.message, !message.isDeleted, let pin = message.pin else { return }
-        self.openAuthor?(pin.author, self.pinnedBy)
-    }
-    private var pinHeight: CGFloat { pinnedBy.isHidden ? 0 : 22 }
+    private var retryReactionButton: NativeButton?
+    private var dismissReactionButton: NativeButton?
+    private var pinnedByButton: NativeButton?
+    private var pinHeight: CGFloat { pinnedByButton?.isHidden == false ? 22 : 0 }
     private let pinFailure = NativeStyle.label("", size: 11)
-    private lazy var retryPin = NativeButton("Retry") { [weak self] in
-        guard let self, let message = self.message else { return }
-        self.messageAction?(message, .retryPin, self)
-    }
-    private lazy var dismissPin = NativeButton("Dismiss") { [weak self] in
-        guard let self, let message = self.message else { return }
-        self.messageAction?(message, .dismissPin, self)
-    }
+    private var retryPinButton: NativeButton?
+    private var dismissPinButton: NativeButton?
     private let pendingFailure = NativeStyle.label("", size: 11)
-    private lazy var retrySend = NativeButton("Retry send") { [weak self] in
-        guard let self, let pending = self.pending else { return }
-        self.pendingAction?(pending, .retry)
-    }
-    private lazy var editPending = NativeButton("Edit") { [weak self] in
-        guard let self, let pending = self.pending else { return }
-        self.pendingAction?(pending, .edit)
-    }
-    private lazy var dismissPending = NativeButton("Dismiss") { [weak self] in
-        guard let self, let pending = self.pending else { return }
-        self.pendingAction?(pending, .dismiss)
-    }
+    private var retrySendButton: NativeButton?
+    private var editPendingButton: NativeButton?
+    private var dismissPendingButton: NativeButton?
     private var pinPending = false
     private var layoutWidth: CGFloat = 0
     private var compact: Bool { layoutWidth < 260 }
@@ -812,11 +788,8 @@ enum PendingAction { case retry, edit, dismiss }
     var makeReply: ((ChatMessage) -> AppKitAttachmentSurface?)?
     var makePendingReply: ((PendingMessage) -> AppKitAttachmentSurface?)?
     private var quoteHeight: CGFloat = 0
-    private lazy var thread = NativeButton("") { [weak self] in
-        guard let self, let message = self.message else { return }
-        self.messageAction?(message, .openThread, self)
-    }
-    private var threadHeight: CGFloat { thread.isHidden ? 0 : 32 }
+    private var threadButton: NativeButton?
+    private var threadHeight: CGFloat { threadButton?.isHidden == false ? 32 : 0 }
     var heightChanged: (() -> Void)?
     private var attachmentHeight: CGFloat = 0
     private let day = NativeStyle.label("", size: 10, bold: true)
@@ -849,7 +822,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var blockedRun: BlockedRun?
     private var revealedBlocked = false
     private var toggleBlocked: (() -> Void)?
-    private lazy var blockedToggle = NativeButton("") { [weak self] in self?.toggleBlocked?() }
+    private var blockedToggleButton: NativeButton?
     private var reactions: [NativeButton] = []
     private var message: ChatMessage?
     /// Spoiler groups the reader revealed in this row (not persisted).
@@ -915,12 +888,6 @@ enum PendingAction { case retry, edit, dismiss }
         jumpTint.opacity = 0; jumpBar.opacity = 0
         blockedBar.backgroundColor = NativeStyle.border.cgColor
         blockedBar.isHidden = true
-        blockedToggle.alignment = .left; blockedToggle.font = NativeStyle.font(12, bold: true)
-        blockedToggle.contentInset(10)
-        blockedToggle.contentTintColor = NativeStyle.accent
-        blockedToggle.layer?.backgroundColor = NSColor.clear.cgColor
-        blockedToggle.setAccessibilityIdentifier("blocked-run-toggle")
-        blockedToggle.isHidden = true
         [blockedBar, mentionTint, jumpTint, hoverTint, mentionBar, jumpBar, dayLeading, dayTrailing, unreadLeading, unreadTrailing].forEach { layer?.addSublayer($0) }
         body.isEditable = false; body.isSelectable = true
         body.isRichText = true; body.drawsBackground = false
@@ -938,30 +905,15 @@ enum PendingAction { case retry, edit, dismiss }
         authorAction.layer?.backgroundColor = NSColor.clear.cgColor
         avatarAction.layer?.backgroundColor = NSColor.clear.cgColor
         authorAction.profileFeedback = true; avatarAction.profileFeedback = true
-        edited.layer?.backgroundColor = NSColor.clear.cgColor
-        edited.font = NativeStyle.font(10); edited.contentTintColor = NativeStyle.muted
-        edited.isHidden = true
         reactionFailure.textColor = NativeStyle.error
         reactionFailure.maximumNumberOfLines = 2; reactionFailure.lineBreakMode = .byWordWrapping
-        pinnedBy.isHidden = true; pinnedBy.alignment = .left; pinnedBy.contentInset(6)
-        pinnedBy.font = NativeStyle.font(10); pinnedBy.contentTintColor = NativeStyle.muted
-        pinnedBy.layer?.backgroundColor = NSColor.clear.cgColor
-        pinnedBy.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
-        pinnedBy.imagePosition = .imageLeading
-        pinnedBy.hoverChanged = { [weak self] entered in
-            guard let self else { return }
-            if !entered { self.hoverAuthor?(nil, false, self.pinnedBy); return }
-            guard let message = self.message, !message.isDeleted, let pin = message.pin else { return }
-            self.hoverAuthor?(pin.author, true, self.pinnedBy)
-        }
+        reactionFailure.isHidden = true
         pinFailure.textColor = NativeStyle.error
         pinFailure.maximumNumberOfLines = 2; pinFailure.lineBreakMode = .byWordWrapping
+        pinFailure.isHidden = true
         pendingFailure.textColor = NativeStyle.error
         pendingFailure.maximumNumberOfLines = 2; pendingFailure.lineBreakMode = .byWordWrapping
-        for item in [pendingFailure, retrySend, editPending, dismissPending] { item.isHidden = true }
-        thread.isHidden = true; thread.alignment = .left; thread.contentInset(6)
-        thread.font = NativeStyle.font(11, bold: true); thread.contentTintColor = NativeStyle.accent
-        thread.layer?.backgroundColor = NSColor.clear.cgColor
+        pendingFailure.isHidden = true
         joinIcon.image = NSImage(systemSymbolName: "person.badge.plus", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         joinIcon.contentTintColor = NativeStyle.accentBright; joinIcon.imageScaling = .scaleNone
@@ -970,9 +922,8 @@ enum PendingAction { case retry, edit, dismiss }
             guard let self, let run = self.joinRun, run.people.indices.contains(index) else { return }
             self.openAuthor?(run.people[index].author, self.body)
         }
-        [body, author, adminBadge, guestBadge, timestamp, avatar, day, unread, authorAction, avatarAction, blockedToggle, edited, controls, joinIcon,
-            reactionFailure, retryReaction, dismissReaction, pinnedBy, pinFailure, retryPin, dismissPin,
-            pendingFailure, retrySend, editPending, dismissPending, thread].forEach { addSubview($0) }
+        [body, author, adminBadge, guestBadge, timestamp, avatar, day, unread, authorAction, avatarAction, controls, joinIcon,
+            reactionFailure, pinFailure, pendingFailure].forEach { addSubview($0) }
         controls.action = { [weak self] action, anchor in
             guard let self, let message = self.message else { return }
             self.messageAction?(message, action, anchor)
@@ -992,6 +943,192 @@ enum PendingAction { case retry, edit, dismiss }
         setAccessibilityCustomActions([messageActions])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit {
+        jumpFade?.cancel()
+    }
+
+    private func ensureEdited() -> NativeButton {
+        if let editedButton { return editedButton }
+        let button = NativeButton("(edited)") { [weak self] in
+            guard let self, let message = self.message else { return }
+            self.messageAction?(message, .history, self)
+        }
+        button.layer?.backgroundColor = NSColor.clear.cgColor
+        button.font = NativeStyle.font(10)
+        button.contentTintColor = NativeStyle.muted
+        button.isHidden = true
+        addSubview(button, positioned: .below, relativeTo: controls)
+        editedButton = button
+        return button
+    }
+
+    private func ensurePinnedBy() -> NativeButton {
+        if let pinnedByButton { return pinnedByButton }
+        let button = NativeButton("") { [weak self] in
+            guard let self, let message = self.message, !message.isDeleted, let pin = message.pin, let anchor = self.pinnedByButton else { return }
+            self.openAuthor?(pin.author, anchor)
+        }
+        button.isHidden = true; button.alignment = .left; button.contentInset(6)
+        button.font = NativeStyle.font(10); button.contentTintColor = NativeStyle.muted
+        button.layer?.backgroundColor = NSColor.clear.cgColor
+        button.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.hoverChanged = { [weak self] entered in
+            guard let self, let anchor = self.pinnedByButton else { return }
+            if !entered { self.hoverAuthor?(nil, false, anchor); return }
+            guard let message = self.message, !message.isDeleted, let pin = message.pin else { return }
+            self.hoverAuthor?(pin.author, true, anchor)
+        }
+        addSubview(button, positioned: .below, relativeTo: controls)
+        pinnedByButton = button
+        return button
+    }
+
+    private func ensureThread() -> NativeButton {
+        if let threadButton { return threadButton }
+        let button = NativeButton("") { [weak self] in
+            guard let self, let message = self.message else { return }
+            self.messageAction?(message, .openThread, self)
+        }
+        button.isHidden = true; button.alignment = .left; button.contentInset(6)
+        button.font = NativeStyle.font(11, bold: true); button.contentTintColor = NativeStyle.accent
+        button.layer?.backgroundColor = NSColor.clear.cgColor
+        addSubview(button, positioned: .below, relativeTo: controls)
+        threadButton = button
+        return button
+    }
+
+    private func ensureBlockedToggle() -> NativeButton {
+        if let blockedToggleButton { return blockedToggleButton }
+        let button = NativeButton("") { [weak self] in self?.toggleBlocked?() }
+        button.alignment = .left; button.font = NativeStyle.font(12, bold: true)
+        button.contentInset(10)
+        button.contentTintColor = NativeStyle.accent
+        button.layer?.backgroundColor = NSColor.clear.cgColor
+        button.setAccessibilityIdentifier("blocked-run-toggle")
+        button.isHidden = true
+        addSubview(button, positioned: .below, relativeTo: controls)
+        blockedToggleButton = button
+        return button
+    }
+
+    private func ensureReactionFailureControls() -> (retry: NativeButton, dismiss: NativeButton) {
+        if let retry = retryReactionButton, let dismiss = dismissReactionButton { return (retry, dismiss) }
+        let retry = NativeButton("Retry") { [weak self] in
+            guard let self, let message = self.message else { return }
+            self.messageAction?(message, .retryReaction, self)
+        }
+        let dismiss = NativeButton("Dismiss") { [weak self] in
+            guard let self, let message = self.message else { return }
+            self.messageAction?(message, .dismissReaction, self)
+        }
+        retry.isHidden = true; dismiss.isHidden = true
+        addSubview(retry, positioned: .below, relativeTo: controls)
+        addSubview(dismiss, positioned: .below, relativeTo: controls)
+        retryReactionButton = retry; dismissReactionButton = dismiss
+        return (retry, dismiss)
+    }
+
+    private func ensurePinFailureControls() -> (retry: NativeButton, dismiss: NativeButton) {
+        if let retry = retryPinButton, let dismiss = dismissPinButton { return (retry, dismiss) }
+        let retry = NativeButton("Retry") { [weak self] in
+            guard let self, let message = self.message else { return }
+            self.messageAction?(message, .retryPin, self)
+        }
+        let dismiss = NativeButton("Dismiss") { [weak self] in
+            guard let self, let message = self.message else { return }
+            self.messageAction?(message, .dismissPin, self)
+        }
+        retry.isHidden = true; dismiss.isHidden = true
+        addSubview(retry, positioned: .below, relativeTo: controls)
+        addSubview(dismiss, positioned: .below, relativeTo: controls)
+        retryPinButton = retry; dismissPinButton = dismiss
+        return (retry, dismiss)
+    }
+
+    private func ensurePendingFailureControls() -> (retry: NativeButton, edit: NativeButton, dismiss: NativeButton) {
+        if let retry = retrySendButton, let edit = editPendingButton, let dismiss = dismissPendingButton { return (retry, edit, dismiss) }
+        let retry = NativeButton("Retry send") { [weak self] in
+            guard let self, let pending = self.pending else { return }
+            self.pendingAction?(pending, .retry)
+        }
+        let edit = NativeButton("Edit") { [weak self] in
+            guard let self, let pending = self.pending else { return }
+            self.pendingAction?(pending, .edit)
+        }
+        let dismiss = NativeButton("Dismiss") { [weak self] in
+            guard let self, let pending = self.pending else { return }
+            self.pendingAction?(pending, .dismiss)
+        }
+        retry.isHidden = true; edit.isHidden = true; dismiss.isHidden = true
+        addSubview(retry, positioned: .below, relativeTo: controls)
+        addSubview(edit, positioned: .below, relativeTo: controls)
+        addSubview(dismiss, positioned: .below, relativeTo: controls)
+        retrySendButton = retry; editPendingButton = edit; dismissPendingButton = dismiss
+        return (retry, edit, dismiss)
+    }
+
+    /// Resets every piece of row state before returning to the timeline reuse pool.
+    func prepareForReuse() {
+        cancelArrivalMotion()
+        alphaValue = 1
+        layer?.setAffineTransform(.identity)
+        markJumpTarget(since: nil)
+        leaveJoin()
+        heightChanged = nil
+        message = nil; linkCards = []; revealedSpoilers = []
+        pending = nil; pendingAuthor = nil; pendingErrorText = nil
+        pendingRejected = false; pendingUploadFailed = false; pendingCanEdit = true
+        blockedRun = nil; revealedBlocked = false; toggleBlocked = nil
+        callLine = nil; grouped = false; continued = false; viewerID = nil
+        showsAdmin = false; showsGuest = false; pinPending = false
+        canInteract = false; canReact = true; canReply = true
+        layoutWidth = 0; joinTextHeight = 20; trackingRect = nil
+        hovered = false; menuOpen = false; actionActive = false; activeMenu = nil
+        controls.isHidden = true
+        controls.setMenuOpen(false); controls.setReactionPickerOpen(false)
+        controls.alphaValue = 0
+        body.isHidden = false
+        body.textStorage?.setAttributedString(NSAttributedString())
+        body.setSelectedRange(NSRange(location: 0, length: 0))
+        body.configureMentions([])
+        body.linkTextAttributes = [.foregroundColor: NativeStyle.link, .cursor: NSCursor.pointingHand]
+        body.setAccessibilityCustomActions([])
+        body.setAccessibilityIdentifier("")
+        author.stringValue = ""; author.isHidden = false
+        timestamp.stringValue = ""; timestamp.toolTip = nil; timestamp.isHidden = false
+        adminBadge.isHidden = true; guestBadge.isHidden = true
+        authorAction.isHidden = true; avatarAction.isHidden = true
+        avatar.update(name: "", avatarId: nil, picture: nil); avatar.isHidden = false
+        day.stringValue = ""; day.isHidden = true
+        unread.isHidden = true
+        joinIcon.isHidden = true
+        for face in joinFaces { face.isHidden = true; face.update(name: "", avatarId: nil, picture: nil) }
+        editedButton?.isHidden = true
+        pinnedByButton?.isHidden = true
+        threadButton?.isHidden = true
+        blockedToggleButton?.isHidden = true
+        reactionFailure.stringValue = ""; reactionFailure.isHidden = true
+        retryReactionButton?.isHidden = true; dismissReactionButton?.isHidden = true
+        pinFailure.stringValue = ""; pinFailure.isHidden = true
+        retryPinButton?.isHidden = true; dismissPinButton?.isHidden = true
+        pendingFailure.stringValue = ""; pendingFailure.isHidden = true
+        retrySendButton?.isHidden = true; editPendingButton?.isHidden = true; dismissPendingButton?.isHidden = true
+        reactions.forEach { $0.removeFromSuperview() }; reactions = []
+        attachments?.removeFromSuperview(); attachments = nil; attachmentHeight = 0
+        quote?.removeFromSuperview(); quote = nil; quoteHeight = 0
+        setAccessibilityLabel(nil)
+        setAccessibilityHelp(nil)
+        setAccessibilityIdentifier("")
+        setAccessibilityCustomActions([messageActions])
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer?.backgroundColor = NSColor.clear.cgColor
+        blockedBar.isHidden = true; mentionTint.isHidden = true; hoverTint.isHidden = true; mentionBar.isHidden = true
+        dayLeading.isHidden = true; dayTrailing.isHidden = true
+        unreadLeading.isHidden = true; unreadTrailing.isHidden = true
+        CATransaction.commit()
+        needsLayout = true
+    }
 
     /// A newly sent or received row fades in and rises smoothly from below with
     /// a brief vertical motion blur, easing out quickly without shifting layout.
@@ -1086,21 +1223,6 @@ enum PendingAction { case retry, edit, dismiss }
         layerUsesCoreImageFilters = false
     }
 
-    func prepareForReuse() {
-        cancelArrivalMotion()
-        markJumpTarget(since: nil)
-        leaveJoin()
-        clearHover()
-        quote?.removeFromSuperview(); quote = nil
-        attachments?.removeFromSuperview(); attachments = nil
-        reactions.forEach { $0.removeFromSuperview() }; reactions = []
-        message = nil; pending = nil; pendingAuthor = nil; blockedRun = nil; callLine = nil
-        linkCards = []; revealedSpoilers = []
-        body.setSelectedRange(NSRange(location: 0, length: 0))
-        alphaValue = 1
-        layer?.setAffineTransform(.identity)
-    }
-
     override func applyTheme() {
         super.applyTheme()
         dayLeading.backgroundColor = NativeStyle.border.cgColor
@@ -1177,15 +1299,16 @@ enum PendingAction { case retry, edit, dismiss }
         self.continued = false
         self.showsAdmin = author?.isAdmin == true
         self.showsGuest = author?.isGuest == true
-        blockedToggle.isHidden = true
+        blockedToggleButton?.isHidden = true
         body.isHidden = false
         controls.isHidden = true
         hovered = false; menuOpen = false; actionActive = false; activeMenu = nil
         controls.setMenuOpen(false); controls.setReactionPickerOpen(false)
-        edited.isHidden = true
-        thread.isHidden = true
-        pinnedBy.isHidden = true
-        for item in [reactionFailure, retryReaction, dismissReaction, pinFailure, retryPin, dismissPin] { item.isHidden = true }
+        editedButton?.isHidden = true
+        threadButton?.isHidden = true
+        pinnedByButton?.isHidden = true
+        reactionFailure.isHidden = true; retryReactionButton?.isHidden = true; dismissReactionButton?.isHidden = true
+        pinFailure.isHidden = true; retryPinButton?.isHidden = true; dismissPinButton?.isHidden = true
         reactions.forEach { $0.removeFromSuperview() }; reactions = []
         self.day.stringValue = day ?? ""
         self.day.isHidden = day == nil
@@ -1219,12 +1342,19 @@ enum PendingAction { case retry, edit, dismiss }
         )
         pendingFailure.isHidden = error == nil
         pendingFailure.stringValue = error.map { uploadFailed ? $0 : "\(rejected ? "Not sent." : "Not confirmed yet.") \($0)" } ?? ""
-        retrySend.title = uploadFailed ? "Retry" : "Retry send"
-        retrySend.isHidden = error == nil || rejected
-        editPending.isHidden = error == nil || !rejected || pending.gif != nil
-        editPending.isEnabled = canEdit
-        editPending.toolTip = canEdit ? nil : "Clear your current draft to edit this message."
-        dismissPending.isHidden = error == nil || !rejected
+        if error != nil {
+            let (retrySend, editPending, dismissPending) = ensurePendingFailureControls()
+            retrySend.title = uploadFailed ? "Retry" : "Retry send"
+            retrySend.isHidden = rejected
+            editPending.isHidden = !rejected || pending.gif != nil
+            editPending.isEnabled = canEdit
+            editPending.toolTip = canEdit ? nil : "Clear your current draft to edit this message."
+            dismissPending.isHidden = !rejected
+        } else {
+            retrySendButton?.isHidden = true
+            editPendingButton?.isHidden = true
+            dismissPendingButton?.isHidden = true
+        }
         needsLayout = true
     }
 
@@ -1265,7 +1395,8 @@ enum PendingAction { case retry, edit, dismiss }
         self.pendingRejected = false
         self.pendingUploadFailed = false
         self.pendingCanEdit = true
-        for item in [pendingFailure, retrySend, editPending, dismissPending] { item.isHidden = true }
+        pendingFailure.isHidden = true
+        retrySendButton?.isHidden = true; editPendingButton?.isHidden = true; dismissPendingButton?.isHidden = true
         self.message = message; self.grouped = grouped; self.continued = continued; self.viewerID = viewerID
         self.callLine = callLine
         self.linkCards = linkCards
@@ -1275,7 +1406,7 @@ enum PendingAction { case retry, edit, dismiss }
         self.showsAdmin = message.author.isAdmin
         self.showsGuest = message.author.isGuest
         blockedRun = nil; self.revealedBlocked = revealedBlocked
-        blockedToggle.isHidden = true; body.isHidden = false
+        blockedToggleButton?.isHidden = true; body.isHidden = false
         setAccessibilityIdentifier("message-row-\(message.id)")
         // No hover toolbar, menu or actions on a call record.
         controls.isHidden = callLine != nil
@@ -1284,32 +1415,60 @@ enum PendingAction { case retry, edit, dismiss }
         if callLine != nil { hovered = false; menuOpen = false; actionActive = false; activeMenu = nil }
         controls.configure(message, canInteract: canInteract, viewerID: viewerID, canReact: canReact, canReply: canReply)
         updateControlsVisibility()
-        thread.isHidden = inThread || callLine != nil || (message.threadRootId == nil && (message.thread?.replyCount ?? 0) == 0)
-        let count = message.thread?.replyCount ?? 0
-        thread.title = message.threadRootId != nil ? "View thread" : "\(count) \(count == 1 ? "reply" : "replies")"
-        thread.setAccessibilityLabel(thread.title)
-        thread.setAccessibilityIdentifier("thread-summary-\(message.id)")
-        edited.isHidden = !Self.showsEdited(message)
-        edited.setAccessibilityLabel("Message history")
-        edited.setAccessibilityIdentifier("message-history-\(message.id)")
+        let showsThread = !(inThread || callLine != nil || (message.threadRootId == nil && (message.thread?.replyCount ?? 0) == 0))
+        if showsThread {
+            let thread = ensureThread()
+            let count = message.thread?.replyCount ?? 0
+            thread.isHidden = false
+            thread.title = message.threadRootId != nil ? "View thread" : "\(count) \(count == 1 ? "reply" : "replies")"
+            thread.setAccessibilityLabel(thread.title)
+            thread.setAccessibilityIdentifier("thread-summary-\(message.id)")
+        } else {
+            threadButton?.isHidden = true
+        }
+        if Self.showsEdited(message) {
+            let edited = ensureEdited()
+            edited.isHidden = false
+            edited.setAccessibilityLabel("Message history")
+            edited.setAccessibilityIdentifier("message-history-\(message.id)")
+        } else {
+            editedButton?.isHidden = true
+        }
         reactionFailure.stringValue = reactionError ?? ""
-        for item in [reactionFailure, retryReaction, dismissReaction] { item.isHidden = message.isDeleted || reactionError == nil }
-        retryReaction.isEnabled = canInteract
-        retryReaction.setAccessibilityIdentifier("reaction-retry-\(message.id)")
-        dismissReaction.setAccessibilityIdentifier("reaction-dismiss-\(message.id)")
-        pinnedBy.isHidden = message.isDeleted || message.pin == nil
-        if let pin = message.pin {
+        let showsReactionFailure = !message.isDeleted && reactionError != nil
+        reactionFailure.isHidden = !showsReactionFailure
+        if showsReactionFailure {
+            let (retryReaction, dismissReaction) = ensureReactionFailureControls()
+            retryReaction.isHidden = false; dismissReaction.isHidden = false
+            retryReaction.isEnabled = canInteract
+            retryReaction.setAccessibilityIdentifier("reaction-retry-\(message.id)")
+            dismissReaction.setAccessibilityIdentifier("reaction-dismiss-\(message.id)")
+        } else {
+            retryReactionButton?.isHidden = true; dismissReactionButton?.isHidden = true
+        }
+        if !message.isDeleted, let pin = message.pin {
+            let pinnedBy = ensurePinnedBy()
+            pinnedBy.isHidden = false
             pinnedBy.title = "Pinned by \(pin.author.id == viewerID ? "you" : pin.author.name)"
             pinnedBy.setAccessibilityLabel("Open profile for \(pin.author.name)")
             pinnedBy.toolTip = pinnedBy.title
+            pinnedBy.setAccessibilityIdentifier("pinned-by-\(message.id)")
+        } else {
+            pinnedByButton?.isHidden = true
         }
-        pinnedBy.setAccessibilityIdentifier("pinned-by-\(message.id)")
         pinFailure.stringValue = pinError ?? ""
         pinFailure.setAccessibilityIdentifier("pin-error-\(message.id)")
-        for item in [pinFailure, retryPin, dismissPin] { item.isHidden = message.isDeleted || pinError == nil }
-        retryPin.isEnabled = canInteract && !pinPending
-        retryPin.setAccessibilityIdentifier("pin-retry-\(message.id)")
-        dismissPin.setAccessibilityIdentifier("pin-dismiss-\(message.id)")
+        let showsPinFailure = !message.isDeleted && pinError != nil
+        pinFailure.isHidden = !showsPinFailure
+        if showsPinFailure {
+            let (retryPin, dismissPin) = ensurePinFailureControls()
+            retryPin.isHidden = false; dismissPin.isHidden = false
+            retryPin.isEnabled = canInteract && !pinPending
+            retryPin.setAccessibilityIdentifier("pin-retry-\(message.id)")
+            dismissPin.setAccessibilityIdentifier("pin-dismiss-\(message.id)")
+        } else {
+            retryPinButton?.isHidden = true; dismissPinButton?.isHidden = true
+        }
         self.day.stringValue = day ?? ""
         self.day.isHidden = day == nil
         self.day.setAccessibilityIdentifier("date-\(message.id)")
@@ -1515,16 +1674,17 @@ enum PendingAction { case retry, edit, dismiss }
         authorAction.isHidden = true; avatarAction.isHidden = true
         adminBadge.isHidden = true; guestBadge.isHidden = true
         avatar.update(name: "", avatarId: nil, picture: nil)
-        controls.isHidden = true; edited.isHidden = true
+        controls.isHidden = true; editedButton?.isHidden = true
         hovered = false; menuOpen = false; actionActive = false; activeMenu = nil
         controls.setMenuOpen(false); controls.setReactionPickerOpen(false)
-        reactionFailure.isHidden = true; retryReaction.isHidden = true; dismissReaction.isHidden = true
-        pinnedBy.isHidden = true; pinFailure.isHidden = true; retryPin.isHidden = true; dismissPin.isHidden = true
-        pendingFailure.isHidden = true; retrySend.isHidden = true; editPending.isHidden = true; dismissPending.isHidden = true
+        reactionFailure.isHidden = true; retryReactionButton?.isHidden = true; dismissReactionButton?.isHidden = true
+        pinnedByButton?.isHidden = true; pinFailure.isHidden = true; retryPinButton?.isHidden = true; dismissPinButton?.isHidden = true
+        pendingFailure.isHidden = true; retrySendButton?.isHidden = true; editPendingButton?.isHidden = true; dismissPendingButton?.isHidden = true
         reactions.forEach { $0.removeFromSuperview() }; reactions = []
         attachments?.removeFromSuperview(); attachments = nil; attachmentHeight = 0
         quote?.removeFromSuperview(); quote = nil; quoteHeight = 0
-        thread.isHidden = true
+        threadButton?.isHidden = true
+        let blockedToggle = ensureBlockedToggle()
         blockedToggle.isHidden = false
         blockedToggle.title = "\(run.label) — \(run.revealed ? "Hide" : "Show")"
         blockedToggle.setAccessibilityLabel("\(run.revealed ? "Hide" : "Show") \(run.label)")
@@ -1558,16 +1718,16 @@ enum PendingAction { case retry, edit, dismiss }
         authorAction.isHidden = true; avatarAction.isHidden = true
         adminBadge.isHidden = true; guestBadge.isHidden = true
         avatar.update(name: "", avatarId: nil, picture: nil)
-        controls.isHidden = true; edited.isHidden = true; blockedToggle.isHidden = true
+        controls.isHidden = true; editedButton?.isHidden = true; blockedToggleButton?.isHidden = true
         hovered = false; menuOpen = false; actionActive = false; activeMenu = nil
         controls.setMenuOpen(false); controls.setReactionPickerOpen(false)
-        reactionFailure.isHidden = true; retryReaction.isHidden = true; dismissReaction.isHidden = true
-        pinnedBy.isHidden = true; pinFailure.isHidden = true; retryPin.isHidden = true; dismissPin.isHidden = true
-        pendingFailure.isHidden = true; retrySend.isHidden = true; editPending.isHidden = true; dismissPending.isHidden = true
+        reactionFailure.isHidden = true; retryReactionButton?.isHidden = true; dismissReactionButton?.isHidden = true
+        pinnedByButton?.isHidden = true; pinFailure.isHidden = true; retryPinButton?.isHidden = true; dismissPinButton?.isHidden = true
+        pendingFailure.isHidden = true; retrySendButton?.isHidden = true; editPendingButton?.isHidden = true; dismissPendingButton?.isHidden = true
         reactions.forEach { $0.removeFromSuperview() }; reactions = []
         attachments?.removeFromSuperview(); attachments = nil; attachmentHeight = 0
         quote?.removeFromSuperview(); quote = nil; quoteHeight = 0
-        thread.isHidden = true
+        threadButton?.isHidden = true
         joinIcon.isHidden = folded; body.isHidden = folded
         if !folded { ensureJoinFaces(min(run.people.count, Self.maxJoinFaces)) }
         for (index, face) in joinFaces.enumerated() {
@@ -1735,7 +1895,7 @@ enum PendingAction { case retry, edit, dismiss }
         guestBadge.isHidden = grouped || !showsGuest
         if blockedRun != nil {
             // The label stays 18 points in, padded 10 inside its hover wash.
-            blockedToggle.frame = NSRect(x: 8, y: inset + 4, width: bounds.width - 26, height: 36)
+            blockedToggleButton?.frame = NSRect(x: 8, y: inset + 4, width: bounds.width - 26, height: 36)
             return
         }
         if joinRun != nil {
@@ -1754,7 +1914,9 @@ enum PendingAction { case retry, edit, dismiss }
         let textWidth = max(40, bounds.width - textInset - 20)
         // "Pinned by" and the reply count keep their text on the message's
         // edge; their hover washes fit the text and pad it 6 points each side.
-        pinnedBy.frame = NSRect(x: textInset - 6, y: contentInset, width: min(textWidth + 6, ceil(pinnedBy.cell?.cellSize.width ?? 0)), height: pinHeight)
+        if let pinnedByButton, !pinnedByButton.isHidden {
+            pinnedByButton.frame = NSRect(x: textInset - 6, y: contentInset, width: min(textWidth + 6, ceil(pinnedByButton.cell?.cellSize.width ?? 0)), height: pinHeight)
+        }
         quote?.frame = NSRect(x: 20, y: contentInset + pinHeight, width: max(40, bounds.width - 40), height: quoteHeight)
         let messageTop = contentInset + pinHeight + quoteHeight
         avatar.frame = NSRect(x: 20, y: messageTop + 4, width: 36, height: 36)
@@ -1794,37 +1956,47 @@ enum PendingAction { case retry, edit, dismiss }
         let footer = attachmentHeight + reactionHeight + failureHeight + threadHeight
         let top = textTop
         body.frame = NSRect(x: textInset, y: top, width: textWidth, height: max(0, bounds.height - top - footer - bottomPadding))
-        edited.frame = editedFrame(width: textWidth).map { $0.frame.offsetBy(dx: body.frame.minX, dy: body.frame.minY) } ?? .zero
+        if let editedButton, !editedButton.isHidden {
+            editedButton.frame = editedFrame(width: textWidth).map { $0.frame.offsetBy(dx: body.frame.minX, dy: body.frame.minY) } ?? .zero
+        }
         attachments?.frame = NSRect(x: textInset, y: body.frame.maxY, width: textWidth, height: attachmentHeight)
         for (reaction, frame) in zip(reactions, reactionFrames) {
             reaction.frame = frame.offsetBy(dx: textInset, dy: bounds.height - failureHeight - threadHeight - reactionHeight - bottomPadding + 4)
             // Web's reaction chip is a pill.
             reaction.layer?.cornerRadius = frame.height / 2
         }
-        thread.frame = NSRect(x: textInset - 6, y: bounds.height - threadHeight - bottomPadding + 4,
-                              width: min(textWidth + 6, ceil(thread.cell?.cellSize.width ?? 0)), height: 28)
+        if let threadButton, !threadButton.isHidden {
+            threadButton.frame = NSRect(x: textInset - 6, y: bounds.height - threadHeight - bottomPadding + 4,
+                                        width: min(textWidth + 6, ceil(threadButton.cell?.cellSize.width ?? 0)), height: 28)
+        }
         reactionFailure.frame = NSRect(x: textInset, y: bounds.height - failureHeight - threadHeight - bottomPadding + 4, width: textWidth, height: 30)
-        retryReaction.frame = NSRect(x: textInset, y: reactionFailure.frame.maxY + 4, width: 58, height: 24)
-        dismissReaction.frame = NSRect(x: stackedRecovery ? textInset : textInset + 64, y: retryReaction.frame.minY + (stackedRecovery ? 28 : 0), width: 68, height: 24)
+        if let retryReactionButton, let dismissReactionButton, !reactionFailure.isHidden {
+            retryReactionButton.frame = NSRect(x: textInset, y: reactionFailure.frame.maxY + 4, width: 58, height: 24)
+            dismissReactionButton.frame = NSRect(x: stackedRecovery ? textInset : textInset + 64, y: retryReactionButton.frame.minY + (stackedRecovery ? 28 : 0), width: 68, height: 24)
+        }
         pinFailure.frame = NSRect(x: textInset, y: reactionFailure.frame.minY + reactionFailureHeight, width: textWidth, height: 30)
-        retryPin.frame = NSRect(x: textInset, y: pinFailure.frame.maxY + 4, width: 58, height: 24)
-        dismissPin.frame = NSRect(x: stackedRecovery ? textInset : textInset + 64, y: retryPin.frame.minY + (stackedRecovery ? 28 : 0), width: 68, height: 24)
+        if let retryPinButton, let dismissPinButton, !pinFailure.isHidden {
+            retryPinButton.frame = NSRect(x: textInset, y: pinFailure.frame.maxY + 4, width: 58, height: 24)
+            dismissPinButton.frame = NSRect(x: stackedRecovery ? textInset : textInset + 64, y: retryPinButton.frame.minY + (stackedRecovery ? 28 : 0), width: 68, height: 24)
+        }
         pendingFailure.frame = NSRect(x: textInset, y: pinFailure.frame.minY + pinFailureHeight, width: textWidth, height: 30)
-        let retryWidth = max(58, ceil(retrySend.cell?.cellSize.width ?? 76) + 12)
-        retrySend.frame = NSRect(x: textInset, y: pendingFailure.frame.maxY + 4, width: retryWidth, height: 24)
-        let editOriginX = retrySend.isHidden ? textInset : (stackedRecovery ? textInset : retrySend.frame.maxX + 6)
-        let editOriginY = retrySend.isHidden ? pendingFailure.frame.maxY + 4 : retrySend.frame.minY + (stackedRecovery ? 28 : 0)
-        editPending.frame = NSRect(x: editOriginX, y: editOriginY, width: 54, height: 24)
-        let dismissOriginX = editPending.isHidden ? textInset : (stackedRecovery ? textInset : editPending.frame.maxX + 6)
-        let dismissOriginY = editPending.isHidden ? editOriginY : editPending.frame.minY + (stackedRecovery ? 28 : 0)
-        dismissPending.frame = NSRect(x: dismissOriginX, y: dismissOriginY, width: 68, height: 24)
+        if let retrySendButton, let editPendingButton, let dismissPendingButton, !pendingFailure.isHidden {
+            let retryWidth = max(58, ceil(retrySendButton.cell?.cellSize.width ?? 76) + 12)
+            retrySendButton.frame = NSRect(x: textInset, y: pendingFailure.frame.maxY + 4, width: retryWidth, height: 24)
+            let editOriginX = retrySendButton.isHidden ? textInset : (stackedRecovery ? textInset : retrySendButton.frame.maxX + 6)
+            let editOriginY = retrySendButton.isHidden ? pendingFailure.frame.maxY + 4 : retrySendButton.frame.minY + (stackedRecovery ? 28 : 0)
+            editPendingButton.frame = NSRect(x: editOriginX, y: editOriginY, width: 54, height: 24)
+            let dismissOriginX = editPendingButton.isHidden ? textInset : (stackedRecovery ? textInset : editPendingButton.frame.maxX + 6)
+            let dismissOriginY = editPendingButton.isHidden ? editOriginY : editPendingButton.frame.minY + (stackedRecovery ? 28 : 0)
+            dismissPendingButton.frame = NSRect(x: dismissOriginX, y: dismissOriginY, width: 68, height: 24)
+        }
     }
 
     /// The (edited) button follows the last word as on web, in body
     /// coordinates, or starts its own line when the last line is full.
     private func editedFrame(width: CGFloat) -> (frame: NSRect, ownLine: Bool)? {
-        guard !edited.isHidden, let layoutManager = body.layoutManager, layoutManager.numberOfGlyphs > 0 else { return nil }
-        let size = NSSize(width: ceil(edited.cell?.cellSize.width ?? 44), height: 16)
+        guard let editedButton, !editedButton.isHidden, let layoutManager = body.layoutManager, layoutManager.numberOfGlyphs > 0 else { return nil }
+        let size = NSSize(width: ceil(editedButton.cell?.cellSize.width ?? 44), height: 16)
         let last = layoutManager.extraLineFragmentTextContainer != nil ? layoutManager.extraLineFragmentUsedRect
             : layoutManager.lineFragmentUsedRect(forGlyphAt: layoutManager.numberOfGlyphs - 1, effectiveRange: nil)
         // Lowered 4 points so the 10-point label sits on the 14-point text's baseline.
@@ -1875,14 +2047,19 @@ enum PendingAction { case retry, edit, dismiss }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         jumpTint.opacity = strength; jumpBar.opacity = strength; mentionTint.opacity = 1 - strength
         CATransaction.commit()
-        if strength > 0, jumpFade == nil {
-            jumpFade = Task { [weak self] in
-                while true {
-                    do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
-                    guard let self else { return }
-                    if self.paintJump() == 0 { self.jumpFade = nil; return }
+        if strength > 0 {
+            if jumpFade == nil {
+                jumpFade = Task { [weak self] in
+                    while true {
+                        do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                        guard let self else { return }
+                        if self.paintJump() == 0 { self.jumpFade = nil; return }
+                    }
                 }
             }
+        } else {
+            jumpFade?.cancel()
+            jumpFade = nil
         }
         return strength
     }

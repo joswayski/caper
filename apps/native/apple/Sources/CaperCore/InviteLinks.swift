@@ -269,12 +269,10 @@ public enum InviteLinks {
 
     /// RFC 3339 with or without (any number of) fractional digits.
     static func date(_ value: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value) { return date }
+        if let date = CaperDates.parseISO8601(value) { return date }
         guard let dot = value.firstIndex(of: ".") else { return nil }
         let tail = value[value.index(after: dot)...]
         let digits = tail.prefix { $0.isASCII && $0.isNumber }.count
-        return ISO8601DateFormatter().date(from: String(value[..<dot]) + String(tail.dropFirst(digits)))
+        return CaperDates.parseISO8601(String(value[..<dot]) + String(tail.dropFirst(digits)))
     }
 }

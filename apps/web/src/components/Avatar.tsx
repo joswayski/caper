@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { memo, useCallback, useRef, useSyncExternalStore } from "react";
 import { avatarUrl } from "../account/avatar";
 import { getRememberedAccount, subscribeAccount } from "../account/client";
 import { withPicture, type PersonPicture } from "../account/pictures";
@@ -16,25 +16,73 @@ export interface AvatarPerson extends PersonPicture {
   id?: string;
 }
 
+const noSubscribe = () => () => {};
+const getServerUndefined = () => undefined;
+
 /** Decorative; the adjacent account/member/author name supplies the label. */
-export default function Avatar({ person, name }: { person?: AvatarPerson | null; name: string }) {
-  const account = useSyncExternalStore(subscribeAccount, getRememberedAccount, () => undefined);
+const Avatar = memo(function Avatar({ person, name }: { person?: AvatarPerson | null; name: string }) {
   const personId = person?.id;
-  const latest = useSyncExternalStore(
-    subscribeProfiles,
-    () => (personId ? getProfiles().get(personId) : undefined),
-    () => (personId ? getServerProfiles().get(personId) : undefined),
+  const accountSnap = useRef<PersonPicture | undefined>(undefined);
+  const getAccountPicture = useCallback(() => {
+    if (!personId) return undefined;
+    const acc = getRememberedAccount();
+    if (!acc || acc.id !== personId) return undefined;
+    const prev = accountSnap.current;
+    if (
+      prev &&
+      prev.avatarId === acc.avatarId &&
+      prev.avatarAsset === acc.avatarAsset &&
+      prev.avatarUrl === acc.avatarUrl
+    )
+      return prev;
+    return (accountSnap.current = {
+      avatarId: acc.avatarId,
+      avatarAsset: acc.avatarAsset,
+      avatarUrl: acc.avatarUrl,
+    });
+  }, [personId]);
+  const accountPicture = useSyncExternalStore(
+    personId ? subscribeAccount : noSubscribe,
+    getAccountPicture,
+    getServerUndefined,
   );
-  const shown: AvatarPerson | null | undefined =
-    person?.id && person.id === account?.id
-      ? {
-          avatarId: account.avatarId ?? person.avatarId,
-          avatarAsset: account.avatarAsset,
-          avatarUrl: account.avatarUrl,
-        }
-      : person && latest
-        ? withPicture(person, latest)
-        : person;
+  const profileSnap = useRef<PersonPicture | undefined>(undefined);
+  const getProfilePicture = useCallback(() => {
+    if (!personId) return undefined;
+    const found = getProfiles().get(personId);
+    if (!found) return undefined;
+    const prev = profileSnap.current;
+    if (
+      prev &&
+      prev.avatarId === found.avatarId &&
+      prev.avatarAsset === found.avatarAsset &&
+      prev.avatarUrl === found.avatarUrl
+    )
+      return prev;
+    return (profileSnap.current = {
+      avatarId: found.avatarId,
+      avatarAsset: found.avatarAsset,
+      avatarUrl: found.avatarUrl,
+    });
+  }, [personId]);
+  const getServerProfilePicture = useCallback(
+    () => (personId ? getServerProfiles().get(personId) : undefined),
+    [personId],
+  );
+  const latest = useSyncExternalStore(
+    personId ? subscribeProfiles : noSubscribe,
+    getProfilePicture,
+    getServerProfilePicture,
+  );
+  const shown: AvatarPerson | null | undefined = accountPicture
+    ? {
+        avatarId: accountPicture.avatarId ?? person?.avatarId,
+        avatarAsset: accountPicture.avatarAsset,
+        avatarUrl: accountPicture.avatarUrl,
+      }
+    : person && latest
+      ? withPicture(person, latest)
+      : person;
   const url = avatarUrl(shown?.avatarId);
   return (
     <span
@@ -58,4 +106,6 @@ export default function Avatar({ person, name }: { person?: AvatarPerson | null;
       <Picture asset={shown?.avatarAsset} url={shown?.avatarUrl} />
     </span>
   );
-}
+});
+
+export default Avatar;

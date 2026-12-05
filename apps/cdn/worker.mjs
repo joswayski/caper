@@ -55,10 +55,15 @@ let cachedSigningKey;
 
 function signingKey(secret) {
   if (secret === cachedSigningSecret && cachedSigningKey) return cachedSigningKey;
-  const key = crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
-    "sign",
-    "verify",
-  ]);
+  const key = crypto.subtle
+    .importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"])
+    .catch((error) => {
+      if (cachedSigningKey === key) {
+        cachedSigningSecret = undefined;
+        cachedSigningKey = undefined;
+      }
+      throw error;
+    });
   cachedSigningSecret = secret;
   cachedSigningKey = key;
   return key;
@@ -233,19 +238,20 @@ export default {
     if (!ranged && request.method === "GET" && cache) {
       const hit = await cache.match(cacheKey);
       // A GIF cached before it was set to loop is fetched again.
-      if (hit && (hit.headers.get("content-type") !== "image/gif" || hit.headers.has("x-caper-gif-loop"))) {
-        if (etagMatches(request.headers.get("if-none-match"), hit.headers.get("etag"))) {
-          hit.body?.cancel?.().catch(() => {});
-          const headers = new Headers(hit.headers);
-          headers.set("cache-control", browserCache(expires, now));
-          headers.set("access-control-allow-origin", "*");
-          return new Response(null, { status: 304, headers });
+      if (hit) {
+        if (hit.headers.get("content-type") !== "image/gif" || hit.headers.has("x-caper-gif-loop")) {
+          if (etagMatches(request.headers.get("if-none-match"), hit.headers.get("etag"))) {
+            hit.body?.cancel?.().catch(() => {});
+            const headers = new Headers(hit.headers);
+            headers.set("cache-control", browserCache(expires, now));
+            headers.set("access-control-allow-origin", "*");
+            return new Response(null, { status: 304, headers });
+          }
+          const response = new Response(hit.body, hit);
+          response.headers.set("cache-control", browserCache(expires, now));
+          response.headers.set("access-control-allow-origin", "*");
+          return response;
         }
-        const response = new Response(hit.body, hit);
-        response.headers.set("cache-control", browserCache(expires, now));
-        response.headers.set("access-control-allow-origin", "*");
-        return response;
-      } else if (hit) {
         hit.body?.cancel?.().catch(() => {});
       }
     }

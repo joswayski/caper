@@ -260,6 +260,26 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
         return YES;
     }
 }
+- (void)releaseIdleDenoise {
+    if (_syntheticTest) { return; }
+    id<RTCAudioDeviceDelegate> delegate;
+    uint64_t lifecycle;
+    @synchronized (self) {
+        if (_terminating) { return; }
+        delegate = _delegate;
+        lifecycle = _lifecycle;
+    }
+    void (^releaseBlock)(void) = ^{
+        @synchronized (self) {
+            if (self->_delegate != delegate || self->_lifecycle != lifecycle || self->_terminating) { return; }
+            if (self->_inputUnit || self->_comparisonOwnsInput || self->_recording || self->_playing || self.isComparing) { return; }
+            CaperDenoisePipelineDestroy(self->_denoiser);
+            self->_denoiser = NULL;
+            self->_denoiserRate = 0;
+        }
+    };
+    if (delegate) { [delegate dispatchSync:releaseBlock]; } else { releaseBlock(); }
+}
 - (void)dealloc {
     [_listenerBox invalidate];
     void *listenerContext = (__bridge void *)_listenerBox;
@@ -271,9 +291,10 @@ static OSStatus CaperDefaultRouteChanged(AudioObjectID object, UInt32 count,
     if (_devicesListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, listenerContext); _devicesListener = NO; }
     _listenerBox = nil;
     [self disposeInput:YES]; [self disposeInput:NO];
+    free(_comparisonNatural); free(_comparisonEnhanced);
+    _comparisonNatural = NULL; _comparisonEnhanced = NULL;
     CaperDenoisePipelineDestroy(_denoiser);
-    free(_comparisonNatural); _comparisonNatural = NULL;
-    free(_comparisonEnhanced); _comparisonEnhanced = NULL;
+    _denoiser = NULL; _denoiserRate = 0;
 }
 + (NSArray<CaperAudioRoute *> *)inputRoutes { return CaperRoutes(YES); }
 + (NSArray<CaperAudioRoute *> *)outputRoutes { return CaperRoutes(NO); }
@@ -741,7 +762,7 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
     if (_devicesListener) { AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &devices, CaperDefaultRouteChanged, listenerContext); _devicesListener = NO; }
     _listenerBox = nil;
     [self disposeInput:YES]; [self disposeInput:NO];
-    @synchronized (self) { CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; }
+    @synchronized (self) { CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; _denoiserRate = 0; }
     _recording = NO; _playing = NO;
     _syntheticInputInitialized = NO; _syntheticOutputInitialized = NO;
     @synchronized (self) { _delegate = nil; }

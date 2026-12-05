@@ -1,5 +1,5 @@
 WITH visible AS (
-    SELECT c.id, c.space_id, COALESCE(cr.seq, dr.seq, 0) AS read_seq,
+    SELECT c.id, c.space_id, c.last_seq, COALESCE(cr.seq, dr.seq, 0) AS read_seq,
         (c.space_id IS NULL OR EXISTS(SELECT 1 FROM public.channel_joins j
             WHERE j.channel_id=c.id AND j.user_id=$1 AND j.deleted_at IS NULL)) AS joined,
         (COALESCE(co.muted_until>now(),false) OR COALESCE(so.muted_until>now(),false)) AS muted

@@ -159,7 +159,36 @@ function queueAccountSave<T>(send: () => Promise<T>): Promise<T> {
   return run;
 }
 
+function sameOverride(a: NotificationOverride | undefined, b: NotificationOverride | undefined) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.level === b.level &&
+    a.mutedUntil === b.mutedUntil &&
+    (a.voiceStarted ?? null) === (b.voiceStarted ?? null) &&
+    (a.hideMutedChannels ?? null) === (b.hideMutedChannels ?? null)
+  );
+}
+
+function sameState(a: NotificationState, b: NotificationState) {
+  if (a === b) return true;
+  if (
+    a.loaded !== b.loaded ||
+    a.level !== b.level ||
+    a.mobile !== b.mobile ||
+    a.voiceStarted !== b.voiceStarted ||
+    a.pausedUntil !== b.pausedUntil ||
+    a.overrides.size !== b.overrides.size
+  )
+    return false;
+  for (const [key, override] of a.overrides) {
+    if (!sameOverride(override, b.overrides.get(key))) return false;
+  }
+  return true;
+}
+
 function publish(next: NotificationState) {
+  if (sameState(state, next)) return;
   state = next;
   scheduleExpiry();
   for (const listener of listeners) listener();
@@ -219,7 +248,9 @@ function dropExpiredMutes() {
     if (override.mutedUntil && !isMuted(override.mutedUntil, now))
       put(overrides, key, { ...override, mutedUntil: null });
   }
-  publish({ ...state, overrides, pausedUntil: isMuted(state.pausedUntil, now) ? state.pausedUntil : null });
+  const next = { ...state, overrides, pausedUntil: isMuted(state.pausedUntil, now) ? state.pausedUntil : null };
+  if (sameState(state, next)) scheduleExpiry();
+  else publish(next);
 }
 
 /** Whether Do Not Disturb holds alerts back right now. */

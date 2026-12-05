@@ -201,6 +201,34 @@ function coloredRolesFor(roles: readonly RoleLike[]) {
   return cached;
 }
 
+/** Pre-indexed lookup for a space's colored roles, so per-member lookup is O(|member.roleIds|). */
+export function memberColorLookup(roles: readonly RoleLike[] | undefined) {
+  if (!roles?.length) return () => undefined as string | undefined;
+  const byId = new Map<string, { position: number; order: number; color: string }>();
+  for (let i = 0; i < roles.length; i++) {
+    const role = roles[i];
+    if (role.everyone) continue;
+    const color = roleColor(role.color);
+    if (color) byId.set(role.id, { position: role.position, order: i, color });
+  }
+  if (!byId.size) return () => undefined as string | undefined;
+  return (roleIds: readonly string[] | undefined): string | undefined => {
+    if (!roleIds?.length) return undefined;
+    let bestPosition = -Infinity;
+    let bestOrder = Infinity;
+    let bestColor: string | undefined;
+    for (const id of roleIds) {
+      const entry = byId.get(id);
+      if (entry && (entry.position > bestPosition || (entry.position === bestPosition && entry.order < bestOrder))) {
+        bestPosition = entry.position;
+        bestOrder = entry.order;
+        bestColor = entry.color;
+      }
+    }
+    return bestColor;
+  };
+}
+
 /** The color of the member's highest colored role, as CSS, or undefined. */
 export function memberColor(roleIds: readonly string[] | undefined, roles: readonly RoleLike[] | undefined) {
   if (!roleIds?.length || !roles?.length) return;
@@ -226,4 +254,29 @@ export function viewerRank(
   if (owner) return Number.POSITIVE_INFINITY;
   const held = new Set(roleIds);
   return Math.max(0, ...(roles ?? []).filter((role) => held.has(role.id)).map((role) => role.position));
+}
+
+/**
+ * Who may change what, from the viewer's space bits and rank: `@everyone` and
+ * roles below the viewer's highest role, granting only bits the viewer holds.
+ */
+export interface RoleAuthority {
+  bits: bigint;
+  rank: number;
+}
+
+export function canManageRoles(authority: RoleAuthority) {
+  return has(authority.bits, "MANAGE_ROLES");
+}
+
+export function canEditRole<T extends Pick<RoleLike, "everyone" | "position">>(authority: RoleAuthority, role: T) {
+  return canManageRoles(authority) && (role.everyone || role.position < authority.rank);
+}
+
+/** Roles this viewer may add to or take from a member. */
+export function assignableRoles<T extends Pick<RoleLike, "everyone" | "position">>(
+  authority: RoleAuthority,
+  roles: readonly T[],
+) {
+  return canManageRoles(authority) ? roles.filter((role) => !role.everyone && role.position < authority.rank) : [];
 }

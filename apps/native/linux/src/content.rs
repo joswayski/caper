@@ -7,6 +7,7 @@ use crate::rows::{Action, Handler};
 use caper_client::attachments::{frame_size, gallery, inline_source};
 use caper_client::model::{Attachment, AttachmentKind, AttachmentStatus, Embed, EmbedBlock};
 use gtk::{glib, pango, prelude::*};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A gallery's width, as desktop and web cap it.
@@ -382,20 +383,54 @@ fn inline_video(
         view();
     });
     if attachment.animated {
-        let holder_ref = holder.downgrade();
-        glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
-            let Some(holder) = holder_ref.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let animate =
-                gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations());
-            if animate && in_view(&holder) && crate::animate::visible(holder.upcast_ref()) {
-                play();
-            } else {
+        let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        let start_timer = {
+            let timer = timer.clone();
+            let play = play.clone();
+            let poster = poster.clone();
+            move |holder: &gtk::Box| {
+                if timer.borrow().is_some() {
+                    return;
+                }
+                let holder_ref = holder.downgrade();
+                let timer_ref = Rc::downgrade(&timer);
+                let play = play.clone();
+                let poster = poster.clone();
+                let id =
+                    glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
+                        let Some(holder) = holder_ref.upgrade() else {
+                            if let Some(timer) = timer_ref.upgrade() {
+                                *timer.borrow_mut() = None;
+                            }
+                            return glib::ControlFlow::Break;
+                        };
+                        let animate = gtk::Settings::default()
+                            .is_none_or(|settings| settings.is_gtk_enable_animations());
+                        if animate
+                            && in_view(&holder)
+                            && crate::animate::visible(holder.upcast_ref())
+                        {
+                            play();
+                        } else {
+                            poster();
+                        }
+                        glib::ControlFlow::Continue
+                    });
+                *timer.borrow_mut() = Some(id);
+            }
+        };
+        let stop_timer = {
+            let timer = timer.clone();
+            let poster = poster.clone();
+            move || {
+                if let Some(id) = timer.borrow_mut().take() {
+                    id.remove();
+                }
                 poster();
             }
-            glib::ControlFlow::Continue
-        });
+        };
+        holder.connect_map(move |holder| start_timer(holder));
+        holder.connect_unmap(move |_| stop_timer());
     }
     holder.upcast()
 }

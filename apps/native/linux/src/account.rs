@@ -547,6 +547,7 @@ impl App {
                 key,
                 String::new(),
                 Some(image),
+                None,
                 caper_client::pictures::DISPLAY_EDGE,
             );
         }
@@ -666,6 +667,7 @@ impl App {
                 asset,
                 account.avatar_url.clone().unwrap_or_default(),
                 Some(image),
+                None,
                 caper_client::pictures::DISPLAY_EDGE,
             );
         }

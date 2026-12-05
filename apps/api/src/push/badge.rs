@@ -111,44 +111,45 @@ pub(super) async fn sync_pending(workers: &Workers) -> Result<bool, ()> {
     if claimed.is_empty() {
         return Ok(false);
     }
-    let live_users: std::collections::HashSet<i64> = claimed
-        .iter()
-        .filter(|row| row.live && Platform::parse(&row.transport).is_some())
-        .map(|row| row.user_id)
-        .collect();
-    let badge_counts: std::collections::HashMap<i64, Result<i64, ()>> = stream::iter(live_users)
-        .map(
-            |user_id| async move { (user_id, count(&workers.pool, user_id).await.map_err(|_| ())) },
-        )
+    let user_ids: Vec<i64> = {
+        let mut seen = std::collections::HashSet::new();
+        claimed
+            .iter()
+            .filter(|item| item.live && Platform::parse(&item.transport).is_some())
+            .filter_map(|item| seen.insert(item.user_id).then_some(item.user_id))
+            .collect()
+    };
+    let counts: std::collections::HashMap<i64, Option<i64>> = stream::iter(user_ids)
+        .map(|user_id| async move { (user_id, count(&workers.pool, user_id).await.ok()) })
         .buffer_unordered(CONCURRENCY)
         .collect()
         .await;
     stream::iter(claimed)
         .for_each_concurrent(CONCURRENCY, |claimed| {
-            let cached = badge_counts.get(&claimed.user_id).copied();
+            let current = counts.get(&claimed.user_id).copied().flatten();
             async move {
-                sync(workers, &claimed, cached).await;
+                sync(workers, &claimed, current).await;
             }
         })
         .await;
     Ok(true)
 }
 
-async fn sync(workers: &Workers, claimed: &Claimed, cached_count: Option<Result<i64, ()>>) {
+async fn sync(workers: &Workers, claimed: &Claimed, current: Option<i64>) {
     let pool = &workers.pool;
     let platform = Platform::parse(&claimed.transport);
     let (outcome, count) = match (claimed.live, platform) {
-        (true, Some(platform)) => match cached_count.unwrap_or(Err(())) {
+        (true, Some(platform)) => match current {
             // Already showing it: nothing to send.
-            Ok(count) if Some(count) == claimed.badge_count => (Outcome::Delivered, Some(count)),
-            Ok(count) => (
+            Some(count) if Some(count) == claimed.badge_count => (Outcome::Delivered, Some(count)),
+            Some(count) => (
                 workers
                     .push
                     .send_badge(platform, &claimed.address, &claimed.app_id, count)
                     .await,
                 Some(count),
             ),
-            Err(()) => (
+            None => (
                 Outcome::Retry {
                     error: "badge count unavailable".into(),
                     after: None,

@@ -121,9 +121,6 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
             field.heightAnchor.constraint(equalToConstant: 42),
         ])
         observer.start { [weak self] in self?.render() }
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.renderResend() }
-        }
     }
 
     deinit { ticker?.invalidate() }
@@ -213,9 +210,21 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
 
     private func renderResend() {
         let state = NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
-        resend.isHidden = !codeStep || !state.allowed || model.loginAttemptsRemaining == 0
+        let visible = codeStep && state.allowed && model.loginAttemptsRemaining != 0
+        resend.isHidden = !visible
         resend.setTitle(state.label)
         resend.isEnabled = state.enabled && !model.busy
+        let needsTicker = visible && !state.enabled
+        if needsTicker {
+            if ticker == nil {
+                ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.renderResend() }
+                }
+            }
+        } else {
+            ticker?.invalidate()
+            ticker = nil
+        }
     }
 
     private func edited() {

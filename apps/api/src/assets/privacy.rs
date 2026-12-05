@@ -404,13 +404,20 @@ async fn publish_inner(
     name: Option<&str>,
     voice: bool,
 ) -> Result<i64, ApiError> {
-    let dir = tokio::task::spawn_blocking(tempfile::tempdir)
+    let directory = super::AsyncTempDir::new()
         .await
-        .map_err(|_| unavailable())?
-        .map_err(|_| unavailable())?
-        .keep();
-    let result = publish_in_dir(&dir, r2, key, expected, content_type, name, voice).await;
-    let _ = fs::remove_dir_all(&dir).await;
+        .map_err(|_| unavailable())?;
+    let result = publish_in_dir(
+        directory.path(),
+        r2,
+        key,
+        expected,
+        content_type,
+        name,
+        voice,
+    )
+    .await;
+    directory.remove().await;
     result
 }
 
@@ -597,5 +604,26 @@ mod tests {
         let largest = deadline(5 * 1024 * 1024 * 1024);
         assert!(largest > Duration::from_secs(380) && largest < MAX_DEADLINE);
         assert_eq!(deadline(i64::MAX), MAX_DEADLINE);
+    }
+
+    #[tokio::test]
+    async fn async_temp_dir_cleans_up_on_remove_and_on_drop() {
+        let dir = super::super::AsyncTempDir::new().await.unwrap();
+        let path = dir.path().to_path_buf();
+        assert!(path.exists());
+        dir.remove().await;
+        assert!(!path.exists());
+
+        let dropped = super::super::AsyncTempDir::new().await.unwrap();
+        let dropped_path = dropped.path().to_path_buf();
+        assert!(dropped_path.exists());
+        drop(dropped);
+        for _ in 0..50 {
+            if !dropped_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!dropped_path.exists());
     }
 }

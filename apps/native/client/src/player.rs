@@ -29,6 +29,8 @@ const CHUNK_SAMPLES: usize = 4096;
 /// About 1.4 s of audio and three frames are buffered ahead.
 const AUDIO_CHUNKS: usize = 32;
 const VIDEO_FRAMES: usize = 3;
+/// Samples accumulated locally before updating the shared playback clock.
+const PLAYED_BATCH: u64 = 256;
 const DEFAULT_FPS: f32 = 30.0;
 const MAX_FPS: f32 = 60.0;
 
@@ -261,7 +263,7 @@ impl Player {
         } else {
             session.clock_ms()
         };
-        let mut shown = None;
+        let mut shown: Option<Frame> = None;
         loop {
             if session.next.is_none() && !session.video_done {
                 match session.frames.try_recv() {
@@ -273,8 +275,10 @@ impl Player {
             match &session.next {
                 // Paused: show only the first frame at or after the seek.
                 Some(frame) if frame.pts_ms <= clock || (paused && !session.shown_any) => {
-                    if let Some(dropped) = shown.replace(session.next.take().unwrap()) {
-                        let _ = session.recycle.try_send(dropped.pixels);
+                    if let Some(frame) = session.next.take()
+                        && let Some(skipped) = shown.replace(frame)
+                    {
+                        let _ = session.recycle.try_send(skipped.pixels);
                     }
                     if paused {
                         break;
@@ -464,7 +468,7 @@ impl Audio {
             chunks,
             chunk: Vec::new(),
             at: 0,
-            pending_played: 0,
+            pending: 0,
             played: played.clone(),
             finished: finished.clone(),
         };
@@ -550,18 +554,23 @@ struct PcmSource {
     chunks: Receiver<Vec<f32>>,
     chunk: Vec<f32>,
     at: usize,
-    pending_played: u64,
+    pending: u64,
     played: Arc<AtomicU64>,
     finished: Arc<AtomicBool>,
 }
 
+impl PcmSource {
+    fn flush_played(&mut self) {
+        if self.pending > 0 {
+            self.played.fetch_add(self.pending, Ordering::Relaxed);
+            self.pending = 0;
+        }
+    }
+}
+
 impl Drop for PcmSource {
     fn drop(&mut self) {
-        if self.pending_played > 0 {
-            self.played
-                .fetch_add(self.pending_played, Ordering::Relaxed);
-            self.pending_played = 0;
-        }
+        self.flush_played();
     }
 }
 
@@ -570,11 +579,7 @@ impl Iterator for PcmSource {
 
     fn next(&mut self) -> Option<f32> {
         if self.at >= self.chunk.len() {
-            if self.pending_played > 0 {
-                self.played
-                    .fetch_add(self.pending_played, Ordering::Relaxed);
-                self.pending_played = 0;
-            }
+            self.flush_played();
             match self.chunks.try_recv() {
                 Ok(chunk) => {
                     self.chunk = chunk;
@@ -589,11 +594,9 @@ impl Iterator for PcmSource {
         }
         let sample = self.chunk.get(self.at).copied()?;
         self.at += 1;
-        self.pending_played += 1;
-        if self.pending_played >= 256 {
-            self.played
-                .fetch_add(self.pending_played, Ordering::Relaxed);
-            self.pending_played = 0;
+        self.pending += 1;
+        if self.pending >= PLAYED_BATCH || self.at >= self.chunk.len() {
+            self.flush_played();
         }
         Some(sample)
     }
@@ -656,7 +659,7 @@ mod tests {
             chunks,
             chunk: Vec::new(),
             at: 0,
-            pending_played: 0,
+            pending: 0,
             played: played.clone(),
             finished: finished.clone(),
         };

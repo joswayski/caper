@@ -33,6 +33,8 @@ pub struct ClickerState {
     pub dragging: bool,
     /// How many generators a store tap buys (not saved).
     pub buy_mode: BuyMode,
+    /// Snapshot of the last serialized state (excluding timestamp) written to disk.
+    last_saved: String,
 }
 
 fn storage_path() -> Option<PathBuf> {
@@ -67,6 +69,7 @@ impl ClickerState {
         let earned = game.apply_offline(now_ms());
         game.unlocked_easter_egg = true;
         save_game(&game);
+        let last_saved = game.serialize(0);
         let mut state = Self {
             game,
             squishy: SquishyCaper::new(!crate::files::motion()),
@@ -79,6 +82,7 @@ impl ClickerState {
             confirm_reset: false,
             dragging: false,
             buy_mode: BuyMode::One,
+            last_saved,
         };
         if earned >= 1.0 {
             state.set_banner(welcome_back(earned));
@@ -92,8 +96,13 @@ impl ClickerState {
         self.banner_at = Instant::now();
     }
 
-    pub fn save(&self) {
+    pub fn save(&mut self) {
+        let sig = self.game.serialize(0);
+        if sig == self.last_saved {
+            return;
+        }
         save_game(&self.game);
+        self.last_saved = sig;
     }
 
     pub fn press(&mut self, nx: f32, ny: f32) {

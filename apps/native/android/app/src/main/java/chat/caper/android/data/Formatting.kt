@@ -145,16 +145,16 @@ internal fun formattedMessage(text: String): FormattedMessage = recentFormats(te
 
 private fun parseFormattedMessage(text: String): FormattedMessage {
     val spans = CaperMobile.formatSpans(text)
-    var totalLen = 0
-    for (span in spans.indices step 3) totalLen += spans[span + 1] - spans[span]
-    val runs = mutableListOf<FormattedRun>()
-    val indices = IntArray(totalLen)
-    var pos = 0
+    var total = 0
+    for (span in spans.indices step 3) total += spans[span + 1] - spans[span]
+    val runs = ArrayList<FormattedRun>(spans.size / 3)
+    val indices = IntArray(total)
+    var cursor = 0
     for (span in spans.indices step 3) {
         val start = spans[span]
         val end = spans[span + 1]
         val style = spans[span + 2]
-        for (i in start until end) indices[pos++] = i
+        for (i in start until end) indices[cursor++] = i
         val value = text.substring(start, end)
         val last = runs.lastOrNull()
         if (last?.style == style) runs[runs.lastIndex] = last.copy(text = last.text + value)
@@ -197,13 +197,18 @@ internal data class FormatSelection(val text: String, val start: Int, val end: I
  * (shared/messages/composer.rs): an edit made elsewhere, such as an IME composition, ends it.
  */
 internal class FormatEditHistory {
-    private val snapshots = ArrayDeque<String>()
+    private val snapshots = LinkedHashSet<String>()
     private var pending = -1
     private var caret = -1
     private var left: String? = null
     fun remember(text: String) {
-        if (text !in snapshots) snapshots.addLast(text)
-        while (snapshots.size > 100) snapshots.removeFirst()
+        if (snapshots.add(text) && snapshots.size > 100) {
+            val iterator = snapshots.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            }
+        }
     }
     fun edit(previous: String, next: FormatSelection, restoringHistory: Boolean = false): FormatSelection {
         remember(previous)

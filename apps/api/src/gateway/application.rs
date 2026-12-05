@@ -142,8 +142,15 @@ impl Application {
 
     pub(super) fn registered(&self, topics: &std::collections::HashSet<String>) {
         for (id, feed) in self.channels.lock().unwrap().iter() {
-            feed.registered
-                .send_replace(topics.contains(&format!("{}:{id}", chat::TOPIC)));
+            let ready = topics.contains(&format!("{}:{id}", chat::TOPIC));
+            feed.registered.send_if_modified(|old| {
+                if *old == ready {
+                    false
+                } else {
+                    *old = ready;
+                    true
+                }
+            });
         }
     }
 
@@ -369,8 +376,12 @@ impl Identity {
 
     /// `check` then `channel_access`, in one round trip: chat subscribers run
     /// this for every delivered event, so it is the gateway's hottest query.
-    async fn check_channel(&self, state: &Gateway, channel: &str) -> Result<(), ApiError> {
-        let (session, access) = crate::spaces::session_channel_access(
+    async fn check_channel(
+        &self,
+        state: &Gateway,
+        channel: &str,
+    ) -> Result<crate::spaces::ChannelAccess, ApiError> {
+        let (session, access) = crate::spaces::session_channel_access_info(
             &state.chat.pool,
             self.hash.as_deref(),
             self.user,
@@ -380,10 +391,7 @@ impl Identity {
         if !session {
             return Err(unauthorized());
         }
-        if !access {
-            return Err(crate::spaces::not_found());
-        }
-        Ok(())
+        access.ok_or_else(crate::spaces::not_found)
     }
 }
 
@@ -424,12 +432,7 @@ pub(super) async fn upgrade(
     let hash = account_token(&headers)
         .map(|token| Sha256::digest(token.as_bytes()).to_vec())
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))?;
-    let user = session_user(&state.chat.pool, &hash).await?;
-    let external_id = sqlx::query_scalar("SELECT external_id FROM public.users WHERE id=$1")
-        .bind(user)
-        .fetch_one(&state.chat.pool)
-        .await
-        .map_err(|_| chat::unavailable())?;
+    let (user, external_id) = crate::spaces::session_user_identity(&state.chat.pool, &hash).await?;
     let identity = Identity {
         headers: Arc::new(headers),
         hash: Some(hash),
@@ -511,6 +514,14 @@ async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
+fn current_activity_age_ms(reported_at: tokio::time::Instant, reported_age_ms: u64) -> u64 {
+    reported_age_ms.saturating_add(reported_at.elapsed().as_millis().min(u64::MAX as u128) as u64)
+}
+
+fn can_accept_subscription(existing_count: usize, replaces_existing: bool, id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && (replaces_existing || existing_count < MAX_SUBSCRIPTIONS)
+}
+
 async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
     let (mut sink, mut source) = socket.split();
     let (out, mut queue) = mpsc::channel::<Value>(256);
@@ -540,8 +551,8 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
     let mut drain = state.drain.subscribe();
     let mut deadline = None;
     let mut budget = 60u32;
-    let mut activity_synced_at = tokio::time::Instant::now();
-    let mut activity_base_age_ms = state.application.idle_seconds.max(600).saturating_mul(1000);
+    let mut activity_reported_at = tokio::time::Instant::now();
+    let mut activity_reported_age_ms = state.application.idle_seconds.max(600).saturating_mul(1000);
     let _ = send(&out, json!({"type":"hello","idleTimeoutSeconds":state.application.idle_seconds.max(1),"serverTime":chrono::Utc::now().timestamp_millis()})).await;
     if *drain.borrow_and_update() {
         let _ = send(&out, json!({"type":"migrating"})).await;
@@ -562,10 +573,19 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
                 if last_heartbeat.elapsed() > Duration::from_secs(30) || identity.check(&state).await.is_err() { break; }
                 // A failed renewal is retried next tick inside the 40-second
                 // lease; only a refused session (too many) ends the socket.
-                let elapsed_ms = activity_synced_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                let activity_age_ms = activity_base_age_ms.saturating_add(elapsed_ms);
                 if let (Some(user), Some(presence)) = (&identity.external_id, &state.application.presence)
-                    && refused(presence.renew(user, &connection, activity_age_ms).await) { break; }
+                    && refused(
+                        presence
+                            .renew(
+                                user,
+                                &connection,
+                                current_activity_age_ms(activity_reported_at, activity_reported_age_ms),
+                            )
+                            .await,
+                    )
+                {
+                    break;
+                }
                 if send(&out, json!({"type":"heartbeat"})).await.is_err() { break; }
             }
             _ = commands.join_next(), if !commands.is_empty() => {}
@@ -580,11 +600,12 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
                 let Ok(frame) = serde_json::from_str::<Frame>(&text) else { break; };
                 match frame {
                     Frame::Heartbeat { activity_age_ms } | Frame::Activity { activity_age_ms } => {
-                        last_heartbeat = tokio::time::Instant::now();
+                        let now = tokio::time::Instant::now();
+                        last_heartbeat = now;
                         // Client activity is a hint, never an account/auth claim.
                         let age = activity_age_ms.min(86_400_000);
-                        activity_synced_at = tokio::time::Instant::now();
-                        activity_base_age_ms = age;
+                        activity_reported_at = now;
+                        activity_reported_age_ms = age;
                         if let (Some(user), Some(presence)) = (&identity.external_id, &state.application.presence)
                             && refused(presence.renew(user, &connection, age).await) { break; }
                     }
@@ -594,7 +615,13 @@ async fn serve(socket: WebSocket, state: Gateway, identity: Identity) {
                         // closed) sent its error; it must not hold one of the
                         // socket's slots until the client happens to reuse its ID.
                         subscriptions.retain(|_, task| !task.is_finished());
-                        if subscription.id.is_empty() || subscription.id.len() > 64 || subscriptions.len() >= MAX_SUBSCRIPTIONS { break; }
+                        if !can_accept_subscription(
+                            subscriptions.len(),
+                            subscriptions.contains_key(&subscription.id),
+                            &subscription.id,
+                        ) {
+                            break;
+                        }
                         if let Some(task) = subscriptions.remove(&subscription.id) { task.abort(); }
                         let state = state.clone(); let identity = identity.clone(); let out = out.clone();
                         let id = subscription.id.clone();
@@ -814,12 +841,11 @@ async fn replay(
     state: &Gateway,
     identity: &Identity,
     sub: &Subscribe,
+    access: crate::spaces::ChannelAccess,
     out: &mpsc::Sender<Value>,
     after: &mut i64,
 ) -> Result<(), ApiError> {
-    identity.check(state).await?;
     let channel = sub.channel_id.as_deref().ok_or_else(invalid)?;
-    let access = channel_access(&state.chat.pool, channel, identity.user).await?;
     if *after > access.last_seq || access.last_seq - *after > REPLAY_LIMIT {
         event(out, &sub.id, json!({"type":"resync_required"})).await?;
         return Err(invalid());
@@ -896,9 +922,10 @@ async fn chat_subscription(
         .map_err(|_| chat::unavailable())?
         .map_err(|_| chat::unavailable())?;
     let mut check = delayed_interval(Duration::from_secs(10));
-    let mut checked = tokio::time::Instant::now();
     let mut after = chat::cursor(sub.after.as_deref().unwrap_or("0"))?;
-    replay(state, identity, sub, out, &mut after).await?;
+    let access = identity.check_channel(state, channel).await?;
+    let mut checked = tokio::time::Instant::now();
+    replay(state, identity, sub, access, out, &mut after).await?;
     subscribed(out, &sub.id).await?;
     loop {
         tokio::select! {
@@ -908,24 +935,41 @@ async fn chat_subscription(
                     // progress can arrive many times a second per subscriber,
                     // so they reuse a check from the last second.
                     let ephemeral = chat::ephemeral(&payload);
-                    if !ephemeral || checked.elapsed() >= EPHEMERAL_RECHECK {
-                        identity.check_channel(state, channel).await?;
+                    let access = if !ephemeral || checked.elapsed() >= EPHEMERAL_RECHECK {
+                        let access = identity.check_channel(state, channel).await?;
                         checked = tokio::time::Instant::now();
-                    }
+                        Some(access)
+                    } else {
+                        None
+                    };
                     if ephemeral {
                         if sub.embeds || payload["type"] != "message.embeds" { event(out, &sub.id, payload).await?; }
                     }
                     else if let Some(seq) = payload["seq"].as_str().and_then(|s| s.parse::<i64>().ok()) {
                         if seq == after + 1 { event(out, &sub.id, crate::assets::sign_attachments(payload, state.chat.cdn.as_deref())).await?; after = seq; }
-                        else if seq > after { replay(state, identity, sub, out, &mut after).await?; }
+                        else if seq > after {
+                            let access = match access {
+                                Some(access) => access,
+                                None => identity.check_channel(state, channel).await?,
+                            };
+                            replay(state, identity, sub, access, out, &mut after).await?;
+                        }
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => replay(state, identity, sub, out, &mut after).await?,
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let access = identity.check_channel(state, channel).await?;
+                    checked = tokio::time::Instant::now();
+                    replay(state, identity, sub, access, out, &mut after).await?;
+                }
                 Err(_) => return Err(chat::unavailable()),
             },
             _ = heads.changed() => {
                 let head = *heads.borrow_and_update();
-                if head > after { replay(state, identity, sub, out, &mut after).await?; }
+                if head > after {
+                    let access = identity.check_channel(state, channel).await?;
+                    checked = tokio::time::Instant::now();
+                    replay(state, identity, sub, access, out, &mut after).await?;
+                }
             }
             _ = check.tick() => {
                 identity.check_channel(state, channel).await?;
@@ -942,7 +986,6 @@ async fn room(
 ) -> Result<AppState, ApiError> {
     let channel =
         channel.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    identity.check(state).await?;
     let mut room = state
         .application
         .state
@@ -971,7 +1014,6 @@ async fn media_subscription(
     let mut checked: Option<tokio::time::Instant> = Some(tokio::time::Instant::now());
     loop {
         if checked.is_none_or(|at| at.elapsed() >= EPHEMERAL_RECHECK) {
-            identity.check(state).await?;
             room.check_media_access().await?;
             checked = Some(tokio::time::Instant::now());
         }
@@ -1089,7 +1131,7 @@ async fn presence_subscription(
                     );
                     let missing: Vec<String> = ids
                         .iter()
-                        .zip(feeds.iter())
+                        .zip(&feeds)
                         .filter(|(_, feed)| feed.value.borrow().is_null())
                         .map(|(id, _)| id.clone())
                         .collect();

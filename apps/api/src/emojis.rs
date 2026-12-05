@@ -413,6 +413,7 @@ mod tests {
                 email: None,
                 username: Some(external_id.to_owned()),
                 display_name: Some(external_id.to_owned()),
+                country: None,
             },
             token_hash: Vec::new(),
         }

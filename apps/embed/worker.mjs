@@ -36,10 +36,15 @@ let cachedHmacKey;
 
 function hmac(secret) {
   if (secret === cachedHmacSecret && cachedHmacKey) return cachedHmacKey;
-  const key = crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
-    "sign",
-    "verify",
-  ]);
+  const key = crypto.subtle
+    .importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"])
+    .catch((error) => {
+      if (cachedHmacKey === key) {
+        cachedHmacSecret = undefined;
+        cachedHmacKey = undefined;
+      }
+      throw error;
+    });
   cachedHmacSecret = secret;
   cachedHmacKey = key;
   return key;
@@ -198,18 +203,18 @@ async function proxyImage(target, request, ctx) {
   }
   const type = contentType(upstream);
   const rawLength = upstream.headers.get("content-length");
-  const length = rawLength === null ? null : Number(rawLength);
+  const length = rawLength === null || rawLength.trim() === "" ? null : Number(rawLength);
   if (
     !upstream.ok ||
     !IMAGE_TYPES.has(type) ||
-    (length !== null && (!Number.isFinite(length) || length > MAX_IMAGE_BYTES))
+    (length !== null && (!Number.isFinite(length) || length < 0 || length > MAX_IMAGE_BYTES))
   ) {
     discard(upstream);
     return new Response(null, { status: upstream.ok ? 415 : 502, headers: { "cache-control": "no-store" } });
   }
   if (isHead) {
     discard(upstream);
-    return new Response(null, { headers: mediaHeaders(type, length || undefined) });
+    return new Response(null, { headers: mediaHeaders(type, length ? String(length) : undefined) });
   }
   if (!upstream.body) {
     return new Response(null, { status: 502, headers: { "cache-control": "no-store" } });
@@ -224,7 +229,7 @@ async function proxyImage(target, request, ctx) {
       },
     }),
   );
-  const response = new Response(limited, { headers: mediaHeaders(type, length || undefined) });
+  const response = new Response(limited, { headers: mediaHeaders(type, length ? String(length) : undefined) });
   // Both known-length and chunked images are size-bounded by `limited` above.
   if (cache && (length === null || length <= MAX_IMAGE_BYTES)) {
     const copy = response.clone();

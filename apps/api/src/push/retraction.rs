@@ -101,18 +101,23 @@ pub(super) async fn retract_pending(workers: &Workers) -> Result<bool, ()> {
     if claimed.is_empty() {
         return Ok(false);
     }
-    let apns_users: std::collections::HashSet<i64> = claimed
-        .iter()
-        .filter(|row| {
-            row.device_live
-                && matches!(
-                    Platform::parse(&row.transport),
-                    Some(Platform::Apns | Platform::ApnsSandbox)
-                )
-        })
-        .map(|row| row.recipient_id)
-        .collect();
-    let badge_counts: std::collections::HashMap<i64, Option<i64>> = stream::iter(apns_users)
+    let now = Utc::now();
+    let apns_recipients: Vec<i64> = {
+        let mut seen = std::collections::HashSet::new();
+        claimed
+            .iter()
+            .filter(|item| {
+                item.device_live
+                    && now < item.created_at + LIFETIME
+                    && matches!(
+                        Platform::parse(&item.transport),
+                        Some(Platform::Apns | Platform::ApnsSandbox)
+                    )
+            })
+            .filter_map(|item| seen.insert(item.recipient_id).then_some(item.recipient_id))
+            .collect()
+    };
+    let counts: std::collections::HashMap<i64, Option<i64>> = stream::iter(apns_recipients)
         .map(|user_id| async move {
             (
                 user_id,
@@ -124,9 +129,9 @@ pub(super) async fn retract_pending(workers: &Workers) -> Result<bool, ()> {
         .await;
     stream::iter(claimed)
         .for_each_concurrent(CONCURRENCY, |claimed| {
-            let badge = badge_counts.get(&claimed.recipient_id).copied().flatten();
+            let badge_count = counts.get(&claimed.recipient_id).copied().flatten();
             async move {
-                let outcome = attempt(workers, &claimed, badge).await;
+                let outcome = attempt(workers, &claimed, badge_count).await;
                 record(workers, &claimed, outcome).await;
             }
         })

@@ -326,6 +326,8 @@ public final class VoiceClient {
     #if os(iOS)
     private var audioObservers: [NSObjectProtocol] = []
     private var audioCleanup: Task<Void, Never>?
+    #elseif os(macOS)
+    private var macAudioCleanup: Task<Void, Never>?
     #endif
 
     public convenience init(api: APIClient) {
@@ -1187,6 +1189,7 @@ public final class VoiceClient {
             oldMicrophone?.isEnabled = false
             oldRemoteAudio.forEach { $0.isEnabled = false }
             oldPeer?.close()
+            audioDevice.releaseIdleDenoise()
             let audio = RTCAudioSession.sharedInstance()
             audio.lockForConfiguration()
             try? audio.setActive(false)
@@ -1212,6 +1215,16 @@ public final class VoiceClient {
         remoteVideoByMID = [:]; kindByMID = [:]; lastSnapshot = nil
         #if !os(iOS)
         let oldPeer = peer, oldMicrophone = microphone, oldRemoteAudio = remoteAudio
+        #if os(macOS)
+        let previousCleanup = macAudioCleanup
+        macAudioCleanup = Task.detached(priority: .userInitiated) { [audioDevice] in
+            await previousCleanup?.value
+            oldMicrophone?.isEnabled = false
+            oldRemoteAudio.forEach { $0.isEnabled = false }
+            oldPeer?.close()
+            audioDevice.releaseIdleDenoise()
+        }
+        #else
         if oldPeer != nil || oldMicrophone != nil || !oldRemoteAudio.isEmpty {
             Task.detached(priority: .userInitiated) {
                 oldMicrophone?.isEnabled = false
@@ -1219,6 +1232,7 @@ public final class VoiceClient {
                 oldPeer?.close()
             }
         }
+        #endif
         #endif
         peer = nil; delegate = nil; microphone = nil
         remoteAudio = []; remoteAudioByMID = [:]; participantByMID = [:]
@@ -1379,19 +1393,33 @@ public final class VoiceClient {
         if phase == .idle || phase == .failed {
             do { try activateAudioSession() } catch { return false }
         }
+        #elseif os(macOS)
+        let attempt = generation
+        while let cleanup = macAudioCleanup {
+            await cleanup.value
+            if macAudioCleanup == cleanup { macAudioCleanup = nil }
+        }
+        guard generation == attempt else { return false }
         #endif
         let device = audioDevice
         let ready = await Task.detached(priority: .userInitiated) { device.prepareDenoise() }.value
-        #if os(iOS)
-        if !ready { releaseIdleAudioPreparation() }
-        #endif
+        if !ready {
+            #if os(iOS)
+            releaseIdleAudioPreparation()
+            #else
+            audioDevice.releaseIdleDenoise()
+            #endif
+        }
         return ready
     }
 
     #if os(iOS)
     func releaseIdleAudioPreparation() {
         guard audioCleanup == nil else { return }
-        if (phase == .idle || phase == .failed) && comparisonGeneration == nil { deactivateAudioSession() }
+        if (phase == .idle || phase == .failed) && comparisonGeneration == nil {
+            audioDevice.releaseIdleDenoise()
+            deactivateAudioSession()
+        }
     }
     #endif
 
@@ -1408,6 +1436,8 @@ public final class VoiceClient {
                   audioDevice.beginComparison() else {
                 #if os(iOS)
                 releaseIdleAudioPreparation()
+                #else
+                audioDevice.releaseIdleDenoise()
                 #endif
                 return nil
             }

@@ -62,14 +62,11 @@ pub(crate) async fn joined(state: &AppState, participant: Uuid) -> Result<(), Ap
         .fetch_all(&mut *tx)
         .await
         .map_err(super::database_error)?;
-        // When backed by Valkey, intersect with the active-rooms set (1 SMEMBERS)
-        // instead of issuing HGETALL for every idle text/voice channel in the space.
-        if let Some(store) = &state.store
-            && let Ok(active) = store.active_channels().await
-        {
-            let active: std::collections::HashSet<String> = active.into_iter().collect();
-            channels.retain(|channel| active.contains(channel));
-        }
+        // Intersect with rooms that actually have active participants so spaces
+        // with many quiet channels don't HGETALL each one under the space lock.
+        let active: std::collections::HashSet<String> =
+            state.active_media_channels().await?.into_iter().collect();
+        channels.retain(|channel| active.contains(channel));
         let mut reads = futures_util::stream::iter(channels)
             .map(|channel| {
                 let mut room = state.clone();

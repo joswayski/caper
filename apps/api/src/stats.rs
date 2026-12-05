@@ -341,18 +341,19 @@ async fn record_squishes(
     let pool = state.database.as_ref().ok_or_else(unavailable)?;
     // Optional session: signed-in callers credit both the global client total
     // and their own per-account counter; signed-out callers still count globally.
-    let user_id = match crate::account_token(&headers) {
+    let principal = match crate::account_token(&headers) {
         Some(token) => match state
             .auth
             .authenticate(token, state.database.as_ref())
             .await
         {
-            Ok(principal) => Some(principal.user.id),
+            Ok(principal) => Some(principal),
             Err(error) if error.status == StatusCode::UNAUTHORIZED => None,
             Err(error) => return Err(error),
         },
         None => None,
     };
+    let user_id = principal.as_ref().map(|p| p.user.id);
     let rate_key = match user_id {
         Some(id) => RateKey::User(id),
         None => {
@@ -376,8 +377,10 @@ async fn record_squishes(
     let country = crate::request_country(&headers);
     // Using the app counts as using it from somewhere: an account without a
     // country gets one here too, with its earlier squishes, before this batch.
-    if let (Some(user_id), Some(country)) = (user_id, &country) {
-        let _ = crate::record_account_country(pool, user_id, country).await;
+    if let (Some(principal), Some(country)) = (principal.as_ref(), &country)
+        && principal.user.country.as_deref() != Some(country.as_str())
+    {
+        let _ = crate::record_account_country(pool, principal.user.id, country).await;
     }
 
     let mut tx = pool.begin().await.map_err(|_| unavailable())?;
@@ -414,21 +417,15 @@ async fn record_squishes(
     }
 
     if !moods.is_empty() {
-        let mut mood_keys: Vec<&str> = Vec::with_capacity(moods.len());
-        let mut mood_counts: Vec<i64> = Vec::with_capacity(moods.len());
-        for (mood, count) in moods {
-            mood_keys.push(mood);
-            mood_counts.push(count);
-        }
+        let (mood_names, mood_counts): (Vec<&'static str>, Vec<i64>) = moods.into_iter().unzip();
         sqlx::query(
             "INSERT INTO public.caper_squish_moods (mood, total, updated_at)
-             SELECT m, c, now()
-             FROM unnest($1::text[], $2::bigint[]) AS t(m, c)
+             SELECT mood, total, now() FROM unnest($1::text[], $2::bigint[]) AS m(mood, total)
              ON CONFLICT (mood) DO UPDATE
              SET total = public.caper_squish_moods.total + EXCLUDED.total,
                  updated_at = now()",
         )
-        .bind(&mood_keys)
+        .bind(&mood_names)
         .bind(&mood_counts)
         .execute(&mut *tx)
         .await

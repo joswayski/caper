@@ -1,25 +1,53 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
 import { watchPresence } from "../gateway/client";
 import { listSpaceMembers, type Member, type Role, type Space } from "./client";
-import { memberColor } from "./permissions";
-import { assignableRoles, MemberRoles, type RoleAuthority } from "./Roles";
+import { assignableRoles, memberColorLookup, type RoleAuthority } from "./permissions";
 import type { ChatAuthor } from "../chat/types";
 import MentionCard, { type MentionCardTarget } from "../chat/MentionCard";
 import { mentionCardPerson } from "../chat/mentions";
+import { MEMBERS_DEFAULT_WIDTH, MEMBERS_MAX_WIDTH, MEMBERS_MIN_WIDTH, MEMBERS_STORAGE_KEY } from "../layout-scripts";
+
+const MemberRoles = lazy(() => import("./Roles").then((module) => ({ default: module.MemberRoles })));
 
 type Status = "online" | "idle" | "offline";
 
-const MEMBERS_DEFAULT_WIDTH = 220;
-const MEMBERS_MIN_WIDTH = 220;
-const MEMBERS_MAX_WIDTH = 440;
-const MEMBERS_STORAGE_KEY = "caper:members-width";
+const PRESENCE_LABELS = ["Online", "Offline", "Status unavailable", "More members"] as const;
+type PresenceLabel = (typeof PRESENCE_LABELS)[number];
+type PresenceBuckets = readonly { label: PresenceLabel; members: Member[] }[];
 
-// Runs in the document head so server-rendered loading and hydrated content
-// use the same saved width, without waiting for React to mount.
-export const membersWidthScript = `try{const w=Number(localStorage.getItem('${MEMBERS_STORAGE_KEY}'));if(w>=${MEMBERS_MIN_WIDTH}&&w<=${MEMBERS_MAX_WIDTH})document.documentElement.style.setProperty('--members-panel-width',w+'px')}catch{}`;
+function bucketMembersByPresence(
+  list: Member[],
+  firstPage: ReadonlySet<string>,
+  watchedIds: ReadonlySet<string>,
+  statuses: Record<string, Status> | undefined,
+  extraStatuses: Record<string, Status>,
+): PresenceBuckets {
+  const online: Member[] = [];
+  const offline: Member[] = [];
+  const unavailable: Member[] = [];
+  const more: Member[] = [];
+  for (const member of list) {
+    const inFirst = firstPage.has(member.id);
+    const inWatched = !inFirst && watchedIds.has(member.id);
+    if (!inFirst && !inWatched) {
+      more.push(member);
+      continue;
+    }
+    const status = inFirst ? statuses?.[member.id] : extraStatuses[member.id];
+    if (status === "online" || status === "idle") online.push(member);
+    else if (status === "offline") offline.push(member);
+    else unavailable.push(member);
+  }
+  return [
+    { label: "Online", members: online },
+    { label: "Offline", members: offline },
+    { label: "Status unavailable", members: unavailable },
+    { label: "More members", members: more },
+  ];
+}
 
 /**
  * Live presence beyond the first page, in subscriptions of 100: a gateway
@@ -75,9 +103,9 @@ const MemberPresence = memo(function MemberPresence({
   onClose: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
-  const drag = useRef<{ x: number; width: number; last?: number; cursor: string; userSelect: string } | undefined>(
-    undefined,
-  );
+  const drag = useRef<
+    { x: number; width: number; last?: number; frame?: number; cursor: string; userSelect: string } | undefined
+  >(undefined);
   const [preference, setPreference] = useState<number>();
   const [maximum, setMaximum] = useState(MEMBERS_MAX_WIDTH);
   const width = preference === undefined ? undefined : Math.min(preference, maximum);
@@ -110,6 +138,7 @@ const MemberPresence = memo(function MemberPresence({
     return () => {
       observer.disconnect();
       if (drag.current) {
+        if (drag.current.frame) cancelAnimationFrame(drag.current.frame);
         document.documentElement.style.cursor = drag.current.cursor;
         document.documentElement.style.userSelect = drag.current.userSelect;
         drag.current = undefined;
@@ -125,17 +154,24 @@ const MemberPresence = memo(function MemberPresence({
       /* Optional preference. */
     }
   };
+  const clampWidth = (value: number) => Math.round(Math.max(MEMBERS_MIN_WIDTH, Math.min(maximum, value)));
   const resize = (value: number, persist = true) => {
-    const next = Math.round(Math.max(MEMBERS_MIN_WIDTH, Math.min(maximum, value)));
+    const next = clampWidth(value);
     setPreference(next);
     if (persist) publishWidth(next);
     return next;
   };
   const endDrag = () => {
-    if (!drag.current) return;
-    if (drag.current.last !== undefined) publishWidth(drag.current.last);
-    document.documentElement.style.cursor = drag.current.cursor;
-    document.documentElement.style.userSelect = drag.current.userSelect;
+    const current = drag.current;
+    if (!current) return;
+    if (current.frame) cancelAnimationFrame(current.frame);
+    if (current.last !== undefined) {
+      if (panel.current) panel.current.style.width = `${current.last}px`;
+      setPreference(current.last);
+      publishWidth(current.last);
+    }
+    document.documentElement.style.cursor = current.cursor;
+    document.documentElement.style.userSelect = current.userSelect;
     drag.current = undefined;
   };
 
@@ -165,14 +201,23 @@ const MemberPresence = memo(function MemberPresence({
   const next = extra ? extra.next : paged ? (members.at(-1)?.username ?? null) : null;
   const [found, setFound] = useState<{ query: string; members?: Member[] }>();
   const searched = paged && filter ? (found?.query === filter ? (found.members ?? []) : undefined) : undefined;
-  const firstPage = new Set(members.map((member) => member.id));
-  const all = extra ? [...members, ...extra.members.filter((member) => !firstPage.has(member.id))] : members;
-  const visible =
-    searched ??
-    all.filter(
-      (member) =>
-        member.displayName.toLocaleLowerCase().includes(filter) || member.username.toLocaleLowerCase().includes(filter),
-    );
+  const firstPage = useMemo(() => new Set(members.map((member) => member.id)), [members]);
+  const all = useMemo(
+    () => (extra ? [...members, ...extra.members.filter((member) => !firstPage.has(member.id))] : members),
+    [members, extra, firstPage],
+  );
+  const visible = useMemo(
+    () =>
+      searched ??
+      (filter
+        ? all.filter(
+            (member) =>
+              member.displayName.toLocaleLowerCase().includes(filter) ||
+              member.username.toLocaleLowerCase().includes(filter),
+          )
+        : all),
+    [searched, filter, all],
+  );
   const loadMore = () => {
     if (!next || extra?.loading) return;
     setMore({ spaceId, members: extra?.members ?? [], next, loading: true });
@@ -204,10 +249,14 @@ const MemberPresence = memo(function MemberPresence({
     };
   }, [paged, filter, spaceId]);
   // Presence for members past the first page, which "all members" covers.
-  const watched = (searched ?? extra?.members ?? [])
-    .filter((member) => !firstPage.has(member.id))
-    .slice(0, EXTRA_WATCHED)
-    .map((member) => member.id);
+  const watched = useMemo(
+    () =>
+      (searched ?? extra?.members ?? [])
+        .filter((member) => !firstPage.has(member.id))
+        .slice(0, EXTRA_WATCHED)
+        .map((member) => member.id),
+    [searched, extra?.members, firstPage],
+  );
   const watchedKey = watched.join(",");
   const [extraStatuses, setExtraStatuses] = useState<Record<string, Status>>({});
   useEffect(() => {
@@ -225,7 +274,7 @@ const MemberPresence = memo(function MemberPresence({
       );
     return () => stops.forEach((stop) => stop());
   }, [spaceId, watchedKey]);
-  const watchedIds = new Set(watched);
+  const watchedIds = useMemo(() => new Set(watched), [watched]);
   const statusOf = (member: Member) =>
     firstPage.has(member.id) ? statuses?.[member.id] : watchedIds.has(member.id) ? extraStatuses[member.id] : undefined;
   const loadMoreRef = useRef(loadMore);
@@ -240,7 +289,20 @@ const MemberPresence = memo(function MemberPresence({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const { inChannel, others } = memberGroups(visible, channel?.memberIds);
+  const { inChannel, others } = useMemo(() => memberGroups(visible, channel?.memberIds), [visible, channel?.memberIds]);
+  const colorFor = useMemo(() => memberColorLookup(roles), [roles]);
+  const inChannelBuckets = useMemo(
+    () => (inChannel ? bucketMembersByPresence(inChannel, firstPage, watchedIds, statuses, extraStatuses) : undefined),
+    [inChannel, firstPage, watchedIds, statuses, extraStatuses],
+  );
+  const othersBuckets = useMemo(
+    () => (inChannel ? bucketMembersByPresence(others, firstPage, watchedIds, statuses, extraStatuses) : undefined),
+    [inChannel, others, firstPage, watchedIds, statuses, extraStatuses],
+  );
+  const visibleBuckets = useMemo(
+    () => (!inChannel ? bucketMembersByPresence(visible, firstPage, watchedIds, statuses, extraStatuses) : undefined),
+    [inChannel, visible, firstPage, watchedIds, statuses, extraStatuses],
+  );
 
   const closeSearch = () => {
     setQuery("");
@@ -349,7 +411,7 @@ const MemberPresence = memo(function MemberPresence({
             <Avatar person={member} name={member.displayName} />
             <PresenceDot status={status} live={presence.spaceId === spaceId && live} />
           </span>
-          <strong title={member.displayName} style={{ color: memberColor(member.roleIds, roles) }}>
+          <strong title={member.displayName} style={{ color: colorFor(member.roleIds) }}>
             {member.displayName}
           </strong>
         </button>
@@ -362,35 +424,22 @@ const MemberPresence = memo(function MemberPresence({
     const member = all.find((item) => item.id === personId);
     if (demo || !member || !roles || !roleAuthority || !assignableRoles(roleAuthority, roles).length) return;
     return (
-      <MemberRoles
-        key={member.id}
-        spaceId={spaceId}
-        member={member}
-        roles={roles}
-        authority={roleAuthority}
-        onChanged={(roleIds) => onMemberRoles?.(member.id, roleIds)}
-      />
+      <Suspense fallback={null}>
+        <MemberRoles
+          key={member.id}
+          spaceId={spaceId}
+          member={member}
+          roles={roles}
+          authority={roleAuthority}
+          onChanged={(roleIds) => onMemberRoles?.(member.id, roleIds)}
+        />
+      </Suspense>
     );
   };
 
   const PresenceHeading = inChannel ? "h4" : "h3";
-  const presenceGroups = (members: Member[]) => {
-    const buckets: Record<"Online" | "Offline" | "Status unavailable" | "More members", Member[]> = {
-      Online: [],
-      Offline: [],
-      "Status unavailable": [],
-      "More members": [],
-    };
-    for (const member of members) {
-      const status = statusOf(member);
-      const unwatched = !firstPage.has(member.id) && !watchedIds.has(member.id);
-      if (status === "online" || status === "idle") buckets.Online.push(member);
-      else if (status === "offline") buckets.Offline.push(member);
-      else if (unwatched) buckets["More members"].push(member);
-      else buckets["Status unavailable"].push(member);
-    }
-    return (["Online", "Offline", "Status unavailable", "More members"] as const).map((label) => {
-      const grouped = buckets[label];
+  const renderPresenceBuckets = (buckets: PresenceBuckets) =>
+    buckets.map(({ label, members: grouped }) => {
       if (!grouped.length) return null;
       return (
         <section className="member-presence-group" aria-label={label} key={label}>
@@ -402,7 +451,6 @@ const MemberPresence = memo(function MemberPresence({
         </section>
       );
     });
-  };
 
   return (
     <aside
@@ -438,7 +486,17 @@ const MemberPresence = memo(function MemberPresence({
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
-          if (drag.current) drag.current.last = resize(drag.current.width + drag.current.x - event.clientX, false);
+          const current = drag.current;
+          if (!current) return;
+          current.last = clampWidth(current.width + current.x - event.clientX);
+          if (!current.frame) {
+            current.frame = requestAnimationFrame(() => {
+              if (!drag.current) return;
+              drag.current.frame = 0;
+              if (panel.current && drag.current.last !== undefined)
+                panel.current.style.width = `${drag.current.last}px`;
+            });
+          }
         }}
         onPointerUp={(event) => {
           endDrag();
@@ -540,27 +598,27 @@ const MemberPresence = memo(function MemberPresence({
             </p>
           ) : inChannel ? (
             <>
-              {inChannel.length > 0 && (
+              {inChannel.length > 0 && inChannelBuckets && (
                 <section className="member-group member-group-channel" aria-label={`In #${channel!.name}`}>
                   <h3 className="member-group-label">
                     <span>In #{channel!.name}</span>
                     <span className="section-count">{inChannel.length}</span>
                   </h3>
-                  {presenceGroups(inChannel)}
+                  {renderPresenceBuckets(inChannelBuckets)}
                 </section>
               )}
-              {others.length > 0 && (
+              {others.length > 0 && othersBuckets && (
                 <section className="member-group member-group-others" aria-label="Others in this space">
                   <h3 className="member-group-label">
                     <span>Others in this space</span>
                     <span className="section-count">{others.length}</span>
                   </h3>
-                  {presenceGroups(others)}
+                  {renderPresenceBuckets(othersBuckets)}
                 </section>
               )}
             </>
           ) : (
-            presenceGroups(visible)
+            visibleBuckets && renderPresenceBuckets(visibleBuckets)
           )}
           {next && !filter && statuses !== undefined && (
             <div ref={sentinel} key={next} className="member-load-more">

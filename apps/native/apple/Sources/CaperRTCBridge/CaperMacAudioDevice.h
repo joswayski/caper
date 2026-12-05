@@ -52,6 +52,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) float comparisonLevel;
 /// Warm the bundled DPDFNet model before starting capture. Never call on HAL.
 - (BOOL)prepareDenoise;
+/// Free the denoiser worker and model when no call or comparison is using it.
+- (void)releaseIdleDenoise;
 @property(nonatomic, readonly) BOOL denoiseFailed;
 @property(nonatomic, readonly) NSInteger denoiseMode;
 @property(nonatomic, readonly, nullable) CaperAudioProcessingReport *audioProcessingReport;

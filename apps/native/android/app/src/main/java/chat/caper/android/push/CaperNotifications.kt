@@ -33,6 +33,7 @@ import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -351,27 +352,35 @@ internal object CaperNotifications {
         if (notification.`when` < snapshotStartedAt && !notification.extras.getBoolean(HAS_THREADS)) cancel(context, tag)
     }
 
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun scheduleCleanup(context: Context, pending: List<String> = emptyList()) {
+        val app = context.applicationContext
+        cleanupScope.launch { cleanup(app, pending) }
+    }
+
     /** Clears a conversation's notification once it is on screen. */
-    @Synchronized
     fun cancel(context: Context, tag: String) {
-        tagGenerations[tag] = (tagGenerations[tag] ?: 0L) + 1
-        pendingPosts.remove(tag)
+        synchronized(this) {
+            tagGenerations[tag] = (tagGenerations[tag] ?: 0L) + 1
+            pendingPosts.remove(tag)
+        }
         context.getSystemService(NotificationManager::class.java).cancel(tag, NOTIFICATION_ID)
-        cleanup(context)
+        scheduleCleanup(context)
     }
 
     /** Clears every message notification, never the voice call's. */
-    @Synchronized
     fun cancelAll(context: Context) {
-        generation++
-        tagGenerations.clear()
-        val pendingTags = pendingPosts.keys.toList()
-        pendingPosts.clear()
+        val pendingTags = synchronized(this) {
+            generation++
+            tagGenerations.clear()
+            pendingPosts.keys.toList().also { pendingPosts.clear() }
+        }
         val manager = context.getSystemService(NotificationManager::class.java)
         pendingTags.forEach { manager.cancel(it, NOTIFICATION_ID) }
         val channels = pushChannels.map { it.first }.toSet()
         manager.activeNotifications.filter { it.notification.channelId in channels }.forEach { manager.cancel(it.tag, it.id) }
-        cleanup(context)
+        scheduleCleanup(context)
     }
 
     @Synchronized
@@ -407,5 +416,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
 /** System dismissal/timeout releases the app-private thumbnail after the OS used it. */
 class NotificationDismissReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) { CaperNotifications.dismissed(context, intent.data?.schemeSpecificPart) }
+    override fun onReceive(context: Context, intent: Intent) {
+        val tag = intent.data?.schemeSpecificPart
+        val pending = goAsync()
+        val app = context.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            try { CaperNotifications.dismissed(app, tag) } finally { pending.finish() }
+        }
+    }
 }

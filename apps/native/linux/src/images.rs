@@ -487,11 +487,20 @@ impl Images {
                 })
                 .filter(|frames| !frames.is_empty())
                 .map(|frames| fit(frames, edge));
+            let glow_colors = if whole {
+                None
+            } else {
+                image
+                    .as_ref()
+                    .and_then(|frames| frames.first())
+                    .and_then(|(first, _)| glow(first))
+            };
             let _ = signals.try_send(Signal::Picture {
                 generation,
                 asset,
                 url,
                 image,
+                glow: glow_colors,
                 edge,
             });
         });
@@ -505,12 +514,15 @@ impl Images {
     /// A fetch finished: keep the picture, or remember the URL that failed.
     /// `edge` is the size the fetch kept it at (`DISPLAY_EDGE` for a picture
     /// this client just prepared, which is whole).
+    /// `precomputed_glow` is `Some(colors)` when computed off-thread, or `None`
+    /// for local uploads where it is computed here.
     pub fn loaded(
         &self,
         generation: u64,
         asset: String,
         url: String,
         frames: Option<caper_client::pictures::Frames>,
+        precomputed_glow: Option<Option<[caper_client::space_glow::Rgb; 2]>>,
         edge: u32,
     ) {
         let mut pictures = self.pictures.borrow_mut();
@@ -518,13 +530,22 @@ impl Images {
             return;
         }
         pictures.loading.remove(&asset);
-        if let Some((first, _)) = frames.as_ref().and_then(|frames| frames.first()) {
-            pictures.glows.insert(asset.clone(), glow(first));
+        if frames.as_ref().is_some_and(|frames| !frames.is_empty()) {
+            let glow_colors = match precomputed_glow {
+                Some(colors) => colors,
+                None => frames
+                    .as_ref()
+                    .and_then(|frames| frames.first())
+                    .and_then(|(first, _)| glow(first)),
+            };
+            pictures.glows.insert(asset.clone(), glow_colors);
         }
         let frames: Option<AnimationFrames> = frames.and_then(|frames| {
             frames
-                .iter()
-                .map(|(image, delay)| texture(image).map(|texture| (texture, *delay)))
+                .into_iter()
+                .map(|(image, delay)| {
+                    crate::media::texture_owned(image, false).map(|texture| (texture, delay))
+                })
                 .collect()
         });
         match frames.filter(|frames| !frames.is_empty()) {
@@ -563,10 +584,12 @@ impl Images {
     /// when it fails, so callers show its `:name:`.
     pub fn custom_emoji(&self, emoji: &CustomEmoji, edge: u32) -> Option<gdk::Texture> {
         let source = emoji.source()?;
-        self.pictures
-            .borrow_mut()
-            .whole
-            .insert(source.asset.to_owned());
+        {
+            let mut pictures = self.pictures.borrow_mut();
+            if !pictures.whole.contains(source.asset) {
+                pictures.whole.insert(source.asset.to_owned());
+            }
+        }
         self.picture(source.asset, source.url.unwrap_or_default(), edge)
     }
 
@@ -886,10 +909,6 @@ fn glow(image: &Rgba) -> Option<[caper_client::space_glow::Rgb; 2]> {
     }
     let full = image::RgbaImage::from_raw(width as u32, height as u32, image.pixels.clone())?;
     caper_client::space_glow::icon_colors(&image::imageops::thumbnail(&full, 32, 32))
-}
-
-fn texture(image: &Rgba) -> Option<gdk::Texture> {
-    crate::media::texture(image)
 }
 
 /// A group DM's picture, as web's GroupAvatar: two of its other members

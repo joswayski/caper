@@ -820,14 +820,19 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate {
     @discardableResult private func paintJump() -> CGFloat {
         let strength = jumpStart.map { JumpHighlight.strength(since: $0) } ?? 0
         jumpTint.alpha = strength; jumpAccent.alpha = strength; tint.alpha = 1 - strength
-        if strength > 0, jumpFade == nil {
-            jumpFade = Task { [weak self] in
-                while true {
-                    do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
-                    guard let self else { return }
-                    if self.paintJump() == 0 { self.jumpFade = nil; return }
+        if strength > 0 {
+            if jumpFade == nil {
+                jumpFade = Task { [weak self] in
+                    while true {
+                        do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                        guard let self else { return }
+                        if self.paintJump() == 0 { self.jumpFade = nil; return }
+                    }
                 }
             }
+        } else {
+            jumpFade?.cancel()
+            jumpFade = nil
         }
         return strength
     }

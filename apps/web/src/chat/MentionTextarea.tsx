@@ -203,17 +203,17 @@ export default function MentionTextarea({
     };
   }, [value]);
 
-  const decorationKey = useRef(new PluginKey<DecorationSet>("caper-composer-decorations"));
+  const decorationsKey = useRef(new PluginKey<DecorationSet>("caper-composer-decorations")).current;
+  const editableInitialized = useRef(false);
+  const mentionsInitialized = useRef(false);
+
   useLayoutEffect(() => {
     const field = input.current!;
     const buildDecorations = (doc: EditorState["doc"]) => {
       const decorations: Decoration[] = [];
       let position = 0;
-      for (const segment of draftMentionSegments(
-        doc.textContent,
-        current.current.people,
-        current.current.specialMentions,
-      )) {
+      const text = doc.textContent;
+      for (const segment of draftMentionSegments(text, current.current.people, current.current.specialMentions)) {
         if (segment.mention)
           decorations.push(
             Decoration.inline(position, position + segment.text.length, { class: "chat-draft-mention" }),
@@ -234,23 +234,22 @@ export default function MentionTextarea({
         }
       }
       position = 0;
-      for (const part of emojiSegments(doc.textContent)) {
+      for (const part of emojiSegments(text)) {
         if (part.emoji)
           decorations.push(Decoration.inline(position, position + part.text.length, { "data-emoji": "" }));
         position += part.text.length;
       }
       return DecorationSet.create(doc, decorations);
     };
-    const key = decorationKey.current;
     const decorationPlugin = new Plugin<DecorationSet>({
-      key,
+      key: decorationsKey,
       state: {
         init: (_config, state) => buildDecorations(state.doc),
         apply: (tr, prev, _oldState, newState) =>
-          tr.docChanged || tr.getMeta(key) ? buildDecorations(newState.doc) : prev,
+          tr.docChanged || tr.getMeta(decorationsKey) ? buildDecorations(newState.doc) : prev,
       },
       props: {
-        decorations: (state) => key.getState(state),
+        decorations: (state) => decorationsKey.getState(state),
       },
     });
     const plugins = () => [
@@ -287,7 +286,9 @@ export default function MentionTextarea({
             source.current = composerSource(editor.state.doc);
             current.current.onValueChange(source.current, field);
           }
-          track.current();
+          if (!transaction.getMeta(decorationsKey) || transaction.docChanged || transaction.selectionSet) {
+            track.current();
+          }
         },
         handlePaste(editor, event) {
           // Never import arbitrary HTML, remote images or a pasted link's hidden href.
@@ -356,7 +357,7 @@ export default function MentionTextarea({
       editor.destroy();
       view.current = undefined;
     };
-  }, []);
+  }, [decorationsKey]);
 
   useLayoutEffect(() => {
     const editor = view.current;
@@ -372,14 +373,22 @@ export default function MentionTextarea({
   }, [value]);
 
   useLayoutEffect(() => {
+    if (!editableInitialized.current) {
+      editableInitialized.current = true;
+      return;
+    }
     view.current?.setProps({ editable: () => !disabled && !readOnly });
   }, [disabled, readOnly]);
 
   useLayoutEffect(() => {
+    if (!mentionsInitialized.current) {
+      mentionsInitialized.current = true;
+      return;
+    }
     const editor = view.current;
     if (!editor || !editor.state.doc.textContent.includes("@")) return;
-    editor.updateState(editor.state.apply(editor.state.tr.setMeta(decorationKey.current, true)));
-  }, [people, specialMentions]);
+    editor.updateState(editor.state.apply(editor.state.tr.setMeta(decorationsKey, true)));
+  }, [people, specialMentions, decorationsKey]);
 
   return (
     <div className="chat-mention-input" data-disabled={disabled || undefined}>

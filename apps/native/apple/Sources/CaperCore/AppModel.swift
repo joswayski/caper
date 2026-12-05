@@ -4696,8 +4696,9 @@ public final class ChatModel {
     public var draft = "" {
         didSet {
             if oldValue != draft {
-                composerRevision += 1; saveDrafts()
-                if !syncingDraft, let draftChannelID { draftEdited(DraftKey(channelID: draftChannelID, threadRootID: nil)) }
+                composerRevision += 1
+                if !syncingDraft, let draftChannelID { draftEdited(DraftKey(channelID: draftChannelID, threadRootID: nil), persist: false) }
+                saveDrafts()
             }
             // A sent or cleared draft starts over: the next link gets its card again.
             if draft.isEmpty { removedPreviewLink = nil }
@@ -4980,9 +4981,11 @@ public final class ChatModel {
                 let changed = threadDrafts[threadRootID] != newValue
                 if changed { composerRevision += 1 }
                 threadDrafts[threadRootID] = newValue
-                if changed, !syncingDraft, let draftChannelID { threadDraftChannels[threadRootID] = draftChannelID }
+                if changed, !syncingDraft, let draftChannelID {
+                    threadDraftChannels[threadRootID] = draftChannelID
+                    draftEdited(DraftKey(channelID: draftChannelID, threadRootID: threadRootID), persist: false)
+                }
                 if changed { saveDrafts() }
-                if changed, !syncingDraft, let draftChannelID { draftEdited(DraftKey(channelID: draftChannelID, threadRootID: threadRootID)) }
                 // As the channel draft: a sent or cleared reply starts over.
                 if newValue.isEmpty { removedThreadPreviewLinks[threadRootID] = nil }
             }
@@ -5958,8 +5961,13 @@ public final class ChatModel {
     /// The words in a dictation recording (`POST /api/dictation`). Throws the
     /// reason to show; the recording file stays with the caller.
     public func dictate(_ recording: VoiceRecording) async throws -> String {
+        let url = recording.fileURL
         let audio: Data
-        do { audio = try Data(contentsOf: recording.fileURL) }
+        do {
+            audio = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: url)
+            }.value
+        }
         catch { throw APIError(status: 400, message: VoiceMessage.recordingFailed) }
         do { return try await api.dictate(audio: audio, contentType: VoiceMessage.uploadContentType) }
         catch let error as APIError { throw APIError(status: error.status, message: VoiceMessage.dictationError(status: error.status)) }
@@ -6234,9 +6242,11 @@ public final class ChatModel {
             }
             if let root {
                 threadDrafts[root] = text; threadBroadcasts[root] = broadcast
-                if let draftChannelID { threadDraftChannels[root] = draftChannelID }
+                if let draftChannelID {
+                    threadDraftChannels[root] = draftChannelID
+                    draftEdited(DraftKey(channelID: draftChannelID, threadRootID: root), persist: false)
+                }
                 saveDrafts()
-                if let draftChannelID { draftEdited(DraftKey(channelID: draftChannelID, threadRootID: root)) }
             } else { draft = text }
             replyTargets[root ?? "channel"] = reference
         } else {
@@ -6556,9 +6566,9 @@ public final class ChatModel {
 
     /// Rule 1: an edit here marks the draft dirty and saves it a second after
     /// typing stops; clearing it (a send, or deleting everything) saves at once.
-    private func draftEdited(_ key: DraftKey) {
+    private func draftEdited(_ key: DraftKey, persist: Bool = true) {
         guard draftsAccountID != nil else { return }
-        if draftSync.dirty.insert(key).inserted { saveDrafts() }
+        if draftSync.dirty.insert(key).inserted && persist { saveDrafts() }
         draftSaveTimers.removeValue(forKey: key)?.cancel()
         if draftText(key).isEmpty { saveDraft(key); return }
         draftSaveTimers[key] = Task { [weak self] in

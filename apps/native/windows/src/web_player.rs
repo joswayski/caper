@@ -337,7 +337,11 @@ impl crate::App {
             return;
         };
         if rect.is_some() {
-            p.unseen = None;
+            if p.unseen.take().is_some() {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_WEB_PLAYER);
+                }
+            }
         } else {
             let since = *p.unseen.get_or_insert_with(Instant::now);
             let left = FORGET_AFTER.saturating_sub(since.elapsed());

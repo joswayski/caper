@@ -70,6 +70,8 @@ struct CaperDpdfnet {
     std::vector<float> state;
     std::vector<float> nextState;
     std::vector<float> initialState;
+    std::vector<int64_t> specOutShape;
+    std::vector<int64_t> stateOutShape;
     bool primed = false;
 
     explicit CaperDpdfnet(const char *modelPath) {
@@ -96,12 +98,23 @@ struct CaperDpdfnet {
             window[i] = std::sin(std::acos(-1.) / 2 * sine * sine);
         }
         // First-run graph compilation must not delay a live capture hop. Warm
-        // against a separate initial state so it cannot alter live recurrence.
+        // against a separate initial state so it cannot alter live recurrence,
+        // and capture the exact output shapes for zero-allocation inference.
         std::array<float, kBins * 2> silence{};
-        std::array<float, kBins * 2> warmOut{};
         auto warmState = state;
-        std::vector<float> warmNext(kState, 0);
-        inferInto(silence, warmState, warmOut, warmNext);
+        std::array<int64_t, 4> specShape{1, 1, kBins, 2};
+        std::array<int64_t, 1> stateShape{kState};
+        std::array<Ort::Value, 2> warmInputs{
+            Ort::Value::CreateTensor<float>(memory, silence.data(), silence.size(), specShape.data(), specShape.size()),
+            Ort::Value::CreateTensor<float>(memory, warmState.data(), warmState.size(), stateShape.data(), stateShape.size())};
+        const char *inputNames[] = {"spec", "state_in"}, *outputNames[] = {"spec_e", "state_out"};
+        auto warmOutputs = session.Run(Ort::RunOptions{nullptr}, inputNames, warmInputs.data(), 2, outputNames, 2);
+        if (warmOutputs.size() != 2 ||
+            warmOutputs[0].GetTensorTypeAndShapeInfo().GetElementCount() != kBins * 2 ||
+            warmOutputs[1].GetTensorTypeAndShapeInfo().GetElementCount() != kState)
+            throw std::runtime_error("Unexpected model output shape");
+        specOutShape = warmOutputs[0].GetTensorTypeAndShapeInfo().GetShape();
+        stateOutShape = warmOutputs[1].GetTensorTypeAndShapeInfo().GetShape();
     }
 
     void reset() {
@@ -119,8 +132,8 @@ struct CaperDpdfnet {
             Ort::Value::CreateTensor<float>(memory, const_cast<float *>(spectrum.data()), spectrum.size(), specShape.data(), specShape.size()),
             Ort::Value::CreateTensor<float>(memory, recurrentIn.data(), recurrentIn.size(), stateShape.data(), stateShape.size())};
         std::array<Ort::Value, 2> outputs{
-            Ort::Value::CreateTensor<float>(memory, specOut.data(), specOut.size(), specShape.data(), specShape.size()),
-            Ort::Value::CreateTensor<float>(memory, recurrentOut.data(), recurrentOut.size(), stateShape.data(), stateShape.size())};
+            Ort::Value::CreateTensor<float>(memory, specOut.data(), specOut.size(), specOutShape.data(), specOutShape.size()),
+            Ort::Value::CreateTensor<float>(memory, recurrentOut.data(), recurrentOut.size(), stateOutShape.data(), stateOutShape.size())};
         const char *inputNames[] = {"spec", "state_in"}, *outputNames[] = {"spec_e", "state_out"};
         session.Run(Ort::RunOptions{nullptr}, inputNames, inputs.data(), 2, outputNames, outputs.data(), 2);
         std::swap(recurrentIn, recurrentOut);
@@ -136,7 +149,6 @@ struct CaperDpdfnet {
             spec[i * 2 + 1] = static_cast<float>(forward.output[i].imag());
         }
         inferInto(spec, state, enhanced, nextState);
-        frequency.fill(0);
         for (int i = 0; i < kBins; ++i) frequency[i] = {enhanced[i * 2], enhanced[i * 2 + 1]};
         for (int i = 1; i < kBins - 1; ++i) frequency[kN - i] = std::conj(frequency[i]);
         inverse.execute(frequency.data());

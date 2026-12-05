@@ -21,6 +21,7 @@ fn principal(id: i64, external_id: &str, name: &str) -> Principal {
             email: None,
             username: Some(name.into()),
             display_name: Some(name.into()),
+            country: None,
         },
         token_hash: vec![],
     }

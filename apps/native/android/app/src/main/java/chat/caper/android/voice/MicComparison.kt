@@ -56,7 +56,10 @@ internal class MicComparison(private val limit: Int = 30 * 48000) {
 
     fun playbackSamples(enhancedVersion: Boolean, outputGain: Int): ShortArray {
         val gain = outputGain.coerceIn(0, 200)
-        return samples(enhancedVersion).map { (it.toInt() * gain / 100).coerceIn(-32768, 32767).toShort() }.toShortArray()
+        val source = if (enhancedVersion) enhanced else natural
+        return ShortArray(frames) { index ->
+            (source[index].toInt() * gain / 100).coerceIn(-32768, 32767).toShort()
+        }
     }
 
     fun stopPlayback() {
@@ -90,13 +93,27 @@ internal class MicComparison(private val limit: Int = 30 * 48000) {
                 }
             }
             if (playbackEpoch.get() != epoch) return@withContext
-            val samples = playbackSamples(enhancedVersion, outputGain)
+            val gain = outputGain.coerceIn(0, 200)
+            val source = if (enhancedVersion) enhanced else natural
+            val chunk = ShortArray(2400)
             var offset = 0
             while (offset < frames && playbackEpoch.get() == epoch) {
                 currentCoroutineContext().ensureActive()
-                val written = track.write(samples, offset, (frames - offset).coerceAtMost(2400), AudioTrack.WRITE_BLOCKING)
-                if (written <= 0) break
-                offset += written
+                val count = (frames - offset).coerceAtMost(chunk.size)
+                for (i in 0 until count) {
+                    chunk[i] = (source[offset + i].toInt() * gain / 100).coerceIn(-32768, 32767).toShort()
+                }
+                var writtenTotal = 0
+                while (writtenTotal < count && playbackEpoch.get() == epoch) {
+                    val written = track.write(chunk, writtenTotal, count - writtenTotal, AudioTrack.WRITE_BLOCKING)
+                    if (written <= 0) {
+                        writtenTotal = -1
+                        break
+                    }
+                    writtenTotal += written
+                }
+                if (writtenTotal < 0) break
+                offset += writtenTotal
             }
             while (playbackEpoch.get() == epoch && track.playbackHeadPosition < offset) delay(20)
         } finally {

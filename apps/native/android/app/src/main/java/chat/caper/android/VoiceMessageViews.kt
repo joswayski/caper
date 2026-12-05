@@ -79,6 +79,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -309,15 +311,15 @@ internal object VoicePlayback {
  * Where [id] is in its playback (ms), refreshed every display frame while it plays so progress
  * moves smoothly; 0 when it isn't the current voice message.
  */
-@Composable private fun playbackPosition(id: String): Long {
+@Composable private fun playbackPosition(id: String): State<Long> {
     val status = VoicePlayback.status
     val active = status.id == id
     val playing = active && status.playing
-    var position by remember(id) { mutableLongStateOf(0L) }
+    val position = remember(id) { mutableLongStateOf(0L) }
     LaunchedEffect(id, active, playing) {
-        if (!active) { position = 0L; return@LaunchedEffect }
-        position = VoicePlayback.position(id) ?: 0L
-        while (playing && isActive) withFrameMillis { position = VoicePlayback.position(id) ?: position }
+        if (!active) { position.longValue = 0L; return@LaunchedEffect }
+        position.longValue = VoicePlayback.position(id) ?: 0L
+        while (playing && isActive) withFrameMillis { position.longValue = VoicePlayback.position(id) ?: position.longValue }
     }
     // Leaving the app stops the sound; it isn't background media.
     if (playing) LifecycleEventEffect(Lifecycle.Event.ON_STOP) { VoicePlayback.pause() }
@@ -394,18 +396,33 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
     val duration = attachment.durationMs ?: 0L
     val position = playbackPosition(attachment.id)
     var dragging by remember(attachment.id) { mutableStateOf<Float?>(null) }
-    var seeked by remember(attachment.id) { mutableStateOf<Long?>(null) }
+    // Pairs the seek target with the player position observed at seek time so we stop showing the
+    // optimistic target as soon as ExoPlayer advances without launching a coroutine every frame.
+    var seeked by remember(attachment.id) { mutableStateOf<Pair<Long, Long>?>(null) }
+    LaunchedEffect(attachment.id, active) { if (!active) seeked = null }
     val failure: (Int?) -> Unit = { status -> reportFailure(latest, status) }
     val urlOf = { latest.url }
-    val shown = seeked?.takeIf { active } ?: position
-    LaunchedEffect(position) { seeked = null }
-    val progress = dragging ?: if (active && duration > 0) (shown.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    fun shownPosition(): Long {
+        val pos = position.value
+        val pendingSeek = seeked
+        return if (active && pendingSeek != null && pos == pendingSeek.second) pendingSeek.first else pos
+    }
     val seekTo: (Float) -> Unit = { fraction ->
         val target = seekPosition(fraction, duration)
-        seeked = target
+        seeked = target to position.value
         VoicePlayback.seek(context, attachment.id, urlOf, target, failure)
     }
-    val clock = VoiceMessages.playerClock(duration, (dragging?.let { seekPosition(it, duration) } ?: shown), active || dragging != null)
+    val clock by remember(attachment.id, duration, active) {
+        derivedStateOf {
+            val ms = dragging?.let { seekPosition(it, duration) } ?: shownPosition()
+            VoiceMessages.playerClock(duration, ms, active || dragging != null)
+        }
+    }
+    val semanticsProgress by remember(attachment.id, duration, active) {
+        derivedStateOf {
+            dragging ?: if (active && duration > 0) (((shownPosition() / 1000L) * 1000L).toFloat() / duration).coerceIn(0f, 1f) else 0f
+        }
+    }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 52.dp).background(Surface, CardShape)
             .border(1.dp, Border, CardShape).padding(horizontal = 8.dp, vertical = 8.dp),
@@ -413,12 +430,11 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
     ) {
         PlayPauseButton(playing, enabled, 36.dp) { VoicePlayback.toggle(context, attachment.id, urlOf, failure) }
         val levels = remember(attachment.waveform) { VoiceMessages.decodeWaveform(attachment.waveform) }
-        val currentProgress by rememberUpdatedState(progress)
         Spacer(
             Modifier.weight(1f).height(32.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = "Voice message, ${VoiceMessages.clock(duration)}"
-                    progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
+                    progressBarRangeInfo = ProgressBarRangeInfo(semanticsProgress, 0f..1f)
                     if (enabled && duration > 0) setProgress("Seek") { seekTo(it.coerceIn(0f, 1f)); true }
                 }
                 .then(if (enabled && duration > 0) Modifier
@@ -433,7 +449,11 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
                             dragging = (change.position.x / size.width).coerceIn(0f, 1f)
                         }
                     } else Modifier)
-                .waveform(levels, { currentProgress }, TextMuted.copy(alpha = 0.42f)),
+                .waveform(
+                    levels,
+                    { dragging ?: if (active && duration > 0) (shownPosition().toFloat() / duration).coerceIn(0f, 1f) else 0f },
+                    TextMuted.copy(alpha = 0.42f),
+                ),
         )
         Text(
             if (active && status.failed) "Can’t play" else clock,
@@ -496,11 +516,13 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
     val context = LocalContext.current
     val id = "draft:${draft.key}"
     val status = VoicePlayback.status
-    val playing = status.id == id && status.playing
+    val active = status.id == id
+    val playing = active && status.playing
     val duration = draft.durationMs ?: 0L
     val position = playbackPosition(id)
-    val progress = if (status.id == id && duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-    val currentProgress by rememberUpdatedState(progress)
+    val clock by remember(id, duration, active) {
+        derivedStateOf { VoiceMessages.playerClock(duration, position.value, active) }
+    }
     val levels = remember(draft.waveform) { VoiceMessages.decodeWaveform(draft.waveform) }
     DisposableEffect(id) { onDispose { VoicePlayback.stop(id) } }
     Row(
@@ -517,7 +539,13 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
             VoicePlayback.toggle(context, id, { draft.localUrl }) {}
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Spacer(Modifier.fillMaxWidth().height(22.dp).waveform(levels, { currentProgress }, TextMuted.copy(alpha = 0.42f)))
+            Spacer(
+                Modifier.fillMaxWidth().height(22.dp).waveform(
+                    levels,
+                    { if (active && duration > 0) (position.value.toFloat() / duration).coerceIn(0f, 1f) else 0f },
+                    TextMuted.copy(alpha = 0.42f),
+                ),
+            )
             val detail = when {
                 draft.error != null -> draft.error
                 busy && draft.attachment == null -> "Uploading ${(draft.progress * 100).toInt()}%"
@@ -525,7 +553,7 @@ private fun Modifier.waveform(levels: FloatArray?, progress: () -> Float, unplay
             }
             detail?.let { Text(it, color = if (draft.error != null) ErrorText else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        Text(VoiceMessages.playerClock(duration, position, status.id == id), color = TextMuted, fontSize = 12.sp, style = TabularNumbers)
+        Text(clock, color = TextMuted, fontSize = 12.sp, style = TabularNumbers)
         if (draft.error != null && retry != null) TextButton({ retry(draft.key) }, enabled = enabled, shape = MaterialTheme.shapes.small,
             contentPadding = PaddingValues(horizontal = 6.dp), colors = neutralTextButtonColors()) { Text("Retry", fontSize = 12.sp) }
         val interactions = remember { MutableInteractionSource() }
@@ -1101,9 +1129,9 @@ internal fun Modifier.voiceRecordingKeys(state: VoiceRecorderState): Modifier = 
                 Icon(painterResource(R.drawable.lucide_trash_2), if (state.dictating || settling != null) "Discard dictation" else "Discard voice message", Modifier.size(18.dp).iconMotion(IconMotion.Trash, interactions), tint = TextMuted)
             }
             // The live dot breathes while recording; steady without animations.
-            val breath = if (still || settling != null) 1f else rememberInfiniteTransition(label = "dot")
-                .animateFloat(1f, 0.35f, infiniteRepeatable(tween(900, easing = EaseInOut), RepeatMode.Reverse), label = "breathe").value
-            Box(Modifier.size(8.dp).alpha(breath).background(TerracottaBright, CircleShape))
+            val breath: State<Float> = if (still || settling != null) remember { mutableFloatStateOf(1f) } else rememberInfiniteTransition(label = "dot")
+                .animateFloat(1f, 0.35f, infiniteRepeatable(tween(900, easing = EaseInOut), RepeatMode.Reverse), label = "breathe")
+            Box(Modifier.size(8.dp).graphicsLayer { alpha = breath.value }.background(TerracottaBright, CircleShape))
             // Closing keeps the last time shown while the bar fades and folds away.
             val shownElapsed = remember { mutableLongStateOf(0L) }
             if (state.showsBar) shownElapsed.longValue = settling?.elapsedMs ?: state.elapsedMs
@@ -1180,16 +1208,17 @@ private val LiveWordsSize = 15.sp
 
 /** The hands-free Done or Stop: a chalk circle with obsidian ink, and a botanical ring that grows and fades from it every second. */
 @Composable private fun LiveStopButton(still: Boolean, done: Boolean = false, stop: () -> Unit) {
-    val pulse = if (still) 1f else {
+    val pulse: State<Float> = if (still) remember { mutableFloatStateOf(1f) } else {
         val transition = rememberInfiniteTransition(label = "live")
-        transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1_000, easing = { 1 - (1 - it) * (1 - it) * (1 - it) })), label = "ring").value
+        transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1_000, easing = { 1 - (1 - it) * (1 - it) * (1 - it) })), label = "ring")
     }
     FilledIconButton(
         stop, Modifier.size(40.dp).drawBehind {
             if (still) return@drawBehind
-            val grow = 7.dp.toPx() * pulse
+            val p = pulse.value
+            val grow = 7.dp.toPx() * p
             drawCircle(
-                TerracottaBright.copy(alpha = 0.55f * (1 - pulse)), size.minDimension / 2 + grow,
+                TerracottaBright.copy(alpha = 0.55f * (1 - p)), size.minDimension / 2 + grow,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()),
             )
         }.semantics { contentDescription = if (done) VoiceMessages.DONE_LABEL else "Stop recording" }, shape = CircleShape,

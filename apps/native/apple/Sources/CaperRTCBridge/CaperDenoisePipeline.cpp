@@ -72,6 +72,12 @@ struct CaperDenoisePipeline {
     }
 
     void waitForInput(uint32_t observed) {
+        if (stopping.load(std::memory_order_acquire)
+            || failed.load(std::memory_order_acquire)
+            || wakeSeq.load(std::memory_order_acquire) != observed
+            || incoming.count() > 0) {
+            return;
+        }
         // Bounded fallback keeps shutdown and missed lock-free notifies responsive
         // without polling at 1 kHz while idle.
         std::unique_lock<std::mutex> lock(wakeMutex);

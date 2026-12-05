@@ -15,9 +15,9 @@ export default function SidebarSections({
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const handle = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ y: number; share: number; last: number; cursor: string; userSelect: string } | undefined>(
-    undefined,
-  );
+  const drag = useRef<
+    { y: number; share: number; last: number; frame?: number; cursor: string; userSelect: string } | undefined
+  >(undefined);
   const [preference, setPreference] = useState(DEFAULT_SHARE);
   const [available, setAvailable] = useState(0);
   const minimum = available > 0 ? Math.min(96 / available, 1 / 3) : 1 / 3;
@@ -40,6 +40,7 @@ export default function SidebarSections({
     return () => {
       observer.disconnect();
       if (drag.current) {
+        if (drag.current.frame) cancelAnimationFrame(drag.current.frame);
         document.documentElement.style.cursor = drag.current.cursor;
         document.documentElement.style.userSelect = drag.current.userSelect;
         delete document.documentElement.dataset.resizingSections;
@@ -61,10 +62,14 @@ export default function SidebarSections({
     return next;
   };
   const endDrag = () => {
-    if (!drag.current) return;
-    resize(drag.current.last);
-    document.documentElement.style.cursor = drag.current.cursor;
-    document.documentElement.style.userSelect = drag.current.userSelect;
+    const current = drag.current;
+    if (!current) return;
+    if (current.frame) cancelAnimationFrame(current.frame);
+    if (panel.current)
+      panel.current.style.gridTemplateRows = `minmax(0, ${current.last}fr) auto minmax(0, ${1 - current.last}fr)`;
+    resize(current.last);
+    document.documentElement.style.cursor = current.cursor;
+    document.documentElement.style.userSelect = current.userSelect;
     delete document.documentElement.dataset.resizingSections;
     drag.current = undefined;
   };
@@ -122,8 +127,19 @@ export default function SidebarSections({
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
-          if (drag.current && available)
-            drag.current.last = resize(drag.current.share + (event.clientY - drag.current.y) / available, false);
+          const current = drag.current;
+          if (!current || !available) return;
+          current.last = clamp(current.share + (event.clientY - current.y) / available);
+          if (!current.frame) {
+            current.frame = requestAnimationFrame(() => {
+              if (!drag.current) return;
+              drag.current.frame = 0;
+              if (panel.current) {
+                const value = drag.current.last;
+                panel.current.style.gridTemplateRows = `minmax(0, ${value}fr) auto minmax(0, ${1 - value}fr)`;
+              }
+            });
+          }
         }}
         onPointerUp={(event) => {
           endDrag();
