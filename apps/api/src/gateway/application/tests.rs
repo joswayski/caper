@@ -477,7 +477,7 @@ async fn multiplexed_presence_commands_and_cross_gateway_handoff() {
         .unwrap();
     gateways[0].0.begin_shutdown();
     next(&mut old, "migrating", None).await;
-    let http = reqwest::Client::new();
+    let http = crate::test_http_client();
     for (index, (_, address)) in gateways.iter().enumerate() {
         assert_eq!(
             http.get(format!("http://{address}/health"))

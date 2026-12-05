@@ -52,7 +52,7 @@ impl NotificationsWebhook {
             });
         Self {
             // Never follow redirects: they could resend account emails elsewhere.
-            client: Client::builder()
+            client: crate::http_client_builder()
                 .timeout(DELIVERY_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -150,7 +150,7 @@ mod tests {
             .unwrap();
         });
         let response = deliver(
-            Client::new(),
+            crate::test_http_client(),
             Url::parse(&format!("http://{address}/")).unwrap(),
             NotificationEvent::UserCreated {
                 user: UserCreatedUser {

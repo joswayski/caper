@@ -88,6 +88,13 @@ pub mod worker;
 
 pub use host::{Host, Rgba};
 
+/// Installs `aws-lc-rs` as the process-wide Rustls crypto provider so HTTP and
+/// WebSocket clients negotiate hybrid post-quantum TLS 1.3 (`X25519MLKEM768`).
+/// Safe to call multiple times from binaries and tests.
+pub fn init_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 pub fn caper_avatar_index(avatar_id: Option<i32>) -> Option<u16> {
     avatar_id.and_then(|index| u16::try_from(index).ok().filter(|index| *index < 800))
 }
@@ -101,6 +108,21 @@ pub fn space_initial(name: &str) -> String {
         .unwrap_or('C')
         .to_uppercase()
         .to_string()
+}
+
+#[cfg(test)]
+mod tls_tests {
+    #[test]
+    fn default_provider_prefers_post_quantum_key_exchange() {
+        super::init_tls();
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("init_tls must install a process-wide rustls provider");
+        let first = provider
+            .kx_groups
+            .first()
+            .expect("provider must expose key exchange groups");
+        assert_eq!(first.name(), rustls::NamedGroup::X25519MLKEM768);
+    }
 }
 
 #[cfg(test)]

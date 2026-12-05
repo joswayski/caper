@@ -7024,6 +7024,7 @@ fn resize_window(hwnd: HWND, w: f32, h: f32) {
 
 fn main() -> Result<()> {
     let process_start = Instant::now();
+    caper_client::init_tls();
     // A caper:// link clicked while Caper is open goes to that window, as
     // in egui; this launch only carried it.
     let launch_invite = app_link::launch_code();

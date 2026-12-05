@@ -508,6 +508,7 @@ fn attachment(alert: &Alert, directory: &std::path::Path) -> Option<std::path::P
         std::sync::OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
+            crate::init_tls();
             reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(5))
                 .redirect(reqwest::redirect::Policy::none())

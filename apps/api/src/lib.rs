@@ -351,6 +351,24 @@ pub trait Provider: Send + Sync {
     ) -> Result<Value, ProviderError>;
 }
 
+/// Installs `aws-lc-rs` as the process-wide Rustls crypto provider so outbound
+/// TLS connections negotiate hybrid post-quantum `X25519MLKEM768`. Safe to call
+/// multiple times from `main`, library constructors, and tests.
+pub fn ensure_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
+    ensure_tls_provider();
+    reqwest::Client::builder()
+}
+
+#[cfg(test)]
+pub(crate) fn test_http_client() -> reqwest::Client {
+    ensure_tls_provider();
+    reqwest::Client::new()
+}
+
 pub struct Cloudflare {
     client: reqwest::Client,
 }
@@ -358,7 +376,7 @@ impl Cloudflare {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            client: reqwest::Client::builder()
+            client: http_client_builder()
                 .timeout(Duration::from_secs(10))
                 .build()
                 .expect("HTTP client"),

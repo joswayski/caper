@@ -578,7 +578,7 @@ fn principal(id: i64, external_id: &str) -> Principal {
 
 async fn put(created: &Value, field: &str, body: &[u8]) {
     let upload = &created[field];
-    let mut request = reqwest::Client::new().put(upload["url"].as_str().unwrap());
+    let mut request = crate::test_http_client().put(upload["url"].as_str().unwrap());
     for (name, value) in upload["headers"].as_object().unwrap() {
         request = request.header(name, value.as_str().unwrap());
     }
@@ -2954,7 +2954,7 @@ async fn multipart_uploads_assemble_parts_copy_documents_and_abort_on_cancel() {
         )
     };
     let send_part = |url: &str, bytes: &[u8]| {
-        let request = reqwest::Client::new().put(url).body(bytes.to_vec());
+        let request = crate::test_http_client().put(url).body(bytes.to_vec());
         async move { assert!(request.send().await.unwrap().status().is_success()) }
     };
     let five_gib = multipart::MAX_SINGLE_BYTES;
@@ -3066,7 +3066,7 @@ async fn multipart_uploads_assemble_parts_copy_documents_and_abort_on_cancel() {
     .await
     .unwrap();
     assert!(!uploads.lock().unwrap().contains_key(&upload_id));
-    let late = reqwest::Client::new()
+    let late = crate::test_http_client()
         .put(urls["parts"][0]["url"].as_str().unwrap())
         .body(first.to_vec())
         .send()

@@ -231,6 +231,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:5.1.0")
+    // Bundled BoringSSL-backed TLS provider: defaults to hybrid post-quantum
+    // X25519MLKEM768 across API 26–36 regardless of the device's OS Mainline
+    // Conscrypt flags (16 KB page-aligned).
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
     // Attachments: images keyed by attachment ID (so re-signed URLs reuse the
     // cache) over the app's OkHttp; Media3 plays video/audio and transcodes
     // video to H.264/AAC (with HDR tone mapping) before upload.

@@ -47,7 +47,12 @@ const RELOCATION_PREFIX: &str = "caper-updater-";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+fn ensure_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 fn main() -> ExitCode {
+    ensure_tls_provider();
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -226,6 +231,7 @@ fn check(options: &Options) -> Result<()> {
     let highlights = if manifest.update_for(platform, current).is_some() {
         options.current_revision.as_deref().map(|revision| {
             let result = (|| {
+                ensure_tls_provider();
                 let client = reqwest::blocking::Client::builder()
                     .https_only(true)
                     .timeout(Duration::from_secs(5))
@@ -635,6 +641,7 @@ fn relaunch(layout: Layout, install: &Path) -> Result<()> {
 }
 
 fn http() -> Result<reqwest::blocking::Client> {
+    ensure_tls_provider();
     Ok(reqwest::blocking::Client::builder()
         .user_agent(concat!("caper-updater/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
@@ -1142,6 +1149,11 @@ fn linux_log_folder(xdg_state: Option<PathBuf>, home: Option<PathBuf>) -> Option
 mod tests {
     use super::*;
 
+    fn test_client() -> reqwest::blocking::Client {
+        ensure_tls_provider();
+        reqwest::blocking::Client::new()
+    }
+
     // A parallel fork can inherit a fixture's write descriptor until exec,
     // causing ETXTBSY even after fs::copy closes it in this process. Keep all
     // child-process tests separate from each other's write-then-exec windows.
@@ -1198,7 +1210,7 @@ mod tests {
         let target = json!({"schema":1,"platform":"macos","revision":target_revision,"sequence":4,
             "releases":[entry(1,&current_revision,Some("Already installed")),entry(2,&"b".repeat(40),Some("Skipped update")),
                 entry(3,&"c".repeat(40),None),entry(4,&target_revision,Some("Newest update"))]});
-        let client = reqwest::blocking::Client::new();
+        let client = test_client();
         for (invalid, body) in [
             (false, target.clone()),
             (true, {
@@ -1317,7 +1329,7 @@ mod tests {
             ),
         ]);
         let result = release_highlights_from(
-            &reqwest::blocking::Client::new(),
+            &test_client(),
             &format!("{url}/notes"),
             "windows",
             &current_revision,
@@ -1379,7 +1391,7 @@ mod tests {
                 ),
             ]);
             let result = release_highlights_from(
-                &reqwest::blocking::Client::new(),
+                &test_client(),
                 &format!("{url}/notes"),
                 "windows",
                 &current_revision,
@@ -1490,7 +1502,7 @@ mod tests {
 
     #[test]
     fn only_confirmed_http_throttles_defer_checks() {
-        let client = reqwest::blocking::Client::new();
+        let client = test_client();
         for (status, headers, deferred) in [
             (429, "", true),
             (403, "Retry-After: 120\r\n", true),
@@ -1536,7 +1548,7 @@ mod tests {
         }))
         .unwrap();
         let oversized = vec![b'a'; 2 * manifest::MAX_MANIFEST_BYTES + 1];
-        let client = reqwest::blocking::Client::new();
+        let client = test_client();
         for (status, cached, fallback) in [
             (200, valid, false),
             (502, b"unavailable".to_vec(), true),
@@ -1606,7 +1618,7 @@ mod tests {
         let (full_bytes, patch_bytes) = (fs::read(&full).unwrap(), fs::read(&patch).unwrap());
         let mut tampered = patch_bytes.clone();
         *tampered.last_mut().unwrap() ^= 1;
-        let client = reqwest::blocking::Client::new();
+        let client = test_client();
         let run = |responses: Vec<(&'static str, u16, Vec<u8>)>, installed_exe: &[u8]| {
             let work = tempfile::tempdir().unwrap();
             let install = work.path().join("Caper");
@@ -1954,5 +1966,17 @@ mv launch-report launch-report.ready
         child.wait().unwrap();
         wait_for_exit(pid, Duration::from_secs(5)).unwrap();
         assert!(process_running(std::process::id()));
+    }
+
+    #[test]
+    fn tls_provider_prefers_post_quantum_key_exchange() {
+        ensure_tls_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("ensure_tls_provider must install a process-wide rustls provider");
+        let first = provider
+            .kx_groups
+            .first()
+            .expect("provider must expose key exchange groups");
+        assert_eq!(first.name(), rustls::NamedGroup::X25519MLKEM768);
     }
 }

@@ -215,7 +215,7 @@ impl Feed {
 impl WhatsNew {
     pub(super) fn new() -> Self {
         Self {
-            client: reqwest::Client::builder()
+            client: crate::http_client_builder()
                 .https_only(true)
                 .timeout(Duration::from_secs(5))
                 .user_agent("caper-whats-new")
@@ -381,7 +381,7 @@ mod tests {
             Arc::new(crate::Cloudflare::new()),
         );
         let mut highlights = WhatsNew::new();
-        highlights.client = reqwest::Client::new();
+        highlights.client = crate::test_http_client();
         highlights.upstream = format!("http://{address}");
         state.whats_new = Arc::new(highlights);
         let cache = state.whats_new.clone();

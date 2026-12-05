@@ -68,7 +68,7 @@ impl Ai {
             transcribe_models
         };
         Self {
-            http: reqwest::Client::builder()
+            http: crate::http_client_builder()
                 .timeout(TIMEOUT)
                 .user_agent("caper-api")
                 .build()

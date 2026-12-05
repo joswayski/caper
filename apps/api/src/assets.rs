@@ -408,7 +408,7 @@ impl R2 {
             bucket,
             access_key,
             secret_key,
-            http: reqwest::Client::builder()
+            http: crate::http_client_builder()
                 .timeout(Duration::from_secs(10))
                 .build()
                 .expect("static HTTP client configuration"),

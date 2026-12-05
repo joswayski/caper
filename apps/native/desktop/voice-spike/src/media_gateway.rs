@@ -525,6 +525,7 @@ fn connect_bounded(
                     guard: Some((Arc::clone(stop), deadline)),
                 };
                 // One handshake attempt; redirects are never followed.
+                crate::init_tls();
                 let result = tungstenite::client_tls_with_config(request, stream, None, None)
                     .map_err(|error| match error {
                         tungstenite::HandshakeError::Failure(error) => error,

@@ -5,14 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.os.Build
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
 
 /** Bounded image/poster download and device-only PNG. Never fetches video bytes. */
 internal object NotificationAttachment {
-    private val client = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS)
+    private val client = chat.caper.android.data.SharedHttpClient.base.newBuilder()
+        .callTimeout(5, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
 
     fun load(context: Context, attachment: PushAttachment?): File? {

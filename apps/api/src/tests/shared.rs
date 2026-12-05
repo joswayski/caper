@@ -119,7 +119,7 @@ async fn retiring_streams_keep_pushing_after_replacement_registration() {
     let token = person["token"].as_str().unwrap();
     let (old_url, stop_old, old_server) = serve(a.clone()).await;
     let (new_url, stop_new, new_server) = serve(b.clone()).await;
-    let http = reqwest::Client::new();
+    let http = crate::test_http_client();
     let response = http
         .get(format!("{old_url}/api/media/events?snapshots=1&handoff=1"))
         .header("x-caper-media-token", token)

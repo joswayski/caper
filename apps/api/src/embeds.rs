@@ -71,7 +71,7 @@ impl Embeds {
 
     pub(crate) fn new(endpoint: String, secret: String) -> Self {
         Self {
-            client: reqwest::Client::builder()
+            client: crate::http_client_builder()
                 .timeout(REQUEST_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()

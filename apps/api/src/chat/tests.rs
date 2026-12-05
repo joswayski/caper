@@ -917,7 +917,9 @@ async fn pins_are_shared_idempotent_authorized_and_transactional() {
     let server =
         tokio::spawn(axum::serve(listener, crate::gateway::router(gateway.clone())).into_future());
     tokio::time::timeout(Duration::from_secs(5), async {
-        while reqwest::get(format!("http://{address}/readyz"))
+        while crate::test_http_client()
+            .get(format!("http://{address}/readyz"))
+            .send()
             .await
             .unwrap()
             .status()
@@ -2419,7 +2421,9 @@ async fn durable_account_delivery_replay_handoff_and_demo_retirement() {
     // Real broker fanout reaches both gateways, without persisting presence.
     tokio::time::timeout(Duration::from_secs(5), async {
         for address in [old_address, new_address] {
-            while reqwest::get(format!("http://{address}/readyz"))
+            while crate::test_http_client()
+                .get(format!("http://{address}/readyz"))
+                .send()
                 .await
                 .unwrap()
                 .status()

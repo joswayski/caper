@@ -66,6 +66,7 @@ impl Api {
         base.set_path("/");
         base.set_query(None);
         base.set_fragment(None);
+        crate::init_tls();
         let client = Client::builder()
             .timeout(Duration::from_secs(15))
             .redirect(Policy::none())
@@ -2422,6 +2423,7 @@ pub(crate) const MEDIA_STALL: Duration = Duration::from_secs(30);
 /// bytes runs to completion, while one where no bytes arrive for `stall`
 /// fails. Per-request `.timeout(..)` would instead be a total deadline.
 pub(crate) fn media_client(stall: Duration) -> reqwest::Result<Client> {
+    crate::init_tls();
     Client::builder()
         .connect_timeout(Duration::from_secs(15).min(stall))
         .timeout(stall)

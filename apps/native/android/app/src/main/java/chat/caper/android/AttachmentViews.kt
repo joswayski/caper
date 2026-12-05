@@ -96,7 +96,6 @@ import coil3.network.HttpException
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
 import coil3.serviceLoaderEnabled
-import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 
 /**
@@ -114,7 +113,7 @@ internal object AttachmentImages {
                 .serviceLoaderEnabled(false)
                 .components {
                     // Delivery URLs are already signed; never follow redirects or attach credentials.
-                    add(OkHttpNetworkFetcherFactory(callFactory = { OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build() }))
+                    add(OkHttpNetworkFetcherFactory(callFactory = { chat.caper.android.data.SharedHttpClient.base.newBuilder().followRedirects(false).followSslRedirects(false).build() }))
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) add(AvifCompatDecoder.Factory())
                 }
                 .memoryCache { MemoryCache.Builder().maxSizePercent(app, 0.15).build() }

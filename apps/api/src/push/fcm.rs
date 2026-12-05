@@ -58,7 +58,7 @@ impl Fcm {
             return Err("FCM_SERVICE_ACCOUNT_JSON has no client_email");
         }
         Ok(Self {
-            client: reqwest::Client::builder()
+            client: crate::http_client_builder()
                 .timeout(TIMEOUT)
                 .build()
                 .map_err(|_| "FCM client configuration is invalid")?,

@@ -87,7 +87,7 @@ impl WebPush {
         }
         let key = credentials::ecdsa_key(private_key)?;
         Ok(Self {
-            client: reqwest::Client::builder()
+            client: crate::http_client_builder()
                 .timeout(TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()

@@ -8,3 +8,6 @@
 # aborts ("java_class == null") the first time voice loads WebRTC.
 -keep class org.jni_zero.** { *; }
 -dontwarn org.jni_zero.**
+# Bundled Conscrypt loads native JNI callbacks via reflection.
+-keep class org.conscrypt.** { *; }
+-dontwarn org.conscrypt.**

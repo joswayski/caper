@@ -16,6 +16,11 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.security.KeyStore
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -24,6 +29,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.conscrypt.Conscrypt
 
 /** Which app and release sends API requests, as `x-caper-client`: `android/2026.11.19.3`. */
 internal const val CLIENT_LABEL = "android/" + BuildConfig.VERSION_NAME
@@ -34,6 +40,7 @@ class ApiException(val status: Int, override val message: String, val code: Stri
 internal object SharedHttpClient {
     val base: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .applyPostQuantumTls()
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
@@ -47,6 +54,31 @@ internal object SharedHttpClient {
         base.newBuilder()
             .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build()
+    }
+
+    /**
+     * Configures bundled Conscrypt (2.10+, which defaults to hybrid post-quantum
+     * `X25519MLKEM768` key exchange) while keeping the platform `X509TrustManager`
+     * so Android's `NetworkSecurityConfig` and Mainline root CA store remain active.
+     * Falls back cleanly on host JVM unit tests where Android's native `.so` is absent.
+     */
+    internal fun OkHttpClient.Builder.applyPostQuantumTls(): OkHttpClient.Builder {
+        val available = try {
+            Conscrypt.isAvailable()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!available) return this
+        val trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        trustManagerFactory.init(null as KeyStore?)
+        val trustManager = trustManagerFactory.trustManagers
+            .filterIsInstance<X509TrustManager>()
+            .firstOrNull()
+            ?: return this
+        val provider = Conscrypt.newProvider()
+        val sslContext = SSLContext.getInstance("TLS", provider)
+        sslContext.init(null, arrayOf<TrustManager>(trustManager), null)
+        return sslSocketFactory(sslContext.socketFactory, trustManager)
     }
 }
 

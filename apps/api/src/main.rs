@@ -174,6 +174,11 @@ mod tests {
     use axum::routing::get;
     use tokio::sync::{Notify, oneshot};
 
+    async fn test_get(url: String) -> reqwest::Result<reqwest::Response> {
+        caper_api::ensure_tls_provider();
+        reqwest::get(url).await
+    }
+
     #[tokio::test]
     async fn shutdown_drains_an_in_flight_request() {
         let entered = Arc::new(Notify::new());
@@ -197,7 +202,7 @@ mod tests {
             stopped.await.unwrap();
         }));
         let request = tokio::spawn(async move {
-            reqwest::get(format!("http://{address}/slow"))
+            test_get(format!("http://{address}/slow"))
                 .await
                 .unwrap()
                 .text()
@@ -218,11 +223,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(
-            reqwest::get(format!("http://{address}/slow"))
-                .await
-                .is_err()
-        );
+        assert!(test_get(format!("http://{address}/slow")).await.is_err());
     }
 
     #[tokio::test]
@@ -244,7 +245,7 @@ mod tests {
         let server = tokio::spawn(serve_with_drain(listener, router, async {
             stopped.await.unwrap();
         }));
-        let request = tokio::spawn(reqwest::get(format!("http://{address}/stuck")));
+        let request = tokio::spawn(test_get(format!("http://{address}/stuck")));
         entered.notified().await;
         stop.send(()).unwrap();
         let error = tokio::time::timeout(HTTP_DRAIN_TIMEOUT + Duration::from_secs(2), server)
@@ -254,5 +255,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         request.abort();
+    }
+
+    #[test]
+    fn tls_provider_prefers_post_quantum_key_exchange() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let first = provider
+            .kx_groups
+            .first()
+            .expect("aws_lc_rs provider must expose key exchange groups");
+        assert_eq!(first.name(), rustls::NamedGroup::X25519MLKEM768);
     }
 }

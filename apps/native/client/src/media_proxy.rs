@@ -33,6 +33,7 @@ impl MediaProxy {
         // but an upstream that stops sending frees this thread: the blocking
         // `timeout` bounds the response head and then each body read, which
         // a paused player (not reading) never starts.
+        crate::init_tls();
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(crate::api::MEDIA_STALL)
@@ -262,6 +263,7 @@ mod tests {
     }
 
     fn get(url: &str, range: Option<&str>) -> (u16, String, Vec<u8>) {
+        crate::init_tls();
         let client = reqwest::blocking::Client::new();
         let mut request = client.get(url);
         if let Some(range) = range {

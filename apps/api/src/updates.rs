@@ -66,7 +66,7 @@ struct Envelope {
 impl Updates {
     pub(super) fn new() -> Self {
         Self {
-            client: reqwest::Client::builder()
+            client: crate::http_client_builder()
                 .https_only(true)
                 .user_agent("caper-api-updates")
                 .timeout(Duration::from_secs(5))
@@ -290,7 +290,7 @@ mod tests {
         });
         let mut updates = Updates::new();
         // Insecure loopback is only injected by these tests, not by a request or env.
-        updates.client = reqwest::Client::new();
+        updates.client = crate::test_http_client();
         updates.upstream = format!("http://{address}/latest.json");
         (Arc::new(updates), upstream)
     }

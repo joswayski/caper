@@ -60,7 +60,7 @@ impl Apns {
         }
         Ok(Self {
             // APNs speaks only HTTP/2; over TLS this offers just `h2` via ALPN.
-            client: reqwest::Client::builder()
+            client: crate::http_client_builder()
                 .http2_prior_knowledge()
                 .timeout(TIMEOUT)
                 .build()

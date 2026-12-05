@@ -41,6 +41,7 @@ use gtk::{gio, glib, prelude::*};
 
 fn main() -> glib::ExitCode {
     let process_start = std::time::Instant::now();
+    caper_client::init_tls();
     // System Monitor and top show the process name, which is otherwise the
     // installed binary's (caper-desktop).
     let _ = std::fs::write("/proc/self/comm", "Caper");

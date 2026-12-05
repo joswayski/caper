@@ -967,7 +967,7 @@ async fn timeout_is_distinct_from_upstream_http_failure() {
         upstream(Router::new().fallback(|| async { std::future::pending::<StatusCode>().await }))
             .await;
     let provider = Cloudflare {
-        client: reqwest::Client::builder()
+        client: crate::http_client_builder()
             .timeout(Duration::from_millis(40))
             .build()
             .unwrap(),
@@ -997,7 +997,7 @@ async fn body_timeout_preserves_the_status_and_ray_received_before_it_stalled() 
     }))
     .await;
     let provider = Cloudflare {
-        client: reqwest::Client::builder()
+        client: crate::http_client_builder()
             .timeout(Duration::from_millis(40))
             .build()
             .unwrap(),
